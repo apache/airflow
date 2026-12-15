@@ -1,0 +1,95 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from eval_harness import promptfoo
+from eval_harness.runtimes import SDK_PACKAGES
+
+
+@pytest.fixture
+def promptfoo_layout(monkeypatch, tmp_path):
+    """Build a prek-style node env and return an SDK installer for either location.
+
+    ``install_root`` mirrors a package listed in the hook's
+    additional_dependencies; ``bundled`` mirrors promptfoo's own optional
+    dependency, nested inside its package.
+    """
+    install_root = tmp_path / "node_modules"
+    package = install_root / "promptfoo"
+    bundled = package / "node_modules"
+    package.mkdir(parents=True)
+    (package / "package.json").write_text("{}")
+    promptfoo_bin = package / "promptfoo"
+    promptfoo_bin.touch()
+    monkeypatch.setattr(promptfoo.shutil, "which", lambda _: str(promptfoo_bin))
+    monkeypatch.setattr(
+        promptfoo,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(stdout=f"{promptfoo.PROMPTFOO_VERSION}\n"),
+    )
+
+    def install(location: Path, package: str) -> None:
+        sdk = location.joinpath(*package.split("/"))
+        sdk.mkdir(parents=True)
+        (sdk / "package.json").write_text('{"version": "1.2.3"}')
+
+    return SimpleNamespace(install_root=install_root, bundled=bundled, install=install)
+
+
+@pytest.mark.parametrize("runtime", ["claude", "codex"])
+def test_find_sdk_modules_resolves_the_hook_installed_copy(promptfoo_layout, runtime):
+    promptfoo_layout.install(promptfoo_layout.install_root, SDK_PACKAGES[runtime])
+
+    assert promptfoo.find_sdk_modules(runtime) == promptfoo_layout.install_root
+
+
+@pytest.mark.parametrize("runtime", ["claude", "codex"])
+def test_find_sdk_modules_ignores_the_copy_bundled_with_promptfoo(promptfoo_layout, runtime):
+    promptfoo_layout.install(promptfoo_layout.bundled, SDK_PACKAGES[runtime])
+
+    with pytest.raises(SystemExit) as exit_info:
+        promptfoo.find_sdk_modules(runtime)
+
+    assert exit_info.value.code == 1
+
+
+def test_find_sdk_modules_requires_the_selected_runtimes_sdk(promptfoo_layout):
+    promptfoo_layout.install(promptfoo_layout.install_root, SDK_PACKAGES["claude"])
+
+    with pytest.raises(SystemExit) as exit_info:
+        promptfoo.find_sdk_modules("codex")
+
+    assert exit_info.value.code == 1
+
+
+def test_find_sdk_modules_runs_version_check_with_repo_local_config(monkeypatch, promptfoo_layout):
+    promptfoo_layout.install(promptfoo_layout.install_root, SDK_PACKAGES["claude"])
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(stdout=f"{promptfoo.PROMPTFOO_VERSION}\n")
+
+    monkeypatch.setattr(promptfoo, "run", fake_run)
+
+    promptfoo.find_sdk_modules("claude")
+
+    assert calls[0]["env"]["PROMPTFOO_CONFIG_DIR"] == str(promptfoo.PROMPTFOO_STATE_DIR)
