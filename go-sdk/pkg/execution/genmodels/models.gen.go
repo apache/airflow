@@ -1372,6 +1372,8 @@ type InactiveAssetsResult struct {
 	Type string `msgpack:"type,omitempty"`
 }
 
+type JsonSchema map[string]JsonValue
+
 type JsonValue interface{}
 
 // Lazily build information from the serialized DAG structure.
@@ -1830,6 +1832,9 @@ type TIRunContext struct {
 	// NextMethod corresponds to the JSON schema field "next_method".
 	NextMethod interface{} `msgpack:"next_method,omitempty"`
 
+	// Params corresponds to the JSON schema field "params".
+	Params *Params `msgpack:"params,omitempty"`
+
 	// ShouldRetry corresponds to the JSON schema field "should_retry".
 	ShouldRetry bool `msgpack:"should_retry,omitempty"`
 
@@ -1953,6 +1958,29 @@ const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
 
 type TaskOutlets []AssetProfile
 
+// One param of a stub task, as its serialized Dag stores it.
+type TaskParam struct {
+	// Description corresponds to the JSON schema field "description".
+	Description interface{} `msgpack:"description,omitempty"`
+
+	// JsonSchema corresponds to the JSON schema field "json_schema".
+	JsonSchema JsonSchema `msgpack:"json_schema,omitempty"`
+
+	// Required corresponds to the JSON schema field "required".
+	Required bool `msgpack:"required,omitempty"`
+
+	// Source corresponds to the JSON schema field "source".
+	Source interface{} `msgpack:"source,omitempty"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value JsonValue `msgpack:"value,omitempty"`
+}
+
+type TaskParamSource string
+
+const TaskParamSourceDag TaskParamSource = "dag"
+const TaskParamSourceTask TaskParamSource = "task"
+
 // Response containing the first reschedule date for a task instance.
 type TaskRescheduleStartDate struct {
 	// StartDate corresponds to the JSON schema field "start_date".
@@ -1991,10 +2019,9 @@ type TaskState struct {
 type TaskStateState string
 
 const TaskStateStateFailed TaskStateState = "failed"
+const TaskStateStateRemoved TaskStateState = "removed"
 
-type Warnings []interface{}
-
-type TriggerKwargs map[string]interface{}
+type VersionData map[string]interface{}
 
 // Variable schema for responses with fields that are needed for Runtime.
 type VariableResponse struct {
@@ -2005,9 +2032,9 @@ type VariableResponse struct {
 	Value string `msgpack:"value"`
 }
 
-const TaskStateStateRemoved TaskStateState = "removed"
+type TriggerKwargs map[string]interface{}
 
-type VersionData map[string]interface{}
+type Warnings []interface{}
 
 const TaskStateStateSkipped TaskStateState = "skipped"
 

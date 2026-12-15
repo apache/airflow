@@ -46,7 +46,13 @@ from uuid6 import uuid7
 from airflow.dag_processing.bundles.base import BaseDagBundle, BundleVersion
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.sdk.api.client import Client, TaskInstanceOperations
-from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, TaskInstanceState, TIRunContext
+from airflow.sdk.api.datamodels._generated import (
+    BundleInfo,
+    TaskInstance,
+    TaskInstanceState,
+    TaskParam,
+    TIRunContext,
+)
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
@@ -79,6 +85,7 @@ from airflow.sdk.execution_time.comms import (
     GetXCom,
     GetXComSequenceItem,
     GetXComSequenceSlice,
+    RetryTask,
     SetTaskStateStore,
     SetXCom,
     TaskState,
@@ -1437,6 +1444,139 @@ class TestPopenActivitySubprocessExecutionTimeout:
         mock_monotonic.return_value += elapsed
         proc._handle_execution_timeout_if_needed()
         assert mock_kill.called is killed
+
+
+class TestPopenActivitySubprocessParams:
+    @pytest.fixture
+    def proc(self):
+        proc = _PopenActivitySubprocess(
+            process_log=structlog.get_logger(logger_name="task"),
+            id=uuid7(),
+            pid=12345,
+            stdin=MagicMock(spec=socket.socket),
+            process=MagicMock(spec=ProcessTracker),
+            client=MagicMock(spec=Client),
+            comm_server=MagicMock(spec=socket.socket),
+            logs_server=MagicMock(spec=socket.socket),
+        )
+        yield proc
+        proc.selector.close()
+
+    @staticmethod
+    def _context(make_ti_context, params, conf=None, **kwargs):
+        return make_ti_context(conf=conf, **kwargs).model_copy(update={"params": params})
+
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    def test_sends_the_runtime_the_resolved_params(self, proc, make_ti_context):
+        ti_context = self._context(
+            make_ti_context,
+            {
+                "region": TaskParam(value="us", json_schema={"enum": ["us", "eu"]}),
+                "owner": TaskParam(required=True, json_schema={"type": "string"}),
+            },
+            conf={"owner": "jason", "region": "eu"},
+        )
+
+        prepared = proc._prepare_ti_context(_make_ti(), ti_context)
+
+        assert prepared is not None
+        assert {name: param.value for name, param in prepared.params.items()} == {
+            "region": "eu",
+            "owner": "jason",
+        }
+        assert not any(param.required for param in prepared.params.values())
+        assert ti_context.params["owner"].required is True
+
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    @patch.object(ActivitySubprocess, "_register_pipe_readers", autospec=True)
+    @patch("airflow.sdk.coordinators._subprocess._accept_connections", autospec=True)
+    @patch("airflow.sdk.coordinators._subprocess.subprocess.Popen", autospec=True)
+    def test_startup_details_carry_the_resolved_params(
+        self, mock_popen, mock_accept, mock_register, make_ti_context_dict
+    ):
+        ti = _make_ti()
+        ti_context = {
+            **make_ti_context_dict(conf={"owner": "jason"}),
+            "params": {
+                "owner": {"required": True, "json_schema": {"type": "string"}, "source": "dag"},
+                "days": {"value": 7, "json_schema": {"type": "integer"}, "source": "task"},
+            },
+        }
+        sent: list[dict] = []
+        comm_sock = MagicMock(spec=socket.socket)
+        comm_sock.sendall.side_effect = lambda frame: sent.append(msgspec.msgpack.decode(frame[4:])[1])
+        mock_popen.return_value.pid = 12345
+        mock_accept.side_effect = lambda servers, drains, proc, **kw: (
+            {servers["comm"]: comm_sock, servers["logs"]: MagicMock(spec=socket.socket)},
+            {soc: b"" for soc in drains.values()},
+        )
+
+        _PopenActivitySubprocess.start(
+            what=ti,
+            dag_rel_path="bundle",
+            bundle_info=FAKE_BUNDLE,
+            client=make_client(
+                transport=httpx2.MockTransport(lambda request: httpx2.Response(200, json=ti_context))
+            ),
+            command=["/bin/true"],
+            subprocess_logs_to_stdout=False,
+        )
+
+        [startup] = [body for body in sent if body["type"] == "StartupDetails"]
+        assert startup["ti_context"]["params"] == {
+            "owner": {
+                "value": "jason",
+                "required": False,
+                "description": None,
+                "json_schema": {"type": "string"},
+                "source": "dag",
+            },
+            "days": {
+                "value": 7,
+                "required": False,
+                "description": None,
+                "json_schema": {"type": "integer"},
+                "source": "task",
+            },
+        }
+
+    def test_leaves_a_context_without_params_alone(self, proc, make_ti_context):
+        prepared = proc._prepare_ti_context(_make_ti(), make_ti_context())
+
+        assert prepared is not None
+        assert prepared.params is None
+
+    @pytest.mark.parametrize(
+        ("should_retry", "report"),
+        [
+            pytest.param(True, RetryTask, id="retry"),
+            pytest.param(False, TaskState, id="failed"),
+        ],
+    )
+    @conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+    @patch.object(_PopenActivitySubprocess, "_delete_xcom", autospec=True)
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_invalid_params_fail_the_try_before_anything_is_cleared(
+        self, mock_kill, mock_delete_xcom, proc, make_ti_context, should_retry, report
+    ):
+        ti_context = self._context(
+            make_ti_context,
+            {"limit": TaskParam(value=5, json_schema={"type": "integer"})},
+            conf={"limit": "many"},
+            should_retry=should_retry,
+        ).model_copy(update={"xcom_keys_to_clear": ["return_value"]})
+
+        prepared = proc._prepare_ti_context(_make_ti(), ti_context)
+
+        assert prepared is None
+        mock_delete_xcom.assert_not_called()
+        mock_kill.assert_called_once_with(proc, signal.SIGKILL)
+        assert isinstance(proc._pending_terminal_state_msg, report)
+        assert proc._pending_terminal_state_msg.retry_reason.startswith(
+            "Invalid params: Invalid input for param limit"
+        )
+        if report is TaskState:
+            assert proc._pending_terminal_state_msg.state == TaskInstanceState.FAILED
 
 
 class _RefXCom(BaseXCom):
