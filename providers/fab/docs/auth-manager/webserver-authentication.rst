@@ -339,10 +339,16 @@ Here is an example of what you might have in your ``webserver_config.py``:
 
 Airflow builds the redirect URI from the request it receives. When a reverse proxy terminates TLS, that
 request uses ``http``, so the redirect URI starts with ``http://`` and does not match an ``https://`` URI
-registered with the provider. Make the proxy send ``X-Forwarded-Proto`` and either run the API server with
-``--proxy-headers`` (see :doc:`apache-airflow:howto/run-behind-proxy`) or set ``[fab] enable_proxy_fix`` to
-``True``. With more than one proxy in front of Airflow, set ``[fab] proxy_fix_x_proto`` to the number of
-proxies.
+registered with the provider. Make the proxy send ``X-Forwarded-Proto``, then do one of the following:
+
+* Run the API server with ``--proxy-headers``. If the proxy runs on another host, also set the
+  ``FORWARDED_ALLOW_IPS`` environment variable to the proxy addresses, because the API server trusts these
+  headers only from ``127.0.0.1`` by default. See :doc:`apache-airflow:howto/run-behind-proxy`.
+* Set ``[fab] enable_proxy_fix`` to ``True``. ``[fab] proxy_fix_x_proto`` must match the number of values
+  in the ``X-Forwarded-Proto`` header that reaches Airflow, not the number of proxies: when the header has
+  fewer values, it is ignored. Keep the default of ``1`` when the front proxy overwrites the header, as
+  ``proxy_set_header X-Forwarded-Proto $scheme`` does in nginx. Set it to the number of proxies only when
+  every proxy appends to the header.
 
 .. figure:: /img/azure-ad-token-claims.jpeg
    :alt: Azure AD token configuration with group or role claims enabled
