@@ -17,14 +17,15 @@
 
 from __future__ import annotations
 
-import json
+import base64
+import hashlib
 import logging
 import secrets
-from typing import cast
+from typing import Annotated, Literal, cast
 from urllib.parse import quote, urljoin
 
-from fastapi import Request  # noqa: TC002
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import HTTPException, Query, Request, status
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX, get_auth_manager
 from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN
@@ -39,31 +40,44 @@ if AIRFLOW_V_3_1_8_PLUS:
 else:
     get_cookie_path = lambda: "/"
 
-try:
-    from airflow.api_fastapi.auth.managers.exceptions import AuthManagerRefreshTokenExpiredException
-except ImportError:
-
-    class AuthManagerRefreshTokenExpiredException(Exception):  # type: ignore[no-redef]
-        """In case it is using a version of Airflow without ``AuthManagerRefreshTokenExpiredException``."""
-
-        pass
-
-
 from airflow.api_fastapi.common.router import AirflowRouter
+from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import is_safe_url
 from airflow.providers.common.compat.sdk import conf
 from airflow.providers.keycloak.auth_manager.constants import (
     COOKIE_NAME_ACCESS_TOKEN,
     COOKIE_NAME_ID_TOKEN,
     COOKIE_NAME_LOGIN_NEXT_URL,
+    COOKIE_NAME_OAUTH_CODE_VERIFIER,
     COOKIE_NAME_OAUTH_STATE,
     COOKIE_NAME_REFRESH_TOKEN,
 )
-from airflow.providers.keycloak.auth_manager.keycloak_auth_manager import KeycloakAuthManager
-from airflow.providers.keycloak.auth_manager.user import KeycloakAuthManagerUser
+from airflow.providers.keycloak.auth_manager.keycloak_auth_manager import (
+    KeycloakAuthManager,
+    is_cli_authorization_code_enabled,
+)
+from airflow.providers.keycloak.auth_manager.services.token import (
+    build_user_from_userinfo,
+    is_cli_loopback_redirect_uri,
+    translate_keycloak_outage,
+)
 
 log = logging.getLogger(__name__)
 login_router = AirflowRouter(tags=["KeycloakAuthManagerLogin"])
+
+KEYCLOAK_SIDE_LOGIN_ERRORS = frozenset({"server_error", "temporarily_unavailable"})
+_MAX_LOGGED_ERROR_LENGTH = 200
+
+
+def _build_code_challenge(code_verifier: str) -> str:
+    """Return the RFC 7636 ``S256`` code challenge of ``code_verifier``."""
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def _set_login_cookie(response: Response, name: str, value: str, *, path: str, secure: bool) -> None:
+    """Set a cookie that only has to last from ``/login`` to ``/login_callback``."""
+    response.set_cookie(name, value, max_age=300, path=path, httponly=True, secure=secure)
 
 
 def _login_callback_url(request: Request) -> str:
@@ -88,59 +102,113 @@ def login(request: Request) -> RedirectResponse:
     client = KeycloakAuthManager.get_keycloak_client()
     redirect_uri = _login_callback_url(request)
     state = secrets.token_urlsafe(32)
-    auth_url = client.auth_url(redirect_uri=str(redirect_uri), scope="openid", state=state)
+    # 86 characters, within the 43 to 128 that RFC 7636 allows.
+    code_verifier = secrets.token_urlsafe(64)
+    auth_url = client.auth_url(
+        redirect_uri=str(redirect_uri),
+        scope="openid",
+        state=state,
+        code_challenge=_build_code_challenge(code_verifier),
+        code_challenge_method="S256",
+    )
     response = RedirectResponse(auth_url)
     secure = request.base_url.scheme == "https" or bool(conf.get("api", "ssl_cert", fallback=""))
     cookie_path = get_cookie_path()
-    response.set_cookie(
-        COOKIE_NAME_OAUTH_STATE, state, max_age=300, path=cookie_path, httponly=True, secure=secure
+    _set_login_cookie(response, COOKIE_NAME_OAUTH_STATE, state, path=cookie_path, secure=secure)
+    _set_login_cookie(
+        response, COOKIE_NAME_OAUTH_CODE_VERIFIER, code_verifier, path=cookie_path, secure=secure
     )
     # Remember where the user was going so the callback can send them back there
     next_url = request.query_params.get("next")
     if next_url and is_safe_url(next_url, request=request):
-        response.set_cookie(
-            COOKIE_NAME_LOGIN_NEXT_URL,
-            next_url,
-            max_age=300,
-            path=cookie_path,
-            httponly=True,
-            secure=secure,
-        )
+        _set_login_cookie(response, COOKIE_NAME_LOGIN_NEXT_URL, next_url, path=cookie_path, secure=secure)
     else:
         # Do not let a target left over from an earlier, unfinished login be used
         response.delete_cookie(COOKIE_NAME_LOGIN_NEXT_URL, path=cookie_path, httponly=True, secure=secure)
     return response
 
 
+@login_router.get(
+    "/login/cli",
+    responses=create_openapi_http_exception_doc(
+        [
+            status.HTTP_307_TEMPORARY_REDIRECT,
+            status.HTTP_400_BAD_REQUEST,
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+        ]
+    ),
+)
+def login_cli(
+    redirect_uri: str,
+    state: Annotated[str, Query(min_length=1, max_length=512)],
+    # An S256 challenge is 43 base64url characters. ``auth_url`` does not encode its parameters,
+    # so nothing else may reach it.
+    code_challenge: Annotated[str, Query(pattern=r"^[A-Za-z0-9_-]{43}$")],
+    code_challenge_method: Literal["S256"],
+) -> RedirectResponse:
+    """Start the browser login of a command-line client."""
+    if not is_cli_authorization_code_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Browser login is not enabled for command-line clients",
+        )
+    if not is_cli_loopback_redirect_uri(redirect_uri):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid redirect_uri")
+
+    client = KeycloakAuthManager.get_keycloak_client()
+    # auth_url fetches Keycloak's OpenID configuration.
+    with translate_keycloak_outage():
+        auth_url = client.auth_url(
+            redirect_uri=quote(redirect_uri, safe=""),
+            scope="openid",
+            state=quote(state, safe=""),
+            code_challenge=code_challenge,
+            code_challenge_method=code_challenge_method,
+        )
+    return RedirectResponse(auth_url)
+
+
 @login_router.get("/login_callback")
 def login_callback(request: Request):
     """Authenticate the user."""
-    code = request.query_params.get("code")
-    if not code:
-        return HTMLResponse("Missing code", status_code=400)
+    # Before the error check, so that a forged ``?error=`` link cannot write to the log.
     state_q = request.query_params.get("state", "")
     state_c = request.cookies.get(COOKIE_NAME_OAUTH_STATE, "")
     if not state_q or not state_c or not secrets.compare_digest(state_q, state_c):
         return HTMLResponse("Invalid OAuth state parameter", status_code=403)
+    if error := request.query_params.get("error"):
+        # RFC 6749 section 4.1.2.1: Keycloak redirects back with an error instead of a code, for example
+        # when the client requires a PKCE method other than S256.
+        log.warning(
+            "Keycloak refused the login: %r (%r)",
+            error[:_MAX_LOGGED_ERROR_LENGTH],
+            request.query_params.get("error_description", "")[:_MAX_LOGGED_ERROR_LENGTH],
+        )
+        if error in KEYCLOAK_SIDE_LOGIN_ERRORS:
+            return HTMLResponse("Keycloak is unavailable", status_code=503)
+        return HTMLResponse("Keycloak refused the login", status_code=403)
+    code = request.query_params.get("code")
+    if not code:
+        return HTMLResponse("Missing code", status_code=400)
+    code_verifier = request.cookies.get(COOKIE_NAME_OAUTH_CODE_VERIFIER)
+    if not code_verifier:
+        return HTMLResponse("Missing PKCE code verifier", status_code=403)
 
     client = KeycloakAuthManager.get_keycloak_client()
     redirect_uri = _login_callback_url(request)
 
-    tokens = client.token(
-        grant_type="authorization_code",
-        code=code,
-        redirect_uri=str(redirect_uri),
-    )
-    userinfo_raw: dict | bytes = client.userinfo(tokens["access_token"])
-    # Decode bytes to dict if necessary
-    userinfo: dict = json.loads(userinfo_raw) if isinstance(userinfo_raw, bytes) else userinfo_raw
-
-    user = KeycloakAuthManagerUser(
-        user_id=userinfo["sub"],
-        name=userinfo["preferred_username"],
-        access_token=tokens["access_token"],
-        refresh_token=tokens.get("refresh_token"),
-    )
+    try:
+        with translate_keycloak_outage(rejected_detail="Invalid authorization code"):
+            tokens = client.token(
+                grant_type="authorization_code",
+                code=code,
+                redirect_uri=str(redirect_uri),
+                code_verifier=code_verifier,
+            )
+        with translate_keycloak_outage():
+            user = build_user_from_userinfo(client, tokens)
+    except HTTPException as e:
+        return HTMLResponse(e.detail, status_code=e.status_code)
     token = get_auth_manager().generate_jwt(user)
     request.state.jwt_token_issued = True
 
@@ -177,7 +245,8 @@ def login_callback(request: Request):
                 httponly=True,
             )
 
-    response.delete_cookie(COOKIE_NAME_LOGIN_NEXT_URL, path=cookie_path, secure=secure, httponly=True)
+    for name in (COOKIE_NAME_LOGIN_NEXT_URL, COOKIE_NAME_OAUTH_CODE_VERIFIER, COOKIE_NAME_OAUTH_STATE):
+        response.delete_cookie(name, path=cookie_path, secure=secure, httponly=True)
     return response
 
 

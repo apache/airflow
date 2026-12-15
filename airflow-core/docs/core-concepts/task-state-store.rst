@@ -189,7 +189,7 @@ the default retention window.
 
 On a retry, the task finds the stored ``job_id`` and reattaches instead of submitting a duplicate job. Another example of this sort of logic can be found in `example_task_state_store.py <https://github.com/apache/airflow/blob/main/airflow-core/src/airflow/example_dags/example_task_state_store.py>`_.
 
-For ``BaseOperator`` subclasses, the :class:`~airflow.sdk.bases.resumablejobmixin.ResumableJobMixin` encapsulates this pattern. It persists the external job ID to task state store after submission and, on retry, reconnects to an active job or resubmits if the prior job reached a terminal failure state.
+For ``BaseOperator`` subclasses, the :class:`~airflow.sdk.bases.resumablejobmixin.ResumableJobMixin` encapsulates this pattern. It persists the external job ID to task state store after submission and, on retry, reconnects to an active job. If the prior job failed, it resumes that job when the operator supports it and ``resume_on_retry`` is on, and otherwise submits a new one. See :doc:`task-sdk:resumable-job-mixin`.
 
 Intra-task checkpointing
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -273,6 +273,13 @@ Task store can expose in-progress metrics for observability — row counts, stat
 
 The ``progress`` key is visible through the REST API and the Airflow UI while the task is running.
 
+.. note::
+
+   Keys starting with ``__airflow_`` are written by Airflow itself, for example the record behind
+   the durable execution banner on the task logs page. The list endpoint of the REST API and the
+   Task State Store tab hide them; pass ``include_reserved=true`` to the list endpoint to include
+   them. Do not start your own keys with this prefix, or they will be hidden too.
+
 
 Sync vs. deferrable tasks
 -------------------------
@@ -322,9 +329,8 @@ To wipe state across all map indices of a task, use the :doc:`Core API </adminis
 Automatic cleanup (``clear_on_success``)
 ----------------------------------------
 
-Task state store entries are also removed when a task instance is cleared through the REST API, the
-UI, or ``airflowctl``: clearing discards them by default so the next attempt starts over, unless
-``keep_task_state`` is set. See :doc:`resumable-tasks` for that behaviour.
+Task state store entries are also removed when a task instance or a Dag run is cleared: clearing
+discards them by default so the next attempt starts over, unless ``keep_task_state`` is set. See :doc:`resumable-tasks` for that behaviour.
 
 When ``[state_store] clear_on_success = True``, all task state store keys for a task instance are automatically deleted when the task moves to the ``success`` state. This is useful for reducing storage when post-success observability is not needed.
 

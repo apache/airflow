@@ -174,6 +174,20 @@ describe("triggerDagRun", () => {
     ]);
   });
 
+  it("labels the dependency with the task display name", () => {
+    const { dag } = triggered({}, { taskDisplayName: "Trigger the ETL" });
+
+    expect(serialize(dag).serialized["dag_dependencies"]).toEqual([
+      {
+        source: "d",
+        target: "downstream_etl",
+        label: "Trigger the ETL",
+        dependency_type: "trigger",
+        dependency_id: "trigger_downstream",
+      },
+    ]);
+  });
+
   it("inherits the Dag's queue, so it runs where the Dag's other tasks run", () => {
     const dag = new Dag("d", { queue: "typescript" });
     dag.task("extract", async () => undefined)();
@@ -247,6 +261,19 @@ describe("triggerDagRun", () => {
         }),
       ).toThrowError(
         `A triggerDagRun task of Dag "d" was given to dag.${decider}, which needs a handler`,
+      );
+    });
+
+    it.each(["if", "switch"] as const)("a trigger task given to a task group's %s", (decider) => {
+      const group = new Dag("d").taskGroup("routing");
+      const declare = group[decider] as (...args: unknown[]) => unknown;
+
+      expect(() =>
+        declare(triggerDagRun({ dagId: "downstream_etl" }), undefined, {
+          taskId: "trigger_downstream",
+        }),
+      ).toThrowError(
+        `A triggerDagRun task of Dag "d" was given to taskGroup("routing").${decider}, which needs`,
       );
     });
 

@@ -29,15 +29,16 @@ import { ActionBar, IconButton, Tooltip } from "src/system-components";
 import { DagsLayout } from "src/layouts/DagsLayout";
 
 import { DataTable } from "src/components/DataTable";
+import { SelectionProvider } from "src/components/DataTable/RowSelection";
 import type { CardDef } from "src/components/DataTable/types";
-import { SelectionProvider, useRowSelection } from "src/components/DataTable/useRowSelection";
+import { useRowSelection } from "src/components/DataTable/useRowSelection";
 import { useTableURLState } from "src/components/DataTable/useTableUrlState";
 import { ErrorAlert } from "src/components/ErrorAlert";
 import {
   pausedStateFromSearchParams,
   pausedStateToQuery,
 } from "src/components/FilterBar/filters/pausedStateParams";
-import { PluginActionsProvider } from "src/components/PluginActions/PluginActionsContext";
+import { PluginActionsProvider } from "src/components/PluginActions/PluginActionsProvider";
 import { SearchBar } from "src/components/SearchBar";
 
 import { DAGS_LIST_DISPLAY_KEY, DAGS_LIST_SHOW_FOLDERS_KEY } from "src/constants/localStorage";
@@ -55,12 +56,15 @@ import { DagImportErrors } from "../Dashboard/Stats/DagImportErrors";
 import BulkPauseDrainDagsButton from "./BulkPauseDrainDagsButton";
 import BulkUnpauseDagsButton from "./BulkUnpauseDagsButton";
 import { DagCard } from "./DagCard";
-import { DagFolderTree, type FolderSelection } from "./DagFolderTree";
+import { buildFolderTreeNodes, DagFolderTree, type FolderSelection } from "./DagFolderTree";
 import { DagsFilters } from "./DagsFilters";
-import { createColumns, getRowKey } from "./DagsListColumns";
-import { DagsListCountsProvider, useDagsListCounts, type RunStateCounts } from "./DagsListCountsContext";
+import { createColumns } from "./DagsListColumns";
+import { useDagsListCounts, type RunStateCounts } from "./DagsListCountsContext";
+import { DagsListCountsProvider } from "./DagsListCountsProvider";
 import { SortSelect } from "./SortSelect";
+import { getRowKey } from "./dagsListRowKey";
 import { MAX_RECENT_RUNS } from "./recentRunsLayout";
+import { usePausedDefault } from "./usePausedDefault";
 
 const {
   DAG_BUNDLE,
@@ -162,7 +166,9 @@ export const DagsList = () => {
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
 
   // Derived through the pill's own mapping so the query can never filter on more than the pill shows.
-  const { paused, schedulingState } = pausedStateToQuery(pausedStateFromSearchParams(searchParams));
+  const pausedDefault = usePausedDefault();
+  const pausedState = pausedStateFromSearchParams(searchParams) ?? pausedDefault;
+  const { paused, schedulingState } = pausedStateToQuery(pausedState);
   const showFavorites = searchParams.get(FAVORITE);
   const importErrors = searchParams.get(HAS_IMPORT_ERRORS);
 
@@ -185,7 +191,10 @@ export const DagsList = () => {
   // Keep the panel out of the way for flat deployments (all Dags at the bundle root). Still offer it
   // while loading, or when a folder/bundle is selected so the user can always navigate back to "All Dags".
   const hasFolderTree =
-    foldersLoading || folders.length > 0 || Boolean(selectedFolder) || Boolean(selectedBundle);
+    foldersLoading ||
+    buildFolderTreeNodes(folders).length > 0 ||
+    Boolean(selectedFolder) ||
+    Boolean(selectedBundle);
   const showFolderTree = hasFolderTree && showFolders;
 
   const { setTableURLState, tableURLState } = useTableURLState();
@@ -399,12 +408,13 @@ export const DagsList = () => {
                       </HStack>
                     </VStack>
                   }
-                  headingExtra={<DagImportErrors iconOnly />}
+                  headingExtra={<DagImportErrors bundleName={selectedBundle} iconOnly />}
                   initialState={tableURLState}
                   isLoading={isLoading}
                   modelName="common:dag"
                   onDisplayToggleChange={handleDisplayToggleChange}
                   onStateChange={setTableURLState}
+                  prefixSearch={dagDisplayNamePattern !== "" && !advancedSearch.enabled}
                   presentationActions={
                     display === "card" ? (
                       <SortSelect handleSortChange={handleSortChange} orderBy={orderBy[0]} />

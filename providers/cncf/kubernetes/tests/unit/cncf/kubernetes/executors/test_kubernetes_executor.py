@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import random
 import re
 import string
@@ -57,8 +58,10 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils impor
     AirflowKubernetesScheduler,
     KubernetesJobWatcher,
     ResourceVersion,
+    collect_pod_failure_details,
     get_base_pod_from_template,
 )
+from airflow.providers.cncf.kubernetes.kube_config import KubeConfig
 from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
     add_unique_suffix,
     annotations_for_logging_task_metadata,
@@ -69,6 +72,7 @@ from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
 from airflow.providers.common.compat.sdk import AirflowException, timezone
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.utils.state import State, TaskInstanceState
+from airflow.version import version as airflow_version
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.version_compat import (
@@ -95,6 +99,44 @@ if AIRFLOW_V_3_0_PLUS:
     LOGICAL_DATE_KEY = "logical_date"
 else:
     LOGICAL_DATE_KEY = "execution_date"
+
+if AIRFLOW_V_3_3_PLUS:
+    from airflow.executors.workloads import ExecuteCallback
+    from airflow.executors.workloads.callback import CallbackDTO, CallbackFetchMethod
+    from airflow.models.callback import CallbackKey
+    from airflow.utils.state import CallbackState
+
+if AIRFLOW_V_3_4_PLUS:
+    from airflow.executors.workloads.base import WorkloadType
+
+CALLBACK_ID = "12345678-1234-5678-1234-567812345678"
+
+
+def test_collect_pod_failure_details_skips_containers_without_state():
+    pod = k8s.V1Pod(
+        status=k8s.V1PodStatus(
+            phase="Failed",
+            container_statuses=[
+                k8s.V1ContainerStatus(
+                    name="pending", image="image", image_id="id", ready=False, restart_count=0
+                ),
+                k8s.V1ContainerStatus(
+                    name="failed",
+                    image="image",
+                    image_id="id",
+                    ready=False,
+                    restart_count=0,
+                    state=k8s.V1ContainerState(terminated=k8s.V1ContainerStateTerminated(exit_code=42)),
+                ),
+            ],
+        )
+    )
+
+    details = collect_pod_failure_details(pod, logging.getLogger(__name__))
+
+    assert details is not None
+    assert details["container_name"] == "failed"
+    assert details["exit_code"] == 42
 
 
 class TestAirflowKubernetesScheduler:
@@ -698,7 +740,7 @@ class TestKubernetesExecutor:
         ("response", "task_publish_max_retries", "should_requeue", "task_expected_state", "retry_delay"),
         [
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=400),
+                HTTPResponse(body=b'{"message": "any message"}', status=400),
                 0,
                 False,
                 State.FAILED,
@@ -706,7 +748,7 @@ class TestKubernetesExecutor:
                 id="400 BadRequest",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=400),
+                HTTPResponse(body=b'{"message": "any message"}', status=400),
                 1,
                 False,
                 State.FAILED,
@@ -714,7 +756,7 @@ class TestKubernetesExecutor:
                 id="400 BadRequest (task_publish_max_retries=1)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=403),
+                HTTPResponse(body=b'{"message": "any message"}', status=403),
                 0,
                 False,
                 State.FAILED,
@@ -722,7 +764,7 @@ class TestKubernetesExecutor:
                 id="403 Forbidden (permission denied)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=403),
+                HTTPResponse(body=b'{"message": "any message"}', status=403),
                 1,
                 False,
                 State.FAILED,
@@ -731,9 +773,9 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "pods pod1 is forbidden: exceeded quota: '
-                    "resouece-quota, requested: pods=1, used: pods=10, "
-                    'limited: pods=10"}',
+                    body=b'{"message": "pods pod1 is forbidden: exceeded quota: '
+                    b"resouece-quota, requested: pods=1, used: pods=10, "
+                    b'limited: pods=10"}',
                     status=403,
                 ),
                 0,
@@ -744,9 +786,9 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "pods pod1 is forbidden: exceeded quota: '
-                    "resouece-quota, requested: pods=1, used: pods=10, "
-                    'limited: pods=10"}',
+                    body=b'{"message": "pods pod1 is forbidden: exceeded quota: '
+                    b"resouece-quota, requested: pods=1, used: pods=10, "
+                    b'limited: pods=10"}',
                     status=403,
                 ),
                 1,
@@ -757,9 +799,9 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "pods pod1 is forbidden: exceeded quota: '
-                    "resouece-quota, requested: pods=1, used: pods=10, "
-                    'limited: pods=10"}',
+                    body=b'{"message": "pods pod1 is forbidden: exceeded quota: '
+                    b"resouece-quota, requested: pods=1, used: pods=10, "
+                    b'limited: pods=10"}',
                     status=403,
                 ),
                 1,
@@ -769,7 +811,7 @@ class TestKubernetesExecutor:
                 id="403 Forbidden (exceeded quota) (task_publish_max_retries=1)  (retry failed)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=404),
+                HTTPResponse(body=b'{"message": "any message"}', status=404),
                 0,
                 False,
                 State.FAILED,
@@ -777,7 +819,7 @@ class TestKubernetesExecutor:
                 id="404 Not Found",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=404),
+                HTTPResponse(body=b'{"message": "any message"}', status=404),
                 1,
                 False,
                 State.FAILED,
@@ -785,7 +827,7 @@ class TestKubernetesExecutor:
                 id="404 Not Found (task_publish_max_retries=1)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=422),
+                HTTPResponse(body=b'{"message": "any message"}', status=422),
                 0,
                 False,
                 State.FAILED,
@@ -793,7 +835,7 @@ class TestKubernetesExecutor:
                 id="422 Unprocessable Entity",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=422),
+                HTTPResponse(body=b'{"message": "any message"}', status=422),
                 1,
                 False,
                 State.FAILED,
@@ -801,7 +843,7 @@ class TestKubernetesExecutor:
                 id="422 Unprocessable Entity (task_publish_max_retries=1)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=12345),
+                HTTPResponse(body=b'{"message": "any message"}', status=12345),
                 0,
                 False,
                 State.FAILED,
@@ -809,7 +851,7 @@ class TestKubernetesExecutor:
                 id="12345 fake-unhandled-reason",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=12345),
+                HTTPResponse(body=b'{"message": "any message"}', status=12345),
                 1,
                 False,
                 State.FAILED,
@@ -817,7 +859,7 @@ class TestKubernetesExecutor:
                 id="12345 fake-unhandled-reason (task_publish_max_retries=1) (retry succeeded)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=12345),
+                HTTPResponse(body=b'{"message": "any message"}', status=12345),
                 1,
                 False,
                 State.FAILED,
@@ -826,7 +868,7 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "the object has been modified; please apply your changes to the latest version and try again"}',
+                    body=b'{"message": "the object has been modified; please apply your changes to the latest version and try again"}',
                     status=409,
                 ),
                 1,
@@ -837,7 +879,7 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "too old resource version: 65442975 (65489651)"}',
+                    body=b'{"message": "too old resource version: 65442975 (65489651)"}',
                     status=410,
                 ),
                 1,
@@ -848,7 +890,7 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body="Too many requests, please try again later.",
+                    body=b"Too many requests, please try again later.",
                     status=429,
                     headers={"Retry-After": "3"},
                 ),
@@ -859,7 +901,7 @@ class TestKubernetesExecutor:
                 id="429 Too Many Requests (non-JSON body) (requeued after retry delay)",
             ),
             pytest.param(
-                HTTPResponse(body="", status=429),
+                HTTPResponse(body=b"", status=429),
                 0,
                 False,
                 State.FAILED,
@@ -868,7 +910,7 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "Internal error occurred: failed calling webhook \\"mutation.azure-workload-identity.io\\": failed to call webhook: Post \\"https://azure-wi-webhook-webhook-service.kube-system.svc:443/mutate-v1-pod?timeout=10s\\""}',
+                    body=b'{"message": "Internal error occurred: failed calling webhook \\"mutation.azure-workload-identity.io\\": failed to call webhook: Post \\"https://azure-wi-webhook-webhook-service.kube-system.svc:443/mutate-v1-pod?timeout=10s\\""}',
                     status=500,
                 ),
                 1,
@@ -879,7 +921,7 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "Internal error occurred: failed calling webhook"}',
+                    body=b'{"message": "Internal error occurred: failed calling webhook"}',
                     status=500,
                 ),
                 1,
@@ -889,7 +931,7 @@ class TestKubernetesExecutor:
                 id="500 Internal Server Error (webhook failure) (retry failed)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "Bad Gateway"}', status=502),
+                HTTPResponse(body=b'{"message": "Bad Gateway"}', status=502),
                 1,
                 True,
                 State.SUCCESS,
@@ -898,7 +940,7 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "apiserver is shutting down"}',
+                    body=b'{"message": "apiserver is shutting down"}',
                     status=503,
                     headers={"Retry-After": "1"},
                 ),
@@ -909,7 +951,7 @@ class TestKubernetesExecutor:
                 id="503 Service Unavailable (Retry-After honored, requeued after retry delay)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "Gateway Timeout"}', status=504),
+                HTTPResponse(body=b'{"message": "Gateway Timeout"}', status=504),
                 1,
                 True,
                 State.SUCCESS,
@@ -918,7 +960,7 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "apiserver is shutting down"}',
+                    body=b'{"message": "apiserver is shutting down"}',
                     status=503,
                     headers={"Retry-After": "1"},
                 ),
@@ -1041,7 +1083,7 @@ class TestKubernetesExecutor:
         mock_kube_client.create_namespaced_pod = mock.MagicMock(  # type: ignore[attr-defined]
             side_effect=ApiException(
                 http_resp=HTTPResponse(
-                    body="Too many requests, please try again later.",
+                    body=b"Too many requests, please try again later.",
                     status=429,
                     headers={"Retry-After": "999999"},
                 ),
@@ -1916,7 +1958,7 @@ class TestKubernetesExecutor:
                         api_version="v1",
                         kind="Pod",
                         metadata=k8s.V1ObjectMeta(
-                            name=mock.ANY,
+                            name=mock_run_pod_async.call_args.args[0].metadata.name,
                             namespace="default",
                             annotations={
                                 "dag_id": "dag",
@@ -1926,7 +1968,7 @@ class TestKubernetesExecutor:
                             },
                             labels={
                                 "airflow-worker": "5",
-                                "airflow_version": mock.ANY,
+                                "airflow_version": airflow_version.replace("+", "-"),
                                 "dag_id": "dag",
                                 "run_id": "run_id",
                                 "kubernetes_executor": "True",
@@ -3207,15 +3249,15 @@ class TestKubernetesExecutor:
                             "dag_id": "test_cleanup_stuck_queued_tasks",
                             "task_id": "bash",
                             "run_id": "test",
-                            "try_number": 0,
+                            "try_number": "0",
                         },
                         labels={
                             "role": "airflow-worker",
                             "dag_id": "test_cleanup_stuck_queued_tasks",
                             "task_id": "bash",
-                            "airflow-worker": 123,
+                            "airflow-worker": "123",
                             "run_id": "test",
-                            "try_number": 0,
+                            "try_number": "0",
                         },
                     ),
                     status=k8s.V1PodStatus(phase="Pending"),
@@ -3359,8 +3401,7 @@ class TestKubernetesExecutor:
         """Reading a running task's logs must not spawn a ``multiprocessing.Manager``."""
         mock_kube_client = mock_get_kube_client.return_value
         mock_kube_client.read_namespaced_pod_log.return_value = [b"a_"]
-        mock_pod = mock.Mock(spec=k8s.V1Pod)
-        mock_pod.metadata.name = "x"
+        mock_pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="x"))
         mock_kube_client.list_namespaced_pod.return_value.items = [mock_pod]
         ti = create_task_instance_of_operator(EmptyOperator, dag_id="test_k8s_log_dag", task_id="test_task")
 
@@ -3476,7 +3517,6 @@ class TestKubernetesJobWatcher:
             "task_id": "task",
             "run_id": "run_id",
             "try_number": "1",
-            LOGICAL_DATE_KEY: None,
         }
         self.pod = k8s.V1Pod(
             metadata=k8s.V1ObjectMeta(
@@ -3488,6 +3528,7 @@ class TestKubernetesJobWatcher:
             ),
             status=k8s.V1PodStatus(phase="Pending"),
         )
+        self.core_annotations[LOGICAL_DATE_KEY] = None
         self.events = []
 
     def _run(self):
@@ -4345,6 +4386,21 @@ def uuid_workload():
     )
 
 
+@pytest.fixture
+def callback_workload():
+    return ExecuteCallback(
+        callback=CallbackDTO(
+            id=CALLBACK_ID,
+            fetch_method=CallbackFetchMethod.IMPORT_PATH,
+            data={"path": "my_dag.deadline_alert", "kwargs": {}},
+        ),
+        dag_rel_path="my_dag.py",
+        bundle_info=BundleInfo(name="default", version="1"),
+        token="test_token",
+        log_path=f"executor_callbacks/my_dag/run_id_1/{CALLBACK_ID}",
+    )
+
+
 if hasattr(BaseExecutor, "get_task_key"):
     from airflow.executors.workloads.types import TaskInstanceUuid
 
@@ -5085,3 +5141,274 @@ class TestKubernetesExecutorUuid:
 
         assert watcher.call_args.kwargs["supports_task_instance_uuid"] is native
         watcher.return_value.start.assert_called_once_with()
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="ExecuteCallback requires Airflow 3.3+")
+class TestKubernetesExecutorCallbacks:
+    @pytest.fixture(autouse=True)
+    def _setup(self, mocker):
+        self.key = CallbackKey(id=CALLBACK_ID)
+        mocker.patch(
+            "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher",
+            autospec=True,
+        )
+        mocker.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+
+    @staticmethod
+    def _get_queued_callbacks(executor):
+        if AIRFLOW_V_3_4_PLUS:
+            return executor.executor_queues[WorkloadType.EXECUTE_CALLBACK]
+        return executor.queued_callbacks
+
+    @pytest.fixture
+    def executor(self, mocker):
+        executor = KubernetesExecutor()
+        executor.task_queue = Queue()
+        executor.scheduler_job_id = "5"
+        mocker.patch.object(executor, "_coordinator_extra", autospec=True, return_value=None)
+        return executor
+
+    @pytest.fixture
+    def started_executor(self):
+        executor = KubernetesExecutor()
+        executor.start()
+        yield executor
+        executor.end()
+
+    @pytest.fixture
+    def listed_callback_pod(self):
+        """A callback pod in the shape ``_list_pods`` returns: a dynamic-client item, not a ``V1Pod``."""
+        return ResourceInstance(
+            None,
+            {
+                "apiVersion": "v1",
+                "kind": "PodList",
+                "items": [
+                    {
+                        "metadata": {
+                            "name": "callback-pod",
+                            "namespace": "default",
+                            "annotations": {"callback_id": CALLBACK_ID},
+                            "resourceVersion": "42",
+                        }
+                    }
+                ],
+            },
+        ).items[0]
+
+    def test_supports_callbacks(self, executor):
+        assert executor.supports_callbacks is True
+
+    def test_process_workloads_submits_callback(self, executor, callback_workload):
+        executor.queue_workload(callback_workload, session=None)
+
+        assert self.key in self._get_queued_callbacks(executor)
+
+        executor._process_workloads([callback_workload])
+
+        job = executor.task_queue.get_nowait()
+        assert job.key == self.key
+        assert job.command == [callback_workload]
+        assert self.key not in self._get_queued_callbacks(executor)
+        assert self.key in executor.running
+        assert self.key not in executor.pod_launch_attempts
+        assert self.key not in executor.event_buffer
+
+    def test_process_workloads_submits_task_and_callback(self, executor, callback_workload, uuid_workload):
+        executor.queue_workload(uuid_workload, session=None)
+        executor.queue_workload(callback_workload, session=None)
+
+        executor._process_workloads([uuid_workload, callback_workload])
+
+        keys = [executor.task_queue.get_nowait().key for _ in range(2)]
+        task_key = executor.get_task_key(uuid_workload.ti) if executor.supports_task_instance_uuid else None
+
+        assert self.key in keys
+        assert len(keys) == 2
+        assert task_key is None or task_key in keys
+        assert task_key is None or task_key in executor.pod_launch_attempts
+
+    @pytest.mark.db_test
+    @pytest.mark.parametrize(
+        ("state", "expected", "pod_deleted"),
+        [
+            pytest.param(None, "success", True, id="pod-succeeded"),
+            pytest.param("success", "success", True, id="explicit-success"),
+            pytest.param("failed", "failed", False, id="failed"),
+        ],
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod",
+        autospec=True,
+    )
+    def test_change_state(self, mock_delete_pod, started_executor, state, expected, pod_deleted):
+        started_executor.running = {self.key}
+        results = KubernetesResults(
+            self.key, state and CallbackState(state), "pod_name", "default", "rv", None
+        )
+
+        started_executor._change_state(results)
+
+        assert started_executor.event_buffer[self.key][0] == CallbackState(expected)
+        assert self.key not in started_executor.running
+        assert mock_delete_pod.called is pod_deleted
+
+    @pytest.mark.db_test
+    def test_change_state_failed_callback_is_not_requeued(self, started_executor, mocker):
+        started_executor.pod_launch_failure_max_retries = -1
+        started_executor.running = {self.key}
+        details = {"container_reason": "ContainerCannotRun"}
+        results = KubernetesResults(self.key, CallbackState.FAILED, "pod_name", "default", "rv", details)
+
+        mock_put = mocker.patch.object(started_executor.task_queue, "put", autospec=True)
+        started_executor._change_state(results)
+
+        mock_put.assert_not_called()
+        assert started_executor.event_buffer[self.key][0] == CallbackState.FAILED
+
+    @pytest.mark.db_test
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.patch_pod_executor_done",
+        autospec=True,
+    )
+    def test_change_state_keeps_pod_when_not_deleting(self, mock_patch, started_executor):
+        started_executor.kube_config.delete_worker_pods = False
+        started_executor.running = {self.key}
+        results = KubernetesResults(self.key, CallbackState.SUCCESS, "pod_name", "default", "rv", None)
+
+        started_executor._change_state(results)
+
+        mock_patch.assert_called_once_with(mock.ANY, pod_name="pod_name", namespace="default")
+
+    def test_callback_pods_are_not_adopted(self, executor, listed_callback_pod, mocker):
+        kube_client = mocker.create_autospec(CoreV1Api, instance=True)
+
+        executor.adopt_launched_task(kube_client, listed_callback_pod, {})
+
+        kube_client.patch_namespaced_pod.assert_not_called()
+        assert not executor.running
+
+    @pytest.mark.db_test
+    def test_completed_callback_pods_are_reported_and_cleaned_up(self, executor, listed_callback_pod, mocker):
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=[listed_callback_pod])
+        mocker.patch.object(executor, "_alive_other_scheduler_job_ids", autospec=True, return_value=set())
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+
+        executor._adopt_completed_pods(mocker.create_autospec(CoreV1Api, instance=True))
+        result = executor.completed[("default", "callback-pod")]
+        executor._change_state(result)
+
+        assert result.key == self.key
+        assert executor.event_buffer[self.key][0] == CallbackState.SUCCESS
+        assert not executor.running
+        executor.kube_scheduler.delete_pod.assert_called_once_with(
+            pod_name="callback-pod", namespace="default"
+        )
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="ExecuteCallback requires Airflow 3.3+")
+class TestKubernetesCallbackPods:
+    @pytest.fixture
+    def key(self):
+        return CallbackKey(id=CALLBACK_ID)
+
+    @pytest.fixture
+    def kube_config(self):
+        # Attributes KubeConfig sets in __init__, with their defaults, are not on the class the spec reads.
+        return mock.MagicMock(
+            spec=KubeConfig, worker_pod_pending_fatal_container_state_reasons=[], kube_client_request_args={}
+        )
+
+    @pytest.mark.parametrize(
+        ("job_image", "config_image", "expected_image"),
+        [
+            pytest.param(None, None, "busybox", id="template-image"),
+            pytest.param(None, "configured-image", "configured-image", id="configured-image"),
+            pytest.param("coordinator-image", "configured-image", "coordinator-image", id="job-image"),
+        ],
+    )
+    def test_build_pod_request(
+        self,
+        kubernetes_scheduler_factory,
+        callback_workload,
+        key,
+        data_file,
+        job_image,
+        config_image,
+        expected_image,
+    ):
+        scheduler = kubernetes_scheduler_factory()
+        scheduler.kube_config.kube_image = config_image
+        template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
+        job = KubernetesJob(key, [callback_workload], None, template_file, job_image)
+
+        pod = scheduler._build_pod_request(job)
+
+        assert pod.metadata.annotations == {"callback_id": CALLBACK_ID}
+        assert pod.metadata.labels["airflow-workload-type"] == "callback"
+        assert pod.metadata.name.startswith("callback-")
+        assert pod.spec.containers[0].image == expected_image
+        assert pod.spec.containers[0].args == pod_generator.workload_to_command_args(callback_workload)
+
+    def test_process_watcher_task(self, kubernetes_scheduler_factory, key):
+        scheduler = kubernetes_scheduler_factory()
+        watch = KubernetesWatch("pod", "default", None, {"callback_id": CALLBACK_ID}, "1", None)
+
+        scheduler.process_watcher_task(watch)
+
+        result = scheduler.result_queue.get_nowait()
+        assert result.key == key
+        assert result.state is None
+
+    @pytest.mark.parametrize(
+        ("phase", "reason", "event_type", "deletion_timestamp"),
+        [
+            pytest.param("Failed", None, "MODIFIED", None, id="failed"),
+            pytest.param("Pending", "ProviderFailed", "MODIFIED", None, id="provider-failed"),
+            pytest.param("Running", None, "DELETED", datetime(2026, 1, 1), id="deleted-while-running"),
+        ],
+    )
+    def test_watcher_reports_failed_callback(
+        self, mocker, kube_config, phase, reason, event_type, deletion_timestamp
+    ):
+        watcher_queue = mocker.create_autospec(Queue, instance=True)
+        watcher = KubernetesJobWatcher("airflow", watcher_queue, "0", "123", kube_config)
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="callback-pod",
+                namespace="airflow",
+                annotations={"callback_id": CALLBACK_ID},
+                resource_version="1",
+                labels={},
+                deletion_timestamp=deletion_timestamp,
+            ),
+            status=k8s.V1PodStatus(phase=phase, reason=reason),
+        )
+        event = {"type": event_type, "object": pod, "raw_object": {}}
+
+        watcher.process_status("callback-pod", "airflow", phase, {"callback_id": CALLBACK_ID}, "1", event)
+
+        watch = watcher.watcher_queue.put.call_args.args[0]
+        assert watch.state == CallbackState.FAILED
+        assert watch.annotations == {"callback_id": CALLBACK_ID}
+
+    @pytest.mark.parametrize("phase", ["Succeeded", "Failed"])
+    def test_watcher_forwards_only_callback_annotations(self, mocker, kube_config, phase):
+        watcher = KubernetesJobWatcher("airflow", Queue(), "0", "123", kube_config)
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="callback-pod",
+                namespace="airflow",
+                annotations={"callback_id": CALLBACK_ID},
+                resource_version="1",
+                labels={},
+            ),
+            status=k8s.V1PodStatus(phase=phase),
+        )
+        mocker.patch.object(
+            watcher, "_pod_events", autospec=True, return_value=[{"type": "MODIFIED", "object": pod}]
+        )
+
+        watcher._run(mocker.create_autospec(CoreV1Api), "0", "123", watcher.kube_config)
+
+        assert watcher.watcher_queue.get_nowait().annotations == {"callback_id": CALLBACK_ID}

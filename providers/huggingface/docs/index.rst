@@ -52,7 +52,7 @@ Install into an Airflow environment with Python 3.11 through 3.14:
    pip install apache-airflow-providers-huggingface
 
 The provider requires ``apache-airflow>=3.0,<4``,
-``apache-airflow-providers-common-compat>=1.8.0``, ``datasets>=5.0.0``, and
+``apache-airflow-providers-common-compat>=1.23.0``, ``datasets>=5.0.0``, and
 ``huggingface-hub>=0.24``. For ``s3://`` and ``gs://`` artifacts, install the
 corresponding storage provider and filesystem dependency. Select
 the matching Airflow connection in the URI's user-info section, for example
@@ -95,6 +95,7 @@ Guides
     :caption: System tests
 
     System Tests <_api/tests/system/huggingface/index>
+    System Tests Dashboard <https://apache-airflow-huggingface.github.io/hf-airflow-system-tests/>
 
 The system-test DAGs under ``tests/system/huggingface/`` also serve as runnable
 examples and are collected with pytest through Airflow's ``get_test_run(dag)``
@@ -125,7 +126,7 @@ apache-airflow-providers-huggingface package
 
 Load, transform, and publish Hugging Face Datasets.
 
-Release: 0.1.0
+Release: 0.1.1
 
 Provider package
 ----------------
@@ -149,7 +150,7 @@ The minimum Apache Airflow version supported by this provider distribution is ``
 PIP package                                 Version required
 ==========================================  ==================
 ``apache-airflow``                          ``>=3.0,<4``
-``apache-airflow-providers-common-compat``  ``>=1.8.0``
+``apache-airflow-providers-common-compat``  ``>=1.23.0``
 ``datasets``                                ``>=5.0.0``
 ``dill``                                    ``>=0.3.8``
 ``huggingface-hub``                         ``>=0.24``
@@ -162,5 +163,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-huggingface 0.1.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.0.tar.gz.sha512>`__)
-* `The apache-airflow-providers-huggingface 0.1.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.0-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-huggingface 0.1.1 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.1.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.1.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.1.tar.gz.sha512>`__)
+* `The apache-airflow-providers-huggingface 0.1.1 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.1-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.1-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.1-py3-none-any.whl.sha512>`__)
