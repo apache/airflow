@@ -46,7 +46,7 @@ bind core interfaces and apply to every language SDK, not just the Java SDK.
 - [ADR-0018](0018-task-execution-context-across-lang-sdks.md): task execution context across Lang SDKs — one read-only `ti` with a nested `dagRun`, every value stored once.
 - [ADR-0021](0021-retry-policies-across-lang-sdks.md): retry policies across Lang SDKs, evaluated by the runtime, with Python policies run in the Python sidecar.
 - [ADR-0022](0022-callback-routing-across-lang-sdks.md): callback routing across Lang SDKs: a Dag-level `executor`, `callback_queue` and `callback_executor`, and a queue and executor per Python reference and deadline callback.
-- [ADR-0029](0029-resumable-jobs-across-lang-sdks.md): resumable jobs across Lang SDKs: a helper stores the external job ID in the task state store so a retry reconnects to the job.
+- [ADR-0030](0030-resumable-jobs-across-lang-sdks.md): resumable jobs across Lang SDKs: a helper stores the external job ID in the task state store so a retry reconnects to the job.
 
 Decisions specific to a single SDK stay next to that SDK — for example, the Go SDK's bundle-format
 decisions live in [`go-sdk/adr/`](../../../go-sdk/adr). Java-SDK-only interface-design decisions —
