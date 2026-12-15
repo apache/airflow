@@ -29,6 +29,15 @@ from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.utils.helpers import merge_dicts
 
 
+def _quote_odbc_value(value: str) -> str:
+    # A value already in braces was quoted by hand; keep it as it is.
+    if value.startswith("{") and value.endswith("}"):
+        return value
+    if ";" in value or "}" in value or value.startswith("{"):
+        return "{" + value.replace("}", "}}") + "}"
+    return value
+
+
 class OdbcHook(DbApiHook):
     """
     Interact with odbc data sources using pyodbc.
@@ -145,9 +154,9 @@ class OdbcHook(DbApiHook):
             if database:
                 conn_str += f"DATABASE={database};"
             if self.connection.login:
-                conn_str += f"UID={self.connection.login};"
+                conn_str += f"UID={_quote_odbc_value(self.connection.login)};"
             if self.connection.password:
-                conn_str += f"PWD={self.connection.password};"
+                conn_str += f"PWD={_quote_odbc_value(self.connection.password)};"
             if self.connection.port:
                 conn_str += f"PORT={self.connection.port};"
 
