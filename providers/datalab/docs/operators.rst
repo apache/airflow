@@ -131,14 +131,20 @@ Waiting
 """""""
 
 By default an operator waits on the worker, checking the job every ``poll_interval`` seconds (5).
-``wait_timeout`` (one day) sets how many checks it makes, ``wait_timeout / poll_interval``, so the
-time the checks themselves take comes on top of it. Set the task's ``execution_timeout`` when you
-need a hard limit on the whole task.
+``wait_timeout`` (one day) limits the time spent waiting between checks, not the checks
+themselves: the time each check takes comes on top of it, and the last check runs once
+``wait_timeout`` has passed. A job that any check finds finished, including that last one, is
+used rather than timed out. The document operators round ``wait_timeout`` up to a multiple of
+``poll_interval``, because the SDK counts the wait in checks: with ``wait_timeout=10`` and
+``poll_interval=4`` they wait 12 seconds, the pipeline operator 10. Set the task's
+``execution_timeout`` when you need a hard limit on the whole task.
 
 With ``deferrable=True``, the task hands the wait to the triggerer and frees its worker slot. The
 trigger only checks the job's status; when the job finishes, the task resumes on a worker and
-downloads the result once. The trigger stops waiting after ``wait_timeout``, even when
-``poll_interval`` is longer, and the task handles the timeout as it does on a worker. Airflow's own
+downloads the result once. The trigger measures ``wait_timeout`` from when the task defers,
+time spent in checks included. It checks once more at that deadline, even when ``poll_interval``
+is longer, and uses a job that check finds finished; otherwise the task handles the timeout as it
+does on a worker. Airflow's own
 deferral timeout is set an hour later, as a backstop for a triggerer that can't finish the wait;
 if it fires, the task fails the same way. ``deferrable`` defaults to the
 ``[operators] default_deferrable`` option.
