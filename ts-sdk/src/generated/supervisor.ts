@@ -303,6 +303,9 @@ export type NeedsMappedLength = boolean | null;
  * The execution_timeout in seconds set on a task a language SDK runs, from its serialized Dag. Unset when the task sets none. Zero means no timeout and a negative value has already elapsed, as for a Python task. A Python task runs its own timer in the task runner instead, and gets no value here.
  */
 export type ExecutionTimeout = number | null;
+export type Inlets = AssetProfile[];
+export type Outlets = AssetProfile[];
+export type ScheduleAssets = AssetProfile[];
 export type TaskParams = {
   [k: string]: TaskParam;
 } | null;
@@ -1248,6 +1251,7 @@ export interface TIRunContext {
   arg_bindings?: ArgBindings;
   needs_mapped_length?: NeedsMappedLength;
   execution_timeout?: ExecutionTimeout;
+  task_assets?: TaskAssets | null;
   params?: TaskParams;
   returns_dag_result?: ReturnsDagResult;
   multi_team?: MultiTeam;
@@ -1337,6 +1341,17 @@ export interface GroupArg {
  */
 export interface KwargsArgBinding {
   kind: Kind5;
+}
+/**
+ * The assets a task of a Lang SDK Dag declares, and the assets its Dag is scheduled on.
+ *
+ * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
+ * via the `definition` "TaskAssets".
+ */
+export interface TaskAssets {
+  inlets?: Inlets;
+  outlets?: Outlets;
+  schedule_assets?: ScheduleAssets;
 }
 /**
  * One param of a stub task, as its serialized Dag stores it.

@@ -48,8 +48,10 @@ from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.sdk._shared.secrets_masker import mask_secret, reset_secrets_masker
 from airflow.sdk.api.client import Client, ServerResponseError, TaskInstanceOperations
 from airflow.sdk.api.datamodels._generated import (
+    AssetProfile,
     BundleInfo,
     TaskArgBinding,
+    TaskAssets,
     TaskInstance,
     TaskInstanceState,
     TaskParam,
@@ -1698,6 +1700,67 @@ class TestPopenActivitySubprocessParams:
         assert prepared is not None
         assert prepared.params == params
         mock_kill.assert_not_called()
+
+
+class TestWarnOfUnsentAssetEvents:
+    """A task with outlets on a runtime that never learns them succeeds without its asset events."""
+
+    OUTLETS = TaskAssets(
+        outlets=[
+            AssetProfile(name="orders", uri="s3://shop/orders", type="Asset"),
+            AssetProfile(uri="s3://shop/stock", type="AssetUriRef"),
+        ]
+    )
+    INLETS = TaskAssets(inlets=[AssetProfile(name="orders", type="AssetNameRef")], outlets=[])
+
+    @pytest.fixture
+    def proc(self):
+        proc = _PopenActivitySubprocess(
+            process_log=MagicMock(spec=structlog.typing.FilteringBoundLogger),
+            id=uuid7(),
+            pid=12345,
+            stdin=MagicMock(spec=socket.socket),
+            process=MagicMock(spec=ProcessTracker),
+            client=MagicMock(spec=Client),
+            comm_server=MagicMock(spec=socket.socket),
+            logs_server=MagicMock(spec=socket.socket),
+        )
+        yield proc
+        proc.selector.close()
+
+    @pytest.mark.parametrize("schema_version", ["2026-10-30", "2026-12-01"])
+    def test_a_runtime_from_before_task_assets_gets_a_warning_and_runs(
+        self, proc, make_ti_context, schema_version
+    ):
+        proc._subprocess_schema_version = schema_version
+        ti_context = make_ti_context().model_copy(update={"task_assets": self.OUTLETS})
+
+        prepared = proc._prepare_ti_context(_make_ti(), ti_context)
+
+        assert prepared is not None
+        proc.process_log.warning.assert_called_once()
+        assert "Rebuild the bundle" in proc.process_log.warning.call_args.args[0]
+        assert proc.process_log.warning.call_args.kwargs == {
+            "outlets": ["orders", "s3://shop/stock"],
+            "schema_version": schema_version,
+        }
+
+    @pytest.mark.parametrize(
+        ("schema_version", "task_assets"),
+        [
+            pytest.param(None, OUTLETS, id="head"),
+            pytest.param("2027-02-28", OUTLETS, id="the version that adds the field"),
+            pytest.param("2026-12-01", INLETS, id="no outlets"),
+            pytest.param("2026-12-01", None, id="no assets sent"),
+        ],
+    )
+    def test_no_other_task_gets_a_warning(self, proc, make_ti_context, schema_version, task_assets):
+        proc._subprocess_schema_version = schema_version
+        ti_context = make_ti_context().model_copy(update={"task_assets": task_assets})
+
+        assert proc._prepare_ti_context(_make_ti(), ti_context) is not None
+
+        proc.process_log.warning.assert_not_called()
 
 
 class _RefXCom(BaseXCom):
