@@ -41,7 +41,7 @@ import subprocess
 import time
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, TypeAlias, TypeVar, cast
 
 import attrs
 import psutil
@@ -50,6 +50,7 @@ import structlog
 from airflow.dag_processing.bundles.base import BundleVersionLock  # noqa: SDK002
 from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk._shared.secrets_masker import redact
+from airflow.sdk._shared.state import AssetScope
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskArgBinding, TaskInstanceState
 from airflow.sdk.bases.xcom import (
@@ -72,6 +73,13 @@ from airflow.sdk.coordinators._sidecar.client import SidecarClient
 from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.jobs.assets import NormalizeAssetUriCall
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs, should_resolve_mapped_bindings
+from airflow.sdk.coordinators._sidecar.jobs.state_store import (
+    ClearAssetStateStore,
+    DeleteAssetStateStore,
+    DeserializeAssetStateStoreFromRef,
+    SerializeAssetStateStoreToRef,
+    uses_state_store_backend,
+)
 from airflow.sdk.coordinators._sidecar.jobs.xcom import (
     LoadManyXCom,
     LoadXCom,
@@ -91,8 +99,15 @@ from airflow.sdk.exceptions import (
 from airflow.sdk.execution_time.bundles import get_bundle_importer_registry, initialize_pinned_bundle
 from airflow.sdk.execution_time.comms import (
     ArgBindingsFailed,
+    AssetStateStoreResult,
+    ClearAssetStateStoreByName,
+    ClearAssetStateStoreByUri,
+    DeleteAssetStateStoreByName,
+    DeleteAssetStateStoreByUri,
     DeleteXCom,
     ErrorResponse,
+    GetAssetStateStoreByName,
+    GetAssetStateStoreByUri,
     GetXCom,
     GetXComSequenceItem,
     GetXComSequenceSlice,
@@ -100,6 +115,8 @@ from airflow.sdk.execution_time.comms import (
     NormalizedAssetUris,
     ResolveArgBindings,
     RetryTask,
+    SetAssetStateStoreByName,
+    SetAssetStateStoreByUri,
     SetXCom,
     StartupDetails,
     SucceedTask,
@@ -108,7 +125,12 @@ from airflow.sdk.execution_time.comms import (
     XComSequenceIndexResult,
     XComSequenceSliceResult,
 )
-from airflow.sdk.execution_time.context import _json_size_exceeds
+from airflow.sdk.execution_time.context import (
+    _json_size_exceeds,
+    _unwrap_external_ref,
+    _validate_state_store_value,
+    _wrap_external_ref,
+)
 from airflow.sdk.execution_time.coordinator import BaseCoordinator, TaskLaunchError
 from airflow.sdk.execution_time.request_handlers import (
     handle_delete_xcom,
@@ -156,6 +178,17 @@ log: FilteringBoundLogger = structlog.get_logger(logger_name="coordinators.subpr
 _SIDECAR_CALL_TIMEOUT = 60.0
 # The default ``xcom_key`` of ``BaseOperatorLink`` starts with this prefix.
 _EXTRA_LINK_XCOM_KEY_PREFIX = "_link_"
+
+_AssetStateStoreByName: TypeAlias = (
+    GetAssetStateStoreByName
+    | SetAssetStateStoreByName
+    | DeleteAssetStateStoreByName
+    | ClearAssetStateStoreByName
+)
+_AssetStateStoreByUri: TypeAlias = (
+    GetAssetStateStoreByUri | SetAssetStateStoreByUri | DeleteAssetStateStoreByUri | ClearAssetStateStoreByUri
+)
+_AssetStateStoreRequest: TypeAlias = _AssetStateStoreByName | _AssetStateStoreByUri
 
 
 class _TaskStoppedError(Exception):
@@ -924,16 +957,19 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     def _handle_set_task_state_store(
         self, msg: SetTaskStateStore, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
+        self._warn_if_state_oversized("Task", msg.key, msg.value)
+        return super()._handle_set_task_state_store(msg, log, req_id)
+
+    def _warn_if_state_oversized(self, kind: str, key: str, value: JsonValue) -> None:
         # A Python task warns in its own setter; a language SDK runtime cannot compute the size
         # json.dumps gives, so the supervisor warns for it in the task log.
         if (limit := conf.getint("state_store", "max_value_storage_bytes")) > 0:
-            if _json_size_exceeds(msg.value, limit):
+            if _json_size_exceeds(value, limit):
                 self.process_log.warning(
-                    "Task store value exceeds configured max_value_storage_bytes",
-                    key=msg.key,
+                    f"{kind} store value exceeds configured max_value_storage_bytes",
+                    key=key,
                     max_value_storage_bytes=limit,
                 )
-        return super()._handle_set_task_state_store(msg, log, req_id)
 
     def _monitor_subprocess(self):
         try:
@@ -1153,6 +1189,89 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             req_id,
         )
 
+    def _request_asset_state_store(
+        self, msg: _AssetStateStoreRequest, log: FilteringBoundLogger, req_id: int
+    ) -> RequestResult:
+        """Make the Execution API call of ``msg`` with the handler that a Python task's supervisor has for it."""
+        return cast("RequestResult", super()._request_handlers[type(msg)](self, msg, log, req_id))
+
+    def _handle_get_asset_state_store(
+        self,
+        msg: GetAssetStateStoreByName | GetAssetStateStoreByUri,
+        log: FilteringBoundLogger,
+        req_id: int,
+    ) -> RequestResult | ResponseSent:
+        """Read an asset state value, and have the Python sidecar resolve it when it is a reference."""
+        result, dump_opts = self._request_asset_state_store(msg, log, req_id)
+        if (
+            isinstance(result, AssetStateStoreResult)
+            and uses_state_store_backend()
+            and (ref := _unwrap_external_ref(result.value)) is not None
+        ):
+            return self._call_sidecar(
+                DeserializeAssetStateStoreFromRef(stored=ref),
+                lambda loaded: (AssetStateStoreResult(value=loaded.value), dump_opts),
+                req_id,
+            )
+        return result, dump_opts
+
+    def _handle_set_asset_state_store(
+        self,
+        msg: SetAssetStateStoreByName | SetAssetStateStoreByUri,
+        log: FilteringBoundLogger,
+        req_id: int,
+    ) -> RequestResult | ResponseSent:
+        """Store an asset state value, or the reference that the Python sidecar gets for it from the backend."""
+        try:
+            _validate_state_store_value(msg.value)
+        except ValueError as e:
+            self.send_msg(None, request_id=req_id, error=_build_request_error(e, ErrorType.GENERIC_ERROR))
+            return ResponseSent.ALREADY_SENT
+
+        def store(ref: str | None) -> RequestResult:
+            stored = msg.value if ref is None else _wrap_external_ref(ref)
+            self._warn_if_state_oversized("Asset", msg.key, stored)
+            return self._request_asset_state_store(msg.model_copy(update={"value": stored}), log, req_id)
+
+        if not uses_state_store_backend():
+            return store(None)
+        return self._call_sidecar(
+            SerializeAssetStateStoreToRef(value=msg.value, key=msg.key, scope=_get_asset_scope(msg)),
+            lambda reply: store(reply.ref),
+            req_id,
+        )
+
+    def _handle_delete_asset_state_store(
+        self,
+        msg: DeleteAssetStateStoreByName | DeleteAssetStateStoreByUri,
+        log: FilteringBoundLogger,
+        req_id: int,
+    ) -> RequestResult | ResponseSent:
+        """
+        Delete an asset state key, then have the Python sidecar delete it from the backend.
+
+        The database goes first, as in ``AssetStateStoreAccessor.delete``. If the backend fails after that, the
+        reference is gone, and the next write to the key overwrites the object that is left.
+        """
+        result = self._request_asset_state_store(msg, log, req_id)
+        if not uses_state_store_backend():
+            return result
+        return self._call_sidecar(
+            DeleteAssetStateStore(scope=_get_asset_scope(msg), key=msg.key), lambda _: result, req_id
+        )
+
+    def _handle_clear_asset_state_store(
+        self,
+        msg: ClearAssetStateStoreByName | ClearAssetStateStoreByUri,
+        log: FilteringBoundLogger,
+        req_id: int,
+    ) -> RequestResult | ResponseSent:
+        """Clear the asset state keys, then have the Python sidecar clear them from the backend."""
+        result = self._request_asset_state_store(msg, log, req_id)
+        if not uses_state_store_backend():
+            return result
+        return self._call_sidecar(ClearAssetStateStore(scope=_get_asset_scope(msg)), lambda _: result, req_id)
+
     def _handle_get_xcom(
         self, msg: GetXCom, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult | ResponseSent:
@@ -1239,12 +1358,20 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         **ActivitySubprocess._request_handlers,
         **dict(
             [
+                register_request_method(ClearAssetStateStoreByName, _handle_clear_asset_state_store),
+                register_request_method(ClearAssetStateStoreByUri, _handle_clear_asset_state_store),
+                register_request_method(DeleteAssetStateStoreByName, _handle_delete_asset_state_store),
+                register_request_method(DeleteAssetStateStoreByUri, _handle_delete_asset_state_store),
                 register_request_method(DeleteXCom, _handle_delete_xcom),
+                register_request_method(GetAssetStateStoreByName, _handle_get_asset_state_store),
+                register_request_method(GetAssetStateStoreByUri, _handle_get_asset_state_store),
                 register_request_method(GetXCom, _handle_get_xcom),
                 register_request_method(ResolveArgBindings, _handle_resolve_arg_bindings),
                 register_request_method(GetXComSequenceItem, _handle_get_xcom_sequence_item),
                 register_request_method(GetXComSequenceSlice, _handle_get_xcom_sequence_slice),
                 register_request_method(NormalizeAssetUris, _handle_normalize_asset_uris),
+                register_request_method(SetAssetStateStoreByName, _handle_set_asset_state_store),
+                register_request_method(SetAssetStateStoreByUri, _handle_set_asset_state_store),
                 register_request_method(SetXCom, _handle_set_xcom),
                 register_request_method(SucceedTask, _handle_finished_task),
             ]
@@ -1259,6 +1386,13 @@ def _measure_map_length(value: JsonValue) -> int | Exception:
     if not is_mappable_value(value):
         return UnmappableXComTypePushed(value)
     return len(value)
+
+
+def _get_asset_scope(msg: _AssetStateStoreRequest) -> AssetScope:
+    """Return the scope of the asset that ``msg`` addresses, by name or by URI as the runtime did."""
+    if isinstance(msg, _AssetStateStoreByName):
+        return AssetScope(name=msg.name)
+    return AssetScope(uri=msg.uri)
 
 
 def _build_request_error(exc: Exception, error_code: ErrorType) -> ErrorResponse:
