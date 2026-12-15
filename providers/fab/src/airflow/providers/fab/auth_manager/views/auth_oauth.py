@@ -46,7 +46,7 @@ class CustomAuthOAuthView(EndSessionOnLogoutMixin, AuthOAuthView):
         Already-authenticated users are redirected to ``next`` instead of the index page.
 
         When the proxy sets ``X-Forwarded-Proto``, honor it here so the generated
-        redirect URI matches the external scheme regardless of ProxyFix config.
+        redirect URI matches the external scheme regardless of ``ProxyFix`` config.
 
         Args:
             provider: OAuth provider name (e.g., 'azure', 'google', 'github')
