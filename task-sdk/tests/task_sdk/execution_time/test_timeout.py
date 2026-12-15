@@ -149,10 +149,17 @@ class TestTimeoutPosix:
         assert len(get_timeout_lines(captured_logs)) == 1
 
     @requires_sigalrm
-    def test_timeout_is_raised_even_when_logging_it_fails(self):
+    @pytest.mark.parametrize(
+        "log_error",
+        [
+            pytest.param(BrokenPipeError("supervisor socket closed"), id="broken_pipe"),
+            pytest.param(OSError("write failed"), id="os_error"),
+        ],
+    )
+    def test_timeout_is_raised_even_when_logging_it_fails(self, log_error):
         tp = TimeoutPosix(seconds=60, error_message="boom")
         tp.log = mock.MagicMock(spec=FilteringBoundLogger)
-        tp.log.error.side_effect = BrokenPipeError("supervisor pipe closed")
+        tp.log.error.side_effect = log_error
 
         with pytest.raises(AirflowTaskTimeout, match="boom"), tp:
             signal.raise_signal(signal.SIGALRM)
