@@ -582,9 +582,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         how ``SandboxToolset(attach_to="{{ ti.xcom_pull('provision') }}")``
         receives the sandbox an upstream task created. Each task instance renders
         its own copy and logs the rendered toolset id; the toolset object in the
-        Dag file is not modified. Derive the connection ID from values the Dag
-        controls rather than ``params`` or ``dag_run.conf``, which whoever triggers
-        the Dag controls.
+        Dag file is not modified. ``SQLToolset.hook_params`` is templated the same
+        way and is part of that toolset's id. Derive the connection ID and
+        ``hook_params`` from values the Dag controls rather than ``params`` or
+        ``dag_run.conf``, which whoever triggers the Dag controls.
     :param capabilities: pydantic-ai capabilities for the agent, e.g.
         ``[Thinking(effort="high"), WebSearch()]``. A capability bundles tools,
         instructions, model settings and lifecycle hooks; pydantic-ai wraps their
