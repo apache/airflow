@@ -1368,6 +1368,18 @@ class AsyncPodManager(LoggingMixin):
         """
         return [container_spec.name for container_spec in pod.spec.init_containers or []]
 
+    def get_restartable_init_container_names(self, pod: V1Pod) -> set[str]:
+        """
+        Return names of init containers that are native sidecars (``restartPolicy: Always``).
+
+        :meta private:
+        """
+        return {
+            container_spec.name
+            for container_spec in pod.spec.init_containers or []
+            if getattr(container_spec, "restart_policy", None) == "Always"
+        }
+
     async def fetch_requested_init_container_logs(
         self,
         pod: V1Pod,
@@ -1412,12 +1424,17 @@ class AsyncPodManager(LoggingMixin):
     async def _stream_init_container_logs_until_completion(
         self, pod: V1Pod, container_name: str, poll_interval: float
     ) -> None:
+        # A native sidecar runs for the pod's whole life, so waiting for it to terminate would block
+        # the trigger from ever reaching the base container.
+        is_sidecar = container_name in self.get_restartable_init_container_names(pod)
         since_time = None
         while True:
             remote_pod = await self.read_pod(pod)
             since_time = await self.fetch_container_logs_before_current_sec(
                 remote_pod, container_name=container_name, since_time=since_time
             )
+            if is_sidecar:
+                return
             # container_is_terminated() only inspects pod.status.container_statuses, which
             # never includes init containers; get_container_status() checks both.
             container_status = get_container_status(remote_pod, container_name)

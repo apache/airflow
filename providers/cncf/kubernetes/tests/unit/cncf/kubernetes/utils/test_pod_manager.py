@@ -2173,6 +2173,44 @@ class TestAsyncPodManager:
 
         assert [call.args[1] for call in stream.await_args_list] == ["init-a"]
 
+    def test_get_restartable_init_container_names_returns_only_native_sidecars(self):
+        regular, sidecar, other_policy = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
+        regular.name, regular.restart_policy = "init-regular", None
+        sidecar.name, sidecar.restart_policy = "init-sidecar", "Always"
+        other_policy.name, other_policy.restart_policy = "init-other", "Never"
+        pod = mock.MagicMock()
+        pod.spec.init_containers = [regular, sidecar, other_policy]
+
+        assert self.async_pod_manager.get_restartable_init_container_names(pod) == {"init-sidecar"}
+
+    @pytest.mark.asyncio
+    async def test_stream_init_container_logs_does_not_wait_for_restartable_sidecar(self):
+        sidecar = mock.MagicMock()
+        sidecar.name, sidecar.restart_policy = "init-sidecar", "Always"
+        pod = mock.MagicMock()
+        pod.spec.init_containers = [sidecar]
+
+        running_status = mock.MagicMock()
+        running_status.name = "init-sidecar"
+        running_status.state.terminated = None
+        running_pod = mock.MagicMock()
+        running_pod.status.container_statuses = None
+        running_pod.status.init_container_statuses = [running_status]
+        self.mock_async_hook.get_pod = mock.AsyncMock(return_value=running_pod)
+
+        with (
+            mock.patch.object(
+                self.async_pod_manager, "fetch_container_logs_before_current_sec", new=mock.AsyncMock()
+            ) as mock_fetch,
+            mock.patch(
+                "airflow.providers.cncf.kubernetes.utils.pod_manager.asyncio.sleep", new=mock.AsyncMock()
+            ) as mock_sleep,
+        ):
+            await self.async_pod_manager._stream_init_container_logs_until_completion(pod, "init-sidecar", 1)
+
+        mock_fetch.assert_awaited_once()
+        mock_sleep.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_stream_init_container_logs_until_completion_polls_until_terminated(self):
         """Regression guard: init container completion must be detected via
