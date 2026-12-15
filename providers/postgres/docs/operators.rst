@@ -219,6 +219,11 @@ creating an intermediate file.
 
 This method requires psycopg 3 and SQLAlchemy 2.x.
 
+For large streaming transfers, psycopg 3.3.9 or later is recommended.
+Earlier versions may accumulate libpq output buffers when the
+destination consumes COPY data more slowly than the source produces it,
+potentially increasing worker memory usage.
+
 .. code-block:: python
 
     from airflow.providers.postgres.hooks.postgres import PostgresHook
@@ -232,6 +237,18 @@ This method requires psycopg 3 and SQLAlchemy 2.x.
         "public.events_staging",
     )
 
+Use ``target_fields`` to specify destination columns when the
+destination table contains additional columns populated by defaults.
+
+.. code-block:: python
+
+    source.copy_to(
+        destination,
+        "SELECT id, payload FROM events",
+        "public.events_staging",
+        target_fields=["id", "payload"],
+    )
+
 The destination table must already exist, and its column order and
 data types must be compatible with the source query.
 
@@ -239,20 +256,3 @@ The destination COPY is transactional. The caller is responsible for
 staging, retry idempotency, and finalization. This method does not
 provide a distributed transaction. Only trusted, read-only source
 queries should be supplied.
-
-
-PostgreSQL hook streaming COPY
-------------------------------
-
-The PostgreSQL provider also supports native streaming transfers through
-:class:`~airflow.providers.postgres.hooks.postgres.PostgresHook`.
-
-The ``PostgresHook.copy_to()`` method streams query results between PostgreSQL
-connections using psycopg 3 without creating intermediate files or loading
-the full result into memory.
-
-Use ``target_fields`` to specify destination columns when the destination
-table contains additional columns populated by defaults.
-
-For a usage example and transaction limitations, see
-`Streaming data between PostgreSQL databases`_.
