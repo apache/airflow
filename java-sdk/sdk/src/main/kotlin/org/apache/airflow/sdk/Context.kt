@@ -119,9 +119,8 @@ data class DagRun(
    * of a map field stay as written.
    *
    * A value declared as `Object`, such as the values of a `Map<String, Object>`
-   * field, holds a `java.util` map or list for a JSON object or array, also in a
-   * bundle with `jackson-module-scala`, which would otherwise build Scala
-   * collections.
+   * field, holds a `java.util.Map` for a JSON object and a `java.util.List` for
+   * an array, whatever Jackson modules the bundle includes.
    *
    * Keys that match no field are ignored, because other tasks in the run may
    * read them. A field with no matching key keeps its default value. The conf

@@ -957,16 +957,20 @@ XComs are stored as JSON, so a value read with ``getXCom`` arrives as the matchi
      - object
      - ``Map<String, Object>``
 
-``setXCom`` and the task-state store encode other objects with Jackson and any Jackson module in the bundle, so Scala values need ``jackson-module-scala`` (Spark bundles already include it). An object with no properties to encode fails with ``IllegalArgumentException``. For details, see ``Client.setXCom`` in the `Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__.
+``setXCom`` and the task-state store encode other objects with Jackson and any Jackson module in the bundle. An object with no properties to encode fails with ``IllegalArgumentException``. For details, see ``Client.setXCom`` in the `Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__.
 
 A typed parameter receives the type it declares, so a ``double`` parameter accepts an integer and
 ``List<Double>`` holds ``Double`` elements. Use ``String`` rather than ``char``: a ``char`` parameter fails on a string
 longer than one character.
 
-A value declared as ``Object``, such as the values of a ``Map<String, Object>`` parameter or ``getConf`` field, holds a
-``java.util.Map`` for a JSON object and a ``java.util.List`` for an array. This holds in a bundle with
-``jackson-module-scala`` too, including for a value typed ``Any`` in Scala: a parameter or field gets a Scala
-collection only when it declares a Scala collection type.
+A value declared as ``Object``, such as the values of a ``Map<String, Object>`` parameter or ``getConf`` field, reads
+as a ``java.util.Map`` for a JSON object and a ``java.util.List`` for an array.
+
+.. note::
+
+   A Scala bundle needs ``jackson-module-scala`` to encode Scala values with ``setXCom`` or the task-state store.
+   Spark bundles already include it. A value typed ``Any`` still reads as a ``java.util`` map or list. To receive a
+   Scala collection, declare a Scala collection type.
 
 .. _java-sdk/build:
 
