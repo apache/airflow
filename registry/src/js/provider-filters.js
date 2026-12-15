@@ -32,7 +32,7 @@
   let currentCategory = 'all';
   let currentSearch = '';
   let debounceTimer;
-  const trackSearch = window.registrySearchTracker('registry-providers');
+  const trackSearch = window.createRegistrySearchTracker('registry-providers');
 
   // Kept in sync by hand with normalize() in search.js and
   // src/_data/providerKeywordMatch.js (this file and search.js are browser

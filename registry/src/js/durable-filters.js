@@ -33,7 +33,7 @@
 
   const state = { capability: 'all', provider: 'all', type: 'all', q: '' };
   let debounceTimer;
-  const trackSearch = window.registrySearchTracker('registry-durable');
+  const trackSearch = window.createRegistrySearchTracker('registry-durable');
 
   function matches(item) {
     const search = state.q.toLowerCase();

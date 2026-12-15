@@ -24,7 +24,7 @@
   let selectedIndex = 0;
   let currentResults = [];
   let searchId = 0;
-  const trackSearch = window.registrySearchTracker('registry');
+  const trackSearch = window.createRegistrySearchTracker('registry');
 
   // Type labels/icons loaded from types.json (injected via base.njk)
   const typeLabels = {};

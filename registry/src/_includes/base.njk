@@ -52,7 +52,7 @@
      visitor stops typing or leaves the page, so Matomo gets the query they
      settled on and not each prefix of it. #}
   <script>
-    window.registrySearchTracker = function(category) {
+    window.createRegistrySearchTracker = function(category) {
       let timer;
       let keyword = '';
       let resultCount = 0;
