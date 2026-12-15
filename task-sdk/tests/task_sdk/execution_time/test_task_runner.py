@@ -1813,6 +1813,74 @@ def test_sigterm_on_kill_failure_is_logged_not_raised(create_runtime_ti, mock_su
     log.exception.assert_called_once_with("Task on_kill raised")
 
 
+def test_sigterm_waits_for_in_flight_on_kill_before_exit(create_runtime_ti, mock_supervisor_comms):
+    """The run must not finish while a requested on_kill is still cleaning up.
+
+    A hook's on_kill can end what execute() waits on first and only then clean up
+    (SparkSubmitHook kills the spark-submit client, then deletes the driver pod), so
+    execute() fails while on_kill is mid-cleanup. The run waits for the in-flight
+    on_kill instead of returning (and the process exiting) ahead of it.
+    """
+    import signal
+
+    unblock_execute = threading.Event()
+    cleanup_done = threading.Event()
+
+    class SlowCleanupTask(BaseOperator):
+        def execute(self, context):
+            os.kill(os.getpid(), signal.SIGTERM)
+            # on_kill ends what execute() waits on, so execute() fails while on_kill
+            # is still in its cleanup step.
+            assert unblock_execute.wait(timeout=10)
+            raise AirflowException("execute's client died under it")
+
+        def on_kill(self):
+            unblock_execute.set()
+            time.sleep(0.5)
+            cleanup_done.set()
+
+    task = SlowCleanupTask(task_id="sigterm_slow_on_kill")
+    ti = create_runtime_ti(task=task)
+
+    state, _, _ = run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+
+    assert state == TaskInstanceState.FAILED
+    # Without the wait the run returns as soon as execute() fails, well before the
+    # cleanup step finishes.
+    assert cleanup_done.is_set()
+
+
+def test_sigterm_on_kill_requested_after_execute_finishes(create_runtime_ti, mock_supervisor_comms):
+    """A SIGTERM that lands after execute() but before the return still gets its on_kill."""
+    import signal
+
+    on_kill_ran = threading.Event()
+
+    class LateSigtermTask(BaseOperator):
+        def execute(self, context):
+            return "ok"
+
+        def on_kill(self):
+            on_kill_ran.set()
+
+    task = LateSigtermTask(task_id="sigterm_late_on_kill")
+    ti = create_runtime_ti(task=task)
+
+    original_handle_success = task_runner._handle_current_task_success
+
+    def _sigterm_then_handle_success(context, ti):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return original_handle_success(context, ti)
+
+    with mock.patch.object(
+        task_runner, "_handle_current_task_success", side_effect=_sigterm_then_handle_success
+    ):
+        state, _, _ = run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+
+    assert state == TaskInstanceState.SUCCESS
+    assert on_kill_ran.is_set()
+
+
 def test_exhausted_logs_about_retry_policy_decision(create_runtime_ti, mock_supervisor_comms):
     class _AlwaysFails(BaseOperator):
         def execute(self, context):
