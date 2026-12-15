@@ -47,6 +47,16 @@ func (suite *ConnectionTestSuite) TestGetURI_TableDriven() {
 				Host:   "localhost",
 			},
 		},
+		"type with underscores and upper case": {
+			conn: Connection{
+				Type: "Google_Cloud_Platform",
+				Host: "localhost",
+			},
+			expected: &url.URL{
+				Scheme: "google-cloud-platform",
+				Host:   "localhost",
+			},
+		},
 		"host contains scheme different from type": {
 			conn: Connection{
 				Type: "postgres",
