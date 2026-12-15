@@ -509,7 +509,8 @@ them and otherwise draws edges from unrelated tasks, so the tasks after the grou
 way. A loop body cannot hold a setup or a teardown, and registration throws on one. A setup or teardown can trigger a
 Dag run, as in Python: give ``setup`` or ``teardown`` a ``TriggerDagRun``, or return one from an ``@Airflow.Setup``
 or ``@Airflow.Teardown`` method. A condition or a switch cannot be a setup or a teardown. Mapped setup and teardown
-tasks are not supported. The SDK checks these rules; the Dag processor does not.
+tasks are not supported. The SDK checks these rules, and the Dag processor also checks the ``all_success``,
+``on_failure_fail_dagrun`` and loop body rules.
 
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~
