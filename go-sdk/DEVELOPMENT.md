@@ -33,6 +33,15 @@ just generate-models   # regenerate the coordinator-protocol models
 just generate-specs    # regenerate the Dag, task and task group specs
 ```
 
+## Newsfragments
+
+A pull request with a user-visible change to the SDK adds a newsfragment to
+`go-sdk/newsfragments/`, named `<PR number>.<type>.rst`; the release notes are
+built from them. How and when to add one is described in
+[Newsfragments](../contributing-docs/18_contribution_workflow.rst#newsfragments)
+in the Airflow contribution workflow, and it applies to the SDK as it does to
+Airflow core.
+
 ## How it works
 
 The bundle binary speaks the coordinator protocol when Airflow launches it with `--comm` and `--logs`.
@@ -198,13 +207,9 @@ Put the signed source package in the dist dev area as
 
 ### Building the release notes
 
-A pull request with a user-visible change to the SDK adds a newsfragment to
-`go-sdk/newsfragments/`, named `<PR number>.<type>.rst`. The types, and when a
-change deserves one, are the same as for
-[Airflow core](../contributing-docs/18_contribution_workflow.rst#newsfragments).
-
 Before tagging the first release candidate of a version, preview the notes
-towncrier builds from them:
+towncrier builds from the [newsfragments](#newsfragments) in
+`go-sdk/newsfragments/`:
 
 ```bash
 uv run --project devel-common towncrier build --draft --version <VERSION> \
