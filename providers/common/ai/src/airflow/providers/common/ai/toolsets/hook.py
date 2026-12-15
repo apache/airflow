@@ -253,8 +253,8 @@ class HookToolset(AirflowToolset):
             tool_name = f"{self._name_prefix}{method_name}"
 
             json_schema, encoded_params = _introspect_signature(method)
-            description = _extract_description(method)
             doc = inspect.getdoc(method) or ""
+            description = _extract_description(method, doc)
             if return_doc := _parse_return_doc(doc):
                 # Same shape pydantic-ai gives a function tool, so an agent mixing both sees one format.
                 description = (
@@ -489,9 +489,8 @@ def _introspect_signature(
     return schema, encoded_params
 
 
-def _extract_description(method: Callable[..., Any]) -> str:
-    """Return the first paragraph of a method's docstring."""
-    doc = inspect.getdoc(method)
+def _extract_description(method: Callable[..., Any], doc: str) -> str:
+    """Return the first paragraph of a method's docstring ``doc``, or its name when there is none."""
     if not doc:
         return method.__name__.replace("_", " ").capitalize()
 
@@ -512,8 +511,8 @@ def _extract_description(method: Callable[..., Any]) -> str:
 _SPHINX_PARAM_RE = re.compile(r"^(\s*):param\s+(\w+):(.*)$")
 _GOOGLE_ARGS_RE = re.compile(r"^\s{2,}(\w+)\s*(?:\(.+?\))?:\s*(.+)", re.MULTILINE)
 _SPHINX_FIELD_RE = re.compile(r"^\s*:(?:param|type|returns?|rtype|raises?|yields?)\b")
-# The tool result reaches the model through ``serialize_for_llm``: a string as is, anything else as JSON.
-_SERIALIZED_RETURN_NOTE = "(Sent back as text: a string as is, any other value as JSON.)"
+# The tool result reaches the model as text through ``serialize_for_llm``, whatever the method returns.
+_SERIALIZED_RETURN_NOTE = "(Sent back as text.)"
 _SPHINX_RETURN_RE = re.compile(r"^(\s*):returns?:(.*)$")
 _GOOGLE_RETURNS_RE = re.compile(r"^\s*Returns:\s*$")
 
@@ -562,7 +561,7 @@ def _parse_return_doc(docstring: str) -> str:
     """Parse the return description from a Sphinx ``:return:`` or Google ``Returns:`` section."""
     # Same rule as ``_parse_param_docs``: the description runs on through the lines indented
     # deeper than the field, so text after it at the docstring's own indentation is left out.
-    lines = inspect.cleandoc(docstring).splitlines()
+    lines = docstring.splitlines()
     for i, line in enumerate(lines):
         if match := _SPHINX_RETURN_RE.match(line):
             first, indent = match.group(2), len(match.group(1))

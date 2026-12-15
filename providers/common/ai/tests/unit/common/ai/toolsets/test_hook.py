@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import inspect
 import json
 import re
 import threading
@@ -754,7 +755,7 @@ class TestExtractDescription:
             Second paragraph with details.
             """
 
-        assert _extract_description(fn) == "First paragraph."
+        assert _extract_description(fn, inspect.getdoc(fn) or "") == "First paragraph."
 
     def test_multiline_first_paragraph(self):
         def fn():
@@ -764,13 +765,31 @@ class TestExtractDescription:
             Second paragraph.
             """
 
-        assert _extract_description(fn) == "First line of the first paragraph."
+        assert _extract_description(fn, inspect.getdoc(fn) or "") == "First line of the first paragraph."
 
     def test_no_docstring_uses_method_name(self):
         def some_method():
             pass
 
-        assert _extract_description(some_method) == "Some method"
+        assert _extract_description(some_method, inspect.getdoc(some_method) or "") == "Some method"
+
+    @pytest.mark.parametrize(
+        ("docstring", "expected"),
+        [
+            pytest.param(
+                ":class:`Foo` URI of the thing.\n\n:return: x",
+                ":class:`Foo` URI of the thing.",
+                id="rst_role",
+            ),
+            pytest.param(":param x: An x.\n:return: y", "Fn", id="field_first_falls_back_to_name"),
+        ],
+    )
+    def test_a_sphinx_field_ends_the_summary_but_a_role_does_not(self, docstring, expected):
+        def fn():
+            pass
+
+        fn.__doc__ = docstring
+        assert _extract_description(fn, inspect.getdoc(fn) or "") == expected
 
 
 class TestParseParamDocs:
@@ -1119,24 +1138,6 @@ class TestReturnDescription:
         description = self._get_description(Hook(), "read_key")
         assert description.startswith("<summary>Read a key.</summary>")
         assert description.count("the content") == 1
-
-    @pytest.mark.parametrize(
-        ("docstring", "expected"),
-        [
-            pytest.param(
-                ":class:`Foo` URI of the thing.\n\n:return: x",
-                ":class:`Foo` URI of the thing.",
-                id="rst_role",
-            ),
-            pytest.param(":param x: An x.\n:return: y", "Fn", id="field_first_falls_back_to_name"),
-        ],
-    )
-    def test_a_sphinx_field_ends_the_summary_but_a_role_does_not(self, docstring, expected):
-        def fn():
-            pass
-
-        fn.__doc__ = docstring
-        assert _extract_description(fn) == expected
 
     def test_an_override_without_a_docstring_keeps_the_parent_return_text(self):
         class Parent:
