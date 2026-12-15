@@ -18,22 +18,22 @@
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
+import tempfile
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
 
+from eval_harness import repo
 from eval_harness.exceptions import EvalSetupError
-
-SDK_PACKAGES = {
-    "claude": "@anthropic-ai/claude-agent-sdk",
-    "codex": "@openai/codex-sdk",
-}
-SUPPORTED_RUNTIMES = tuple(SDK_PACKAGES)
-
 
 # Codex prefix-truncates project docs past project_doc_max_bytes, and the 32,768-byte
 # default is already smaller than AGENTS.md — guidance appended at the end would be
 # invisible to every arm while the eval still recorded a hash as proof it ran.
 CODEX_PROJECT_DOC_MAX_BYTES = 1_048_576
+
 OUTPUT_FORMAT = {
     "type": "json_schema",
     "schema": {
@@ -52,12 +52,209 @@ OUTPUT_FORMAT = {
 }
 
 
+class Runtime(ABC):
+    """An agent that answers the cases as a promptfoo provider, apart from the user's own setup.
+
+    Each agent reads the user's settings, skills, instructions, MCP servers, memory and
+    past sessions from its own config folders. ``start`` creates one throwaway folder for
+    the eval, the runtime points its agent's config folders into it, and ``stop`` deletes
+    it with everything the agent wrote there. Only the user's login is carried over.
+    """
+
+    name: str
+    sdk_package: str
+    hook: str
+    default_model: str | None
+
+    def __init__(self) -> None:
+        self.root: Path | None = None
+
+    def start(self, sdk_modules: Path) -> None:
+        """Create the throwaway folder and the agent's config folders in it."""
+        # Under .build, not the system temp folder: Codex refuses to create its sandbox
+        # launcher alias under /tmp.
+        repo.BUILD_DIR.mkdir(parents=True, exist_ok=True)
+        self.root = Path(tempfile.mkdtemp(prefix=f"skill-eval-{self.name}-", dir=repo.BUILD_DIR))
+        self.prepare_config(self.root, sdk_modules)
+
+    def stop(self) -> None:
+        if self.root:
+            shutil.rmtree(self.root, ignore_errors=True)
+
+    def get_root(self) -> Path:
+        if self.root is None:
+            raise RuntimeError(f"{type(self).__name__}.start must run before providers are built")
+        return self.root
+
+    @abstractmethod
+    def prepare_config(self, root: Path, sdk_modules: Path) -> None: ...
+
+    @abstractmethod
+    def build_provider(
+        self,
+        label: str,
+        working_dir: Path,
+        model: str | None,
+        skill_name: str | None = None,
+        output_format: dict = OUTPUT_FORMAT,
+    ) -> dict: ...
+
+
+class ClaudeRuntime(Runtime):
+    """Claude through the Agent SDK, with a throwaway Claude config folder."""
+
+    name = "claude"
+    sdk_package = "@anthropic-ai/claude-agent-sdk"
+    hook = "run-skill-eval"
+    default_model: str | None = "claude-sonnet-4-6"
+
+    def prepare_config(self, root: Path, sdk_modules: Path) -> None:
+        (root / "claude-config").mkdir()
+
+    def build_provider(
+        self,
+        label: str,
+        working_dir: Path,
+        model: str | None,
+        skill_name: str | None = None,
+        output_format: dict = OUTPUT_FORMAT,
+    ) -> dict:
+        config: dict = {
+            "apiKeyRequired": False,
+            "working_dir": str(working_dir),
+            # The workspace's own AGENTS.md, skills and .claude/ settings, never the user's.
+            "setting_sources": ["project"],
+            # Without an explicit list promptfoo allows Read/Grep/Glob/LS on any path, so the
+            # agent could read the real checkout, other workspaces or past eval transcripts.
+            # With none listed, Claude Code still reads inside working_dir and denies the rest.
+            "custom_allowed_tools": [],
+            # The agent only needs to read. Claude Code would still auto-approve read-only
+            # shell commands (which can reach outside the workspace) and offer the editing tools.
+            "disallowed_tools": ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"],
+            # claude.ai connectors come with the login, not from the config folder.
+            "strict_mcp_config": True,
+            # Every call of the eval shares the throwaway config folder, so no call may
+            # leave a session or a memory there for a later call to read.
+            "persist_session": False,
+            "env": {
+                # Settings, skills, CLAUDE.md, MCP servers (.claude.json), memory and
+                # sessions are all read from here instead of the user's ~/.claude.
+                "CLAUDE_CONFIG_DIR": str(self.get_root() / "claude-config"),
+                "CLAUDE_SECURESTORAGE_CONFIG_DIR": find_claude_login_dir(os.environ),
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+            },
+            "output_format": output_format,
+        }
+        if model:
+            config["model"] = model
+        if skill_name:
+            config["skills"] = [skill_name]
+        return {"id": "anthropic:claude-agent-sdk", "label": label, "config": config}
+
+
+class CodexRuntime(Runtime):
+    """Codex through its SDK, with a throwaway Codex home and user home."""
+
+    name = "codex"
+    sdk_package = "@openai/codex-sdk"
+    hook = "run-skill-eval-codex"
+    default_model: str | None = None
+
+    def prepare_config(self, root: Path, sdk_modules: Path) -> None:
+        prepare_codex_home(root / "codex-home", sdk_modules)
+        # Codex also loads skills from $HOME/.agents/skills, which CODEX_HOME does not cover.
+        # Claude does not, and keeps HOME: its login location is derived from HOME.
+        (root / "home").mkdir()
+
+    def build_provider(
+        self,
+        label: str,
+        working_dir: Path,
+        model: str | None,
+        skill_name: str | None = None,
+        output_format: dict = OUTPUT_FORMAT,
+    ) -> dict:
+        root = self.get_root()
+        config: dict = {
+            "approval_policy": "never",
+            "cli_config": {"project_doc_max_bytes": CODEX_PROJECT_DOC_MAX_BYTES},
+            # promptfoo starts Codex with a minimal environment plus these, so both homes
+            # are replaced and the user's real ones are never read.
+            "cli_env": {"CODEX_HOME": str(root / "codex-home"), "HOME": str(root / "home")},
+            "network_access_enabled": False,
+            "output_schema": output_format["schema"],
+            # No sandbox_mode: the permission profile from prepare_codex_home decides what
+            # Codex may read, and the legacy read-only sandbox lets it read the whole disk.
+            # Workspaces have no .git, so that history can't give answers away.
+            "skip_git_repo_check": True,
+            "web_search_mode": "disabled",
+            "working_dir": str(working_dir),
+        }
+        if model:
+            config["model"] = model
+        # promptfoo detects Codex skill loads only from streamed events.
+        if skill_name:
+            config["enable_streaming"] = True
+        return {
+            "id": "openai:codex-sdk",
+            "label": label,
+            "config": config,
+            "transform": "JSON.parse(output)",
+        }
+
+
+RUNTIMES: dict[str, type[Runtime]] = {"claude": ClaudeRuntime, "codex": CodexRuntime}
+
+
 def get_runtime() -> str:
     runtime = os.environ.get("AGENT_RUNTIME", "claude").lower()
-    if runtime not in SUPPORTED_RUNTIMES:
-        choices = ", ".join(SUPPORTED_RUNTIMES)
+    if runtime not in RUNTIMES:
+        choices = ", ".join(RUNTIMES)
         raise EvalSetupError(f"AGENT_RUNTIME must be one of: {choices}; got {runtime!r}")
     return runtime
+
+
+def find_claude_login_dir(environ: Mapping[str, str]) -> str:
+    """Return where Claude Code keeps the user's login: their config folder, or "" for ~/.claude.
+
+    Claude Code reads the login from here, and on macOS names its keychain entry after
+    it, so the login is used and refreshed in place while CLAUDE_CONFIG_DIR points
+    everywhere else. The same fallback the Agent SDK applies on Windows.
+    """
+    return environ.get("CLAUDE_SECURESTORAGE_CONFIG_DIR", environ.get("CLAUDE_CONFIG_DIR", ""))
+
+
+def prepare_codex_home(home: Path, sdk_modules: Path) -> Path:
+    """Create a throwaway Codex home for the eval: the user's login plus an isolating config.
+
+    Creates ``home`` with a link to the user's ``auth.json`` and a ``config.toml``.
+    The user's own Codex config, skills, memories and past sessions stay out of the
+    eval, and new sessions are written here, to be deleted with it.
+    """
+    home.mkdir(parents=True, exist_ok=True)
+    auth = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+    if auth.is_file():
+        (home / "auth.json").symlink_to(auth)
+    # Codex's read-only sandbox can still read the whole disk, so a permission profile
+    # limits reads to the workspace (":workspace_roots") and what shell commands need
+    # (":minimal"). Its sandbox launcher re-runs the Codex binary through an alias
+    # under tmp/, so tmp/ and the Codex package must stay readable too.
+    readable = [home / "tmp", sdk_modules / "@openai"]
+    # Written here rather than passed as cli_config: the SDK turns nested config into
+    # dotted --config keys, which cannot express keys such as ":root".
+    (home / "config.toml").write_text(
+        'default_permissions = "eval-workspace"\n'
+        "\n"
+        "[history]\n"
+        'persistence = "none"\n'
+        "\n"
+        "[permissions.eval-workspace.filesystem]\n"
+        '":root" = "deny"\n'
+        '":minimal" = "read"\n'
+        + "".join(f'{json.dumps(str(path))} = "read"\n' for path in readable)
+        + '":workspace_roots" = { "." = "read" }\n'
+    )
+    return home
 
 
 def read_claude_token_env(runtime: str) -> dict[str, str]:
@@ -76,55 +273,3 @@ def read_claude_token_env(runtime: str) -> dict[str, str]:
     if not token:
         raise EvalSetupError(f"SKILL_EVAL_CLAUDE_TOKEN_FILE ({token_file}) is empty.")
     return {"CLAUDE_CODE_OAUTH_TOKEN": token}
-
-
-def build_provider(
-    label: str,
-    working_dir: Path,
-    model: str | None,
-    skill_name: str | None = None,
-    output_format: dict = OUTPUT_FORMAT,
-) -> dict:
-    config: dict = {
-        "apiKeyRequired": False,
-        "setting_sources": ["project"],
-        "append_allowed_tools": ["Read", "Grep", "Glob"],
-        "working_dir": str(working_dir),
-        "output_format": output_format,
-    }
-    if model:
-        config["model"] = model
-    if skill_name:
-        config["skills"] = [skill_name]
-    return {"id": "anthropic:claude-agent-sdk", "label": label, "config": config}
-
-
-def build_codex_provider(
-    label: str,
-    working_dir: Path,
-    model: str | None,
-    detect_skill_usage: bool = False,
-    output_format: dict = OUTPUT_FORMAT,
-) -> dict:
-    config = {
-        "approval_policy": "never",
-        "cli_config": {
-            "history": {"persistence": "none"},
-            "project_doc_max_bytes": CODEX_PROJECT_DOC_MAX_BYTES,
-        },
-        "network_access_enabled": False,
-        "output_schema": output_format["schema"],
-        "sandbox_mode": "read-only",
-        "web_search_mode": "disabled",
-        "working_dir": str(working_dir),
-    }
-    if model:
-        config["model"] = model
-    if detect_skill_usage:
-        config["enable_streaming"] = True
-    return {
-        "id": "openai:codex-sdk",
-        "label": label,
-        "config": config,
-        "transform": "JSON.parse(output)",
-    }

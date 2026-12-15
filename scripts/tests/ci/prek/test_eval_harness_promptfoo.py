@@ -20,9 +20,28 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from eval_harness import promptfoo
+from eval_harness import promptfoo, runtimes
 from eval_harness.exceptions import EvalSetupError
-from eval_harness.runtimes import SDK_PACKAGES
+
+RUNTIME_NAMES = ["claude", "codex"]
+
+
+def test_build_promptfoo_command_never_reads_the_response_cache(tmp_path):
+    command = promptfoo.build_promptfoo_command(
+        tmp_path / "config.json", tmp_path / "results.json", ["--repeat", "3"]
+    )
+
+    assert command == [
+        "promptfoo",
+        "eval",
+        "-c",
+        str(tmp_path / "config.json"),
+        "--output",
+        str(tmp_path / "results.json"),
+        "--no-cache",
+        "--repeat",
+        "3",
+    ]
 
 
 @pytest.fixture
@@ -47,38 +66,38 @@ def promptfoo_layout(monkeypatch, tmp_path):
         lambda *args, **kwargs: SimpleNamespace(stdout=f"{promptfoo.PROMPTFOO_VERSION}\n"),
     )
 
-    def install(location: Path, package: str) -> None:
-        sdk = location.joinpath(*package.split("/"))
+    def install(location: Path, name: str) -> None:
+        sdk = location.joinpath(*runtimes.RUNTIMES[name].sdk_package.split("/"))
         sdk.mkdir(parents=True)
         (sdk / "package.json").write_text('{"version": "1.2.3"}')
 
     return SimpleNamespace(install_root=install_root, bundled=bundled, install=install)
 
 
-@pytest.mark.parametrize("runtime", ["claude", "codex"])
-def test_find_sdk_modules_resolves_the_hook_installed_copy(promptfoo_layout, runtime):
-    promptfoo_layout.install(promptfoo_layout.install_root, SDK_PACKAGES[runtime])
+@pytest.mark.parametrize("name", RUNTIME_NAMES)
+def test_find_sdk_modules_resolves_the_hook_installed_copy(promptfoo_layout, name):
+    promptfoo_layout.install(promptfoo_layout.install_root, name)
 
-    assert promptfoo.find_sdk_modules(runtime) == promptfoo_layout.install_root
+    assert promptfoo.find_sdk_modules(runtimes.RUNTIMES[name]()) == promptfoo_layout.install_root
 
 
-@pytest.mark.parametrize("runtime", ["claude", "codex"])
-def test_find_sdk_modules_ignores_the_copy_bundled_with_promptfoo(promptfoo_layout, runtime):
-    promptfoo_layout.install(promptfoo_layout.bundled, SDK_PACKAGES[runtime])
+@pytest.mark.parametrize("name", RUNTIME_NAMES)
+def test_find_sdk_modules_ignores_the_copy_bundled_with_promptfoo(promptfoo_layout, name):
+    promptfoo_layout.install(promptfoo_layout.bundled, name)
 
     with pytest.raises(EvalSetupError, match="not found"):
-        promptfoo.find_sdk_modules(runtime)
+        promptfoo.find_sdk_modules(runtimes.RUNTIMES[name]())
 
 
 def test_find_sdk_modules_requires_the_selected_runtimes_sdk(promptfoo_layout):
-    promptfoo_layout.install(promptfoo_layout.install_root, SDK_PACKAGES["claude"])
+    promptfoo_layout.install(promptfoo_layout.install_root, "claude")
 
     with pytest.raises(EvalSetupError, match="codex-sdk not found"):
-        promptfoo.find_sdk_modules("codex")
+        promptfoo.find_sdk_modules(runtimes.CodexRuntime())
 
 
 def test_find_sdk_modules_runs_version_check_with_repo_local_config(monkeypatch, promptfoo_layout):
-    promptfoo_layout.install(promptfoo_layout.install_root, SDK_PACKAGES["claude"])
+    promptfoo_layout.install(promptfoo_layout.install_root, "claude")
     calls = []
 
     def fake_run(cmd, **kwargs):
@@ -87,6 +106,6 @@ def test_find_sdk_modules_runs_version_check_with_repo_local_config(monkeypatch,
 
     monkeypatch.setattr(promptfoo, "run", fake_run)
 
-    promptfoo.find_sdk_modules("claude")
+    promptfoo.find_sdk_modules(runtimes.ClaudeRuntime())
 
     assert calls[0]["env"]["PROMPTFOO_CONFIG_DIR"] == str(promptfoo.PROMPTFOO_STATE_DIR)

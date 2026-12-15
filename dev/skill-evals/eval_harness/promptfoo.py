@@ -22,22 +22,25 @@ import json
 import os
 import shutil
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from eval_harness import repo
 from eval_harness.exceptions import EvalSetupError
 from eval_harness.repo import run
-from eval_harness.runtimes import SDK_PACKAGES
+
+if TYPE_CHECKING:
+    from eval_harness.runtimes import Runtime
 
 PROMPTFOO_VERSION = "0.121.17"
 
 
 # Tool state lives under .build (repo-scoped, established cleanup culture);
 # per-run reports go to files/ per the AGENTS.md output convention.
-PROMPTFOO_STATE_DIR = repo.REPO_ROOT / ".build" / "promptfoo"
+PROMPTFOO_STATE_DIR = repo.BUILD_DIR / "promptfoo"
 
 
-def find_sdk_modules(runtime: str) -> Path:
-    """Locate the prek node_modules dir containing the selected agent SDK.
+def find_sdk_modules(runtime: Runtime) -> Path:
+    """Locate the prek node_modules dir containing the runtime's agent SDK.
 
     promptfoo resolves providers from the eval config's directory. The caller
     symlinks this directory next to the generated config.
@@ -49,7 +52,6 @@ def find_sdk_modules(runtime: str) -> Path:
     exec. Resolving by location rather than by version keeps the pins in
     .pre-commit-config.yaml the single source of truth.
     """
-    sdk_package = SDK_PACKAGES[runtime]
     promptfoo_bin = shutil.which("promptfoo")
     if promptfoo_bin:
         # PROMPTFOO_DISABLE_UPDATE avoids an outdated version banner on stdout when a newer
@@ -69,13 +71,19 @@ def find_sdk_modules(runtime: str) -> Path:
                     break
                 pf_pkg = pf_pkg.parent
             install_root = pf_pkg.parent
-            if install_root.joinpath(*sdk_package.split("/"), "package.json").is_file():
+            if install_root.joinpath(*runtime.sdk_package.split("/"), "package.json").is_file():
                 return install_root
-    hook = "run-skill-eval-codex" if runtime == "codex" else "run-skill-eval"
     raise EvalSetupError(
-        f"promptfoo {PROMPTFOO_VERSION} with {sdk_package} not found. Run the eval via:\n"
-        f"  prek run {hook} --hook-stage manual --all-files"
+        f"promptfoo {PROMPTFOO_VERSION} with {runtime.sdk_package} not found. Run the eval via:\n"
+        f"  prek run {runtime.hook} --hook-stage manual --all-files"
     )
+
+
+def build_promptfoo_command(config_path: Path, results_file: Path, args: list[str]) -> list[str]:
+    """Return the ``promptfoo eval`` command for one run, with the user's promptfoo ``args`` last."""
+    # --no-cache: an answer must come from this run's agent, never from promptfoo's
+    # response cache of an earlier run.
+    return ["promptfoo", "eval", "-c", str(config_path), "--output", str(results_file), "--no-cache", *args]
 
 
 def count_provider_errors(results_file: Path) -> int:

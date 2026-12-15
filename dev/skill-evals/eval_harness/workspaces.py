@@ -18,56 +18,79 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
 from eval_harness import repo
-from eval_harness.exceptions import EvalSetupError
-from eval_harness.repo import run
+from eval_harness.repo import run_git
+
+
+def export_tree(sha: str, dest: Path, exclude: list[str]) -> list[str]:
+    """Write the files tracked at commit ``sha`` into ``dest``, leaving out those ``exclude`` matches.
+
+    ``exclude`` holds .gitignore patterns. Creates ``dest`` without any git history and
+    returns the repo-relative paths that were left out. The repository is left untouched.
+    """
+    # Not a clone: the agent must not find later commits, other branches or the commits
+    # that added an answer. Not `git archive` either: .gitattributes marks
+    # contributing-docs/, newsfragments and more export-ignore, and an agent should
+    # still see those. A temporary index exports every tracked file and writes nothing
+    # to the repo's own .git, so the eval also runs where .git is read-only.
+    index = dest.parent / f"{dest.name}.index"
+    env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+    try:
+        run_git(["read-tree", sha], env)
+        excluded: list[str] = []
+        # Matched in the index, so a left-out file is never written to disk. git refuses
+        # --ignored without a pattern.
+        if exclude:
+            listed = run_git(
+                ["ls-files", "-z", "--cached", "--ignored", *(f"--exclude={p}" for p in exclude)], env
+            )
+            excluded = sorted(name for name in listed.split("\0") if name)
+        # Not `git rm --cached`: it checks each file against the checkout's HEAD and working
+        # tree, and refuses when a branch has changed the eval's files since sha.
+        if excluded:
+            run_git(["update-index", "--force-remove", "--", *excluded], env)
+        run_git(["checkout-index", "--all", f"--prefix={dest}/"], env)
+    finally:
+        index.unlink(missing_ok=True)
+    return excluded
+
+
+def prepare_base(sha: str, dest: Path, skill_name: str | None = None) -> Path:
+    """Export commit ``sha`` as the base every arm is made from, and return it.
+
+    Leaves out the eval's own files, and the guidance files each arm writes for its
+    version (the root AGENTS.md and the tested skill's SKILL.md), so an arm adds them as
+    new files instead of writing through a link it shares with the base.
+    """
+    exclude = [f"/{repo.EVAL_DIR}/", "/AGENTS.md"]
+    if skill_name:
+        exclude.append(f"/.agents/skills/{skill_name}/SKILL.md")
+    export_tree(sha, dest, exclude)
+    return dest
 
 
 def create_arm(
     work_dir: Path,
     name: str,
-    base_sha: str,
+    base_dir: Path,
     agents_file: Path | None,
     skill_name: str | None = None,
     skill_file: Path | None = None,
 ) -> Path:
-    """Create an arm checkout with the specified AGENTS.md and optional SKILL.md.
+    """Create an arm from the base with the specified AGENTS.md and optional SKILL.md.
 
-    A shared clone, unlike ``git worktree add``, writes nothing into the main
-    repo's ``.git``, so the eval also runs where that is read-only, such as an
-    agent sandbox.
+    Creates ``work_dir/name``; the base is left as it was.
     """
     arm_dir = work_dir / name
-    for cmd in (
-        ["git", "clone", "--quiet", "--shared", "--no-checkout", str(repo.REPO_ROOT), str(arm_dir)],
-        # Global hooks (e.g. a post-checkout hook) must not run in a throwaway clone.
-        [
-            "git",
-            "-C",
-            str(arm_dir),
-            "-c",
-            "core.hooksPath=/dev/null",
-            "checkout",
-            "--quiet",
-            "--detach",
-            base_sha,
-        ],
-    ):
-        result = run(cmd)
-        if result.returncode != 0:
-            raise EvalSetupError(
-                f"'{' '.join(cmd[:4])} ...' failed for arm '{name}':\n{result.stderr.strip()}"
-            )
-
-    # A base branch that still tracks the CLAUDE.md symlink would make the SDK
-    # read CLAUDE.md files only (skipping nested AGENTS.md), unlike the other arms.
-    (arm_dir / "CLAUDE.md").unlink(missing_ok=True)
-    if agents_file is None:
-        (arm_dir / "AGENTS.md").unlink(missing_ok=True)
-    else:
+    # Hard links make an arm cost directory entries rather than another copy of the
+    # repository. Safe only because agents get read-only access and the guidance below
+    # is written as new files: the base has none.
+    shutil.copytree(base_dir, arm_dir, symlinks=True, copy_function=os.link)
+    if agents_file is not None:
         shutil.copy2(agents_file, arm_dir / "AGENTS.md")
 
     if skill_name and skill_file:

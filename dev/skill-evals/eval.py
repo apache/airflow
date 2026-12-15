@@ -21,8 +21,11 @@
 """Airflow skill-eval harness.
 
 Test whether AGENTS.md guidance affects agent decisions by comparing
-arms with and without the guidance. Each arm is a shared clone of the
-real repo — the agent sees actual source files.
+arms with and without the guidance. Each arm is a workspace: a copy of
+the repository's files at the base branch, with one version of the
+guidance, so the agent sees actual source files. The agent works in it
+apart from the user's own agent setup and from anything that holds the
+expected answers (the eval cases, git history, earlier runs).
 
 Usage:
     prek run run-skill-eval --hook-stage manual --all-files
@@ -53,19 +56,14 @@ from eval_harness.hashing import compute_guidance_hash, compute_skill_hash, writ
 from eval_harness.promptfoo import (
     PROMPTFOO_STATE_DIR,
     PROMPTFOO_VERSION,
+    build_promptfoo_command,
     count_provider_errors,
     find_sdk_modules,
 )
 from eval_harness.repo import git_show_file, resolve_base_branch, run
 from eval_harness.report import format_hash_status, format_results_location, format_run_header
-from eval_harness.runtimes import (
-    OUTPUT_FORMAT,
-    build_codex_provider,
-    build_provider,
-    get_runtime,
-    read_claude_token_env,
-)
-from eval_harness.workspaces import create_arm
+from eval_harness.runtimes import OUTPUT_FORMAT, RUNTIMES, get_runtime, read_claude_token_env
+from eval_harness.workspaces import create_arm, prepare_base
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 AGENTS_SRC = repo.REPO_ROOT / "AGENTS.md"
@@ -80,12 +78,10 @@ RESULTS_FILE = repo.REPO_ROOT / "files" / "skill-evals" / "results.json"
 
 
 def run_eval() -> int:
-    runtime = get_runtime()
+    runtime = RUNTIMES[get_runtime()]()
     sdk_modules = find_sdk_modules(runtime)
 
-    model = os.environ.get("MODEL")
-    if not model and runtime == "claude":
-        model = "claude-sonnet-4-6"
+    model = os.environ.get("MODEL") or runtime.default_model
     skill_name = os.environ.get("SKILL_NAME")
     skill_src = None
     if skill_name:
@@ -136,12 +132,15 @@ def run_eval() -> int:
     else:
         guidance_hash = compute_guidance_hash(AGENTS_SRC, CASES_DIR)
 
-    # Temp dir for config and arm checkouts
+    # Temp dir for config and arms. In the system temp folder, never inside the checkout:
+    # Claude loads AGENTS.md from an arm's parent folders, so an arm under the checkout
+    # would also see the checkout's AGENTS.md.
     work_dir = Path(tempfile.mkdtemp())
 
     try:
         # promptfoo resolves the selected agent SDK from the config directory
         (work_dir / "node_modules").symlink_to(sdk_modules)
+        runtime.start(sdk_modules)
 
         # Extract main-branch AGENTS.md
         main_agents = work_dir / "main-agents.md"
@@ -164,30 +163,27 @@ def run_eval() -> int:
             skill_changed = run(["diff", "-q", str(main_skill), str(skill_src)]).returncode != 0
         need_working = agents_changed or skill_changed
 
-        print("Assembling arms (shared clones) ...")
+        print("Assembling arms ...")
         base_sha = run(
             ["git", "-C", str(repo.REPO_ROOT), "rev-parse", "--verify", base_branch]
         ).stdout.strip()
+        base_dir = prepare_base(base_sha, work_dir / "base", skill_name)
 
-        arm_main = create_arm(work_dir, "main", base_sha, main_agents, skill_name, main_skill)
+        arm_main = create_arm(work_dir, "main", base_dir, main_agents, skill_name, main_skill)
 
         arm_working = None
         if need_working:
-            arm_working = create_arm(work_dir, "working", base_sha, AGENTS_SRC, skill_name, skill_src)
+            arm_working = create_arm(work_dir, "working", base_dir, AGENTS_SRC, skill_name, skill_src)
         else:
             print("  AGENTS.md unchanged — skipping working arm")
 
         arm_baseline = None
         if full_mode:
-            arm_baseline = create_arm(work_dir, "baseline", base_sha, None)
+            arm_baseline = create_arm(work_dir, "baseline", base_dir, None)
 
         # Generate config (JSON — valid promptfoo config, keeps the script stdlib-only)
         def provider(label: str, arm: Path, selected_skill: str | None = None) -> dict:
-            if runtime == "codex":
-                return build_codex_provider(
-                    label, arm, model, detect_skill_usage=bool(selected_skill), output_format=output_format
-                )
-            return build_provider(label, arm, model, selected_skill, output_format=output_format)
+            return runtime.build_provider(label, arm, model, selected_skill, output_format=output_format)
 
         providers = [provider("main", arm_main, skill_name)]
         if arm_working:
@@ -212,7 +208,7 @@ def run_eval() -> int:
             format_run_header(
                 arm_count=len(providers),
                 skill_name=skill_name,
-                runtime=runtime,
+                runtime=runtime.name,
                 model=model,
                 base_branch=base_branch,
                 agents_changed=agents_changed,
@@ -225,12 +221,12 @@ def run_eval() -> int:
         PROMPTFOO_STATE_DIR.mkdir(parents=True, exist_ok=True)
         RESULTS_FILE.parent.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(
-            ["promptfoo", "eval", "-c", str(config_path), "--output", str(RESULTS_FILE), *promptfoo_args],
+            build_promptfoo_command(config_path, RESULTS_FILE, promptfoo_args),
             check=False,
             env={
                 **os.environ,
                 "PROMPTFOO_CONFIG_DIR": str(PROMPTFOO_STATE_DIR),
-                **read_claude_token_env(runtime),
+                **read_claude_token_env(runtime.name),
             },
         )
 
@@ -264,6 +260,7 @@ def run_eval() -> int:
 
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+        runtime.stop()
 
 
 def report_error(message: str) -> int:
