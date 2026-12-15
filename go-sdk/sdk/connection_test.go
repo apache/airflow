@@ -57,6 +57,16 @@ func (suite *ConnectionTestSuite) TestGetURI_TableDriven() {
 				Host:   "localhost",
 			},
 		},
+		"host contains type with underscores as scheme": {
+			conn: Connection{
+				Type: "google_cloud_platform",
+				Host: "google_cloud_platform://dbhost",
+			},
+			expected: &url.URL{
+				Scheme: "google-cloud-platform",
+				Host:   "dbhost",
+			},
+		},
 		"host contains scheme different from type": {
 			conn: Connection{
 				Type: "postgres",
@@ -229,6 +239,9 @@ func (suite *ConnectionTestSuite) TestGetURI_TableDriven() {
 				suite.Nil(got.User, "user should be nil")
 			}
 			suite.Equal(tt.expected.RawQuery, got.RawQuery, "raw query")
+
+			_, err := url.Parse(got.String())
+			suite.NoError(err, "rendered URI should parse again")
 		})
 	}
 }
