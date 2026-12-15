@@ -115,10 +115,11 @@ Finally, with the command below, we create the permissions using the previously 
   airflow keycloak-auth-manager create-permissions --teams team-a,team-b
 
 Without ``--teams``, the CLI creates resource-specific permissions for non-team installations.
-It generates a ``<Resource>Read`` permission with ``GET`` and ``LIST`` scopes and a
-``<Resource>Write`` permission with ``POST``, ``PUT``, and ``DELETE`` scopes for each resource
-except the generic ``Menu`` resource. It also creates ``DefaultMenuAccess`` for individual
-menu resources with the ``MENU`` scope.
+It generates a ``<Resource>Read`` permission with ``GET`` and ``LIST`` scopes for each resource
+except the generic ``Menu`` resource, and a ``<Resource>Write`` permission with ``POST``, ``PUT``,
+and ``DELETE`` scopes for each of them except the ``View``, ``OpView`` and ``AdminView`` views,
+which are only checked with ``GET``. It also creates ``DefaultMenuAccess`` and ``OpMenuAccess``
+for individual menu resources with the ``MENU`` scope.
 
 The generated non-team grants are:
 
@@ -132,17 +133,41 @@ The generated non-team grants are:
     * - ``Dag``, ``Asset``
       - Viewer, User, Op, Admin, SuperAdmin
       - User, Op, Admin, SuperAdmin
-    * - ``Backfill``, ``Connection``, ``Pool``, ``Variable``
+    * - ``Backfill``, ``Pool``
       - Viewer, User, Op, Admin, SuperAdmin
       - Op, Admin, SuperAdmin
-    * - ``AdminView``, ``AssetAlias``, ``Configuration``, ``Custom``, ``Team``, ``View``
+    * - ``Connection``, ``Variable``
+      - Op, Admin, SuperAdmin
+      - Op, Admin, SuperAdmin
+    * - ``Configuration``
+      - Op, Admin, SuperAdmin
+      - Admin, SuperAdmin
+    * - ``AssetAlias``, ``Custom``, ``Team``
       - Viewer, User, Op, Admin, SuperAdmin
       - Admin, SuperAdmin
+    * - ``View``
+      - Viewer, User, Op, Admin, SuperAdmin
+      - None
+    * - ``OpView``
+      - Op, Admin, SuperAdmin
+      - None
+    * - ``AdminView``
+      - Admin, SuperAdmin
+      - None
 
 Higher roles are explicitly attached to the appropriate permissions; composite roles are not
-required. ``DefaultMenuAccess`` grants all individual menu resources to all five default roles.
+required. ``OpMenuAccess`` grants the ``Config``, ``Connections`` and ``Variables`` menu items, and from
+Airflow 3.4.1 ``Dag Bundles``, to Op, Admin and SuperAdmin. ``DefaultMenuAccess`` grants the other menu items
+to all five default roles. Which permission gets ``Dag Bundles`` depends on the Airflow version the command
+runs with, so run it with the Airflow version of the API server, and re-run it after upgrading Airflow from
+3.4.0.
 These are Keycloak scope grants. Airflow endpoint checks and configuration exposure settings
 can impose additional restrictions, and not every resource has an endpoint for every scope.
+
+Views over records beyond the Dags a caller can read -- audit log entries not tied to a Dag, import errors
+for files with no registered Dag and reparsing such files -- are checked against the ``AdminView`` resource.
+From Airflow 3.4.1, the Dag bundles view is checked against the ``OpView`` resource. The other views are
+checked against the ``View`` resource.
 
 With ``--teams``, the CLI instead creates team-specific ``ReadOnly-<team>``, ``User-<team>``,
 ``Op-<team>``, and ``Admin-<team>`` permissions, together with global list, view, and menu
@@ -151,11 +176,15 @@ attachments.
 
 .. note::
 
-    Provisioning preserves legacy permissions and extra policy attachments in non-team mode.
-    Re-running the commands creates the new resource-specific permissions but does not remove
-    the old ``ReadOnly``, ``User``, ``Op``, or ``Admin`` permissions. Existing legacy or custom
-    grants can therefore affect effective access; upgrading the provider alone does not migrate
-    the client's authorization configuration.
+    In non-team mode, the commands detach the ``Allow-<role>`` policies from the ``ReadOnly``
+    permission created by earlier versions, a scope permission on no resource that granted
+    ``GET``, ``LIST`` and ``MENU`` on every resource, and delete it when no other policy is
+    attached to it. Otherwise they keep it and print a warning, as the remaining policies still
+    grant that access. A ``ReadOnly`` permission of another shape is left unchanged, with a
+    warning. Other policy attachments, and the old ``User``, ``Op`` and ``Admin`` permissions, are
+    left unchanged. Upgrading the provider alone does not migrate the client's authorization
+    configuration: re-run ``create-all``, or ``create-resources`` then ``create-permissions``, as
+    the permissions need the new ``OpView`` resource.
 
 Managing teams with Keycloak
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -219,7 +248,8 @@ Resource           ``resource_id``
 ``AssetAlias``     Asset alias id
 ``Configuration``  Configuration section
 ``View``           View, for example ``CLUSTER_ACTIVITY`` or ``DOCS``
-``AdminView``      View in multi-team mode, e.g. ``AUDIT_LOGS_ALL``
+``AdminView``      View, for example ``AUDIT_LOGS_ALL``
+``OpView``         View without multi-team mode, i.e. ``DAG_BUNDLES``
 ``Custom``         Name of the custom view
 =================  ====================================================
 
