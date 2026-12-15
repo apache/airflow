@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 
 import pendulum
 import pytest
@@ -154,3 +154,38 @@ class TestTimeSensor:
         assert early.start_trigger_args.trigger_kwargs["moment"] == early.target_datetime
         assert late.start_trigger_args.trigger_kwargs["moment"] == late.target_datetime
         assert early.target_datetime != late.target_datetime
+
+    def test_target_time_timedelta(self):
+        start = pendulum.datetime(2025, 1, 1, 12, 0, 0, tz="UTC")
+        delta = timedelta(minutes=30)
+        with time_machine.travel(start, tick=False) as traveller:
+            with DAG("test_target_time_timedelta", schedule=None, start_date=datetime(2025, 1, 1)):
+                op = TimeSensor(task_id="test", target_time=delta)
+
+            assert op.target_datetime == start + delta
+            assert op.poke(None) is False
+
+            traveller.move_to(start + delta + timedelta(seconds=1))
+            assert op.poke(None) is True
+
+    @time_machine.travel("2025-01-01 12:00:00+00:00", tick=False)
+    def test_target_time_timedelta_deferrable(self):
+        delta = timedelta(minutes=15)
+        with DAG("test_target_time_timedelta_deferrable", schedule=None, start_date=datetime(2025, 1, 1)):
+            op = TimeSensor(task_id="test", target_time=delta, deferrable=True)
+
+        with pytest.raises(TaskDeferred) as exc_info:
+            op.execute({})
+
+        assert isinstance(exc_info.value.trigger, DateTimeTrigger)
+        assert exc_info.value.trigger.moment == pendulum.datetime(2025, 1, 1, 12, 15, 0, tz="UTC")
+
+    @time_machine.travel("2025-01-01 12:00:00+00:00", tick=False)
+    def test_target_time_timedelta_start_from_trigger(self):
+        delta = timedelta(minutes=10)
+        with DAG("test_target_time_timedelta_sft", schedule=None, start_date=datetime(2025, 1, 1)):
+            op = TimeSensor(task_id="test", target_time=delta, start_from_trigger=True)
+
+        assert op.start_trigger_args.trigger_kwargs["moment"] == pendulum.datetime(
+            2025, 1, 1, 12, 10, 0, tz="UTC"
+        )

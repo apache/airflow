@@ -33,9 +33,11 @@ if TYPE_CHECKING:
 
 class TimeSensor(BaseSensorOperator):
     """
-    Waits until the specified time of the day.
+    Waits until the specified time of the day or for a relative duration.
 
-    :param target_time: time after which the job succeeds
+    :param target_time: time after which the job succeeds. Can be a ``datetime.time``
+        to wait until that time of day, or a ``datetime.timedelta`` to wait for that
+        duration from when the sensor is initialized (``now + target_time``).
     :param deferrable: whether to defer execution
 
     .. seealso::
@@ -56,7 +58,7 @@ class TimeSensor(BaseSensorOperator):
     def __init__(
         self,
         *,
-        target_time: datetime.time,
+        target_time: datetime.time | datetime.timedelta,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         start_from_trigger: bool = False,
         end_from_trigger: bool = False,
@@ -65,18 +67,21 @@ class TimeSensor(BaseSensorOperator):
     ) -> None:
         super().__init__(**kwargs)
 
-        # Create a "date-aware" timestamp that will be used as the "target_datetime". This is a requirement
-        # of the DateTimeTrigger
+        if isinstance(target_time, datetime.timedelta):
+            self.target_datetime = timezone.utcnow() + target_time
+        else:
+            # Create a "date-aware" timestamp that will be used as the "target_datetime". This is a requirement
+            # of the DateTimeTrigger
 
-        # Get date considering dag.timezone
-        aware_time = timezone.coerce_datetime(
-            datetime.datetime.combine(
-                datetime.datetime.now(self.dag.timezone), target_time, self.dag.timezone
+            # Get date considering dag.timezone
+            aware_time = timezone.coerce_datetime(
+                datetime.datetime.combine(
+                    datetime.datetime.now(self.dag.timezone), target_time, self.dag.timezone
+                )
             )
-        )
 
-        # Now that the dag's timezone has made the datetime timezone aware, we need to convert to UTC
-        self.target_datetime = timezone.convert_to_utc(aware_time)
+            # Now that the dag's timezone has made the datetime timezone aware, we need to convert to UTC
+            self.target_datetime = timezone.convert_to_utc(aware_time)
         self.deferrable = deferrable
         self.start_from_trigger = start_from_trigger
         self.end_from_trigger = end_from_trigger
