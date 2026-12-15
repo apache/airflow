@@ -2063,6 +2063,15 @@ api:
       type: boolean
       example: ~
       default: "False"
+    default_dags_list_display:
+      description: |
+        Default layout mode for the DAGs list page in the web UI (``card`` or ``table``).
+        Users can still switch between card and table views in the UI, and their browser
+        preference takes precedence once set.
+      version_added: ~
+      type: string
+      example: "table"
+      default: "card"
     client_ssl_cert:
       description: |
         Path to a PEM-encoded client SSL certificate to use

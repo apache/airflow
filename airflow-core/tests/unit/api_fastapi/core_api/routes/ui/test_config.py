@@ -64,6 +64,7 @@ expected_config_response = {
     "require_confirmation_dag_change": False,
     "default_wrap": False,
     "default_match_anywhere": False,
+    "default_dags_list_display": "card",
     "test_connection": "Disabled",
     "dashboard_alert": [],
     "show_external_log_redirect": False,
@@ -82,6 +83,7 @@ def _theme_conf_vars(theme: dict) -> dict:
         ("api", "fallback_page_limit"): "100",
         ("api", "default_wrap"): "false",
         ("api", "default_match_anywhere"): "false",
+        ("api", "default_dags_list_display"): "card",
         ("api", "auto_refresh_interval"): "3",
         ("api", "require_confirmation_dag_change"): "false",
         ("api", "theme"): json.dumps(theme),
@@ -170,6 +172,14 @@ class TestGetConfig:
 
         assert response.status_code == 200
         assert response.json()["default_match_anywhere"] is True
+
+    def test_get_config_returns_default_dags_list_display_table(self, test_client):
+        """The server-side default DAGs list layout is reflected in the UI config."""
+        with conf_vars({("api", "default_dags_list_display"): "table"}):
+            response = test_client.get("/config")
+
+        assert response.status_code == 200
+        assert response.json()["default_dags_list_display"] == "table"
 
     def test_get_config_should_response_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.get("/config")

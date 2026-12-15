@@ -29,6 +29,7 @@ beforeAll(() => preloadAppRoutes(["/dags"]));
 
 const mockConfig: Record<string, unknown> = {
   auto_refresh_interval: 3,
+  default_dags_list_display: "card",
   default_match_anywhere: false,
   default_wrap: false,
   enable_swagger_ui: true,

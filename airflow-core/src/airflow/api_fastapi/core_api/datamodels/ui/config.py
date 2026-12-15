@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import ConfigDict, field_serializer
 
 from airflow.api_fastapi.common.types import Theme, UIAlert
@@ -35,6 +37,7 @@ class ConfigResponse(BaseModel):
     require_confirmation_dag_change: bool
     default_wrap: bool
     default_match_anywhere: bool
+    default_dags_list_display: Literal["card", "table"] = "card"
     test_connection: str
     dashboard_alert: list[UIAlert]
     show_external_log_redirect: bool

@@ -39,6 +39,7 @@ API_CONFIG_KEYS = [
     "fallback_page_limit",
     "default_wrap",
     "default_match_anywhere",
+    "default_dags_list_display",
     "auto_refresh_interval",
     "require_confirmation_dag_change",
 ]

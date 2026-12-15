@@ -3204,6 +3204,7 @@ export type ConfigResponse = {
     require_confirmation_dag_change: boolean;
     default_wrap: boolean;
     default_match_anywhere: boolean;
+    default_dags_list_display?: 'card' | 'table';
     test_connection: string;
     dashboard_alert: Array<UIAlert>;
     show_external_log_redirect: boolean;

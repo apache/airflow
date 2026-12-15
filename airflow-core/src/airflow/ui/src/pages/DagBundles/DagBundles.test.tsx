@@ -59,6 +59,7 @@ const serveAutoRefreshInterval = (seconds: number) => {
     http.get("/ui/config", () =>
       HttpResponse.json({
         auto_refresh_interval: seconds,
+        default_dags_list_display: "card",
         default_wrap: false,
         enable_swagger_ui: true,
         hide_paused_dags_by_default: false,

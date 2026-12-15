@@ -12483,6 +12483,12 @@ export const $ConfigResponse = {
             type: 'boolean',
             title: 'Default Match Anywhere'
         },
+        default_dags_list_display: {
+            type: 'string',
+            enum: ['card', 'table'],
+            title: 'Default Dags List Display',
+            default: 'card'
+        },
         test_connection: {
             type: 'string',
             title: 'Test Connection'

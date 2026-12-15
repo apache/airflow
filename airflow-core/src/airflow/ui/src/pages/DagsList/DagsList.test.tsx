@@ -573,3 +573,46 @@ describe("Dag folder toggle", () => {
     expect(screen.getByRole("button", { name: /folders\.hide|hide folders/iu })).toBeInTheDocument();
   });
 });
+
+const serveConfigDisplay = (defaultDisplay: "card" | "table") => {
+  server.use(
+    http.get("/ui/config", () =>
+      HttpResponse.json({
+        auto_refresh_interval: 3,
+        default_dags_list_display: defaultDisplay,
+        default_match_anywhere: false,
+        default_wrap: false,
+        enable_swagger_ui: true,
+        hide_paused_dags_by_default: false,
+        instance_name: "Airflow",
+        multi_team: false,
+        page_size: 15,
+        require_confirmation_dag_change: false,
+        test_connection: "Disabled",
+      }),
+    ),
+  );
+};
+
+describe("Default DAGs list display mode", () => {
+  it("uses default_dags_list_display from /ui/config when localStorage has no saved preference", async () => {
+    localStorage.removeItem(DAGS_LIST_DISPLAY_KEY);
+    serveConfigDisplay("table");
+    render(<AppWrapper initialEntries={["/dags"]} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("table")).toBeInTheDocument();
+    });
+  });
+
+  it("prefers saved localStorage display over default_dags_list_display", async () => {
+    localStorage.setItem(DAGS_LIST_DISPLAY_KEY, JSON.stringify("card"));
+    serveConfigDisplay("table");
+    render(<AppWrapper initialEntries={["/dags"]} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("card-list")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+});

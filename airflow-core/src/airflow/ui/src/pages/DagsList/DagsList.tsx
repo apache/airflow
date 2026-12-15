@@ -160,7 +160,12 @@ export const DagsList = () => {
   useDocumentTitle(translate("common:nav.dags"));
 
   const [searchParams, setSearchParams] = useSearchParams();
-  const [display, setDisplay] = useLocalStorage<"card" | "table">(DAGS_LIST_DISPLAY_KEY, "card");
+  const defaultDagsListDisplay = useConfig("default_dags_list_display") === "table" ? "table" : "card";
+  const [storedDisplay, setDisplay] = useLocalStorage<"card" | "table" | undefined>(
+    DAGS_LIST_DISPLAY_KEY,
+    undefined,
+  );
+  const display = storedDisplay ?? defaultDagsListDisplay;
   const dagRunsLimit = display === "card" ? MAX_RECENT_RUNS : 1;
 
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
