@@ -270,16 +270,39 @@ describe("route prefetch loaders", () => {
     await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(11))).toBeDefined());
   });
 
-  it.each([
-    ["the URL filters the runs", "http://localhost/dags/my_dag?state=failed", "grid"],
-    ["the Gantt view is shown", "http://localhost/dags/my_dag", "gantt"],
-    ["the graph view shows no Grid on the Dag page", "http://localhost/dags/my_dag", "graph"],
-  ])("leaves the Grid's runs to the page when %s", (_, url, dagView) => {
+  it.each<{ dagView: string; name: string; params: Record<string, string>; url: string }>([
+    {
+      dagView: "grid",
+      name: "the URL filters the runs",
+      params: { dagId: "my_dag" },
+      url: "http://localhost/dags/my_dag?state=failed",
+    },
+    {
+      dagView: "gantt",
+      name: "a run page shows the Gantt view",
+      params: { dagId: "my_dag", runId: "run_1" },
+      url: "http://localhost/dags/my_dag/runs/run_1",
+    },
+    {
+      dagView: "graph",
+      name: "the graph view shows no Grid on the Dag page",
+      params: { dagId: "my_dag" },
+      url: "http://localhost/dags/my_dag",
+    },
+  ])("leaves the Grid's runs to the page when $name", ({ dagView, params, url }) => {
     globalThis.localStorage.setItem(DEFAULT_DAG_VIEW_KEY, JSON.stringify(dagView));
 
-    createDagLoader(queryClient)(args({ dagId: "my_dag" }, url));
+    createDagLoader(queryClient)(args(params, url));
 
     expect(GridService.getGridRuns).not.toHaveBeenCalled();
+  });
+
+  it("prefetches the Grid's first page on Dag pages for a stored Gantt view, which shows the Grid there", async () => {
+    globalThis.localStorage.setItem(DEFAULT_DAG_VIEW_KEY, JSON.stringify("gantt"));
+
+    createDagLoader(queryClient)(args({ dagId: "my_dag" }, "http://localhost/dags/my_dag"));
+
+    await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(11))).toBeDefined());
   });
 
   it("prefetches the Grid's first page on run pages in the graph view, which DetailsLayout requests", async () => {

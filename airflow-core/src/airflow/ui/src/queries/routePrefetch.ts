@@ -100,14 +100,16 @@ const GRID_FILTER_SEARCH_PARAMS = [
 
 // The Grid's first page of runs, as the Grid and DetailsLayout request it: `limit` comes from the URL, else
 // the Dag's stored limit, else the default, plus one to detect a next page. Skipped when the URL filters the
-// runs, and in the Gantt view, whose limit also depends on the panel width. In the graph view, only
-// DetailsLayout requests this page, and only on run and task pages.
+// runs, and in the Gantt view on run and task pages, whose limit also depends on the panel width; Dag pages
+// show the Grid for a stored Gantt view, as DetailsLayout does. In the graph view, only DetailsLayout requests
+// this page, and only on run and task pages.
 const prefetchGridFirstPage = (
   queryClient: QueryClient,
   { dagId, onRunPage, request }: { dagId: string; onRunPage: boolean; request: Request },
 ) => {
   const { searchParams } = new URL(request.url);
-  const dagView = readStoredValue(DEFAULT_DAG_VIEW_KEY, "grid") as DagView;
+  const storedView = readStoredValue(DEFAULT_DAG_VIEW_KEY, "grid") as DagView;
+  const dagView = !onRunPage && storedView === "gantt" ? "grid" : storedView;
 
   if (
     GRID_FILTER_SEARCH_PARAMS.some((key) => searchParams.has(key)) ||
@@ -134,7 +136,8 @@ export const createDagLoader =
     void prefetchUseDagServiceGetDag(queryClient, { dagId });
     void prefetchUseDagServiceGetDagDetails(queryClient, { dagId });
     void prefetchUseDagServiceGetLatestRunInfo(queryClient, { dagId });
-    prefetchGridFirstPage(queryClient, { dagId, onRunPage: false, request });
+    // This loader is on the Dag route, so it also runs for the run and task pages below it.
+    prefetchGridFirstPage(queryClient, { dagId, onRunPage: params.runId !== undefined, request });
 
     return null;
   };
