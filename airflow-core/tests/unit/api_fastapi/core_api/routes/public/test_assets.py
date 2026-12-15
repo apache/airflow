@@ -1283,6 +1283,26 @@ class TestGetAssetEvents(TestAssets):
         assert event["source_region_id"] == str(region.id)
         assert event["source_region_index"] == 2
 
+    def test_should_include_watcher_source_fields(self, test_client, session):
+        (asset,) = _create_assets(session, num=1)
+        session.add(
+            AssetEvent(
+                asset_id=asset.id,
+                extra={"from_trigger": True},
+                source_trigger_id=42,
+                source_watcher_name="file_watcher",
+                timestamp=DEFAULT_DATE,
+            )
+        )
+        session.commit()
+
+        response = test_client.get("/assets/events")
+
+        assert response.status_code == 200, response.text
+        (event,) = response.json()["asset_events"]
+        assert event["source_trigger_id"] == 42
+        assert event["source_watcher_name"] == "file_watcher"
+
     def test_should_respond_200(self, test_client, session):
         asset1, asset2 = self.create_assets(session=session)
         self.create_assets_events(session=session)
@@ -1315,6 +1335,8 @@ class TestGetAssetEvents(TestAssets):
                     "source_task_instance_id": None,
                     "source_region_id": None,
                     "source_region_index": None,
+                    "source_trigger_id": None,
+                    "source_watcher_name": None,
                     "created_dagruns": [
                         {
                             "run_id": "source_run_id_1",
@@ -1346,6 +1368,8 @@ class TestGetAssetEvents(TestAssets):
                     "source_task_instance_id": None,
                     "source_region_id": None,
                     "source_region_index": None,
+                    "source_trigger_id": None,
+                    "source_watcher_name": None,
                     "created_dagruns": [
                         {
                             "run_id": "source_run_id_2",
@@ -1589,6 +1613,8 @@ class TestGetAssetEvents(TestAssets):
                     "source_task_instance_id": None,
                     "source_region_id": None,
                     "source_region_index": None,
+                    "source_trigger_id": None,
+                    "source_watcher_name": None,
                     "created_dagruns": [
                         {
                             "run_id": "source_run_id_1",
@@ -1620,6 +1646,8 @@ class TestGetAssetEvents(TestAssets):
                     "source_task_instance_id": None,
                     "source_region_id": None,
                     "source_region_index": None,
+                    "source_trigger_id": None,
+                    "source_watcher_name": None,
                     "created_dagruns": [
                         {
                             "run_id": "source_run_id_2",
@@ -2809,6 +2837,8 @@ class TestPostAssetEvents(TestAssets):
             "source_task_instance_id": None,
             "source_region_id": None,
             "source_region_index": None,
+            "source_trigger_id": None,
+            "source_watcher_name": None,
             "created_dagruns": [],
             "timestamp": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
             "partition_key": None,
@@ -2911,6 +2941,8 @@ class TestPostAssetEvents(TestAssets):
             "source_task_instance_id": None,
             "source_region_id": None,
             "source_region_index": None,
+            "source_trigger_id": None,
+            "source_watcher_name": None,
             "created_dagruns": [],
             "timestamp": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
             "partition_key": None,

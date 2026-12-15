@@ -237,6 +237,8 @@ class AssetEventResponse(BaseModel):
     source_region_index: int | None = Field(
         validation_alias=AliasPath("source_task_instance", "region_index"), default=None
     )
+    source_trigger_id: int | None = None
+    source_watcher_name: str | None = None
     created_dagruns: list[DagRunAssetReference]
     timestamp: datetime
     partition_key: str | None = None

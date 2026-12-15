@@ -2322,6 +2322,8 @@ class TestGetDagRunAssetTriggerEvents:
                     "source_task_instance_id": None,
                     "source_region_id": None,
                     "source_region_index": None,
+                    "source_trigger_id": None,
+                    "source_watcher_name": None,
                     "source_run_id": ti.run_id,
                     "source_task_id": ti.task_id,
                     "created_dagruns": [

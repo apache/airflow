@@ -315,6 +315,11 @@ class AssetManager(LoggingMixin):
                 source_map_index=source_map_index,
                 source_task_instance_id=task_instance.id,
             )
+        if source_asset_watcher is not None:
+            event_kwargs.update(
+                source_trigger_id=source_asset_watcher.trigger_id,
+                source_watcher_name=source_asset_watcher.name,
+            )
 
         asset_event = AssetEvent(**event_kwargs)
         session.add(asset_event)

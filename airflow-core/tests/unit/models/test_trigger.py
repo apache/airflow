@@ -506,6 +506,8 @@ def test_submit_asset_event_to_shared_task_and_asset_watcher(session, create_tas
     asset_event = session.scalar(select(AssetEvent).where(AssetEvent.asset_id == asset.id))
     assert asset_event.partition_key == "2026-10-16"
     assert asset_event.extra == {"from_trigger": True, "payload": payload}
+    assert asset_event.source_trigger_id == trigger.id
+    assert asset_event.source_watcher_name == "shared-trigger-watcher"
 
 
 @pytest.mark.parametrize("used_by", ["task", "asset_watcher", "callback", "none"])
@@ -556,9 +558,13 @@ def test_submit_event_preserves_native_asset_partition(session, partition_key):
     ).all()
     assert len(asset_events) == 2
     assert {event.asset_id for event in asset_events} == {asset.id for asset in assets}
+    assert {event.source_watcher_name for event in asset_events} == {
+        f"partition_watcher_{asset.name}" for asset in assets
+    }
     for asset_event in asset_events:
         assert asset_event.partition_key == partition_key
         assert asset_event.extra == {"from_trigger": True, "payload": payload}
+        assert asset_event.source_trigger_id == trigger.id
 
 
 def test_submit_event_passes_watcher_info_to_asset_listener(session, listener_manager):

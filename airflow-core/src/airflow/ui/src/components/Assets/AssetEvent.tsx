@@ -44,10 +44,11 @@ export const AssetEvent = ({
   let source = "";
 
   const { from_rest_api: fromRestAPI, from_trigger: fromTrigger, ...extra } = event.extra ?? {};
+  const hasTriggerSource = event.source_trigger_id !== null && event.source_trigger_id !== undefined;
 
   if (fromRestAPI === true) {
     source = "API";
-  } else if (fromTrigger === true) {
+  } else if (fromTrigger === true && !hasTriggerSource) {
     source = "Trigger";
   }
 
@@ -84,7 +85,15 @@ export const AssetEvent = ({
       )}
       <HStack flexWrap="wrap">
         <Box>{translate("source")}: </Box>
-        {source === "" ? (
+        {source === "" ? null : source}
+        {source === "" && hasTriggerSource ? (
+          <Link to={`/triggers/${event.source_trigger_id}`}>
+            <Box color="fg.info" overflowWrap="anywhere" padding={0}>
+              {event.source_watcher_name ?? "Trigger"}
+            </Box>
+          </Link>
+        ) : null}
+        {source === "" && !hasTriggerSource ? (
           <Link
             to={getTaskInstanceLink({
               dag_id: event.source_dag_id ?? "",
@@ -99,9 +108,7 @@ export const AssetEvent = ({
               {event.source_dag_id}
             </Box>
           </Link>
-        ) : (
-          source
-        )}
+        ) : null}
       </HStack>
       <HStack>
         <TriggeredRuns dagRuns={event.created_dagruns} />
