@@ -88,7 +88,7 @@ const getTextWidth = (text: string, font: string) => {
 };
 
 // Group/task icon, plus slack so the name and toggle never touch, including when a translation of "N tasks" runs longer than English.
-const HEADER_ICONS_WIDTH_PX = 48;
+const HEADER_ICONS_WIDTH_PX = 64;
 const LOOP_ICON_WIDTH_PX = 20;
 
 // Width the node's header needs: name, loop badge and the group/mapped toggle that sits beside it.
