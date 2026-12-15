@@ -48,7 +48,7 @@ from tests_common.test_utils.integration_setup import (
     ProgressReporter,
     build_testing_bundle_config,
     compute_usable_cpu_count,
-    ensure_postgres_max_connections,
+    ensure_postgres_settings,
     export_setting,
     print_to_terminal,
     run_psql,
@@ -107,11 +107,11 @@ PROFILES: dict[str, dict[str, Any]] = {
 }
 
 
-def compute_required_db_connections(sizing: dict[str, Any]) -> int:
+def compute_required_db_connections(sizing: dict[str, Any], triggerer_count: int = 0) -> int:
     """Peak connections the deployment can open against the metadata DB."""
     # Tasks use the Execution API and never connect.
     scheduler = 1
-    airflow_processes = scheduler + sizing["api_server_workers"] + sizing["worker_count"]
+    airflow_processes = scheduler + sizing["api_server_workers"] + sizing["worker_count"] + triggerer_count
     per_airflow_process = DB_POOL_SIZE + DB_MAX_OVERFLOW
     # One result-backend pool per Celery child.
     celery_children = sizing["worker_count"] * sizing["worker_concurrency"]
@@ -126,6 +126,9 @@ class PerformanceHarness:
 
     profile = os.environ.get("PERF_TEST__PROFILE", "dynamic")  # key of PROFILES; sizes the deployment
     sizing: dict[str, Any]
+    dag_folder = DAG_FOLDER  # the Dags of the scenario; create_runs serializes every Dag in it
+    triggerer_count = 0
+    postgres_preload_libraries: tuple[str, ...] = ()
 
     @classmethod
     def setup_class(cls):
@@ -136,15 +139,20 @@ class PerformanceHarness:
 
         wait_for_otel_collector(OTEL_COLLECTOR_HOST, OTEL_COLLECTOR_PORT)
         # Exceeding the limit kills the scheduler mid-run.
-        ensure_postgres_max_connections(compute_required_db_connections(cls.sizing))
+        ensure_postgres_settings(
+            max_connections=compute_required_db_connections(cls.sizing, cls.triggerer_count),
+            preload_libraries=cls.postgres_preload_libraries,
+        )
 
         # The pytest plugin strips AIRFLOW__* variables; scheduler and API server must share the secret.
         os.environ["AIRFLOW__API_AUTH__JWT_SECRET"] = "test-secret-key-for-testing"
         os.environ["AIRFLOW__API_AUTH__JWT_ISSUER"] = "airflow"
 
         os.environ["AIRFLOW__CORE__EXECUTOR"] = "CeleryExecutor"
-        os.environ["AIRFLOW__CORE__DAGS_FOLDER"] = DAG_FOLDER
-        os.environ["AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"] = build_testing_bundle_config(DAG_FOLDER)
+        os.environ["AIRFLOW__CORE__DAGS_FOLDER"] = cls.dag_folder
+        os.environ["AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"] = build_testing_bundle_config(
+            cls.dag_folder
+        )
         os.environ["AIRFLOW__CORE__LOAD_EXAMPLES"] = "False"
         os.environ["AIRFLOW__CORE__PLUGINS_FOLDER"] = "/dev/null"
         os.environ["AIRFLOW__CORE__UNIT_TEST_MODE"] = "False"
@@ -213,13 +221,17 @@ class PerformanceHarness:
         # Own process group, or terminate_processes would kill pytest with it.
         return start_process(command)
 
-    def start_deployment(self, code: CodeUnderTest) -> tuple[dict[str, subprocess.Popen], float]:
+    def start_deployment(
+        self, code: CodeUnderTest, triggerer_env: dict[str, str] | None = None
+    ) -> tuple[dict[str, subprocess.Popen], float]:
         """Start the Airflow processes with the code of ``code``, plus the usage poller."""
         processes, started_at = start_processes(
             worker_count=self.sizing["worker_count"],
             worker_concurrency=self.sizing["worker_concurrency"],
             api_server_workers=self.sizing["api_server_workers"],
+            triggerer_count=self.triggerer_count,
             env=code.env,
+            triggerer_env=triggerer_env,
         )
         try:
             processes["usage_poller"] = self.start_usage_poller(processes)
