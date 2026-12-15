@@ -63,13 +63,9 @@ class BatchPredictionJobHook(GoogleBaseHook, OperationHelper):
         self,
         region: str | None = None,
     ) -> str | None:
-        if not region or not self.is_default_universe():
-            return None
         if region == "global":
-            return "aiplatform.googleapis.com:443"
-        if region in MULTI_REGIONAL_LOCATIONS:
-            return f"aiplatform.{region}.rep.googleapis.com:443"
-        return f"{region}-aiplatform.googleapis.com:443"
+            return f"aiplatform.{self.get_universe_domain()}:443"
+        return self.get_regional_api_endpoint("aiplatform", region, multi_regions=MULTI_REGIONAL_LOCATIONS)
 
     def get_job_service_client(self, region: str | None = None) -> JobServiceClient:
         """Return JobServiceClient object."""
