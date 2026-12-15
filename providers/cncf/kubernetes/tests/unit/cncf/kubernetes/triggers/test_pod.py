@@ -550,8 +550,8 @@ class TestKubernetesPodTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_run_loop_returns_failed_when_base_container_not_declared(
         self, mock_hook, mock_wait_pod, trigger
     ):
@@ -559,7 +559,7 @@ class TestKubernetesPodTrigger:
             spec=k8s.V1PodSpec(containers=[k8s.V1Container(name="sidecar")])
         )
         mock_wait_pod.return_value = ContainerState.UNDEFINED
-        mock_hook.get_pod.return_value = self._mock_pod_result(pod)
+        mock_hook.get_pod.return_value = pod
 
         actual_event = await asyncio.wait_for(trigger.run().asend(None), timeout=1)
 
@@ -577,8 +577,8 @@ class TestKubernetesPodTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_run_loop_keeps_waiting_when_declared_base_container_has_no_status_yet(
         self, mock_hook, mock_wait_pod, trigger
     ):
@@ -586,7 +586,7 @@ class TestKubernetesPodTrigger:
             spec=k8s.V1PodSpec(containers=[k8s.V1Container(name=BASE_CONTAINER_NAME)])
         )
         mock_wait_pod.return_value = ContainerState.UNDEFINED
-        mock_hook.get_pod.return_value = self._mock_pod_result(pod)
+        mock_hook.get_pod.return_value = pod
         trigger.poll_interval = 0.01
 
         with pytest.raises(asyncio.TimeoutError):
