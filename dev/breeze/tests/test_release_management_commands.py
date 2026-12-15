@@ -29,6 +29,7 @@ from click.testing import CliRunner
 from airflow_breeze import global_constants
 from airflow_breeze.commands import release_management_commands
 from airflow_breeze.commands.release_management_commands import (
+    KEEP_EXPLICIT_NONE_FIELDS,
     _build_local_build_image,
     _ensure_default_python_for_reproducible_client,
     _insert_after_model_dump,
@@ -342,6 +343,30 @@ def _patched_model(statements: str):
     namespace: dict = {}
     exec(_insert_after_model_dump(GENERATED_MODEL_SOURCE, statements), namespace)
     return namespace["Body"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"connection_id": "c"}, {"connection_id": "c"}),
+        (
+            {"connection_id": "c", "host": None, "port": None, "var_schema": None},
+            {"connection_id": "c", "host": None, "port": None, "schema": None},
+        ),
+        (
+            {"connection_id": "c", "host": "h", "var_schema": None},
+            {"connection_id": "c", "host": "h", "schema": None},
+        ),
+    ],
+)
+def test_keep_explicit_none_fields_sends_only_fields_that_were_set(fields, expected):
+    body = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)(**fields)
+    assert body.to_dict() == expected
+
+
+def test_keep_explicit_none_fields_keeps_field_order():
+    body = _patched_model(KEEP_EXPLICIT_NONE_FIELDS)(var_schema=None, connection_id="c", port=None)
+    assert list(body.to_dict()) == ["connection_id", "port", "schema"]
 
 
 def test_insert_after_model_dump_adds_logical_date():

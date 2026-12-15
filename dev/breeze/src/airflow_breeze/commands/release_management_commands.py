@@ -4136,6 +4136,12 @@ FILES_TO_COPY_TO_CLIENT_REPO = [
     "test_python_client.py",
     "version.txt",
 ]
+KEEP_EXPLICIT_NONE_FIELDS = (
+    "for _field_name, _field in type(self).model_fields.items():\n"
+    "    _alias = _field.alias or _field_name\n"
+    "    if _field_name in self.model_fields_set and _alias not in _dict:\n"
+    "        _dict[_alias] = None"
+)
 
 
 def _get_python_client_version(version_suffix=None):
@@ -4467,6 +4473,11 @@ def prepare_python_client(
         patch_trigger_dag_run_post_body()
     except Exception:
         console_print("[warning]Failed to patch trigger_dag_run_post_body.py - skipping this step[/]")
+
+    try:
+        _patch_generated_model("connection_test_body.py", KEEP_EXPLICIT_NONE_FIELDS)
+    except Exception:
+        console_print("[warning]Failed to patch connection_test_body.py - skipping this step[/]")
 
     _copy_selected_sources_from_tmp_directory_to_clients_python()
 
