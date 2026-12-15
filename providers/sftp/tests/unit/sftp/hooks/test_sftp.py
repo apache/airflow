@@ -1453,8 +1453,8 @@ class TestSFTPHookAsync:
         hook, sftp_client_mock = sftp_hook_mocked
 
         sftp_client = sftp_client_mock.__aenter__.return_value
-        mock_remote_file = AsyncMock()
-        mock_remote_file.read = AsyncMock(side_effect=[b"abc", b"def", b""])
+        mock_remote_file = AsyncMock(spec=asyncssh.SFTPClientFile)
+        mock_remote_file.read.side_effect = [b"abc", b"def", b""]
         sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
         local_file = tmp_path / "file"
 
@@ -1472,8 +1472,8 @@ class TestSFTPHookAsync:
         hook, sftp_client_mock = sftp_hook_mocked
 
         sftp_client = sftp_client_mock.__aenter__.return_value
-        mock_remote_file = AsyncMock()
-        mock_remote_file.read = AsyncMock(side_effect=[b"abc", b""])
+        mock_remote_file = AsyncMock(spec=asyncssh.SFTPClientFile)
+        mock_remote_file.read.side_effect = [b"abc", b""]
         sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
         local_file = tmp_path / "file"
 
@@ -1517,7 +1517,7 @@ class TestSFTPHookAsync:
             ssh_conn = await asyncssh.connect(
                 "127.0.0.1", server.get_port(), username="airflow", known_hosts=None
             )
-            with patch.object(SFTPHookAsync, "_get_conn", AsyncMock(return_value=ssh_conn)):
+            with patch.object(SFTPHookAsync, "_get_conn", autospec=True, return_value=ssh_conn):
                 await SFTPHookAsync().retrieve_file("/file", str(local_file))
 
         assert not local_file.is_symlink()
@@ -1529,8 +1529,8 @@ class TestSFTPHookAsync:
         hook, sftp_client_mock = sftp_hook_mocked
 
         sftp_client = sftp_client_mock.__aenter__.return_value
-        mock_remote_file = AsyncMock()
-        mock_remote_file.read = AsyncMock(side_effect=[b"abc", b""])
+        mock_remote_file = AsyncMock(spec=asyncssh.SFTPClientFile)
+        mock_remote_file.read.side_effect = [b"abc", b""]
         sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
 
         await hook.retrieve_file("/remote/dir/file.txt", tmp_path)
@@ -1547,8 +1547,8 @@ class TestSFTPHookAsync:
         hook, sftp_client_mock = sftp_hook_mocked
 
         sftp_client = sftp_client_mock.__aenter__.return_value
-        mock_remote_file = AsyncMock()
-        mock_remote_file.read = AsyncMock(side_effect=OSError("read failed"))
+        mock_remote_file = AsyncMock(spec=asyncssh.SFTPClientFile)
+        mock_remote_file.read.side_effect = OSError("read failed")
         sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
         local_file = tmp_path / "file"
         local_file.write_bytes(b"existing content")
@@ -1563,8 +1563,8 @@ class TestSFTPHookAsync:
         hook, sftp_client_mock = sftp_hook_mocked
 
         sftp_client = sftp_client_mock.__aenter__.return_value
-        mock_remote_file = AsyncMock()
-        mock_remote_file.read = AsyncMock(side_effect=[b""])
+        mock_remote_file = AsyncMock(spec=asyncssh.SFTPClientFile)
+        mock_remote_file.read.side_effect = [b""]
         sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
         local_file = tmp_path / "file"
         local_file.write_bytes(b"old")
@@ -1590,8 +1590,8 @@ class TestSFTPHookAsync:
         hook, sftp_client_mock = sftp_hook_mocked
 
         sftp_client = sftp_client_mock.__aenter__.return_value
-        mock_remote_file = AsyncMock()
-        mock_remote_file.read = AsyncMock(side_effect=[b"abc", b""])
+        mock_remote_file = AsyncMock(spec=asyncssh.SFTPClientFile)
+        mock_remote_file.read.side_effect = [b"abc", b""]
         sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
         buf = BytesIO()
 
