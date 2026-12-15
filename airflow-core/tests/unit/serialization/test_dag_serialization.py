@@ -5427,6 +5427,20 @@ class TestValidateSerializedDag:
         ):
             DagSerialization.validate_serialized_dag(data)
 
+    @pytest.mark.parametrize("field", ["pool_slots", "priority_weight"])
+    def test_rejects_fractional_task_fields_from_lang_sdk(self, field):
+        data = self._serialize()
+        data["dag"]["tasks"][0]["__var"][field] = 1.5
+
+        with pytest.raises(
+            DeserializationError,
+            match=(
+                rf"^Dag 'checked_dag' does not match the schema at "
+                rf"\$\.dag\.tasks\[0\]\.__var\.{field}: 1\.5 is not of type 'integer'$"
+            ),
+        ):
+            DagSerialization.validate_serialized_dag(data)
+
     def test_rejects_a_repeated_task_id(self):
         data = self._serialize()
         data["dag"]["tasks"].append(copy.deepcopy(data["dag"]["tasks"][0]))
