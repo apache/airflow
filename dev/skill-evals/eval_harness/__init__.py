@@ -21,4 +21,10 @@
 - ``promptfoo``: the pinned promptfoo, the agent SDKs next to it, and its report.
 - ``workspaces``: the folders the agents work in.
 - ``hashing``: the hashes of the eval inputs, recorded by ``eval.py`` and checked by ``check_eval_hash.py``.
+- ``report``: the text the eval prints.
+
+The modules print nothing themselves. A problem that stops the eval raises
+``exceptions.EvalSetupError`` with the message for the user, and ``eval.py`` prints it.
 """
+
+from __future__ import annotations
