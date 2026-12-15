@@ -68,3 +68,9 @@ These options can be set through ``[logging] remote_task_handler_kwargs``:
   stream after the log file's path relative to ``[logging] base_log_folder``, with ``:`` replaced by ``_``.
 * ``send_interval``: maximum number of seconds watchtower waits before sending a queued batch of log events
   to CloudWatch (default ``5``). Accepts a positive int or float, for example ``{"send_interval": 15}``.
+* ``trigger_log_group_arn``: send asset watcher trigger logs (``triggers/trigger_id=<id>/``) to a separate
+  log group in the same region, for example
+  ``{"trigger_log_group_arn": "arn:aws:logs:<region name>:<account id>:log-group:<trigger group name>"}``.
+  Task logs and deferred task trigger logs remain in the main log group. Reads under ``triggers/`` list both
+  the main log group and the trigger log group so watcher logs written before enabling this option remain
+  visible.
