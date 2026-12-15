@@ -1750,6 +1750,44 @@ class TestSQLColumnCheckOperatorBuildCheckResults:
         op = self._make_operator({"col": {"null_check": {"equal_to": 0}}}, accept_none=False)
         assert op._get_match({"equal_to": 0}, None) is False
 
+    @pytest.mark.parametrize(
+        ("check_values", "tolerance"),
+        [
+            ({"geq_to": 0}, None),
+            ({"greater_than": 0}, None),
+            ({"leq_to": 10}, None),
+            ({"less_than": 10}, None),
+            ({"geq_to": 0, "leq_to": 10}, None),
+            ({"equal_to": 5}, 0.1),
+            ({"geq_to": 0}, 0.1),
+        ],
+    )
+    def test_get_match_fails_cleanly_on_none_record_when_accept_none_false(self, check_values, tolerance):
+        op = self._make_operator({"col": {"min": check_values}}, accept_none=False)
+        assert op._get_match(check_values, None, tolerance) is False
+
+    def test_execute_records_check_results_when_none_with_accept_none_false(self):
+        hook = mock.Mock(spec=DbApiHook)
+        hook.get_records.return_value = [("col_a", "min", None), ("col_b", "max", 10)]
+        op = self._make_operator(
+            {
+                "col_a": {"min": {"geq_to": 0}},
+                "col_b": {"max": {"leq_to": 100}},
+            },
+            accept_none=False,
+        )
+        op.get_db_hook = lambda: hook
+
+        with pytest.raises(AirflowException, match="Test failed"):
+            op.execute({})
+
+        assert len(op.check_results) == 2
+        assert op.check_results[0].name == "col_a.min"
+        assert op.check_results[0].success is False
+        assert op.check_results[0].actual == "None"
+        assert op.check_results[1].name == "col_b.max"
+        assert op.check_results[1].success is True
+
     def test_multiple_checks_correct_names_and_order(self):
         op = self._make_operator(
             {

@@ -762,7 +762,9 @@ class SQLColumnCheckOperator(BaseSQLOperator):
         return checks_sql
 
     def _get_match(self, check_values, record, tolerance=None) -> bool:
-        if record is None and self.accept_none:
+        if record is None:
+            if not self.accept_none:
+                return False
             record = 0
         match_boolean = True
 
