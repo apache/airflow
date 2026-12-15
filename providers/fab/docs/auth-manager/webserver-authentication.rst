@@ -337,6 +337,13 @@ Here is an example of what you might have in your ``webserver_config.py``:
    (``http://localhost:8080/auth/oauth-authorized/azure``) required for Airflow OAuth
    integration.
 
+Airflow builds the redirect URI from the request it receives. When a reverse proxy terminates TLS, that
+request uses ``http``, so the redirect URI starts with ``http://`` and does not match an ``https://`` URI
+registered with the provider. Make the proxy send ``X-Forwarded-Proto`` and either run the API server with
+``--proxy-headers`` (see :doc:`apache-airflow:howto/run-behind-proxy`) or set ``[fab] enable_proxy_fix`` to
+``True``. With more than one proxy in front of Airflow, set ``[fab] proxy_fix_x_proto`` to the number of
+proxies.
+
 .. figure:: /img/azure-ad-token-claims.jpeg
    :alt: Azure AD token configuration with group or role claims enabled
 
