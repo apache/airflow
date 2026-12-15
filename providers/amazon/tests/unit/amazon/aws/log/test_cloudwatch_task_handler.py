@@ -128,6 +128,42 @@ class TestCloudWatchRemoteLogIOFromConfig:
         assert subject.delete_local_copy is False
         assert not hasattr(subject, "max_bytes")
 
+    @conf_vars(
+        {
+            ("logging", "base_log_folder"): "/tmp/airflow/logs",
+            ("logging", "remote_base_log_folder"): (
+                "cloudwatch://arn:aws:logs:us-west-2:123456789098:log-group:log_group_name"
+            ),
+            ("logging", "remote_task_handler_kwargs"): (
+                '{"trigger_log_group_arn": "arn:aws:logs:us-west-2:123456789098:log-group:trigger_logs"}'
+            ),
+        }
+    )
+    def test_from_config_sets_trigger_log_group_arn(self):
+        subject = CloudWatchRemoteLogIO.from_config()
+
+        assert subject.trigger_log_group_arn == "arn:aws:logs:us-west-2:123456789098:log-group:trigger_logs"
+        assert subject.trigger_log_group == "trigger_logs"
+
+    @pytest.mark.parametrize(
+        ("arn", "match"),
+        [
+            pytest.param("not-an-arn", "trigger_log_group_arn", id="malformed"),
+            pytest.param(
+                "arn:aws:logs:eu-west-1:123456789098:log-group:trigger_logs",
+                "region",
+                id="region-mismatch",
+            ),
+        ],
+    )
+    def test_trigger_log_group_arn_validation(self, arn, match):
+        with pytest.raises(ValueError, match=match):
+            CloudWatchRemoteLogIO(
+                base_log_folder="/tmp",
+                log_group_arn="arn:aws:logs:us-west-2:11111111:log-group:tasks",
+                trigger_log_group_arn=arn,
+            )
+
     @conf_vars({("logging", "remote_task_handler_kwargs"): '["not", "a", "dict"]'})
     def test_from_config_rejects_non_dict_remote_task_handler_kwargs(self):
         with pytest.raises(ValueError, match="remote_task_handler_kwargs"):
@@ -617,6 +653,81 @@ class TestCloudRemoteLogIO:
 
         assert mock_list.call_count == 2
         assert _events(logs) == names
+
+    def test_trigger_log_group_routes_watcher_reads_and_keeps_tasks_in_main_group(self):
+        triggers_arn = "arn:aws:logs:us-west-2:11111111:log-group:watcher_triggers"
+        _put_events(
+            "tasks",
+            {
+                "dag_id=a/attempt=1.log": ["task line"],
+                "dag_id=a/attempt=1.log.trigger.3.log": ["deferred trigger line"],
+                "triggers/trigger_id=7/triggerer_job_id=3/trigger.log": ["wrong group"],
+            },
+        )
+        _put_events(
+            "watcher_triggers",
+            {
+                "triggers/trigger_id=7/triggerer_job_id=3/trigger.log": ["watcher line 1", "watcher line 2"],
+            },
+        )
+        subject = _subject(trigger_log_group_arn=triggers_arn)
+
+        watcher_msgs, watcher_logs = subject.stream("triggers/trigger_id=7/", None)
+        assert watcher_msgs == [
+            "Reading remote log from Cloudwatch log_group: watcher_triggers "
+            "log_stream: triggers/trigger_id=7/triggerer_job_id=3/trigger.log"
+        ]
+        assert _events(watcher_logs) == ["watcher line 1", "watcher line 2"]
+
+        _, tail_logs = subject.stream("triggers/trigger_id=7/", None, tail_lines=1)
+        assert _events(tail_logs) == ["watcher line 2"]
+
+        (missing_event,) = subject.get_cloudwatch_logs("triggers/trigger_id=9/missing.log", None)
+        assert "log_group=watcher_triggers" in missing_event["message"]
+
+        ti = mock.create_autospec(TaskInstance, instance=True, state=State.SUCCESS, end_date=None)
+        task_msgs, task_logs = subject.stream("dag_id=a/attempt=1.log", ti)
+        assert all("log_group: tasks " in m for m in task_msgs)
+        assert _events(task_logs) == ["task line", "deferred trigger line"]
+
+    def test_trigger_log_group_routes_watcher_writes_separately_from_task_writes(self, tmp_path):
+        import structlog
+
+        triggers_arn = "arn:aws:logs:us-west-2:11111111:log-group:watcher_triggers"
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_group(logGroupName="tasks")
+        conn.create_log_group(logGroupName="watcher_triggers")
+
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=tmp_path,
+            log_group_arn=TASKS_ARN,
+            trigger_log_group_arn=triggers_arn,
+        )
+        task_logger = mock.Mock(spec=structlog.PrintLogger)
+        watcher_logger = mock.Mock(spec=structlog.PrintLogger)
+        with (
+            conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}),
+            mock.patch(
+                "airflow.sdk.log.relative_path_from_logger",
+                autospec=True,
+                side_effect=lambda lgr: (
+                    Path("triggers/trigger_id=7/triggerer_job_id=3/trigger.log")
+                    if lgr is watcher_logger
+                    else Path("dag_id=a/attempt=1.log")
+                ),
+            ),
+        ):
+            (proc,) = subject.processors
+            proc(task_logger, "info", {"event": "task-msg"})
+            proc(watcher_logger, "info", {"event": "watcher-msg"})
+            subject.close()
+
+        task_streams = conn.describe_log_streams(logGroupName="tasks")["logStreams"]
+        watcher_streams = conn.describe_log_streams(logGroupName="watcher_triggers")["logStreams"]
+        assert [s["logStreamName"] for s in task_streams] == ["dag_id=a/attempt=1.log"]
+        assert [s["logStreamName"] for s in watcher_streams] == [
+            "triggers/trigger_id=7/triggerer_job_id=3/trigger.log"
+        ]
 
     @mock.patch("airflow.providers.amazon.aws.log.cloudwatch_task_handler._STREAM_NAMES_TTL", 0)
     @_spy_list_log_stream_names

@@ -45,3 +45,13 @@ quota of ``DescribeLogStreams`` requests per second, shared with every other cal
 call is throttled, the log shows a notice and only the task's own stream. A running task that hasn't deferred
 is read without the call. Other tasks list their streams when their state or triggerer changes, and at most
 once a minute otherwise, rather than on every refresh.
+
+To send asset watcher trigger logs (``triggers/trigger_id=<id>/``) to a separate log group in the same
+region, set ``trigger_log_group_arn`` in ``[logging] remote_task_handler_kwargs``:
+
+.. code-block:: ini
+
+    [logging]
+    remote_task_handler_kwargs = {"trigger_log_group_arn": "arn:aws:logs:<region name>:<account id>:log-group:<trigger group name>"}
+
+Task logs and deferred task trigger logs remain in the main log group.

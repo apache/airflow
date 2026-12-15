@@ -103,10 +103,15 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
     delete_local_copy: bool = True
 
     log_group_arn: str
+    trigger_log_group_arn: str | None = None
     log_stream_name: str = ""
     log_group: str = attrs.field(init=False, repr=False)
     region_name: str = attrs.field(init=False, repr=False)
+    trigger_log_group: str | None = attrs.field(init=False, repr=False)
     _cached_handler: watchtower.CloudWatchLogHandler | None = attrs.field(
+        init=False, default=None, repr=False
+    )
+    _cached_trigger_handler: watchtower.CloudWatchLogHandler | None = attrs.field(
         init=False, default=None, repr=False
     )
     _closed: bool = attrs.field(init=False, default=False, repr=False)
@@ -118,6 +123,21 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
     @log_group.default
     def _(self):
         return self.log_group_arn.split(":")[6]
+
+    @trigger_log_group.default
+    def _(self):
+        if self.trigger_log_group_arn is None:
+            return None
+        parts = self.trigger_log_group_arn.split(":")
+        if len(parts) < 7 or not parts[6]:
+            raise ValueError(
+                f"Cannot derive a CloudWatch log group from trigger_log_group_arn: {self.trigger_log_group_arn!r}"
+            )
+        if parts[3] != self.region_name:
+            raise ValueError(
+                f"trigger_log_group_arn region {parts[3]!r} must match log_group_arn region {self.region_name!r}"
+            )
+        return parts[6]
 
     @region_name.default
     def _(self):
@@ -164,15 +184,27 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             aws_conn_id=conf.get("logging", "remote_log_conn_id"), region_name=self.region_name
         )
 
-    def _build_handler(self) -> watchtower.CloudWatchLogHandler:
+    def _log_group_for(self, stream_name: str) -> str:
+        if self.trigger_log_group is not None and stream_name.startswith("triggers/"):
+            return self.trigger_log_group
+        return self.log_group
+
+    def _build_handler(self, log_group: str | None = None) -> watchtower.CloudWatchLogHandler:
         _json_serialize = conf.getimport("aws", "cloudwatch_task_handler_json_serializer", fallback=None)
         return watchtower.CloudWatchLogHandler(
-            log_group_name=self.log_group,
+            log_group_name=log_group or self.log_group,
             log_stream_name=self.log_stream_name,
             use_queues=True,
             boto3_client=self.hook.get_conn(),
             json_serialize_default=_json_serialize or json_serialize_legacy,
         )
+
+    def _get_or_rebuild_handler(self, attr_name: str, log_group: str) -> watchtower.CloudWatchLogHandler:
+        cached = getattr(self, attr_name)
+        if cached is None or (not self._closed and cached.shutting_down):
+            cached = self._build_handler(log_group)
+            setattr(self, attr_name, cached)
+        return cached
 
     @property
     def handler(self) -> watchtower.CloudWatchLogHandler:
@@ -184,9 +216,13 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         Rebuild only while the IO is live: once :meth:`close` has run, keep the closed handler
         so a late record is dropped instead of spawning an orphan handler and background thread.
         """
-        if self._cached_handler is None or (not self._closed and self._cached_handler.shutting_down):
-            self._cached_handler = self._build_handler()
-        return self._cached_handler
+        return self._get_or_rebuild_handler("_cached_handler", self.log_group)
+
+    @property
+    def _trigger_handler(self) -> watchtower.CloudWatchLogHandler:
+        if self.trigger_log_group is None:
+            return self.handler
+        return self._get_or_rebuild_handler("_cached_trigger_handler", self.trigger_log_group)
 
     @cached_property
     def processors(self) -> tuple[structlog.typing.Processor, ...]:
@@ -198,6 +234,8 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         # The handler MUST be initted here, before the processor is actually used to log anything.
         # Otherwise, logging that occurs during the creation of the handler can create infinite loops.
         _ = self.handler
+        if self.trigger_log_group is not None:
+            _ = self._trigger_handler
         from airflow.sdk.log import relative_path_from_logger as _relative_path_from_logger
 
         def relative_path_from_logger(logger) -> Path | None:
@@ -211,13 +249,16 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         def proc(logger: structlog.typing.WrappedLogger, method_name: str, event: structlog.typing.EventDict):
             if not logger or not (stream_name := relative_path_from_logger(logger)):
                 return event
+            stream_key = stream_name.as_posix().replace(":", "_")
             # Resolve the handler on every record: configure_logging() may have
             # closed the one built above, in which case ``handler`` rebuilds it.
-            handler = self.handler
+            handler = (
+                self._trigger_handler if self._log_group_for(stream_key) != self.log_group else self.handler
+            )
             # We can't set the log stream name in the above init handler because
             # the log path isn't known at that stage.
             # Instead, we should always rely on the path (log stream name) provided by the logger.
-            handler.log_stream_name = stream_name.as_posix().replace(":", "_")
+            handler.log_stream_name = stream_key
             name = event.get("logger_name") or event.get("logger", "")
             level = structlog.stdlib.NAME_TO_LEVEL.get(method_name.lower(), logging.INFO)
             msg = copy.copy(event)
@@ -246,11 +287,9 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         handler. Read the cached handler directly so we never build one just to flush it.
         """
         self._closed = True
-        handler = self._cached_handler
-        if handler is None or handler.shutting_down:
-            return
-
-        handler.flush()
+        for handler in (self._cached_handler, self._cached_trigger_handler):
+            if handler is not None and not handler.shutting_down:
+                handler.flush()
 
     def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> None:
         """Upload the given log path to the remote storage."""
@@ -315,9 +354,8 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             names = [name for name in names if name != live]
         logs: list[RawLogStream] = []
         for name in names:
-            messages.append(
-                f"Reading remote log from Cloudwatch log_group: {self.log_group} log_stream: {name}"
-            )
+            log_group = self._log_group_for(name)
+            messages.append(f"Reading remote log from Cloudwatch log_group: {log_group} log_stream: {name}")
             events = (
                 self.get_cloudwatch_logs(name, ti)
                 if tail_lines is None
@@ -348,7 +386,9 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
     def _list_log_stream_names(self, prefix: str) -> list[str]:
         paginator = self.hook.conn.get_paginator("describe_log_streams")
-        pages = paginator.paginate(logGroupName=self.log_group, logStreamNamePrefix=prefix.replace(":", "_"))
+        pages = paginator.paginate(
+            logGroupName=self._log_group_for(prefix), logStreamNamePrefix=prefix.replace(":", "_")
+        )
         return [log_stream["logStreamName"] for page in pages for log_stream in page["logStreams"]]
 
     def get_cloudwatch_logs(
@@ -362,9 +402,10 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         :return: string of all logs from the given log stream
         """
         stream_name = stream_name.replace(":", "_")
+        log_group = self._log_group_for(stream_name)
         end_time = self._get_end_time(task_instance)
         events = self.hook.get_log_events(
-            log_group=self.log_group,
+            log_group=log_group,
             log_stream_name=stream_name,
             end_time=end_time,
         )
@@ -375,7 +416,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code") != "ResourceNotFoundException":
                     raise
-                yield self._missing_stream_notice(stream_name, end_time)
+                yield self._missing_stream_notice(stream_name, end_time, log_group=log_group)
 
         return _iter_events()
 
@@ -384,6 +425,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
     ) -> Generator[CloudWatchLogEvent, None, None]:
         """Return the last ``tail_lines`` events of the given log stream, oldest first, read lazily from its end."""
         stream_name = stream_name.replace(":", "_")
+        log_group = self._log_group_for(stream_name)
         end_time = self._get_end_time(task_instance)
 
         def _iter_events() -> Generator[CloudWatchLogEvent, None, None]:
@@ -393,7 +435,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             try:
                 while found < tail_lines:
                     response = self.hook.conn.get_log_events(
-                        logGroupName=self.log_group,
+                        logGroupName=log_group,
                         logStreamName=stream_name,
                         startFromHead=False,
                         limit=min(tail_lines - found, _GET_LOG_EVENTS_MAX_LIMIT),
@@ -409,7 +451,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code") != "ResourceNotFoundException":
                     raise
-                yield self._missing_stream_notice(stream_name, end_time)
+                yield self._missing_stream_notice(stream_name, end_time, log_group=log_group)
                 return
             # Each page is oldest first, and older than the one before it.
             events = [event for page in reversed(pages) for event in page]
@@ -425,7 +467,9 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             return None
         return datetime_to_epoch_utc_ms(end_date + timedelta(seconds=30))
 
-    def _missing_stream_notice(self, stream_name: str, end_time: int | None) -> CloudWatchLogEvent:
+    def _missing_stream_notice(
+        self, stream_name: str, end_time: int | None, *, log_group: str | None = None
+    ) -> CloudWatchLogEvent:
         # A missing log stream means no logs were written for this stream (e.g. the task logged
         # to stdout instead of remote storage, or has not produced any logs). Surface a hint
         # instead of a 500 error, or an empty view that looks like remote logging silently failed.
@@ -434,7 +478,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             "timestamp": notice_ts,
             "ingestionTime": notice_ts,
             "message": (
-                f"No log stream found in CloudWatch (log_group={self.log_group}, "
+                f"No log stream found in CloudWatch (log_group={log_group or self.log_group}, "
                 f"log_stream={stream_name}). The task may have logged to stdout only, "
                 f"not produced any logs yet, or remote logging may be misconfigured."
             ),
