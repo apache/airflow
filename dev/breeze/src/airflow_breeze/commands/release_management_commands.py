@@ -4202,6 +4202,38 @@ def _generate_python_client_sources(python_client_version: str) -> None:
     console_print()
 
 
+def _insert_after_model_dump(source: str, statements: str) -> str:
+    injected = ast.parse(statements).body
+
+    class ToDictPatch(ast.NodeTransformer):
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
+            if node.name != "to_dict":
+                return node
+            for idx, stmt in enumerate(node.body):
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and isinstance(stmt.targets[0], ast.Name)
+                    and stmt.targets[0].id == "_dict"
+                    and isinstance(stmt.value, ast.Call)
+                    and isinstance(stmt.value.func, ast.Attribute)
+                    and stmt.value.func.attr == "model_dump"
+                ):
+                    node.body[idx + 1 : idx + 1] = injected
+                    break
+            return node
+
+    tree = ast.parse(source)
+    ToDictPatch().visit(tree)
+    ast.fix_missing_locations(tree)
+    return ast.unparse(tree)
+
+
+def _patch_generated_model(model_file: str, statements: str) -> None:
+    model_path = PYTHON_CLIENT_TMP_DIR / "airflow_client" / "client" / "models" / model_file
+    source = model_path.read_text(encoding="utf-8")
+    model_path.write_text(_insert_after_model_dump(source, statements), encoding="utf-8")
+
+
 def _copy_selected_sources_from_tmp_directory_to_clients_python():
     console_print(
         f"[info]Copying selected sources: {GENERATED_CLIENT_DIRECTORIES_TO_COPY} from "
@@ -4423,37 +4455,10 @@ def prepare_python_client(
         ``_ensure_default_python_for_reproducible_client`` at the start of the command, so the
         ``ast.unparse`` re-emit below is reproducible.
         """
-        TRIGGER_MODEL_PATH = PYTHON_CLIENT_TMP_DIR / Path(
-            "airflow_client/client/models/trigger_dag_run_post_body.py"
+        _patch_generated_model(
+            "trigger_dag_run_post_body.py",
+            'if "logical_date" not in _dict:\n    _dict["logical_date"] = None',
         )
-
-        class LogicalDateDictPatch(ast.NodeTransformer):
-            def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
-                if node.name != "to_dict":
-                    return node
-
-                # Inject this:
-                injected = ast.parse('if "logical_date" not in _dict:\n    _dict["logical_date"] = None').body
-
-                for idx, stmt in enumerate(node.body):
-                    if (
-                        isinstance(stmt, ast.Assign)
-                        and isinstance(stmt.targets[0], ast.Name)
-                        and stmt.targets[0].id == "_dict"
-                        and isinstance(stmt.value, ast.Call)
-                        and isinstance(stmt.value.func, ast.Attribute)
-                        and stmt.value.func.attr == "model_dump"
-                    ):
-                        node.body.insert(idx + 1, *injected)
-                        break
-
-                return node
-
-        source = TRIGGER_MODEL_PATH.read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        LogicalDateDictPatch().visit(tree)
-        ast.fix_missing_locations(tree)
-        TRIGGER_MODEL_PATH.write_text(ast.unparse(tree), encoding="utf-8")
 
     _generate_python_client_sources(python_client_version=_get_python_client_version())
 
