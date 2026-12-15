@@ -1057,6 +1057,27 @@ def test_execute_workload_runs_base_executor_workload_on_airflow_3_3_plus(
     assert decoded_workload.log_path == "test.log"
 
 
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Requires BaseExecutor.run_workload")
+@mock.patch(
+    "airflow.providers.celery.executors.celery_executor_utils._get_celery_app_for_workload", autospec=True
+)
+def test_interpreter_through_celery_publish(get_app, execute_task_workload_json, mock_celery_app, mocker):
+    from airflow.executors.workloads import ExecuteTask
+
+    if "execute_tasks_new_python_interpreter" not in ExecuteTask.model_fields:
+        pytest.skip("Requires task interpreter support")
+    workload = ExecuteTask.model_validate_json(execute_task_workload_json)
+    workload.execute_tasks_new_python_interpreter = True
+    get_app.return_value = mock_celery_app
+    publish = mock_celery_app.tasks["execute_workload"].apply_async
+    celery_executor_utils.send_workload_to_executor((workload.key, workload, workload.ti.queue, None))
+    publish.assert_called_once()
+    run = mocker.patch("airflow.executors.base_executor.BaseExecutor.run_workload", autospec=True)
+    celery_executor_utils.execute_workload.__wrapped__(*publish.call_args.kwargs["args"])
+    run.assert_called_once()
+    assert run.call_args.args[0].execute_tasks_new_python_interpreter is True
+
+
 @pytest.mark.skipif(not AIRFLOW_V_3_1_9_PLUS, reason="TaskAlreadyRunningError requires Airflow 3.1.9+")
 @pytest.mark.skipif(
     not hasattr(BaseExecutor, "run_workload"),

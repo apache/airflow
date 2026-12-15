@@ -320,6 +320,10 @@ class SerializedMappedOperator(DAGNode):
         return self._get_partial_kwargs_or_operator_default("executor")
 
     @property
+    def execute_tasks_new_python_interpreter(self) -> bool | None:
+        return self.partial_kwargs.get("execute_tasks_new_python_interpreter")
+
+    @property
     def executor_config(self) -> dict:
         return self._get_partial_kwargs_or_operator_default("executor_config")
 

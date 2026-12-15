@@ -1020,6 +1020,10 @@ class BaseExecutor(LoggingMixin):
 
             # workload.ti is a TaskInstanceDTO which duck-types as TaskInstance.
             # TODO: Create a protocol for this.
+            # Older Task SDKs can still run ordinary workloads, but must reject a required launch mode.
+            launch_kwargs: dict[str, Any] = {}
+            if workload.execute_tasks_new_python_interpreter is True:
+                launch_kwargs["require_fresh_interpreter"] = True
             return supervise_task(
                 ti=workload.ti,  # type: ignore[arg-type]
                 bundle_info=workload.bundle_info,
@@ -1030,6 +1034,7 @@ class BaseExecutor(LoggingMixin):
                 log_path=workload.log_path,
                 subprocess_logs_to_stdout=subprocess_logs_to_stdout,
                 sentry_integration=getattr(workload, "sentry_integration", ""),
+                **launch_kwargs,
             )
         if isinstance(workload, ExecuteCallback):
             from airflow.executors.workloads.callback import (

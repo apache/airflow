@@ -70,6 +70,9 @@ class ExecuteTask(BaseDagBundleWorkload):
 
     ti: TaskInstanceDTO
     sentry_integration: str = ""
+    execute_tasks_new_python_interpreter: Literal[True] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     type: Literal[WorkloadType.EXECUTE_TASK] = Field(init=False, default=WorkloadType.EXECUTE_TASK)
 
@@ -137,4 +140,5 @@ class ExecuteTask(BaseDagBundleWorkload):
             log_path=fname,
             bundle_info=bundle_info,
             sentry_integration=sentry_integration,
+            execute_tasks_new_python_interpreter=ti.execute_tasks_new_python_interpreter,
         )

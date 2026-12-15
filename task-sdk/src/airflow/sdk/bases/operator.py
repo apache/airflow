@@ -279,6 +279,19 @@ OPERATOR_DEFAULTS: dict[str, Any] = {
 }
 
 
+def _apply_mapped_interpreter_default(
+    operator_class: type[BaseOperator], defaults: dict[str, Any], partial_kwargs: dict[str, Any]
+) -> None:
+    # Unmapping applies operator-specific defaults too late for the worker's launch decision.
+    key = "execute_tasks_new_python_interpreter"
+    if key not in defaults or key in partial_kwargs:
+        return
+    for base in operator_class.__mro__:
+        if key in getattr(vars(base).get("__init__"), "_BaseOperatorMeta__param_names", ()):
+            partial_kwargs[key] = defaults[key]
+            return
+
+
 def _get_operator_defaults(operator_class: type[BaseOperator]) -> dict[str, Any]:
     """Get default values for an operator class's BaseOperator arguments."""
     operator_defaults = OPERATOR_DEFAULTS.copy()
@@ -395,6 +408,8 @@ else:
             for k, v in dag_default_args.items()
             if k not in partial_kwargs and k in BaseOperator.__init__._BaseOperatorMeta__param_names
         )
+
+        _apply_mapped_interpreter_default(operator_class, dag_default_args, partial_kwargs)
 
         # Fill fields not provided by the user with default values.
         partial_kwargs.update(

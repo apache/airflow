@@ -79,6 +79,7 @@ from airflow.providers.standard.version_compat import (
     AIRFLOW_V_3_0_PLUS,
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
+    AIRFLOW_V_3_5_PLUS,
 )
 from airflow.utils import hashlib_wrapper
 from airflow.utils.file import get_unique_dag_module_name
@@ -134,6 +135,35 @@ class _PythonVersionInfo(NamedTuple):
         return cls(*_parse_version_info(result.strip()))
 
 
+def validate_python_interpreter_requirement(value: object) -> None:
+    """Validate the launch requirement even when mapping defers operator construction."""
+    if value is None:
+        return
+    if value is not True:
+        raise ValueError("execute_tasks_new_python_interpreter must be True or None (inherit)")
+    if not AIRFLOW_V_3_5_PLUS:
+        raise ValueError("execute_tasks_new_python_interpreter requires Airflow 3.5 or later")
+
+    from airflow.sdk.definitions.mappedoperator import MappedOperator
+
+    if not hasattr(MappedOperator, "execute_tasks_new_python_interpreter"):
+        raise ValueError(
+            "execute_tasks_new_python_interpreter requires a Task SDK with fresh interpreter support"
+        )
+
+
+class _PythonOperatorPartial:
+    def __get__(self, instance: PythonOperator | None, owner: type[PythonOperator]):
+        if instance is not None:
+            return super(PythonOperator, instance).partial
+
+        def partial(**kwargs):
+            validate_python_interpreter_requirement(kwargs.get("execute_tasks_new_python_interpreter"))
+            return super(PythonOperator, owner).partial(**kwargs)
+
+        return partial
+
+
 class PythonOperator(BaseAsyncOperator):
     """
     Base class for all Python operators.
@@ -174,6 +204,9 @@ class PythonOperator(BaseAsyncOperator):
         in your callable's context after the template has been applied. (templated)
     :param templates_exts: a list of file extensions to resolve while
         processing templated fields, for examples ``['.sql', '.hql']``
+    :param execute_tasks_new_python_interpreter: Set to True to require a fresh Airflow task
+        interpreter. None inherits the platform and deployment settings. For mapped tasks
+        set this on ``partial()``, before expansion.
     :param show_return_value_in_logs: a bool value whether to show return_value
         logs. Defaults to True, which allows return value log output.
         It can be set to False to prevent log output of return value when you return huge data
@@ -189,6 +222,8 @@ class PythonOperator(BaseAsyncOperator):
     # there are some cases we can't deepcopy the objects(e.g protobuf).
     shallow_copy_attrs: Sequence[str] = ("python_callable", "op_kwargs")
 
+    partial = _PythonOperatorPartial()
+
     def __init__(
         self,
         *,
@@ -198,9 +233,12 @@ class PythonOperator(BaseAsyncOperator):
         templates_dict: dict[str, Any] | None = None,
         templates_exts: Sequence[str] | None = None,
         show_return_value_in_logs: bool = True,
+        execute_tasks_new_python_interpreter: Literal[True] | None = None,
         **kwargs,
     ) -> None:
+        validate_python_interpreter_requirement(execute_tasks_new_python_interpreter)
         super().__init__(**kwargs)
+        self.execute_tasks_new_python_interpreter = execute_tasks_new_python_interpreter
         if not callable(python_callable):
             raise AirflowException("`python_callable` param must be callable")
         self.python_callable = python_callable

@@ -431,6 +431,7 @@ class TestExecuteTaskMakeVersionData:
         from unittest.mock import Mock
 
         ti = Mock()
+        ti.execute_tasks_new_python_interpreter = None
         ti.id = uuid4()
         ti.dag_version_id = uuid4()
         ti.task_id = "test_task"
@@ -464,6 +465,17 @@ class TestExecuteTaskMakeVersionData:
             ti.dag_run.created_dag_version = None
 
         return ti
+
+    @pytest.mark.parametrize("required", [None, True])
+    def test_interpreter_requirement_without_attached_task(self, required):
+        ti = self._make_mock_ti(bundle_version=None, version_data=None)
+        del ti.task
+        ti.execute_tasks_new_python_interpreter = required
+        workload = ExecuteTask.make(ti)
+        assert "execute_tasks_new_python_interpreter" not in workload.ti.model_dump()
+        assert ("execute_tasks_new_python_interpreter" in workload.model_dump()) is bool(required)
+        decoded = ExecuteTask.model_validate_json(workload.model_dump_json())
+        assert decoded.execute_tasks_new_python_interpreter is required
 
     def test_pinned_run_populates_version_data(self):
         """When the run is pinned, version_data from the run's created_dag_version flows to BundleInfo."""

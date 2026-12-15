@@ -20,7 +20,10 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 from airflow.providers.common.compat.sdk import DecoratedOperator, task_decorator_factory
-from airflow.providers.standard.operators.python import PythonOperator
+from airflow.providers.standard.operators.python import (
+    PythonOperator,
+    validate_python_interpreter_requirement,
+)
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import TaskDecorator
@@ -73,6 +76,7 @@ def python_task(
     :param multiple_outputs: If set to True, the decorated function's return value will be unrolled to
         multiple XCom values. Dict will unroll to XCom values with its keys as XCom keys. Defaults to False.
     """
+    validate_python_interpreter_requirement(kwargs.get("execute_tasks_new_python_interpreter"))
     return task_decorator_factory(
         python_callable=python_callable,
         multiple_outputs=multiple_outputs,

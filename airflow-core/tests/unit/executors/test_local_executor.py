@@ -233,7 +233,8 @@ class TestLocalExecutor:
 
     @skip_non_fork_mp_start
     @mock.patch("airflow.executors.base_executor.BaseExecutor.run_workload")
-    def test_execution(self, mock_run_workload):
+    @pytest.mark.parametrize("required", [None, True])
+    def test_execution(self, mock_run_workload, required):
         success_tis = [
             TaskInstanceDTO(
                 id=uuid7(),
@@ -258,6 +259,8 @@ class TestLocalExecutor:
 
         def fake_run_workload(workload, **kwargs):
             nonlocal has_failed_once
+            if workload.ti.id != fail_ti.id:
+                assert workload.execute_tasks_new_python_interpreter is required
             if workload.ti.id == fail_ti.id and not has_failed_once:
                 has_failed_once = True
                 raise RuntimeError("fake failure")
@@ -275,6 +278,7 @@ class TestLocalExecutor:
             for ti in success_tis:
                 executor.queue_workload(
                     workloads.ExecuteTask(
+                        execute_tasks_new_python_interpreter=required,
                         token="",
                         ti=ti,
                         dag_rel_path="some/path",

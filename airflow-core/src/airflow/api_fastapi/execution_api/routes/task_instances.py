@@ -198,6 +198,7 @@ def ti_run(
             TI.pid,
             TI.dag_version_id,
             TI.is_stub,
+            TI.execute_tasks_new_python_interpreter,
             # This selects the raw JSON value, bypassing the deserialization -- we want that to happen on the
             # client
             column("next_kwargs", JSON),
@@ -224,7 +225,7 @@ def ti_run(
         )
 
     # We exclude_unset to avoid updating fields that are not set in the payload
-    data = ti_run_payload.model_dump(exclude_unset=True)
+    data = ti_run_payload.model_dump(exclude_unset=True, exclude={"actual_fresh_interpreter"})
 
     # don't update start date when resuming from deferral
     if ti.next_kwargs:
@@ -271,7 +272,21 @@ def ti_run(
                 "previous_state": previous_state,
             },
         )
-    else:
+
+    if ti.execute_tasks_new_python_interpreter and ti_run_payload.actual_fresh_interpreter is not True:
+        log.error("Worker did not confirm a fresh Python interpreter", hostname=ti_run_payload.hostname)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "reason": "fresh_interpreter_required",
+                "message": (
+                    "The worker did not confirm launch in the required fresh Python interpreter. "
+                    "Check the worker's launch mode and support for this option."
+                ),
+            },
+        )
+
+    if previous_state == TaskInstanceState.QUEUED:
         log.info("Task started", previous_state=previous_state, hostname=ti_run_payload.hostname)
         session.add(
             Log(

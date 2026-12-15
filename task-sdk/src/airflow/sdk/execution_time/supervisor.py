@@ -651,19 +651,21 @@ def _should_use_exec() -> bool:
     return sys.platform in _FORK_EXEC_PLATFORMS
 
 
-def task_process_uses_exec() -> bool:
+def task_process_uses_exec(*, require_fresh_interpreter: bool = False) -> bool:
     """
     Whether the task process should ``exec`` a fresh interpreter after the fork.
 
-    Forced where bare fork is unsafe (macOS); elsewhere a deployment opts in with
+    Forced where bare fork is unsafe (macOS) or required by the task. A deployment opts in with
     ``[core] execute_tasks_new_python_interpreter``. exec replaces the child's address
     space, so it cannot inherit a lock a supervisor thread held at fork time (e.g.
     OpenSSL's, which otherwise hangs the task at its first TLS call; #71707). Only the
     task process reads the option -- it has always described task execution -- so the Dag
     processor (one child per file per parse loop) and the triggerer keep the platform gate.
     """
-    return _should_use_exec() or conf.getboolean(
-        "core", "execute_tasks_new_python_interpreter", fallback=False
+    return (
+        _should_use_exec()
+        or require_fresh_interpreter
+        or conf.getboolean("core", "execute_tasks_new_python_interpreter", fallback=False)
     )
 
 
@@ -1714,13 +1716,16 @@ class ActivitySubprocess(WatchedSubprocess):
         target: Callable[[], None] = _subprocess_main,
         logger: FilteringBoundLogger | None = None,
         sentry_integration: str = "",
+        require_fresh_interpreter: bool = False,
         **kwargs,
     ) -> Self:
         """Fork and start a new subprocess to execute the given task."""
         # fork+exec where the platform needs it (macOS) or the deployment opted in.
         # Tests override `target` with a local stub to exercise the base
         # infrastructure; keep bare fork for those.
-        use_exec = target is _subprocess_main and task_process_uses_exec()
+        use_exec = target is _subprocess_main and task_process_uses_exec(
+            require_fresh_interpreter=require_fresh_interpreter
+        )
         if target is _subprocess_main and not use_exec:
             _import_task_runner_before_fork()
         proc: Self = super().start(
@@ -1732,12 +1737,13 @@ class ActivitySubprocess(WatchedSubprocess):
             new_process_group=True,
             **kwargs,
         )
-        # Tell the task process what it needs to do!
+        # Report the launch path that succeeded, never the requested mode alone.
         proc._on_child_started(
             ti=what,
             dag_rel_path=dag_rel_path,
             bundle_info=bundle_info,
             sentry_integration=sentry_integration,
+            actual_fresh_interpreter=use_exec if require_fresh_interpreter else None,
         )
         return proc
 
@@ -1748,6 +1754,7 @@ class ActivitySubprocess(WatchedSubprocess):
         dag_rel_path: str | os.PathLike[str],
         bundle_info,
         sentry_integration: str,
+        actual_fresh_interpreter: bool | None = None,
     ) -> None:
         """Send startup message to the subprocess."""
         self.ti = ti  # type: ignore[assignment]
@@ -1755,7 +1762,12 @@ class ActivitySubprocess(WatchedSubprocess):
             # We've forked, but the task won't start doing anything until we send it the StartupDetails
             # message. But before we do that, we need to tell the server it's started (so it has the chance to
             # tell us "no, stop!" for any reason)
-            ti_context = self.client.task_instances.start(ti.id, self.pid, datetime.now(tz=UTC))
+            ack = (
+                {}
+                if actual_fresh_interpreter is None
+                else {"actual_fresh_interpreter": actual_fresh_interpreter}
+            )
+            ti_context = self.client.task_instances.start(ti.id, self.pid, datetime.now(tz=UTC), **ack)
             self._should_retry = ti_context.should_retry
             self._last_successful_heartbeat = time.monotonic()
         except Exception as e:
@@ -2653,6 +2665,10 @@ class TaskRunResult:
     error: BaseException | None
 
 
+class InProcessInterpreterError(ValueError):
+    """A task requires isolation that an in-process test cannot provide."""
+
+
 @attrs.define(kw_only=True)
 class InProcessTestSupervisor(ActivitySubprocess):
     """A supervisor that runs tasks in-process for easier testing."""
@@ -2728,6 +2744,13 @@ class InProcessTestSupervisor(ActivitySubprocess):
         :param client: optional Execution-API client to use. Defaults to the DB-backed
             in-process API server; pass an in-memory/dry-run client to run without a metadata DB.
         """
+        if getattr(task, "execute_tasks_new_python_interpreter", None) is True:
+            raise InProcessInterpreterError(
+                "This task requires a fresh Python interpreter and cannot run in-process "
+                "with dag.test() or airflow tasks test. Use dag.test(use_executor=True) "
+                "with a Python worker."
+            )
+
         # Create supervisor instance
         supervisor = cls(
             id=what.id,
@@ -3251,6 +3274,7 @@ def supervise_task(
     subprocess_logs_to_stdout: bool = False,
     client: Client | None = None,
     sentry_integration: str = "",
+    require_fresh_interpreter: bool = False,
 ) -> int:
     """
     Run a single task execution to completion.
@@ -3264,6 +3288,7 @@ def supervise_task(
     :param log_path: Path to write logs, if required.
     :param subprocess_logs_to_stdout: Should task logs also be sent to stdout via the main logger.
     :param client: Optional preconfigured client for communication with the server (Mostly for tests).
+    :param require_fresh_interpreter: Require a fresh interpreter for the Python task process.
     :param sentry_integration: If the executor has a Sentry integration, import
         path to a callable to initialize it (empty means no integration).
     :return: Exit code of the process, or 0 for a task that stopped to wait for input, whose
@@ -3314,6 +3339,15 @@ def supervise_task(
 
     try:
         coordinator = get_coordinator_manager().for_queue(ti.queue or DEFAULT_QUEUE)
+        launch_kwargs: dict[str, Any] = {}
+        if require_fresh_interpreter:
+            from airflow.sdk.coordinators.python import PythonCoordinator
+
+            if not isinstance(coordinator, PythonCoordinator):
+                raise ValueError(
+                    f"Queue {ti.queue!r} requires a Python coordinator for fresh interpreter execution"
+                )
+            launch_kwargs["require_fresh_interpreter"] = True
     except:
         log.exception(
             "Failed to initialize coordinator for task",
@@ -3351,6 +3385,7 @@ def supervise_task(
                 logger=logger,
                 sentry_integration=sentry_integration,
                 subprocess_logs_to_stdout=subprocess_logs_to_stdout,
+                **launch_kwargs,
             )
             end = time.monotonic()
             log.info(

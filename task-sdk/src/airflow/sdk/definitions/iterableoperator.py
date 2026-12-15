@@ -2500,6 +2500,7 @@ class IterableOperator(BaseOperator):
                 f"runtime, which gets {operator.task_id!r} as one task instance. Use .expand() for it instead."
             )
 
+        self.execute_tasks_new_python_interpreter = operator.execute_tasks_new_python_interpreter
         super().__init__(
             **{
                 **kwargs,

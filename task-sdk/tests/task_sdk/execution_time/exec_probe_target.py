@@ -22,9 +22,11 @@ import sys
 
 from airflow.sdk.execution_time.comms import CommsDecoder
 
+INHERITED = False
+
 
 def exec_probe_main() -> None:
     """Stand-in for ``_subprocess_main``: consume the startup message, then report over stdout."""
     CommsDecoder()._get_response()
-    print("exec-probe-ok")
+    print("fork-probe-ok" if INHERITED else "exec-probe-ok")
     sys.stdout.flush()

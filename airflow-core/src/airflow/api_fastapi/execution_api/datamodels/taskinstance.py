@@ -28,6 +28,7 @@ from pydantic import (
     Field,
     JsonValue,
     PositiveInt,
+    StrictBool,
     Tag,
     TypeAdapter,
     WithJsonSchema,
@@ -74,6 +75,8 @@ class TIEnterRunningPayload(StrictBaseModel):
     """Process Identifier on `hostname`"""
     start_date: UtcDateTime
     """When the task started executing"""
+    actual_fresh_interpreter: StrictBool | None = None
+    """Worker-reported launch mode for a required fresh interpreter. Omitted for ordinary tasks."""
 
 
 class DagRunNoteUpdatePayload(StrictBaseModel):

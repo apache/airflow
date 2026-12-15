@@ -47,6 +47,71 @@ Use the :class:`~airflow.providers.standard.operators.python.PythonOperator` to 
             :start-after: [START howto_operator_python]
             :end-before: [END howto_operator_python]
 
+Requesting a fresh task interpreter
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Set ``execute_tasks_new_python_interpreter=True`` when a Python task needs a clean interpreter.
+The supervisor starts the Airflow task process in a fresh interpreter before loading the Dag
+bundle. This avoids inheriting Python state from the supervisor at the cost of interpreter
+startup and imports. Omit the argument or pass ``None`` to use the deployment's
+``[core] execute_tasks_new_python_interpreter`` setting. Airflow always uses a fresh interpreter
+where required by the platform, including macOS. The argument rejects ``False``, strings,
+integers and templates.
+
+.. code-block:: python
+
+    from airflow.providers.standard.operators.python import PythonOperator
+    from airflow.sdk import task
+
+
+    def process_item(item):
+        print(item)
+
+
+    PythonOperator.partial(
+        task_id="process_items",
+        python_callable=process_item,
+        execute_tasks_new_python_interpreter=True,
+    ).expand(op_kwargs=[{"item": 1}, {"item": 2}])
+
+
+    @task(execute_tasks_new_python_interpreter=True)
+    def summarize():
+        return "done"
+
+
+    summarize()
+
+You can set the option in Dag or TaskGroup ``default_args``. An explicit task argument takes
+precedence, including ``None`` to inherit the deployment setting.
+
+Use a static value in ``partial()`` for all mapped instances. The worker chooses the launch
+mode before it can resolve mapped arguments. Passing this option through ``expand()`` or
+``expand_kwargs()`` raises an error, possibly at runtime for values supplied by XCom.
+For TaskFlow, use the decorator. Mapped function arguments are inputs to the callable.
+
+On Airflow 3.4 and earlier, some mapped TaskFlow calls using
+``override(execute_tasks_new_python_interpreter=True)`` can pass Dag parsing.
+During unmapping, the worker rejects the unsupported option before the callable runs.
+
+PythonOperator subclasses, including branching and short-circuit operators, use the same
+setting. For PythonVirtualenvOperator and ExternalPythonOperator it controls the outer Airflow
+task process. Each operator still launches its callable in the configured environment.
+In-process ``dag.test()`` and ``airflow tasks test`` reject this option before the callable runs.
+Use ``dag.test(use_executor=True)`` or ``airflow dags test --use-executor`` with a Python worker
+and a running Execution API server. If a scheduler shares the test database, pause the test
+Dag first so the scheduler and the test runner do not both dispatch the same task.
+
+Use this option with Airflow 3.5 or later, a standard provider and Task SDK that support the
+option, and a Python coordinator. Upgrade the database, scheduler, Dag processors, Execution
+API servers and workers before enabling it. The API server requires confirmation from the
+worker before releasing startup details. The worker reports the launch path it used. The API
+does not independently inspect the child process. An older worker that drops the option cannot start
+the task on an upgraded server. Older API servers cannot enforce this requirement.
+A failed launch can be retried under the task's retry policy. A retry assigned to another
+incompatible worker can fail again. Airflow does not route tasks by interpreter support.
+
+
 Passing in arguments
 ^^^^^^^^^^^^^^^^^^^^
 

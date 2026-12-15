@@ -613,6 +613,7 @@ class TIEnterRunningPayload(BaseModel):
     unixname: Annotated[str, Field(title="Unixname")]
     pid: Annotated[int, Field(title="Pid")]
     start_date: Annotated[AwareDatetime, Field(title="Start Date")]
+    actual_fresh_interpreter: Annotated[bool | None, Field(title="Actual Fresh Interpreter")] = None
 
 
 class TIHeartbeatInfo(BaseModel):

@@ -1579,6 +1579,7 @@ def _run_task(
     possible.  This function is only meant for the `dag.test` function as a helper function.
     """
     from airflow.sdk._shared.module_loading import import_string
+    from airflow.sdk.execution_time.supervisor import InProcessInterpreterError, run_task_in_process
     from airflow.sdk.serde import deserialize, serialize
     from airflow.utils.session import create_session
 
@@ -1591,7 +1592,6 @@ def _run_task(
 
             from airflow.sdk.api.datamodels._generated import TaskInstance as TaskInstanceSDK
             from airflow.sdk.execution_time.comms import DeferTask
-            from airflow.sdk.execution_time.supervisor import run_task_in_process
             from airflow.serialization.serialized_objects import create_scheduler_operator
 
             # The API Server expects the task instance to be in QUEUED state before
@@ -1647,6 +1647,9 @@ def _run_task(
                 continue
 
             break
+        except InProcessInterpreterError:
+            ti.set_state(TaskInstanceState.FAILED)
+            raise
         except Exception:
             log.exception("[DAG TEST] Error running task %s", ti)
             if ti.state not in FINISHED_STATES:

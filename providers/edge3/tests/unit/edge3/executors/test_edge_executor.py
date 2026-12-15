@@ -1474,6 +1474,8 @@ class TestUUIDTaskIdentity(_WorkloadFactory):
     ):
         ti = create_task_instance(state=state)
         ti.try_number = 1
+        if "execute_tasks_new_python_interpreter" in ExecuteTask.model_fields:
+            ti.execute_tasks_new_python_interpreter = True
         session.flush()
         workload = ExecuteTask.make(ti, bundle_info=BundleInfo(name="testing"))
         executor = EdgeExecutor()
@@ -1486,6 +1488,8 @@ class TestUUIDTaskIdentity(_WorkloadFactory):
         assert executor.try_adopt_task_instances([ti]) == []
         key = executor.get_task_key(ti)
         job = session.scalar(select(EdgeJobModel))
+        if "execute_tasks_new_python_interpreter" in ExecuteTask.model_fields:
+            assert ExecuteTask.model_validate_json(job.command).execute_tasks_new_python_interpreter is True
         job.state = TaskInstanceState.RUNNING
         job.last_update = timezone.utcnow() - timedelta(
             seconds=conf.getint("scheduler", "task_instance_heartbeat_timeout") + 1

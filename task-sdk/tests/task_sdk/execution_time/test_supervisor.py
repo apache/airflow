@@ -566,6 +566,21 @@ class TestSuperviseTaskLaunchError:
 
         client.task_instances.finish.assert_not_called()
 
+    @patch.object(supervisor, "get_coordinator_manager", autospec=True)
+    def test_non_python_coordinator_rejects_interpreter(self, manager, client, ti):
+        coordinator = MagicMock(spec=BaseCoordinator)
+        manager.return_value.for_queue.return_value = coordinator
+        with pytest.raises(ValueError, match="Python coordinator"):
+            supervise_task(
+                ti=ti,
+                bundle_info=FAKE_BUNDLE,
+                dag_rel_path="etl.jar",
+                token="",
+                client=client,
+                require_fresh_interpreter=True,
+            )
+        coordinator.execute_task.assert_not_called()
+
     def test_other_errors_from_the_coordinator_are_not_reported_as_a_launch_failure(
         self, client, ti, upload_to_remote
     ):
@@ -1458,6 +1473,41 @@ class TestWatchedSubprocess:
             "timestamp": mocker.ANY,
             "loc": mocker.ANY,
         } in captured_logs
+
+    def test_rejected_interpreter_kills_child_before_startup(self, tmp_path, mocker):
+        marker = tmp_path / "started"
+        kill = mocker.spy(ActivitySubprocess, "kill")
+
+        def subprocess_main():
+            CommsDecoder()._get_response()
+            marker.touch()
+
+        def handle_request(request):
+            assert request.url.path.endswith("/run")
+            # A custom test target always forks, even for an explicit requirement.
+            assert json.loads(request.content)["actual_fresh_interpreter"] is False
+            return httpx2.Response(409, json={"detail": {"reason": "fresh_interpreter_required"}})
+
+        with pytest.raises(ServerResponseError) as error:
+            ActivitySubprocess.start(
+                dag_rel_path=os.devnull,
+                bundle_info=FAKE_BUNDLE,
+                what=TaskInstance(
+                    id=uuid7(),
+                    task_id="b",
+                    dag_id="c",
+                    run_id="d",
+                    try_number=1,
+                    dag_version_id=uuid7(),
+                    queue="default",
+                ),
+                client=make_client(transport=httpx2.MockTransport(handle_request)),
+                target=subprocess_main,
+                require_fresh_interpreter=True,
+            )
+        assert error.value.detail["reason"] == "fresh_interpreter_required"
+        assert kill.call_args.args[1] == signal.SIGKILL
+        assert not marker.exists()
 
     def test_start_raises_task_already_running_and_kills_subprocess(self):
         """Test that ActivitySubprocess.start() raises TaskAlreadyRunningError and kills the child
@@ -6636,7 +6686,7 @@ def test_api_client_clears_dag_bag_override_when_dag_is_none():
 )
 def test_activity_start_opts_into_fork_exec(monkeypatch, mocker, task_uses_exec, target, expected_use_exec):
     """ActivitySubprocess.start passes the task-process decision as use_exec, real entry point only."""
-    monkeypatch.setattr(supervisor, "task_process_uses_exec", lambda: task_uses_exec)
+    monkeypatch.setattr(supervisor, "task_process_uses_exec", lambda **_: task_uses_exec)
     base_start = mocker.patch(
         "airflow.sdk.execution_time.supervisor.WatchedSubprocess.start", return_value=MagicMock()
     )
@@ -6680,7 +6730,7 @@ def test_activity_start_imports_task_runner_before_bare_fork(
         calls.append("fork")
         return MagicMock(spec=ActivitySubprocess)
 
-    monkeypatch.setattr(supervisor, "task_process_uses_exec", lambda: task_uses_exec)
+    monkeypatch.setattr(supervisor, "task_process_uses_exec", lambda **_: task_uses_exec)
     mocker.patch.object(
         supervisor,
         "_import_task_runner_before_fork",
@@ -6880,50 +6930,65 @@ print("PASS")
         assert result.stdout.strip() == "PASS", f"stdout={result.stdout!r} stderr={result.stderr!r}"
 
 
-@pytest.mark.usefixtures("disable_capturing")
-def test_fork_exec_bootstrap_runs_an_importable_target_end_to_end(
-    captured_logs, time_machine, monkeypatch, client_with_ti_start
-):
-    """
-    Drive the real ``os.execv`` bootstrap: the fresh interpreter runs ``_CHILD_EXEC_BOOTSTRAP``,
-    rebuilds FDs 0-3, rehydrates the target by name and hands it to ``_fork_main``.
-
-    The probe stands in for ``_subprocess_main`` rather than running the task runner: the
-    suite stubs plugin loading in-process (conftest ``_get_plugins``), which a bare-forked
-    child inherits and a fresh interpreter cannot.
-    """
+@pytest.fixture
+def run_interpreter_probe(captured_logs, time_machine, monkeypatch, client_with_ti_start):
+    """Run an importable probe through the real subprocess bootstrap and startup handshake."""
     tests_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     monkeypatch.setenv(
         "PYTHONPATH", os.pathsep.join(p for p in (tests_dir, os.environ.get("PYTHONPATH", "")) if p)
     )
-    monkeypatch.setattr(supervisor, "task_process_uses_exec", lambda: True)
-    # ActivitySubprocess.start only execs its own entry point; let the probe be that entry point.
+    # A fresh interpreter cannot inherit the task runner plugin stubs from conftest.
     monkeypatch.setattr(supervisor, "_subprocess_main", exec_probe_target.exec_probe_main)
     time_machine.move_to(timezone.datetime(2024, 11, 7, 12, 34, 56, 78901), tick=False)
 
-    proc = ActivitySubprocess.start(
-        dag_rel_path=os.devnull,
-        bundle_info=FAKE_BUNDLE,
-        what=TaskInstance(
-            id="4d828a62-a417-4936-a7a6-2b3fabacecab",
-            task_id="b",
-            dag_id="c",
-            run_id="d",
-            try_number=1,
-            dag_version_id=uuid7(),
-            queue="default",
-        ),
-        client=client_with_ti_start,
-        target=exec_probe_target.exec_probe_main,
-    )
+    def run_probe(expected_event, **kwargs):
+        captured_logs.clear()
+        proc = ActivitySubprocess.start(
+            dag_rel_path=os.devnull,
+            bundle_info=FAKE_BUNDLE,
+            what=TaskInstance(
+                id=uuid7(),
+                task_id="b",
+                dag_id="c",
+                run_id="d",
+                try_number=1,
+                dag_version_id=uuid7(),
+                queue="default",
+            ),
+            client=client_with_ti_start,
+            target=exec_probe_target.exec_probe_main,
+            **kwargs,
+        )
+        assert proc.wait() == 0, captured_logs
+        assert {
+            "logger": "task.stdout",
+            "event": expected_event,
+            "level": "info",
+            "timestamp": "2024-11-07T12:34:56.078901Z",
+        } in captured_logs
+        return client_with_ti_start.task_instances.start.call_args.kwargs
 
-    assert proc.wait() == 0, captured_logs
-    assert {
-        "logger": "task.stdout",
-        "event": "exec-probe-ok",
-        "level": "info",
-        "timestamp": "2024-11-07T12:34:56.078901Z",
-    } in captured_logs
+    return run_probe
+
+
+@pytest.mark.usefixtures("disable_capturing")
+def test_fork_exec_bootstrap_runs_an_importable_target_end_to_end(monkeypatch, run_interpreter_probe):
+    """The fresh interpreter rebuilds FDs 0-3 and resolves the target by name before calling _fork_main."""
+    monkeypatch.setattr(supervisor, "task_process_uses_exec", lambda **_: True)
+    run_interpreter_probe("exec-probe-ok")
+
+
+@pytest.mark.usefixtures("disable_capturing")
+@pytest.mark.parametrize("config_value", ["False", "True"])
+def test_interpreter_requirement_is_task_local(monkeypatch, run_interpreter_probe, config_value):
+    """Only a bare fork inherits the module state set in the supervisor."""
+    monkeypatch.setattr(exec_probe_target, "INHERITED", True)
+    with conf_vars({("core", "execute_tasks_new_python_interpreter"): config_value}):
+        assert run_interpreter_probe("exec-probe-ok", require_fresh_interpreter=True) == {
+            "actual_fresh_interpreter": True
+        }
+        fresh = config_value == "True" or sys.platform == "darwin"
+        assert run_interpreter_probe("exec-probe-ok" if fresh else "fork-probe-ok") == {}
 
 
 class TestChildExecMain:

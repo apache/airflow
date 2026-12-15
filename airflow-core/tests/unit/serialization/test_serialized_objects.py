@@ -663,6 +663,29 @@ def test_serialized_dag_mapped_task_has_task_concurrency_limits(dag_maker, concu
     assert lazy_serialized_dag.has_task_concurrency_limits
 
 
+@pytest.mark.parametrize("mapped", [False, True])
+def test_python_interpreter_serialization(mapped):
+    def serialize(**kwargs):
+        with DAG("interpreter", schedule=None) as dag:
+            if mapped:
+                PythonOperator.partial(task_id="process", python_callable=str, **kwargs).expand(
+                    op_args=[[1], [2]]
+                )
+            else:
+                PythonOperator(task_id="process", python_callable=str, **kwargs)
+        return DagSerialization.to_dict(dag)
+
+    legacy = serialize()
+    inherit = serialize(execute_tasks_new_python_interpreter=None)
+    assert "execute_tasks_new_python_interpreter" not in str(legacy)
+    assert inherit == legacy
+    assert LazyDeserializedDAG(data=inherit).hash == LazyDeserializedDAG(data=legacy).hash
+    assert DagSerialization.from_dict(legacy)["process"].execute_tasks_new_python_interpreter is None
+    required = serialize(execute_tasks_new_python_interpreter=True)
+    assert LazyDeserializedDAG(data=required).hash != LazyDeserializedDAG(data=legacy).hash
+    assert DagSerialization.from_dict(required)["process"].execute_tasks_new_python_interpreter is True
+
+
 def test_hash_property():
     from airflow.models.serialized_dag import SerializedDagModel
 

@@ -120,6 +120,7 @@ class PythonCoordinator(BaseCoordinator):
         client: Client,
         logger: FilteringBoundLogger | None = None,
         sentry_integration: str = "",
+        require_fresh_interpreter: bool = False,
         subprocess_logs_to_stdout: bool,
         **kwargs: Any,
     ) -> BaseCoordinator.ExecutionResult:
@@ -142,6 +143,7 @@ class PythonCoordinator(BaseCoordinator):
                 bundle_info=bundle_info,
                 subprocess_logs_to_stdout=subprocess_logs_to_stdout,
                 sentry_integration=sentry_integration,
+                require_fresh_interpreter=require_fresh_interpreter,
             )
             exit_code = process.wait()
             return self.ExecutionResult(exit_code, process.final_state)

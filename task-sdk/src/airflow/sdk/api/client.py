@@ -267,12 +267,22 @@ class TaskInstanceOperations:
     def __init__(self, client: Client):
         self.client = client
 
-    def start(self, id: uuid.UUID, pid: int, when: datetime) -> TIRunContext:
+    def start(
+        self, id: uuid.UUID, pid: int, when: datetime, *, actual_fresh_interpreter: bool | None = None
+    ) -> TIRunContext:
         """Tell the API server that this TI has started running."""
-        body = TIEnterRunningPayload(pid=pid, hostname=get_hostname(), unixname=getuser(), start_date=when)
+        body = TIEnterRunningPayload(
+            pid=pid,
+            hostname=get_hostname(),
+            unixname=getuser(),
+            start_date=when,
+            actual_fresh_interpreter=actual_fresh_interpreter,
+        )
 
         try:
-            resp = self.client.patch(f"task-instances/{id}/run", content=body.model_dump_json())
+            resp = self.client.patch(
+                f"task-instances/{id}/run", content=body.model_dump_json(exclude_none=True)
+            )
         except ServerResponseError as e:
             if e.response.status_code == HTTPStatus.CONFLICT:
                 detail = e.detail

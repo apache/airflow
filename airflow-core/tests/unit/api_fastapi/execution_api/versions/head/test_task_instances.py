@@ -61,6 +61,8 @@ from airflow.api_fastapi.execution_api.routes.task_instances import _emit_task_s
 from airflow.api_fastapi.execution_api.security import require_auth
 from airflow.crypto import get_fernet
 from airflow.exceptions import AirflowSkipException, TaskNotFound
+from airflow.executors.workloads import ExecuteTask
+from airflow.jobs.job import Job
 from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.models import DagRun, RenderedTaskInstanceFields, TaskReschedule, Trigger
 from airflow.models.asset import AssetActive, AssetAliasModel, AssetEvent, AssetModel
@@ -69,6 +71,7 @@ from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dynamic_region import LOOP_DECISION_REASON_KEY, DynamicRegion
 from airflow.models.log import Log
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_coordinates import LOOP_GATE_OPERATOR, TaskCoordinateResolver
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.taskinstance import TaskInstance, clear_loop_task_instances, clear_task_instances
@@ -77,6 +80,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import Asset, TaskGroup, TriggerRule, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.state.metastore import MetastoreBackend
 from airflow.utils.state import DagRunState, State, TaskInstanceState, TerminalTIState
 
@@ -792,6 +796,117 @@ class TestTIRunState:
         clear_db_serialized_dags()
         clear_db_dags()
         clear_db_assets()
+
+    @pytest.mark.parametrize(("before", "after"), [(None, True), (True, None)])
+    def test_interpreter_reparse(self, client, dag_maker, session, before, after):
+        with dag_maker(serialized=False, session=session) as dag:
+            for task_id in ("waiting", "scheduled", "queued", "running", "orphan"):
+                PythonOperator(
+                    task_id=task_id, python_callable=str, execute_tasks_new_python_interpreter=before
+                )
+        dr = dag_maker.create_dagrun()
+        tis = {ti.task_id: ti for ti in dr.task_instances}
+        for task_id, state in (
+            ("scheduled", State.SCHEDULED),
+            ("queued", State.QUEUED),
+            ("running", State.RUNNING),
+            ("orphan", State.QUEUED),
+        ):
+            tis[task_id].state = state
+            tis[task_id].try_number = 1
+        session.commit()
+        dispatched = ExecuteTask.make(tis["queued"])
+        for operator in dag.tasks:
+            operator.execute_tasks_new_python_interpreter = after
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG.from_dag(dag), bundle_name=dag_maker.bundle_name, session=session
+        )
+        session.commit()
+        assert SchedulerJobRunner(job=Job())._verify_integrity_if_dag_changed(dr, session)
+        session.commit()
+        session.expire_all()
+        for task_id, ti in tis.items():
+            expected = after if task_id in {"waiting", "scheduled"} else before
+            assert ti.execute_tasks_new_python_interpreter is expected
+        body = self.RUN_PAYLOAD.copy()
+        if dispatched.execute_tasks_new_python_interpreter:
+            body["actual_fresh_interpreter"] = True
+        response = client.patch(f"/execution/task-instances/{dispatched.ti.id}/run", json=body)
+        assert response.status_code == 200
+        TaskInstance._reset_orphaned_attempts([tis["orphan"]], session=session)
+        session.flush()
+        successor = dr.get_task_instance("orphan", session=session)
+        successor.task = dr.dag.get_task("orphan")
+        dr.schedule_tis([successor], session=session)
+        session.flush()
+        session.refresh(successor)
+        assert successor.execute_tasks_new_python_interpreter is after
+        running = tis["running"]
+        running.state = State.UP_FOR_RETRY
+        running.start_date = running.end_date = timezone.utcnow()
+        retry = running.prepare_db_for_next_try(session)
+        retry.task = dr.dag.get_task("running")
+        dr.schedule_tis([retry], session=session)
+        session.flush()
+        session.refresh(retry)
+        assert retry.execute_tasks_new_python_interpreter is after
+        assert running.execute_tasks_new_python_interpreter is before
+
+    def test_interpreter_rejected_start_reconciled(self, client, dag_maker, session):
+        with dag_maker(serialized=True, session=session):
+            PythonOperator(
+                task_id="process", python_callable=str, retries=1, execute_tasks_new_python_interpreter=True
+            )
+        dr = dag_maker.create_dagrun()
+        ti = dr.task_instances[0]
+        ti.state = State.QUEUED
+        ti.try_number = 1
+        session.commit()
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/run",
+            json=self.RUN_PAYLOAD,
+            headers={"Airflow-API-Version": "2026-12-01"},
+        )
+        assert response.status_code == 409
+        executor = MockExecutor(do_update=False)
+        executor.event_buffer[executor.get_task_key(ti)] = TaskInstanceState.FAILED, None
+        SchedulerJobRunner.process_executor_events(executor, None, DBDagBag(), session)
+        session.commit()
+        session.expire_all()
+        successor = dr.get_task_instance("process", session=session)
+        assert successor.id != ti.id
+        assert successor.state == State.UP_FOR_RETRY
+        assert successor.execute_tasks_new_python_interpreter is True
+        assert ti.state == State.FAILED
+        assert ti.execute_tasks_new_python_interpreter is True
+
+    @pytest.mark.parametrize("required", [None, True])
+    @pytest.mark.parametrize("actual", [None, False, True, "true"])
+    def test_interpreter_handshake(self, client, session, create_task_instance, required, actual):
+        ti = create_task_instance(state=State.QUEUED, session=session)
+        ti.execute_tasks_new_python_interpreter = required
+        session.commit()
+        path = f"/execution/task-instances/{ti.id}/run"
+        body = self.RUN_PAYLOAD.copy()
+        if actual is not None:
+            body["actual_fresh_interpreter"] = actual
+        headers = {"Airflow-API-Version": "2026-12-01" if actual is None else "2027-02-28"}
+        response = client.patch(path, json=body, headers=headers)
+        session.refresh(ti)
+        assert ti.execute_tasks_new_python_interpreter is required
+        if actual == "true":
+            assert response.status_code == 422
+            assert ti.state == State.QUEUED
+        elif required and not actual:
+            assert response.status_code == 409
+            assert response.json()["detail"]["reason"] == "fresh_interpreter_required"
+            assert ti.state == State.QUEUED
+        else:
+            assert response.status_code == 200
+            assert ti.state == State.RUNNING
+            assert client.patch(path, json=body, headers=headers).status_code == 200
+            if required:
+                assert client.patch(path, json=self.RUN_PAYLOAD, headers=headers).status_code == 409
 
     def test_ti_run_context_exposes_consumed_event_partition_key(self, client, session, create_task_instance):
         """The partition key of each consumed asset event is returned in the run context."""
@@ -3902,6 +4017,7 @@ class TestTIUpdateState:
                     one=mock.Mock(
                         return_value=SimpleNamespace(
                             state="queued",
+                            execute_tasks_new_python_interpreter=None,
                             dag_id="dag",
                             run_id="run",
                             task_id="task",

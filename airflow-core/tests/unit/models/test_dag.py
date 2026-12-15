@@ -1907,6 +1907,26 @@ class TestDag:
         dagrun: DagRun = dagruns[0]
         assert dagrun.state == dag_run_state
 
+    @pytest.mark.parametrize("required", [True, None])
+    def test_dag_test_interpreter(self, testing_dag_bundle, required, mocker):
+        from airflow.sdk.execution_time.supervisor import InProcessInterpreterError, InProcessTestSupervisor
+
+        start = mocker.spy(InProcessTestSupervisor, "start")
+        calls = []
+        with DAG("test_local_interpreter", schedule=None, start_date=DEFAULT_DATE) as dag:
+            PythonOperator(
+                task_id="process",
+                python_callable=lambda: calls.append(1),
+                execute_tasks_new_python_interpreter=required,
+            )
+        sync_dag_to_db(dag)
+        run = dag.test()
+        assert run.state == (DagRunState.FAILED if required else DagRunState.SUCCESS)
+        assert calls == ([] if required else [1])
+        if required:
+            assert isinstance(start.spy_exception, InProcessInterpreterError)
+            assert "dag.test(use_executor=True)" in str(start.spy_exception)
+
     def test_dag_test_basic(self, testing_dag_bundle):
         dag = DAG(dag_id="test_local_testing_conn_file", schedule=None, start_date=DEFAULT_DATE)
         sync_dag_to_db(dag)
