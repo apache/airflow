@@ -25,8 +25,10 @@ Proposed.
 
 ## Context
 
-Core ADR-0026 defines the operator interface and its lifecycle. This ADR records the Java spelling, for the
-annotation style and the interface style of [ADR-0002](0002-native-dag-interface.md).
+Core ADR-0027 defines the operator interface and its lifecycle. This ADR records the Java spelling, for the
+annotation style and the interface style of [ADR-0002](0002-native-dag-interface.md). On main, a task is a `Task`
+or `StoppableTask`, or a method the annotation processor turns into one, and the generated code pushes a method's
+value with `client.setXCom`.
 
 ## Decision
 
@@ -42,6 +44,11 @@ annotation style and the interface style of [ADR-0002](0002-native-dag-interface
 6. Methods get an `OperatorContext`, which holds the `Context` and `Client` that `Task.execute` gets. They are
    wrapped because `Operator.execute` returns `R` and `Task.execute` returns `void`, so a class such as `BaseSensor`
    (ADR-0013) could not implement both if they took the same parameters.
+7. `TaskOperator` runs every normal task and is an `Operator<Object>`. For a `@Airflow.Task` or
+   `@Airflow.TaskHandler` method, the processor generates a `ValueTask` whose `call` returns the method's value.
+   `execute` returns it and the runner pushes it as `return_value`, so the generated code no longer calls
+   `client.setXCom`. A hand-written `Task` returns nothing, so `execute` returns null and no XCom is pushed,
+   as Python pushes nothing for `None`. Such a task can still call `client.setXCom`.
 
 ## Signature
 
@@ -85,15 +92,34 @@ public @interface Param {
 ## Tasks as operators
 
 ```java
+package org.apache.airflow.sdk.internal;
+
+import org.apache.airflow.sdk.Client;
+import org.apache.airflow.sdk.Context;
+import org.apache.airflow.sdk.Task;
+
+// Generated for an @Airflow.Task or @Airflow.TaskHandler method. call returns the method's value.
+public interface ValueTask extends Task {
+  Object call(Context context, Client client) throws Exception;
+
+  @Override
+  default void execute(Context context, Client client) throws Exception {
+    call(context, client);
+  }
+}
+```
+
+```java
 package org.apache.airflow.sdk.execution;
 
 import org.apache.airflow.sdk.StoppableTask;
 import org.apache.airflow.sdk.Task;
+import org.apache.airflow.sdk.internal.ValueTask;
 import org.apache.airflow.sdk.provider.Operator;
 import org.apache.airflow.sdk.provider.OperatorContext;
 
-// Runs a Task, written by hand or generated from @Airflow.Task or @Airflow.TaskHandler, as an Operator.
-final class TaskOperator implements Operator<Void> {
+// Runs a normal task as an Operator.
+final class TaskOperator implements Operator<Object> {
   private final Task task;
 
   TaskOperator(Task task) {
@@ -101,7 +127,8 @@ final class TaskOperator implements Operator<Void> {
   }
 
   @Override
-  public Void execute(OperatorContext context) throws Exception {
+  public Object execute(OperatorContext context) throws Exception {
+    if (task instanceof ValueTask) return ((ValueTask) task).call(context.context, context.client);
     task.execute(context.context, context.client);
     return null;
   }
@@ -115,13 +142,12 @@ final class TaskOperator implements Operator<Void> {
 
 | Task | Becomes |
 |---|---|
-| `Task` / `StoppableTask` (interface style) | `new TaskOperator(task)` |
-| `@Airflow.Task`, with `@Airflow.OnKill` (annotation style) | the generated `Task` or `StoppableTask`, then `TaskOperator` |
-| `@Airflow.TaskHandler` | the generated `Task`, then `TaskOperator` |
+| `Task` / `StoppableTask` (interface style) | `new TaskOperator(task)`, which returns null |
+| `@Airflow.Task`, with `@Airflow.OnKill` (annotation style) | the generated `ValueTask`, also a `StoppableTask`, then `TaskOperator` |
+| `@Airflow.TaskHandler` | the generated `ValueTask`, then `TaskOperator` |
 | `@ProviderOperator` class | the class itself |
 
-`runTask` in `execution/Task.kt` and `ProviderOperatorRunner.run` on the provider branch both call one runner of the
-ADR-0026 steps.
+`runTask` in `execution/Task.kt` becomes the one runner of the ADR-0027 steps.
 
 ## Reference implementations
 
@@ -272,7 +298,7 @@ public class ReferenceAnnotationDag {
     return BashOperator.builder().bashCommand("echo {{ run_id }}").build();
   }
 
-  // The processor generates a StoppableTask from these two methods, which runs as an Operator.
+  // The processor generates a ValueTask and StoppableTask from these two methods. The runner pushes "done".
   @Airflow.Task(id = "report")
   public String report() {
     return "done";
@@ -285,5 +311,6 @@ public class ReferenceAnnotationDag {
 
 ## Consequences
 
-- Existing operators keep working, since every new method has a default.
+- An operator implements only `execute`, since every other method has a default.
+- A task method's value is pushed by the runner. A hand-written `Task` keeps pushing its own XComs.
 - Fields shared by `execute` and `onKill` must be safe across threads, as for `StoppableTask`.
