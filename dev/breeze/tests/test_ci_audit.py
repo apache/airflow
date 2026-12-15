@@ -53,6 +53,10 @@ NO_REF: Output = (1, "", "gh: No ref found for: breeze-ci-audit..probe (HTTP 422
 
 PAUSED: Output = (1, "", "gh: Actions has been disabled for this repository. (HTTP 422)")
 
+HEAD_SHA = "c" * 40
+
+RUN_URL = "https://github.com/someone/airflow/actions/runs/1"
+
 
 def _machine(**overrides: Output | None) -> dict[str, Output | None]:
     """Outputs of every command the audit runs, keyed by a short name."""
@@ -70,6 +74,9 @@ def _machine(**overrides: Output | None) -> dict[str, Output | None]:
         "behind": (0, "12"),
         "branch": (0, "my-change"),
         "tracking": (0, "origin/my-change"),
+        "head": (0, HEAD_SHA),
+        "pushed": (0, HEAD_SHA),
+        "fork_run": (0, f"completed\tsuccess\t{RUN_URL}"),
     }
     machine.update(overrides)
     return machine
@@ -84,14 +91,19 @@ def _runner(machine):
         ("gh", "api", "user/memberships/orgs/apache", "--jq", ".state"): "private_membership",
         ("git", "rev-parse", "--abbrev-ref", "HEAD"): "branch",
         ("git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"): "tracking",
+        ("git", "rev-parse", "HEAD"): "head",
     }
 
     def run(command):
         command = tuple(command)
         key = keys.get(command)
+        if key is None and command[:2] == ("git", "rev-parse") and command[2].startswith("origin/"):
+            key = "pushed"
         if key is None and command[:2] == ("gh", "api"):
             if command[2].endswith("/dispatches"):
                 key = "dispatch"
+            elif "/runs?head_sha=" in command[2]:
+                key = "fork_run"
             elif command[2].endswith("/actions/workflows"):
                 key = "fork_workflows"
             elif "/actions/workflows/" in command[2]:
@@ -133,6 +145,7 @@ def test_healthy_external_setup():
         CheckStatus.OK,
         CheckStatus.OK,
         CheckStatus.INFO,
+        CheckStatus.OK,
         CheckStatus.OK,
     ]
     assert results[4].finding == f"you are a {Role.EXTERNAL.value}"
@@ -648,6 +661,65 @@ def test_branch(branch, tracking, expected):
     results = _audit(_machine(branch=branch, tracking=tracking))
 
     assert expected in results[7].finding
+
+
+@pytest.mark.parametrize(
+    ("overrides", "status", "finding", "fix"),
+    [
+        pytest.param(
+            {},
+            CheckStatus.OK,
+            f"finished `success` in someone/airflow for cccccccccc: {RUN_URL}",
+            (),
+            id="passed",
+        ),
+        pytest.param(
+            {"fork_run": (0, f"completed\tfailure\t{RUN_URL}")},
+            CheckStatus.INFO,
+            "finished `failure`",
+            (),
+            id="failed",
+        ),
+        pytest.param(
+            {"fork_run": (0, f"in_progress\t\t{RUN_URL}")}, CheckStatus.OK, "is in_progress", (), id="running"
+        ),
+        pytest.param(
+            {"fork_run": (0, "\t\t")},
+            CheckStatus.FAIL,
+            "has no `Tests (AMD)` run for your latest commit cccccccccc",
+            ('git commit --allow-empty --only -m "Trigger CI"', "git push"),
+            id="no-run",
+        ),
+        pytest.param(
+            {"pushed": (0, "d" * 40)}, CheckStatus.INFO, "not pushed to origin/my-change", (), id="not-pushed"
+        ),
+        pytest.param(
+            {"fork_run": (1, "", "gh: HTTP 502")}, CheckStatus.INFO, "could not list", (), id="lookup-failed"
+        ),
+        pytest.param(
+            {"head": (1, "")}, CheckStatus.INFO, "could not read the latest commit", (), id="no-head"
+        ),
+    ],
+)
+def test_fork_run(overrides, status, finding, fix):
+    result = _audit(_machine(**overrides))[9]
+
+    assert result.status == status
+    assert finding in result.finding
+    assert result.fix == fix
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"tracking": (0, "upstream/my-change")}, id="not-tracking-the-fork"),
+        pytest.param({"branch": (0, "main")}, id="on-main"),
+        pytest.param({"membership": (0, "")}, id="committer"),
+        pytest.param({"repo": (1, "", "gh: Not Found (HTTP 404)")}, id="no-fork"),
+    ],
+)
+def test_fork_run_not_checked(overrides):
+    assert 9 not in _audit(_machine(**overrides))
 
 
 def test_run_tool_reports_a_missing_executable():
