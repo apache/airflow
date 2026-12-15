@@ -80,7 +80,8 @@ packages = ["ci", "cov", "docker", "in_container", "tools"]
 # "." makes ci.prek.* importable as packages; "ci/prek" makes bare
 # "from common_prek_utils import ..." inside those modules resolve correctly
 # (mirroring what Python does automatically when scripts are run directly).
-pythonpath = [".", "ci/prek", "in_container"]
+# "../dev/skill-evals" does the same for the eval_harness package next to eval.py.
+pythonpath = [".", "ci/prek", "in_container", "../dev/skill-evals"]
 
 [tool.mypy]
 ignore_missing_imports = true
