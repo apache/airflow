@@ -91,6 +91,7 @@ from airflow.utils.db_cleanup import (
 )
 from airflow.utils.session import create_session
 from airflow.utils.sqlalchemy import CompactUUID
+from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.attempt_ownership import (
@@ -755,42 +756,40 @@ class TestDBCleanup:
         assert set(remaining) == {(dag_id, base_date.add(days=2)) for dag_id in dag_ids}
 
     @staticmethod
-    def _add_dag_runs(session, runs, run_type):
-        """Add ``(dag_id, run_id, start_date, created_at, run_after)`` runs; ``None`` stores NULL."""
+    def _add_dag_runs(session, runs, run_type, created_at):
+        """Add ``(dag_id, run_id, state, start_date, end_date)`` runs, all created at ``created_at``."""
         bundle_name = f"testing-{uuid4()}"
         session.add(DagBundleModel(name=bundle_name))
         session.flush()
         for dag_id in {run[0] for run in runs}:
             session.add(DagModel(dag_id=dag_id, bundle_name=bundle_name))
-        for dag_id, run_id, start_date, _, run_after in runs:
-            session.add(
-                DagRun(dag_id, run_id=run_id, run_type=run_type, start_date=start_date, run_after=run_after)
-            )
+        for dag_id, run_id, *_ in runs:
+            session.add(DagRun(dag_id, run_id=run_id, run_type=run_type, run_after=created_at))
         session.flush()
-        for dag_id, run_id, _, created_at, _ in runs:
+        # Write the dates directly: DagRun.set_state would overwrite start_date and end_date.
+        for dag_id, run_id, state, start_date, end_date in runs:
             session.execute(
                 sa.update(DagRun)
                 .where(DagRun.dag_id == dag_id, DagRun.run_id == run_id)
-                .values(created_at=created_at)
+                .values(state=state, start_date=start_date, end_date=end_date, created_at=created_at)
             )
         session.commit()
 
-    def test_dag_run_without_start_date_is_aged_by_created_at_then_run_after(self):
+    def test_dag_run_without_start_date_is_aged_by_end_date(self):
         cutoff = pendulum.DateTime(2022, 1, 1, tzinfo=pendulum.timezone("UTC"))
         old, new = cutoff.subtract(days=1), cutoff.add(days=1)
         dag_id = f"test-dag-{uuid4()}"
         runs = [
-            (dag_id, "started_old", old, new, new),
-            (dag_id, "started_new", new, old, old),
-            (dag_id, "unstarted_created_old", None, old, new),
-            (dag_id, "unstarted_created_new", None, new, old),
-            (dag_id, "unstarted_run_after_old", None, None, old),
-            (dag_id, "unstarted_run_after_new", None, None, new),
+            (dag_id, "started_old", DagRunState.SUCCESS, old, new),
+            (dag_id, "started_new", DagRunState.SUCCESS, new, new),
+            (dag_id, "failed_while_queued_old", DagRunState.FAILED, None, old),
+            (dag_id, "failed_while_queued_new", DagRunState.FAILED, None, new),
+            (dag_id, "queued", DagRunState.QUEUED, None, None),
         ]
 
         with create_session() as session:
             # Manual runs, so keep_last protects none of them.
-            self._add_dag_runs(session, runs, DagRunType.MANUAL)
+            self._add_dag_runs(session, runs, DagRunType.MANUAL, created_at=old)
 
             _cleanup_table(
                 **config_dict["dag_run"].__dict__,
@@ -802,21 +801,22 @@ class TestDBCleanup:
 
             remaining = set(session.scalars(select(DagRun.run_id).where(DagRun.dag_id == dag_id)))
 
-        assert remaining == {"started_new", "unstarted_created_new", "unstarted_run_after_new"}
+        assert remaining == {"started_new", "failed_while_queued_new", "queued"}
 
-    def test_keep_last_dag_run_uses_fallback_age_when_start_date_is_null(self):
+    def test_keep_last_dag_run_ages_unstarted_runs_by_end_date(self):
         base_date = pendulum.DateTime(2022, 1, 1, tzinfo=pendulum.timezone("UTC"))
-        unstarted_dag_id, mixed_dag_id = f"test-dag-{uuid4()}", f"test-dag-{uuid4()}"
+        failed_dag_id, mixed_dag_id = f"test-dag-{uuid4()}", f"test-dag-{uuid4()}"
         runs = [
-            (unstarted_dag_id, "unstarted_0", None, base_date, base_date),
-            (unstarted_dag_id, "unstarted_1", None, base_date.add(days=1), base_date),
-            (unstarted_dag_id, "unstarted_2", None, base_date.add(days=2), base_date),
-            (mixed_dag_id, "started_0", base_date, base_date, base_date),
-            (mixed_dag_id, "unstarted_1", None, base_date.add(days=1), base_date),
+            (failed_dag_id, "failed_0", DagRunState.FAILED, None, base_date),
+            (failed_dag_id, "failed_1", DagRunState.FAILED, None, base_date.add(days=1)),
+            (mixed_dag_id, "started_0", DagRunState.SUCCESS, base_date, base_date),
+            (mixed_dag_id, "queued_1", DagRunState.QUEUED, None, None),
         ]
 
         with create_session() as session:
-            self._add_dag_runs(session, runs, DagRunType.SCHEDULED)
+            # created_at is newer than started_0's start_date, so aging by created_at would keep queued_1
+            # as the last run and delete started_0.
+            self._add_dag_runs(session, runs, DagRunType.SCHEDULED, created_at=base_date.add(days=5))
 
             _cleanup_table(
                 **config_dict["dag_run"].__dict__,
@@ -829,12 +829,16 @@ class TestDBCleanup:
             remaining = set(
                 session.execute(
                     select(DagRun.dag_id, DagRun.run_id).where(
-                        DagRun.dag_id.in_([unstarted_dag_id, mixed_dag_id])
+                        DagRun.dag_id.in_([failed_dag_id, mixed_dag_id])
                     )
                 ).all()
             )
 
-        assert remaining == {(unstarted_dag_id, "unstarted_2"), (mixed_dag_id, "unstarted_1")}
+        assert remaining == {
+            (failed_dag_id, "failed_1"),
+            (mixed_dag_id, "started_0"),
+            (mixed_dag_id, "queued_1"),
+        }
 
     @pytest.mark.parametrize(
         "batch_size",
@@ -1207,7 +1211,7 @@ class TestDBCleanup:
     def test_dag_run_readable_config_shows_fallback_age(self):
         assert (
             config_dict["dag_run"].readable_config["recency_column"]
-            == "coalesce(dag_run.start_date, dag_run.created_at, dag_run.run_after)"
+            == "coalesce(dag_run.start_date, dag_run.end_date)"
         )
 
     def test_do_delete_checks_batch_existence_without_counting_rows(self):
