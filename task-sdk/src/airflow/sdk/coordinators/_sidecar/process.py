@@ -52,9 +52,19 @@ from airflow.sdk.execution_time.comms import (
     ConnectionResult,
     ErrorResponse,
     GetConnection,
+    GetTICount,
     GetVariable,
+    GetXCom,
+    GetXComCount,
+    GetXComSequenceItem,
+    GetXComSequenceSlice,
     MaskSecret,
+    TICount,
     VariableResult,
+    XComCountResponse,
+    XComResult,
+    XComSequenceIndexResult,
+    XComSequenceSliceResult,
 )
 from airflow.sdk.execution_time.supervisor import (
     ResponseSent,
@@ -83,14 +93,47 @@ EXIT_TIMEOUT = 10.0
 STOPPED_ERROR = "The Python sidecar was stopped"
 EXITED_ERROR = "The Python sidecar exited before it answered"
 
-SIDECAR_REQUESTS: tuple[type[BaseModel], ...] = (GetConnection, GetVariable, MaskSecret)
-"""The requests that the sidecar sends the supervisor while it runs a call, such as secrets lookups."""
+SIDECAR_REQUESTS: tuple[type[BaseModel], ...] = (
+    GetConnection,
+    GetTICount,
+    GetVariable,
+    GetXCom,
+    GetXComCount,
+    GetXComSequenceItem,
+    GetXComSequenceSlice,
+    MaskSecret,
+)
+"""
+The requests that the sidecar sends the supervisor while it runs a call, such as secrets lookups.
 
-_SIDECAR_REQUEST_ANSWERS: tuple[type[BaseModel], ...] = (ConnectionResult, VariableResult, ErrorResponse)
+The XCom requests answer with the stored row, which the sidecar reads through its own XCom backend, so
+the supervisor never calls back into a sidecar that is busy.
+"""
+
+_SIDECAR_REQUEST_ANSWERS: tuple[type[BaseModel], ...] = (
+    ConnectionResult,
+    ErrorResponse,
+    TICount,
+    VariableResult,
+    XComCountResponse,
+    XComResult,
+    XComSequenceIndexResult,
+    XComSequenceSliceResult,
+)
 """What the supervisor answers ``SIDECAR_REQUESTS`` with. ``MaskSecret`` is not answered."""
 
 _FromSidecar = Annotated[
-    AwaitSidecarCall | SidecarCallDone | SidecarCallFailed | GetConnection | GetVariable | MaskSecret,
+    AwaitSidecarCall
+    | SidecarCallDone
+    | SidecarCallFailed
+    | GetConnection
+    | GetTICount
+    | GetVariable
+    | GetXCom
+    | GetXComCount
+    | GetXComSequenceItem
+    | GetXComSequenceSlice
+    | MaskSecret,
     Field(discriminator="type"),
 ]
 
@@ -418,7 +461,7 @@ def answer_call(
         else:
             with _CallTimeout(limit, f"{type(call).__name__} timed out"):
                 reply = handle(call, ctx)
-        return SidecarCallDone(reply=call.reply_adapter.dump_python(reply, mode="json"))
+        return SidecarCallDone(reply=reply.model_dump(mode="json"))
     except (AirflowTaskTimeout, Exception) as e:
         # Any other AirflowTaskTimeout was raised by the job, so it is the call's error.
         if isinstance(e, _CallTimedOut):

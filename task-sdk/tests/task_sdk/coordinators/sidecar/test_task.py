@@ -23,7 +23,7 @@ import pytest
 
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
-from airflow.sdk.coordinators._sidecar.jobs import xcom
+from airflow.sdk.coordinators._sidecar.jobs import mapping, xcom
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -36,8 +36,11 @@ class _TaskXCom(BaseXCom):
     pass
 
 
-def test_the_task_sidecar_runs_the_xcom_job():
-    assert dict(build_task_sidecar_app().handlers) == dict(xcom.router.handlers)
+def test_the_task_sidecar_runs_the_xcom_and_mapping_jobs():
+    assert dict(build_task_sidecar_app().handlers) == {
+        **xcom.router.handlers,
+        **mapping.router.handlers,
+    }
 
 
 @patch("airflow.sdk.execution_time.xcom.XCom", _TaskXCom)
