@@ -1547,23 +1547,26 @@ repos:
       # (their node environments are ~3.5 GB and never run in CI). Renaming one silently re-enables
       # its installation there, so update the action alongside any id change.
       - id: run-skill-eval
-        name: Run skill-eval against AGENTS.md and cases
+        name: Run skill-eval suites on AGENTS.md and agent skills
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
-        entry: ./dev/skill-evals/eval.py
+        # --no-frozen: prek sets UV_FROZEN=1, and the script has no lockfile for it to honour;
+        # uv resolves the same PyYAML either way, minus a warning on every run.
+        entry: uv run --no-frozen dev/skill-evals/eval.py
         language: node
         language_version: '22.22.0'
         additional_dependencies: ['promptfoo@0.121.17', '@anthropic-ai/claude-agent-sdk@0.3.332']
         stages: ['manual']
         files: >
           (?x)
-          ^AGENTS\.md$|
+          ^(?:.*/)?AGENTS\.md$|
+          ^\.agents/skills/|
           ^dev/skill-evals/
         pass_filenames: false
         require_serial: true
         verbose: true
       - id: run-skill-eval-codex
-        name: Run skill-eval against AGENTS.md and cases (Codex runtime)
+        name: Run skill-eval suites on AGENTS.md and agent skills (Codex runtime)
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         # Kept separate from run-skill-eval so only contributors who actually run
@@ -1571,7 +1574,7 @@ repos:
         # bundles its own @openai/codex-sdk, but that build ships a binary whose
         # Developer ID certificate Apple has revoked — macOS kills it on exec —
         # so a notarized version has to be installed explicitly.
-        entry: env AGENT_RUNTIME=codex ./dev/skill-evals/eval.py
+        entry: env AGENT_RUNTIME=codex uv run --no-frozen dev/skill-evals/eval.py
         language: node
         language_version: '22.22.0'
         additional_dependencies:
@@ -1580,7 +1583,8 @@ repos:
         stages: ['manual']
         files: >
           (?x)
-          ^AGENTS\.md$|
+          ^(?:.*/)?AGENTS\.md$|
+          ^\.agents/skills/|
           ^dev/skill-evals/
         pass_filenames: false
         require_serial: true
@@ -1596,23 +1600,30 @@ repos:
         stages: ['manual']
         files: >
           (?x)
-          ^AGENTS\.md$|
+          ^(?:.*/)?AGENTS\.md$|
+          ^\.agents/skills/|
           ^dev/skill-evals/
         pass_filenames: false
         require_serial: true
       - id: check-eval-hash
-        name: Verify skill-eval ran on current AGENTS.md, skills and cases
+        name: Check that no skill-eval suite is due a rerun
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./dev/skill-evals/check_eval_hash.py
         language: python
+        additional_dependencies: ['pyyaml']
+        # Must cover every file a suite can test (eval_harness.subjects.find_subject_paths),
+        # every suite file, and the harness, which holds RUN_VERSION and the hash rules.
         files: >
           (?x)
-          ^AGENTS\.md$|
-          ^\.agents/skills/[^/]+/SKILL\.md$|
-          ^dev/skill-evals/cases/|
-          ^dev/skill-evals/skills/|
-          ^dev/skill-evals/last-eval-hash\.txt$
+          ^(?:.*/)?AGENTS\.md$|
+          ^\.agents/skills/|
+          ^\.claude/skills/|
+          ^\.github/skills/|
+          ^dev/skill-evals/
+        # The default `types: [file]` never matches a symlink, so a commit that only adds or
+        # changes a skill's link would skip the hook.
+        types: []
         pass_filenames: false
       - id: update-pyproject-toml
         name: Update Airflow's meta-package pyproject.toml

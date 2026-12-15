@@ -26,7 +26,7 @@
   - [Agent runtimes](#agent-runtimes)
   - [Usage](#usage)
   - [Cleanup](#cleanup)
-  - [Adding cases](#adding-cases)
+  - [Suites and cases](#suites-and-cases)
   - [How it works](#how-it-works)
   - [What the agent can see](#what-the-agent-can-see)
   - [Eval-run hash gate](#eval-run-hash-gate)
@@ -35,25 +35,27 @@
 
 # Skill-Eval Harness
 
-Test whether changes to `AGENTS.md` break or improve agent decisions.
-The harness compares the `main` branch version against your working
-tree, running the same cases against both and reporting the diff.
+Test whether changes to `AGENTS.md` or an agent skill break or improve
+agent decisions. Each suite under `suites/` tests one `AGENTS.md` or one
+skill. The harness asks the suite's cases with the guidance on `main` and
+with the guidance in your working tree, and reports the difference.
 
-Each arm is a **workspace**: a folder in your system temp directory with
-the files tracked on `main`, so the agent sees actual source files
-(`pyproject.toml`, directory structure, etc.). The only difference between
-arms is which `AGENTS.md` (and, for a skill run, which `SKILL.md`) is
-present. A workspace has no git history and no `dev/skill-evals/`, so the
-agent can't find the expected answers there (see
-[What the agent can see](#what-the-agent-can-see)). Building it writes
-nothing into the repo's own `.git`, so the eval also runs inside an agent
-sandbox where `.git` is read-only.
+Each version of the guidance gets a **workspace**: a folder in your system
+temp directory with the files tracked on `main`, so the agent sees actual
+source files (`pyproject.toml`, directory structure, etc.). Workspaces
+differ only in their guidance: every `AGENTS.md`, the skills in
+`.agents/skills/` and their links in `.claude/skills/` and
+`.github/skills/`. A workspace has no git history and no
+`dev/skill-evals/`, so the agent can't find the expected answers there
+(see [What the agent can see](#what-the-agent-can-see)). Building it
+writes nothing into the repo's own `.git`, so the eval also runs inside
+an agent sandbox where `.git` is read-only.
 
 The agent reads `AGENTS.md` directly, as Claude Code does: the pinned
 Claude Agent SDK bundles a Claude Code CLI new enough (v2.1.277 or later)
 to load `AGENTS.md` without a `CLAUDE.md`. Keep that in mind when changing
 the SDK pin in `.pre-commit-config.yaml` — an older SDK would silently
-read no guidance in any arm.
+read no guidance in any workspace.
 
 ## Prerequisites
 
@@ -109,14 +111,14 @@ leaked.
 ## Agent runtimes
 
 Claude is the default runtime. The `run-skill-eval-codex` hook runs the same
-arms and cases through the official Codex SDK instead. The Codex provider uses
+suites through the official Codex SDK instead. The Codex provider uses
 a fresh thread for every prompt, a permission profile that lets it read only
 the workspace, disabled network access, disabled session-history persistence,
 and the SDK's structured-output support.
 
 The two runtimes are separate hooks, not one hook with a flag, because the
 Codex env carries a ~300 MB Codex CLI binary. Keeping it separate means prek
-only builds that env for contributors who actually run the Codex arm. promptfoo
+only builds that env for contributors who actually run Codex. promptfoo
 bundles its own older `@openai/codex-sdk`, but that build ships a binary whose
 Developer ID certificate Apple has revoked — macOS kills it on exec and reports
 it as malware — so the Codex hook installs a notarized version explicitly.
@@ -124,11 +126,12 @@ it as malware — so the Codex hook installs a notarized version explicitly.
 Codex caps the project docs it reads at `project_doc_max_bytes` and truncates
 past it, and the 32,768-byte default is smaller than `AGENTS.md`. The harness
 raises that cap so the whole file reaches the model — otherwise guidance
-appended at the end would be invisible to every arm and the eval would compare
-identical prefixes.
+appended at the end would be invisible to every workspace and the eval would
+compare identical prefixes.
 
-When `SKILL_NAME` is set, both runtimes verify skill usage with promptfoo's
-`skill-used` assertion. The Codex SDK does not expose a first-class skill-use
+For a skill suite, both runtimes verify skill usage with promptfoo's
+`skill-used` assertion. Every skill is offered, so a case also shows
+whether the agent picks the right one. The Codex SDK does not expose a first-class skill-use
 event, so promptfoo infers usage from successful reads of the skill's
 `SKILL.md` file.
 
@@ -146,23 +149,26 @@ MODEL=gpt-5.4 prek run run-skill-eval-codex --hook-stage manual --all-files
 ## Usage
 
 ```bash
-# Run the eval (single pass over all cases — satisfies the hash gate).
-# Stage your changes first — prek stashes unstaged edits:
+# Run every suite that is due: what it tests or its cases changed since
+# its last recorded run. Stage your changes first, as prek stashes
+# unstaged edits:
 prek run run-skill-eval --hook-stage manual --all-files
+
+# Pick suites: one by name, every suite in a group, or all of them:
+SUITE=agents-md prek run run-skill-eval --hook-stage manual --all-files
+SUITE=airflow-translations prek run run-skill-eval --hook-stage manual --all-files
+SUITE=all prek run run-skill-eval --hook-stage manual --all-files
 
 # Repeat each case to reduce nondeterminism:
 EVAL_REPEAT=3 prek run run-skill-eval --hook-stage manual --all-files
 
-# Add a baseline arm (no AGENTS.md) to measure raw model capability:
-EVAL_FULL=1 prek run run-skill-eval --hook-stage manual --all-files
+# Add a baseline version (without what the suite tests) to measure raw
+# model capability. AGENTS.md suites only: a skill suite's baseline has
+# no skill, so its skill-used assertion would always fail.
+SUITE=agents-md EVAL_FULL=1 prek run run-skill-eval --hook-stage manual --all-files
 
 # Use a cheaper model for fast iteration:
 MODEL=claude-haiku-4-5-20251001 prek run run-skill-eval --hook-stage manual --all-files
-
-# Test a skill alongside AGENTS.md (not combinable with EVAL_FULL — the
-# baseline arm has no skill, so the skill-used assertion would always fail).
-# A skill with its own suite runs that suite (see "Skill cases"):
-SKILL_NAME=airflow-pr-draft-summary prek run run-skill-eval --hook-stage manual --all-files
 
 # View results in browser (Ctrl-C to stop the server):
 prek run view-skill-eval --hook-stage manual --all-files
@@ -175,9 +181,14 @@ on a hook variant if a preset is needed.
 A run with `--filter*` flags covers only a subset of cases, so it does
 not update the hash file.
 
-Each run also writes a JSON report to `files/skill-evals/results.json`
-(per the `files/` output convention) — handy for pasting results into
-a PR.
+Each run also writes JSON reports to `files/skill-evals/<suite>/`
+(per the `files/` output convention), one per promptfoo run — handy for
+pasting results into a PR.
+
+The run hooks call the script through `uv run --no-frozen`. prek sets
+`UV_FROZEN=1` for every hook, and `eval.py` lists its one dependency
+(PyYAML) in its own header with no lockfile to keep frozen: `--no-frozen`
+resolves the same environment without a warning on every run.
 
 ## Cleanup
 
@@ -190,10 +201,34 @@ rm -rf .build/skill-eval-*  # agent config folders left by an interrupted run
 prek clean                  # prek-provisioned node envs
 ```
 
-## Adding cases
+## Suites and cases
 
-Cases live in `cases/*.yaml`. Add entries to an existing file or
-create a new one — no config changes needed.
+A suite is a folder under `suites/` that holds a `cases.yaml`. Its path
+names what it tests:
+
+```text
+suites/
+├── agents-md/                   # tests the root AGENTS.md
+├── providers/agents-md/         # (would test) providers/AGENTS.md
+├── airflow-pr-draft-summary/    # tests the whole skill folder and its links
+└── airflow-translations/        # a group: files here belong to every suite below
+    ├── schema.json
+    └── locales/zh-CN/           # tests SKILL.md + locales/zh-CN.md and the links
+```
+
+- `agents-md/` tests the root `AGENTS.md`; `<dir>/agents-md/` tests
+  `<dir>/AGENTS.md`.
+- `<skill>/` tests the folder `.agents/skills/<skill>/`.
+- `<skill>/<path>/` tests the skill's `SKILL.md` and the file at `<path>`
+  in the skill, with any extension, so each locale can have its own suite.
+- A skill's links in `.claude/skills/` and `.github/skills/` count as
+  tested files for every skill suite.
+- A folder between `suites/` and a suite is a group. Its files, such as a
+  shared `schema.json`, belong to every suite under it. A suite inside
+  another suite is refused.
+
+Each suite has a `schema.json` for the agent's answer, in its own folder
+or the nearest group folder above it, and the cases read its fields:
 
 ```yaml
 - description: "Scheduler bugfix (#64322): no newsfragment"
@@ -207,40 +242,60 @@ create a new one — no config changes needed.
       value: 'output.should_create === false'
 ```
 
-The agent returns structured JSON (`{should_create, type, rationale}`).
-Use `output.should_create` directly in assertions.
+A case is a promptfoo test plus one key the harness reads,
+`exclude_files`: `.gitignore` patterns for the files that hold the case's
+answer in today's repository. They are left out of the case's
+workspaces, so the agent has to answer from the guidance:
 
-### Skill cases
-
-A skill gets its own suite in `skills/<skill-name>/`, named after its
-directory in `.agents/skills/`:
-
-```text
-skills/airflow-pr-draft-summary/
-├── cases/*.yaml          # same format as above
-├── output-schema.json    # JSON schema the agent's answer must follow
-└── last-eval-hash.txt    # written by the run, like the top-level one
+```yaml
+- description: "A count with a measure word uses a literal 1 in the _one form"
+  exclude_files:
+    # zh-TW holds the same keys in the form the checks want.
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/common.json
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-TW/common.json
+  vars:
+    request: |
+      The zh-CN locale has no common.json yet. Translate these keys ...
 ```
 
-A skill's answers rarely fit the newsfragment schema, so each suite
-brings its own, and its assertions read that schema's fields (for
-example `output.title`). `SKILL_NAME=<skill-name>` runs only that
-suite's cases, and every case also checks that the skill was used.
-Without a suite, `SKILL_NAME` runs the `cases/*.yaml` above.
+List every file that holds the answer, a sibling locale included, and
+write the request for the workspace as the agent will find it. Cases
+with the same `exclude_files` share one promptfoo run.
+
+Before any agent is called, the harness refuses:
+
+- a `cases.yaml` with no cases, or a case without a `vars.request`;
+- an `exclude_files` pattern that matches no file on `main`, checked
+  pattern by pattern, so a typo can't hide behind a pattern that matches;
+- an `exclude_files` pattern that matches guidance: the versions compare
+  the guidance, so a case can't leave it out.
+
+`{{...}}` in a request or a check value is kept as written, so i18n
+placeholders such as `{{count, number}}` reach the agent and the checks
+unchanged.
 
 ## How it works
 
-1. Exports the files tracked on `main` once, then makes one workspace
-   per arm from it: one with `main`'s AGENTS.md, one with your working
-   tree version. Workspaces share the exported files through hard links,
-   so each costs little disk space.
-2. Generates a [promptfoo](https://github.com/promptfoo/promptfoo)
+1. Picks the versions of the guidance for each suite: `main`'s, and
+   your working tree's when what the suite tests differs from `main`.
+   The working version carries all of your guidance changes, as an
+   agent in your checkout would see them. `EVAL_FULL=1` adds a
+   `baseline` version without what the suite tests.
+2. Exports the files tracked on `main` without any guidance or
+   `exclude_files`, then makes one workspace per version from it, with
+   that version's guidance written in. Workspaces share the exported
+   files through hard links, so each costs little disk space.
+3. Generates a [promptfoo](https://github.com/promptfoo/promptfoo)
    config for the selected runtime. Claude uses promptfoo's
    `anthropic:claude-agent-sdk` provider; Codex uses its `openai:codex-sdk`
    provider. Both request schema-constrained structured output.
-3. Runs each case against all arms in parallel.
-4. Reports pass/fail diff. Workspaces and the agents' throwaway config
+4. Runs each case against all versions in parallel.
+5. Reports pass/fail diff. Workspaces and the agents' throwaway config
    folders are deleted on exit.
+
+`eval.py` reads the options and runs the suites. The parts it runs are
+in `eval_harness/`, one module per concern, listed in its
+`__init__.py`. `check_eval_hash.py` is the `check-eval-hash` hook.
 
 ## What the agent can see
 
@@ -252,7 +307,7 @@ else out of the agent's reach:
 |---|---|
 | The cases and their expected answers | `dev/skill-evals/` is left out of every workspace |
 | Git history, other branches, merged PRs | Workspaces have no `.git`; agents get no shell, web or network |
-| Files outside the workspace (your checkout, other arms) | Claude reads only inside the workspace; Codex runs with a permission profile that denies every other path |
+| Files outside the workspace (your checkout, other workspaces) | Claude reads only inside the workspace; Codex runs with a permission profile that denies every other path |
 | Your own setup: settings, skills, plugins, `~/.claude/CLAUDE.md`, MCP servers, memory, past sessions | Each run gets a throwaway config folder (`CLAUDE_CONFIG_DIR` for Claude, `CODEX_HOME` and `HOME` for Codex) under `.build/`, deleted afterwards. Only your login is used |
 | An answer from an earlier run | promptfoo runs with `--no-cache`, and agents keep no sessions or memory |
 
@@ -262,7 +317,7 @@ Known limits:
   offered in every run. They come with the CLI that the pinned Agent SDK
   bundles, not from your files, so every run with the same pin gets the
   same ones.
-- The model's own knowledge can't be removed. A `baseline` arm
+- The model's own knowledge can't be removed. A `baseline` version
   (`EVAL_FULL=1`) shows what the model answers without the guidance.
 - The results report holds paths from your machine, such as your home
   directory, and Codex's answers can include its command output. Check it
@@ -274,27 +329,33 @@ Known limits:
 
 ## Eval-run hash gate
 
-After every completed run, `eval.py` records a hash of its inputs
-(`AGENTS.md` + `cases/*.yaml`) in `last-eval-hash.txt`. The
+After every completed run, `eval.py` records a hash in the suite's
+`last-eval-hash.txt`. It covers what the suite tests, the suite's own
+files and its group files, and the eval's `RUN_VERSION`. The
 `check-eval-hash` prek hook — enforced locally and in CI — recomputes
-the hash and fails when guidance changed without a re-run. Commit the
-updated hash file together with your change.
+every suite's hash and fails when one changed without a rerun. Commit
+the updated hash files together with your change.
 
-- The hash proves the eval **ran** on this exact content, not that all
-  cases passed (some cases fail even on `main` — that is signal, not a
-  defect).
+- The hash marks a suite due a rerun, and the eval runs the suites that
+  are due. It can't prove that a run happened or that its cases passed
+  (some cases fail even on `main` — that is signal, not a defect).
+- `cases.yaml` and `schema.json` are hashed as data, so a comment or
+  formatting edit needs no rerun. Files are listed through git, so an
+  ignored file such as `.DS_Store` never changes a hash.
+- `RUN_VERSION` in `eval_harness/hashing.py` is raised by hand when a
+  change to the eval changes what an agent sees or does, or how answers
+  are graded. That
+  makes every suite due. A refactor or a change to messages needs no
+  raise.
+- The pinned promptfoo and agent SDK versions are not hashed: after
+  bumping them, run `SUITE=all` and commit the hashes.
+- A run with `--filter*` flags or a provider error records no hash.
 - WIP commits: `SKIP=check-eval-hash git commit ...` — CI stays red
   until the eval is re-run.
 - Can't run the eval (no Claude subscription or API key)? Ask a
   maintainer to run it and push the updated hash file to your PR branch.
-- A skill with a suite is gated the same way, by its own
-  `skills/<skill-name>/last-eval-hash.txt` over its `SKILL.md`, output
-  schema and cases. Changing any of them needs a
-  `SKILL_NAME=<skill-name>` run. A run tests one skill, so each suite
-  records its own hash, and `AGENTS.md` is left out of it: the
-  top-level hash already covers it.
-- Skills without a suite are not gated: with no cases, a hash over
-  them would prove nothing.
+- Guidance that no suite tests is not gated: with no cases, a hash over
+  it would prove nothing.
 - Run the eval on Linux or macOS. The hash is over file bytes, so a
   Windows checkout with CRLF line endings records a hash CI never
   matches.
