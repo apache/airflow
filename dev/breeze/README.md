@@ -119,7 +119,7 @@ and we are in the process of developing Airflow 3, so breeze requires a lot of a
 the dev environment in sync with Airflow 3 development - this is also why it is part of the same
 repository as Airflow - because it needs to be closely synchronized with Airflow development.
 
-As of November 2024 Airflow switchd to using `uv` as the recommended development environment for Airflow
+As of November 2024 Airflow switched to using `uv` as the recommended development environment for Airflow
 and for Breeze. So the instructions below are for setting up the development environment for Breeze
 using `uv`.
 

@@ -25,6 +25,70 @@
 Changelog
 ---------
 
+.. note::
+
+    Non-team provisioning now generates resource-specific read/write permissions and
+    ``DefaultMenuAccess`` instead of the four broad ``ReadOnly``, ``User``, ``Op``, and ``Admin``
+    permission definitions. Re-run ``airflow keycloak-auth-manager create-all`` to provision
+    the required scopes, resources, and permissions. Legacy permissions and extra policy
+    attachments are not automatically removed in non-team mode and can still affect access.
+    Non-team to multi-team client migration is not supported by the provisioning commands.
+    Provision a separate client for multi-team configuration. See
+    :doc:`auth-manager/manage/permissions` for the current grants and provisioning guidance.
+
+.. note::
+
+    The Keycloak provisioning commands ``create-all``, ``create-permissions``,
+    and ``create-team`` now explicitly configure the resource-server decision
+    strategy as ``AFFIRMATIVE`` and report strategy changes. This client-wide
+    setting also affects existing custom permissions. A permitting permission
+    can authorize access despite another permission's denial. Review custom
+    authorization rules that depend on ``UNANIMOUS`` before provisioning an
+    existing client. ``--dry-run`` reports the proposed change without applying it.
+
+0.14.0
+......
+
+.. note::
+    ``KeycloakJWTMiddleware`` now extends Airflow's ``JWTRefreshMiddleware`` and is a pure ASGI
+    middleware; its ``dispatch`` and ``_refresh_user`` methods are replaced by ``refresh_user``. On
+    Airflow versions that provide ``get_jwt_refresh_middleware``, ``get_fastapi_middlewares`` returns
+    no middleware and the refresh middleware comes from ``get_jwt_refresh_middleware`` instead.
+    ``KeycloakAuthManager.get_user_from_token`` now takes ``(token, *, should_return_user=False)``
+    instead of ``(token, access_token=None, refresh_token=None)``. Code that subclasses the
+    middleware or calls ``get_user_from_token`` directly must move to the new methods and signature.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Replace the 'access_token' and 'refresh_token' parameters of 'KeycloakAuthManager.get_user_from_token' with 'should_return_user', and base 'KeycloakJWTMiddleware' on core 'JWTRefreshMiddleware' (#70707)``
+
+Features
+~~~~~~~~
+
+* ``End the Keycloak session when a user logs out of Airflow (#77569)``
+* ``Add a CLI command to create the Keycloak auth manager roles (#77585)``
+* ``Raise specific exceptions when Keycloak rejects an authorization request (#77568)``
+* ``Add device code login for command-line clients to the Keycloak auth manager (#77443)``
+* ``Add Keycloak browser login and token refresh for CLI clients (#75913)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Reject Keycloak refresh tokens whose subject is not the signed-in Airflow user, and log rejected session tokens (#78140)``
+* ``Request only an access decision in Keycloak authorization checks in 'KeycloakAuthManager' (#77746)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document the claims Keycloak policies can read (#77827)``
+* ``Document the Breeze setup that configures Keycloak login for KeycloakAuthManager (#77743)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix mock assertions in provider tests that never ran (#77510)``
+
 0.13.0
 ......
 

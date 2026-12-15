@@ -27,6 +27,39 @@
 Changelog
 ---------
 
+6.4.1
+.....
+
+.. warning::
+  ``HttpAsyncHook`` sends Extra headers from the HTTP Connection on the first
+  request and on redirects that stay on the same origin. They are not
+  forwarded when a redirect leaves that origin (hostname change, port change,
+  or scheme change other than default-port ``http`` → ``https``). Connection
+  BasicAuth and caller ``Authorization`` / ``Cookie`` follow aiohttp's origin
+  rules. If you relied on forwarding Extra headers across hosts, point the
+  connection at the final host or set ``allow_redirects=False`` and make the
+  second request explicitly.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix HttpAsyncHook leaking Extra headers on cross-host redirects (#72398)``
+
+Misc
+~~~~
+
+* ``Import 'determine_kwargs' from the common compat package in 'HttpOperator' and 'HttpSensor' to avoid a deprecated import (#77178)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Add example of event-triggering off of an RSS feed (#77122)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-11-18 (#77245)``
+
 6.4.0
 .....
 

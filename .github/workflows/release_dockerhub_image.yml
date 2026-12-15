@@ -44,14 +44,19 @@ jobs:
   build-info:
     timeout-minutes: 10
     name: "Build Info"
-    runs-on: ["ubuntu-slim"]
+    # Released images are built only on the project's self-hosted (RunsOn) runners. The labels follow
+    # RUNS_ON_AMD_RUNNER_TEMPLATE / RUNS_ON_ARM_RUNNER_TEMPLATE in breeze's global_constants.py.
+    runs-on: "runs-on=${{ github.run_id }}/env=flex/family=m8a+m8i+m7a+m7i+m6i\
+      /image=ubuntu22-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16"
     outputs:
       pythonVersions: ${{ steps.determine-python-versions.outputs.python-versions }}
       platformMatrix: ${{ steps.determine-matrix.outputs.platformMatrix }}
       airflowVersion: ${{ steps.check-airflow-version.outputs.airflowVersion }}
       skipLatest: ${{ steps.check-airflow-version.outputs.skipLatest }}
-      amd-runners: ${{ steps.selective-checks.outputs.amd-runners }}
-      arm-runners: ${{ steps.selective-checks.outputs.arm-runners }}
+      amd-runners: "[\"runs-on=${{ github.run_id }}/env=flex/family=m8a+m8i+m7a+m7i+m6i\
+        /image=ubuntu22-full-x64/volume=150gb/spot=co/cpu=8+16/ram=32+64\"]"
+      arm-runners: "[\"runs-on=${{ github.run_id }}/env=flex/family=m8g+m7g+m6g\
+        /image=ubuntu22-full-arm64/volume=150gb/spot=co/cpu=8+16/ram=32+64\"]"
     env:
       VERBOSE: true
       AIRFLOW_VERSION: ${{ github.event.inputs.airflowVersion }}
@@ -75,12 +80,19 @@ jobs:
     steps:
       - name: "Input parameters summary"
         shell: bash
+        env:
+          WORKFLOW_REF: ${{ github.ref_name }}
         run: |
-          echo "Input parameters summary"
-          echo "========================="
-          echo "Airflow version: '${AIRFLOW_VERSION}'"
-          echo "AMD only: '${AMD_ONLY}'"
-          echo "Limit python versions: '${LIMIT_PYTHON_VERSIONS}'"
+          {
+            echo "### Input parameters"
+            echo ""
+            echo "| Input | Value |"
+            echo "|---|---|"
+            echo "| Airflow version | \`${AIRFLOW_VERSION}\` |"
+            echo "| AMD only | \`${AMD_ONLY}\` |"
+            echo "| Limit Python versions | \`${LIMIT_PYTHON_VERSIONS:-(all)}\` |"
+            echo "| Workflow from | \`${WORKFLOW_REF}\` |"
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
       - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -146,6 +158,8 @@ jobs:
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     with:
       pythonVersion: ${{ matrix.python }}
       airflowVersion: ${{ needs.build-info.outputs.airflowVersion }}

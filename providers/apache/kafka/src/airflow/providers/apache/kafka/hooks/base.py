@@ -46,6 +46,23 @@ MSK_BOOTSTRAP_SERVERS_REGEX = re.compile(
 )
 
 
+# Google Managed Kafka bootstrap servers have the form
+#   bootstrap.<cluster>.<region>.managedkafka.<project>.cloud.goog:9092
+# Every comma-separated entry must be such a host for the Google token callback to be added.
+GOOGLE_MANAGED_KAFKA_BOOTSTRAP_SERVER_REGEX = re.compile(
+    r"^(?:[a-z0-9_]+://)?(?:[a-z0-9-]+\.)+managedkafka\.(?:[a-z0-9-]+\.)+cloud\.goog(?::\d+)?$",
+    re.IGNORECASE,
+)
+
+
+def _is_google_managed_kafka(bootstrap_servers: str) -> bool:
+    """Return True if every bootstrap server is a Google Managed Kafka host."""
+    servers = [server.strip() for server in bootstrap_servers.split(",") if server.strip()]
+    return bool(servers) and all(
+        GOOGLE_MANAGED_KAFKA_BOOTSTRAP_SERVER_REGEX.match(server) for server in servers
+    )
+
+
 def _msk_iam_oauth_cb(region: str, config_str: str) -> tuple[str, float]:
     """
     Generate an OAUTHBEARER token for Amazon MSK IAM authentication.
@@ -160,11 +177,7 @@ class KafkaBaseHook(BaseHook):
             raise ValueError("config['bootstrap.servers'] must be provided.")
 
         bootstrap_servers = config.get("bootstrap.servers")
-        if (
-            bootstrap_servers
-            and bootstrap_servers.find("cloud.goog") != -1
-            and bootstrap_servers.find("managedkafka") != -1
-        ):
+        if bootstrap_servers and _is_google_managed_kafka(bootstrap_servers):
             try:
                 from airflow.providers.google.cloud.hooks.managed_kafka import ManagedKafkaHook
             except ImportError:

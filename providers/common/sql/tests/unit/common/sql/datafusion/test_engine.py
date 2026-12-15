@@ -19,12 +19,14 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from datafusion import SessionContext
+from datafusion import DataFrame, SessionContext
 from datafusion.object_store import LocalFileSystem
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.sql.config import ConnectionConfig, DataSourceConfig, StorageType
 from airflow.providers.common.sql.datafusion.base import ObjectStorageProvider
 from airflow.providers.common.sql.datafusion.engine import DataFusionEngine
@@ -832,44 +834,43 @@ class TestDataFusionEngine:
         with pytest.raises(ValueError, match="Unknown connection type dummy"):
             engine._get_credentials(mock_conn)
 
-    def test_get_schema_success(self):
+    def test_get_table_schema_success(self):
         engine = DataFusionEngine()
         engine.df_ctx = MagicMock(spec=SessionContext)
-        mock_table = MagicMock()
-        mock_schema = MagicMock()
-        mock_schema.__str__ = lambda self: "id: int64, name: string"
+        mock_table = MagicMock(spec=DataFrame)
+        mock_schema = [SimpleNamespace(name="id", type="int64"), SimpleNamespace(name="name", type="string")]
         mock_table.schema.return_value = mock_schema
         engine.df_ctx.table.return_value = mock_table
 
-        result = engine.get_schema("test_table")
+        result = engine.get_table_schema("test_table")
 
         engine.df_ctx.table.assert_called_once_with("test_table")
         mock_table.schema.assert_called_once()
-        assert result == "id: int64, name: string"
+        assert result == [{"name": "id", "type": "int64"}, {"name": "name", "type": "string"}]
 
-    @patch.object(DataFusionEngine, "_get_connection_config")
-    def test_get_schema_with_local_csv(self, mock_get_conn):
-        mock_get_conn.return_value = None
-
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False) as f:
-            f.write("name,age\nAlice,30\nBob,25\n")
-            csv_path = f.name
-
-        try:
-            engine = DataFusionEngine()
-            datasource_config = DataSourceConfig(
+    @pytest.fixture
+    def local_csv_engine(self, tmp_path):
+        csv_path = tmp_path / "people.csv"
+        csv_path.write_text("name,age\nAlice,30\nBob,25\n")
+        engine = DataFusionEngine()
+        engine.register_datasource(
+            DataSourceConfig(
                 table_name="test_csv",
                 uri=f"file://{csv_path}",
                 format="csv",
                 storage_type="local",
                 conn_id="",
             )
+        )
+        return engine
 
-            engine.register_datasource(datasource_config)
+    def test_get_table_schema_with_local_csv(self, local_csv_engine):
+        result = local_csv_engine.get_table_schema("test_csv")
 
-            result = engine.get_schema("test_csv")
+        assert result == [{"name": "name", "type": "string"}, {"name": "age", "type": "int64"}]
 
-            assert "name: string" in result
-            assert "age: int64" in result
-        finally:
-            os.unlink(csv_path)
+    def test_get_schema_is_deprecated_and_still_returns_the_arrow_schema_string(self, local_csv_engine):
+        with pytest.warns(AirflowProviderDeprecationWarning, match="Use DataFusionEngine.get_table_schema"):
+            result = local_csv_engine.get_schema("test_csv")
+
+        assert result == "name: string\nage: int64"

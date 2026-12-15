@@ -40,10 +40,12 @@ except ImportError as e:
 from pydantic_ai.exceptions import ModelRetry, UnexpectedModelBehavior
 
 from airflow.providers.common.ai.operators.llm import LLMOperator
+from airflow.providers.common.ai.utils.schema_context import format_columns_for_prompt
 from airflow.providers.common.ai.utils.usage import coerce_usage_limits
 from airflow.providers.common.compat.sdk import BaseHook
 
 if TYPE_CHECKING:
+    from pydantic_ai import Agent
     from sqlglot import exp
 
     from airflow.providers.common.sql.config import DataSourceConfig
@@ -103,6 +105,7 @@ class LLMSQLQueryOperator(LLMOperator):
     :param table_names: Tables to include in the LLM's schema context.
         Used with ``db_conn_id`` for automatic introspection. This does not restrict
         the tables the generated SQL may reference; use ``allowed_tables`` for that.
+        Requires ``db_conn_id`` for automatic introspection unless ``schema_context`` is provided.
     :param schema_context: Manual schema context string. When provided,
         this is used instead of ``db_conn_id`` introspection.
     :param validate_sql: Whether to validate generated SQL via AST parsing.
@@ -220,6 +223,17 @@ class LLMSQLQueryOperator(LLMOperator):
             )
         return hook
 
+    def build_agent(self) -> Agent[object, Any]:
+        """
+        Build the agent this task runs.
+
+        Reads the table schemas to build the system prompt, so it needs the database
+        connection, as ``execute`` does.
+        """
+        return self._create_agent(
+            output_type=str, instructions=self._build_system_prompt(self._get_schema_context())
+        )
+
     def execute(self, context: Context) -> str:
         if self.require_approval:
             self.validate_approval_prompt()  # type: ignore[misc]
@@ -246,6 +260,8 @@ class LLMSQLQueryOperator(LLMOperator):
             if refusal is None:
                 raise
             raise SQLSafetyError(str(refusal)) from e
+        agent = self.build_agent()
+        result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
         sql = self._strip_llm_output(result.output, dialect=self._resolved_dialect)
 
         if self.validate_sql:
@@ -338,6 +354,11 @@ class LLMSQLQueryOperator(LLMOperator):
         """Return schema context from manual override or database introspection."""
         if self.schema_context:
             return self.schema_context
+        if self.table_names and not self.db_conn_id:
+            raise ValueError(
+                "'db_conn_id' is required when using 'table_names'; "
+                "alternatively, provide 'schema_context' to supply the schema manually."
+            )
         if (self.db_hook and self.table_names) or self.datasource_config:
             return self._introspect_schemas()
 
@@ -351,7 +372,7 @@ class LLMSQLQueryOperator(LLMOperator):
             if not columns:
                 self.log.warning("Table %r returned no columns — it may not exist.", table)
                 continue
-            col_info = ", ".join(f"{c['name']} {c['type']}" for c in columns)
+            col_info = format_columns_for_prompt(columns)
             parts.append(f"Table: {table}\nColumns: {col_info}")
         if not parts and self.table_names:
             raise ValueError(
@@ -360,12 +381,13 @@ class LLMSQLQueryOperator(LLMOperator):
             )
 
         if self.datasource_config:
-            object_storage_schema = self._introspect_object_storage_schema()
-            parts.append(f"Table: {self.datasource_config.table_name}\nColumns: {object_storage_schema}")
+            object_storage_schema = self._introspect_object_storage_schema(self.datasource_config)
+            col_info = format_columns_for_prompt(object_storage_schema)
+            parts.append(f"Table: {self.datasource_config.table_name}\nColumns: {col_info}")
 
         return "\n\n".join(parts)
 
-    def _introspect_object_storage_schema(self):
+    def _introspect_object_storage_schema(self, ds_config: DataSourceConfig) -> list[dict[str, str]]:
         """Use DataFusion Engine to get the schema of object stores."""
         try:
             from airflow.providers.common.sql.datafusion.engine import DataFusionEngine
@@ -379,8 +401,8 @@ class LLMSQLQueryOperator(LLMOperator):
             ) from e
 
         engine = DataFusionEngine()
-        engine.register_datasource(self.datasource_config)
-        return engine.get_schema(self.datasource_config.table_name)
+        engine.register_datasource(ds_config)
+        return engine.get_table_schema(ds_config.table_name)
 
     def _build_system_prompt(self, schema_info: str) -> str:
         """Construct the system prompt for the LLM."""

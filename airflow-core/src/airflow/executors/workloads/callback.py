@@ -51,6 +51,9 @@ class CallbackFetchMethod(StrEnum):
 # passed to the callback as they are, as for callbacks stored before the key was introduced.
 CALLBACK_KWARGS_ENCODING_KEY = "kwargs_encoding"
 SERDE_KWARGS_ENCODING = "serde"
+# Key in ``CallbackDTO.data`` holding what a deadline callback's context is built from where it runs,
+# such as the run id and deadline time. They are unique per deadline, so they are left out of metric tags.
+DEADLINE_CONTEXT_KEY = "deadline_context"
 
 
 class CallbackDTO(BaseModel):

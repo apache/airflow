@@ -64,6 +64,7 @@
     "failingWatcher": "Beobachter {{watcherName}} bei {{assetName}} ist fehlgeschlagen",
     "types": {
       "asset conflict": "Asset-Konflikt",
+      "asset partition pending": "Wartende partitionierte Dag Läufe",
       "duplicate dag id": "Doppelte Dag ID",
       "non-existent pool": "Nicht vorhandener Pool",
       "runtime varying value": "Zur Laufzeit veränderlicher Wert",

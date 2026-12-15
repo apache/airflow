@@ -33,7 +33,7 @@ import {
   SELECTED_TASK_OUTLINE_COLOR,
   TASK_BAR_HEIGHT_PX,
 } from "src/layouts/Details/Grid/constants";
-import type { GridTask } from "src/layouts/Details/Grid/utils";
+import { isTaskRowSelected, type GridTask } from "src/layouts/Details/Grid/utils";
 
 import { StateIcon } from "src/components/StateIcon";
 import TaskInstanceTooltip from "src/components/TaskInstanceTooltip";
@@ -50,6 +50,7 @@ import {
   buildMaxTryByKey,
   getGanttSegmentTo,
   gridSummariesToTaskIdMap,
+  isSelectedGanttTry,
 } from "./utils";
 
 /** Size of the state icon rendered inside each Gantt bar (px). The minimum bar width is derived
@@ -124,7 +125,7 @@ export const GanttTimeline = ({
 }: Props) => {
   const { locale } = useDurationFormat();
   const location = useLocation();
-  const { groupId: selectedGroupId, taskId: selectedTaskId } = useParams();
+  const { groupId: selectedGroupId, mapIndex: selectedMapIndex, taskId: selectedTaskId } = useParams();
   const [searchParams] = useSearchParams();
   const { colorMode = "light" } = useColorMode();
   // Read from the structure rather than the id: a group declared with prefix_group_id=False
@@ -309,7 +310,11 @@ export const GanttTimeline = ({
                   )
                 : allSegments;
             const taskId = node.id;
-            const isSelected = selectedTaskId === taskId || selectedGroupId === taskId;
+            const isSelected = isTaskRowSelected(node, {
+              groupId: selectedGroupId,
+              mapIndex: selectedMapIndex,
+              taskId: selectedTaskId,
+            });
             // What a pinned pass covers follows what is being looked at: one task instance is a
             // single row, while a task group is every task it holds, so the whole pass lights up.
             // Group ids are dotted paths, so a member is named for the group enclosing it.
@@ -367,13 +372,23 @@ export const GanttTimeline = ({
                       segments[segIndex - 1]?.taskInstanceId === segment.taskInstanceId &&
                       segments[segIndex - 1]?.tryNumber === tryNumber;
 
-                    const isPinnedPass =
-                      inPinnedScope &&
-                      pinnedPass !== null &&
-                      pinnedPass !== "" &&
-                      segment.loopIteration !== null &&
-                      segment.loopIteration !== undefined &&
-                      String(segment.loopIteration.iteration) === pinnedPass;
+                    // A map index row marks the try the page shows, which a loop pass does for its own.
+                    const isSelectedMapTry =
+                      node.mapParent !== undefined &&
+                      isSelected &&
+                      isSelectedGanttTry({
+                        item: segment,
+                        maxTryByKey,
+                        selectedTryNumber: baseSearchParams.get(SearchParamsKeys.TRY_NUMBER),
+                      });
+                    const isOutlined =
+                      isSelectedMapTry ||
+                      (inPinnedScope &&
+                        pinnedPass !== null &&
+                        pinnedPass !== "" &&
+                        segment.loopIteration !== null &&
+                        segment.loopIteration !== undefined &&
+                        String(segment.loopIteration.iteration) === pinnedPass);
 
                     return (
                       <TaskInstanceTooltip
@@ -405,35 +420,35 @@ export const GanttTimeline = ({
                           >
                             <Badge
                               alignItems="center"
-                              borderBottomColor={isPinnedPass ? pinnedOutline : undefined}
+                              borderBottomColor={isOutlined ? pinnedOutline : undefined}
                               borderBottomLeftRadius={touchesPrev ? 0 : barRadius}
                               borderBottomRightRadius={touchesNext ? 0 : barRadius}
-                              borderBottomStyle={isPinnedPass ? "solid" : undefined}
-                              borderBottomWidth={isPinnedPass ? "2px" : undefined}
-                              borderLeftColor={isPinnedPass ? pinnedOutline : undefined}
-                              borderLeftStyle={isPinnedPass && !touchesPrev ? "solid" : undefined}
-                              borderLeftWidth={isPinnedPass && !touchesPrev ? "2px" : undefined}
-                              borderRightColor={isPinnedPass ? pinnedOutline : undefined}
-                              borderRightStyle={isPinnedPass && !touchesNext ? "solid" : undefined}
-                              borderRightWidth={isPinnedPass && !touchesNext ? "2px" : undefined}
-                              borderTopColor={isPinnedPass ? pinnedOutline : undefined}
+                              borderBottomStyle={isOutlined ? "solid" : undefined}
+                              borderBottomWidth={isOutlined ? "2px" : undefined}
+                              borderLeftColor={isOutlined ? pinnedOutline : undefined}
+                              borderLeftStyle={isOutlined && !touchesPrev ? "solid" : undefined}
+                              borderLeftWidth={isOutlined && !touchesPrev ? "2px" : undefined}
+                              borderRightColor={isOutlined ? pinnedOutline : undefined}
+                              borderRightStyle={isOutlined && !touchesNext ? "solid" : undefined}
+                              borderRightWidth={isOutlined && !touchesNext ? "2px" : undefined}
+                              borderTopColor={isOutlined ? pinnedOutline : undefined}
                               borderTopLeftRadius={touchesPrev ? 0 : barRadius}
                               borderTopRightRadius={touchesNext ? 0 : barRadius}
-                              borderTopStyle={isPinnedPass ? "solid" : undefined}
-                              borderTopWidth={isPinnedPass ? "2px" : undefined}
+                              borderTopStyle={isOutlined ? "solid" : undefined}
+                              borderTopWidth={isOutlined ? "2px" : undefined}
                               colorPalette={state ?? "none"}
-                              data-pinned-pass={isPinnedPass || undefined}
+                              data-pinned-pass={isOutlined || undefined}
                               display="flex"
                               h="100%"
                               justifyContent="center"
                               minH={0}
                               p={0}
-                              // Aggregate task-group bars are the envelope of their children's
-                              // runtime, not a real running task. Overlay a diagonal stripe so
-                              // they read as an aggregate at a glance and don't get mistaken for
-                              // a single long-running task.
+                              // Aggregate task-group and mapped task bars are the envelope of their
+                              // children's runtime, not a real running task. Overlay a diagonal stripe
+                              // so they read as an aggregate at a glance and don't get mistaken for a
+                              // single long-running task.
                               style={
-                                node.isGroup === true
+                                node.isGroup === true || node.is_mapped === true
                                   ? {
                                       backgroundImage:
                                         "repeating-linear-gradient(45deg, rgba(255,255,255,0.4) 0px, rgba(255,255,255,0.4) 3px, transparent 3px, transparent 6px)",

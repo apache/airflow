@@ -174,15 +174,17 @@ class S3KeySensor(AwsBaseSensor[S3Hook]):
                         metadata[key] = obj.get(key, None)
             files = [metadata]
 
-        if self.check_fn is not None:
-            # For backwards compatibility, check if the function takes a context argument
-            signature = inspect.signature(self.check_fn)
-            if any(param.kind == inspect.Parameter.VAR_KEYWORD for param in signature.parameters.values()):
-                return self.check_fn(files, **context)
-            # Otherwise, just pass the files
-            return self.check_fn(files)
+        return self._call_check_fn(files, context)
 
-        return True
+    def _call_check_fn(self, files: list, context: Context) -> bool:
+        if self.check_fn is None:
+            return True
+        # For backwards compatibility, check if the function takes a context argument
+        signature = inspect.signature(self.check_fn)
+        if any(param.kind == inspect.Parameter.VAR_KEYWORD for param in signature.parameters.values()):
+            return self.check_fn(files, **context)
+        # Otherwise, just pass the files
+        return self.check_fn(files)
 
     def poke(self, context: Context):
         if isinstance(self.bucket_key, str):
@@ -224,7 +226,7 @@ class S3KeySensor(AwsBaseSensor[S3Hook]):
         Relies on trigger to throw an exception, otherwise it assumes execution was successful.
         """
         if event["status"] == "running":
-            found_keys = self.check_fn(event["files"], **context)  # type: ignore[misc]
+            found_keys = self._call_check_fn(event["files"], context)
             if not found_keys:
                 self._defer()
         elif event["status"] == "error":

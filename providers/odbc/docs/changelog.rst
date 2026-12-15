@@ -27,6 +27,23 @@
 Changelog
 ---------
 
+4.13.2
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix false driver warning in 'OdbcHook' when extra driver is not set (#77248)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+
 4.13.1
 ......
 
