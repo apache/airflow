@@ -17,7 +17,7 @@
  under the License.
  -->
 
-# ADR-0029: Resumable Jobs Across Lang SDKs
+# ADR-0030: Resumable Jobs Across Lang SDKs
 
 ## Status
 
@@ -35,7 +35,7 @@ behavior with no new Execution API endpoint or supervisor message.
 
 ## Decision
 
-1. Each SDK ships a resumable job helper. An operator's `execute` (ADR-0026) or a task handler calls it, so the
+1. Each SDK ships a resumable job helper. An operator's `execute` (ADR-0027) or a task handler calls it, so the
    operator lifecycle does not change.
 2. A job implements the Python contract. `submitJob`, `getJobStatus`, `isJobActive`, `isJobSucceeded`,
    `pollUntilComplete` and `getJobResult` are required. `resumeFailedJob` is optional: it returns the ID to poll, or
@@ -61,7 +61,7 @@ behavior with no new Execution API endpoint or supervisor message.
 
 Out of scope:
 
-- Operators that defer after `get_resume_decision`. Lang SDKs do not defer (ADR-0028).
+- Operators that defer after `get_resume_decision`. Lang SDKs do not defer (ADR-0029).
 - The metrics and traces the Python mixin emits.
 - Python provider operators in a Lang SDK Dag ([ADR-0009](0009-provider-operators-as-generated-dsl.md)). They run in
   Python and keep the Python mixin.

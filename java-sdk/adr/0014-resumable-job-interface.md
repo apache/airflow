@@ -27,7 +27,7 @@ Proposed.
 
 A resumable job stores its external ID in the task state store, so a retry reconnects to the job instead of submitting
 a new one. The contract and the per-try decision are in
-[`airflow-core/adr/lang-sdk/0029`](../../airflow-core/adr/lang-sdk/0029-resumable-jobs-across-lang-sdks.md). This
+[`airflow-core/adr/lang-sdk/0030`](../../airflow-core/adr/lang-sdk/0030-resumable-jobs-across-lang-sdks.md). This
 ADR records the Java spelling.
 
 ## Decision
@@ -88,6 +88,25 @@ public class SparkInterfaceDag {
     var dag = new DagDef("spark_interface");
     dag.task("run_spark", RunSpark.class);
     return dag;
+  }
+}
+```
+
+An operator calls it from `execute` (Java ADR-0012):
+
+```java
+import org.apache.airflow.sdk.ResumableJobs;
+import org.apache.airflow.sdk.ResumableOptions;
+import org.apache.airflow.sdk.provider.Operator;
+import org.apache.airflow.sdk.provider.OperatorContext;
+import org.apache.airflow.sdk.provider.ProviderOperator;
+
+@ProviderOperator(module = "airflow.providers.java.apache.spark.operators.spark")
+public class SparkSubmitOperator implements Operator<Void> {
+  @Override
+  public Void execute(OperatorContext context) throws Exception {
+    var options = ResumableOptions.builder().externalIdKey("spark_app_id").build();
+    return ResumableJobs.execute(context.context, context.client, new SparkJob(), options);
   }
 }
 ```
