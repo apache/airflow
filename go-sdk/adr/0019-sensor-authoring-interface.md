@@ -27,19 +27,22 @@ Proposed.
 
 ## Context
 
-Core ADR-0027 defines sensors and reschedule mode. A sensor is an ADR-0026 operator whose `Execute` runs the poke
+Core ADR-0028 defines sensors and reschedule mode. A sensor is an ADR-0027 operator whose `Execute` runs the poke
 loop. This ADR records the Go spelling.
 
 ## Decision
 
-1. **`BaseSensor[A, V]` is `BaseSensorOperator`.** It implements `airflow.Operator[A, V]` from Go ADR 18. Its
-   `Execute` runs the poke loop over a `Poker`, which the author writes in place of `Execute`.
-2. **`Sensor(poke, spec)` is `@task.sensor`.** It returns a `BaseSensor` made from a poke function.
-3. **A provider sensor is a provider operator.** `provider.DefineOperator` returns a new `BaseSensor` from its
-   constructor, and `provider.Meta` sets `IsSensor`.
-4. **`DagRef.Task`, `TaskGroupRef.Task` and `TaskHandler` take a `*BaseSensor` in place of a task function.** The
-   runtime uses it as the operator instead of the internal `funcOperator`. There is no sensor-specific handler.
-5. **`SensorSpec` holds Python's sensor arguments.** A zero field takes Python's default.
+1. **`DagRef.Sensor` is `@task.sensor`.** `poke` has the shape of a function given to `DagRef.Task`: a `Context`
+   first, then the inputs. It returns `(bool, error)`, or `(V, bool, error)` to push `V` when done. The task ID
+   comes from the function name, as for `Task`. `TaskGroupRef.Sensor` is the same.
+2. **`SensorSpec` is a `TaskOption`.** It holds Python's sensor arguments, and a zero field takes Python's default.
+   `Sensor` takes it next to `TaskSpec` and `Inputs`. `Task` takes it only for a provider sensor, where it
+   overrides the sensor's own settings, and panics for any other task.
+3. **A stub sensor is `airflow.TaskHandler(dagID, taskID, airflow.Sensor(poke, spec))`.** `TaskHandler` takes the
+   `SensorFunc` that `Sensor` returns in place of a task function, so there is no sensor-specific handler.
+4. **`BaseSensor[A, V]` is `BaseSensorOperator`.** It implements `airflow.Operator[A, V]` from Go ADR 18, and its
+   `Execute` runs the poke loop over a `Poker`. A provider sensor is a `BaseSensor` that `provider.Define`
+   returns from its constructor, with `IsSensor` set in `provider.Meta`.
 
 ## Signature
 
@@ -55,6 +58,7 @@ const (
 )
 
 // SensorSpec holds Python's sensor arguments. A zero field takes Python's default.
+// It is a TaskOption.
 type SensorSpec struct {
     PokeInterval       time.Duration
     Timeout            time.Duration
@@ -66,15 +70,23 @@ type SensorSpec struct {
     SilentFail         bool
 }
 
-// Poker is what a sensor author writes in place of Execute.
+// Sensor adds a sensor task. poke returns (bool, error) or (V, bool, error). It panics where Task would.
+func (d *DagRef) Sensor(poke any, opts ...TaskOption) *TaskRef
+
+func (g *TaskGroupRef) Sensor(poke any, opts ...TaskOption) *TaskRef
+
+// SensorFunc is a poke function with its settings. TaskHandler takes it in place of a task function.
+type SensorFunc struct {
+    // contains filtered or unexported fields
+}
+
+// Sensor makes poke a stub sensor for TaskHandler. poke has the shape that DagRef.Sensor takes.
+func Sensor(poke any, spec SensorSpec) SensorFunc
+
+// Poker is what a provider sensor writes in place of Execute.
 type Poker[A, V any] interface {
     Poke(actx Context, args A) (value V, done bool, err error)
 }
-
-// PokeFunc makes a function a Poker.
-type PokeFunc[A, V any] func(actx Context, args A) (V, bool, error)
-
-func (f PokeFunc[A, V]) Poke(actx Context, args A) (V, bool, error)
 
 // BaseSensor is BaseSensorOperator: an Operator[A, V] whose Execute runs the poke loop.
 type BaseSensor[A, V any] struct {
@@ -83,16 +95,12 @@ type BaseSensor[A, V any] struct {
 }
 
 func (s *BaseSensor[A, V]) Execute(actx Context, args A) (V, error)
-
-// Sensor is @task.sensor: a BaseSensor made from a poke function.
-func Sensor[A, V any](poke PokeFunc[A, V], spec SensorSpec) *BaseSensor[A, V]
 ```
 
 ## Example
 
 ```go
-// @task.sensor
-func waitForReport(actx airflow.Context, _ struct{}) (string, bool, error) {
+func waitForReport(actx airflow.Context) (string, bool, error) {
     path, err := actx.Client().GetVariable(actx, "report_path")
     if err != nil {
         return "", false, err
@@ -101,11 +109,31 @@ func waitForReport(actx airflow.Context, _ struct{}) (string, bool, error) {
     return path, found, err
 }
 
-var reportSensor = airflow.Sensor(waitForReport, airflow.SensorSpec{
+func load(actx airflow.Context, path string) error { return loadReport(actx, path) }
+
+var reportSpec = airflow.SensorSpec{
     Mode:         airflow.SensorModeReschedule,
     PokeInterval: 5 * time.Minute,
     Timeout:      6 * time.Hour,
-})
+}
+
+// Dag definition
+func reportsDag() *airflow.DagRef {
+    dag := airflow.Dag("reports", airflow.DagSpec{Schedule: "@daily"})
+    report := dag.Sensor(waitForReport, reportSpec, airflow.TaskSpec{TaskID: "wait_for_report_file", Retries: 1})
+    dag.Task(load, airflow.Inputs(report))
+    dag.Task(
+        S3KeySensor(S3KeySensorArgs{BucketName: airflow.Of("data"), BucketKey: airflow.Of("{{ ds }}/in.csv")}),
+        airflow.TaskSpec{TaskID: "wait_for_key"},
+        airflow.SensorSpec{PokeInterval: 2 * time.Minute},
+    )
+    return dag
+}
+
+// Python Dag with a stub task
+func registerHandlers(bundle *airflow.BundleRef) {
+    bundle.Register(airflow.TaskHandler("reports", "wait_for_report_file", airflow.Sensor(waitForReport, reportSpec)))
+}
 
 // A provider sensor
 type S3KeySensorArgs struct {
@@ -120,7 +148,7 @@ func (s3KeyPoker) Poke(actx airflow.Context, args S3KeySensorArgs) (string, bool
     return args.BucketKey.Value(), found, err
 }
 
-var S3KeySensor = provider.DefineOperator(provider.Meta{
+var S3KeySensor = provider.Define(provider.Meta{
     Module: "airflow.providers.go.amazon.sensors.s3", ClassName: "S3KeySensor", IsSensor: true,
 }, func() airflow.Operator[S3KeySensorArgs, string] {
     return &airflow.BaseSensor[S3KeySensorArgs, string]{
@@ -128,25 +156,9 @@ var S3KeySensor = provider.DefineOperator(provider.Meta{
         Spec:  airflow.SensorSpec{Mode: airflow.SensorModeReschedule},
     }
 })
-
-// Dag definition
-func reportsDag() *airflow.DagRef {
-    dag := airflow.Dag("reports", airflow.DagSpec{Schedule: "@daily"})
-    dag.Task(reportSensor, airflow.TaskSpec{TaskID: "wait_for_report_file"})
-    dag.Task(
-        S3KeySensor(S3KeySensorArgs{BucketName: airflow.Of("data"), BucketKey: airflow.Of("{{ ds }}/in.csv")}),
-        airflow.TaskSpec{TaskID: "wait_for_key"},
-    )
-    return dag
-}
-
-// Python Dag with a stub task
-func registerHandlers(bundle *airflow.BundleRef) {
-    bundle.Register(airflow.TaskHandler("reports", "wait_for_report_file", reportSensor))
-}
 ```
 
 ## Consequences
 
 The runtime gains the poke loop and the `RescheduleTask` outcome. Each reschedule starts the bundle executable
-again, which is cheap for Go. A sensor with no inputs takes `_ struct{}`, as an operator with no arguments does.
+again, which is cheap for Go.
