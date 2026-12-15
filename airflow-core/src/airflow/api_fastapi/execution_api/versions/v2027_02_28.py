@@ -86,6 +86,18 @@ class AddAssetDescriptionField(VersionChange):
     instructions_to_migrate_to_previous_version = (schema(AssetResponse).field("description").didnt_exist,)
 
 
+class AddParamsToTIRunContext(VersionChange):
+    """Add ``params`` so a language SDK task gets the params of its serialized Dag."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("params").didnt_exist,)
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_params_field(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``params`` from the run context for older clients."""
+        response.body.pop("params", None)
+
+
 class AddExternalClearTargetField(VersionChange):
     """Add the ``external_clear_target`` field a task reports with its success, for cross-Dag clears."""
 

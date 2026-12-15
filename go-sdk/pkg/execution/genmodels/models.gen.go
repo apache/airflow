@@ -1486,6 +1486,10 @@ type Warnings []interface{}
 
 type TriggerKwargs map[string]interface{}
 
+const TaskParamSourceDag TaskParamSource = "dag"
+
+type TaskParamSource string
+
 type TaskArgBinding interface{}
 
 // Pinned loop definition and enclosing iteration for a task execution.
@@ -1561,6 +1565,9 @@ type TIRunContext struct {
 	// NextMethod corresponds to the JSON schema field "next_method".
 	NextMethod interface{} `msgpack:"next_method,omitempty"`
 
+	// Params corresponds to the JSON schema field "params".
+	Params *Params `msgpack:"params,omitempty"`
+
 	// ShouldRetry corresponds to the JSON schema field "should_retry".
 	ShouldRetry bool `msgpack:"should_retry,omitempty"`
 
@@ -1587,6 +1594,24 @@ type VariableResponse struct {
 	Value string `msgpack:"value"`
 }
 
+// One param of a stub task, as its serialized Dag stores it.
+type TaskParam struct {
+	// Description corresponds to the JSON schema field "description".
+	Description interface{} `msgpack:"description,omitempty"`
+
+	// JsonSchema corresponds to the JSON schema field "json_schema".
+	JsonSchema JsonSchema `msgpack:"json_schema,omitempty"`
+
+	// Required corresponds to the JSON schema field "required".
+	Required bool `msgpack:"required,omitempty"`
+
+	// Source corresponds to the JSON schema field "source".
+	Source interface{} `msgpack:"source,omitempty"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value JsonValue `msgpack:"value,omitempty"`
+}
+
 type NextKwargs map[string]interface{}
 
 type ParamsInput map[string]interface{}
@@ -1601,6 +1626,8 @@ type InactiveAssetsResult struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
+
+type JsonSchema map[string]JsonValue
 
 // A Dag definition's own task only: this index's “expand_kwargs()“ dict, which
 // the runtime spreads.
@@ -1997,6 +2024,8 @@ type StartupDetails struct {
 type OutletEvents []map[string]interface{}
 
 type TaskOutlets []AssetProfile
+
+const TaskParamSourceTask TaskParamSource = "task"
 
 // Update a task's state to success. Includes task_outlets and outlet_events for
 // registering asset events.

@@ -21,7 +21,7 @@ from datetime import timedelta
 
 import pytest
 
-from airflow.sdk import task
+from airflow.sdk import Param, task
 from airflow.utils.state import State
 
 from tests_common.test_utils.db import clear_db_runs
@@ -97,3 +97,51 @@ def test_mapped_stub_arg_bindings_schema_by_version(client, version):
     assert set(bindings) == (
         {"xcom", "literal", "sequence", "param", "kwargs"} if has_mapped else {"xcom", "literal"}
     )
+
+
+@pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
+def test_params_schema_by_version(client, version):
+    response = client.get(f"/execution/openapi.json?version={version}")
+    assert response.status_code == 200
+    context = response.json()["components"]["schemas"]["TIRunContext"]["properties"]
+    assert ("params" in context) == (version == "2027-02-28")
+
+
+class TestParamsBackwardCompat:
+    def setup_method(self):
+        clear_db_runs()
+
+    def teardown_method(self):
+        clear_db_runs()
+
+    @pytest.fixture
+    def stub_ti(self, dag_maker):
+        with dag_maker("test_params_compat_dag", serialized=True, params={"region": Param("us")}):
+
+            @task.stub
+            def report(): ...
+
+            report()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+        return ti
+
+    def test_old_version_strips_params(self, old_ver_client, stub_ti):
+        response = old_ver_client.patch(f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY)
+        assert response.status_code == 200
+        assert "params" not in response.json()
+
+    def test_head_version_includes_params(self, client, stub_ti):
+        response = client.patch(f"/execution/task-instances/{stub_ti.id}/run", json=RUN_PATCH_BODY)
+        assert response.status_code == 200
+        assert response.json()["params"] == {
+            "region": {
+                "value": "us",
+                "required": False,
+                "description": None,
+                "json_schema": {},
+                "source": "dag",
+            },
+        }
