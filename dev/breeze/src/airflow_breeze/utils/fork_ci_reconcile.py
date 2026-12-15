@@ -192,20 +192,24 @@ TAMPER_WINDOW = timedelta(hours=6)
 SUSPICIOUS_RUN_DURATION = timedelta(minutes=5)
 GATE_MAX_DURATION = timedelta(minutes=5)
 # Paths that decide the build-info outputs (which jobs run and on which runners): the workflows
-# and actions, the breeze sources whose selective checks compute those outputs, the files that
-# install breeze, and scripts/ci/prek/, which holds the script selective checks runs to generate
-# the gitignored generated/provider_dependencies.json. That script runs with its directory first
-# on sys.path, so any module added there, such as a `yaml.py`, would run too. A pull request
-# changing them controls its own fork CI result and could change where project CI runs. Other CI
-# scripts, Dockerfiles and prek configuration only change what a selected job does, which review
-# of the diff covers like any other change.
+# and actions, the gate's configuration, the breeze sources whose selective checks compute those
+# outputs, the files that install breeze, and scripts/ci/prek/, which holds the script selective
+# checks runs to generate the gitignored generated/provider_dependencies.json. That script runs
+# with its directory first on sys.path, so any module added there, such as a `yaml.py`, would run
+# too. A pull request changing them controls its own fork CI result and could change where project
+# CI runs. The rest of .github/ (CODEOWNERS, templates, agent skills and instructions, configuration
+# of GitHub apps and of prek hooks), other CI scripts, Dockerfiles and prek configuration only
+# change what a selected job does, or nothing CI runs, which review of the diff covers like any
+# other change.
 CI_DEFINING_PREFIXES = (
-    ".github/",
+    ".github/actions/",
+    ".github/workflows/",
     "dev/breeze/src/",
     "scripts/ci/prek/",
 )
 CI_DEFINING_FILES = frozenset(
     {
+        ".github/fork-ci-gate.toml",
         "dev/breeze/pyproject.toml",
         "dev/breeze/uv.lock",
         "scripts/ci/install_breeze.sh",
