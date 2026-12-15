@@ -244,10 +244,10 @@ def test_sqlalchemy_url_raises_when_sqlalchemy_is_not_installed(
         pytest.param("grpc://localhost", False, id="grpc"),
     ],
 )
-@patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-@patch("ydb.QuerySessionPool")
-@patch("ydb.pool.ConnectionPool.__init__", return_value=None)
-@patch("ydb.Driver.wait")
+@patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+@patch("ydb.QuerySessionPool", autospec=True)
+@patch("ydb.pool.ConnectionPool.__init__", autospec=True, return_value=None)
+@patch("ydb.Driver.wait", autospec=True)
 def test_login_credentials_use_tls_for_grpcs_endpoint(
     mock_wait, mock_pool_init, mock_session_pool, mock_get_connection, host, expect_tls
 ):
@@ -261,7 +261,8 @@ def test_login_credentials_use_tls_for_grpcs_endpoint(
 
     YDBHook()
 
-    driver_config = mock_pool_init.call_args.args[0]
+    # The autospecced ``__init__`` records ``self`` as the first positional argument.
+    driver_config = mock_pool_init.call_args.args[1]
     # The login request uses the credentials' own config, derived by the driver from the main one.
     login_config = driver_config.credentials.driver_config
     assert driver_config.secure_channel is expect_tls
