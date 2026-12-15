@@ -24,6 +24,7 @@ every language needs, add a step to one of the tuples here instead of editing th
 from __future__ import annotations
 
 from airflow.dag_processing.post_parse.context import PostParseContext
+from airflow.dag_processing.post_parse.sidecar import DagRequests, SidecarBatch, collect_requests
 from airflow.dag_processing.post_parse.steps import (
     POST_VALIDATE_STEPS,
     PRE_VALIDATE_STEPS,
@@ -35,8 +36,11 @@ from airflow.dag_processing.post_parse.steps import (
 __all__ = [
     "POST_VALIDATE_STEPS",
     "PRE_VALIDATE_STEPS",
+    "DagRequests",
     "PostParseContext",
     "RawDagStep",
     "SerializedDagStep",
+    "SidecarBatch",
+    "collect_requests",
     "run_steps",
 ]

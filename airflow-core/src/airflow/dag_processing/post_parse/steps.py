@@ -32,11 +32,20 @@ from airflow.serialization.serialized_objects import DagSerialization
 
 if TYPE_CHECKING:
     from airflow.dag_processing.post_parse.context import PostParseContext
+    from airflow.dag_processing.post_parse.sidecar import DagRequests
     from airflow.serialization.definitions.dag import SerializedDAG
 
 
 class RawDagStep(ABC):
     """A step on the raw Dag data, before it is validated."""
+
+    def collect_sidecar_requests(self, data: dict[str, Any], requests: DagRequests) -> None:
+        """
+        Add to *requests* what this step needs the Python sidecar to answer, read from the raw *data* alone.
+
+        The Dag processor sends the requests of every Dag in the file in one call before any step runs, and
+        the step reads each answer in ``apply`` with ``ctx.sidecar_result``. The default asks for nothing.
+        """
 
     @abstractmethod
     def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:

@@ -38,7 +38,13 @@ from airflow import settings
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleParseContext  # noqa: TC001
 from airflow.dag_processing.importer_routing import get_claiming_importer
-from airflow.dag_processing.post_parse import PostParseContext, run_steps
+from airflow.dag_processing.post_parse import (
+    PostParseContext,
+    SidecarBatch,
+    collect_requests,
+    run_steps,
+    steps as post_parse_steps,
+)
 from airflow.dag_processing.processor import (
     BaseDagFileProcessorProcess,
     DagFileParseRequest,
@@ -47,6 +53,13 @@ from airflow.dag_processing.processor import (
 )
 from airflow.exceptions import DeserializationError
 from airflow.sdk._shared.secrets_masker import redact  # noqa: SDK001
+from airflow.sdk.coordinators._sidecar.comms import SidecarCallFailed
+from airflow.sdk.coordinators._sidecar.jobs.parse import ResolvedPythonValues, ResolvePythonValues
+from airflow.sdk.coordinators._sidecar.parse import (
+    ParseSidecarClient,
+    build_parse_sidecar_app,
+    run_parse_sidecar,
+)
 from airflow.sdk.coordinators._subprocess import _is_connection_from_pid, _start_server
 from airflow.sdk.execution_time import supervisor
 from airflow.sdk.execution_time.comms import CommsDecoder, ErrorResponse, _RequestFrame
@@ -64,6 +77,7 @@ if TYPE_CHECKING:
 
     from structlog.typing import FilteringBoundLogger
 
+    from airflow.sdk.coordinators._sidecar.jobs.parse import RequestError, SidecarReply
     from airflow.sdk.execution_time.supervisor import RequestHandler, RequestResult
     from airflow.serialization.serialized_objects import LazyDeserializedDAG
     from airflow.typing_compat import Self
@@ -110,6 +124,10 @@ def _get_import_timeout(path: str) -> float | None:
     if not isinstance(timeout, (int, float)):
         raise TypeError(f"Value ({timeout}) from get_dagbag_import_timeout must be int or float")
     return timeout if timeout > 0 else None
+
+
+def _get_exchange_timeout_message(timeout: float | None, setting: str) -> str:
+    return f"The parse-time Python sidecar did not answer within {timeout}s, the limit set by {setting}"
 
 
 def _start_runtime_entrypoint(*, importer_registry: DagImporterRegistry | None = None) -> None:
@@ -162,6 +180,21 @@ def _start_runtime_entrypoint(*, importer_registry: DagImporterRegistry | None =
 _Channel = Literal["comm", "logs"]
 
 
+@attrs.define
+class _ParseExchange:
+    """The one call to the parse-time Python sidecar that a Dag file needs, from its start to its outcome."""
+
+    parsed: DagFileParsingResult
+    ctx: PostParseContext
+    batch: SidecarBatch
+    deadline: float | None
+    """The ``time.monotonic()`` by which the sidecar must have answered, or None for no limit."""
+    outcome: ResolvedPythonValues | SidecarCallFailed | None = None
+
+    def finish(self, outcome: ResolvedPythonValues | SidecarCallFailed) -> None:
+        self.outcome = outcome
+
+
 @attrs.define(kw_only=True)
 class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
     """
@@ -170,6 +203,10 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
     The forked parse child finds the coordinator, reports the runtime's schema version and execs the
     runtime. The runtime connects back to two listeners this process owns and answers the
     ``DagFileParseRequest`` itself, so the request is sent once it has connected.
+
+    When a step of the parse result needs a value that only Python can resolve, this process sends the
+    requests of the whole file to a Python sidecar in one call and keeps servicing its selector, so other files
+    keep parsing. The file is ready once the runtime has exited and the exchange has finished.
     """
 
     decoder: ClassVar[TypeAdapter[LangSDKToManager]] = TypeAdapter[LangSDKToManager](LangSDKToManager)
@@ -183,6 +220,8 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
     _import_timeout: float | None = attrs.field(default=None, init=False)
     _schema_version_reported: bool = attrs.field(default=False, init=False)
     _parsing_result_monotonic: float | None = attrs.field(default=None, init=False)
+    _parse_exchange: _ParseExchange | None = attrs.field(default=None, init=False)
+    _sidecar_client: ParseSidecarClient | None = attrs.field(default=None, init=False)
     _unverified_connections: list[tuple[socket, _Channel]] = attrs.field(factory=list, init=False)
     _group_killed: bool = attrs.field(default=False, init=False)
 
@@ -260,8 +299,8 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
         Parse *path* outside the Dag processor and wait for the result.
 
         There is no API client, so each request of the runtime that needs one gets an error. The file's import
-        timeout bounds the parse, and ``[dag_processor] dag_file_processor_timeout`` until the parse child
-        reports it.
+        timeout bounds the parse. ``[dag_processor] dag_file_processor_timeout`` does until the parse child
+        reports it, and while the Python sidecar answers when the file has no import timeout.
         """
         processor_timeout = conf.getfloat("dag_processor", "dag_file_processor_timeout")
         with selectors.DefaultSelector() as selector:
@@ -276,9 +315,10 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
             )
             try:
                 while not proc.is_ready:
-                    if proc._schema_version_reported:
-                        timeout, setting = proc._import_timeout, _IMPORT_TIMEOUT_SETTING
-                    else:
+                    timeout, setting = proc._import_timeout, _IMPORT_TIMEOUT_SETTING
+                    if not proc._schema_version_reported or (
+                        timeout is None and proc._parse_exchange is not None
+                    ):
                         timeout, setting = processor_timeout, _PROCESSOR_TIMEOUT_SETTING
                     if timeout is not None and time.monotonic() - proc.start_time > timeout:
                         # Unlike is_ready, this does not wait for an exited runtime's leftover processes,
@@ -392,7 +432,7 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
 
     def _fail_on_invalid_message(self, message: str) -> None:
         """Kill the runtime; *message* is the import error unless a parse result was already received."""
-        if self.parsing_result is None:
+        if self._awaiting_parse_result:
             self._set_import_error(message)
         else:
             self.process_log.warning(
@@ -410,6 +450,11 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
                 on_close=self._on_socket_closed,
             ),
         )
+
+    @property
+    def _awaiting_parse_result(self) -> bool:
+        """Whether the runtime has not sent its parse result yet, which the import timeout still bounds."""
+        return self.parsing_result is None and self._parse_exchange is None
 
     def _set_import_error(self, message: str) -> None:
         self.parsing_result = DagFileParsingResult(
@@ -432,7 +477,7 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
     def _handle_parsing_result(
         self, msg: DagFileParsingResult, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult | ResponseSent:
-        if self.parsing_result is not None:
+        if self.parsing_result is not None or self._parse_exchange is not None:
             log.warning("Ignoring another parse result from the Lang-SDK runtime", fileloc=msg.fileloc)
             self.send_msg(
                 None,
@@ -440,11 +485,38 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
                 error=ErrorResponse(detail={"message": "A parse result was already received"}),
             )
             return ResponseSent.ALREADY_SENT
+        self._parsing_result_monotonic = time.monotonic()
+        ctx = PostParseContext(bundle_name=self.bundle_name, bundle_config=self.bundle_config)
+        batch = collect_requests(msg.serialized_dags, post_parse_steps.PRE_VALIDATE_STEPS)
+        timeout = self._import_timeout
+        deadline = None if timeout is None else self.start_time + timeout
+        if timeout is not None and deadline is not None and time.monotonic() >= deadline:
+            # Late for any file, whether or not ``is_ready`` has seen the timeout pass or the sidecar is needed.
+            self._time_out(timeout, _IMPORT_TIMEOUT_SETTING)
+            return ResponseSent.ALREADY_SENT
+        if batch.requests:
+            self._start_exchange(msg, ctx, batch, deadline)
+        else:
+            self._finish_parse(msg, ctx, batch, [])
+        return None, {}
+
+    def _finish_parse(
+        self,
+        msg: DagFileParsingResult,
+        file_ctx: PostParseContext,
+        batch: SidecarBatch,
+        results: list[SidecarReply | RequestError],
+    ) -> None:
+        """
+        Run the steps on each Dag of *msg*, and keep the result as the one of the file.
+
+        *results* are the answers of the sidecar to the requests of *batch*.
+        """
         import_errors = dict(msg.import_errors or {})
         serialized_dags = []
-        ctx = PostParseContext(bundle_name=self.bundle_name, bundle_config=self.bundle_config)
-        for dag in msg.serialized_dags:
+        for position, dag in enumerate(msg.serialized_dags):
             try:
+                ctx = attrs.evolve(file_ctx, sidecar_results=batch.get_dag_results(position, results))
                 run_steps(dag.data, ctx)
             except DeserializationError as e:
                 message = f"Cannot load the serialized Dag: {e}"
@@ -464,8 +536,98 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
                 "dag_source_codes": self._read_dag_source_codes(serialized_dags),
             }
         )
-        self._parsing_result_monotonic = time.monotonic()
-        return None, {}
+
+    def _start_exchange(
+        self, msg: DagFileParsingResult, ctx: PostParseContext, batch: SidecarBatch, deadline: float | None
+    ) -> None:
+        """
+        Send the requests of the file to a new Python sidecar; ``is_ready`` takes the outcome.
+
+        *deadline* is the ``time.monotonic()`` at which the import timeout of the file passes, if it has one.
+        """
+        remaining = None if deadline is None else deadline - time.monotonic()
+        exchange = _ParseExchange(parsed=msg, ctx=ctx, batch=batch, deadline=deadline)
+        self._parse_exchange = exchange
+        try:
+            self._sidecar_client = ParseSidecarClient(
+                id=self.id,
+                logger=self.process_log,
+                selector=self.selector,
+                app=build_parse_sidecar_app(),
+                target=run_parse_sidecar,
+            )
+            self._sidecar_client.call(
+                ResolvePythonValues(requests=batch.requests, timeout=remaining), exchange.finish
+            )
+        except Exception as e:
+            self.process_log.exception("Failed to start the parse-time Python sidecar")
+            self._fail_exchange(f"The parse-time Python sidecar failed: {type(e).__name__}: {e}")
+
+    def _poll_exchange(self) -> None:
+        """Take the outcome of the exchange once it has one, and stop it at its deadline."""
+        if (exchange := self._parse_exchange) is None:
+            return
+        if exchange.outcome is None and self._sidecar_client is not None:
+            try:
+                self._sidecar_client.check_deadlines()
+            except Exception as e:
+                self.process_log.exception("Failed to check the deadlines of the parse-time Python sidecar")
+                self._fail_exchange(f"The parse-time Python sidecar failed: {type(e).__name__}: {e}")
+                return
+        outcome = exchange.outcome
+        if isinstance(outcome, ResolvedPythonValues):
+            self._complete_exchange(exchange, outcome.results)
+        elif exchange.deadline is not None and time.monotonic() >= exchange.deadline:
+            self._kill_sidecar()
+            self._fail_exchange(_get_exchange_timeout_message(self._import_timeout, _IMPORT_TIMEOUT_SETTING))
+        elif isinstance(outcome, SidecarCallFailed):
+            self._fail_exchange(f"The parse-time Python sidecar failed: {outcome.error}")
+
+    def _complete_exchange(
+        self, exchange: _ParseExchange, results: list[SidecarReply | RequestError]
+    ) -> None:
+        if len(results) != (asked := len(exchange.batch.requests)):
+            self._fail_exchange(
+                f"The parse-time Python sidecar failed: Got {len(results)} results for {asked} requests"
+            )
+            return
+        self._parse_exchange = None
+        self._finish_parse(exchange.parsed, exchange.ctx, exchange.batch, results)
+        self._close_sidecar()
+
+    def _fail_exchange(self, message: str) -> None:
+        """Stop the sidecar, and make *message* the import error of the file."""
+        self._parse_exchange = None
+        self._set_import_error(message)
+        self._close_sidecar()
+
+    def _close_sidecar(self) -> None:
+        """
+        Stop the sidecar once it has no call to answer, and read its last logs.
+
+        This does not wait for the sidecar to exit, which would stall the loop of the caller that serves
+        every file. ``is_ready`` calls this again until the sidecar has exited.
+        """
+        if (client := self._sidecar_client) is None:
+            return
+        try:
+            stopped = client.try_close()
+        except Exception:
+            self.process_log.exception("Failed to stop the parse-time Python sidecar")
+            self._kill_sidecar()
+            return
+        if stopped:
+            self._sidecar_client = None
+
+    def _kill_sidecar(self) -> None:
+        """Stop the sidecar without waiting for a call that it may be stuck in, which would stall the caller."""
+        client, self._sidecar_client = self._sidecar_client, None
+        if client is None:
+            return
+        try:
+            client.kill()
+        except Exception:
+            self.process_log.exception("Failed to stop the parse-time Python sidecar")
 
     def _read_dag_source_codes(self, serialized_dags: list[LazyDeserializedDAG]) -> dict[str, DagSourceCode]:
         """
@@ -509,6 +671,9 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
     @property
     def is_ready(self) -> bool:
         self._verify_connections()
+        self._poll_exchange()
+        if self._parse_exchange is None:
+            self._close_sidecar()
         if (
             self._parsing_result_monotonic is not None
             and time.monotonic() - self._parsing_result_monotonic > _EXIT_GRACE_PERIOD
@@ -525,7 +690,7 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
             self._kill_runtime()
         if (
             self._import_timeout is not None
-            and self.parsing_result is None
+            and self._awaiting_parse_result
             and self._exit_code is None
             and time.monotonic() - self.start_time > self._import_timeout
         ):
@@ -533,7 +698,7 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
         if self._check_subprocess_exit() is None:
             return False
         self._close_listeners()
-        if not super().is_ready:
+        if not super().is_ready or self._parse_exchange is not None or self._sidecar_client is not None:
             return False
         if self.parsing_result is None:
             self._set_import_error(
@@ -543,7 +708,10 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
 
     def _time_out(self, timeout: float, setting: str) -> None:
         """Kill the runtime; unless a parse result was received, the import error names *setting*."""
-        if self.parsing_result is None:
+        if self._parse_exchange is not None:
+            self._kill_sidecar()
+            self._fail_exchange(_get_exchange_timeout_message(timeout, setting))
+        elif self.parsing_result is None:
             self._set_import_error(
                 f"The Lang-SDK runtime did not parse {self._parse_request.file} within {timeout}s, "
                 f"the limit set by {setting}"
@@ -584,7 +752,18 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
         with suppress(ProcessLookupError, PermissionError):
             os.killpg(self.pid, signal.SIGKILL)
 
+    def kill(
+        self,
+        signal_to_send: signal.Signals = signal.SIGINT,
+        escalation_delay: float = 5.0,
+        force: bool = False,
+    ) -> None:
+        """Stop the parse sidecar, which can still run once the runtime has exited, then the runtime."""
+        self._kill_sidecar()
+        super().kill(signal_to_send, escalation_delay, force)
+
     def close(self) -> None:
+        self._kill_sidecar()
         # A listener has nothing to drain, and cleanup would call its accept handler forever.
         self._close_listeners()
         self._kill_leftovers()
