@@ -1319,7 +1319,10 @@ class EmrServerlessStartJobOperator(AwsBaseOperator[EmrServerlessHook]):
         ``openlineage.spark_inject_transport_info`` config value.
     :param flex_execution: If True, the job run uses EMR Serverless Flex capacity. If not set,
         ``flexExecution`` is not sent and the service default (Flex disabled) applies.
-        Requires ``botocore>=1.44.4``.
+        Requires ``botocore>=1.44.4``. If ``aiobotocore`` is installed (needed for
+        ``deferrable=True``), it may pin ``botocore`` below 1.44.4; in that case the parameter
+        is rejected as unknown until an ``aiobotocore`` release supporting ``botocore>=1.44.4``
+        is available.
     """
 
     aws_hook_class = EmrServerlessHook
