@@ -47,7 +47,7 @@ has only `execute`, and there is no interface for a provider operator.
 3. **Every task runs through the same steps, in Python's order.**
 
    ```
-   resolve       find the operator: TaskOperator for a normal task, or a provider operator (ADR-0025)
+   resolve       find the operator: TaskOperator for a normal task, or a provider operator (ADR-0026)
    construct     decode the argument bindings (ADR-0007)
    render        render template fields in Python through the supervisor
    preExecute?   (args)
@@ -67,7 +67,7 @@ has only `execute`, and there is no interface for a provider operator.
    Python's stub path does.
 5. **Operator arguments are typed per SDK.** An argument marked as a template field is rendered before
    `preExecute`. An argument can also take another task's result. How a provider names its operator and its
-   arguments is in ADR-0025.
+   arguments is in ADR-0026.
 6. **Later ADRs add to the interface:** sensors (ADR-0028), deferral (ADR-0029) and resumable jobs (ADR-0030).
 
 | | Interface | Template fields | Normal task |
