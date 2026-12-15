@@ -486,11 +486,11 @@ describe("open loop group header", () => {
   });
 });
 
-const getGateWidth = (label: string) => {
+const getGateWidth = (label: string, inputCount = 0) => {
   vi.spyOn(i18next, "t").mockReturnValue(label);
   const root = generateElkGraph({
     direction: "RIGHT",
-    edges: [],
+    edges: Array.from({ length: inputCount }, (_, index) => buildEdge(`asset:${index}`, "dag:d-or-gate-0")),
     font: "bold 18px sans-serif",
     nodes: [
       buildNode({
@@ -513,5 +513,9 @@ describe("generateElkGraph — asset-condition gates", () => {
 
   it("sizes the gate to its translated All/Any label", () => {
     expect(getGateWidth("Οποιοδήποτε")).toBeGreaterThan(getGateWidth("Any"));
+  });
+
+  it("leaves room for a three-digit input count", () => {
+    expect(getGateWidth("Any", 120)).toBeGreaterThan(getGateWidth("Any", 3));
   });
 });

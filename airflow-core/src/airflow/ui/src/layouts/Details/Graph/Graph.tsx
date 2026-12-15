@@ -209,13 +209,8 @@ export const Graph = () => {
   });
 
   // The Dag is always selected on its own graph, which would light up every input of its
-  // conditions. Once their status is known, the used edges show that path instead; a run the
-  // conditions didn't trigger used none of them.
-  const isRunNotAssetTriggered = dagRun !== undefined && dagRun.run_type !== "asset_triggered";
-  const isGatePathSelected = (nodeId: string) =>
-    assetConditionStatus === undefined && !isRunNotAssetTriggered
-      ? isNodeSelected(nodeId)
-      : nodeId !== `dag:${dagId}` && isNodeSelected(nodeId);
+  // conditions whether or not they were used. The used edges show that path instead.
+  const isGatePathSelected = (nodeId: string) => nodeId !== `dag:${dagId}` && isNodeSelected(nodeId);
   const gatePathEdgeIds = data
     ? getGatePathEdgeIdsForSelection(data.nodes, data.edges, isGatePathSelected)
     : new Set<string>();

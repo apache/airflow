@@ -311,10 +311,11 @@ const renderGraph = (
 };
 
 describe("Graph asset condition status", () => {
-  it("highlights every input of the Dag's condition while its status is unknown", () => {
+  it("highlights no input of the Dag's condition while its status is unknown", () => {
     const { edgeRest } = renderGraph(undefined);
 
-    expect(edgeRest(`asset:2-${GATE}`)).toMatchObject({ isSelected: true });
+    expect(edgeRest(`asset:2-${GATE}`)?.isSelected).toBeFalsy();
+    expect(edgeRest(`${GATE}-dag:test_dag`)?.isSelected).toBeFalsy();
   });
 
   it("highlights no input of the Dag's condition for a run the condition didn't trigger", () => {
