@@ -24,6 +24,7 @@ import { startCoordinator } from "../../src/coordinator/runtime.js";
 import { SUPERVISOR_API_VERSION } from "../../src/coordinator/protocol.js";
 import { Dag } from "../../src/sdk/dag.js";
 import { Bundle } from "../../src/sdk/bundle.js";
+import { untyped } from "../helpers/casts.js";
 
 function buildDag(dagId: string, ...taskIds: string[]): Dag {
   const dag = new Dag(dagId);
@@ -112,7 +113,7 @@ describe("buildBundleManifest", () => {
   );
 
   it("rejects a non-string dagId before object-key coercion hides it", () => {
-    const dag = new Dag(123 as unknown as string);
+    const dag = new Dag(untyped<string>(123));
     dag.task("t1", async () => undefined);
     expect(() => buildBundleManifest(new Bundle(dag))).toThrowError(/Dag ID must be a string/);
   });

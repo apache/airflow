@@ -104,9 +104,8 @@ export function withArgNames<TArgs, TReturn>(
 
 /** Internal: the renames a handler was wrapped with, empty when it has none. */
 export function getArgNames(handler: TaskFunction<never, unknown>): ReadonlyMap<string, string> {
-  const carrier = handler as unknown as Record<symbol, unknown>;
-  const names = carrier[ARG_NAMES];
-  return names instanceof Map ? (names as ReadonlyMap<string, string>) : EMPTY_ARG_NAMES;
+  const names: unknown = Reflect.get(handler, ARG_NAMES);
+  return names instanceof Map ? names : EMPTY_ARG_NAMES;
 }
 
 const EMPTY_ARG_NAMES: ReadonlyMap<string, string> = new Map();

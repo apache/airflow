@@ -39,6 +39,7 @@ import {
 } from "../../src/sdk/dag.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import { brandOperator, type Operator } from "../../src/sdk/operator.js";
+import { untyped } from "../helpers/casts.js";
 
 describe("Dag", () => {
   it("returns a frozen TaskRef with the Dag and task identity", () => {
@@ -88,10 +89,10 @@ describe("Dag", () => {
 
   it("treats an unbranded look-alike reference as a literal, not an edge", () => {
     const dag = new Dag("lookalike_dag");
-    const transform = async (_: { upstream: unknown }) => undefined;
+    const transform = async (_: { upstream: { dagId: string; taskId: string } }) => undefined;
     const lookalike = { dagId: "lookalike_dag", taskId: "ghost" };
 
-    dag.task("transform", transform, { upstream: lookalike } as unknown as { upstream: TaskRef });
+    dag.task("transform", transform, { upstream: lookalike });
 
     expect(getDagTaskInputs(dag).get("transform")).toEqual({ upstream: lookalike });
   });
@@ -168,7 +169,7 @@ describe("Dag", () => {
     const fan = async (_: { sources: unknown }) => undefined;
     const sources = [dag.task("extract", extract), dag.task("other", other)];
 
-    expect(() => dag.task("fan", fan, { sources } as unknown as { sources: never })).toThrowError(
+    expect(() => dag.task("fan", fan, untyped<{ sources: TaskRef }>({ sources }))).toThrowError(
       /Input "sources" of task "fan" holds a reference to "extract" inside a literal value/,
     );
   });
@@ -182,7 +183,7 @@ describe("Dag", () => {
     };
     config["self"] = config;
 
-    expect(() => dag.task("fan", fan, { config } as unknown as { config: never })).toThrowError(
+    expect(() => dag.task("fan", fan, untyped<{ config: TaskRef }>({ config }))).toThrowError(
       /holds a reference to "extract" inside a literal value/,
     );
   });
@@ -215,7 +216,7 @@ describe("Dag", () => {
 
     // A positional call from plain JavaScript; TypeScript rejects it.
     expect(() =>
-      (dag as unknown as { task(...args: unknown[]): unknown }).task(
+      untyped<{ task(...args: unknown[]): unknown }>(dag).task(
         "transform",
         transform,
         { rows: 1 },
@@ -231,7 +232,7 @@ describe("Dag", () => {
     const dag = new Dag("example_dag");
     const extract = dag.task("extract", async () => 1);
 
-    expect(() => (extract as unknown as (inputs: unknown) => unknown)({})).toThrowError(
+    expect(() => untyped<(inputs: unknown) => unknown>(extract)({})).toThrowError(
       /Task "extract" of Dag "example_dag" was called, but dag\.task\(\.\.\.\) already placed it/,
     );
   });
@@ -347,7 +348,7 @@ describe("Dag", () => {
   });
 
   it("rejects a spec value that is neither JSON nor a Date", () => {
-    expect(() => new Dag("map_dag", { tags: [new Map()] as unknown as string[] })).toThrowError(
+    expect(() => new Dag("map_dag", { tags: untyped<string[]>([new Map()]) })).toThrowError(
       /holds a Map, which cannot be recorded/,
     );
   });
@@ -377,7 +378,7 @@ describe("Dag", () => {
     // Identity is positional, so it is not a spec field.
     ["the positional dag_id", "dagId"],
   ])("rejects %s in the Dag spec", (_label, key) => {
-    expect(() => new Dag("example_dag", { [key]: "x" } as unknown as DagSpec)).toThrowError(
+    expect(() => new Dag("example_dag", untyped<DagSpec>({ [key]: "x" }))).toThrowError(
       new RegExp(`Unknown option "${key}" in the spec for Dag "example_dag"`),
     );
   });
@@ -388,7 +389,7 @@ describe("Dag", () => {
   ])("rejects %s in the task spec", (_label, key) => {
     const dag = new Dag("example_dag");
     expect(() =>
-      dag.task("transform", async () => undefined, undefined, { [key]: 1 } as unknown as TaskSpec),
+      dag.task("transform", async () => undefined, undefined, untyped<TaskSpec>({ [key]: 1 })),
     ).toThrowError(
       new RegExp(`Unknown option "${key}" in the spec for Dag "example_dag" task "transform"`),
     );
@@ -469,7 +470,7 @@ describe("Dag", () => {
     ["an array", []],
     ["a non-plain object", new Date()],
   ])("rejects a Dag spec that is not an options object: %s", (_label, spec) => {
-    expect(() => new Dag("example_dag", spec as unknown as DagSpec)).toThrowError(
+    expect(() => new Dag("example_dag", untyped<DagSpec>(spec))).toThrowError(
       /spec for Dag "example_dag" must be an object/,
     );
   });
@@ -481,7 +482,7 @@ describe("Dag", () => {
   ])("rejects a task spec that is not an options object: %s", (_label, spec) => {
     const dag = new Dag("example_dag");
     expect(() =>
-      dag.task("transform", async () => undefined, undefined, spec as unknown as TaskSpec),
+      dag.task("transform", async () => undefined, undefined, untyped<TaskSpec>(spec)),
     ).toThrowError(/spec for Dag "example_dag" task "transform" must be an object/);
     expect(dag.taskIds).toEqual([]);
   });
@@ -570,7 +571,7 @@ describe("Dag", () => {
     it("rejects a non-function where a handler belongs", () => {
       const dag = new Dag("bad_handler_dag");
 
-      expect(() => dag.task("x", 42 as unknown as () => Promise<void>)).toThrowError(
+      expect(() => dag.task("x", untyped<() => Promise<void>>(42))).toThrowError(
         /handler for Dag "bad_handler_dag" task "x" must be a function/,
       );
     });
@@ -907,7 +908,7 @@ describe("Dag", () => {
     ])("rejects %s where a reference belongs", (_label, value) => {
       const { refs } = placedDag("d", "load");
 
-      expect(() => refs.load!.before(value as unknown as TaskRef)).toThrowError(
+      expect(() => refs.load!.before(untyped<TaskRef>(value))).toThrowError(
         /before\(\) on Dag "d" takes tasks and task groups this Dag handed out/,
       );
     });
@@ -915,7 +916,7 @@ describe("Dag", () => {
     it("records nothing when an edge is rejected", () => {
       const { dag, refs } = placedDag("d", "load");
 
-      expect(() => refs.load!.before("cleanup" as unknown as TaskRef)).toThrow();
+      expect(() => refs.load!.before(untyped<TaskRef>("cleanup"))).toThrow();
       expect(getDagOrderEdges(dag)).toEqual([]);
     });
 
@@ -1324,7 +1325,7 @@ describe("Dag", () => {
   ])("rejects %s in the task spec", (_label, spec) => {
     const dag = new Dag("example_dag");
     expect(() =>
-      dag.task("transform", async () => undefined, undefined, spec as unknown as TaskSpec),
+      dag.task("transform", async () => undefined, undefined, untyped<TaskSpec>(spec)),
     ).toThrowError(/Unknown option ".+" in the spec for Dag "example_dag" task "transform"/);
     expect(dag.taskIds).toEqual([]);
   });
@@ -1360,7 +1361,7 @@ describe("Dag", () => {
 
   it("rejects non-function handlers", () => {
     const dag = new Dag("example_dag");
-    expect(() => dag.task("x", "not a function" as unknown as () => Promise<unknown>)).toThrowError(
+    expect(() => dag.task("x", untyped<() => Promise<unknown>>("not a function"))).toThrowError(
       /must be a function/,
     );
   });

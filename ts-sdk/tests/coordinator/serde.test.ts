@@ -33,6 +33,7 @@ import {
   type TaskRef,
   type TaskSpec,
 } from "../../src/sdk/dag.js";
+import { untyped } from "../helpers/casts.js";
 
 type Json = Record<string, unknown>;
 type WiredArgs = Record<string, TaskRef>;
@@ -484,7 +485,7 @@ describe("serializeDag", () => {
       const dag = new Dag("d");
       place(dag, "up");
       const factory = async (_args: WiredArgs) => undefined;
-      dag.task("down", factory, { config: { dagId: "d", taskId: "up" } as unknown as TaskRef });
+      dag.task("down", factory, { config: untyped<TaskRef>({ dagId: "d", taskId: "up" }) });
 
       expect(taskVar(serializeDag(dag, "", ".") as Json, 0)).not.toHaveProperty(
         "downstream_task_ids",
@@ -1083,7 +1084,7 @@ describe("serializeDag", () => {
     });
 
     it("names the task a bad task field belongs to", () => {
-      expect(() => serializeWith({}, { retries: "two" } as unknown as TaskSpec)).toThrowError(
+      expect(() => serializeWith({}, untyped<TaskSpec>({ retries: "two" }))).toThrowError(
         /retries for task "t" of Dag "d" must be a finite number/,
       );
     });

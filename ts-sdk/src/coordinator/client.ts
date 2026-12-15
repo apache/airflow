@@ -269,11 +269,11 @@ export function createCoordinatorClient(
   tiId: string,
   logs: LogChannel | null = null,
 ): CoordinatorClient {
-  async function rpc<T>(
+  async function rpc<T, TBody = Record<string, unknown>>(
     op: string,
     expectedType: string | null,
     request: unknown,
-    extract: (body: Record<string, unknown> | null) => T,
+    extract: (body: TBody | null) => T,
     absent: AbsentRowPolicy,
     allowedError?: string,
   ): Promise<T | null> {
@@ -301,7 +301,7 @@ export function createCoordinatorClient(
       throw new Error(`${op}: unexpected response type ${JSON.stringify(body?.type)}`);
     }
     logs?.debug(`${op} ok`);
-    return extract(body);
+    return extract(frame.body as TBody | null);
   }
 
   const taskStateStore: TaskStateStore = {
@@ -489,7 +489,7 @@ export function createCoordinatorClient(
 
     async getXCom<T = unknown>(opts: GetXComOpts): Promise<T | null> {
       const { value } = await client.getXComEntry(opts);
-      return (value as unknown as T) ?? null;
+      return (value as T) ?? null;
     },
 
     async setXCom<T>(opts: SetXComOpts<T>): Promise<void> {
@@ -578,11 +578,11 @@ export function createCoordinatorClient(
 
     async getConnection(connId: string): Promise<ConnectionResult | null> {
       const msg: GetConnection = { type: "GetConnection", conn_id: connId };
-      return rpc(
+      return rpc<ConnectionResult, WireConnectionResult>(
         "GetConnection",
         "ConnectionResult",
         msg,
-        (body) => fromWireConnection(body as unknown as WireConnectionResult),
+        (body) => fromWireConnection(body!),
         CONNECTION_ABSENT_POLICY,
       );
     },

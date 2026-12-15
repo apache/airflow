@@ -1265,7 +1265,7 @@ export class Dag {
     // does a registered TaskHandler.
     const runs: TaskBody & { readonly canSkipDownstream?: boolean } = operator
       ? { operator, canSkipDownstream: operator.canSkipDownstream }
-      : { fn: handler as unknown as TaskFunction };
+      : { fn: handler as TaskFunction };
     this.#tasks.set(taskId, {
       task,
       ...runs,
@@ -1719,7 +1719,7 @@ export class Dag {
         for (const other of upstream) this.#addOrderEdge(other, task, "after");
         return task;
       },
-    }) as unknown as TaskRef;
+    }) as TaskRef;
     brand(task, "TaskRef");
     return Object.freeze(task);
   }

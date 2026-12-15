@@ -21,6 +21,7 @@ import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import { getArgNames, withArgNames, type ArgNameMap } from "../../src/sdk/arg-names.js";
 import type { TaskFunction } from "../../src/sdk/task.js";
+import { untyped } from "../helpers/casts.js";
 
 interface ReportArgs {
   label: string;
@@ -79,14 +80,14 @@ describe("withArgNames", () => {
     const handler = async ({ label }: ReportArgs) => label;
     for (const bad of [1, "", null, {}]) {
       expect(() =>
-        withArgNames({ label: bad } as unknown as ArgNameMap<ReportArgs>, handler),
+        withArgNames(untyped<ArgNameMap<ReportArgs>>({ label: bad }), handler),
       ).toThrowError(/a wire name must be a non-empty string/);
     }
   });
 
   it("rejects a second argument that is not a function", () => {
     expect(() =>
-      withArgNames({ label: "run_label" }, "not a handler" as unknown as TaskFunction<ReportArgs>),
+      withArgNames({ label: "run_label" }, untyped<TaskFunction<ReportArgs>>("not a handler")),
     ).toThrowError(/takes the handler function as its second argument/);
   });
 

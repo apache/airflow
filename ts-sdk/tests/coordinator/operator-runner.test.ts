@@ -26,6 +26,7 @@ import type { StartupDetails } from "../../src/coordinator/protocol.js";
 import { Dag } from "../../src/sdk/dag.js";
 import type { Operator, OperatorContext, OperatorOutcome } from "../../src/sdk/operator.js";
 import { getContext, type TaskContext } from "../../src/sdk/task.js";
+import { fakeOf, untyped } from "../helpers/casts.js";
 
 const SUCCEEDED = {
   type: "SucceedTask",
@@ -35,10 +36,10 @@ const SUCCEEDED = {
 } satisfies OperatorOutcome;
 
 function makeDetails(tiContext: Record<string, unknown> = {}): StartupDetails {
-  return {
+  return untyped<StartupDetails>({
     ti: { id: "ti-1", queue: "typescript" },
     ti_context: tiContext,
-  } as unknown as StartupDetails;
+  });
 }
 
 function makeContext(tiContext: Record<string, unknown> = {}) {
@@ -47,15 +48,15 @@ function makeContext(tiContext: Record<string, unknown> = {}) {
   const error = vi.fn();
   const fail = vi.fn((message: string) => ({ type: "TaskState", state: "failed", message }));
   const ctx = { taskId: "t", signal: new AbortController().signal } as TaskContext;
-  const client = { setXCom, skipDownstreamTasks } as unknown as CoordinatorClient;
+  const client = fakeOf<CoordinatorClient>({ setXCom, skipDownstreamTasks });
   const op = buildOperatorContext({
     details: makeDetails(tiContext),
     dag: new Dag("d"),
     ctx,
     client,
     scope: { ctx, client },
-    logs: { error } as unknown as LogChannel,
-    fail: fail as unknown as OperatorContext["fail"],
+    logs: fakeOf<LogChannel>({ error }),
+    fail: fail as OperatorContext["fail"],
     doXcomPush: true,
   });
   return { op, setXCom, skipDownstreamTasks, error, fail };

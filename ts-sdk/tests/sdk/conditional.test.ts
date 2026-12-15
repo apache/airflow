@@ -29,8 +29,9 @@ import {
   type TaskRef,
 } from "../../src/sdk/dag.js";
 import { serializeDag } from "../../src/coordinator/serde.js";
-import type { TaskClient } from "../../src/sdk/client.js";
+import type { CoordinatorClient } from "../../src/coordinator/client.js";
 import { runInTaskScope, type TaskContext } from "../../src/sdk/task.js";
+import { fakeOf, untyped } from "../helpers/casts.js";
 
 function gatedDag(dagId = "d", holds: boolean | unknown = true) {
   const dag = new Dag(dagId);
@@ -43,8 +44,8 @@ function gatedDag(dagId = "d", holds: boolean | unknown = true) {
 async function runHandler(dag: Dag, taskId: string, args: unknown = {}) {
   const skipDownstreamTasks = vi.fn(async () => undefined);
   const setXCom = vi.fn(async () => undefined);
-  const client = { skipDownstreamTasks, setXCom } as unknown as TaskClient;
-  const ctx = { dagId: dag.dagId, taskId } as unknown as TaskContext;
+  const client = fakeOf<CoordinatorClient>({ skipDownstreamTasks, setXCom });
+  const ctx = fakeOf<TaskContext>({ dagId: dag.dagId, taskId });
   const handler = getDagTaskRecords(dag).get(taskId)!.fn;
   const returned = await runInTaskScope({ ctx, client }, () =>
     (handler as (args: unknown) => Promise<unknown>)(args),
@@ -238,7 +239,7 @@ describe("dag.if", () => {
       .taskGroup("checks")
       .if(async () => true, undefined, { taskId: "has_rows" });
 
-    await expect(Promise.resolve(gate as unknown as Promise<void>)).rejects.toThrow(
+    await expect(Promise.resolve(untyped<Promise<void>>(gate))).rejects.toThrow(
       /taskGroup\("checks"\)\.if\(\.\.\.\) of Dag "d" was awaited/,
     );
   });
@@ -347,7 +348,7 @@ describe("dag.if", () => {
     it("being awaited, which would resolve the chain rather than build it", async () => {
       const { gated } = gatedDag();
 
-      await expect(Promise.resolve(gated as unknown as Promise<void>)).rejects.toThrow(
+      await expect(Promise.resolve(untyped<Promise<void>>(gated))).rejects.toThrow(
         /dag.if\(\.\.\.\) of Dag "d" was awaited/,
       );
     });

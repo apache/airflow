@@ -22,6 +22,7 @@ import { serializeDag } from "../../src/coordinator/serde.js";
 import { Bundle, finalizeBundleDags, getBundleTask } from "../../src/sdk/bundle.js";
 import { Dag, getDagOrderEdges, getDagTaskRecords, type TaskRecord } from "../../src/sdk/dag.js";
 import { triggerDagRun, type TriggerDagRunSpec } from "../../src/sdk/trigger-dag-run.js";
+import { untyped } from "../helpers/casts.js";
 
 type Json = Record<string, unknown>;
 
@@ -283,7 +284,7 @@ describe("triggerDagRun", () => {
       ["an empty dagId", { dagId: "" }],
       ["a dagId that is not a string", { dagId: 7 }],
     ])("%s", (_label, spec) => {
-      expect(() => triggerDagRun(spec as unknown as TriggerDagRunSpec)).toThrowError(
+      expect(() => triggerDagRun(untyped<TriggerDagRunSpec>(spec))).toThrowError(
         /triggerDagRun\(\.\.\.\) needs the dagId of the Dag to trigger/,
       );
     });
@@ -293,14 +294,14 @@ describe("triggerDagRun", () => {
       ["a string", "downstream_etl"],
       ["an array", []],
     ])("%s where the options belong", (_label, spec) => {
-      expect(() => triggerDagRun(spec as unknown as TriggerDagRunSpec)).toThrowError(
+      expect(() => triggerDagRun(untyped<TriggerDagRunSpec>(spec))).toThrowError(
         /triggerDagRun\(\.\.\.\) takes an options object/,
       );
     });
 
     it("an option the operator does not declare", () => {
       expect(() =>
-        triggerDagRun({ dagId: "d2", waitFor: true } as unknown as TriggerDagRunSpec),
+        triggerDagRun(untyped<TriggerDagRunSpec>({ dagId: "d2", waitFor: true })),
       ).toThrowError(/Unknown option "waitFor" for triggerDagRun\(\.\.\.\)/);
     });
 
@@ -321,7 +322,7 @@ describe("triggerDagRun", () => {
       ["failedStates", { failedStates: ["error"] }],
     ])("a %s entry that is not a Dag run state", (name, spec) => {
       expect(() =>
-        triggerDagRun({ dagId: "d2", ...spec } as unknown as TriggerDagRunSpec),
+        triggerDagRun(untyped<TriggerDagRunSpec>({ dagId: "d2", ...spec })),
       ).toThrowError(new RegExp(`option "${name}" holds "\\w+", which is not a Dag run state`));
     });
 
@@ -332,7 +333,7 @@ describe("triggerDagRun", () => {
       ["a conf that is an array", { conf: [1] }, /"conf" must be an object/],
     ])("%s", (_label, spec, error) => {
       expect(() =>
-        triggerDagRun({ dagId: "d2", ...spec } as unknown as TriggerDagRunSpec),
+        triggerDagRun(untyped<TriggerDagRunSpec>({ dagId: "d2", ...spec })),
       ).toThrowError(error);
     });
 

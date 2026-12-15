@@ -46,6 +46,7 @@ import { getClient, getContext, TaskTimeoutError } from "../../src/sdk/task.js";
 import { getLoop, type LoopContext } from "../../src/sdk/loop.js";
 import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
+import { untyped } from "../helpers/casts.js";
 
 /** The arguments `py_dag.bound`'s Python call site passes, as its handler
  *  spells them. Folding absorbs the snake_case on the wire. */
@@ -1716,7 +1717,7 @@ describe("coordinator runtime integration", () => {
     it("fails without writing the request when its body function returns a number", async () => {
       testDag.task(
         "sign_off",
-        approval({ subject: "Ship?", body: (() => 7) as unknown as () => string }),
+        approval({ subject: "Ship?", body: untyped<() => string>(() => 7) }),
       );
 
       const result = await parkedWith("sign_off", { should_retry: true });
