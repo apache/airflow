@@ -86,6 +86,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     TurnCase,
     cancelled_jobs_status,
     ci_passed_description,
+    find_rebase_reason,
     find_status_state,
     find_turn_case,
     fork_actions_url,
@@ -772,6 +773,7 @@ def classify(
     find_bypass_run: Callable[[], str | None],
     changes_ci_files: Callable[[], bool],
     compare_base: Callable[[], BaseCheck | None] = lambda: None,
+    find_stale_base: Callable[[str], str | None] = lambda sha: None,
     jobs_reported: str | None = None,
     head_shared_across_bases: bool = False,
     find_gate_change: Callable[[], str | None] = lambda: None,
@@ -794,6 +796,8 @@ def classify(
     :param compare_base: compares the head commit's base with the base branch, None when that
         cannot be read; called when a new head commit turns green or a green one was retargeted,
         and on later runs until it succeeds.
+    :param find_stale_base: why a ``main`` commit a green fork run tested is now too old to merge
+        on, None while it is not; called on every run of a green pull request to ``main``.
     :param jobs_reported: the completed fork run whose jobs are all reported as statuses, recorded
         in the marker so that later runs do not read its jobs again.
     :param head_shared_across_bases: another gated pull request has the same head commit and a
@@ -1023,6 +1027,17 @@ def classify(
                     f"fork CI is green, but the head commit could not be compared with `{pr.base_ref}`, "
                     "so `CI passed` waits for the next run"
                 )
+        if base is not None and pr.base_ref == "main":
+            try:
+                stale = find_stale_base(base.sha)
+            except MainUnreadableError:
+                # The judgement is not in the marker, so an earlier rebase request is kept from the
+                # status, or the next write would restore `CI passed` on the base it found stale.
+                stale = (
+                    find_rebase_reason(pr.ci_passed_description) if pr.ci_passed_state == "pending" else None
+                )
+            if stale:
+                base = replace(base, stale=stale)
     plan.state = state
     since = head_marker.since if head_marker is not None and head_marker.state == state.value else now
 
@@ -1708,7 +1723,7 @@ REBASE_FLOOR_QUERY = """
 query($q: String!, $cursor: String, $first: Int = 100) {
   search(type: ISSUE, first: $first, after: $cursor, query: $q) {
     pageInfo { hasNextPage endCursor }
-    nodes { ... on PullRequest { number mergedAt } }
+    nodes { ... on PullRequest { number mergedAt mergeCommit { oid } } }
   }
 }
 """
@@ -1781,6 +1796,72 @@ def find_rebase_cutoff(client: GitHubClient, repo: str) -> RebaseCutoff | None:
     )
     latest = max(candidates, default=None)
     return RebaseCutoff(latest[0].isoformat(), latest[2]) if latest else None
+
+
+class MainUnreadableError(Exception):
+    """Main's newest commits or the rebase floor could not be read on this run."""
+
+
+class StaleBaseFinder:
+    """
+    Judge the ``main`` commit a green fork run tested by the rules a project CI result is held to.
+
+    The fork run's base is compared with ``main`` once, when the run turns green, so without this a
+    green fork result kept `CI passed` however far ``main`` moved on, and past a rebase floor. Main is
+    linear, so a commit fewer than ``MAX_BEHIND_COMMITS`` behind its tip is one of its newest
+    ``MAX_BEHIND_COMMITS`` commits. Read on first use, once per reconciler run.
+    """
+
+    def __init__(self, client: GitHubClient, repo: str) -> None:
+        self.client = client
+        self.repo = repo
+
+    @functools.cached_property
+    def _window(self) -> tuple[list[str], tuple[int, int] | None] | None:
+        """Main's newest commits, tip first, and the index and number of the rebase floor among them."""
+        try:
+            recent = [
+                commit["sha"]
+                for page in range(1, -(-MAX_BEHIND_COMMITS // 100) + 1)
+                for commit in self.client.rest_get(
+                    f"repos/{self.repo}/commits?sha=main&per_page=100&page={page}"
+                )
+            ][:MAX_BEHIND_COMMITS]
+            floors = [
+                node
+                for node in _search(
+                    self.client,
+                    REBASE_FLOOR_QUERY,
+                    f'repo:{self.repo} is:pr is:merged base:main label:"{LABEL_MUST_REBASE}"',
+                )
+                if node.get("mergedAt") and (node.get("mergeCommit") or {}).get("oid")
+            ]
+        except (GitHubError, KeyError, TypeError) as e:
+            console_print(f"[warning]Could not read main to check the bases fork CI tested: {e}[/]")
+            return None
+        newest = max(floors, key=lambda node: _parse_time(node["mergedAt"]), default=None)
+        # A floor older than the window is covered by it.
+        floor = (
+            (recent.index(newest["mergeCommit"]["oid"]), newest["number"])
+            if newest is not None and newest["mergeCommit"]["oid"] in recent
+            else None
+        )
+        return recent, floor
+
+    def find_reason(self, sha: str) -> str | None:
+        """
+        Why ``sha`` is too old to merge on, None when it is current.
+
+        :raises MainUnreadableError: when ``main`` could not be read on this run.
+        """
+        if self._window is None:
+            raise MainUnreadableError("main could not be read to check the base fork CI tested")
+        recent, floor = self._window
+        if sha not in recent:
+            return STALE_BEHIND_REASON
+        if floor is not None and recent.index(sha) > floor[0]:
+            return stale_floor_reason(floor[1])
+        return None
 
 
 def _parse_time(instant: str) -> datetime:
@@ -3820,6 +3901,7 @@ def run_reconcile(
     job_status_failure_runs: dict[int, int] = {}
     shared_heads = find_heads_shared_across_bases([*prs, *same_head_others])
     gate_change_finder = GateChangeFinder(client, repo=repo)
+    stale_base_finder = StaleBaseFinder(client, repo)
     for listed in prs:
         try:
             pr = listed if listed.comments_cursor is None else find_state_comment(client, repo, listed)
@@ -3874,6 +3956,7 @@ def run_reconcile(
                     pr,
                     find_tested_merge=functools.partial(read_tested_merge, client, pr, fork, read_jobs),
                 ),
+                find_stale_base=stale_base_finder.find_reason,
                 jobs_reported=jobs_reported,
                 head_shared_across_bases=pr.head_sha in shared_heads,
                 find_gate_change=functools.partial(gate_change_finder.find, pr, list_files),
