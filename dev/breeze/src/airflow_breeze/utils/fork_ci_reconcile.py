@@ -1439,7 +1439,6 @@ def find_project_ci_run_url(node: dict[str, Any]) -> str | None:
     latest = max(runs, key=lambda suite: suite["createdAt"])
     if latest.get("conclusion") == "ACTION_REQUIRED":
         return None
-
     return latest["workflowRun"]["url"]
 
 
