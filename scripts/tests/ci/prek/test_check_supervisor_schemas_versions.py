@@ -71,6 +71,12 @@ def test_unrelated_change_passes(monkeypatch):
     assert snapshots.dumped == []
 
 
+def test_retry_policy_change_is_checked_like_a_schema_change(monkeypatch):
+    snapshots = Snapshots(monkeypatch, current="new", at={TARGET: "old"})
+    assert _run(monkeypatch, hook.RETRY_POLICY_PATH) == 1
+    assert snapshots.dumped == [TARGET]
+
+
 def test_change_with_version_update_passes(monkeypatch):
     snapshots = Snapshots(monkeypatch, current="new", at={})
     assert _run(monkeypatch, SCHEMA_FILE, hook.VERSIONS_PREFIX + "v2027_02_28.py") == 0
