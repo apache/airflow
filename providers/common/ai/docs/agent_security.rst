@@ -141,7 +141,9 @@ No single layer is sufficient on its own. They work together.
        ``DESCRIBE``) is checked against the list before execution.
      - Rejects ``COPY`` and every function sqlglot cannot type (the channel for
        ``pg_read_file`` / ``query_to_xml`` / ``dblink``) unless named in
-       ``allowed_functions``. Fail-closed, but only as exact as the SQL parser. Not a
+       ``allowed_functions``, and every table-valued function, including one under
+       ``LATERAL``, even when named there. Fail-closed, but only as exact as the SQL
+       parser. Not a
        security boundary -- always pair it with least-privilege database grants. See
        :ref:`allowed-tables-enforcement` below.
    * - **SQLToolset: max_rows / max_result_bytes**
@@ -199,7 +201,9 @@ When ``allowed_tables`` is set it governs every tool, not just discovery:
   cannot hide a real table, and the database/catalog is part of the match, so a
   cross-database reference like ``otherdb.public.orders`` is refused.
 - Constructs the list cannot describe are rejected outright while it is active:
-  table-valued functions (``dblink``), ``TABLE('name')`` row sources, the
+  table-valued functions (``dblink``), including one under ``LATERAL`` other than a
+  subquery or a column generator such as ``UNNEST``, ``x IN <name>`` sources (on
+  SQLite they read a table), ``TABLE('name')`` row sources, the
   ``TABLE <name>`` shorthand, ``SHOW``, dynamic SQL (``EXEC``), ``COPY``
   (file/program I/O), and **inline comments** -- because parser-vs-engine differences
   hide in comments (MySQL executes ``/*! ... */`` while sqlglot and other engines
@@ -222,6 +226,10 @@ When ``allowed_tables`` is set it governs every tool, not just discovery:
           allowed_tables=["orders"],
           allowed_functions=["json_build_object"],  # opt in per function you trust
       )
+
+  Listing a function only permits calling it on values. Used as a table source, in
+  ``FROM`` or under ``LATERAL``, it is still refused, because the tables it reads cannot
+  be checked against the list.
 
 So ``SELECT * FROM secrets`` with ``allowed_tables=["orders"]`` is refused, and
 the rejection is handed back to the agent so it can re-target an allowed table.
