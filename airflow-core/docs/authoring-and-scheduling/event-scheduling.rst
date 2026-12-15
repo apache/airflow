@@ -456,8 +456,11 @@ abandoned and the broker redelivers those events.
 
 **An event the database refuses**: when storing a ``TriggerEvent`` fails
 with a ``DataError`` (a value the database refuses, such as a NUL
-character where PostgreSQL stores or indexes it as ``jsonb``), every
-redelivery would be refused again. The triggerer therefore confirms the
+character where PostgreSQL stores or indexes it as ``jsonb``), or its
+payload cannot be written as JSON at all (such as a ``dict`` with
+``tuple`` keys, which ``to_dict()`` returns after a pandas ``groupby``
+on several columns), every redelivery would be refused again. The
+triggerer therefore confirms the
 event as if it had been stored: the subscriber counts as ``acked``, not
 ``failed``, in the raw event's
 :class:`~airflow.triggers.shared_stream.AdvanceOutcome`. The producer of
@@ -467,7 +470,7 @@ for an event every subscriber accepted. If another subscriber failed the
 event, the producer holds the offset and the event is redelivered;
 otherwise, if another subscriber rejected it, it still goes to
 ``dlq_topic``. The failure is recorded on the subscriber's trigger
-instead, as its last error with the database's reason, and the triggerer
+instead, as its last error with the reason, and the triggerer
 writes it to its own log, not to the watcher's log file. Other trigger
 events from the same raw event, from this subscriber or others, are stored
 as usual.

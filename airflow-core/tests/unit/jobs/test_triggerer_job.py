@@ -7063,6 +7063,39 @@ def test_an_event_postgres_refuses_fails_only_its_task(
     assert _count_committed_asset_events() == 1
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # What to_dict() returns after a pandas groupby on two columns.
+        pytest.param({("KR", 2025): 100}, id="tuple-key"),
+        pytest.param({"at": datetime.datetime(2025, 1, 1, tzinfo=datetime.UTC)}, id="datetime-value"),
+    ],
+)
+def test_an_event_json_cannot_write_fails_its_asset_watcher_but_resumes_a_task(
+    jobless_supervisor, session, deferred_task_trigger_id, asset_watcher_trigger_id, payload
+):
+    jobless_supervisor.events.extend(
+        [
+            TriggerEventEntry(asset_watcher_trigger_id, TriggerEvent(payload), 7),
+            TriggerEventEntry(deferred_task_trigger_id, TriggerEvent(payload), None),
+        ]
+    )
+
+    jobless_supervisor.handle_events()
+    jobless_supervisor.handle_failed_triggers()
+
+    session.expire_all()
+    assert _count_committed_asset_events() == 0
+    assert session.get(Trigger, asset_watcher_trigger_id).last_error.startswith(
+        "The trigger event cannot be stored as an asset event: TypeError: "
+    )
+    assert list(jobless_supervisor.persisted_event_seqs) == [7]
+    # A deferred task's event is written by serde, which takes these.
+    ti = session.scalar(select(TaskInstance))
+    assert (ti.state, ti.next_method) == (TaskInstanceState.SCHEDULED, None)
+    assert "event" in ti.next_kwargs
+
+
 @mock.patch("airflow.assets.manager.AssetManager.notify_asset_changed", autospec=True)
 @mock.patch("airflow.assets.manager.AssetManager.nofity_asset_event_emitted", autospec=True)
 def test_on_trigger_event_runs_asset_listeners_after_commit(
