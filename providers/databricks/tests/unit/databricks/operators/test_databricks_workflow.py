@@ -29,7 +29,7 @@ pytest.importorskip("flask_session")
 
 from airflow import DAG
 from airflow.models.baseoperator import BaseOperator
-from airflow.providers.common.compat.sdk import AirflowException, timezone
+from airflow.providers.common.compat.sdk import AirflowException, AirflowSkipException, timezone
 from airflow.providers.databricks.exceptions import DatabricksRunRepairError
 from airflow.providers.databricks.hooks.databricks import RunLifeCycleState, RunState
 from airflow.providers.databricks.operators.databricks import DatabricksNotebookOperator
@@ -656,6 +656,7 @@ class TestTaskGroupExternalDependencyTransfer:
 RUNNING = RunState("RUNNING")
 SUCCEEDED = RunState("TERMINATED", "SUCCESS")
 FAILED = RunState("TERMINATED", "FAILED", "Task notebook_1 failed")
+CANCELED = RunState("TERMINATED", "CANCELED", "Run cancelled by user")
 
 
 class TestDatabricksRepairFailedOperator:
@@ -727,10 +728,22 @@ class TestDatabricksRepairFailedOperator:
             call({"run_id": 789, "rerun_all_failed_tasks": True, "latest_repair_id": 555}),
         ]
 
-    def test_raises_without_launch_metadata(self, mock_databricks_hook, make_operator, repair_context):
+    @patch("airflow.providers.databricks.operators.databricks_workflow.time", autospec=True)
+    def test_does_not_repair_a_cancelled_run(
+        self, mock_time, mock_databricks_hook, make_operator, repair_context
+    ):
+        hook = mock_databricks_hook.return_value
+        hook.get_run_state.side_effect = [CANCELED]
+
+        with pytest.raises(DatabricksRunRepairError, match="was cancelled, so it is not repaired"):
+            make_operator(max_repair_attempts=2).execute(repair_context)
+
+        hook.repair_run.assert_not_called()
+
+    def test_skips_without_launch_metadata(self, mock_databricks_hook, make_operator, repair_context):
         repair_context["ti"].xcom_pull.return_value = None
 
-        with pytest.raises(ValueError, match="No run metadata found from task test_group.launch"):
+        with pytest.raises(AirflowSkipException, match="No run metadata found from task test_group.launch"):
             make_operator().execute(repair_context)
 
         mock_databricks_hook.assert_not_called()

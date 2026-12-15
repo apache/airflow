@@ -81,7 +81,9 @@ Airflow UI:
 To repair a failed run automatically, place a
 :class:`~airflow.providers.databricks.operators.databricks_workflow.DatabricksRepairFailedOperator`
 after the task group. It waits for the run to finish and, if it failed, repairs it with
-``rerun_all_failed_tasks`` up to ``max_repair_attempts`` times.
+``rerun_all_failed_tasks`` up to ``max_repair_attempts`` times. A cancelled run is not repaired, since
+it may have been cancelled on purpose; the operator fails instead. If the task group was skipped (for
+example by a branch), the operator is skipped too.
 
 Clicking a repair link calls the Databricks `repair_run <https://docs.databricks.com/api/workspace/jobs/repairrun>`_
 API on the existing run (continuing the repair chain via ``latest_repair_id``) and reruns the dependent

@@ -25,7 +25,12 @@ from typing import TYPE_CHECKING, Any
 
 from mergedeep import merge
 
-from airflow.providers.common.compat.sdk import AirflowException, BaseOperator, TaskGroup
+from airflow.providers.common.compat.sdk import (
+    AirflowException,
+    AirflowSkipException,
+    BaseOperator,
+    TaskGroup,
+)
 from airflow.providers.databricks.exceptions import DatabricksRunRepairError
 from airflow.providers.databricks.hooks.databricks import DatabricksHook, RunLifeCycleState
 from airflow.providers.databricks.plugins.databricks_workflow import (
@@ -315,6 +320,11 @@ class DatabricksRepairFailedOperator(BaseOperator):
     it failed, repairs it with ``rerun_all_failed_tasks`` and waits for the result. If the run did not
     fail, the operator succeeds without doing anything.
 
+    A run that was cancelled is not repaired, because it may have been cancelled on purpose: the
+    operator fails with :class:`~airflow.providers.databricks.exceptions.DatabricksRunRepairError`.
+    If the launch task was skipped (for example by a branch upstream of the task group), there is
+    no run to repair and the operator is skipped too.
+
     :param workflow_task_group: The ``DatabricksWorkflowTaskGroup`` to repair.
     :param max_repair_attempts: Maximum number of repairs to request.
     :param polling_period_seconds: Seconds to wait between run state checks.
@@ -348,13 +358,20 @@ class DatabricksRepairFailedOperator(BaseOperator):
     def execute(self, context: Context) -> Any:
         launch_metadata = context["ti"].xcom_pull(task_ids=self.launch_task_id)
         if not launch_metadata:
-            raise ValueError(f"No run metadata found from task {self.launch_task_id}")
+            raise AirflowSkipException(
+                f"No run metadata found from task {self.launch_task_id}; it was probably skipped, "
+                "so there is no Databricks run to repair"
+            )
         run_id = launch_metadata["run_id"]
         hook = DatabricksHook(self.databricks_conn_id)
 
         state = self._wait_for_terminal_state(hook, run_id)
         attempts = 0
         while not state.is_successful:
+            if state.result_state == "CANCELED":
+                raise DatabricksRunRepairError(
+                    f"Databricks run {run_id} was cancelled, so it is not repaired: {state.state_message}"
+                )
             if attempts >= self.max_repair_attempts:
                 raise DatabricksRunRepairError(
                     f"Databricks run {run_id} is still failing after {attempts} repair attempt(s): "
