@@ -2956,9 +2956,12 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
 
                 team_name = DagModel.get_team_name(self.dag_id, session=session)
 
+            # The scheduler has only the classpath, so unlike the Task SDK's `_defer_task` it cannot
+            # skip trigger classes that set `trigger_queue_inherited_from_task = False`.
             trigger_row = Trigger(
                 classpath=start_trigger_args.trigger_cls,
                 kwargs=trigger_kwargs,
+                queue=self.queue if conf.getboolean("triggerer", "queues_enabled") else None,
                 team_name=team_name,
                 dag_id=self.dag_id,
                 used_by_ref={"ti_id": str(self.id)},

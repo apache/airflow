@@ -528,9 +528,10 @@ anything, with the `merge-with-base` action (`.github/actions/merge-with-base`):
   `summarize-warnings` are exempt: they read the pushed commit or only report on the run.
 - `build-info` names the merge in a step, "Test merged with apache/airflow
   `<branch>`@`<commit>`, merge base `<commit>`", from which the reconciler learns what the run
-  tested (see "Tested base"). When the conflict check cannot fetch the target branch or find the
-  merge base, `merge-with` is empty, the jobs test the pushed commit as it is, and the step is
-  skipped.
+  tested (see "Tested base"). The step also writes that commit of the target branch, with a link,
+  to the summary page of the run, for the contributor whose job fails because of the target
+  branch. When the conflict check cannot fetch the target branch or find the merge base,
+  `merge-with` is empty, the jobs test the pushed commit as it is, and the step is skipped.
 
 `breeze ci selective-check` gets the compare result through a new `--changed-files-from-api`
 path taken automatically when `is_fork_push` holds; the `git diff-tree` path stays for every
@@ -655,7 +656,7 @@ since the draft-state job runs after the close and GitHub refuses to draft a clo
 | **setup_required**: workflow state is `disabled_fork`, `disabled_manually` or `disabled_inactivity`, or the fork has no `ci-amd.yml` | `error` (red), link to the fork's Actions page for `ci-amd.yml` | create or update: the exact `gh repo sync <fork> --branch main` and `gh workflow enable ci-amd.yml -R <fork>` lines followed by `git commit --allow-empty --only -m "Trigger CI"` and `git push`, and under "More" the browser alternative and `breeze ci audit`; on transition from any other state but `closed` or `needs_project_ci` (the workflow stopped running after it worked): also post a **new** comment, "Author's turn: enable CI in your fork again", saying why it stopped |
 | **awaiting_push**: enabled, no run for the head SHA | `pending` (yellow), link to the fork's Actions page | update: names the head commit and gives the lines that push an empty commit, since a push without a new commit starts no run; on transition from setup_required: post a **new** comment, "Author's turn: push a new commit" (an edit would not notify) |
 | **running**: run in progress | `pending` (yellow), link to the run | update: names the head commit; the run link is under "More" |
-| **failed**: conclusion is failure, cancelled, timed out or startup failure | `failure` (red), link to the run | update with the jobs that did not pass and `gh run rerun <run id> --failed -R <fork>` for a failure that does not come from the change; for a startup failure the text says no job ran and points to the fork's Actions settings |
+| **failed**: conclusion is failure, cancelled, timed out or startup failure | `failure` (red), link to the run | update with the jobs that did not pass and `gh run rerun <run id> --failed -R <fork>` for a flaky test; for a failure that comes from the target branch, merge or rebase once it is fixed, with a link to the contributor documentation on telling such a failure apart; for a startup failure the text says no job ran and points to the fork's Actions settings |
 | **green**: conclusion success and the pull request does not change CI-defining files | `success` (green), link to the run | update: maintainers review; on a base too old, the author rebases with the exact commands and maintainers can review meanwhile; on the author's draft: the author marks it ready for review when it is |
 | **needs_project_ci**: the head commit changes CI-defining files, or another gated pull request to a different base has the same head commit, whatever the fork shows (see "Trusting a green fork run") | `pending` (yellow), link to the pull request's changed files | update: says why fork CI cannot verify the pull request (its CI-defining change, or for a shared head commit the one fork CI result it holds for two bases) and that the fork run's job checks show for information only; a maintainer reviews it, adds `use project ci`, then closes and reopens; on the author's draft: the author marks it ready for review first |
 | **closed**: setup_required or awaiting_push for `close_after_days` without human comments | unchanged | close with a new comment, "Author's turn: enable CI in your fork, then reopen"; reopening restarts the clock |
@@ -973,7 +974,10 @@ already shows this head commit as `failed`, it is left as it is until the next r
 dropping the list; otherwise the `failed` state is posted without the list, so the comment does
 not keep describing a running or earlier run, and the next run tries the read again. With the list
 the comment gives `gh run rerun <run id> --failed -R <fork>`: a re-run keeps its check suite, so the
-reconciler sees it as `running` and then as the result of the new attempt. A read that
+reconciler sees it as `running` and then as the result of the new attempt. When `build-info` passed,
+the re-run does not run it again, so the failed jobs test the same commit of the target branch: the
+comment offers it for a flaky test, and asks to merge or rebase once the target branch is fixed for
+a failure that comes from it. A read that
 failed after its retries is not repeated in
 the same run, whether the job statuses or the state comment made it, so persistent server errors
 cost each failed pull request one sequence of retries a run, not two.
