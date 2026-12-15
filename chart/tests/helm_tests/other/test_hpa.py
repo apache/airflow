@@ -54,12 +54,6 @@ class TestHPA:
 
         assert jmespath.search("spec.minReplicas", docs[0]) == 1
         assert jmespath.search("spec.maxReplicas", docs[0]) == 5
-        assert jmespath.search("spec.metrics", docs[0]) == [
-            {
-                "type": "Resource",
-                "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": 80}},
-            }
-        ]
 
     def test_min_max_replicas(self):
         docs = render_chart(

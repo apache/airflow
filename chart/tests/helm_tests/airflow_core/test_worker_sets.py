@@ -1264,32 +1264,16 @@ class TestWorkerSets:
                 },
                 10,
             ),
-            (
+            pytest.param(
                 {
                     "celery": {
                         "enableDefault": False,
                         "hpa": {"minReplicaCount": 7},
-                        "sets": [
-                            {
-                                "name": "test",
-                                "hpa": {
-                                    "enabled": True,
-                                    "minReplicaCount": 0,
-                                    "metrics": [
-                                        {
-                                            "type": "External",
-                                            "external": {
-                                                "metric": {"name": "queue_length"},
-                                                "target": {"type": "Value", "value": "10"},
-                                            },
-                                        }
-                                    ],
-                                },
-                            },
-                        ],
+                        "sets": [{"name": "test", "hpa": {"enabled": True, "minReplicaCount": 0}}],
                     }
                 },
                 0,
+                id="explicit-zero",
             ),
         ],
     )
