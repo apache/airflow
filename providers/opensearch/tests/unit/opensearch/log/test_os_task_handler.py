@@ -53,7 +53,7 @@ from airflow.utils.state import DagRunState, TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_2_PLUS
 
 opensearchpy = pytest.importorskip("opensearchpy")
 
@@ -742,10 +742,13 @@ class TestTaskHandlerHelpers:
     def test_configured_http_auth_is_forwarded_to_client(self):
         assert get_os_kwargs_from_config()["http_auth"] == "some_user:some_password"
 
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_2_PLUS, reason="Secret-backend lookup on conf exists only in Airflow 3.2+"
+    )
     def test_http_auth_secret_env_var_is_resolved(self, monkeypatch):
         monkeypatch.setenv("AIRFLOW__OPENSEARCH_CONFIGS__HTTP_AUTH_SECRET", "os/http_auth")
         with patch.object(
-            conf, "_get_config_value_from_secret_backend", return_value="user:from-backend"
+            conf, "_get_config_value_from_secret_backend", autospec=True, return_value="user:from-backend"
         ) as mock_backend:
             kwargs = get_os_kwargs_from_config()
         mock_backend.assert_any_call("os/http_auth")
