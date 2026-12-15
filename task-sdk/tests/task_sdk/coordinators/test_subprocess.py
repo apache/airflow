@@ -49,6 +49,7 @@ from airflow.sdk._shared.secrets_masker import mask_secret, reset_secrets_masker
 from airflow.sdk.api.client import Client, ServerResponseError, TaskInstanceOperations
 from airflow.sdk.api.datamodels._generated import (
     AssetProfile,
+    AssetStateStoreResponse,
     BundleInfo,
     TaskArgBinding,
     TaskAssets,
@@ -73,6 +74,14 @@ from airflow.sdk.coordinators._sidecar.jobs.assets import (
     NormalizedUris,
 )
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs
+from airflow.sdk.coordinators._sidecar.jobs.state_store import (
+    AssetStateStoreBackendError,
+    AssetStateStoreRef,
+    ClearAssetStateStore,
+    DeleteAssetStateStore,
+    DeserializeAssetStateStoreFromRef,
+    SerializeAssetStateStoreToRef,
+)
 from airflow.sdk.coordinators._sidecar.jobs.xcom import LoadXCom, PurgeXCom, XComBackendError
 from airflow.sdk.coordinators._sidecar.process import answer_call, read_reply
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
@@ -93,18 +102,28 @@ from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.comms import (
     ArgBindingsFailed,
     ArgBindingsResult,
+    ClearAssetStateStoreByName,
+    ClearAssetStateStoreByUri,
+    DeleteAssetStateStoreByName,
+    DeleteAssetStateStoreByUri,
     DeleteXCom,
+    ErrorResponse,
+    GetAssetStateStoreByName,
+    GetAssetStateStoreByUri,
     GetXCom,
     GetXComSequenceItem,
     GetXComSequenceSlice,
     NormalizeAssetUris,
     ResolveArgBindings,
     RetryTask,
+    SetAssetStateStoreByName,
+    SetAssetStateStoreByUri,
     SetTaskStateStore,
     SetXCom,
     SucceedTask,
     TaskState,
 )
+from airflow.sdk.execution_time.context import AssetStateStoreAccessor
 from airflow.sdk.execution_time.coordinator import BaseCoordinator, TaskLaunchError
 from airflow.sdk.execution_time.supervisor import (
     MIN_HEARTBEAT_INTERVAL,
@@ -114,6 +133,7 @@ from airflow.sdk.execution_time.supervisor import (
 )
 from airflow.sdk.importers import DagSourceCode, reset_importer_registry
 from airflow.sdk.serde import serialize
+from airflow.sdk.state import AssetScope, BaseStoreBackend
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -3615,6 +3635,429 @@ class TestPopenActivitySubprocessNormalizeAssetUris:
     def test_only_a_language_sdk_supervisor_takes_the_request(self):
         assert NormalizeAssetUris in _PopenActivitySubprocess._request_handlers
         assert NormalizeAssetUris not in ActivitySubprocess._request_handlers
+
+
+_STATE_STORE_BACKEND = "airflow.sdk.coordinators._sidecar.jobs.state_store._get_worker_state_store_backend"
+_ACCESSOR_BACKEND = "airflow.sdk.execution_time.context._get_worker_state_store_backend"
+_REF_MARKER = "__airflow_state_ref__"
+
+
+class TestPopenActivitySubprocessAssetStateStore:
+    """The supervisor runs the worker state store backend of an asset around the API call, in the sidecar."""
+
+    @pytest.fixture
+    def make_proc(self):
+        procs: list[_PopenActivitySubprocess] = []
+
+        def make(
+            process_log: Any = None,
+        ) -> tuple[_PopenActivitySubprocess, MagicMock, _InProcessXComBackend]:
+            ti = _make_ti()
+            process = MagicMock(spec=ProcessTracker)
+            process.pid = 12345
+            client = MagicMock(spec=Client)
+            proc = _PopenActivitySubprocess(
+                id=ti.id,
+                pid=12345,
+                process=process,
+                process_log=process_log or structlog.get_logger(logger_name="task"),
+                stdin=MagicMock(spec=socket.socket),
+                client=client,
+                comm_server=MagicMock(spec=socket.socket),
+                logs_server=MagicMock(spec=socket.socket),
+            )
+            proc.ti = ti  # type: ignore[assignment]
+            proc._open_sockets[proc.stdin] = "requests"
+            sidecar = _InProcessXComBackend(BaseXCom)
+            proc._sidecar_client = sidecar  # type: ignore[assignment]
+            procs.append(proc)
+            return proc, client, sidecar
+
+        yield make
+        for proc in procs:
+            proc.selector.close()
+
+    @pytest.fixture
+    def backend(self):
+        """A configured backend that offloads every value but "inline", under a reference of asset and key."""
+        objects: dict[str, Any] = {}
+        backend = MagicMock(spec=BaseStoreBackend)
+
+        def serialize_to_ref(*, value, key, scope):
+            if value == "inline":
+                return None
+            ref = f"{scope.name or scope.uri}/{key}"
+            objects[ref] = value
+            return ref
+
+        backend.serialize_asset_state_store_to_ref.side_effect = serialize_to_ref
+        backend.deserialize_asset_state_store_from_ref.side_effect = objects.__getitem__
+        backend.objects = objects
+        with (
+            conf_vars({("workers", "state_store_backend"): "my.module.StateBackend"}),
+            patch(_STATE_STORE_BACKEND, autospec=True, return_value=backend),
+        ):
+            yield backend
+
+    @pytest.mark.parametrize(
+        ("msg", "operation", "args", "kwargs"),
+        [
+            pytest.param(
+                GetAssetStateStoreByName(name="orders", key="mark"),
+                "get",
+                ("mark",),
+                {"name": "orders"},
+                id="get-name",
+            ),
+            pytest.param(
+                GetAssetStateStoreByUri(uri="s3://b/o", key="mark"),
+                "get",
+                ("mark",),
+                {"uri": "s3://b/o"},
+                id="get-uri",
+            ),
+            pytest.param(
+                SetAssetStateStoreByName(name="orders", key="mark", value={"rows": 3}),
+                "set",
+                ("mark", {"rows": 3}),
+                {"name": "orders"},
+                id="set-name",
+            ),
+            pytest.param(
+                SetAssetStateStoreByUri(uri="s3://b/o", key="mark", value={"rows": 3}),
+                "set",
+                ("mark", {"rows": 3}),
+                {"uri": "s3://b/o"},
+                id="set-uri",
+            ),
+            pytest.param(
+                DeleteAssetStateStoreByName(name="orders", key="mark"),
+                "delete",
+                ("mark",),
+                {"name": "orders"},
+                id="delete-name",
+            ),
+            pytest.param(
+                DeleteAssetStateStoreByUri(uri="s3://b/o", key="mark"),
+                "delete",
+                ("mark",),
+                {"uri": "s3://b/o"},
+                id="delete-uri",
+            ),
+            pytest.param(
+                ClearAssetStateStoreByName(name="orders"), "clear", (), {"name": "orders"}, id="clear-name"
+            ),
+            pytest.param(
+                ClearAssetStateStoreByUri(uri="s3://b/o"), "clear", (), {"uri": "s3://b/o"}, id="clear-uri"
+            ),
+        ],
+    )
+    def test_without_a_backend_the_request_only_goes_to_the_api(
+        self, make_proc, msg, operation, args, kwargs
+    ):
+        proc, client, sidecar = make_proc()
+        api = client.asset_state_store
+        api.get.return_value = AssetStateStoreResponse(value={"rows": 3})
+
+        proc._handle_request(msg, log, 7)
+
+        getattr(api, operation).assert_called_once_with(*args, **kwargs)
+        assert sidecar.calls == []
+        if operation == "get":
+            assert _sent_body(proc) == {"type": "AssetStateStoreResult", "value": {"rows": 3}}
+        else:
+            assert _sent_body(proc) == {"type": "OKResponse", "ok": True}
+
+    def test_without_a_backend_a_marker_is_returned_as_stored(self, make_proc):
+        proc, client, sidecar = make_proc()
+        marker = {_REF_MARKER: "orders/mark"}
+        client.asset_state_store.get.return_value = AssetStateStoreResponse(value=marker)
+
+        proc._handle_request(GetAssetStateStoreByName(name="orders", key="mark"), log, 7)
+
+        assert _sent_body(proc) == {"type": "AssetStateStoreResult", "value": marker}
+        assert sidecar.calls == []
+
+    @pytest.mark.parametrize(
+        ("msg", "scope"),
+        [
+            pytest.param(
+                SetAssetStateStoreByName(name="orders", key="mark", value={"rows": 3}),
+                AssetScope(name="orders"),
+                id="name",
+            ),
+            pytest.param(
+                SetAssetStateStoreByUri(uri="s3://b/o", key="mark", value={"rows": 3}),
+                AssetScope(uri="s3://b/o"),
+                id="uri",
+            ),
+        ],
+    )
+    def test_set_stores_what_a_python_task_stores_for_an_offloaded_value(
+        self, make_proc, backend, msg, scope
+    ):
+        proc, client, sidecar = make_proc()
+
+        proc._handle_request(msg, log, 7)
+
+        ref = f"{scope.name or scope.uri}/mark"
+        assert sidecar.calls == [SerializeAssetStateStoreToRef(value={"rows": 3}, key="mark", scope=scope)]
+        assert backend.objects == {ref: {"rows": 3}}
+        stored = {_REF_MARKER: ref}
+        accessor = AssetStateStoreAccessor(name=scope.name, uri=scope.uri)
+        with patch(_ACCESSOR_BACKEND, autospec=True, return_value=backend):
+            assert accessor._build_set_message("mark", {"rows": 3}).value == stored
+        if scope.name:
+            client.asset_state_store.set.assert_called_once_with("mark", stored, name="orders")
+        else:
+            client.asset_state_store.set.assert_called_once_with("mark", stored, uri="s3://b/o")
+        assert _sent_body(proc) == {"type": "OKResponse", "ok": True}
+
+    def test_set_stores_a_value_that_the_backend_keeps_inline_as_it_is(self, make_proc, backend):
+        proc, client, _ = make_proc()
+
+        proc._handle_request(SetAssetStateStoreByName(name="orders", key="mark", value="inline"), log, 7)
+
+        client.asset_state_store.set.assert_called_once_with("mark", "inline", name="orders")
+        assert backend.objects == {}
+
+    def test_get_reads_the_value_that_the_backend_keeps_for_a_marker(self, make_proc, backend):
+        proc, client, sidecar = make_proc()
+        backend.objects["orders/mark"] = {"rows": 3}
+        client.asset_state_store.get.return_value = AssetStateStoreResponse(
+            value={_REF_MARKER: "orders/mark"}
+        )
+
+        proc._handle_request(GetAssetStateStoreByName(name="orders", key="mark"), log, 7)
+
+        assert sidecar.calls == [DeserializeAssetStateStoreFromRef(stored="orders/mark")]
+        assert _sent_body(proc) == {"type": "AssetStateStoreResult", "value": {"rows": 3}}
+
+    @pytest.mark.parametrize("value", ["inline", {"rows": 3}, {_REF_MARKER: "orders/mark", "more": 1}, 7])
+    def test_get_returns_a_value_that_is_not_a_marker_without_the_sidecar(self, make_proc, backend, value):
+        proc, client, sidecar = make_proc()
+        client.asset_state_store.get.return_value = AssetStateStoreResponse(value=value)
+
+        proc._handle_request(GetAssetStateStoreByUri(uri="s3://b/o", key="mark"), log, 7)
+
+        assert sidecar.calls == []
+        assert _sent_body(proc) == {"type": "AssetStateStoreResult", "value": value}
+
+    def test_get_of_an_absent_key_answers_the_error_without_the_sidecar(self, make_proc, backend):
+        proc, client, sidecar = make_proc()
+        client.asset_state_store.get.return_value = ErrorResponse(
+            error=ErrorType.ASSET_STORE_NOT_FOUND, detail={"key": "mark"}
+        )
+
+        proc._handle_request(GetAssetStateStoreByName(name="orders", key="mark"), log, 7)
+
+        assert sidecar.calls == []
+        body = _sent_body(proc)
+        assert (body["type"], body["error"]) == ("ErrorResponse", ErrorType.ASSET_STORE_NOT_FOUND.value)
+
+    @pytest.mark.parametrize(
+        ("msg", "backend_method", "backend_args", "sidecar_call"),
+        [
+            pytest.param(
+                DeleteAssetStateStoreByName(name="orders", key="mark"),
+                "delete",
+                (AssetScope(name="orders"), "mark"),
+                DeleteAssetStateStore(scope=AssetScope(name="orders"), key="mark"),
+                id="delete-name",
+            ),
+            pytest.param(
+                DeleteAssetStateStoreByUri(uri="s3://b/o", key="mark"),
+                "delete",
+                (AssetScope(uri="s3://b/o"), "mark"),
+                DeleteAssetStateStore(scope=AssetScope(uri="s3://b/o"), key="mark"),
+                id="delete-uri",
+            ),
+            pytest.param(
+                ClearAssetStateStoreByName(name="orders"),
+                "clear",
+                (AssetScope(name="orders"),),
+                ClearAssetStateStore(scope=AssetScope(name="orders")),
+                id="clear-name",
+            ),
+            pytest.param(
+                ClearAssetStateStoreByUri(uri="s3://b/o"),
+                "clear",
+                (AssetScope(uri="s3://b/o"),),
+                ClearAssetStateStore(scope=AssetScope(uri="s3://b/o")),
+                id="clear-uri",
+            ),
+        ],
+    )
+    def test_delete_and_clear_remove_the_backend_object_after_the_database_row(
+        self, make_proc, backend, msg, backend_method, backend_args, sidecar_call
+    ):
+        proc, client, sidecar = make_proc()
+        order: list[str] = []
+        getattr(client.asset_state_store, backend_method).side_effect = lambda *_, **__: order.append(
+            "database"
+        )
+        getattr(backend, backend_method).side_effect = lambda *_, **__: order.append("backend")
+
+        proc._handle_request(msg, log, 7)
+
+        assert order == ["database", "backend"]
+        getattr(backend, backend_method).assert_called_once_with(*backend_args)
+        assert sidecar.calls == [sidecar_call]
+        assert _sent_body(proc) == {"type": "OKResponse", "ok": True}
+
+    def test_a_delete_that_fails_in_the_api_leaves_the_backend_alone(self, make_proc, backend):
+        proc, client, sidecar = make_proc()
+        client.asset_state_store.delete.side_effect = RuntimeError("API server is down")
+
+        with pytest.raises(RuntimeError, match="API server is down"):
+            proc._handle_request(DeleteAssetStateStoreByName(name="orders", key="mark"), log, 7)
+
+        backend.delete.assert_not_called()
+        assert sidecar.calls == []
+
+    @pytest.mark.parametrize(
+        ("msg", "operation"),
+        [
+            pytest.param(
+                SetAssetStateStoreByName(name="orders", key="mark", value={"rows": 3}),
+                "serialize_asset_state_store_to_ref",
+                id="set",
+            ),
+            pytest.param(
+                GetAssetStateStoreByName(name="orders", key="mark"),
+                "deserialize_asset_state_store_from_ref",
+                id="get",
+            ),
+            pytest.param(DeleteAssetStateStoreByName(name="orders", key="mark"), "delete", id="delete"),
+            pytest.param(ClearAssetStateStoreByName(name="orders"), "clear", id="clear"),
+        ],
+    )
+    def test_a_backend_that_raises_answers_an_error(self, make_proc, backend, msg, operation):
+        proc, client, _ = make_proc()
+        client.asset_state_store.get.return_value = AssetStateStoreResponse(
+            value={_REF_MARKER: "orders/mark"}
+        )
+        getattr(backend, operation).side_effect = OSError("bucket is gone")
+
+        proc._handle_request(msg, log, 7)
+
+        error = _sent_error(proc)
+        assert error["error"] == ErrorType.GENERIC_ERROR.value
+        assert error["detail"]["exception_type"] == AssetStateStoreBackendError.__name__
+        assert error["detail"]["message"] == "OSError: bucket is gone"
+
+    def test_a_set_that_fails_in_the_backend_does_not_reach_the_api(self, make_proc, backend):
+        proc, client, _ = make_proc()
+        backend.serialize_asset_state_store_to_ref.side_effect = OSError("bucket is gone")
+
+        proc._handle_request(SetAssetStateStoreByName(name="orders", key="mark", value=1), log, 7)
+
+        client.asset_state_store.set.assert_not_called()
+
+    def test_a_sidecar_that_fails_answers_an_error(self, make_proc, backend):
+        proc, client, _ = make_proc()
+        proc._sidecar_client = _ScriptedSidecar(SidecarCallFailed(error="The Python sidecar exited"))  # type: ignore[assignment]
+
+        proc._handle_request(SetAssetStateStoreByName(name="orders", key="mark", value=1), log, 7)
+
+        error = _sent_error(proc)
+        assert error["detail"]["message"] == "The Python sidecar exited"
+        client.asset_state_store.set.assert_not_called()
+
+    @pytest.mark.parametrize("with_backend", [True, False], ids=["backend", "no-backend"])
+    def test_set_refuses_a_value_that_holds_the_reserved_marker_key(self, make_proc, request, with_backend):
+        if with_backend:
+            request.getfixturevalue("backend")
+        proc, client, sidecar = make_proc()
+
+        proc._handle_request(
+            SetAssetStateStoreByName(name="orders", key="mark", value={_REF_MARKER: "../../secret"}), log, 7
+        )
+
+        error = _sent_error(proc)
+        assert error["error"] == ErrorType.GENERIC_ERROR.value
+        assert "is reserved" in error["detail"]["message"]
+        client.asset_state_store.set.assert_not_called()
+        assert sidecar.calls == []
+
+    @pytest.mark.parametrize(
+        ("limit", "value", "warns"),
+        [
+            pytest.param("14", {"a": "é"}, True, id="over-limit"),
+            pytest.param("15", {"a": "é"}, False, id="at-limit"),
+            pytest.param("0", {"a": "é"}, False, id="limit-disabled"),
+        ],
+    )
+    def test_set_warns_when_the_stored_value_exceeds_max_value_storage_bytes(
+        self, make_proc, limit, value, warns
+    ):
+        process_log = MagicMock(spec=structlog.stdlib.BoundLogger)
+        proc, client, _ = make_proc(process_log)
+
+        with conf_vars({("state_store", "max_value_storage_bytes"): limit}):
+            proc._handle_request(SetAssetStateStoreByName(name="orders", key="mark", value=value), log, 7)
+
+        client.asset_state_store.set.assert_called_once_with("mark", value, name="orders")
+        if warns:
+            process_log.warning.assert_called_once_with(
+                "Asset store value exceeds configured max_value_storage_bytes",
+                key="mark",
+                max_value_storage_bytes=14,
+            )
+        else:
+            process_log.warning.assert_not_called()
+
+    def test_set_warns_about_the_stored_value_not_the_offloaded_one(self, make_proc, backend):
+        process_log = MagicMock(spec=structlog.stdlib.BoundLogger)
+        proc, client, _ = make_proc(process_log)
+
+        with conf_vars({("state_store", "max_value_storage_bytes"): "100"}):
+            proc._handle_request(
+                SetAssetStateStoreByName(name="orders", key="mark", value={"rows": "x" * 1000}), log, 7
+            )
+
+        process_log.warning.assert_not_called()
+        client.asset_state_store.set.assert_called_once_with(
+            "mark", {_REF_MARKER: "orders/mark"}, name="orders"
+        )
+
+    @patch(
+        "airflow.sdk.coordinators._sidecar.process.task_process_uses_exec", autospec=True, return_value=False
+    )
+    def test_a_real_sidecar_runs_the_backend_hook(self, _, make_proc, backend):
+        proc, _, _ = make_proc()
+        client = proc._sidecar_client = _create_sidecar_client(proc)
+        answer: list[Any] = []
+        try:
+            client.call(
+                SerializeAssetStateStoreToRef(value={"rows": 3}, key="mark", scope=AssetScope(name="orders")),
+                answer.append,
+            )
+            sidecar = client._current
+            assert sidecar is not None
+            deadline = time.monotonic() + 10
+            while not answer and time.monotonic() < deadline:
+                sidecar.service(0.1)
+        finally:
+            client.close()
+
+        assert answer == [AssetStateStoreRef(ref="orders/mark")]
+
+    def test_only_a_language_sdk_supervisor_runs_the_backend(self):
+        for message_type in (
+            GetAssetStateStoreByName,
+            GetAssetStateStoreByUri,
+            SetAssetStateStoreByName,
+            SetAssetStateStoreByUri,
+            DeleteAssetStateStoreByName,
+            DeleteAssetStateStoreByUri,
+            ClearAssetStateStoreByName,
+            ClearAssetStateStoreByUri,
+        ):
+            assert (
+                _PopenActivitySubprocess._request_handlers[message_type]
+                is not ActivitySubprocess._request_handlers[message_type]
+            )
 
 
 class TestResolveArtifactBundle:
