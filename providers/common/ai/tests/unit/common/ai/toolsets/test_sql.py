@@ -119,6 +119,16 @@ class TestSQLToolsetInit:
         assert len({SQLToolset("my_pg").id, analytics.id, raw.id}) == 3
         assert "ANALYTICS" not in analytics.id
 
+    @pytest.mark.parametrize(
+        "hook_params",
+        [{"session_parameters": {"QUERY_TAG": {"a", "b"}}}, {1: "a", "b": "c"}],
+        ids=["set-value", "mixed-key-types"],
+    )
+    def test_hook_params_the_id_cannot_represent_are_rejected_when_the_toolset_is_built(self, hook_params):
+        """A set's repr differs between processes, which would give the same toolset two ids."""
+        with pytest.raises(TypeError, match="hook_params"):
+            SQLToolset("my_pg", hook_params=hook_params)
+
     @pytest.mark.parametrize("value", [None, []], ids=["none", "empty-list"])
     def test_falsy_allowed_tables_raises(self, value):
         """Only omitting the argument grants allow-all; no explicit value does."""
@@ -832,6 +842,29 @@ class TestSQLToolsetHookResolution:
         SQLToolset("snowflake_default", hook_params=hook_params)._get_db_hook()
 
         mock_conn.get_hook.assert_called_once_with(hook_params=hook_params)
+
+    @patch("airflow.providers.common.ai.toolsets.sql.BaseHook", autospec=True)
+    def test_a_hook_writing_into_a_nested_hook_param_does_not_change_the_id(self, mock_base_hook):
+        """The id is compared across an approval pause and across retries, so it cannot drift mid-run."""
+
+        def get_hook(*, hook_params):
+            # What Connection.get_hook does: unpack the top level, pass nested values as they are.
+            # The hook's driver then writes a default into the dict it was given.
+            hook_params["session_parameters"]["CLIENT_PREFETCH_THREADS"] = 4
+            return MagicMock(spec=DbApiHook)
+
+        mock_conn = MagicMock(spec=["get_hook"])
+        mock_conn.get_hook.side_effect = get_hook
+        mock_base_hook.get_connection.return_value = mock_conn
+        ts = SQLToolset(
+            "snowflake_default",
+            hook_params={"database": "ANALYTICS", "session_parameters": {"QUERY_TAG": "review"}},
+        )
+        id_before = ts.id
+
+        ts._get_db_hook()
+
+        assert ts.id == id_before
 
     @patch("airflow.providers.common.ai.toolsets.sql.BaseHook", autospec=True)
     def test_hook_param_the_hook_rejects_fails_the_call_instead_of_reaching_the_model(self, mock_base_hook):

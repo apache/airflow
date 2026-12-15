@@ -58,7 +58,8 @@ Curated toolset wrapping
     )
 
 The ``DbApiHook`` is resolved lazily from ``db_conn_id`` on first tool call
-via ``BaseHook.get_connection(conn_id).get_hook()``.
+via ``BaseHook.get_connection(conn_id).get_hook(hook_params=...)``, with the
+toolset's ``hook_params`` (see :ref:`sql-toolset-hook-params`).
 
 In read-only mode (``allow_writes=False``, the default) the ``query`` tool also
 accepts read-only metadata statements -- ``DESCRIBE``/``DESC`` and ``SHOW`` --
@@ -222,7 +223,7 @@ differs in one field:
     SQLToolset(
         db_conn_id="snowflake_default",
         hook_params={"database": "ANALYTICS"},
-        allowed_tables=["MODEL_CRM.SF_ASTRO_ORGS"],
+        allowed_tables=["SALES.ORDERS"],
     )
 
 ``hook_params`` are keyword arguments for the constructor of the connection's hook,
@@ -231,11 +232,13 @@ the hook: ``database`` on Snowflake and PostgreSQL, and on Snowflake also ``role
 ``warehouse`` and ``session_parameters``. ``list_tables``, ``get_schema`` and
 ``query`` all go through that one hook.
 
-The agent still sees one database. ``allowed_tables`` entries stay ``TABLE`` or
-``SCHEMA.TABLE``, and a query that names a database (``RAW.MODEL_CRM.SF_ASTRO_ORGS``)
-is refused while ``allowed_tables`` is set, whichever database the hook uses. For
-tables in two databases, give the agent two toolsets with different ``tool_prefix``
-values.
+``list_tables``, ``get_schema`` and unqualified table names in a query use that one
+database. ``allowed_tables`` entries stay ``TABLE`` or ``SCHEMA.TABLE``, and a query
+that names a database (``RAW.SALES.ORDERS``) is refused while ``allowed_tables`` is
+set, whichever database the hook uses. Without ``allowed_tables`` a query is not
+checked for the database it names, so what the credentials can read is the only
+boundary. For tables in two databases, give the agent two toolsets with different
+``tool_prefix`` values.
 
 .. note::
 
@@ -246,10 +249,15 @@ values.
     :doc:`../code_mode` the model gets the error instead).
 
 With ``hook_params`` set, the toolset's id ends in a digest of them
-(``sql-snowflake_default-1f0c3a9e``). :doc:`../durable_execution` and
+(``sql-snowflake_default-4ed37b2e``). :doc:`../durable_execution` and
 :doc:`../tool_approval` identify a toolset by its id, so a retry does not replay
 results recorded from another database, and a run paused for approval refuses to
-resume against a database other than the one it paused with.
+resume against a database other than the one it paused with. For the id to be the
+same in every process, the values must be JSON: strings, numbers, booleans,
+``None``, lists, and dicts with string keys. Anything else raises ``TypeError``
+when the toolset is created. The digest keeps the values out of the task log; it
+does not protect a secret, so keep credentials on the connection and not in
+``hook_params``.
 
 .. _sql-toolset-templated-connection:
 
@@ -731,8 +739,9 @@ subqueries and joins.
 - It tells an unreachable database from a bad statement by when the error
   happens, not by what it says. Failing to reach the database fails the
   attempt straight away for Airflow to retry: the connection is not defined,
-  the hook rejects one of ``hook_params``, connecting fails (an unreachable host, rejected credentials), SQLAlchemy
-  cannot be set up for ``list_tables`` or ``get_schema`` (a dialect it cannot
+  the hook rejects one of ``hook_params``, connecting fails (an unreachable
+  host, rejected credentials), SQLAlchemy cannot be set up for ``list_tables``
+  or ``get_schema`` (a dialect it cannot
   load, a token it cannot fetch), or SQLAlchemy reports the connection lost
   while they run. With :doc:`../durable_execution` the retry queries the
   database again instead of replaying the failure. The task fails with
