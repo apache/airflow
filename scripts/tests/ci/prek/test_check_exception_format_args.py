@@ -41,6 +41,9 @@ class TestCountPositionalPlaceholders:
             pytest.param("%-10s|", 1, id="left-align-flag"),
             pytest.param("%+d", 1, id="sign-flag"),
             pytest.param("%lu", 1, id="length-modifier"),
+            pytest.param("took %.f sec", 1, id="precision-without-digits"),
+            pytest.param("%5.s", 1, id="width-and-empty-precision"),
+            pytest.param("%zd", 0, id="length-modifier-python-rejects"),
             pytest.param("50% off", 0, id="english-percent-is-not-a-conversion"),
             pytest.param("download is 50% complete", 0, id="english-percent-mid-sentence"),
             pytest.param("upload is 50% done", 0, id="english-percent-before-integer-conversion"),
@@ -92,6 +95,50 @@ class TestFindFormatArgRaises:
             """
         )
         assert find_format_arg_raises(path) == [(1, "NotFound")]
+
+    def test_finds_message_bound_to_a_name_in_the_same_scope(self, write_python_file):
+        path = write_python_file(
+            """\
+            def check(ti):
+                msg = "TaskInstance %s is not found"
+                raise AirflowException(msg, ti.task_id)
+            """
+        )
+        assert find_format_arg_raises(path) == [(3, "AirflowException")]
+
+    def test_uses_the_latest_binding_before_the_raise(self, write_python_file):
+        path = write_python_file(
+            """\
+            def check(ti):
+                msg = "no placeholders"
+                msg = "TaskInstance %s is not found"
+                raise AirflowException(msg, ti.task_id)
+            """
+        )
+        assert find_format_arg_raises(path) == [(4, "AirflowException")]
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            pytest.param(
+                'def f(ti):\n    msg = "%s"\n    msg = build(ti)\n    raise ValueError(msg, ti)\n',
+                id="rebound-to-a-non-literal",
+            ),
+            pytest.param(
+                'def f(ti):\n    msg = "%s"\n    for msg in items:\n        raise ValueError(msg, ti)\n',
+                id="rebound-by-a-loop",
+            ),
+            pytest.param("def f(msg, ti):\n    raise ValueError(msg, ti)\n", id="parameter"),
+            pytest.param(
+                'def f(ti):\n    raise ValueError(msg, ti)\n    msg = "%s"\n', id="bound-after-the-raise"
+            ),
+            pytest.param(
+                'msg = "%s"\ndef f(ti):\n    raise ValueError(msg, ti)\n', id="bound-in-an-outer-scope"
+            ),
+        ],
+    )
+    def test_leaves_names_it_cannot_resolve_alone(self, write_python_file, code):
+        assert find_format_arg_raises(write_python_file(code)) == []
 
     @pytest.mark.parametrize(
         "code",

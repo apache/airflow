@@ -45,9 +45,14 @@ literal message alongside unrelated positional parameters, such as
 ``TypeError("Could not parse hits.", response)`` in the elasticsearch provider or
 SQLAlchemy's ``OperationalError(statement, params, orig)``.
 
+The message may also be a name bound to a string literal earlier in the same
+scope, which is what ruff's ``EM101`` autofix produces: it rewrites the call
+above into ``msg = "TaskInstance %s is not found"`` followed by
+``raise AirflowException(msg, ti.task_id)`` and keeps the bug.
+
 Precision costs some recall, deliberately. The check sees only an exception
-raised inline, so ``err = ValueError("%s", x); raise err`` slips past, as does
-any call whose keyword arguments make the count disagree. Dict-style
+constructed in the ``raise`` itself, so ``err = ValueError("%s", x); raise err``
+slips past, as does any call whose keyword arguments make the count disagree. Dict-style
 ``%(name)s`` and ``*`` widths are skipped outright: both consume arguments in a
 way a plain count cannot describe.
 
@@ -82,8 +87,8 @@ _FORMAT_TOKEN_RE = re.compile(
       | (?P<mapping>\([^)]*\))?            # mapping key, for dict-style formatting
         [#0\-+]*                            # flags, minus the space flag (see below)
         (?:\*|\d+)?                        # minimum field width
-        (?:\.(?:\*|\d+))?                  # precision
-        [hlLqjzt]?                          # length modifier, accepted and ignored
+        (?:\.(?:\*|\d*))?                  # precision; "%.f" means precision 0
+        [hlL]?                              # length modifier, accepted and ignored
         (?P<conversion>[diouxXeEfFgGcrsa])
     )
     """,
@@ -118,6 +123,57 @@ def count_positional_placeholders(message: str) -> int | None:
     return count
 
 
+_NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
+def iter_scope_nodes(scope: ast.AST):
+    """Yield the nodes of *scope* without descending into nested functions or classes."""
+    stack = list(ast.iter_child_nodes(scope))
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, _NESTED_SCOPES):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def build_string_bindings(scope: ast.AST) -> dict[str, list[tuple[int, str | None]]]:
+    """
+    Map each name bound in *scope* to its ``(lineno, literal)`` bindings, in line order.
+
+    ``literal`` is the string only for a plain ``name = "..."`` assignment. Every other
+    binding (unpacking, loop targets, ``with ... as``, walrus, f-strings) is recorded as
+    None, so a later raise does not resolve the name to an earlier literal it no longer holds.
+    """
+    bindings: dict[str, dict[int, str | None]] = {}
+    for node in iter_scope_nodes(scope):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bindings.setdefault(node.id, {}).setdefault(node.lineno, None)
+    for node in iter_scope_nodes(scope):
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    bindings[target.id][target.lineno] = value.value
+    return {name: sorted(lines.items()) for name, lines in bindings.items()}
+
+
+def resolve_message(
+    message: ast.expr, raise_lineno: int, bindings: dict[str, list[tuple[int, str | None]]]
+) -> str | None:
+    """Return the string *message* holds at the raise, or None when it cannot be known."""
+    if isinstance(message, ast.Constant) and isinstance(message.value, str):
+        return message.value
+    if not isinstance(message, ast.Name):
+        return None
+    earlier = [literal for lineno, literal in bindings.get(message.id, []) if lineno < raise_lineno]
+    return earlier[-1] if earlier else None
+
+
 def find_format_arg_raises(path: Path) -> list[tuple[int, str]]:
     """Return ``(lineno, exception name)`` for every format-style raise in *path*."""
     try:
@@ -126,20 +182,22 @@ def find_format_arg_raises(path: Path) -> list[tuple[int, str]]:
         return []
 
     found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Raise) or not isinstance(node.exc, ast.Call):
+    for scope in ast.walk(tree):
+        if not isinstance(scope, (ast.Module, *_NESTED_SCOPES)):
             continue
-        args = node.exc.args
-        if len(args) < 2 or any(isinstance(arg, ast.Starred) for arg in args):
-            continue
-        message = args[0]
-        if not (isinstance(message, ast.Constant) and isinstance(message.value, str)):
-            continue
-        if count_positional_placeholders(message.value) != len(args) - 1:
-            continue
-        func = node.exc.func
-        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "<expr>")
-        found.append((node.lineno, name))
+        bindings = build_string_bindings(scope)
+        for node in iter_scope_nodes(scope):
+            if not isinstance(node, ast.Raise) or not isinstance(node.exc, ast.Call):
+                continue
+            args = node.exc.args
+            if len(args) < 2 or any(isinstance(arg, ast.Starred) for arg in args):
+                continue
+            message = resolve_message(args[0], node.lineno, bindings)
+            if message is None or count_positional_placeholders(message) != len(args) - 1:
+                continue
+            func = node.exc.func
+            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "<expr>")
+            found.append((node.lineno, name))
     return sorted(found)
 
 
