@@ -276,7 +276,11 @@ _REBASE = ("git fetch upstream", "git rebase upstream/{base_ref}", "git push --f
 _ENABLE_IN_BROWSER = (
     "*(Or in your browser: open `https://github.com/{fork}/actions` and click 'Enable workflows')*"
 )
-_AUDIT = "`breeze ci audit` checks the rest of your local and fork setup."
+_AUDIT = (
+    "`breeze ci audit` checks the rest of your local and fork setup, and whether your latest commit has "
+    "a run in your fork. Without Breeze installed, `uv run --project dev/breeze --locked breeze ci audit` "
+    "runs it from the root of your checkout."
+)
 # Keyed by the marker's `changes_ci`: False when the head commit changes no CI files but is shared with
 # a gated pull request to another base.
 _PROJECT_CI_REASONS = {
