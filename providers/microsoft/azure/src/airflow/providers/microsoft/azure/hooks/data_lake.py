@@ -50,6 +50,13 @@ from airflow.providers.microsoft.azure.utils import (
 Credentials = ClientSecretCredential | DefaultAzureCredential
 AsyncCredentials = AsyncClientSecretCredential | AsyncDefaultAzureCredential
 
+# Options of upload_data that only mean something to one of the two requests load_bytes makes.
+_ACCESS_CONDITIONS = frozenset({"etag", "match_condition", "if_modified_since", "if_unmodified_since"})
+_CREATE_ONLY_OPTIONS = _ACCESS_CONDITIONS | {"metadata", "permissions", "umask", "encryption_context"}
+_UPLOAD_ONLY_OPTIONS = frozenset(
+    {"length", "chunk_size", "max_concurrency", "validate_content", "progress_hook", "encoding"}
+)
+
 
 class AzureDataLakeHook(BaseHook):
     """
@@ -538,6 +545,19 @@ class AzureDataLakeStorageV2Hook(BaseHook):
         with open(file_path, "rb") as data:
             file_client.upload_data(data, overwrite=overwrite, **kwargs)
 
+    @staticmethod
+    def _split_upload_options(
+        options: dict[str, Any], *, overwrite: bool
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Split the options of ``upload_data`` into those to create the file with and those to write it with."""
+        create_options = {name: value for name, value in options.items() if name not in _UPLOAD_ONLY_OPTIONS}
+        upload_options = {name: value for name, value in options.items() if name not in _CREATE_ONLY_OPTIONS}
+        if not overwrite:
+            if conditions := sorted(_ACCESS_CONDITIONS & options.keys()):
+                raise ValueError(f"{', '.join(conditions)} can be set only when overwrite is enabled")
+            create_options["match_condition"] = MatchConditions.IfMissing
+        return create_options, upload_options
+
     def load_bytes(
         self,
         file_system_name: FileSystemProperties | str,
@@ -554,18 +574,19 @@ class AzureDataLakeStorageV2Hook(BaseHook):
         :param data: The bytes to write.
         :param overwrite: Whether to replace an existing file. When False, the file is created only if
             it does not exist yet, and an existing file is left as it is.
+        :param kwargs: Options of ``DataLakeFileClient.upload_data``. Access conditions such as ``etag``
+            apply to the file being replaced, so they need ``overwrite``.
         :raises ~azure.core.exceptions.ResourceExistsError: when the file exists and ``overwrite`` is False.
         """
+        create_options, upload_options = self._split_upload_options(kwargs, overwrite=overwrite)
         file_client = self.get_file_system(file_system_name).get_file_client(file_name)
-        if not overwrite:
-            # upload_data creates the file only when it overwrites, so create it here, if absent. The
-            # etag keeps the write on the file created here.
-            created = file_client.create_file(match_condition=MatchConditions.IfMissing)
-            kwargs = {"etag": created["etag"], "match_condition": MatchConditions.IfNotModified, **kwargs}
-        elif not data:
-            # upload_data returns at once when there are no bytes, so replace the file here.
-            file_client.create_file()
-        file_client.upload_data(data, overwrite=overwrite, **kwargs)
+        # upload_data creates or empties the file only when it overwrites, and never for an empty buffer.
+        created = file_client.create_file(**create_options)
+        unchanged: dict[str, Any] = {
+            "etag": created["etag"],
+            "match_condition": MatchConditions.IfNotModified,
+        }
+        file_client.upload_data(data, **upload_options, **unchanged)
 
     async def aload_bytes(
         self,
@@ -585,25 +606,23 @@ class AzureDataLakeStorageV2Hook(BaseHook):
         :param data: The bytes to write.
         :param overwrite: Whether to replace an existing file. When False, the file is created only if
             it does not exist yet, and an existing file is left as it is.
+        :param kwargs: Options of ``DataLakeFileClient.upload_data``. Access conditions such as ``etag``
+            apply to the file being replaced, so they need ``overwrite``.
         :raises ~azure.core.exceptions.ResourceExistsError: when the file exists and ``overwrite`` is False.
         """
+        create_options, upload_options = self._split_upload_options(kwargs, overwrite=overwrite)
         client = await self.get_async_conn()
         try:
             async with client:
                 file_client = client.get_file_system_client(file_system_name).get_file_client(file_name)
-                if not overwrite:
-                    # upload_data creates the file only when it overwrites, so create it here, if
-                    # absent. The etag keeps the write on the file created here.
-                    created = await file_client.create_file(match_condition=MatchConditions.IfMissing)
-                    kwargs = {
-                        "etag": created["etag"],
-                        "match_condition": MatchConditions.IfNotModified,
-                        **kwargs,
-                    }
-                elif not data:
-                    # upload_data returns at once when there are no bytes, so replace the file here.
-                    await file_client.create_file()
-                await file_client.upload_data(data, overwrite=overwrite, **kwargs)
+                # upload_data creates or empties the file only when it overwrites, and never for an
+                # empty buffer.
+                created = await file_client.create_file(**create_options)
+                unchanged: dict[str, Any] = {
+                    "etag": created["etag"],
+                    "match_condition": MatchConditions.IfNotModified,
+                }
+                await file_client.upload_data(data, **upload_options, **unchanged)
         finally:
             # An account key is a string; a token credential holds a session of its own.
             close = getattr(client.credential, "close", None)

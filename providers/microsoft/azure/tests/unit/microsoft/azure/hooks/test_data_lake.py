@@ -23,7 +23,11 @@ from unittest.mock import PropertyMock
 
 import pytest
 from azure.core import MatchConditions
-from azure.core.exceptions import HttpResponseError, ResourceExistsError
+from azure.core.exceptions import (
+    HttpResponseError,
+    ResourceExistsError,
+    ResourceModifiedError,
+)
 from azure.core.pipeline.policies._universal import ProxyPolicy
 from azure.identity.aio import (
     ClientSecretCredential as AsyncClientSecretCredential,
@@ -44,6 +48,8 @@ if TYPE_CHECKING:
     from azure.storage.filedatalake import DataLakeServiceClient
 
 MODULE = "airflow.providers.microsoft.azure.hooks.data_lake"
+CREATED_FILE = {"etag": "created", "match_condition": MatchConditions.IfNotModified}
+STALE_FILE = {"etag": "stale", "match_condition": MatchConditions.IfNotModified}
 
 
 @pytest.fixture
@@ -330,58 +336,75 @@ class TestAzureDataLakeStorageV2Hook:
         assert self.find_policy(conn, ProxyPolicy) is not None
         assert self.find_policy(conn, ProxyPolicy).proxies["https"] == "https://proxy:80"
 
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system", autospec=True)
-    def test_load_bytes(self, mock_get_file_system):
-        mock_get_file_system.return_value = mock.create_autospec(FileSystemClient, instance=True)
-        hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
-
-        hook.load_bytes(self.file_system_name, "dir/file.jsonl", b"data", overwrite=True)
-
-        mock_get_file_system.assert_called_once_with(hook, self.file_system_name)
-        file_system = mock_get_file_system.return_value
+    @pytest.fixture
+    def file_client(self):
+        """The file client load_bytes() gets from the hook, for a file it creates with the etag ``created``."""
+        file_client = mock.create_autospec(DataLakeFileClient, instance=True)
+        file_client.create_file.return_value = {"etag": "created"}
+        file_system = mock.create_autospec(FileSystemClient, instance=True)
+        file_system.get_file_client.return_value = file_client
+        with mock.patch.object(
+            AzureDataLakeStorageV2Hook, "get_file_system", autospec=True, return_value=file_system
+        ) as mock_get_file_system:
+            yield file_client
+        mock_get_file_system.assert_called_once_with(mock.ANY, self.file_system_name)
         file_system.get_file_client.assert_called_once_with("dir/file.jsonl")
-        file_client = file_system.get_file_client.return_value
-        file_client.upload_data.assert_called_once_with(b"data", overwrite=True)
-        file_client.create_file.assert_not_called()
 
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system", autospec=True)
-    def test_load_bytes_creates_the_file_when_it_is_absent(self, mock_get_file_system):
-        file_client = mock.create_autospec(DataLakeFileClient, instance=True)
-        file_client.create_file.return_value = {"etag": '"created"'}
-        mock_get_file_system.return_value = mock.create_autospec(FileSystemClient, instance=True)
-        mock_get_file_system.return_value.get_file_client.return_value = file_client
+    def load_bytes(self, data=b"data", **kwargs):
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
+        hook.load_bytes(self.file_system_name, "dir/file.jsonl", data, **kwargs)
 
-        hook.load_bytes(self.file_system_name, "dir/file.jsonl", b"data")
-
-        file_client.create_file.assert_called_once_with(match_condition=MatchConditions.IfMissing)
-        file_client.upload_data.assert_called_once_with(
-            b"data", overwrite=False, etag='"created"', match_condition=MatchConditions.IfNotModified
-        )
-
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system", autospec=True)
-    def test_load_bytes_leaves_an_existing_file_as_it_is(self, mock_get_file_system):
-        file_client = mock.create_autospec(DataLakeFileClient, instance=True)
-        file_client.create_file.side_effect = ResourceExistsError("The specified path already exists.")
-        mock_get_file_system.return_value = mock.create_autospec(FileSystemClient, instance=True)
-        mock_get_file_system.return_value.get_file_client.return_value = file_client
-        hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
-
-        with pytest.raises(ResourceExistsError):
-            hook.load_bytes(self.file_system_name, "dir/file.jsonl", b"data")
-
-        file_client.upload_data.assert_not_called()
-
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system", autospec=True)
-    def test_load_bytes_replaces_a_file_with_no_bytes(self, mock_get_file_system):
-        file_client = mock.create_autospec(DataLakeFileClient, instance=True)
-        mock_get_file_system.return_value = mock.create_autospec(FileSystemClient, instance=True)
-        mock_get_file_system.return_value.get_file_client.return_value = file_client
-        hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
-
-        hook.load_bytes(self.file_system_name, "dir/file.jsonl", b"", overwrite=True)
+    @pytest.mark.parametrize("data", [b"data", b""])
+    def test_load_bytes_replaces_the_file(self, file_client, data):
+        self.load_bytes(data, overwrite=True)
 
         file_client.create_file.assert_called_once_with()
+        file_client.upload_data.assert_called_once_with(data, **CREATED_FILE)
+
+    @pytest.mark.parametrize("data", [b"data", b""])
+    def test_load_bytes_creates_the_file_when_it_is_absent(self, file_client, data):
+        self.load_bytes(data)
+
+        file_client.create_file.assert_called_once_with(match_condition=MatchConditions.IfMissing)
+        file_client.upload_data.assert_called_once_with(data, **CREATED_FILE)
+
+    @pytest.mark.parametrize(
+        ("error", "kwargs"),
+        [
+            pytest.param(ResourceExistsError, {}, id="existing file"),
+            pytest.param(ResourceModifiedError, {"overwrite": True, **STALE_FILE}, id="stale etag"),
+        ],
+    )
+    @pytest.mark.parametrize("data", [b"data", b""])
+    def test_load_bytes_leaves_the_file_as_it_is(self, file_client, data, error, kwargs):
+        file_client.create_file.side_effect = error("The file is not created.")
+
+        with pytest.raises(error):
+            self.load_bytes(data, **kwargs)
+
+        file_client.upload_data.assert_not_called()
+        file_client.delete_file.assert_not_called()
+
+    @pytest.mark.parametrize("data", [b"data", b""])
+    def test_load_bytes_replaces_the_file_under_the_conditions_of_the_caller(self, file_client, data):
+        self.load_bytes(data, overwrite=True, lease="lease-id", **STALE_FILE)
+
+        file_client.create_file.assert_called_once_with(lease="lease-id", **STALE_FILE)
+        file_client.upload_data.assert_called_once_with(data, lease="lease-id", **CREATED_FILE)
+
+    def test_load_bytes_rejects_conditions_without_overwrite(self):
+        with pytest.raises(ValueError, match="etag, match_condition can be set only when overwrite"):
+            self.load_bytes(**STALE_FILE)
+
+    def test_load_bytes_creates_the_file_with_the_options_of_the_caller(self, file_client):
+        self.load_bytes(metadata={"source": "test"}, umask="0027", max_concurrency=2, timeout=30)
+
+        file_client.create_file.assert_called_once_with(
+            metadata={"source": "test"}, umask="0027", timeout=30, match_condition=MatchConditions.IfMissing
+        )
+        file_client.upload_data.assert_called_once_with(
+            b"data", max_concurrency=2, timeout=30, **CREATED_FILE
+        )
 
     @staticmethod
     def async_service_client():
@@ -390,9 +413,9 @@ class TestAzureDataLakeStorageV2Hook:
         client.__aenter__.return_value = client
         client.credential = None
         file_system = mock.create_autospec(AsyncFileSystemClient, instance=True)
-        file_system.get_file_client.return_value = mock.create_autospec(
-            AsyncDataLakeFileClient, instance=True
-        )
+        file_client = mock.create_autospec(AsyncDataLakeFileClient, instance=True)
+        file_client.create_file.return_value = {"etag": "created"}
+        file_system.get_file_client.return_value = file_client
         client.get_file_system_client.return_value = file_system
         return client
 
@@ -424,8 +447,9 @@ class TestAzureDataLakeStorageV2Hook:
             mock.patch(f"{MODULE}.get_async_extra_dejson", autospec=True, side_effect=get_extra_dejson),
             mock.patch(f"{MODULE}.AsyncDataLakeServiceClient", new=client_cls),
             mock.patch(f"{MODULE}.AsyncClientSecretCredential", new=credential_cls),
-            mock.patch(
-                f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn",
+            mock.patch.object(
+                AzureDataLakeStorageV2Hook,
+                "get_conn",
                 autospec=True,
                 side_effect=AssertionError("sync client"),
             ),
@@ -461,7 +485,7 @@ class TestAzureDataLakeStorageV2Hook:
         client.get_file_system_client.assert_called_once_with(self.file_system_name)
         file_client = client.get_file_system_client.return_value.get_file_client.return_value
         client.get_file_system_client.return_value.get_file_client.assert_called_once_with("dir/file.jsonl")
-        file_client.upload_data.assert_awaited_once_with(b"data", overwrite=True)
+        file_client.upload_data.assert_awaited_once_with(b"data", **CREATED_FILE)
         client.__aexit__.assert_awaited_once()
         credential_cls.return_value.close.assert_awaited_once()
 
@@ -538,48 +562,79 @@ class TestAzureDataLakeStorageV2Hook:
         client.__aexit__.assert_awaited_once()
         client.credential.close.assert_awaited_once()
 
-    @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_async_conn", autospec=True)
-    async def test_aload_bytes_creates_the_file_when_it_is_absent(self, mock_get_async_conn):
+    @pytest.fixture
+    def async_file_client(self):
+        """The file client aload_bytes() gets from the hook, for a file it creates with the etag ``created``."""
         client = self.async_service_client()
-        file_client = client.get_file_system_client.return_value.get_file_client.return_value
-        file_client.create_file.return_value = {"etag": '"created"'}
-        mock_get_async_conn.return_value = client
-        hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
-
-        await hook.aload_bytes(self.file_system_name, "dir/file.jsonl", b"data")
-
-        file_client.create_file.assert_awaited_once_with(match_condition=MatchConditions.IfMissing)
-        file_client.upload_data.assert_awaited_once_with(
-            b"data", overwrite=False, etag='"created"', match_condition=MatchConditions.IfNotModified
-        )
-
-    @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_async_conn", autospec=True)
-    async def test_aload_bytes_leaves_an_existing_file_as_it_is(self, mock_get_async_conn):
-        client = self.async_service_client()
-        file_client = client.get_file_system_client.return_value.get_file_client.return_value
-        file_client.create_file.side_effect = ResourceExistsError("The specified path already exists.")
-        mock_get_async_conn.return_value = client
-        hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
-
-        with pytest.raises(ResourceExistsError):
-            await hook.aload_bytes(self.file_system_name, "dir/file.jsonl", b"data")
-
-        file_client.upload_data.assert_not_awaited()
+        with mock.patch.object(
+            AzureDataLakeStorageV2Hook, "get_async_conn", autospec=True, return_value=client
+        ):
+            yield client.get_file_system_client.return_value.get_file_client.return_value
         client.__aexit__.assert_awaited_once()
 
-    @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_async_conn", autospec=True)
-    async def test_aload_bytes_replaces_a_file_with_no_bytes(self, mock_get_async_conn):
-        client = self.async_service_client()
-        file_client = client.get_file_system_client.return_value.get_file_client.return_value
-        mock_get_async_conn.return_value = client
+    async def aload_bytes(self, data=b"data", **kwargs):
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
+        await hook.aload_bytes(self.file_system_name, "dir/file.jsonl", data, **kwargs)
 
-        await hook.aload_bytes(self.file_system_name, "dir/file.jsonl", b"", overwrite=True)
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("data", [b"data", b""])
+    async def test_aload_bytes_replaces_the_file(self, async_file_client, data):
+        await self.aload_bytes(data, overwrite=True)
 
-        file_client.create_file.assert_awaited_once_with()
+        async_file_client.create_file.assert_awaited_once_with()
+        async_file_client.upload_data.assert_awaited_once_with(data, **CREATED_FILE)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("data", [b"data", b""])
+    async def test_aload_bytes_creates_the_file_when_it_is_absent(self, async_file_client, data):
+        await self.aload_bytes(data)
+
+        async_file_client.create_file.assert_awaited_once_with(match_condition=MatchConditions.IfMissing)
+        async_file_client.upload_data.assert_awaited_once_with(data, **CREATED_FILE)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "kwargs"),
+        [
+            pytest.param(ResourceExistsError, {}, id="existing file"),
+            pytest.param(ResourceModifiedError, {"overwrite": True, **STALE_FILE}, id="stale etag"),
+        ],
+    )
+    @pytest.mark.parametrize("data", [b"data", b""])
+    async def test_aload_bytes_leaves_the_file_as_it_is(self, async_file_client, data, error, kwargs):
+        async_file_client.create_file.side_effect = error("The file is not created.")
+
+        with pytest.raises(error):
+            await self.aload_bytes(data, **kwargs)
+
+        async_file_client.upload_data.assert_not_awaited()
+        async_file_client.delete_file.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("data", [b"data", b""])
+    async def test_aload_bytes_replaces_the_file_under_the_conditions_of_the_caller(
+        self, async_file_client, data
+    ):
+        await self.aload_bytes(data, overwrite=True, lease="lease-id", **STALE_FILE)
+
+        async_file_client.create_file.assert_awaited_once_with(lease="lease-id", **STALE_FILE)
+        async_file_client.upload_data.assert_awaited_once_with(data, lease="lease-id", **CREATED_FILE)
+
+    @pytest.mark.asyncio
+    async def test_aload_bytes_rejects_conditions_without_overwrite(self):
+        with pytest.raises(ValueError, match="etag, match_condition can be set only when overwrite"):
+            await self.aload_bytes(**STALE_FILE)
+
+    @pytest.mark.asyncio
+    async def test_aload_bytes_creates_the_file_with_the_options_of_the_caller(self, async_file_client):
+        await self.aload_bytes(metadata={"source": "test"}, umask="0027", max_concurrency=2, timeout=30)
+
+        async_file_client.create_file.assert_awaited_once_with(
+            metadata={"source": "test"}, umask="0027", timeout=30, match_condition=MatchConditions.IfMissing
+        )
+        async_file_client.upload_data.assert_awaited_once_with(
+            b"data", max_concurrency=2, timeout=30, **CREATED_FILE
+        )
 
     @pytest.mark.asyncio
     async def test_get_async_conn_with_a_service_principal(self):
