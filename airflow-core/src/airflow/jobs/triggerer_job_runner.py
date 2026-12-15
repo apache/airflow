@@ -208,8 +208,9 @@ _USER_ACTION_CANCEL_MSG = "__airflow_user_action__"
 _REASSIGNED_CANCEL_MSG = "__airflow_reassigned__"
 
 _ON_CANCEL_TIMEOUT: int = conf.getint("triggerer", "on_kill_timeout", fallback=30)
-# The margin past on_kill_timeout covers the log call before on_kill() and the trigger's cleanup()
-# after it, which a redelivered cancel would also abort.
+# How long after a delivered cancel/release, or one held back while the trigger's cleanup() runs, a
+# re-sent one goes in. The margin past on_kill_timeout covers the log call before on_kill() and the
+# trigger's cleanup() after it, which a redelivered cancel would also abort.
 _CANCEL_REDELIVERY_DELAY: float = _ON_CANCEL_TIMEOUT + 5
 
 # Workers for the pool that uploads finished triggers' logs: enough to overlap
@@ -513,7 +514,8 @@ class messages:
         type: Literal["TriggerStateSync"] = "TriggerStateSync"
 
         to_create: list[workloads.RunTrigger]
-        # Triggers whose row is gone (task no longer deferred on it); the runner invokes on_kill()
+        # Triggers whose row is gone (task no longer deferred on it); the runner invokes on_kill(),
+        # unless a trigger bound to a task already sent its event
         to_cancel: set[int]
         # Triggers whose row now belongs to another triggerer; the runner drops them without on_kill()
         to_release: set[int] = Field(default_factory=set)
@@ -1780,8 +1782,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
         if cancel_trigger_ids:
             # Only the DB tells the two cases apart: a gone row means the task left the
-            # deferred state (user action), a surviving row means assign_unassigned handed
-            # the trigger to a triggerer that is now polling the remote work.
+            # deferred state (user action, or the trigger's event resumed it), a surviving row
+            # means assign_unassigned handed the trigger to a triggerer that is now polling the
+            # remote work.
             assignments = self.fetch_trigger_assignments(cancel_trigger_ids)
             if assignments:
                 log.info(
@@ -1878,6 +1881,9 @@ class TriggerDetails(TypedDict):
     task: asyncio.Task
     is_watcher: bool
     is_asset_watcher: NotRequired[bool]
+    # Set right before the trigger's cleanup() is awaited; from then on cancel_triggers() holds back a
+    # cancel unless one was already delivered
+    in_cleanup: NotRequired[bool]
     name: str
     events: int
 
@@ -1989,18 +1995,20 @@ class TriggerRunner:
     # Inbound queue of new triggers
     to_create: deque[workloads.RunTrigger]
 
-    # Inbound queue of deleted triggers (user acted on the task; on_kill() runs)
+    # Inbound queue of deleted triggers (user acted on the task, or the trigger's event resumed it;
+    # on_kill() runs unless a trigger bound to a task already sent its event)
     to_cancel: deque[int]
 
     # Inbound queue of triggers reassigned to another triggerer (dropped locally; on_kill() skipped)
     to_release: deque[int]
 
-    # time.monotonic() at which each id's cancel/release was delivered to its task. The supervisor
-    # re-sends the full cancelling/releasing sets on every sync until a trigger reports finished, and
-    # a repeat task.cancel() would land inside run_trigger()'s on_kill() await and abort it long
-    # before the [triggerer] on_kill_timeout grace expires. A task still running after
-    # _CANCEL_REDELIVERY_DELAY has outlived that grace, for example because the trigger or a library
-    # swallowed the cancellation, so the repeat is delivered then.
+    # time.monotonic() at which each id's cancel/release was delivered to its task, or held back because
+    # the trigger's cleanup() was running. The supervisor re-sends the full cancelling/releasing sets on
+    # every sync until a trigger reports finished, and a repeat task.cancel() would land inside
+    # run_trigger()'s on_kill() or cleanup() await and abort it long before the [triggerer]
+    # on_kill_timeout grace expires. A task still running after _CANCEL_REDELIVERY_DELAY has outlived
+    # that grace, for example because its cleanup() is slow or the trigger or a library swallowed the
+    # cancellation, so the repeat is delivered then.
     _cancel_delivered_at: dict[int, float]
 
     # Outbound queue of events
@@ -2301,7 +2309,22 @@ class TriggerRunner:
                 if trigger_id in self.triggers:
                     now = time.monotonic()
                     delivered_at = self._cancel_delivered_at.get(trigger_id)
-                    if delivered_at is None or now - delivered_at >= _CANCEL_REDELIVERY_DELAY:
+                    if (
+                        delivered_at is None
+                        and self.triggers[trigger_id].get("in_cleanup")
+                        and not self.triggers[trigger_id]["task"].done()
+                    ):
+                        # The trigger is already ending, and a cancel would cut its cleanup() short. Record
+                        # the cancel as if delivered, so a re-sent one goes in only if the trigger still
+                        # runs _CANCEL_REDELIVERY_DELAY from now, as after any delivered cancel.
+                        self.log.info(
+                            "Trigger asked to stop during cleanup(), letting cleanup() finish first",
+                            trigger_id=trigger_id,
+                            name=self.triggers[trigger_id]["name"],
+                            timeout=_CANCEL_REDELIVERY_DELAY,
+                        )
+                        self._cancel_delivered_at[trigger_id] = now
+                    elif delivered_at is None or now - delivered_at >= _CANCEL_REDELIVERY_DELAY:
                         self.triggers[trigger_id]["task"].cancel(cancel_msg)
                         self._cancel_delivered_at[trigger_id] = now
                 await asyncio.sleep(0)
@@ -2571,8 +2594,10 @@ class TriggerRunner:
                     self.events.append(TriggerEventEntry(trigger_id=trigger_id, event=event, persist_seq=seq))
                 span.set_status(Status(StatusCode.OK))
             except asyncio.CancelledError as e:
-                # A trigger can be cancelled for three reasons:
+                # A trigger can be cancelled for four reasons:
                 #   - The user acted on the task (mark failed / clear / mark succeeded).
+                #   - The trigger's event resumed its task, so its row went away. This comes with the
+                #     user-action message too, but it is normal completion.
                 #   - The trigger was reassigned to another triggerer (see
                 #     TriggerRunnerSupervisor.update_triggers); the new owner keeps running it.
                 #   - The triggerer is shutting down, here cancel_triggers() is not
@@ -2589,6 +2614,18 @@ class TriggerRunner:
                 if e.args and e.args[0] == _REASSIGNED_CANCEL_MSG:
                     await self.log.ainfo(
                         "Trigger reassigned to another triggerer, dropping it without on_kill", name=name
+                    )
+                elif (
+                    e.args
+                    and e.args[0] == _USER_ACTION_CANCEL_MSG
+                    and ti is not None
+                    and self.triggers[trigger_id]["events"]
+                ):
+                    # The first event resumes the task and its trigger row goes away, so the next sync
+                    # cancels a trigger that is still finishing up. That is normal completion, which
+                    # never invokes on_kill().
+                    await self.log.ainfo(
+                        "Trigger already sent its event, dropping it without on_kill", name=name
                     )
                 elif e.args and e.args[0] == _USER_ACTION_CANCEL_MSG:
                     await self.log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)
@@ -2613,7 +2650,7 @@ class TriggerRunner:
                 # fine, the cleanup process will understand that, but we want to
                 # allow triggers a chance to cleanup, either in that case or if
                 # they exit cleanly. Exceptions from cleanup methods are logged
-                # as warnings and not re-raised.
+                # as warnings and not re-raised; a CancelledError is logged and re-raised.
                 if shared_key is not None:
                     try:
                         await self._shared_streams.unsubscribe(trigger_id, shared_key)
@@ -2625,10 +2662,14 @@ class TriggerRunner:
                             trigger_id=trigger_id,
                             key=shared_key,
                         )
+                self.triggers[trigger_id]["in_cleanup"] = True
                 try:
                     await trigger.cleanup()
                 except Exception as e:
                     await self.log.awarning("cleanup() raised an exception", name=name, exc_info=e)
+                except asyncio.CancelledError:
+                    self.log.warning("cleanup() cancelled", name=name)
+                    raise
 
                 await self.log.ainfo("trigger completed", name=name)
 

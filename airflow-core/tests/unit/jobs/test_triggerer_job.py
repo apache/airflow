@@ -4571,6 +4571,159 @@ class TestTriggerRunner:
         assert on_kill_completed.is_set()
         assert await trigger_runner.cleanup_finished_triggers() == [1]
 
+    @pytest.mark.parametrize(
+        ("task_bound", "expect_on_kill"),
+        [pytest.param(True, False, id="task-bound"), pytest.param(False, True, id="not-task-bound")],
+    )
+    def test_run_trigger_user_action_after_event(self, cap_structlog, task_bound, expect_on_kill) -> None:
+        """A user-action cancel of a task-bound trigger that already sent its event skips on_kill(); one not
+        bound to a task still gets it."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 1}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = asyncio.CancelledError(_USER_ACTION_CANCEL_MSG)
+        mock_trigger.task_instance = _make_ti_dto() if task_bound else None
+        mock_trigger.on_kill = AsyncMock(spec=BaseTrigger.on_kill)
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+
+        assert mock_trigger.on_kill.await_count == int(expect_on_kill)
+        fired_line = {
+            "event": "Trigger already sent its event, dropping it without on_kill",
+            "log_level": "info",
+            "name": "mock_name",
+        }
+        assert (fired_line in cap_structlog) is not expect_on_kill
+
+    @staticmethod
+    async def _start_trigger_in_cleanup(trigger_runner, cleanup_body) -> asyncio.Task:
+        """Start a task-bound trigger "t" that fires once; return its task once its cleanup() has started."""
+        cleanup_started = asyncio.Event()
+
+        class _CleanupTrigger(BaseTrigger):
+            def serialize(self):
+                return (f"{type(self).__module__}.{type(self).__qualname__}", {})
+
+            async def run(self):
+                yield TriggerEvent(True)
+
+            async def cleanup(self):
+                cleanup_started.set()
+                await cleanup_body()
+
+        trigger = _CleanupTrigger()
+        trigger.task_instance = _make_ti_dto()
+        task = asyncio.create_task(trigger_runner.run_trigger(1, trigger))
+        trigger_runner.triggers = {1: {"task": task, "is_watcher": False, "name": "t", "events": 0}}
+        await asyncio.wait_for(cleanup_started.wait(), timeout=5)
+        return task
+
+    @staticmethod
+    async def _await_cancel_and_close(steps) -> None:
+        """Wait to be cancelled, then take a moment to handle it, as a cleanup() closing a client does."""
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.05)
+            steps.append("cancelled")
+            raise
+
+    @pytest.mark.asyncio
+    @pytest.mark.execution_timeout(15)
+    @pytest.mark.parametrize("queue_name", ["to_cancel", "to_release"], ids=["user-action", "reassigned"])
+    async def test_cancel_during_cleanup_is_held_back(self, cap_structlog, queue_name) -> None:
+        """A user-action or reassignment cancel that comes while cleanup() runs lets it finish."""
+        release = asyncio.Event()
+        steps: list[str] = []
+
+        async def cleanup_body():
+            await release.wait()
+            steps.append("end")
+
+        trigger_runner = TriggerRunner()
+        task = await self._start_trigger_in_cleanup(trigger_runner, cleanup_body)
+        for _ in range(3):  # the supervisor re-sends the set on every sync
+            getattr(trigger_runner, queue_name).append(1)
+            await trigger_runner.cancel_triggers()
+        release.set()
+        await asyncio.wait([task], timeout=5)
+
+        assert task.done()
+        assert task.result() is None
+        assert steps == ["end"]
+        events = [e["event"] for e in cap_structlog]
+        assert events.count("Trigger asked to stop during cleanup(), letting cleanup() finish first") == 1
+        assert {
+            "event": "Trigger asked to stop during cleanup(), letting cleanup() finish first",
+            "log_level": "info",
+            "trigger_id": 1,
+            "name": "t",
+            "timeout": _CANCEL_REDELIVERY_DELAY,
+        } in cap_structlog
+        assert {"event": "trigger completed", "name": "t"} in cap_structlog
+        assert await trigger_runner.cleanup_finished_triggers() == [1]
+
+    @pytest.mark.asyncio
+    async def test_cancel_after_cleanup_ended_is_not_held_back(self, cap_structlog) -> None:
+        """A trigger whose task ended but that is not yet cleaned up is not reported as held back."""
+        trigger_runner = TriggerRunner()
+        task = asyncio.create_task(asyncio.sleep(0))
+        await task
+        trigger_runner.triggers = {
+            1: {"task": task, "is_watcher": False, "name": "t", "events": 1, "in_cleanup": True}
+        }
+        trigger_runner.to_cancel.append(1)
+        await trigger_runner.cancel_triggers()
+
+        assert "Trigger asked to stop during cleanup(), letting cleanup() finish first" not in cap_structlog
+
+    @pytest.mark.asyncio
+    @pytest.mark.execution_timeout(15)
+    @patch("airflow.jobs.triggerer_job_runner.time", autospec=True)
+    async def test_cleanup_still_running_after_grace_is_cancelled(self, mock_time, cap_structlog) -> None:
+        """A cancel held back during cleanup() goes in once _CANCEL_REDELIVERY_DELAY has passed."""
+        steps: list[str] = []
+        trigger_runner = TriggerRunner()
+        task = await self._start_trigger_in_cleanup(
+            trigger_runner, lambda: self._await_cancel_and_close(steps)
+        )
+        # The supervisor re-sends the set on every sync until the trigger finishes.
+        for now in (100.0, 101.0, 100.0 + _CANCEL_REDELIVERY_DELAY - 0.5):
+            mock_time.monotonic.return_value = now
+            trigger_runner.to_cancel.append(1)
+            await trigger_runner.cancel_triggers()
+        await asyncio.sleep(0.1)
+        assert not task.done()
+
+        mock_time.monotonic.return_value = 100.0 + _CANCEL_REDELIVERY_DELAY
+        trigger_runner.to_cancel.append(1)
+        await trigger_runner.cancel_triggers()
+        await asyncio.wait([task], timeout=5)
+
+        assert task.cancelled()
+        assert steps == ["cancelled"]
+        assert {"event": "cleanup() cancelled", "log_level": "warning", "name": "t"} in cap_structlog
+        assert "trigger completed" not in cap_structlog
+
+    @pytest.mark.asyncio
+    @pytest.mark.execution_timeout(15)
+    async def test_shutdown_during_cleanup_cancels_it(self, cap_structlog) -> None:
+        """A cancel without a message, as the shutdown path sends, cancels cleanup() at once."""
+        steps: list[str] = []
+        trigger_runner = TriggerRunner()
+        task = await self._start_trigger_in_cleanup(
+            trigger_runner, lambda: self._await_cancel_and_close(steps)
+        )
+        task.cancel()
+        await asyncio.wait([task], timeout=5)
+
+        assert task.cancelled()
+        assert steps == ["cancelled"]
+        assert {"event": "cleanup() cancelled", "log_level": "warning", "name": "t"} in cap_structlog
+
     @pytest.mark.asyncio
     async def test_sync_state_to_supervisor_queues_released_triggers(self) -> None:
         trigger_runner = TriggerRunner()

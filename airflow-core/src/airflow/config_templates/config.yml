@@ -3245,7 +3245,12 @@ triggerer:
       description: |
         Maximum number of seconds the triggerer will wait for ``BaseTrigger.on_kill()`` to complete
         before giving up and logging a warning. Prevents a slow or hung external API call from
-        blocking the triggerer indefinitely when a deferred task is killed by a user.
+        blocking the triggerer indefinitely when a deferred task is killed by a user. If the
+        triggerer is asked to stop a trigger whose ``BaseTrigger.cleanup()`` is already running,
+        e.g. once the trigger's event has resumed the task or the trigger has moved to another
+        triggerer, ``cleanup()`` gets at least this long plus 5 seconds from that request before it
+        is cancelled. A ``cleanup()`` still running when the triggerer shuts down is cancelled at
+        once.
       version_added: 3.3.0
       type: integer
       example: ~
