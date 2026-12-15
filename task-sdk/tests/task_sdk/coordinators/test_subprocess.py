@@ -30,8 +30,8 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, ClassVar, cast
-from unittest.mock import ANY, MagicMock, call, patch
+from typing import Any, ClassVar, Literal, cast
+from unittest.mock import ANY, MagicMock, call, create_autospec, patch
 
 import attrs
 import httpx2
@@ -39,6 +39,7 @@ import msgspec
 import psutil
 import pytest
 import structlog
+from pydantic import BaseModel
 from task_sdk import FAKE_BUNDLE, make_client
 from uuid6 import uuid7
 
@@ -47,10 +48,22 @@ from airflow.sdk.api.client import Client, TaskInstanceOperations
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, TaskInstanceState, TIRunContext
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
+from airflow.sdk.coordinators._sidecar.client import SidecarClient
+from airflow.sdk.coordinators._sidecar.comms import (
+    SidecarCall,
+    SidecarCallDone,
+    SidecarCallError,
+    SidecarCallFailed,
+)
+from airflow.sdk.coordinators._sidecar.context import SidecarContext
+from airflow.sdk.coordinators._sidecar.jobs.xcom import LoadXCom, PurgeXCom, XComBackendError
+from airflow.sdk.coordinators._sidecar.process import answer_call, read_reply
+from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
 from airflow.sdk.coordinators._subprocess import (
     SubprocessCoordinator,
     _accept_connections,
     _connection_owned_by_process_tree,
+    _create_sidecar_client,
     _is_connection_from_pid,
     _is_connection_from_process,
     _is_file_in_bundle,
@@ -58,13 +71,6 @@ from airflow.sdk.coordinators._subprocess import (
     _ResourceTracker,
     _start_server,
     log,
-)
-from airflow.sdk.coordinators._xcom_backend import (
-    XComBackendCall,
-    XComBackendError,
-    XComBackendProcess,
-    XComBackendResult,
-    _HookRunner,
 )
 from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.comms import (
@@ -1473,40 +1479,97 @@ class _LegacyXCom(BaseXCom):
         return f"legacy:{value}"
 
 
+class _ProbeError(SidecarCallError):
+    pass
+
+
+class _ProbeReply(BaseModel):
+    value: int = 0
+
+
+class _ProbeBaseCall(SidecarCall[_ProbeReply]):
+    """A call that is not an XCom call, with a code of its own for the failures it fails a request with."""
+
+    error_type: ClassVar[type[SidecarCallError]] = _ProbeError
+    error_code: ClassVar[ErrorType] = ErrorType.API_SERVER_ERROR
+
+
+class _ProbeCall(_ProbeBaseCall):
+    seconds: float | None = None
+    type: Literal["ProbeCall"] = "ProbeCall"
+
+    def get_timeout(self) -> float | None:
+        return self.seconds
+
+
+def _answer_in_test_process(xcom: type[BaseXCom], call: Any) -> Any:
+    """Run ``call`` with ``xcom``, and return what the Python sidecar would pass to the call's ``finish``."""
+    outcome = answer_call(build_task_sidecar_app().handlers[type(call)], call, SidecarContext(xcom=xcom))
+    return read_reply(call, outcome) if isinstance(outcome, SidecarCallDone) else outcome
+
+
 @attrs.define
 class _InProcessXComBackend:
-    """Runs XCom backend calls in the test process, the way the helper process runs them."""
+    """Runs XCom backend calls in the test process, the way the Python sidecar runs them."""
 
     xcom: type[BaseXCom]
-    calls: list[XComBackendCall] = attrs.field(factory=list)
-    can_run_a_call: bool = True
+    calls: list[SidecarCall[Any]] = attrs.field(factory=list)
 
-    def send_call(self, call, finish):
+    def call(self, call, finish):
         self.calls.append(call)
-        finish(_HookRunner(self.xcom).run(call))
+        finish(_answer_in_test_process(self.xcom, call))
 
-    def stop(self):
+    def check_deadlines(self):
+        pass
+
+    def cancel(self, call, error):
+        pass
+
+    def close(self):
+        pass
+
+    def service(self, max_wait_time):
         pass
 
 
 @attrs.define
 class _DeferredXComBackend:
-    """Holds every call until the test answers it, the way the helper process runs one call at a time."""
+    """Holds every call until the test answers it, the way the Python sidecar runs one call at a time."""
 
     xcom: type[BaseXCom]
-    calls: list[tuple[XComBackendCall, Callable[[XComBackendResult], None]]] = attrs.field(factory=list)
-    can_run_a_call: bool = True
+    calls: list[tuple[SidecarCall[Any], Callable[[Any], None]]] = attrs.field(factory=list)
 
-    def send_call(self, call, finish):
+    def call(self, call, finish):
         self.calls.append((call, finish))
 
     def answer_next(self) -> None:
         """Answer the oldest call that is still waiting."""
         call, finish = self.calls.pop(0)
-        finish(_HookRunner(self.xcom).run(call))
+        finish(_answer_in_test_process(self.xcom, call))
 
-    def stop(self):
+    def check_deadlines(self):
         pass
+
+    def fail_all(self, error: str) -> None:
+        """Fail every call that is still waiting, as the Python sidecar client does when it closes."""
+        calls, self.calls = self.calls, []
+        for _, finish in calls:
+            finish(SidecarCallFailed(error=error))
+
+    def cancel(self, call, error):
+        for waiting in self.calls:
+            if waiting[0] is call:
+                self.calls.remove(waiting)
+                waiting[1](SidecarCallFailed(error=error))
+                return
+
+    def close(self):
+        self.fail_all("The Python sidecar was stopped")
+
+    def service(self, max_wait_time):
+        """Answer the oldest call, as the sidecar would while the supervisor services it alone."""
+        if self.calls:
+            self.answer_next()
 
 
 @attrs.define
@@ -1515,15 +1578,17 @@ class _FakeApi:
 
     responses: dict[tuple[str, str], tuple[int, Any]] = attrs.field(factory=dict)
     requests: list[tuple[str, str, Any]] = attrs.field(factory=list)
+    api_version: str | None = None
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content) if request.content else None
         self.requests.append((request.method, request.url.path, body))
         status, content = self.responses.get((request.method, request.url.path), (200, {}))
         # json=None would send an empty body, but a null XCom item is the body "null".
-        return httpx2.Response(
-            status, content=json.dumps(content), headers={"content-type": "application/json"}
-        )
+        headers = {"content-type": "application/json"}
+        if self.api_version is not None:
+            headers["Airflow-API-Version"] = self.api_version
+        return httpx2.Response(status, content=json.dumps(content), headers=headers)
 
 
 def _sent_body(proc: _PopenActivitySubprocess) -> Any:
@@ -1538,10 +1603,12 @@ def _sent_error(proc: _PopenActivitySubprocess) -> Any:
 
 
 _XCOM_PATH = "/xcoms/tutorial_dag/run_1/task_1/summary"
+_MAP_INDEX_UNRESOLVED_API_VERSION = "2026-10-30"
 
 
 _STORED_SUMMARY = {("GET", _XCOM_PATH): (200, {"key": "summary", "value": "ref://task_1/None/summary"})}
 _SERVER_STOP = {"_terminal_state": SERVER_TERMINATED, "_exit_code": -signal.SIGTERM}
+_STOPPED_BEFORE_ANSWER = "The task was stopped before the Python sidecar answered"
 
 
 def _stop_the_task(stop: dict[str, Any]) -> Callable[[_PopenActivitySubprocess], None]:
@@ -1584,7 +1651,7 @@ class TestPopenActivitySubprocessXComBackend:
             )
             proc.ti = ti  # type: ignore[assignment]
             proc._open_sockets[proc.stdin] = "requests"
-            proc._xcom_backend = _InProcessXComBackend(xcom)  # type: ignore[assignment]
+            proc._sidecar_client = _InProcessXComBackend(xcom)  # type: ignore[assignment]
             procs.append(proc)
             return proc
 
@@ -1636,7 +1703,7 @@ class TestPopenActivitySubprocessXComBackend:
         )
 
         assert api.requests == [("POST", f"/xcoms/tutorial_dag/run_1/task_1/{key}", value)]
-        assert proc._xcom_backend.calls == []
+        assert proc._sidecar_client.calls == []
 
     def test_set_xcom_fails_when_the_backend_cannot_be_given_the_value(self, make_proc):
         """Sending it to the API server instead would put the payload in the database."""
@@ -1654,6 +1721,7 @@ class TestPopenActivitySubprocessXComBackend:
         assert _RefXCom.stored == {}
         error = _sent_error(proc)
         assert error["error"] == ErrorType.XCOM_BACKEND_ERROR.value
+        assert error["detail"]["exception_type"] == "XComBackendError"
         assert "not.importable.Thing" in error["detail"]["message"]
 
     def test_set_xcom_reports_an_api_rejection_as_an_api_server_error(self, make_proc):
@@ -1737,7 +1805,8 @@ class TestPopenActivitySubprocessXComBackend:
     def test_get_xcom_missing_reads_the_slice_and_sends_none(self, make_proc):
         """With no map index, a missing value is looked for in the slice too, as a mapped task's values."""
         api = _FakeApi(
-            {("GET", _XCOM_PATH): (404, {"detail": "not found"}), ("GET", f"{_XCOM_PATH}/slice"): (200, [])}
+            {("GET", _XCOM_PATH): (404, {"detail": "not found"}), ("GET", f"{_XCOM_PATH}/slice"): (200, [])},
+            api_version=_MAP_INDEX_UNRESOLVED_API_VERSION,
         )
         proc = make_proc(_RefXCom, api)
         proc._handle_request(
@@ -1762,7 +1831,8 @@ class TestPopenActivitySubprocessXComBackend:
             {
                 ("GET", _XCOM_PATH): (404, {"detail": "not found"}),
                 ("GET", f"{_XCOM_PATH}/slice"): (200, ["ref://task_1/None/summary", 5]),
-            }
+            },
+            api_version=_MAP_INDEX_UNRESOLVED_API_VERSION,
         )
         proc = make_proc(xcom, api)
 
@@ -1793,7 +1863,7 @@ class TestPopenActivitySubprocessXComBackend:
         )
 
         assert _sent_body(proc)["root"] == expected
-        assert proc._xcom_backend.calls == [XComBackendCall(hook="load", key="summary", value=item)]
+        assert proc._sidecar_client.calls == [LoadXCom(key="summary", row=item)]
 
     def test_requests_that_overlap_each_get_their_own_response(self, make_proc):
         """A runtime can send several XCom requests at once, so a request may start while another runs."""
@@ -1812,7 +1882,7 @@ class TestPopenActivitySubprocessXComBackend:
             ),
         )
         backend = _DeferredXComBackend(_RefXCom)
-        proc._xcom_backend = backend  # type: ignore[assignment]
+        proc._sidecar_client = backend  # type: ignore[assignment]
 
         for req_id, key in enumerate(("summary", "other")):
             proc._handle_request(
@@ -1931,17 +2001,21 @@ class TestPopenActivitySubprocessXComBackend:
     @pytest.mark.parametrize(
         ("stop", "xcom", "answers", "error"),
         [
-            pytest.param(_SERVER_STOP, _RefXCom, False, "did not answer", id="unanswered"),
+            pytest.param(_SERVER_STOP, _RefXCom, False, _STOPPED_BEFORE_ANSWER, id="unanswered"),
             pytest.param(_SERVER_STOP, _RefXCom, True, None, id="answered"),
             pytest.param(_SERVER_STOP, _FailingPurgeXCom, True, "purge refused", id="purge-failed"),
             # kill() can give up on a process that does not exit.
             pytest.param(
-                {"_terminal_state": SERVER_TERMINATED}, _RefXCom, False, "did not answer", id="kill-failed"
+                {"_terminal_state": SERVER_TERMINATED},
+                _RefXCom,
+                False,
+                _STOPPED_BEFORE_ANSWER,
+                id="kill-failed",
             ),
         ],
     )
     # Without the stop, the test waits out this timeout and then fails the try.
-    @patch("airflow.sdk.coordinators._subprocess._XCOM_BACKEND_CALL_TIMEOUT", 1.0)
+    @patch("airflow.sdk.coordinators._subprocess._SIDECAR_CALL_TIMEOUT", 1.0)
     @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
     @patch.object(_PopenActivitySubprocess, "_service_subprocess", autospec=True)
     @patch.object(_PopenActivitySubprocess, "_send_heartbeat_if_needed", autospec=True)
@@ -1959,7 +2033,7 @@ class TestPopenActivitySubprocessXComBackend:
         error,
     ):
         proc = make_proc(xcom, _FakeApi(_STORED_SUMMARY))
-        backend = proc._xcom_backend = _DeferredXComBackend(xcom)  # type: ignore[assignment]
+        backend = proc._sidecar_client = _DeferredXComBackend(xcom)  # type: ignore[assignment]
         if answers:
             mock_service.side_effect = lambda _, max_wait_time: backend.answer_next()
         mock_heartbeat.side_effect = _stop_the_task(stop)
@@ -1985,7 +2059,7 @@ class TestPopenActivitySubprocessXComBackend:
             pytest.param(_FailingPurgeXCom, True, id="purge-failed"),
         ],
     )
-    @patch("airflow.sdk.coordinators._subprocess._XCOM_BACKEND_CALL_TIMEOUT", 1.0)
+    @patch("airflow.sdk.coordinators._subprocess._SIDECAR_CALL_TIMEOUT", 1.0)
     @patch.object(_PopenActivitySubprocess, "_service_subprocess", autospec=True)
     @patch.object(
         _PopenActivitySubprocess,
@@ -1998,7 +2072,7 @@ class TestPopenActivitySubprocessXComBackend:
     ):
         # The runtime crashed, or was killed after too many failed heartbeats, so it never ran.
         proc = make_proc(xcom, _FakeApi(_STORED_SUMMARY))
-        backend = proc._xcom_backend = _DeferredXComBackend(xcom)  # type: ignore[assignment]
+        backend = proc._sidecar_client = _DeferredXComBackend(xcom)  # type: ignore[assignment]
         if answers:
             mock_service.side_effect = lambda _, max_wait_time: backend.answer_next()
         ti_context = make_ti_context().model_copy(update={"xcom_keys_to_clear": ["summary"]})
@@ -2024,6 +2098,7 @@ class TestPopenActivitySubprocessXComBackend:
         assert ("DELETE", _XCOM_PATH, None) in api.requests
         error = _sent_error(proc)
         assert error["error"] == ErrorType.XCOM_BACKEND_ERROR.value
+        assert error["detail"]["exception_type"] == "XComBackendError"
         assert "purge refused" in error["detail"]["message"]
 
     @pytest.mark.parametrize(
@@ -2064,7 +2139,7 @@ class TestPopenActivitySubprocessXComBackend:
 
         assert api_request in api.requests
         assert {
-            "event": "The runtime exited before its XCom request was answered",
+            "event": "The runtime exited before its request was answered",
             "request_id": 1,
             "level": "warning",
             "logger": "task",
@@ -2072,56 +2147,90 @@ class TestPopenActivitySubprocessXComBackend:
             "loc": ANY,
         } in captured_logs
 
-    @patch.object(XComBackendProcess, "start", autospec=True)
-    def test_starts_one_backend_process_for_the_task(self, mock_start, make_proc):
+    def test_a_failed_call_tells_the_runtime_its_error_code(self, make_proc):
+        """A call that is not an XCom call fails its request with its own code."""
         proc = make_proc(_RefXCom, _FakeApi())
-        proc._xcom_backend = None
-        backend_call = XComBackendCall(hook="load", key="summary", value=1)
+        backend = proc._sidecar_client = _DeferredXComBackend(_RefXCom)  # type: ignore[assignment]
 
-        proc._call_xcom_backend(backend_call, lambda result: (result, {}), req_id=1)
-        proc._call_xcom_backend(backend_call, lambda result: (result, {}), req_id=2)
+        proc._call_sidecar(_ProbeCall(), lambda reply: (reply, {}), req_id=1)
+        _, finish = backend.calls.pop()
+        finish(SidecarCallFailed(error="probe refused"))
 
-        assert mock_start.call_count == 1
-        assert mock_start.call_args.kwargs == {
-            "id": proc.id,
-            "client": proc.client,
-            "logger": proc.process_log,
-            "selector": proc.selector,
-        }
+        error = _sent_error(proc)
+        assert error["error"] == ErrorType.API_SERVER_ERROR.value
+        assert error["detail"]["exception_type"] == "_ProbeError"
+        assert "probe refused" in error["detail"]["message"]
 
-    @patch.object(XComBackendProcess, "start", autospec=True)
-    def test_replaces_a_backend_process_that_cannot_answer(self, mock_start, make_proc):
-        """A call queued on a process that has exited would wait for an answer that never comes."""
+    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
+    def test_leaves_the_timeout_of_a_waited_call_to_the_client(self, mock_service, make_proc, monkeypatch):
+        """The client counts a call's timeout from when it is sent, so the sidecar's startup does not count."""
+        monkeypatch.setattr("airflow.sdk.coordinators._subprocess._SIDECAR_CALL_TIMEOUT", 100.0)
+        checks: list[int] = []
+
+        class _StuckBackend(_DeferredXComBackend):
+            def check_deadlines(self):
+                checks.append(len(checks))
+                if len(checks) == 2:
+                    self.fail_all("_ProbeCall ran past its timeout")
+
         proc = make_proc(_RefXCom, _FakeApi())
-        dead = proc._xcom_backend = MagicMock(spec=XComBackendProcess)
-        dead.can_run_a_call = False
+        proc._sidecar_client = _StuckBackend(_RefXCom)  # type: ignore[assignment]
 
-        proc._call_xcom_backend(
-            XComBackendCall(hook="load", key="summary", value=1), lambda result: (result, {}), req_id=1
-        )
+        with pytest.raises(_ProbeError, match="ran past its timeout"):
+            proc._run_sidecar_call(_ProbeCall(seconds=0.0))
 
-        dead.stop.assert_called_once_with()
-        assert mock_start.call_count == 1
-        assert proc._xcom_backend is not dead
+        assert len(checks) == 2
 
-    def test_stops_a_backend_process_that_does_not_answer_a_waited_call(self, make_proc, monkeypatch):
+    def test_cancels_a_waited_call_that_is_not_answered_in_time(self, make_proc, monkeypatch):
         """The process is still running the call, so what it does next is unknown."""
-        monkeypatch.setattr("airflow.sdk.coordinators._subprocess._XCOM_BACKEND_CALL_TIMEOUT", 0.0)
+        monkeypatch.setattr("airflow.sdk.coordinators._subprocess._SIDECAR_CALL_TIMEOUT", 0.0)
         proc = make_proc(_RefXCom, _FakeApi())
-        backend = proc._xcom_backend = MagicMock(spec=XComBackendProcess)
-        backend.can_run_a_call = True
+        backend = proc._sidecar_client = _DeferredXComBackend(_RefXCom)  # type: ignore[assignment]
 
         with pytest.raises(XComBackendError, match="did not answer in time"):
-            proc._run_xcom_backend_call(XComBackendCall(hook="purge", key="summary", value=1))
+            proc._run_sidecar_call(PurgeXCom(key="summary", row=1))
 
-        backend.stop.assert_called_once_with()
-        assert proc._xcom_backend is None
+        assert backend.calls == []
+
+    @pytest.mark.parametrize(
+        ("exit_code", "checks"),
+        [
+            pytest.param(None, 1, id="alive"),
+            pytest.param(0, 0, id="exited"),
+        ],
+    )
+    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True)
+    def test_checks_the_sidecar_deadlines_whenever_it_services_the_task(
+        self, mock_service, make_proc, exit_code, checks
+    ):
+        proc = make_proc(_RefXCom, _FakeApi())
+        mock_service.return_value = exit_code
+        client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+
+        assert proc._service_subprocess(max_wait_time=0.1) == exit_code
+
+        assert client.check_deadlines.call_count == checks
+
+    @patch.object(ActivitySubprocess, "kill", autospec=True)
+    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
+    def test_stops_checking_the_sidecar_deadlines_once_the_task_is_being_stopped(
+        self, mock_service, mock_kill, make_proc
+    ):
+        """A restart now would run the queued calls of a task that is being stopped."""
+        proc = make_proc(_RefXCom, _FakeApi())
+        client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+
+        proc.kill(signal.SIGTERM, force=True)
+        proc._service_subprocess(max_wait_time=0.1)
+
+        mock_kill.assert_called_once_with(proc, signal.SIGTERM, 5.0, True)
+        client.check_deadlines.assert_not_called()
 
     @patch.object(_PopenActivitySubprocess, "_send_heartbeat_if_needed", autospec=True)
     def test_heartbeats_while_it_waits_for_a_call(self, mock_heartbeat, make_proc):
         """The server already runs the task, so a slow call must not let its heartbeat lapse."""
         proc = make_proc(_RefXCom, _FakeApi())
-        backend = proc._xcom_backend = _DeferredXComBackend(_RefXCom)  # type: ignore[assignment]
+        backend = proc._sidecar_client = _DeferredXComBackend(_RefXCom)  # type: ignore[assignment]
         waits: list[float] = []
 
         def service(self, max_wait_time):
@@ -2132,20 +2241,97 @@ class TestPopenActivitySubprocessXComBackend:
         with patch.object(
             _PopenActivitySubprocess, "_service_subprocess", autospec=True, side_effect=service
         ):
-            proc._run_xcom_backend_call(XComBackendCall(hook="purge", key="summary", value=1))
+            proc._run_sidecar_call(PurgeXCom(key="summary", row=1))
 
         assert waits == [MIN_HEARTBEAT_INTERVAL, MIN_HEARTBEAT_INTERVAL]
         assert mock_heartbeat.call_count == 2
 
-    @patch.object(ActivitySubprocess, "_monitor_subprocess", autospec=True, side_effect=RuntimeError("boom"))
-    def test_stops_the_backend_process_when_the_task_process_is_done(self, mock_monitor, make_proc):
+    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
+    def test_a_failed_deadline_check_does_not_stop_the_task_loop(
+        self, mock_service, make_proc, captured_logs
+    ):
         proc = make_proc(_RefXCom, _FakeApi())
-        backend = proc._xcom_backend = MagicMock(spec=XComBackendProcess)
+        client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+        client.check_deadlines.side_effect = PermissionError("not allowed")
 
-        with pytest.raises(RuntimeError, match="boom"):
+        assert proc._service_subprocess(max_wait_time=0.1) is None
+
+        assert {
+            "event": "Failed to check the Python sidecar's deadlines",
+            "level": "error",
+            "logger": "task",
+            "timestamp": ANY,
+            "exc_info": ANY,
+            "loc": ANY,
+        } in captured_logs
+
+    @pytest.mark.parametrize(
+        "error", [pytest.param(None, id="exited"), pytest.param(RuntimeError("boom"), id="raised")]
+    )
+    @patch.object(ActivitySubprocess, "_monitor_subprocess", autospec=True)
+    def test_closes_the_sidecar_once_its_process_is_monitored(self, mock_monitor, make_proc, error):
+        """``wait()`` closes the selector next, which the sidecar shares."""
+        proc = make_proc(_RefXCom, _FakeApi())
+        client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+        mock_monitor.side_effect = error
+
+        with pytest.raises(RuntimeError) if error else contextlib.nullcontext():
             proc._monitor_subprocess()
 
-        backend.stop.assert_called_once_with()
+        client.close.assert_called_once_with()
+
+    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
+    def test_waits_for_a_call_as_long_as_its_timeout_and_the_cap(self, mock_service, make_proc, monkeypatch):
+        """A call may run longer than the cap, so the cap is added to its timeout."""
+        monkeypatch.setattr("airflow.sdk.coordinators._subprocess._SIDECAR_CALL_TIMEOUT", 0.0)
+        proc = make_proc(_RefXCom, _FakeApi())
+        backend = proc._sidecar_client = _DeferredXComBackend(_RefXCom)  # type: ignore[assignment]
+
+        def answer_later(*args, **kwargs):
+            _, finish = backend.calls.pop()
+            finish(_ProbeReply(value=7))
+
+        mock_service.side_effect = answer_later
+
+        assert proc._run_sidecar_call(_ProbeCall(seconds=100.0)) == _ProbeReply(value=7)
+
+    def test_creates_a_client_that_runs_the_task_sidecar(self, make_proc):
+        proc = make_proc(_RefXCom, _FakeApi())
+
+        client = _create_sidecar_client(proc)
+
+        assert client.app == build_task_sidecar_app()
+        assert client.target is run_task_sidecar
+        assert client.selector is proc.selector
+
+    @patch.object(
+        ActivitySubprocess,
+        "_monitor_subprocess",
+        autospec=True,
+        side_effect=lambda self: self._cleanup_open_sockets(),
+    )
+    @patch(
+        "airflow.sdk.coordinators._sidecar.process.task_process_uses_exec", autospec=True, return_value=False
+    )
+    def test_the_sidecar_closes_cleanly_after_the_stuck_task_sockets_are_closed(
+        self, _, mock_monitor, make_proc
+    ):
+        """Closing the task's stuck sockets leaves its selector open, so the sidecar can still exit when told."""
+        proc = make_proc(_RefXCom, _FakeApi())
+        client = proc._sidecar_client = _create_sidecar_client(proc)
+        answer: list[Any] = []
+        client.call(PurgeXCom(key="summary", row="ref://task_1/None/summary"), answer.append)
+        sidecar = client._current
+        assert sidecar is not None
+        deadline = time.monotonic() + 10
+        while not answer and time.monotonic() < deadline:
+            sidecar.service(0.1)
+        assert answer, "the Python sidecar did not answer the call"
+
+        proc._monitor_subprocess()
+
+        # The sidecar was told to exit, not killed.
+        assert sidecar._exit_code == 0
 
 
 class TestResolveArtifactBundle:

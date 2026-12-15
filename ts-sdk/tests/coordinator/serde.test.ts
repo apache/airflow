@@ -156,6 +156,7 @@ describe("serializeDag", () => {
       language: "typescript",
       template_fields: [],
       is_stub: true,
+      _needs_expansion: false,
     });
   });
 
@@ -264,7 +265,7 @@ describe("serializeDag", () => {
       transform({ options: { items: [value] } } as never);
 
       expect(() => serializeDag(dag, "", ".")).toThrowError(
-        `Input "options" of task "transform" of Dag "d" holds ${description}, which JSON cannot carry`,
+        `Input "options" of task "transform" of Dag "d" holds ${description} at items[0], which JSON cannot carry`,
       );
     });
 
@@ -331,10 +332,20 @@ describe("serializeDag", () => {
       expect((timetable["__var"] as Json)["expression"]).toBe(expression);
     });
 
+    it.each(["@midnight", "@annually", "@Daily", "@MIDNIGHT"])(
+      "keeps the croniter alias %s unexpanded, as Python stores it",
+      (schedule) => {
+        const timetable = serializeWith({ schedule })["timetable"] as Json;
+        expect(timetable["__type"]).toBe("airflow.timetables.trigger.CronTriggerTimetable");
+        expect((timetable["__var"] as Json)["expression"]).toBe(schedule);
+      },
+    );
+
     it.each([
       ["prose", "every tuesday"],
       ["too few fields", "0 0 * *"],
       ["too many fields", "0 0 * * * * *"],
+      ["an empty list item", "0 0 * * 1,"],
       ["an unknown preset", "@fortnightly"],
     ])("rejects %s rather than writing a schedule nothing can parse", (_label, schedule) => {
       expect(() => serializeWith({ schedule })).toThrowError(
@@ -345,7 +356,12 @@ describe("serializeDag", () => {
     it.each([
       ["a six-field expression", "0 0 0 * * *"],
       ["named weekdays", "0 0 * * MON-FRI"],
+      ["a list of named weekdays", "0 9 * * MON,WED,FRI"],
+      ["a list of named months", "0 0 1 JAN,JUL *"],
+      ["the nth named weekday", "0 0 * * MON#2"],
       ["a step", "*/15 * * * *"],
+      ["croniter's random value", "R 0 * * *"],
+      ["a random value in a range", "R(0-29) 0 * * *"],
     ])("accepts %s", (_label, schedule) => {
       expect(() => serializeWith({ schedule })).not.toThrow();
     });
@@ -421,7 +437,13 @@ describe("serializeDag", () => {
       const task = taskVar(
         serializeWith(
           {},
-          { retries: 2, queue: "typescript", retryDelay: 600, executionTimeout: 5 },
+          {
+            retries: 2,
+            queue: "typescript",
+            retryDelay: 600,
+            executionTimeout: 5,
+            taskDisplayName: "Load rows",
+          },
         ),
       );
       expect(task).toMatchObject({
@@ -429,6 +451,7 @@ describe("serializeDag", () => {
         queue: "typescript",
         retry_delay: 600,
         execution_timeout: 5,
+        _task_display_name: "Load rows",
       });
     });
 
@@ -778,6 +801,39 @@ describe("serializeDag", () => {
         prefix_group_id: false,
         children: { nulls: ["operator", "nulls"] },
       });
+    });
+
+    it("writes the options of a group as Python's TaskGroup does", () => {
+      const dag = new Dag("d");
+      const transform = dag.taskGroup("transform", {
+        groupDisplayName: "Transform",
+        tooltip: "cleans the rows",
+        docMd: "# transform",
+        uiColor: "#f0f0f0",
+        uiFgColor: "#101010",
+      });
+      place(transform, "clean");
+      place(transform.taskGroup("checks"), "nulls");
+
+      const [, group] = (rootGroup(dag)["children"] as Json)["transform"] as [string, Json];
+      expect(group).toMatchObject({
+        _group_id: "transform",
+        group_display_name: "Transform",
+        prefix_group_id: true,
+        tooltip: "cleans the rows",
+        ui_color: "#f0f0f0",
+        ui_fgcolor: "#101010",
+        doc_md: "# transform",
+      });
+      // A group without options keeps Python's defaults, and no doc_md key at all.
+      const [, checks] = (group["children"] as Json)["transform.checks"] as [string, Json];
+      expect(checks).toMatchObject({
+        group_display_name: "",
+        tooltip: "",
+        ui_color: "CornflowerBlue",
+        ui_fgcolor: "#000",
+      });
+      expect(checks).not.toHaveProperty("doc_md");
     });
 
     it("keeps a grouped task out of the root group's children", () => {

@@ -19,7 +19,9 @@ from __future__ import annotations
 import hashlib
 import os
 import shlex
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,6 +36,25 @@ STOP = ["sudo", "timeout", "60", "systemctl", "stop", "docker.socket", "docker"]
 START = ["sudo", "timeout", "60", "systemctl", "start", "docker"]
 REMOVE_STORE = ["sudo", "rm", "-rf", "/var/lib/docker/image", "/var/lib/docker/overlay2"]
 TREE = hashlib.sha256(b"/ d 755\n/tmp d 1777\n").hexdigest()
+# The script runs on the Linux CI runners, where GNU coreutils provide ``timeout``. macOS has none
+# (``gtimeout`` only with Homebrew coreutils), so the tests put this stand-in on PATH there: it runs the
+# command and exits with 124 when the duration runs out, and with 128 + N when the command is killed by
+# signal N, as GNU ``timeout`` does.
+TIMEOUT_STAND_IN = f"""#!{sys.executable}
+import os
+import signal
+import subprocess
+import sys
+
+process = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    code = process.wait(timeout=float(sys.argv[1]))
+    sys.exit(128 - code if code < 0 else code)
+except subprocess.TimeoutExpired:
+    os.killpg(process.pid, signal.SIGTERM)
+    process.wait()
+    sys.exit(124)
+"""
 needs_gnu_find = pytest.mark.skipif(
     subprocess.run(["find", "--version"], capture_output=True, check=False).returncode != 0,
     reason="Needs GNU find, which the image and the CI runners have",
@@ -100,6 +121,12 @@ fi
     command.chmod(0o755)
     for name in ("docker", "sudo", "zstd", "git"):
         (tools / name).symlink_to(command)
+    if not shutil.which("timeout"):
+        if gtimeout := shutil.which("gtimeout"):
+            (tools / "timeout").symlink_to(gtimeout)
+        else:
+            (tools / "timeout").write_text(TIMEOUT_STAND_IN)
+            (tools / "timeout").chmod(0o755)
     return {
         "PATH": f"{tools}:{os.environ['PATH']}",
         "COMMAND_LOG": str(tmp_path / "commands.log"),

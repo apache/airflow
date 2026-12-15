@@ -65,7 +65,7 @@ export const TaskTrySelect = ({ onSelectTryNumber, selectedTryNumber, taskInstan
       enabled: inspectHistory || finalTryNumber > 1,
       refetchInterval: (query) =>
         !inspectHistory &&
-        (query.state.data?.task_instances.some((ti) => isStatePending(ti.state)) === true ||
+        (query.state.data?.task_instances.some((instance) => isStatePending(instance.state)) === true ||
           isStatePending(state)) &&
         refetchInterval,
       staleTime: 0,
@@ -77,7 +77,9 @@ export const TaskTrySelect = ({ onSelectTryNumber, selectedTryNumber, taskInstan
   }
 
   const triesByNumber = new Map(
-    (tiHistory?.task_instances ?? []).filter((ti) => ti.try_number > 0).map((ti) => [ti.try_number, ti]),
+    (tiHistory?.task_instances ?? [])
+      .filter((instance) => instance.try_number > 0)
+      .map((instance) => [instance.try_number, instance]),
   );
 
   triesByNumber.set(finalTryNumber, taskInstance);
@@ -92,9 +94,9 @@ export const TaskTrySelect = ({ onSelectTryNumber, selectedTryNumber, taskInstan
   const showDropdown = lastTryNumber > logAttemptDropdownLimit;
 
   const tryOptions = createListCollection({
-    items: sortedTries.map((ti) => ({
-      task_instance: ti,
-      value: ti.try_number.toString(),
+    items: sortedTries.map((instance) => ({
+      task_instance: instance,
+      value: instance.try_number.toString(),
     })),
   });
 
@@ -140,20 +142,20 @@ export const TaskTrySelect = ({ onSelectTryNumber, selectedTryNumber, taskInstan
         </Select.Root>
       ) : (
         <HStack>
-          {sortedTries.map((ti) => (
-            <TaskInstanceTooltip key={ti.try_number} taskInstance={ti}>
+          {sortedTries.map((instance) => (
+            <TaskInstanceTooltip key={instance.try_number} taskInstance={instance}>
               <Button
-                data-testid={`log-attempt-select-button-${ti.try_number}`}
-                key={ti.try_number}
+                data-testid={`log-attempt-select-button-${instance.try_number}`}
+                key={instance.try_number}
                 onClick={() => {
-                  if (onSelectTryNumber && ti.try_number) {
-                    onSelectTryNumber(ti.try_number);
+                  if (onSelectTryNumber && instance.try_number) {
+                    onSelectTryNumber(instance.try_number);
                   }
                 }}
-                variant={selectedTryNumber === ti.try_number ? "surface" : "outline"}
+                variant={selectedTryNumber === instance.try_number ? "surface" : "outline"}
               >
-                {ti.try_number}
-                <StateBadge state={ti.state} />
+                {instance.try_number}
+                <StateBadge state={instance.state} />
               </Button>
             </TaskInstanceTooltip>
           ))}

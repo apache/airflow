@@ -36,7 +36,6 @@ vi.mock("react-i18next", async (importOriginal) => ({
   ...(await importOriginal<typeof ReactI18Next>()),
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (key: string) => key,
   }),
 }));

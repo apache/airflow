@@ -16,100 +16,18 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import "@testing-library/jest-dom/vitest";
+import "./TriggerDAGForm.test.setup";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
 import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
-import type * as OpenapiQueries from "openapi/queries";
 
 import { MOCK_DAG } from "src/mocks/handlers/dag";
 import { server } from "src/mocks/server";
 import { Wrapper } from "src/utils/Wrapper";
 
 import TriggerDAGForm from "./TriggerDAGForm";
-
-const dagParams = vi.hoisted(() => ({
-  paramsDict: {
-    message: {
-      description: "Message",
-      schema: {
-        title: "Message",
-        type: "string",
-      },
-      value: "Hello",
-    },
-  },
-}));
-
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    i18n: { language: "en" },
-    // eslint-disable-next-line id-length
-    t: (translationKey: string) => translationKey,
-  }),
-}));
-
-const useDagParamsMock = vi.hoisted(() => vi.fn());
-
-vi.mock("src/queries/useDagParams", () => ({
-  useDagParams: useDagParamsMock,
-}));
-
-const togglePauseMock = vi.hoisted(() => vi.fn());
-
-vi.mock("src/queries/useTogglePause", () => ({
-  useTogglePause: () => ({
-    mutate: togglePauseMock,
-  }),
-}));
-
-vi.mock("openapi/queries", async (importOriginal) => {
-  const actual = await importOriginal<typeof OpenapiQueries>();
-
-  return {
-    ...actual,
-    useDagRunServiceGetDagRuns: vi.fn(() => ({
-      data: {
-        dag_runs: [
-          {
-            conf: { message: "From recent" },
-            dag_run_id: "run_recent",
-            run_after: "2025-01-01T00:00:00Z",
-          },
-        ],
-      },
-      isFetchedAfterMount: true,
-      isFetching: false,
-      isSuccess: true,
-    })),
-  };
-});
-
-vi.mock("../DateTimeInput", () => ({
-  DateTimeInput: ({ value = "" }: { readonly value?: string }) => (
-    <input aria-label="Logical Date" readOnly value={value} />
-  ),
-}));
-
-vi.mock("../JsonEditor", () => ({
-  JsonEditor: ({
-    onBlur,
-    onChange,
-    value = "",
-  }: {
-    readonly onBlur?: () => void;
-    readonly onChange?: (value: string) => void;
-    readonly value?: string;
-  }) => (
-    <textarea
-      aria-label="Configuration JSON"
-      onBlur={onBlur}
-      onChange={(event) => onChange?.(event.target.value)}
-      value={value}
-    />
-  ),
-}));
+import { dagParams, togglePauseMock, useDagParamsMock } from "./TriggerDAGForm.test.setup";
 
 describe("TriggerDAGForm", () => {
   beforeEach(() => {

@@ -129,6 +129,8 @@ class InProcessExecutionAPI:
     _app: FastAPI | None = None
     triggerer_id: int | None = None
     serve_while_debugger_paused: bool = False
+    # Set when every caller sends this API version; see create_task_execution_api_app.
+    only_version: str | None = attrs.field(default=None, kw_only=True)
 
     @cached_property
     def app(self):
@@ -141,7 +143,9 @@ class InProcessExecutionAPI:
             # Keep the stub private: a shared None validator would prevent lifespan() from
             # registering the real API server's validator.
             registry = svcs.Registry()
-            self._app = create_task_execution_api_app(lifespan=attrs.evolve(lifespan, registry=registry))
+            self._app = create_task_execution_api_app(
+                lifespan=attrs.evolve(lifespan, registry=registry), only_version=self.only_version
+            )
             # Auth dependency overrides bypass validation, so the stub skips validator setup in lifespan().
             registry.register_value(JWTValidator, None)
             _configure_in_process_auth(self._app, triggerer_id=self.triggerer_id)
@@ -165,10 +169,26 @@ class InProcessExecutionAPI:
             thread.pydev_do_not_trace = True  # type: ignore[attr-defined]
         thread.start()
 
+        class PEP3333PathMiddleware(ASGIMiddleware):
+            """
+            Pass ``PATH_INFO`` and ``SCRIPT_NAME`` on to a2wsgi in PEP 3333 form.
+
+            ``httpx2.WSGITransport`` puts the percent-decoded URL path into the environ as a regular ``str``,
+            whereas PEP 3333 (and ``a2wsgi``, which follows it) expects UTF-8 bytes decoded as latin-1.
+            Without this, any non-ASCII character in the path, such as a non-ASCII ``task_id``, fails with a
+            ``UnicodeDecodeError`` or ``UnicodeEncodeError``.
+            """
+
+            def __call__(self, environ, start_response):
+                for key in ("PATH_INFO", "SCRIPT_NAME"):
+                    if key in environ:
+                        environ[key] = environ[key].encode("utf-8").decode("latin-1")
+                return super().__call__(environ, start_response)
+
         app = self.app
         # a2wsgi types ASGI scopes and messages as TypedDict unions and Starlette as mutable mappings,
         # so no app typed against Starlette matches a2wsgi's ``ASGIApp``.
-        middleware = ASGIMiddleware(cast("ASGIApp", _RequestScopedServerContextApp(app)), loop=loop)
+        middleware = PEP3333PathMiddleware(cast("ASGIApp", _RequestScopedServerContextApp(app)), loop=loop)
 
         # https://github.com/abersheeran/a2wsgi/discussions/64
         async def start_lifespan(cm: AsyncExitStack, app: FastAPI):
