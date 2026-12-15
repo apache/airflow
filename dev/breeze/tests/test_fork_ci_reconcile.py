@@ -106,6 +106,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     compute_job_status_budget,
     compute_projection,
     count_jobs,
+    count_plan_writes,
     decide_up_to_date_status,
     describe_error,
     discover_by_search,
@@ -130,6 +131,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     is_gated_skip_run,
     is_own_pilot_change,
     jobs_show_project_ci,
+    limit_plan,
     list_pull_request_files,
     load_workflow_triggers,
     log_rate_limits,
@@ -4802,6 +4804,98 @@ def test_run_reconcile_budgets_job_statuses_for_the_time_since_the_previous_run(
     _reconcile_with_reporter(client, tmp_path)
 
     assert mock_reporter.call_args.kwargs["budget"] == compute_job_status_budget(timedelta(minutes=9))
+
+
+REBASE_REQUEST = (
+    "pending",
+    "https://run",
+    "Rebase needed: main has #1, which all pull requests must include",
+)
+
+
+def _flip_to_rebase_plan(state=ForkState.GREEN, ci_passed=REBASE_REQUEST):
+    return Plan(
+        state=state,
+        add_labels=["fork ci required"],
+        remove_labels=["ready for maintainer review"],
+        draft=True,
+        marker_comment="<!-- marker -->",
+        new_comments=["nudge"],
+        status=("success", "https://run", "Rebase needed"),
+        ci_passed=ci_passed,
+        attention=["seen"],
+    )
+
+
+def test_count_plan_writes():
+    assert count_plan_writes(Plan()) == 0
+    assert count_plan_writes(_flip_to_rebase_plan()) == 7
+    assert count_plan_writes(Plan(add_labels=["a", "b"], close=True)) == 2
+
+
+@pytest.mark.parametrize(
+    ("plan", "budget", "expected"),
+    [
+        pytest.param(_flip_to_rebase_plan(), 7, _flip_to_rebase_plan(), id="within-budget"),
+        pytest.param(
+            _flip_to_rebase_plan(),
+            6,
+            Plan(state=ForkState.GREEN, ci_passed=REBASE_REQUEST, attention=["seen"]),
+            id="over-budget-keeps-the-withheld-ci-passed",
+        ),
+        pytest.param(
+            _flip_to_rebase_plan(ci_passed=("success", "https://run", "passed")),
+            0,
+            Plan(state=ForkState.GREEN, attention=["seen"]),
+            id="over-budget-leaves-a-success",
+        ),
+        *(
+            pytest.param(
+                _flip_to_rebase_plan(state=state), 0, _flip_to_rebase_plan(state=state), id=state.value
+            )
+            for state in (ForkState.GATE_BYPASSED, ForkState.GATE_MODIFIED, ForkState.CLOSED)
+        ),
+    ],
+)
+def test_limit_plan(plan, budget, expected):
+    assert limit_plan(plan, budget) == expected
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.MAX_PLAN_WRITES_PER_RUN", 8)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.JobStatusReporter", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+def test_run_reconcile_leaves_changes_past_the_plan_budget_for_the_next_run(
+    mock_classify, mock_reporter, client, tmp_path
+):
+    mock_classify.side_effect = lambda *args, **kwargs: _flip_to_rebase_plan()
+    mock_reporter.return_value.report.return_value = None
+    mock_reporter.return_value.deferred = []
+    mock_reporter.return_value.delayed = []
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(*(_pr_node(n, headRepository={"nameWithOwner": "someone/airflow"}) for n in (1, 2))),
+        _search_result(),
+        {"pr0": {"object": None}, "pr1": {"object": None}},
+    ]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+    client.rest_get.return_value = {"state": "active"}
+
+    run_reconcile(
+        client,
+        CONFIG,
+        now=NOW,
+        run_url="https://run",
+        output_file=tmp_path / "s.json",
+        workflows_dir=tmp_path,
+    )
+
+    client.add_labels.assert_called_once_with(1, ["fork ci required"])
+    assert [(c.args[0], c.kwargs.get("context")) for c in client.set_status.call_args_list] == [
+        (1, None),
+        (1, "CI passed"),
+        (2, "CI passed"),
+    ]
 
 
 def test_count_jobs():

@@ -28,7 +28,7 @@ import json
 import re
 import subprocess
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Sequence
 from typing import Any
 from urllib.parse import quote
@@ -52,6 +52,12 @@ SERVER_ERROR_WAIT_SECONDS = 10
 # tried once the previous one keeps failing with server errors.
 JOB_PAGE_SIZES = (100, 30, 15, 5)
 JOB_PAGE_SIZE_SERVER_ERROR_ATTEMPTS = 2
+# GitHub allows 80 content-creating requests a minute for the `GITHUB_TOKEN` of a repository, shared by
+# all its workflows, and answers a burst past it with secondary rate limits that last longer than the
+# burst. Writes past this many in the last minute wait instead, so a run writing to hundreds of pull
+# requests at once spreads its writes over several minutes.
+MAX_MUTATIONS_PER_MINUTE = 60
+MUTATION_WINDOW_SECONDS = 60.0
 # A hung `gh` would otherwise hold the job until its timeout-minutes.
 GH_TIMEOUT_SECONDS = 120
 
@@ -67,6 +73,23 @@ class GitHubClient:
         self.calls: Counter[str] = Counter()
         # Calls GitHub answered with a rate limit, each retried or given up on.
         self.rate_limited = 0
+        # When the mutations of the last minute were made, oldest first.
+        self._mutation_times: deque[float] = deque()
+
+    def _pace_mutation(self) -> None:
+        """Wait until a mutation keeps the last minute within ``MAX_MUTATIONS_PER_MINUTE``."""
+        while True:
+            now = time.monotonic()
+            while self._mutation_times and now - self._mutation_times[0] >= MUTATION_WINDOW_SECONDS:
+                self._mutation_times.popleft()
+            if len(self._mutation_times) < MAX_MUTATIONS_PER_MINUTE:
+                self._mutation_times.append(now)
+                return
+            wait = MUTATION_WINDOW_SECONDS - (now - self._mutation_times[0])
+            console_print(
+                f"[info]{MAX_MUTATIONS_PER_MINUTE} writes in the last minute, waiting {wait:.0f}s[/]"
+            )
+            time.sleep(wait)
 
     def _gh(
         self,
@@ -220,6 +243,7 @@ class GitHubClient:
             console_print(f"[info][dry-run] {description}[/]")
             return
         console_print(f"[info]{description}[/]")
+        self._pace_mutation()
         self._gh(args, body, "mutation", retry_server_errors=retry_server_errors)
 
     def add_labels(self, pr: int, labels: Sequence[str]) -> None:

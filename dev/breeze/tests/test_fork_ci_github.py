@@ -22,7 +22,7 @@ from unittest import mock
 
 import pytest
 
-from airflow_breeze.utils.fork_ci_github import GitHubClient, GitHubError
+from airflow_breeze.utils.fork_ci_github import MAX_MUTATIONS_PER_MINUTE, GitHubClient, GitHubError
 
 
 def _completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
@@ -308,3 +308,35 @@ def test_does_not_shrink_run_job_pages_for_errors_other_than_server_errors(mock_
     with pytest.raises(GitHubError, match="HTTP 404"):
         GitHubClient().get_run_jobs("someone/airflow", 7)
     mock_run.assert_called_once()
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_github.time", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_github.subprocess.run", autospec=True)
+def test_paces_writes_to_the_per_minute_limit(mock_run, mock_time):
+    clock = [1000.0]
+    mock_time.monotonic.side_effect = lambda: clock[0]
+    mock_time.sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    mock_run.return_value = _completed(0)
+    client = GitHubClient()
+
+    for number in range(MAX_MUTATIONS_PER_MINUTE):
+        client.add_labels(number, ["x"])
+        clock[0] += 0.5
+    assert mock_time.sleep.call_count == 0
+
+    client.add_labels(0, ["x"])
+
+    mock_time.sleep.assert_called_once_with(pytest.approx(60 - 0.5 * MAX_MUTATIONS_PER_MINUTE))
+    assert mock_run.call_count == MAX_MUTATIONS_PER_MINUTE + 1
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_github.time", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_github.subprocess.run", autospec=True)
+def test_dry_run_writes_are_not_paced(mock_run, mock_time):
+    client = GitHubClient(dry_run=True)
+
+    for number in range(MAX_MUTATIONS_PER_MINUTE + 1):
+        client.add_labels(number, ["x"])
+
+    mock_time.sleep.assert_not_called()
+    mock_run.assert_not_called()
