@@ -34,7 +34,7 @@ import kubernetes
 import pytest
 import pytest_asyncio
 import yaml
-from aiohttp import ClientPayloadError, ClientResponse, ServerDisconnectedError
+from aiohttp import ClientPayloadError, ClientResponse, ServerDisconnectedError, StreamReader
 from kubernetes.client import (
     V1Deployment,
     V1DeploymentSpec,
@@ -1746,7 +1746,7 @@ class TestAsyncKubernetesHook:
 
     def _watch_returning(self, mock_watch_class, streams):
         mock_watch = mock.Mock(spec=["stream", "stop"])
-        mock_watch.stream = mock.Mock(side_effect=streams)
+        mock_watch.stream.side_effect = streams
         mock_watch_class.return_value = mock_watch
         return mock_watch
 
@@ -1760,9 +1760,9 @@ class TestAsyncKubernetesHook:
             pytest.param(TimeoutError("read timeout"), id="half_open_connection"),
         ],
     )
-    @mock.patch(HOOK_MODULE + ".asyncio.sleep", new_callable=mock.AsyncMock)
-    @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"))
-    @mock.patch("kubernetes_asyncio.watch.Watch")
+    @mock.patch(HOOK_MODULE + ".asyncio.sleep", autospec=True)
+    @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"), autospec=True)
+    @mock.patch("kubernetes_asyncio.watch.Watch", autospec=True)
     async def test_async_watch_pod_events_reconnects_on_transient_error(
         self, mock_watch_class, mock_get_pod, mock_sleep, exception, kube_config_loader
     ):
@@ -1802,9 +1802,9 @@ class TestAsyncKubernetesHook:
         assert mock_watch.stream.call_args_list[1].kwargs["resource_version"] == "99"
 
     @pytest.mark.asyncio
-    @mock.patch(HOOK_MODULE + ".asyncio.sleep", new_callable=mock.AsyncMock)
-    @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"))
-    @mock.patch("kubernetes_asyncio.watch.Watch")
+    @mock.patch(HOOK_MODULE + ".asyncio.sleep", autospec=True)
+    @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"), autospec=True)
+    @mock.patch("kubernetes_asyncio.watch.Watch", autospec=True)
     async def test_async_watch_pod_events_gives_up_after_retry_budget(
         self, mock_watch_class, mock_get_pod, mock_sleep, kube_config_loader
     ):
@@ -1844,9 +1844,9 @@ class TestAsyncKubernetesHook:
             pytest.param("clean_end", id="stream_ended_without_events"),
         ],
     )
-    @mock.patch(HOOK_MODULE + ".asyncio.sleep", new_callable=mock.AsyncMock)
-    @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"))
-    @mock.patch("kubernetes_asyncio.watch.Watch")
+    @mock.patch(HOOK_MODULE + ".asyncio.sleep", autospec=True)
+    @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"), autospec=True)
+    @mock.patch("kubernetes_asyncio.watch.Watch", autospec=True)
     async def test_async_watch_pod_events_resets_retry_budget_when_connection_works(
         self, mock_watch_class, mock_get_pod, mock_sleep, proof_of_connection, kube_config_loader
     ):
@@ -1894,14 +1894,14 @@ class TestAsyncKubernetesHook:
         response.status = status
         response.reason = "reason"
         response.headers = headers or {}
-        response.read = mock.AsyncMock(return_value=body)
+        response.read.return_value = body
         response.content = mock.Mock(spec=["readline"])
-        response.content.readline = mock.AsyncMock(side_effect=[body, b""])
+        response.content.readline = mock.AsyncMock(spec=StreamReader.readline, side_effect=[body, b""])
         return response
 
     @pytest.mark.asyncio
-    @mock.patch(HOOK_MODULE + ".asyncio.sleep", new_callable=mock.AsyncMock)
-    @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"))
+    @mock.patch(HOOK_MODULE + ".asyncio.sleep", autospec=True)
+    @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"), autospec=True)
     @mock.patch.object(async_client.CoreV1Api, "list_namespaced_event", autospec=True)
     async def test_async_watch_pod_events_waits_as_long_as_retry_after_asks(
         self, mock_list_namespaced_event, mock_get_pod, mock_sleep, kube_config_loader
@@ -1914,7 +1914,8 @@ class TestAsyncKubernetesHook:
         # The 404 ends the watch after the one reconnect.
         throttled = self._watch_response(429, {"Retry-After": "7"})
         mock_list_namespaced_event.side_effect = mock.AsyncMock(
-            side_effect=[throttled, self._watch_response(404)]
+            spec=async_client.CoreV1Api.list_namespaced_event,
+            side_effect=[throttled, self._watch_response(404)],
         )
 
         hook = AsyncKubernetesHook(
@@ -1935,7 +1936,10 @@ class TestAsyncKubernetesHook:
     async def test_raise_for_watch_status_passes_a_successful_response_through(self):
         response = self._watch_response(200)
 
-        result = await _raise_for_watch_status(mock.AsyncMock(return_value=response))(namespace=NAMESPACE)
+        async def list_events(**_):
+            return response
+
+        result = await _raise_for_watch_status(list_events)(namespace=NAMESPACE)
 
         assert result is response
         response.read.assert_not_awaited()
@@ -1952,9 +1956,9 @@ class TestAsyncKubernetesHook:
             await watch.close()
 
     @pytest.mark.asyncio
-    @mock.patch(HOOK_MODULE + ".asyncio.sleep", new_callable=mock.AsyncMock)
-    @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"))
-    @mock.patch("kubernetes_asyncio.watch.Watch")
+    @mock.patch(HOOK_MODULE + ".asyncio.sleep", autospec=True)
+    @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"), autospec=True)
+    @mock.patch("kubernetes_asyncio.watch.Watch", autospec=True)
     async def test_async_watch_pod_events_does_not_retry_failed_pod_read(
         self, mock_watch_class, mock_get_pod, mock_sleep, kube_config_loader
     ):
@@ -1979,9 +1983,9 @@ class TestAsyncKubernetesHook:
         mock_sleep.assert_not_awaited()
 
     @pytest.mark.asyncio
-    @mock.patch(HOOK_MODULE + ".asyncio.sleep", new_callable=mock.AsyncMock)
-    @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"))
-    @mock.patch("kubernetes_asyncio.watch.Watch")
+    @mock.patch(HOOK_MODULE + ".asyncio.sleep", autospec=True)
+    @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"), autospec=True)
+    @mock.patch("kubernetes_asyncio.watch.Watch", autospec=True)
     async def test_async_watch_pod_events_does_not_retry_non_transient_status(
         self, mock_watch_class, mock_get_pod, mock_sleep, kube_config_loader
     ):
