@@ -111,7 +111,7 @@ class BulkVariableService(BulkService[VariableBody]):
     def handle_bulk_create(self, action: BulkCreateAction, results: BulkActionResponse) -> None:
         """Bulk create variables."""
         to_create_keys = {variable.key for variable in action.entities}
-        _, matched_keys, not_found_keys = self.categorize_keys(to_create_keys)
+        existing_variables_dict, matched_keys, not_found_keys = self.categorize_keys(to_create_keys)
 
         try:
             if action.action_on_existence == BulkActionOnExistence.FAIL and matched_keys:
@@ -134,6 +134,10 @@ class BulkVariableService(BulkService[VariableBody]):
                         team_name=variable.team_name,
                         session=self.session,
                     )
+                    if variable.key in existing_variables_dict:
+                        existing_var = existing_variables_dict[variable.key]
+                        if existing_var.team_name != variable.team_name:
+                            existing_var.team_name = variable.team_name
                     results.success.append(variable.key)
 
         except HTTPException as e:

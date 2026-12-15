@@ -1830,3 +1830,44 @@ class TestBulkVariables(TestVariableEndpoint):
         created = session.scalar(select(Variable).where(Variable.key == "bulk_team_var"))
         assert created is not None
         assert created.team_name == team.name
+
+    def test_bulk_create_overwrite_updates_team_name(self, session):
+        """Bulk create with overwrite updates team_name on an existing variable."""
+        team_a = Team(name="bulk_team_a")
+        team_b = Team(name="bulk_team_b")
+        session.add_all([team_a, team_b])
+        session.flush()
+        Variable.set(key="bulk_overwrite_var", value="v1", team_name=team_a.name, session=session)
+        session.commit()
+
+        request = BulkBody[VariableBody].model_validate(
+            {
+                "actions": [
+                    {
+                        "action": "create",
+                        "entities": [
+                            {
+                                "key": "bulk_overwrite_var",
+                                "value": "v2",
+                                "description": "Moved to team B",
+                                "team_name": team_b.name,
+                            }
+                        ],
+                        "action_on_existence": "overwrite",
+                    }
+                ]
+            }
+        )
+        service = BulkVariableService(session=session, request=request)
+        response = service.handle_request()
+        session.commit()
+
+        assert response.create is not None
+        assert response.create.success == ["bulk_overwrite_var"]
+        assert response.create.errors == []
+
+        session.expire_all()
+        updated = session.scalar(select(Variable).where(Variable.key == "bulk_overwrite_var"))
+        assert updated is not None
+        assert updated.val == "v2"
+        assert updated.team_name == team_b.name
