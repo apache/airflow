@@ -2087,6 +2087,29 @@
       "title": "ErrorType",
       "type": "string"
     },
+    "EvaluateRetryPolicy": {
+      "description": "Ask a Python retry policy what to do with a failed task. The reply is ``RetryDecisionResult``.\n\nThe supervisor masks secrets in the error before the policy sees it.",
+      "properties": {
+        "type": {
+          "const": "EvaluateRetryPolicy",
+          "default": "EvaluateRetryPolicy",
+          "title": "Type",
+          "type": "string"
+        },
+        "error": {
+          "$ref": "#/$defs/LangSdkError"
+        },
+        "ref": {
+          "$ref": "#/$defs/PythonRetryPolicyRef"
+        }
+      },
+      "required": [
+        "error",
+        "ref"
+      ],
+      "title": "EvaluateRetryPolicy",
+      "type": "object"
+    },
     "ExternalClearTargetPayload": {
       "additionalProperties": false,
       "description": "A task in another Dag that clearing the reporting task also clears, as resolved when it ran.",
@@ -3561,6 +3584,52 @@
       "title": "KwargsArgBinding",
       "type": "object"
     },
+    "LangSdkError": {
+      "description": "An error a Lang SDK runtime caught, as much of it as a Python retry policy may see.",
+      "properties": {
+        "language": {
+          "enum": [
+            "typescript",
+            "go",
+            "java"
+          ],
+          "title": "Language",
+          "type": "string"
+        },
+        "error_types": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Error Types",
+          "type": "array"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "stack": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stack"
+        }
+      },
+      "required": [
+        "language",
+        "error_types",
+        "message"
+      ],
+      "title": "LangSdkError",
+      "type": "object"
+    },
     "LazyDeserializedDAG": {
       "description": "Lazily build information from the serialized DAG structure.\n\nAn object that will present \"enough\" of the DAG like interface to update DAG db models etc, without having\nto deserialize the full DAG and Task hierarchy.",
       "properties": {
@@ -3943,6 +4012,28 @@
       "title": "PutVariable",
       "type": "object"
     },
+    "PythonRetryPolicyRef": {
+      "description": "A Python retry policy the Dag names by import path.",
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "kwargs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "default": {},
+          "title": "Kwargs",
+          "type": "object"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "PythonRetryPolicyRef",
+      "type": "object"
+    },
     "RescheduleTask": {
       "additionalProperties": false,
       "description": "Update a task instance state to reschedule/up_for_reschedule.",
@@ -4097,6 +4188,87 @@
         "kind"
       ],
       "title": "ResolvedLiteralArgBinding",
+      "type": "object"
+    },
+    "RetryAction": {
+      "description": "What should happen after a failure.",
+      "enum": [
+        "retry",
+        "fail",
+        "default",
+        "reschedule"
+      ],
+      "title": "RetryAction",
+      "type": "string"
+    },
+    "RetryDecisionResult": {
+      "description": "The supervisor's reply to ``EvaluateRetryPolicy``: what to do with the failed task.\n\nIt checks the reschedule bounds as ``RetryDecision`` does, and is stricter about the delay: a delay is only\nfor ``retry`` and ``reschedule``, and has to be finite and at least 0.",
+      "properties": {
+        "type": {
+          "const": "RetryDecisionResult",
+          "default": "RetryDecisionResult",
+          "title": "Type",
+          "type": "string"
+        },
+        "action": {
+          "$ref": "#/$defs/RetryAction"
+        },
+        "retry_delay_seconds": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry Delay Seconds"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "max_reschedules": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Reschedules"
+        },
+        "reschedule_timeout_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reschedule Timeout Seconds"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "RetryDecisionResult",
       "type": "object"
     },
     "RetryTask": {

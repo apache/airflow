@@ -31,6 +31,9 @@ New bodies in this version:
 - ``ArgBindingsResult``: the supervisor's reply to ``ResolveArgBindings``, with the resolved arguments.
 - ``ArgBindingsFailed``: the supervisor's reply to ``ResolveArgBindings`` when they cannot be resolved,
   with how to end the task.
+- ``EvaluateRetryPolicy``: a runtime sends the error of a failed task and a Python retry policy reference to
+  have the policy evaluated.
+- ``RetryDecisionResult``: the supervisor's reply to ``EvaluateRetryPolicy``, with what to do with the task.
 """
 
 from __future__ import annotations

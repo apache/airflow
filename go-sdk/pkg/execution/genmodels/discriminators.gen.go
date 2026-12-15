@@ -53,6 +53,7 @@ const (
 	TypeDeleteXCom                  = "DeleteXCom"
 	TypeEmailRequest                = "EmailRequest"
 	TypeErrorResponse               = "ErrorResponse"
+	TypeEvaluateRetryPolicy         = "EvaluateRetryPolicy"
 	TypeGetAssetByName              = "GetAssetByName"
 	TypeGetAssetByURI               = "GetAssetByUri"
 	TypeGetAssetEventByAsset        = "GetAssetEventByAsset"
@@ -92,6 +93,7 @@ const (
 	TypeRescheduleTask              = "RescheduleTask"
 	TypeResendLoggingFD             = "ResendLoggingFD"
 	TypeResolveArgBindings          = "ResolveArgBindings"
+	TypeRetryDecisionResult         = "RetryDecisionResult"
 	TypeRetryTask                   = "RetryTask"
 	TypeSentFDs                     = "SentFDs"
 	TypeSetAssetStateStoreByName    = "SetAssetStateStoreByName"
@@ -216,6 +218,9 @@ func EnsureType(m any) any {
 	case ErrorResponse:
 		b.Type = TypeErrorResponse
 		return b
+	case EvaluateRetryPolicy:
+		b.Type = TypeEvaluateRetryPolicy
+		return b
 	case GetAssetByName:
 		b.Type = TypeGetAssetByName
 		return b
@@ -332,6 +337,9 @@ func EnsureType(m any) any {
 		return b
 	case ResolveArgBindings:
 		b.Type = TypeResolveArgBindings
+		return b
+	case RetryDecisionResult:
+		b.Type = TypeRetryDecisionResult
 		return b
 	case RetryTask:
 		b.Type = TypeRetryTask
