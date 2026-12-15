@@ -1411,7 +1411,7 @@ class TestPostgresHookBulkTableName:
     @pytest.mark.parametrize(("method", "suffix"), [("bulk_load", "FROM STDIN"), ("bulk_dump", "TO STDOUT")])
     def test_table_name_in_copy_statement(self, table, expected, method, suffix):
         hook = PostgresHook()
-        with mock.patch.object(hook, "copy_expert") as copy_expert:
+        with mock.patch.object(hook, "copy_expert", autospec=True) as copy_expert:
             getattr(hook, method)(table, "/tmp/file")
         copy_expert.assert_called_once_with(f"COPY {expected} {suffix}", "/tmp/file")
 
@@ -1428,7 +1428,7 @@ class TestPostgresHookBulkTableName:
     @pytest.mark.parametrize(("method", "suffix"), [("bulk_load", "FROM STDIN"), ("bulk_dump", "TO STDOUT")])
     def test_table_with_column_list_in_copy_statement(self, table, expected, method, suffix):
         hook = PostgresHook()
-        with mock.patch.object(hook, "copy_expert") as copy_expert:
+        with mock.patch.object(hook, "copy_expert", autospec=True) as copy_expert:
             getattr(hook, method)(table, "/tmp/file")
         copy_expert.assert_called_once_with(f"COPY {expected} {suffix}", "/tmp/file")
 
@@ -1442,7 +1442,7 @@ class TestPostgresHookBulkTableName:
     )
     def test_bulk_dump_accepts_query(self, query):
         hook = PostgresHook()
-        with mock.patch.object(hook, "copy_expert") as copy_expert:
+        with mock.patch.object(hook, "copy_expert", autospec=True) as copy_expert:
             hook.bulk_dump(query, "/tmp/file")
         copy_expert.assert_called_once_with(f"COPY {query} TO STDOUT", "/tmp/file")
 
@@ -1459,7 +1459,7 @@ class TestPostgresHookBulkTableName:
     )
     def test_bulk_dump_does_not_pass_other_values_as_query(self, value):
         hook = PostgresHook()
-        with mock.patch.object(hook, "copy_expert") as copy_expert:
+        with mock.patch.object(hook, "copy_expert", autospec=True) as copy_expert:
             try:
                 hook.bulk_dump(value, "/tmp/file")
             except ValueError:
@@ -1470,7 +1470,7 @@ class TestPostgresHookBulkTableName:
 
     def test_bulk_load_does_not_accept_query(self):
         hook = PostgresHook()
-        with mock.patch.object(hook, "copy_expert") as copy_expert:
+        with mock.patch.object(hook, "copy_expert", autospec=True) as copy_expert:
             hook.bulk_load("(SELECT * FROM t)", "/tmp/file")
         copy_expert.assert_called_once_with('COPY "(SELECT * FROM t)" FROM STDIN', "/tmp/file")
 
@@ -1481,7 +1481,7 @@ class TestPostgresHookBulkTableName:
     @pytest.mark.parametrize("method", ["bulk_load", "bulk_dump"])
     def test_invalid_table_name_rejected(self, table, method):
         hook = PostgresHook()
-        with mock.patch.object(hook, "copy_expert") as copy_expert:
+        with mock.patch.object(hook, "copy_expert", autospec=True) as copy_expert:
             with pytest.raises(ValueError, match="Invalid table name"):
                 getattr(hook, method)(table, "/tmp/file")
         copy_expert.assert_not_called()
