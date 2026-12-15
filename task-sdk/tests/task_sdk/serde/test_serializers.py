@@ -151,6 +151,18 @@ class TestSerializers:
         if tz_input in ["EDT", "CDT", "MDT", "PDT"]:
             assert deserialize(serialize(deserialized_dt)) == deserialized_dt
 
+    @pytest.mark.parametrize(
+        ("classname", "value"),
+        [
+            pytest.param("uuid.UUID", "12345678-1234-5678-1234-567812345678", id="uuid"),
+            pytest.param("datetime.datetime", {"timestamp": 1657505443.0, "tz": None}, id="datetime"),
+            pytest.param("datetime.timedelta", 60.0, id="timedelta"),
+        ],
+    )
+    def test_deserialize_rejects_newer_version(self, classname, value):
+        with pytest.raises(TypeError, match=rf"serialized 999 of {classname} > \d+"):
+            deserialize({CLASSNAME: classname, VERSION: 999, DATA: value})
+
     def test_deserialize_legacy_datetime_bare_timestamp(self):
         """Legacy BaseSerialization stored datetimes as ``{"__type": "datetime", "__var": <utc ts>}``.
 
