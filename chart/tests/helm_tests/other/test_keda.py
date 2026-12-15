@@ -378,8 +378,13 @@ class TestKeda:
             "key": "kedaConnection",
         }
         secret_data = jmespath.search("data", metadata_connection_secret)
-        assert "@db:5432/postgres" in b64decode(secret_data["kedaConnection"]).decode()
-        assert "@release-name-pgbouncer" in b64decode(secret_data["connection"]).decode()
+        assert b64decode(secret_data["kedaConnection"]).decode() == (
+            "postgresql://postgres:postgres@db:5432/postgres?sslmode=disable"
+        )
+        assert b64decode(secret_data["connection"]).decode() == (
+            "postgresql://postgres:postgres@release-name-pgbouncer.default:6543/release-name-metadata"
+            "?sslmode=disable"
+        )
 
     def test_named_worker_keda_db_connection_mysql(self):
         docs = render_chart(
@@ -412,7 +417,7 @@ class TestKeda:
             "key": "kedaConnection",
         }
         secret_data = jmespath.search("data", metadata_connection_secret)
-        assert "@tcp(db:3306)/postgres" in b64decode(secret_data["kedaConnection"]).decode()
+        assert b64decode(secret_data["kedaConnection"]).decode() == "postgres:postgres@tcp(db:3306)/postgres"
 
     def test_keda_authentication_ref_not_set_by_default(self):
         docs = render_chart(
