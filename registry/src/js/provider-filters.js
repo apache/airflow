@@ -32,6 +32,7 @@
   let currentCategory = 'all';
   let currentSearch = '';
   let debounceTimer;
+  const trackSearch = window.createRegistrySearchTracker('registry-providers');
 
   // Kept in sync by hand with normalize() in search.js and
   // src/_data/providerKeywordMatch.js (this file and search.js are browser
@@ -96,6 +97,7 @@
     }
 
     updateURL();
+    return visibleCount;
   }
 
   function updateURL() {
@@ -135,7 +137,10 @@
   searchInput.addEventListener('input', (e) => {
     currentSearch = e.target.value.trim();
     clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(filterProviders, 200);
+    debounceTimer = setTimeout(() => {
+      const visibleCount = filterProviders();
+      trackSearch(currentSearch, visibleCount);
+    }, 200);
   });
 
   lifecycleButtons.forEach(btn => {
