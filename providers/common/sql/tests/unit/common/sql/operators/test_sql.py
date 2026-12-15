@@ -964,6 +964,7 @@ class TestIntervalCheckOperator:
         with pytest.raises(AirflowException, match="The following tests have failed"):
             operator.execute(context={})
         assert operator.check_results[0].success is False
+        assert operator.check_results[0].actual == "NULL"
 
     @mock.patch.object(SQLIntervalCheckOperator, "get_db_hook")
     def test_execute_min_max(self, mock_get_db_hook):
