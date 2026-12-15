@@ -41,8 +41,8 @@ worker crashes and the task is retried, the operator checks that run first:
   worker or deferred when ``deferrable=True``
 * in one of ``allowed_states``, or in any state with ``wait_for_completion=False``: succeeds without
   triggering again
-* in one of ``failed_states``, with ``wait_for_completion=True``: triggers a new run
-* never created, because the crash came between the save and the trigger: triggers a run with the saved id
+* in one of ``failed_states`` with ``wait_for_completion=True``, or never created because the crash came
+  between the save and the trigger: triggers a new run
 
 Clearing a task can keep the stored run id. On Airflow 3.3 every clear keeps it. On 3.4 only clearing
 task instances through the UI or REST API discards it. When the id is kept and that run already

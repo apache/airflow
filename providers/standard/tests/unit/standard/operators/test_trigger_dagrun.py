@@ -756,14 +756,14 @@ class TestDagRunOperatorDurable:
         assert store["trigger_run_id"] == self.STORED_RUN_ID
         ti.xcom_push.assert_any_call(key="trigger_run_id", value=self.STORED_RUN_ID)
 
-    def test_retry_triggers_stored_run_id_when_run_was_never_created(self):
+    def test_retry_triggers_new_run_when_stored_run_was_never_created(self):
         context, store, ti = self._context(self.STORED_RUN_ID, exists=False)
 
         with pytest.raises(DagRunTriggerException) as exc_info:
             self._operator(wait_for_completion=True).execute(context=context)
 
-        assert exc_info.value.dag_run_id == self.STORED_RUN_ID
-        assert store["trigger_run_id"] == self.STORED_RUN_ID
+        assert exc_info.value.dag_run_id != self.STORED_RUN_ID
+        assert store["trigger_run_id"] == exc_info.value.dag_run_id
         ti.get_dagrun_state.assert_not_called()
 
     def test_not_durable_ignores_task_state_store(self):

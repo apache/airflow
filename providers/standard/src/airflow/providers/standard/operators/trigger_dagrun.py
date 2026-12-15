@@ -321,8 +321,7 @@ class TriggerDagRunOperator(ResumableJobMixin, BaseOperator):
         Reconnect to the Dag run an earlier try triggered.
 
         Return True when that run settles the task. Otherwise store the run ID about to be triggered,
-        before it is triggered, and return False. If an earlier try stored an ID but died before the
-        run existed, trigger that same ID.
+        before it is triggered, and return False.
         """
         decision = self.get_resume_decision(context)
         stored_run_id = cast("str | None", decision.external_id)
@@ -333,10 +332,6 @@ class TriggerDagRunOperator(ResumableJobMixin, BaseOperator):
             if decision.action == "reconnect":
                 self.poll_until_complete(stored_run_id, context)
             return True
-        if stored_run_id and not self._dag_run_exists(stored_run_id, context):
-            self.log.info("Dag run %s was stored but never created, triggering it now", stored_run_id)
-            self.trigger_run_id = stored_run_id
-            return False
         self.persist_job_id(context, self.trigger_run_id)
         return False
 
@@ -344,13 +339,11 @@ class TriggerDagRunOperator(ResumableJobMixin, BaseOperator):
         raise NotImplementedError("TriggerDagRunOperator triggers through DagRunTriggerException")
 
     def get_job_status(self, external_id: JsonValue, context: Context) -> str:
+        ti = context["ti"]
         run_id = cast("str", external_id)
-        if not self._dag_run_exists(run_id, context):
+        if not ti.get_dr_count(dag_id=self.trigger_dag_id, run_ids=[run_id]):
             return _DAG_RUN_NOT_FOUND
-        return context["ti"].get_dagrun_state(dag_id=self.trigger_dag_id, run_id=run_id)
-
-    def _dag_run_exists(self, run_id: str, context: Context) -> bool:
-        return bool(context["ti"].get_dr_count(dag_id=self.trigger_dag_id, run_ids=[run_id]))
+        return ti.get_dagrun_state(dag_id=self.trigger_dag_id, run_id=run_id)
 
     def is_job_active(self, status: str) -> bool:
         finished = (_DAG_RUN_NOT_FOUND, *self.allowed_states, *self.failed_states)
