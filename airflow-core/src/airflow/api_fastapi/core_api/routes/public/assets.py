@@ -80,6 +80,7 @@ from airflow.api_fastapi.core_api.security import (
     ReadableAssetEventsFilterDep,
     ReadableAssetsFilterDep,
     ReadableDagsFilterDep,
+    in_filter,
     requires_access_asset,
     requires_access_asset_alias,
     requires_access_dag,
@@ -133,7 +134,7 @@ def _generate_queued_event_where_clause(
     if before is not None:
         where_clause.append(model.created_at < before)
     if permitted_dag_ids is not None:
-        where_clause.append(model.target_dag_id.in_(permitted_dag_ids))
+        where_clause.append(in_filter(model.target_dag_id, permitted_dag_ids))
     return where_clause
 
 

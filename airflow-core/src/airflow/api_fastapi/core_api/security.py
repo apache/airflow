@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import posixpath
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterable
 from contextlib import suppress
 from typing import TYPE_CHECKING, Annotated, Any, Literal, ParamSpec, cast
 from urllib.parse import ParseResult, unquote, urljoin, urlparse
@@ -27,8 +27,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, OAuth2Pas
 from itsdangerous import BadSignature, URLSafeSerializer
 from jwt import ExpiredSignatureError, InvalidTokenError
 from pydantic import NonNegativeInt, TypeAdapter, ValidationError
-from sqlalchemy import and_, exists, false, or_, select
+from sqlalchemy import Boolean, Integer, String, and_, any_, bindparam, exists, false, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session, defer, joinedload, selectinload
+from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.sqltypes import NullType
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import cookie_parser
 
@@ -89,6 +93,7 @@ from airflow.utils.session import create_session_async
 
 if TYPE_CHECKING:
     from sqlalchemy.sql import Select
+    from sqlalchemy.sql.compiler import SQLCompiler
 
     from airflow.api_fastapi.auth.managers.base_auth_manager import ResourceMethod
 
@@ -350,26 +355,68 @@ def requires_access_dag_from_file_token(
     return inner
 
 
+class _InFilter(ColumnElement[bool]):
+    """
+    Dialect-aware membership predicate equivalent to ``column.in_(values)``.
+
+    On PostgreSQL, binds ``values`` as a single ``ARRAY`` parameter via ``= ANY(...)``
+    so filtering on more than 65,535 authorized DAGs or assets does not exceed the
+    PostgreSQL extended-query bind-parameter limit. On other dialects, compiles as a
+    standard ``IN`` clause.
+    """
+
+    type = Boolean()
+    inherit_cache = False
+
+    def __init__(self, column: ColumnElement[Any], values: Iterable[Any]) -> None:
+        self.column = column
+        self.values = list(values)
+
+
+@compiles(_InFilter)
+def _compile_in_filter_default(element: _InFilter, compiler: SQLCompiler, **kw: Any) -> str:
+    if not element.values:
+        return compiler.process(false(), **kw)
+    return compiler.process(element.column.in_(element.values), **kw)
+
+
+@compiles(_InFilter, "postgresql")
+def _compile_in_filter_postgresql(element: _InFilter, compiler: SQLCompiler, **kw: Any) -> str:
+    if not element.values:
+        return compiler.process(false(), **kw)
+    elem_type = element.column.type
+    if isinstance(elem_type, NullType):
+        elem_type = Integer() if isinstance(element.values[0], int) else String()
+    param = bindparam(None, value=element.values, type_=PG_ARRAY(elem_type), unique=True)
+    return compiler.process(element.column == any_(param), **kw)
+
+
+def in_filter(column: ColumnElement[Any], values: Iterable[Any] | None) -> ColumnElement[bool]:
+    """Build a scalable membership filter safe for >65,535 values on PostgreSQL."""
+    if not values:
+        return false()
+    return _InFilter(column, values)
+
+
 class PermittedDagFilter(OrmClause[set[str]]):
     """A parameter that filters the permitted dags for the user."""
 
     def to_orm(self, select: Select) -> Select:
-        # self.value may be None (OrmClause holds Optional), ensure we pass an Iterable to in_
-        return select.where(DagModel.dag_id.in_(self.value or set()))
+        return select.where(in_filter(DagModel.dag_id, self.value))
 
 
 class PermittedDagRunFilter(PermittedDagFilter):
     """A parameter that filters the permitted dag runs for the user."""
 
     def to_orm(self, select: Select) -> Select:
-        return select.where(DagRun.dag_id.in_(self.value or set()))
+        return select.where(in_filter(DagRun.dag_id, self.value))
 
 
 class PermittedDagWarningFilter(PermittedDagFilter):
     """A parameter that filters the permitted dag warnings for the user."""
 
     def to_orm(self, select: Select) -> Select:
-        return select.where(DagWarning.dag_id.in_(self.value or set()))
+        return select.where(in_filter(DagWarning.dag_id, self.value))
 
 
 class PermittedEventLogFilter(PermittedDagFilter):
@@ -380,7 +427,7 @@ class PermittedEventLogFilter(PermittedDagFilter):
         self.include_non_dag_logs = include_non_dag_logs
 
     def to_orm(self, select: Select) -> Select:
-        permitted_dag_logs = Log.dag_id.in_(self.value or set())
+        permitted_dag_logs = in_filter(Log.dag_id, self.value)
         if not self.include_non_dag_logs:
             return select.where(permitted_dag_logs)
         # Event logs not related to a Dag have dag_id as None. They record Connection,
@@ -402,7 +449,7 @@ class PermittedAssetEventFilter(PermittedDagFilter):
         # of the count and pagination too, so their existence does not leak either.
         return select.where(
             or_(
-                AssetEvent.source_dag_id.in_(self.value or set()),
+                in_filter(AssetEvent.source_dag_id, self.value),
                 AssetEvent.source_dag_id.is_(None),
             )
         )
@@ -412,7 +459,7 @@ class PermittedTIFilter(PermittedDagFilter):
     """A parameter that filters the permitted task instances for the user."""
 
     def to_orm(self, select: Select) -> Select:
-        return select.where(TI.dag_id.in_(self.value or set()))
+        return select.where(in_filter(TI.dag_id, self.value))
 
 
 class PermittedXComFilter(PermittedDagFilter):
@@ -423,28 +470,28 @@ class PermittedXComFilter(PermittedDagFilter):
         self.entity = entity
 
     def to_orm(self, select: Select) -> Select:
-        return select.where(self.entity.dag_id.in_(self.value or set()))
+        return select.where(in_filter(self.entity.dag_id, self.value))
 
 
 class PermittedTagFilter(PermittedDagFilter):
     """A parameter that filters the permitted dag tags for the user."""
 
     def to_orm(self, select: Select) -> Select:
-        return select.where(DagTag.dag_id.in_(self.value or set()))
+        return select.where(in_filter(DagTag.dag_id, self.value))
 
 
 class PermittedDagVersionFilter(PermittedDagFilter):
     """A parameter that filters the permitted dag versions for the user."""
 
     def to_orm(self, select: Select) -> Select:
-        return select.where(DagVersion.dag_id.in_(self.value or set()))
+        return select.where(in_filter(DagVersion.dag_id, self.value))
 
 
 class PermittedBackfillFilter(PermittedDagFilter):
     """A parameter that filters the permitted backfills for the user."""
 
     def to_orm(self, select: Select) -> Select:
-        return select.where(Backfill.dag_id.in_(self.value or set()))
+        return select.where(in_filter(Backfill.dag_id, self.value))
 
 
 class PermittedDagBundleFilter(OrmClause[set[str | None]]):
@@ -1258,7 +1305,7 @@ class PermittedAssetFilter(OrmClause[set[int]]):
     """A parameter that filters the permitted assets for the user."""
 
     def to_orm(self, select: Select) -> Select:
-        return select.where(AssetModel.id.in_(self.value or set()))
+        return select.where(in_filter(AssetModel.id, self.value))
 
 
 # Uncorrelated on purpose: a correlated EXISTS would bind to the outer AssetModel join some
@@ -1275,7 +1322,7 @@ class PermittedAssetEventByAssetFilter(PermittedAssetFilter):
         # assets, the same way events with no source Dag do.
         return select.where(
             or_(
-                AssetEvent.asset_id.in_(self.value or set()),
+                in_filter(AssetEvent.asset_id, self.value),
                 AssetEvent.asset_id.not_in(_existing_asset_ids),
             )
         )
@@ -1311,7 +1358,7 @@ ReadableAssetEventsByAssetFilterDep = Annotated[
 
 def _select_triggers_watching(asset_ids: set[int]) -> Select:
     # Uncorrelated, as in Trigger.still_used_expression.
-    return select(AssetWatcherModel.trigger_id).where(AssetWatcherModel.asset_id.in_(asset_ids))
+    return select(AssetWatcherModel.trigger_id).where(in_filter(AssetWatcherModel.asset_id, asset_ids))
 
 
 class PermittedTriggerFilter(OrmClause[None]):
@@ -1345,8 +1392,12 @@ class PermittedTriggerFilter(OrmClause[None]):
         callback_id = Trigger.used_by_ref["callback_id"].as_string()
         return select.where(
             or_(
-                and_(ti_id.is_not(None), Trigger.dag_id.in_(self.task_dag_ids)),
-                and_(ti_id.is_(None), callback_id.is_not(None), Trigger.dag_id.in_(self.callback_dag_ids)),
+                and_(ti_id.is_not(None), in_filter(Trigger.dag_id, self.task_dag_ids)),
+                and_(
+                    ti_id.is_(None),
+                    callback_id.is_not(None),
+                    in_filter(Trigger.dag_id, self.callback_dag_ids),
+                ),
                 and_(
                     ti_id.is_(None),
                     callback_id.is_(None),

@@ -1947,3 +1947,44 @@ def test_permitted_trigger_filter_permits_each_kind_by_its_own_rule(used_by_ref,
     )
 
     assert readable.permits(trigger) is expected
+
+
+class TestInFilterPostgreSQLParamLimit:
+    """Verify authorized DAG/asset filters do not exceed PostgreSQL's 65,535 bind parameter limit."""
+
+    def test_permitted_dag_filter_uses_single_array_param_on_postgresql(self):
+        from sqlalchemy import select as sa_select
+        from sqlalchemy.dialects import postgresql, sqlite
+
+        from airflow.api_fastapi.core_api.security import PermittedAssetEventFilter, PermittedDagFilter
+        from airflow.models.asset import AssetEvent
+        from airflow.models.dag import DagModel
+
+        many_dag_ids = {f"dag_{i}" for i in range(70_000)}
+
+        dag_stmt = PermittedDagFilter(many_dag_ids).to_orm(sa_select(DagModel))
+        pg_dag = dag_stmt.compile(dialect=postgresql.dialect())
+        assert "ANY(" in str(pg_dag).upper()
+        assert len(pg_dag.params) == 1
+        assert len(next(iter(pg_dag.params.values()))) == 70_000
+
+        event_stmt = PermittedAssetEventFilter(many_dag_ids).to_orm(sa_select(AssetEvent))
+        pg_event = event_stmt.compile(dialect=postgresql.dialect())
+        assert "ANY(" in str(pg_event).upper()
+        assert len(pg_event.params) == 1
+
+        small_stmt = PermittedDagFilter({"dag_1", "dag_2"}).to_orm(sa_select(DagModel))
+        sqlite_compiled = small_stmt.compile(dialect=sqlite.dialect())
+        assert " IN (" in str(sqlite_compiled).upper()
+
+    def test_permitted_dag_filter_empty_set_compiles_to_false(self):
+        from sqlalchemy import select as sa_select
+        from sqlalchemy.dialects import postgresql
+
+        from airflow.api_fastapi.core_api.security import PermittedDagFilter
+        from airflow.models.dag import DagModel
+
+        stmt = PermittedDagFilter(set()).to_orm(sa_select(DagModel))
+        pg_compiled = stmt.compile(dialect=postgresql.dialect())
+        assert "false" in str(pg_compiled).lower()
+        assert len(pg_compiled.params) == 0
