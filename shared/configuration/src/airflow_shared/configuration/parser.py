@@ -1193,13 +1193,15 @@ class AirflowConfigParser(ConfigParser):
         if env_var in os.environ:
             value = os.environ[env_var]
             return lambda: expand_env_var(value)
-        if (section, key) not in self.sensitive_config_values:
-            return None
         # alternatively AIRFLOW__{SECTION}__{KEY}_CMD (for a command)
-        if (command := os.environ.get(env_var + "_CMD")) is not None:
+        env_var_cmd = env_var + "_CMD"
+        if env_var_cmd in os.environ and (section, key) in self.sensitive_config_values:
+            command = os.environ[env_var_cmd]
             return lambda: run_command(command, redact=redact)
         # alternatively AIRFLOW__{SECTION}__{KEY}_SECRET (to get from Secrets Backend)
-        if (secrets_path := os.environ.get(env_var + "_SECRET")) is not None:
+        env_var_secret_path = env_var + "_SECRET"
+        if env_var_secret_path in os.environ and (section, key) in self.sensitive_config_values:
+            secrets_path = os.environ[env_var_secret_path]
             return lambda: self._read_secret(secrets_path, redact=redact)
         return None
 

@@ -27,7 +27,7 @@ import textwrap
 from configparser import ConfigParser
 from enum import Enum
 from io import StringIO
-from unittest.mock import patch
+from unittest.mock import create_autospec, patch
 
 import pytest
 
@@ -1347,6 +1347,16 @@ existing_list = one,two,three
             test_conf.load_providers_configuration()
         assert test_conf._use_providers_configuration is True
         assert "configuration_description" not in test_conf.__dict__
+
+    def test_literal_config_skips_provider_discovery_for_env_fallbacks(self):
+        provider_manager = create_autospec(_NoOpProvidersManager)
+        test_conf = AirflowConfigParser(provider_manager_type=provider_manager)
+        test_conf.read_string("[test]\nkey1 = literal")
+
+        # Interpolation and deprecation checks can independently load provider metadata.
+        assert test_conf.get("test", "key1", raw=True, lookup_from_deprecated=False) == "literal"
+        assert get_dynamic_option_reader(test_conf, "test", "key1") is None
+        provider_manager.assert_not_called()
 
     @pytest.mark.parametrize(
         ("env", "cfg", "sensitive", "expected"),
