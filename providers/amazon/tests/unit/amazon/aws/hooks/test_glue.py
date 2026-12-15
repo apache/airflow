@@ -505,7 +505,7 @@ class TestGlueJobHook:
         assert get_state_mock.call_count == 3
         get_state_mock.assert_called_with("job_name", "run_id")
 
-    @mock.patch.object(GlueJobHook, "get_job_state")
+    @mock.patch.object(GlueJobHook, "get_job_state", autospec=True)
     def test_job_completion_returns_stopped_run(self, get_state_mock: MagicMock):
         hook = GlueJobHook(job_poll_interval=0)
         get_state_mock.side_effect = ["RUNNING", "STOPPED"]
