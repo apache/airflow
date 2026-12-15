@@ -98,8 +98,7 @@ class _TriggerTimetable(Timetable):
             start_time_candidates = [self._align_to_prev(coerce_datetime(utcnow()))]
             if last_automated_data_interval is not None:
                 start_time_candidates.append(self._get_next(last_automated_data_interval.end))
-            elif restriction.earliest is None:
-                # Run immediately has no effect if there is restriction on earliest
+            else:
                 start_time_candidates.append(self._calc_first_run())
             if restriction.earliest is not None:
                 start_time_candidates.append(self._align_to_next(restriction.earliest))
@@ -194,7 +193,7 @@ class CronTriggerTimetable(CronMixin, _TriggerTimetable):
         *,
         timezone: str | Timezone | FixedTimezone,
         interval: datetime.timedelta | relativedelta = datetime.timedelta(),
-        run_immediately: bool | datetime.timedelta = False,
+        run_immediately: bool | datetime.timedelta | None = False,
     ) -> None:
         super().__init__(cron, timezone)
         self._interval = interval
@@ -233,6 +232,8 @@ class CronTriggerTimetable(CronMixin, _TriggerTimetable):
         next_run_time = self._align_to_next(now)
         if self._run_immediately is True:  # Check for 'True' exactly because deltas also evaluate to true.
             return past_run_time
+        if self._run_immediately is False:
+            return self._get_next(now)
 
         gap_between_runs = next_run_time - past_run_time
         gap_to_past = now - past_run_time
@@ -261,7 +262,7 @@ class MultipleCronTriggerTimetable(Timetable):
         *crons: str,
         timezone: str | Timezone | FixedTimezone,
         interval: datetime.timedelta | relativedelta = datetime.timedelta(),
-        run_immediately: bool | datetime.timedelta = False,
+        run_immediately: bool | datetime.timedelta | None = False,
     ) -> None:
         if not crons:
             raise ValueError("cron expression required")
@@ -404,7 +405,7 @@ class CronPartitionTimetable(CronTriggerTimetable):
         *,
         timezone: str | Timezone | FixedTimezone,
         run_offset: int | datetime.timedelta | relativedelta | None = None,
-        run_immediately: bool | datetime.timedelta = False,
+        run_immediately: bool | datetime.timedelta | None = False,
         key_format: str = r"%Y-%m-%dT%H:%M:%S",
     ) -> None:
         super().__init__(cron, timezone=timezone, run_immediately=run_immediately)
@@ -566,8 +567,7 @@ class CronPartitionTimetable(CronTriggerTimetable):
             if last_dagrun_info is not None:
                 next_candidate = self._get_next(last_dagrun_info.run_after)
                 start_time_candidates.append(next_candidate)
-            elif restriction.earliest is None:
-                # Run immediately has no effect if there is restriction on earliest
+            else:
                 first_run = self._calc_first_run()
                 start_time_candidates.append(first_run)
             if restriction.earliest is not None:

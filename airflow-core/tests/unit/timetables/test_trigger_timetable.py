@@ -59,7 +59,7 @@ DELTA_FROM_MIDNIGHT = datetime.timedelta(minutes=30, hours=16)
     [
         pytest.param(
             None,
-            YESTERDAY + DELTA_FROM_MIDNIGHT,
+            CURRENT_TIME + DELTA_FROM_MIDNIGHT,
             id="first-run",
         ),
         pytest.param(
@@ -79,11 +79,11 @@ def test_daily_cron_trigger_no_catchup_first_starts_at_next_schedule(
     last_automated_data_interval: DataInterval | None,
     next_start_time: pendulum.DateTime,
 ) -> None:
-    """If ``catchup=False`` and start_date is a day before"""
+    """If ``catchup=False``, ``run_immediately=False`` waits for the next schedule even with start_date."""
     timetable = CronTriggerTimetable(
         "30 16 * * *",
         timezone=utc,
-        run_immediately=False,  # Should have no effect since earliest is not None
+        run_immediately=False,
     )
     next_info = timetable.next_dagrun_info(
         last_automated_data_interval=last_automated_data_interval,
@@ -504,8 +504,11 @@ NEXT = DagRunInfo.exact(pendulum.datetime(year=2024, month=8, day=16, hour=3))
     ("run_immediately", "current_time", "correct_interval"),
     [
         (True, WAY_AFTER, PREVIOUS),
-        (False, JUST_AFTER, PREVIOUS),
+        (False, pendulum.datetime(year=2024, month=8, day=15, hour=3), NEXT),
+        (False, JUST_AFTER, NEXT),
         (False, WAY_AFTER, NEXT),
+        (None, JUST_AFTER, PREVIOUS),
+        (None, WAY_AFTER, NEXT),
         (datetime.timedelta(minutes=10), JUST_AFTER, PREVIOUS),
         (datetime.timedelta(minutes=10), WAY_AFTER, NEXT),
     ],
@@ -516,7 +519,7 @@ def test_run_immediately(catchup, run_immediately, current_time, correct_interva
         timezone=utc,
         run_immediately=run_immediately,
     )
-    with time_machine.travel(current_time):
+    with time_machine.travel(current_time, tick=False):
         next_info = timetable.next_dagrun_info(
             last_automated_data_interval=None,
             restriction=TimeRestriction(earliest=None, latest=None, catchup=catchup),
@@ -529,7 +532,7 @@ def test_run_immediately_fast_dag(catchup):
     timetable = CronTriggerTimetable(
         "*/10 3 * * *",  # Runs every 10 minutes, so falls back to 5 min hardcoded limit on buffer time
         timezone=utc,
-        run_immediately=False,
+        run_immediately=None,
     )
     with time_machine.travel(JUST_AFTER, tick=False):
         next_info = timetable.next_dagrun_info(
@@ -537,6 +540,54 @@ def test_run_immediately_fast_dag(catchup):
             restriction=TimeRestriction(earliest=None, latest=None, catchup=catchup),
         )
         assert next_info == PREVIOUS
+
+
+@pytest.mark.parametrize(
+    ("run_immediately", "earliest", "current_time", "expected"),
+    [
+        pytest.param(
+            False,
+            pendulum.datetime(year=2024, month=8, day=1, hour=0),
+            JUST_AFTER,
+            NEXT,
+            id="false-with-past-start-date-just-after-tick",
+        ),
+        pytest.param(
+            False,
+            pendulum.datetime(year=2024, month=8, day=1, hour=0),
+            pendulum.datetime(year=2024, month=8, day=15, hour=3),
+            NEXT,
+            id="false-with-past-start-date-on-boundary",
+        ),
+        pytest.param(
+            False,
+            pendulum.datetime(year=2024, month=8, day=20, hour=0),
+            JUST_AFTER,
+            DagRunInfo.exact(pendulum.datetime(year=2024, month=8, day=20, hour=3)),
+            id="false-with-future-start-date",
+        ),
+        pytest.param(
+            True,
+            pendulum.datetime(year=2024, month=8, day=1, hour=0),
+            WAY_AFTER,
+            PREVIOUS,
+            id="true-with-past-start-date",
+        ),
+    ],
+)
+def test_run_immediately_with_start_date_no_catchup(run_immediately, earliest, current_time, expected):
+    """``run_immediately=False`` is honored even when ``start_date`` is set and ``catchup=False``."""
+    timetable = CronTriggerTimetable(
+        "0 3 * * *",
+        timezone=utc,
+        run_immediately=run_immediately,
+    )
+    with time_machine.travel(current_time, tick=False):
+        next_info = timetable.next_dagrun_info(
+            last_automated_data_interval=None,
+            restriction=TimeRestriction(earliest=earliest, latest=None, catchup=False),
+        )
+        assert next_info == expected
 
 
 @pytest.mark.parametrize(
