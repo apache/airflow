@@ -203,7 +203,7 @@ def _download_kind_if_needed():
 def _download_kubectl_if_needed():
     import requests
 
-    response = requests.get("https://dl.k8s.io/release/stable.txt")
+    response = requests.get("https://dl.k8s.io/release/stable.txt", timeout=30)
     response.raise_for_status()
     kubectl_version = response.text.strip()
     _download_tool_if_needed(
