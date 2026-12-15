@@ -1294,7 +1294,8 @@ Usage:
  */}}
 {{- define "airflow.configMapOrSecretContentHash" -}}
 {{- $docs := list }}
-{{- range regexSplit "(?m)^---[ \t]*$" (include (print .ctx.Template.BasePath .name) .ctx) -1 }}
+{{- $documentSeparator := "(?m)^---[ \\t]*(?:#.*)?$" -}}
+{{- range regexSplit $documentSeparator (include (print .ctx.Template.BasePath .name) .ctx) -1 }}
 {{- with fromYaml . }}
 {{- $docs = append $docs (dict "name" (dig "metadata" "name" "" .) "data" .data "stringData" .stringData) }}
 {{- end }}

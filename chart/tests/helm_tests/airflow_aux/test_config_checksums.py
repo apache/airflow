@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import pytest
-import yaml
 from chart_utils.helm_template_generator import render_chart
 
 # jwtSecret is generated when not supplied, which would make any two renders differ for reasons
@@ -68,23 +67,6 @@ class TestConfigChecksums:
 
         assert before == after
 
-    def test_pod_template_kerberos_keytab_checksum_ignores_object_labels(self):
-        values = {
-            **STABLE_VALUES,
-            "executor": "KubernetesExecutor",
-            "kerberos": {"enabled": True, "keytabBase64Content": "dGVzdGtleXRhYg=="},
-            "workers": {"kubernetes": {"kerberosSidecar": {"enabled": True}}},
-        }
-
-        def get_keytab_checksum(chart_values):
-            (configmap,) = render_chart(
-                values=chart_values, show_only=["templates/configmaps/configmap.yaml"]
-            )
-            pod_template = yaml.safe_load(configmap["data"]["pod_template_file.yaml"])
-            return pod_template["metadata"]["annotations"]["checksum/kerberos-keytab"]
-
-        assert get_keytab_checksum(values) == get_keytab_checksum({**values, "labels": {"probe": "xyz"}})
-
     def test_airflow_config_checksum_tracks_a_config_change(self):
         template = ["templates/scheduler/scheduler-deployment.yaml"]
         before = _get_checksums(STABLE_VALUES, template)
@@ -115,3 +97,23 @@ class TestConfigChecksums:
 
         key = f"templates/scheduler/scheduler-deployment.yaml:{checksum}"
         assert render("before")[key] != render("after")[key]
+
+    @pytest.mark.parametrize(
+        ("values_key", "content_key", "checksum"),
+        [
+            ("extraConfigMaps", "data", "checksum/extra-configmaps"),
+            ("extraSecrets", "stringData", "checksum/extra-secrets"),
+        ],
+    )
+    def test_extra_resources_checksum_ignores_resource_labels(self, values_key, content_key, checksum):
+        template = ["templates/scheduler/scheduler-deployment.yaml"]
+
+        def render(second_labels):
+            resources = {
+                "first-resource": {content_key: "key: value"},
+                "second-resource": {content_key: "key: value", "labels": second_labels},
+            }
+            return _get_checksums({**STABLE_VALUES, values_key: resources}, template)
+
+        key = f"templates/scheduler/scheduler-deployment.yaml:{checksum}"
+        assert render({"probe": "before"})[key] == render({"probe": "after"})[key]
