@@ -53,7 +53,7 @@ public interface Operator<R> {
 
   default void preExecute(OperatorContext context) throws Exception {}
 
-  default void postExecute(OperatorContext context, R result) throws Exception {}
+  default void postExecute(OperatorContext context) throws Exception {}
 
   default void onKill(OperatorContext context) throws Exception {}
 }
