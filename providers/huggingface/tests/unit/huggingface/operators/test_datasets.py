@@ -38,7 +38,6 @@ from airflow.providers.huggingface.operators.datasets import (
     _publication_marker,
     _save,
 )
-from airflow.sdk.execution_time.context import TaskStateStoreAccessor
 
 from tests_common.test_utils.markers import skip_if_not_installed
 
@@ -716,7 +715,7 @@ def test_load_durable_false_does_not_read_or_write_task_state(tmp_path, monkeypa
             huggingface_conn_id="huggingface_test",
             durable=False,
         )
-        store = MagicMock(spec=TaskStateStoreAccessor)
+        store = MagicMock(spec=["get", "set"])
         context = {"task_state_store": store}
         first = operator.execute(context)
         operator.output_uri = (tmp_path / "second.json").as_uri()
