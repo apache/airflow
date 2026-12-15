@@ -302,6 +302,7 @@ representative examples (file → effect):
 | `core_api/openapi/_private_ui.yaml` (UI-only spec)     | UI compile/lint prek hooks, **no full matrix**                       | matches `UI OpenAPI files`; the UI codegen input must be type-checked, but the public contract is unchanged |
 | `chart/templates/...yaml` (on `main`)                  | `run_helm_tests` (+ PROD image)                                      | matches `HELM_FILES`; Helm tests only on `main` |
 | `task-sdk/.../task_runner.py` or `airflow-core/tests/integration/otel/...` | the `otel` core integration                       | matches `OTEL_FILES`; the otel integration tests assert the span hierarchy task_runner emits |
+| `airflow-core/src/airflow/dag_processing/...`, the `dag_parsing` or `jobs` Execution API routes, `airflow-core/tests/integration/dag_processing/...`, `execution_api/test_dag_processor_client.py` or `docs/security/dag-processor-api/docker-compose.yaml` | the `redis` core integration | matches `DAG_PROCESSOR_API_ISOLATION_FILES`; the Dag processor API isolation tests have no integration marker, so every core integration job runs them, and they import their fixtures from the unit test module. The compose example selects it even though a change to it alone runs no unit tests, except on a component branch |
 | `providers/elasticsearch/pyproject.toml` (+ `uv.lock`) | the `elasticsearch` integration, once per server version             | a provider's `pyproject.toml` / `provider.yaml` runs its owning integration even though no provider unit tests run; versions come from `PROVIDERS_INTEGRATION_SERVER_VERSIONS` |
 | `airflow-core/src/airflow/ui/...tsx` only              | `run_ui_tests`, **no** unit tests                                    | "only new-UI files" short-circuit skips Python unit tests |
 
@@ -552,6 +553,14 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   the tests: the job installs the prek hooks on the host before the sources are hidden. Such a change cannot change their result: a Task SDK change selects all providers,
   but the compatibility tests install the released Task SDK. The other provider test jobs still run.
   Full-test runs and the `upgrade to newer dependencies` case run them as before.
+* The provider branch tip compatibility tests (`Provider branch tip compatibility tests`) run the provider
+  tests from `main` against Airflow built from the tips of the release branches, the code of the next
+  Airflow release. Selective checks pass the latest release in the compatibility matrix; the job lists the
+  `vX-Y-test` branches of the repository and tests those whose `X.Y` is at least the `X.Y` of that release
+  and that have a `constraints-X-Y` branch. A branch tip moves independently of the pull request, so the
+  tests run only on `main`: on canary runs, with the `full tests needed` label, and when
+  `.github/workflows/test-providers-branch-tip.yml` changes. Like `run-openlineage-e2e-compat-tests`, the
+  output ignores `full_tests_needed`.
 * `PROD Image building` is enabled when kubernetes tests are run.
 * `Generate constraints` runs when the PROD image is built, because that build reads the
   `constraints-source-providers` file, or when `generate-pypi-constraints` is on. The PyPI constraints and
@@ -631,10 +640,9 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   suites, enabling them forces `PROD Image building`.
 * `Language SDK XCom backend E2E tests` (the `lang_sdk_xcom_object_storage` mode of the deployed-stack
   tests, which runs the configured `[core] xcom_backend` for TypeScript, Go and Java task XComs, exposed
-  as the `run-lang-sdk-xcom-e2e-tests` output) run when the coordinator-side backend
-  (`task-sdk/src/airflow/sdk/coordinators/_xcom_backend.py`), the Python sidecar that runs it
-  (`task-sdk/src/airflow/sdk/coordinators/_sidecar.py` and `_sidecar_comms.py`), the supervisor code that
-  calls the sidecar (`task-sdk/src/airflow/sdk/coordinators/_subprocess.py`), the base XCom class
+  as the `run-lang-sdk-xcom-e2e-tests` output) run when the Python sidecar package that runs the backend
+  (`task-sdk/src/airflow/sdk/coordinators/_sidecar/`, including its XCom backend job), the supervisor code
+  that calls the sidecar (`task-sdk/src/airflow/sdk/coordinators/_subprocess.py`), the base XCom class
   (`task-sdk/src/airflow/sdk/bases/xcom.py`), the object storage backend
   (`providers/common/io/src/airflow/providers/common/io/xcom/`), or the mode's compose override and suite
   (`airflow-e2e-tests/docker/lang-sdk-xcom-object-storage.yml`,
@@ -659,6 +667,25 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   that do not touch the compat setup also turn on `full_tests_needed`, for example changes to
   environment files or the API spec. So a PR that changes only breeze's e2e command does not run
   the compat tests, and the next `canary` run tests that change.
+* `Airflow CTL compat tests` (the airflowctl integration tests of the current sources run against
+  released Airflow images, one job per entry of the `airflow-ctl-compat-tests-matrix` output) run
+  against the latest patch of each of the two newest minor versions in
+  `PROVIDERS_COMPATIBILITY_TESTS_MATRIX` (`AIRFLOW_CTL_COMPAT_TESTS_MINOR_VERSION_COUNT`), so they
+  move forward when a release is added to that matrix. The entry for the current branch's own,
+  unreleased version is skipped. Unlike `providers-compatibility-tests-matrix`, entries are kept
+  when this run does not build their Python version (for example with the `latest versions only`
+  label), because the jobs pull the released images from Docker Hub. They run on `canary` runs, when
+  the `full tests needed` label is explicitly set, on a fork push whose change set is truncated
+  (the airflowctl files may be among the files the compare API did not list), or when `Airflow CTL
+  files`, `Airflow CTL Integration Test files` or `Airflow CTL compat files` change. The compat
+  files are the workflow that holds the job (`.github/workflows/additional-prod-image-tests.yml`)
+  and the Docker Compose file the tests start
+  (`airflow-core/docs/howto/docker-compose/docker-compose.yaml`). Like
+  `run-openlineage-e2e-compat-tests`, the output ignores `full_tests_needed`, so a PR that changes
+  only breeze's `airflow-ctl-integration-tests` command does not run the matrix, and the next `canary`
+  run tests that change. Otherwise it is `[]`. It is also `[]` on ARM, because the API does not
+  depend on the architecture, and on a component branch. A non-empty matrix forces `PROD Image
+  building`, because the jobs run in the workflow that CI calls only when the PROD image is built.
 * The specific unit test type is enabled only if changed files match the expected patterns for each type
   (`API`, `CLI`, `WWW`, `Providers` etc.). The `Always` test type is added always if any unit
   tests are run. `Providers` tests are removed if current branch is different than `main`
@@ -770,6 +797,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 
 | Output                                                  | Meaning of the output                                                                                   | Example value                            | List |
 |---------------------------------------------------------|---------------------------------------------------------------------------------------------------------|------------------------------------------|------|
+| airflow-ctl-compat-tests-matrix                         | Released Airflow versions the airflowctl integration tests run against, as JSON array ("[]" skips them)  | \[{"python-version": "3.11", "airflow-version": "3.4.0"}\] |      |
 | all-python-versions                                     | List of all python versions there are available in the form of JSON array                               | \['3.11', '3.12'\]                       |      |
 | all-python-versions-list-as-string                      | List of all python versions there are available in the form of space separated string                   | 3.11 3.12                                | *    |
 | all-versions                                            | If set to true, then all python, k8s, DB versions are used for tests.                                   | false                                    |      |
@@ -777,6 +805,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | ci-image-build                                          | Whether CI image build is needed                                                                        | true                                     |      |
 | core-test-types-list-as-strings-in-json                 | Which test types should be run for unit tests for core (2 slices; 1 on RunsOn)                          | API Always Providers                     | *    |
 | debug-resources                                         | Whether resources usage should be printed during parallel job execution ("true"/ "false")               | false                                    |      |
+| diagnose-test-stalls                                    | Whether unit tests report stalled tests, slow garbage collections and leaks ("true"/ "false")         | false                                    |      |
 | default-branch                                          | Which branch is default for the build ("main" for main branch, "v2-4-test" for 2.4 line etc.)           | main                                     |      |
 | default-constraints-branch                              | Which branch is default for the build ("constraints-main" for main branch, "constraints-2-4" etc.)      | constraints-main                         |      |
 | default-helm-version                                    | Which Helm version to use as default                                                                    | v3.9.4                                   |      |
@@ -818,6 +847,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | postgres-exclude                                        | Which versions of Postgres to exclude for tests as JSON array                                           | []                                       |      |
 | postgres-versions                                       | Which versions of Postgres to use for tests as JSON array                                               | \['12'\]                                 |      |
 | prod-image-build                                        | Whether PROD image build is needed                                                                      | true                                     |      |
+| providers-branch-tip-compatibility-tests-latest-release | The latest release in the compatibility matrix (airflow_version, python_version, removed_providers): the release branch tip tests cover the vX-Y-test branches from its X.Y on | \{\}                                     |      |
 | providers-compatibility-tests-matrix                    | Matrix of providers compatibility tests: (python_version, airflow_version, removed_providers). Excludes unbuilt python versions and the entry whose airflow_version equals the current branch version (unreleased on a vX-Y-test branch until GA) | \[{}\]                                   |      |
 | providers-test-types-list-as-strings-in-json            | Which test types should be run for unit tests for providers                                             | Providers Providers\[-google\]           | *    |
 | providers-split-test-types-list-as-strings-in-json      | Provider test types for the jobs running them in parallel in the CI image (one per provider on RunsOn)  | Providers Providers\[-google\]           | *    |
@@ -837,6 +867,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-kubernetes-tests                                    | Whether Kubernetes tests should be run ("true"/"false")                                                 | true                                     |      |
 | run-lang-sdk-xcom-e2e-tests                             | Whether language SDK XCom backend e2e tests should be run — on coordinator-side XCom backend, Python sidecar, base XCom class, object storage backend, or the mode's compose override/suite changes ("true"/"false") | true                                     |      |
 | run-mypy                                                | Whether mypy check is supposed to run in this build                                                     | true                                     |      |
+| run-providers-branch-tip-compatibility-tests            | Whether the provider tests from main run against Airflow built from the release branch tips: canary runs, the `full tests needed` label, or a change to their workflow; only on main, off on component branches | false                                    |      |
 | run-providers-compatibility-tests                       | Whether the provider tests run against released Airflow versions: false when every changed file is hidden from them (Task SDK or core Python sources, Task SDK tests, their docs, the prek allowlists); off on component branches | true                                     |      |
 | run-shared-distributions-tests                          | Whether the shared distributions tests run: `shared/`, `devel-common/`, `dev/mypy/`, the root `pyproject.toml` or `uv.lock` changed; off on component branches | true                                     |      |
 | run-system-tests                                        | Whether system tests should be run ("true"/"false")                                                     | true                                     |      |
@@ -997,7 +1028,7 @@ If you are running an `apache` PR, you can also set `canary` label for such PR a
 canary-specific jobs run there. The label alone does not turn on `full tests needed` or `all versions`;
 set those labels too for a complete canary build. You can modify this behaviour of the `canary` run by
 applying `use public runners`, and `default versions only` labels to the PR as well which will still run
-a `canary` equivalent build but with public runners an default Python/K8S versions only - respectively.
+a `canary` equivalent build but with public runners and default Python/K8S versions only - respectively.
 
 If you are testing CI workflow changes and change `pyproject.toml`
 and you want to limit the number of matrix combinations generated by
@@ -1027,6 +1058,7 @@ This table summarizes the labels you can use on PRs to control the selective che
 | canary                           | is-canary-run                    | If set, the PR run from apache/airflow repo behaves as `canary` run.                      |
 | debug ci resources               | debug-ci-resources               | If set, then debugging resources is enabled during parallel tests and you can see them.   |
 | default versions only            | all-versions, *-versions-*       | If set, the number of Python and Kubernetes, DB versions are limited to the default ones. |
+| diagnose test stalls             | diagnose-test-stalls             | If set, unit tests dump the threads of stalled tests, time garbage collections and report what each test module leaves in memory, uploaded as `test-stalls-*` artifacts. |
 | disable image cache              | docker-cache, use-pinned-os-deps-images | If set, the image cache is disabled and the OS dependencies are installed from scratch when building the image. |
 | force pip                        | force-pip                        | If set, the image build uses pip instead of uv.                                           |
 | full tests needed                | full-tests-needed                | If set, complete set of tests are run                                                     |
