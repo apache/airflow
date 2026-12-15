@@ -34,10 +34,15 @@ from airflow.dag_processing.post_parse.assets import (
     iter_declared_assets,
     iter_declared_references,
 )
+from airflow.dag_processing.post_parse.schedule import find_plugin_timetable, iter_plugin_mappers
 from airflow.models.pool import Pool
 from airflow.sdk import Asset, AssetAlias
 from airflow.sdk.coordinators._sidecar.jobs.parse import (
+    BuildPartitionMapperRef,
+    BuildTimetableRef,
     BuildWatcherTrigger,
+    BuiltPartitionMapper,
+    BuiltTimetable,
     BuiltWatcherTrigger,
     NormalizeAsset,
     NormalizedAsset,
@@ -145,6 +150,29 @@ def _construct_reference(reference: DeclaredAsset) -> AssetAlias | AssetRef:
         raise ValueError(f"Invalid {kind} at {reference.location}: {e}") from e
 
 
+class BuildPartitionMappers(RawDagStep):
+    """
+    Replace each partition mapper of a plugin with its stored form, as a Python Dag has it.
+
+    An SDK writes a mapper as the import path of its class with the arguments to construct it. Only the sidecar
+    constructs one that a plugin registers, also when a built-in mapper holds it. ``BuildTimetables`` constructs
+    the built-in ones with their timetable.
+    """
+
+    def collect_sidecar_requests(self, data: dict[str, Any], requests: DagRequests) -> None:
+        for location, envelope in iter_plugin_mappers(data["dag"]):
+            requests.add(BuildPartitionMapperRef, location, envelope)
+
+    def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
+        for location, envelope in iter_plugin_mappers(data["dag"]):
+            _replace(envelope, ctx.sidecar_result(location, BuiltPartitionMapper).envelope)
+
+
+def _replace(envelope: dict[str, Any], stored: dict[str, Any]) -> None:
+    envelope.clear()
+    envelope.update(stored)
+
+
 class BuildWatcherTriggers(RawDagStep):
     """
     Build the trigger of each asset watcher in the Python sidecar, so it is stored as a Python Dag's is.
@@ -168,14 +196,24 @@ class BuildTimetables(RawDagStep):
     """
     Replace the ``timetable`` of the Dag with the stored form of the timetable its schedule describes.
 
-    An SDK sends a cron expression or a preset as a string, no schedule as null, and a built-in timetable as
+    An SDK sends a cron expression or a preset as a string, no schedule as null, and any other timetable as
     the import path of its class with the arguments to construct it. The step builds the timetable a Python Dag
-    gets, as ``schedule`` does, with the Dag's own timezone for a cron expression. A timetable in the stored form
-    is left as it is, for the validation to decode.
+    gets, as ``schedule`` does, with the Dag's own timezone for a cron expression. A built-in is constructed here,
+    around the assets, watcher triggers and partition mappers that the earlier steps stored. Only the sidecar
+    constructs a timetable that a plugin registers. A timetable in the stored form is left as it is, for the
+    validation to decode.
     """
+
+    def collect_sidecar_requests(self, data: dict[str, Any], requests: DagRequests) -> None:
+        if plugin := find_plugin_timetable(data["dag"]):
+            location, envelope = plugin
+            requests.add(BuildTimetableRef, location, envelope)
 
     def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
         dag = data["dag"]
+        if plugin := find_plugin_timetable(dag):
+            location, envelope = plugin
+            _replace(envelope, ctx.sidecar_result(location, BuiltTimetable).envelope)
         if "timetable" not in dag or is_stored_form(dag["timetable"]):
             return
         dag["timetable"] = encode_timetable(build_timetable(dag))
@@ -270,6 +308,7 @@ def _decode_mapped_outlets(task: SerializedOperator) -> SerializedOperator:
 PRE_VALIDATE_STEPS: list[RawDagStep] = [
     FillConfigDefaults(),
     NormalizeAssets(),
+    BuildPartitionMappers(),
     BuildWatcherTriggers(),
     BuildTimetables(),
 ]

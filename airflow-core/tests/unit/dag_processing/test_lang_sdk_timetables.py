@@ -248,11 +248,6 @@ class TestBuildTimetables:
                 "ValueError: Invalid timetable at /timetable/__kwargs/timezone: Field required",
                 id="missing argument",
             ),
-            pytest.param(
-                _timetable_envelope("simple.AssetTriggeredTimetable", assets={}),
-                "AssetTriggeredTimetable' is not a built-in timetable that a language SDK can send",
-                id="asset timetable",
-            ),
         ],
     )
     def test_a_timetable_that_cannot_be_built_is_an_import_error_for_its_dag_only(self, sent, message):

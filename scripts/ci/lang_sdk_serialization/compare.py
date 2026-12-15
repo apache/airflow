@@ -80,6 +80,8 @@ FEATURES = frozenset(
         "derived_gate_names",
         "params",
         "retry_policy",
+        "assets",
+        "asset_watchers",
     }
 )
 

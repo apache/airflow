@@ -23,10 +23,12 @@ from typing import Any
 
 import attrs
 
+from airflow.dag_processing.post_parse.schedule import BUILTIN_TIMETABLES
 from airflow.serialization.enums import DagAttributeTypes, Encoding
 
 _TYPE = Encoding.TYPE.value
 _VAR = Encoding.VAR.value
+_KWARGS = Encoding.KWARGS.value
 
 
 @attrs.frozen
@@ -55,8 +57,8 @@ def iter_declared_assets(dag: dict[str, Any]) -> Iterator[DeclaredAsset]:
     """
     Yield each concrete asset the Dag schedules on or declares as a task inlet or outlet.
 
-    *dag* is the ``dag`` object of the Dag data. It reads the stored shape of a timetable, which is an
-    envelope with the asset condition and the partition mapper config in its ``__var``.
+    *dag* is the ``dag`` object of the Dag data. It reads a timetable in the stored form and in the form that an
+    SDK writes, but not the arguments of a plugin's, which the Python sidecar decodes.
     """
     return (found for found in _iter_asset_likes(dag) if found.type == DagAttributeTypes.ASSET)
 
@@ -75,13 +77,10 @@ def drop_null_ports(dag: dict[str, Any]) -> None:
 
 
 def _iter_asset_likes(dag: dict[str, Any]) -> Iterator[DeclaredAsset]:
-    timetable = dag.get("timetable")
-    if isinstance(timetable, dict) and isinstance(var := timetable.get(_VAR), dict):
-        base = f"/timetable/{_VAR}"
-        yield from _find_asset_likes(var.get("asset_condition"), f"{base}/asset_condition")
-        for index, pair in enumerate(var.get("partition_mapper_config") or ()):
-            if isinstance(pair, (list, tuple)) and pair:
-                yield from _find_asset_likes(pair[0], f"{base}/partition_mapper_config/{index}/0")
+    if isinstance(timetable := dag.get("timetable"), dict):
+        yield from _timetable_assets(timetable.get(_VAR), "asset_condition", "partition_mapper_config", _VAR)
+        if timetable.get(_TYPE) in BUILTIN_TIMETABLES:
+            yield from _timetable_assets(timetable.get(_KWARGS), "assets", "mappers", _KWARGS)
     for base, ports in _iter_task_ports(dag):
         for port in ("inlets", "outlets"):
             for index, item in enumerate(ports.get(port) or ()):
@@ -102,6 +101,17 @@ def _iter_task_ports(dag: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]
             task, base = task.get("partial_kwargs"), f"{base}/partial_kwargs"
         if isinstance(task, dict):
             yield base, task
+
+
+def _timetable_assets(fields: Any, assets: str, mappers: str, key: str) -> Iterator[DeclaredAsset]:
+    """Yield the assets in the *fields* of a timetable: its condition, and the asset of each partition mapper."""
+    if not isinstance(fields, dict):
+        return
+    yield from _find_asset_likes(fields.get(assets), f"/timetable/{key}/{assets}")
+    pairs = fields.get(mappers)
+    for index, pair in enumerate(pairs if isinstance(pairs, list) else ()):
+        if isinstance(pair, (list, tuple)) and pair:
+            yield from _find_asset_likes(pair[0], f"/timetable/{key}/{mappers}/{index}/0")
 
 
 def iter_asset_watchers(dag: dict[str, Any]) -> Iterator[tuple[str, Any]]:

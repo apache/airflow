@@ -26,21 +26,40 @@ from unittest.mock import patch
 import pendulum
 import pytest
 
+from airflow.example_dags.plugins.custom_partition_mapper import PrefixStripMapper
+from airflow.example_dags.plugins.custom_partition_timetable import ScheduledRuntimePartitionTimetable
+from airflow.exceptions import AirflowTimetableInvalid
+from airflow.partition_mappers.base import PartitionMapper as CorePartitionMapper
+from airflow.providers.standard.triggers.file import FileDeleteTrigger
 from airflow.sdk import (
+    Asset,
+    AssetAlias,
+    AssetAll,
     AssetAndTimeSchedule,
     AssetOrTimeSchedule,
+    AssetWatcher,
     CronDataIntervalTimetable,
     CronTriggerTimetable,
+    DayWindow,
     DeltaDataIntervalTimetable,
     DeltaTriggerTimetable,
     EventsTimetable,
+    IdentityMapper,
     MultipleCronTriggerTimetable,
     PartitionedAssetTimetable,
+    RollupMapper,
+    StartOfDayMapper,
+    StartOfHourMapper,
 )
 from airflow.sdk.definitions.timetables.assets import AssetTriggeredTimetable, PartitionedAtRuntime
 from airflow.sdk.definitions.timetables.simple import ContinuousTimetable, NullTimetable, OnceTimetable
 from airflow.sdk.definitions.timetables.trigger import CronPartitionTimetable
-from airflow.serialization.encoders import _Serializer, encode_timetable
+from airflow.serialization.encoders import (
+    _Serializer,
+    encode_asset_like,
+    encode_partition_mapper,
+    encode_timetable,
+)
 from airflow.serialization.lang_sdk.encoders import build_timetable
 from airflow.serialization.lang_sdk.helpers import is_stored_form
 
@@ -48,11 +67,17 @@ from tests_common.test_utils.config import conf_vars
 
 PATHS = _Serializer.BUILTIN_TIMETABLES
 UTC = pendulum.timezone("UTC")
+PLUGIN = "airflow.example_dags.plugins.custom_partition_timetable.ScheduledRuntimePartitionTimetable"
+PLUGIN_MAPPER = "airflow.example_dags.plugins.custom_partition_mapper.PrefixStripMapper"
 
 
 def env(cls: type | str, **kwargs: Any) -> dict[str, Any]:
     """Return what an SDK writes for the constructor *cls* called with *kwargs*."""
     return {"__type": PATHS[cls] if isinstance(cls, type) else cls, "__kwargs": kwargs}
+
+
+def asset(name: str, **kwargs: Any) -> dict[str, Any]:
+    return encode_asset_like(Asset(name, **kwargs))
 
 
 def build(schedule: Any, *, timezone: Any = "UTC") -> Any:
@@ -190,6 +215,340 @@ class TestBuildFromArguments:
         assert {path for cls, path in PATHS.items() if cls not in takes_assets} == covered
 
 
+class TestBuildAssetTimetable:
+    A, B, C = asset("a"), asset("b"), asset("c")
+
+    @pytest.mark.parametrize(
+        ("sent", "expected"),
+        [
+            pytest.param(
+                env(AssetTriggeredTimetable, assets=A), AssetTriggeredTimetable(Asset("a")), id="one asset"
+            ),
+            pytest.param(
+                env(AssetTriggeredTimetable, assets={"__type": "asset_any", "objects": [A, B]}),
+                AssetTriggeredTimetable(Asset("a") | Asset("b")),
+                id="any",
+            ),
+            pytest.param(
+                env(AssetTriggeredTimetable, assets={"__type": "asset_all", "objects": [A, B]}),
+                AssetTriggeredTimetable(Asset("a") & Asset("b")),
+                id="all",
+            ),
+            pytest.param(
+                env(
+                    AssetTriggeredTimetable,
+                    assets={
+                        "__type": "asset_any",
+                        "objects": [{"__type": "asset_all", "objects": [A, B]}, C],
+                    },
+                ),
+                AssetTriggeredTimetable((Asset("a") & Asset("b")) | Asset("c")),
+                id="nested",
+            ),
+            pytest.param(
+                env(
+                    AssetTriggeredTimetable,
+                    assets={
+                        "__type": "asset_any",
+                        "objects": [
+                            {"__type": "asset_alias", "name": "al", "group": "asset"},
+                            {"__type": "asset_ref", "name": "ref"},
+                            {"__type": "asset_ref", "uri": "ref://uri"},
+                        ],
+                    },
+                ),
+                AssetTriggeredTimetable(
+                    AssetAlias("al") | Asset.ref(name="ref") | Asset.ref(uri="ref://uri")
+                ),
+                id="alias and references",
+            ),
+            pytest.param(
+                env(AssetTriggeredTimetable, assets=A, batch_asset_events=True),
+                AssetTriggeredTimetable(Asset("a"), batch_asset_events=True),
+                id="batch explicit",
+            ),
+            pytest.param(
+                env(AssetTriggeredTimetable, assets=asset("a", extra={"k": [1, {"n": None}]}, group="g")),
+                AssetTriggeredTimetable(Asset("a", extra={"k": [1, {"n": None}]}, group="g")),
+                id="group and extra",
+            ),
+            pytest.param(
+                env(
+                    AssetOrTimeSchedule,
+                    assets=A,
+                    timetable=env(CronTriggerTimetable, expression="@daily", timezone="UTC"),
+                ),
+                AssetOrTimeSchedule(assets=Asset("a"), timetable=CronTriggerTimetable("@daily", "UTC")),
+                id="asset or time",
+            ),
+            pytest.param(
+                env(
+                    AssetOrTimeSchedule,
+                    assets={"__type": "asset_all", "objects": [A, B]},
+                    timetable=env(DeltaTriggerTimetable, delta=3600),
+                    batch_asset_events=True,
+                ),
+                AssetOrTimeSchedule(
+                    assets=Asset("a") & Asset("b"),
+                    timetable=DeltaTriggerTimetable(datetime.timedelta(hours=1)),
+                    batch_asset_events=True,
+                ),
+                id="asset or time with all and batching",
+            ),
+            pytest.param(
+                env(
+                    AssetAndTimeSchedule,
+                    assets={"__type": "asset_all", "objects": [A, B]},
+                    timetable=env(CronDataIntervalTimetable, expression="@hourly", timezone="UTC"),
+                ),
+                AssetAndTimeSchedule(
+                    assets=Asset("a") & Asset("b"), timetable=CronDataIntervalTimetable("@hourly", "UTC")
+                ),
+                id="asset and time",
+            ),
+        ],
+    )
+    def test_a_timetable_with_assets_is_stored_as_a_python_dag_stores_it(self, sent, expected):
+        assert stored(sent) == encode_timetable(expected)
+
+    @pytest.mark.parametrize(
+        ("assets", "expected_assets", "config", "batch"),
+        [
+            pytest.param(A, Asset("a"), "False", False, id="one asset"),
+            pytest.param(A, Asset("a"), "True", True, id="one asset and the setting on"),
+            pytest.param(
+                {"__type": "asset_any", "objects": [A, B]}, Asset("a") | Asset("b"), "False", False, id="any"
+            ),
+            pytest.param(
+                {"__type": "asset_all", "objects": [A, B]}, Asset("a") & Asset("b"), "False", True, id="all"
+            ),
+            pytest.param(
+                {"__type": "asset_all", "objects": [A]}, AssetAll(Asset("a")), "False", False, id="all of one"
+            ),
+            pytest.param(
+                {"__type": "asset_any", "objects": [{"__type": "asset_all", "objects": [A, B]}, C]},
+                (Asset("a") & Asset("b")) | Asset("c"),
+                "False",
+                True,
+                id="all nested in any",
+            ),
+        ],
+    )
+    def test_batching_defaults_as_it_does_for_a_python_dag(self, assets, expected_assets, config, batch):
+        with conf_vars({("scheduler", "batch_asset_events"): config}):
+            timetable = build(env(AssetTriggeredTimetable, assets=assets))
+
+            assert timetable.batch_asset_events is batch
+            assert stored(env(AssetTriggeredTimetable, assets=assets)) == encode_timetable(
+                AssetTriggeredTimetable(expected_assets)
+            )
+
+    def test_batching_defaults_for_the_asset_and_time_timetables_too(self):
+        cron = env(CronTriggerTimetable, expression="@daily", timezone="UTC")
+        both = {"__type": "asset_all", "objects": [self.A, self.B]}
+
+        assert build(env(AssetOrTimeSchedule, assets=both, timetable=cron)).batch_asset_events is True
+        assert build(env(AssetOrTimeSchedule, assets=self.A, timetable=cron)).batch_asset_events is False
+
+    @pytest.mark.parametrize(
+        "sent",
+        [
+            pytest.param(
+                env(
+                    AssetTriggeredTimetable,
+                    assets={"__type": "asset_all", "objects": [A, B]},
+                    batch_asset_events=False,
+                ),
+                id="all",
+            ),
+            pytest.param(
+                env(
+                    AssetOrTimeSchedule,
+                    assets={"__type": "asset_all", "objects": [A, B]},
+                    timetable=env(OnceTimetable),
+                    batch_asset_events=False,
+                ),
+                id="asset or time with all",
+            ),
+        ],
+    )
+    def test_no_batching_is_built_and_left_for_the_validation_to_refuse_where_python_refuses(self, sent):
+        timetable = build(sent)
+
+        assert timetable.batch_asset_events is False
+        with pytest.raises(AirflowTimetableInvalid, match="Asset AND conditions require batch_asset_events"):
+            timetable.validate()
+
+    def test_a_watcher_keeps_the_trigger_an_earlier_step_built_for_it(self):
+        watched = Asset(
+            "incoming", watchers=[AssetWatcher(name="w", trigger=FileDeleteTrigger(filepath="/tmp/in"))]
+        )
+
+        sent = env(AssetTriggeredTimetable, assets=encode_asset_like(watched))
+
+        assert sent["__kwargs"]["assets"]["watchers"][0]["trigger"]["classpath"].endswith("FileDeleteTrigger")
+        assert stored(sent) == encode_timetable(AssetTriggeredTimetable(watched))
+
+    def test_the_access_control_of_an_asset_is_kept(self):
+        control = {"producer_teams": ["t"], "allow_global": False}
+        sent = env(AssetTriggeredTimetable, assets={**self.A, "access_control": control})
+
+        assert stored(sent)["__var"]["asset_condition"]["access_control"] == control
+
+
+class TestBuildPartitionedAssetTimetable:
+    A, B = asset("a"), asset("b")
+    ROLLUP = RollupMapper(upstream_mapper=StartOfDayMapper(), window=DayWindow())
+
+    @pytest.mark.parametrize(
+        "write",
+        [
+            pytest.param(encode_partition_mapper, id="mappers that an earlier step stored"),
+            pytest.param(
+                lambda mapper: {"__type": _Serializer.BUILTIN_PARTITION_MAPPERS[type(mapper)]},
+                id="mappers as an SDK writes them",
+            ),
+        ],
+    )
+    def test_the_mappers_are_the_ones_a_python_dag_has(self, write):
+        sent = env(
+            PartitionedAssetTimetable,
+            assets={"__type": "asset_all", "objects": [self.A, self.B]},
+            default_mapper=write(StartOfHourMapper()),
+            mappers=[[self.B, write(StartOfDayMapper())]],
+        )
+
+        assert stored(sent) == encode_timetable(
+            PartitionedAssetTimetable(
+                assets=Asset("a") & Asset("b"),
+                partition_mapper_config={Asset("b"): StartOfDayMapper()},
+                default_partition_mapper=StartOfHourMapper(),
+            )
+        )
+
+    def test_a_schedule_without_mappers_has_the_identity_mapper_for_every_asset(self):
+        sent = env(PartitionedAssetTimetable, assets=self.A)
+
+        assert stored(sent) == encode_timetable(PartitionedAssetTimetable(assets=Asset("a")))
+        assert stored(sent)["__var"]["default_partition_mapper"] == encode_partition_mapper(IdentityMapper())
+
+    def test_a_stored_mapper_is_the_one_of_core_or_of_the_plugin(self):
+        with patch(
+            "airflow.plugins_manager.get_partition_mapper_plugins",
+            autospec=True,
+            return_value={PLUGIN_MAPPER: PrefixStripMapper},
+        ):
+            sent = env(
+                PartitionedAssetTimetable,
+                assets=self.A,
+                default_mapper=encode_partition_mapper(StartOfDayMapper()),
+                mappers=[[self.A, encode_partition_mapper(PrefixStripMapper("eu", separator="/"))]],
+            )
+            timetable = build(sent)
+
+        assert isinstance(timetable.default_partition_mapper, CorePartitionMapper)
+        [(key, mapper)] = timetable.partition_mapper_config.items()
+        assert key.name == "a"
+        assert isinstance(mapper, PrefixStripMapper)
+        assert (mapper.prefix, mapper.separator) == ("eu", "/")
+
+    @pytest.mark.parametrize("config", ["False", "True"])
+    def test_a_rollup_mapper_makes_the_timetable_batch_as_it_does_in_a_python_dag(self, config):
+        sent = env(
+            PartitionedAssetTimetable, assets=self.A, mappers=[[self.A, encode_partition_mapper(self.ROLLUP)]]
+        )
+
+        with conf_vars({("scheduler", "batch_asset_events"): config}):
+            assert build(sent).batch_asset_events is True
+            assert stored(sent) == encode_timetable(
+                PartitionedAssetTimetable(
+                    assets=Asset("a"), partition_mapper_config={Asset("a"): self.ROLLUP}
+                )
+            )
+
+    def test_a_rollup_without_batching_is_built_and_left_for_the_validation_to_refuse(self):
+        sent = env(
+            PartitionedAssetTimetable,
+            assets=self.A,
+            default_mapper=encode_partition_mapper(self.ROLLUP),
+            batch_asset_events=False,
+        )
+
+        with pytest.raises(AirflowTimetableInvalid, match="Partition rollups require batch_asset_events"):
+            build(sent).validate()
+
+
+class TestBuildCombinedTimetable:
+    def test_the_timetable_of_a_plugin_is_the_one_its_stored_form_decodes_to(self):
+        inner = ScheduledRuntimePartitionTimetable("0 5 * * *", timezone="UTC")
+        with patch(
+            "airflow.plugins_manager.get_timetables_plugins",
+            autospec=True,
+            return_value={PLUGIN: ScheduledRuntimePartitionTimetable},
+        ):
+            sent = env(AssetOrTimeSchedule, assets=asset("a"), timetable=encode_timetable(inner))
+
+            assert isinstance(build(sent).timetable, ScheduledRuntimePartitionTimetable)
+            assert stored(sent) == encode_timetable(AssetOrTimeSchedule(assets=Asset("a"), timetable=inner))
+
+    @pytest.mark.parametrize(
+        "inner",
+        [
+            pytest.param(env(AssetTriggeredTimetable, assets=asset("b")), id="asset triggered"),
+            pytest.param(env(PartitionedAssetTimetable, assets=asset("b")), id="partitioned"),
+            pytest.param(
+                env(AssetOrTimeSchedule, assets=asset("b"), timetable=env(OnceTimetable)), id="asset or time"
+            ),
+            pytest.param(
+                env(AssetAndTimeSchedule, assets=asset("b"), timetable=env(OnceTimetable)),
+                id="asset and time",
+            ),
+            pytest.param(
+                env(AssetTriggeredTimetable, assets={"__type": "asset", "name": "b"}),
+                id="asset as an SDK sends it",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("outer", [AssetOrTimeSchedule, AssetAndTimeSchedule])
+    def test_a_timetable_that_takes_assets_is_refused_before_its_assets_are_read(self, outer, inner):
+        sent = env(outer, assets=asset("a"), timetable=inner)
+
+        with pytest.raises(
+            ValueError,
+            match="^Invalid timetable at /timetable/__kwargs/timetable: "
+            "A timetable that takes assets cannot be combined with assets$",
+        ):
+            build(sent)
+
+    @pytest.mark.parametrize(
+        ("combined", "message"),
+        [
+            pytest.param(
+                env(NullTimetable),
+                ": A timetable that never schedules cannot be combined with assets",
+                id="no schedule",
+            ),
+            pytest.param(None, ": Field required", id="null"),
+            pytest.param("@daily", ": Input should be a valid dictionary", id="cron string"),
+            pytest.param(
+                {"__type": "x", "__var": {}}, ": TimetableNotRegistered: ", id="stored form of no plugin"
+            ),
+            pytest.param(
+                env(CronTriggerTimetable, expression="@daily"),
+                "/__kwargs/timezone: Field required",
+                id="missing argument",
+            ),
+        ],
+    )
+    def test_a_timetable_that_cannot_be_combined_is_an_error_where_it_sits(self, combined, message):
+        sent = env(AssetOrTimeSchedule, assets=asset("a"), timetable=combined)
+
+        with pytest.raises(
+            ValueError, match=f"^Invalid timetable at /timetable/__kwargs/timetable{re.escape(message)}"
+        ):
+            build(sent)
+
+
 class TestBuildScheduleString:
     @pytest.mark.parametrize(
         "schedule",
@@ -235,6 +594,9 @@ class TestBuildScheduleString:
 
 
 CRON = {"expression": "@daily", "timezone": "UTC"}
+
+
+ASSET_AND_ONCE = {"assets": asset("a"), "timetable": env(OnceTimetable)}
 
 
 class TestBuildErrors:
@@ -377,6 +739,57 @@ class TestBuildErrors:
                 id="presorted",
             ),
             pytest.param(
+                env(AssetTriggeredTimetable), "assets", "Field required", id="asset timetable without assets"
+            ),
+            pytest.param(
+                env(AssetTriggeredTimetable, assets="a"),
+                "assets",
+                "Input should be an asset, an alias, a reference or a condition of them",
+                id="assets not an object",
+            ),
+            pytest.param(
+                env(AssetTriggeredTimetable, assets={"__type": "asset_alias", "name": "al"}),
+                "assets",
+                "Input is not an asset condition: KeyError('group')",
+                id="alias without a group",
+            ),
+            pytest.param(
+                env(AssetTriggeredTimetable, assets={"__type": "asset_any", "objects": ["a"]}),
+                "assets",
+                "Input is not an asset condition: TypeError",
+                id="condition of strings",
+            ),
+            pytest.param(
+                env(AssetAndTimeSchedule, **ASSET_AND_ONCE, batch_asset_events=True),
+                "batch_asset_events",
+                "Extra inputs are not permitted",
+                id="batch for asset and time",
+            ),
+            pytest.param(
+                env(PartitionedAssetTimetable, assets=asset("a"), partition_mapper_config=[]),
+                "partition_mapper_config",
+                "Extra inputs are not permitted",
+                id="mappers under their Python name",
+            ),
+            pytest.param(
+                env(PartitionedAssetTimetable, assets=asset("a"), mappers={"a": 1}),
+                "mappers",
+                "Input should be a valid list",
+                id="mappers not a list",
+            ),
+            pytest.param(
+                env(PartitionedAssetTimetable, assets=asset("a"), mappers=[[asset("a")]]),
+                "mappers/0/1",
+                "Field required",
+                id="mapper pair too short",
+            ),
+            pytest.param(
+                env(PartitionedAssetTimetable, assets=asset("a"), mappers=[[{"__type": "asset_alias"}, {}]]),
+                "mappers/0/0",
+                "Input is not an asset condition: KeyError('name')",
+                id="mapper asset",
+            ),
+            pytest.param(
                 env(EventsTimetable, event_dates=[], restrict_to_events="yes"),
                 "restrict_to_events",
                 "Input should be a valid boolean",
@@ -419,11 +832,6 @@ class TestBuildErrors:
                 {"__type": PATHS[OnceTimetable], "__kwargs": []},
                 "/__kwargs: Input should be a valid dictionary",
                 id="kwargs list",
-            ),
-            pytest.param(
-                env(AssetTriggeredTimetable),
-                ": 'airflow.timetables.simple.AssetTriggeredTimetable' is not a built-in timetable",
-                id="asset timetable",
             ),
             pytest.param(
                 env("my_plugin.MyTimetable"),

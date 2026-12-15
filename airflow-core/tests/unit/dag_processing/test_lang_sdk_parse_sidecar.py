@@ -49,6 +49,8 @@ from airflow.dag_processing.processor import (
 from airflow.sdk import DAG, BaseOperator
 from airflow.sdk.coordinators._sidecar.comms import SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.jobs.parse import (
+    BuildPartitionMapperRef,
+    BuildTimetableRef,
     NormalizeAsset,
     NormalizedAsset,
     RequestError,
@@ -705,6 +707,16 @@ class TestCollectRequests:
         assert batch.get_dag_results(1, [_normalized("x")]) == {"/a": _normalized("x")}
         with pytest.raises(ValueError, match="^Invalid asset at /a/extra/key"):
             batch.get_dag_results(0, [_normalized("x")])
+
+    def test_requests_of_another_type_for_equal_values_are_sent_apart(self):
+        class AskForPluginClasses(NormalizeDescriptionUris):
+            def collect_sidecar_requests(self, data, requests):
+                requests.add(BuildTimetableRef, "/timetable", {"__type": "pkg.C"})
+                requests.add(BuildPartitionMapperRef, "/mapper", {"__type": "pkg.C"})
+
+        batch = collect_requests([_serialize_dag("north")], [AskForPluginClasses()])
+
+        assert [type(request) for request in batch.requests] == [BuildTimetableRef, BuildPartitionMapperRef]
 
     def test_reports_every_value_that_cannot_be_asked_about(self):
         requests = DagRequests()
