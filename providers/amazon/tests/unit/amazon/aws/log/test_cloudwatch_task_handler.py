@@ -393,7 +393,7 @@ class TestCloudRemoteLogIO:
                 f"Reading remote log from Cloudwatch log_group: log_group_name log_stream: {stream_name}"
             ]
             assert logs == [
-                '{"foo": "bar", "event": "Hi", "level": "info", "timestamp": "2025-03-27T21:58:01.002000+00:00"}\n'
+                '{"foo": "bar", "event": "Hi", "timestamp": "2025-03-27T21:58:01.002345Z", "level": "info"}\n'
             ]
 
     @time_machine.travel(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345), tick=False)
@@ -421,8 +421,73 @@ class TestCloudRemoteLogIO:
             stream_name = self.task_log_path.replace(":", "_")
             _, logs = self.subject.read(stream_name, self.ti)
             assert logs == [
-                '{"foo": "bar", "event": "Hi", "level": "info", "timestamp": "2025-03-27T21:58:01.002000+00:00"}\n'
+                '{"foo": "bar", "event": "Hi", "timestamp": "2025-03-27T21:58:01.002345Z", "level": "info"}\n'
             ]
+
+    @time_machine.travel(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345), tick=False)
+    def test_interleave_logs_dedupes_local_and_cloudwatch_lines(self, tmp_path):
+        import structlog
+
+        from airflow.utils.log.file_task_handler import _interleave_logs
+
+        rel = "dag_id=d/run_id=r/task_id=t/attempt=1.log"
+        local_file = tmp_path / rel
+        local_file.parent.mkdir(parents=True)
+        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName="tasks")
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=tmp_path,
+            log_group_arn=TASKS_ARN,
+            delete_local_copy=False,
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            with local_file.open("w+") as fh:
+                logger = structlog.wrap_logger(
+                    structlog.PrintLogger(file=fh),
+                    processors=[
+                        structlog.processors.add_log_level,
+                        structlog.processors.TimeStamper(fmt="iso", utc=True),
+                        subject.processors[0],
+                        structlog.processors.JSONRenderer(),
+                    ],
+                )
+                logger.info("before defer")
+            subject.close()
+            subject.handler.close()
+
+            local_lines = local_file.read_text().splitlines()
+            _, cw_streams = subject.stream(rel, None)
+            merged = list(_interleave_logs(iter(local_lines), cw_streams[0]))
+
+        assert len(merged) == 1
+        assert merged[0].event == "before defer"
+
+    @pytest.mark.parametrize(
+        ("raw_message", "expected_timestamp"),
+        [
+            pytest.param(
+                json.dumps({"event": "stored-ts", "timestamp": "2025-03-27T21:58:01.002345Z"}),
+                "2025-03-27T21:58:01.002345Z",
+                id="preserves-stored-timestamp",
+            ),
+            pytest.param(
+                json.dumps({"event": "legacy-no-ts"}),
+                "2025-03-27T21:58:01.002000+00:00",
+                id="falls-back-when-missing",
+            ),
+            pytest.param(
+                "plain text line",
+                "2025-03-27T21:58:01.002000+00:00",
+                id="falls-back-for-non-json",
+            ),
+        ],
+    )
+    def test_parse_log_event_preserves_stored_timestamp(self, raw_message, expected_timestamp):
+        ts_ms = datetime_to_epoch_utc_ms(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345))
+        parsed = json.loads(
+            _subject()._parse_log_event_as_dumped_json({"timestamp": ts_ms, "message": raw_message})
+        )
+        assert parsed["timestamp"] == expected_timestamp
 
     def test_handler_not_rebuilt_after_close(self):
         # Once the IO has been closed, a closed handler must NOT be rebuilt: a record arriving
