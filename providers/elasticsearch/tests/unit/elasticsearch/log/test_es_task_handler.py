@@ -58,7 +58,7 @@ from airflow.utils.state import DagRunState, TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_2_PLUS
 
 
 @pytest.mark.parametrize(
@@ -746,10 +746,13 @@ class TestTaskHandlerHelpers:
     def test_configured_api_key_is_passed_to_client(self):
         assert get_es_kwargs_from_config()["api_key"] == "some_api_key"
 
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_2_PLUS, reason="Secret-backend lookup on conf exists only in Airflow 3.2+"
+    )
     def test_api_key_secret_env_var_is_resolved(self, monkeypatch):
         monkeypatch.setenv("AIRFLOW__ELASTICSEARCH_CONFIGS__API_KEY_SECRET", "es/api_key")
         with mock.patch.object(
-            conf, "_get_config_value_from_secret_backend", return_value="key-from-backend"
+            conf, "_get_config_value_from_secret_backend", autospec=True, return_value="key-from-backend"
         ) as mock_backend:
             kwargs = get_es_kwargs_from_config()
         mock_backend.assert_any_call("es/api_key")
