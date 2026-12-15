@@ -261,6 +261,20 @@ def _path(prefix: str, *identifiers: str | uuid.UUID, tail: str | None = None) -
     return "/".join([prefix, *("%2E" * len(q) if q in (".", "..") else q for q in quoted)])
 
 
+def _set_process_identity(
+    body: TISuccessStatePayload
+    | TIRetryStatePayload
+    | TIDeferredStatePayload
+    | TIRescheduleStatePayload
+    | TIAwaitingInputStatePayload,
+    pid: int | None,
+) -> None:
+    """Name the process that runs the TI, so the server rejects the update once another one does."""
+    if pid is not None:
+        body.hostname = get_hostname()
+        body.pid = pid
+
+
 class TaskInstanceOperations:
     __slots__ = ("client",)
 
@@ -306,7 +320,7 @@ class TaskInstanceOperations:
         )
         if loop_decision is not None:
             body.loop_decision = loop_decision
-        if state == TerminalStateNonSuccess.SERVER_TERMINATED:
+        if pid is not None or state == TerminalStateNonSuccess.SERVER_TERMINATED:
             body.hostname = get_hostname()
             body.pid = pid
         self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json(exclude_unset=True))
@@ -318,6 +332,8 @@ class TaskInstanceOperations:
         rendered_map_index,
         retry_delay_seconds: float | None = None,
         retry_reason: str | None = None,
+        *,
+        pid: int | None = None,
     ):
         """Tell the API server that this TI has failed and reached a up_for_retry state."""
         body = TIRetryStatePayload(
@@ -326,6 +342,7 @@ class TaskInstanceOperations:
             retry_delay_seconds=retry_delay_seconds,
             retry_reason=retry_reason,
         )
+        _set_process_identity(body, pid)
         self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json())
 
     def succeed(
@@ -338,6 +355,7 @@ class TaskInstanceOperations:
         *,
         loop_decision: LoopDecisionPayload | None = None,
         external_clear_target: ExternalClearTargetPayload | None = None,
+        pid: int | None = None,
     ):
         """Tell the API server that this TI has succeeded."""
         body = TISuccessStatePayload(
@@ -348,23 +366,27 @@ class TaskInstanceOperations:
             loop_decision=loop_decision,
             external_clear_target=external_clear_target,
         )
+        _set_process_identity(body, pid)
         self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json())
 
-    def defer(self, id: uuid.UUID, msg):
+    def defer(self, id: uuid.UUID, msg, *, pid: int | None = None):
         """Tell the API server that this TI has been deferred."""
         body = TIDeferredStatePayload(**msg.model_dump(exclude_unset=True, exclude={"type"}))
+        _set_process_identity(body, pid)
 
         # Create a deferred state payload from msg
         self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json())
 
-    def await_input(self, id: uuid.UUID, msg):
+    def await_input(self, id: uuid.UUID, msg, *, pid: int | None = None):
         """Tell the API server that this TI is parked awaiting human input (Human-in-the-loop)."""
         body = TIAwaitingInputStatePayload(**msg.model_dump(exclude_unset=True, exclude={"type"}))
+        _set_process_identity(body, pid)
         self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json())
 
-    def reschedule(self, id: uuid.UUID, msg: RescheduleTask):
+    def reschedule(self, id: uuid.UUID, msg: RescheduleTask, *, pid: int | None = None):
         """Tell the API server that this TI has been reschduled."""
         body = TIRescheduleStatePayload(**msg.model_dump(exclude_unset=True, exclude={"type"}))
+        _set_process_identity(body, pid)
 
         # Create a reschedule state payload from msg
         self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json())

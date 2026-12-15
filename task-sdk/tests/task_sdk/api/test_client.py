@@ -66,6 +66,7 @@ from airflow.sdk.api.datamodels._generated import (
 from airflow.sdk.exceptions import ErrorType, TaskAlreadyRunningError
 from airflow.sdk.execution_time.comms import (
     AssetsByAliasResult,
+    AwaitInputTask,
     DeferTask,
     ErrorResponse,
     OKResponse,
@@ -658,6 +659,55 @@ class TestTaskInstanceOperations:
         )
 
         assert bodies[0]["loop_decision"] == {"stop": False, "reason": "error 0.2"}
+
+    STATE_CALLS = [
+        pytest.param(
+            "finish",
+            {"state": TerminalTIState.FAILED, "when": "2024-10-31T12:00:00Z", "rendered_map_index": None},
+            id="finish",
+        ),
+        pytest.param(
+            "succeed",
+            {
+                "when": "2024-10-31T12:00:00Z",
+                "task_outlets": [],
+                "outlet_events": [],
+                "rendered_map_index": None,
+            },
+            id="succeed",
+        ),
+        pytest.param("retry", {"end_date": "2024-10-31T12:00:00Z", "rendered_map_index": None}, id="retry"),
+        pytest.param(
+            "defer", {"msg": DeferTask(classpath="my-classpath", next_method="execute_complete")}, id="defer"
+        ),
+        pytest.param(
+            "reschedule",
+            {
+                "msg": RescheduleTask(
+                    reschedule_date=timezone.parse("2024-10-31T12:05:00Z"),
+                    end_date=timezone.parse("2024-10-31T12:00:00Z"),
+                )
+            },
+            id="reschedule",
+        ),
+        pytest.param(
+            "await_input", {"msg": AwaitInputTask(next_method="execute_complete")}, id="await_input"
+        ),
+    ]
+
+    @pytest.mark.parametrize(("method", "kwargs"), STATE_CALLS)
+    @mock.patch("airflow.sdk.api.client.get_hostname", autospec=True, return_value="worker-1")
+    def test_task_instance_state_call_sends_process_identity(self, _get_hostname, method, kwargs):
+        bodies = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            bodies.append(json.loads(request.read()))
+            return httpx2.Response(status_code=204)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        getattr(client.task_instances, method)(uuid6.uuid7(), pid=100, **kwargs)
+
+        assert (bodies[0]["hostname"], bodies[0]["pid"]) == ("worker-1", 100)
 
     def test_task_instance_succeed_sends_external_clear_target(self):
         bodies = []
