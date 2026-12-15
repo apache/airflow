@@ -50,6 +50,8 @@ from airflow_breeze.utils.fork_ci_messages import (
     ci_change_approval_comment,
     ci_modification_note_comment,
     ci_passed_description,
+    failure_notice_comment,
+    find_status_state,
     find_turn_case,
     gate_modified_close_comment,
     inactivity_close_comment,
@@ -343,6 +345,50 @@ def test_failed_state_comment_gives_the_rerun_command(failed_run, fork, startup_
     comment = state_comment(marker, fork=fork, run_url="https://run", startup_failure=startup_failure)
 
     assert re.findall(r"^gh run rerun .*$", comment, re.MULTILINE) == expected_commands
+
+
+@pytest.mark.parametrize(
+    ("failed_run", "expected_commands"),
+    [
+        pytest.param("123:2", ["gh run rerun 123 --failed -R u/airflow"], id="listed-run"),
+        pytest.param(None, [], id="jobs-not-read"),
+    ],
+)
+def test_cancelled_run_asks_to_re_run_or_push(failed_run, expected_commands):
+    marker = Marker("failed", "abc123", MARKER.since, failed_run=failed_run)
+
+    comment = state_comment(marker, fork="u/airflow", run_url="https://run", cancelled=True)
+
+    case = find_turn_case("failed", cancelled=True)
+    assert "**Author's turn: re-run or push**" in comment
+    assert "was cancelled before it finished" in comment
+    assert "Fix the failures" not in comment
+    assert re.findall(r"^gh run rerun .*$", comment, re.MULTILINE) == expected_commands
+    assert ("To re-run the cancelled jobs:" in comment) is bool(expected_commands)
+    description = status_description(case, JobCounts(3, cancelled=2))
+    assert description == "Author's turn: re-run or push (3 jobs passed, 2 cancelled)"
+    assert find_status_state("failure", split_job_counts(description)[0]) == "cancelled"
+
+
+@pytest.mark.parametrize(
+    ("run_url", "failed_run", "fork", "expected_commands"),
+    [
+        pytest.param(
+            "https://run", "123:1", "u/airflow", ["gh run rerun 123 --failed -R u/airflow"], id="listed"
+        ),
+        pytest.param("https://run", None, "u/airflow", [], id="jobs-not-read"),
+        pytest.param(None, "123:1", None, [], id="fork-unknown"),
+    ],
+)
+def test_failure_notice_comment(run_url, failed_run, fork, expected_commands):
+    comment = failure_notice_comment(sha="abc1234567890", run_url=run_url, failed_run=failed_run, fork=fork)
+
+    assert comment.startswith("**Author's turn: fix the failed jobs**")
+    assert "`abc1234567`" in comment
+    assert ("[The fork run](https://run)" in comment) is bool(run_url)
+    assert re.findall(r"^gh run rerun .*$", comment, re.MULTILINE) == expected_commands
+    assert comment.endswith(FOOTER)
+    assert "<!--" not in comment
 
 
 @pytest.mark.parametrize("startup_failure", [False, True])
