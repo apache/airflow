@@ -34,7 +34,6 @@ from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta
 from functools import lru_cache, partial
 from itertools import groupby
-from traceback import format_exception
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from uuid import UUID
 
@@ -130,7 +129,13 @@ from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_coordinates import LOOP_GATE_OPERATOR, TaskCoordinateResolver
 from airflow.models.taskinstance import TaskInstance, has_start_from_trigger
 from airflow.models.team import JobTeam, Team
-from airflow.models.trigger import TRIGGER_FAIL_REPR, Trigger, TriggerFailureReason, handle_event_submit
+from airflow.models.trigger import (
+    TRIGGER_FAIL_REPR,
+    Trigger,
+    TriggerFailureReason,
+    handle_event_submit,
+    set_fail_on_resume,
+)
 from airflow.observability.metrics import stats_utils
 from airflow.partition_mappers.base import is_rollup
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
@@ -1406,12 +1411,24 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             if self._multi_team
             else {}
         )
+        # As in _schedule_all_dag_runs, only for the runs that DBDagBag._version_from_dag_run resolves to the
+        # latest version.
+        latest_versions = self._get_latest_dag_versions(
+            {
+                ti.dag_id
+                for ti in task_instances
+                if not ti.dag_run.bundle_version or not ti.dag_run.created_dag_version_id
+            },
+            session=session,
+        )
         for task_instance in task_instances:
             dag_run_key = (task_instance.dag_id, task_instance.run_id)
             try:
                 if dag_run_key not in serialized_dags:
                     serialized_dags[dag_run_key] = self.scheduler_dag_bag.get_dag_for_run(
-                        dag_run=task_instance.dag_run, session=session
+                        dag_run=task_instance.dag_run,
+                        session=session,
+                        latest_version_id=latest_versions.get(task_instance.dag_id),
                     )
                 serialized_dag = serialized_dags[dag_run_key]
                 if not serialized_dag or not serialized_dag.has_task(task_instance.task_id):
@@ -1459,11 +1476,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         """
         reason = f"Failed to defer to the triggerer ({type(exc).__name__}: {exc})"
         task_instance.start_from_trigger_pending = None
-        task_instance.next_method = TRIGGER_FAIL_REPR
-        task_instance.next_kwargs = {
-            "error": reason,
-            "traceback": format_exception(type(exc), exc, exc.__traceback__),
-        }
+        set_fail_on_resume(task_instance, reason, exc)
         # Deferring would have set it, and the worker keeps the start_date of a TI with next_kwargs: without
         # it, the failed try has no duration.
         task_instance.start_date = timezone.utcnow()

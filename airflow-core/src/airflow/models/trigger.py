@@ -563,16 +563,7 @@ class Trigger(Base):
         if triggerer_id is not None:
             query = query.join(cls, cls.id == TaskInstance.trigger_id).where(cls.triggerer_id == triggerer_id)
         for task_instance in session.scalars(query):
-            # Add the error and set the next_method to the fail state
-            if isinstance(exc, BaseException):
-                traceback = format_exception(type(exc), exc, exc.__traceback__)
-            else:
-                traceback = exc
-            task_instance.next_method = TRIGGER_FAIL_REPR
-            task_instance.next_kwargs = {
-                "error": TriggerFailureReason.TRIGGER_FAILURE,
-                "traceback": traceback,
-            }
+            set_fail_on_resume(task_instance, TriggerFailureReason.TRIGGER_FAILURE, exc)
             # Remove ourselves as its trigger
             task_instance.trigger_id = None
             # Finally, mark it as scheduled so it gets re-queued
@@ -970,6 +961,28 @@ def _split_stored_next_kwargs(next_kwargs_raw: Any) -> tuple[dict[str, Any], boo
     return next_kwargs_raw, False
 
 
+def set_fail_on_resume(
+    task_instance: TaskInstance, error: str, exc: BaseException | list[str] | None
+) -> None:
+    """
+    Make the worker that resumes ``task_instance`` fail it with ``error``.
+
+    ``BaseOperator.resume_execution`` in the Task SDK reads these two keys of ``next_kwargs``. The
+    traceback of ``exc``, or the lines a triggerer already formatted, goes in as a list -- the only
+    channel reaching the task log -- since ``format_exception`` returns it that way and the runtime
+    joins it.
+
+    :meta private:
+    """
+    task_instance.next_method = TRIGGER_FAIL_REPR
+    task_instance.next_kwargs = {
+        "error": error,
+        "traceback": (
+            format_exception(type(exc), exc, exc.__traceback__) if isinstance(exc, BaseException) else exc
+        ),
+    }
+
+
 def _fail_unresumable_task_instance(
     task_instance: TaskInstance, reason: str, exc: BaseException, *, session: Session
 ) -> None:
@@ -977,14 +990,8 @@ def _fail_unresumable_task_instance(
     Route through ``__fail__`` so a worker fails the task normally instead of stranding it.
 
     Mirrors ``Trigger.submit_failure``: without this the task is left with no event to resume it.
-    Traceback goes into ``next_kwargs`` as a list -- the only channel reaching the task log --
-    since ``format_exception`` returns it that way and the runtime joins it.
     """
-    task_instance.next_method = TRIGGER_FAIL_REPR
-    task_instance.next_kwargs = {
-        "error": reason,
-        "traceback": format_exception(type(exc), exc, exc.__traceback__),
-    }
+    set_fail_on_resume(task_instance, reason, exc)
     task_instance.trigger_id = None
     task_instance.state = TaskInstanceState.SCHEDULED
     task_instance.scheduled_dttm = timezone.utcnow()

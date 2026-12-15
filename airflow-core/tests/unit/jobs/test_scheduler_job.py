@@ -3286,6 +3286,29 @@ class TestSchedulerJob:
         ] * 2
         assert None not in {ti.trigger_id for ti in tis}
 
+    @mock.patch.object(
+        DagVersion, "get_latest_version", autospec=True, side_effect=DagVersion.get_latest_version
+    )
+    def test_defer_start_from_trigger_tis_reads_the_latest_dag_versions_once(
+        self, mock_get_latest_version, dag_maker, session
+    ):
+        with dag_maker(dag_id="test_defer_start_from_trigger_tis_versions", session=session):
+            make_start_from_trigger_task("task")
+        self.job_runner = SchedulerJobRunner(job=Job())
+        first_run = dag_maker.create_dagrun()
+        second_run = dag_maker.create_dagrun_after(first_run, run_type=DagRunType.SCHEDULED)
+        tis = []
+        for dag_run in (first_run, second_run):
+            assert dag_run.bundle_version is None
+            mark_scheduled(dag_run)
+            tis.extend(dag_run.task_instances)
+        session.flush()
+        mock_get_latest_version.reset_mock()
+
+        assert self.job_runner._defer_start_from_trigger_tis(tis, session=session) == 2
+
+        mock_get_latest_version.assert_not_called()
+
     @time_machine.travel(DEFAULT_DATE, tick=False)
     @mock.patch.object(TaskInstance, "defer_task", autospec=True)
     def test_defer_start_from_trigger_tis_leaves_a_ti_that_cannot_be_deferred_for_a_worker_to_fail(
