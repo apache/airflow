@@ -25,6 +25,7 @@ try:
     from azure.servicebus import (
         ServiceBusClient,
         ServiceBusMessage,
+        ServiceBusReceivedMessage,
     )
     from azure.servicebus.management import ServiceBusAdministrationClient
 except ImportError:
@@ -550,10 +551,10 @@ class TestMessageHook:
                 mock_subscription_name, mock_topic_name, mock_max_count, mock_wait_time
             )
 
-    @mock.patch(f"{MODULE}.MessageHook.get_conn")
+    @mock.patch(f"{MODULE}.MessageHook.get_conn", autospec=True)
     def test_read_messages_batch_and_empty(self, mock_sb_client):
-        msg_1 = mock.Mock()
-        msg_2 = mock.Mock()
+        msg_1 = mock.Mock(spec=ServiceBusReceivedMessage)
+        msg_2 = mock.Mock(spec=ServiceBusReceivedMessage)
         receiver = mock_sb_client.return_value.__enter__.return_value.get_queue_receiver.return_value.__enter__.return_value
         receiver.receive_messages.side_effect = [[msg_1, msg_2], []]
 
@@ -566,9 +567,9 @@ class TestMessageHook:
 
         assert hook.read_messages(self.queue_name, max_message_count=5, max_wait_time=2) == []
 
-    @mock.patch(f"{MODULE}.MessageHook.get_conn")
+    @mock.patch(f"{MODULE}.MessageHook.get_conn", autospec=True)
     def test_read_message_returns_single_or_none(self, mock_sb_client):
-        msg = mock.Mock()
+        msg = mock.Mock(spec=ServiceBusReceivedMessage)
         receiver = mock_sb_client.return_value.__enter__.return_value.get_queue_receiver.return_value.__enter__.return_value
         receiver.receive_messages.side_effect = [[msg], []]
 
@@ -579,10 +580,10 @@ class TestMessageHook:
         receiver.complete_message.assert_called_once_with(msg)
         assert hook.read_message(self.queue_name, max_wait_time=3) is None
 
-    @mock.patch(f"{MODULE}.MessageHook.get_conn")
+    @mock.patch(f"{MODULE}.MessageHook.get_conn", autospec=True)
     def test_read_subscription_messages_batch_and_empty(self, mock_sb_client):
-        msg_1 = mock.Mock()
-        msg_2 = mock.Mock()
+        msg_1 = mock.Mock(spec=ServiceBusReceivedMessage)
+        msg_2 = mock.Mock(spec=ServiceBusReceivedMessage)
         receiver = mock_sb_client.return_value.__enter__.return_value.get_subscription_receiver.return_value.__enter__.return_value
         receiver.receive_messages.side_effect = [[msg_1, msg_2], []]
 
@@ -595,9 +596,9 @@ class TestMessageHook:
 
         assert hook.read_subscription_messages("topic_1", "sub_1", max_message_count=4, max_wait_time=2) == []
 
-    @mock.patch(f"{MODULE}.MessageHook.get_conn")
+    @mock.patch(f"{MODULE}.MessageHook.get_conn", autospec=True)
     def test_read_subscription_message_returns_single_or_none(self, mock_sb_client):
-        msg = mock.Mock()
+        msg = mock.Mock(spec=ServiceBusReceivedMessage)
         receiver = mock_sb_client.return_value.__enter__.return_value.get_subscription_receiver.return_value.__enter__.return_value
         receiver.receive_messages.side_effect = [[msg], []]
 

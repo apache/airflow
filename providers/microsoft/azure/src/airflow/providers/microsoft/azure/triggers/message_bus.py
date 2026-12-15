@@ -49,7 +49,8 @@ class BaseAzureServiceBusTrigger(BaseEventTrigger):
     :param poll_interval: Time interval between polling operations (seconds)
     :param azure_service_bus_conn_id: Connection ID for Azure Service Bus
     :param max_wait_time: Maximum time to wait for messages (seconds)
-    :param max_message_count: Maximum number of messages to receive per poll
+    :param max_message_count: Maximum number of messages to receive per poll. Defaults to 1.
+        Use larger values with consumers that keep listening after the first event.
     """
 
     default_conn_name = "azure_service_bus_default"
@@ -77,8 +78,12 @@ class BaseAzureServiceBusTrigger(BaseEventTrigger):
         )
         if max_message_count is None:
             self.max_message_count = BaseAzureServiceBusTrigger.default_max_message_count
-        elif isinstance(max_message_count, bool) or max_message_count < 1:
-            raise ValueError("max_message_count must be greater than or equal to 1")
+        elif (
+            isinstance(max_message_count, bool)
+            or not isinstance(max_message_count, int)
+            or max_message_count < 1
+        ):
+            raise ValueError("max_message_count must be a positive integer")
         else:
             self.max_message_count = max_message_count
         self.message_hook = MessageHook(azure_service_bus_conn_id=self.connection_id)
@@ -121,7 +126,8 @@ class AzureServiceBusQueueTrigger(BaseAzureServiceBusTrigger):
     :param poll_interval: Time interval between polling operations (seconds)
     :param azure_service_bus_conn_id: Connection ID for Azure Service Bus
     :param max_wait_time: Maximum time to wait for messages (seconds)
-    :param max_message_count: Maximum number of messages to receive per poll
+    :param max_message_count: Maximum number of messages to receive per poll. Defaults to 1.
+        Use larger values with consumers that keep listening after the first event.
     """
 
     def __init__(
@@ -189,7 +195,8 @@ class AzureServiceBusSubscriptionTrigger(BaseAzureServiceBusTrigger):
     :param poll_interval: Time interval between polling operations (seconds)
     :param azure_service_bus_conn_id: Connection ID for Azure Service Bus
     :param max_wait_time: Maximum time to wait for messages (seconds)
-    :param max_message_count: Maximum number of messages to receive per poll
+    :param max_message_count: Maximum number of messages to receive per poll. Defaults to 1.
+        Use larger values with consumers that keep listening after the first event.
     """
 
     def __init__(

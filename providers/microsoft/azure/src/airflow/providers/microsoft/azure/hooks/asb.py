@@ -627,6 +627,8 @@ class MessageHook(BaseAzureServiceBusHook):
         """
         Read a batch of messages from a Service Bus queue without callback processing.
 
+        Complete every received message before returning the batch.
+
         :param queue_name: The name of the queue to read from.
         :param max_message_count: Maximum number of messages to read in one poll.
         :param max_wait_time: Maximum time to wait for messages (seconds).
@@ -675,6 +677,8 @@ class MessageHook(BaseAzureServiceBusHook):
     ) -> list[ServiceBusReceivedMessage]:
         """
         Read a batch of messages from a Service Bus topic subscription without callback processing.
+
+        Complete every received message before returning the batch.
 
         :param topic_name: The name of the topic.
         :param subscription_name: The name of the subscription.
