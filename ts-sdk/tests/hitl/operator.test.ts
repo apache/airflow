@@ -41,7 +41,7 @@ describe("a HITL task in a Dag", () => {
       { report: dag.task("build", build) },
     );
 
-    expect(decide).toMatchObject({ dagId: "d", taskId: "decide" });
+    expect(decide).toEqual(expect.objectContaining({ dagId: "d", taskId: "decide" }));
     const bundle = new Bundle(dag);
     expect(bundle.getTaskHandler("d", "decide")).toBeUndefined();
     expect(getBundleTask(bundle, "d", "decide")).toMatchObject({

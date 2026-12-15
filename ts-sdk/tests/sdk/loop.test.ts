@@ -580,6 +580,15 @@ describe("TaskGroupRef.loop", () => {
       expect(() => (group.loop as (...a: unknown[]) => unknown)(...args)).toThrow(message);
     });
 
+    it("a task reference where until goes", () => {
+      const dag = new Dag("ts_args");
+      const group = dag.taskGroup("g");
+      const leaf = group.task("leaf", async () => 1);
+      expect(() =>
+        (group.loop as (...a: unknown[]) => unknown)(leaf, undefined, { maxIterations: 2 }),
+      ).toThrow(/not 3 arguments of which the first is the reference to task "g\.leaf"/);
+    });
+
     it("a loop nested in another", () => {
       const dag = new Dag("ts_nested");
       const outer = dag.taskGroup("outer");

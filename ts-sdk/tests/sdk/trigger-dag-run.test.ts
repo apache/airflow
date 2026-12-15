@@ -52,7 +52,7 @@ describe("triggerDagRun", () => {
   it("is placed by dag.task, like any task", () => {
     const { dag, trigger } = triggered();
 
-    expect(trigger).toMatchObject({ dagId: "d", taskId: "trigger_downstream" });
+    expect(trigger).toEqual(expect.objectContaining({ dagId: "d", taskId: "trigger_downstream" }));
     expect(dag.taskIds).toEqual(["trigger_downstream"]);
   });
 

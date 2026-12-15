@@ -615,8 +615,9 @@ function isLabelledNode(value: unknown): boolean {
  * the cast and the plain-JavaScript caller.
  */
 function findNestedTaskRef(value: unknown, seen: WeakSet<object>): TaskRef | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
+  // Before the object check: a reference is a function, so that calling it can explain itself.
   if (isTaskRef(value)) return value;
+  if (typeof value !== "object" || value === null) return undefined;
   const labelled = labelledNodes.get(value);
   if (labelled !== undefined) return labelled.nodes.find(isTaskRef);
   // A literal that refers back to itself is not JSON either, but it reaches
@@ -972,7 +973,8 @@ export class Dag {
     const named = new Set<"then" | "else">();
     const name = (side: "then" | "else", target: TaskRef | Condition | Branch): void => {
       // `await` calls `then(resolve, reject)`, so a function here means the condition was awaited.
-      if (typeof target === "function") {
+      // A task reference is a function too, so that calling it can explain itself.
+      if (typeof target === "function" && !isTaskRef(target)) {
         throw new Error(
           `${method}(...) of Dag "${this.dagId}" was awaited. It builds a branch rather than ` +
             "doing work, so there is nothing to wait for; drop the await",
@@ -1209,6 +1211,18 @@ export class Dag {
     if (operator === undefined && typeof handler !== "function") {
       throw new Error(`handler for Dag "${this.dagId}" task "${taskId}" must be a function`);
     }
+    // Code written for the earlier dag.task(id, handler, options) form still builds when it is
+    // packed without tsc, and its options would be taken for inputs and dropped without a word.
+    if (operator === undefined && handler.length === 0 && isPlainRecord(inputs)) {
+      const keys = Object.keys(inputs);
+      if (keys.length > 0 && keys.every((key) => TASK_SPEC_KEYS.has(key))) {
+        throw new Error(
+          `Task "${taskId}" of Dag "${this.dagId}" takes no inputs but was given its options ` +
+            `(${keys.join(", ")}) in their place; a task's options follow its inputs: ` +
+            `dag.task("${declared}", handler, undefined, { ${keys[0]}: ... })`,
+        );
+      }
+    }
     // TypeScript already says so, but a plain-JavaScript author lands here
     // with the argument list Python would take.
     if (operator === undefined && handler.length > 1) {
@@ -1431,7 +1445,10 @@ export class Dag {
       throw new Error(`${label} was already declared; call loop() once per task group`);
     }
     const [first] = args;
-    const until = typeof first === "function" ? (first as UntilCallable<never>) : undefined;
+    const until =
+      typeof first === "function" && !isTaskRef(first)
+        ? (first as UntilCallable<never>)
+        : undefined;
     const expected = until === undefined ? 1 : 3;
     // TypeScript already says so, but from plain JavaScript a dropped argument would leave the
     // gate without the inputs or the bound it was meant to have.
@@ -1680,18 +1697,29 @@ export class Dag {
   }
 
   #createTaskRef(taskId: string): TaskRef {
-    const task: TaskRef = {
-      dagId: this.dagId,
+    const dagId = this.dagId;
+    // Callable only to say it is not called. dag.task used to return a factory that placed the
+    // task, and calling the reference instead, in code packed without tsc, would otherwise fail
+    // with "<minified name> is not a function", which names neither the task nor the fix.
+    const placed = (): never => {
+      throw new Error(
+        `Task "${taskId}" of Dag "${dagId}" was called, but dag.task(...) already placed it and ` +
+          "returned its reference; pass its inputs to dag.task after the handler instead: " +
+          `dag.task("${taskId}", handler, { ...inputs })`,
+      );
+    };
+    const task = Object.assign(placed, {
+      dagId,
       taskId,
-      before: (...downstream) => {
+      before: (...downstream: readonly Node[]) => {
         for (const other of downstream) this.#addOrderEdge(task, other, "before");
         return task;
       },
-      after: (...upstream) => {
+      after: (...upstream: readonly Node[]) => {
         for (const other of upstream) this.#addOrderEdge(other, task, "after");
         return task;
       },
-    };
+    }) as unknown as TaskRef;
     brand(task, "TaskRef");
     return Object.freeze(task);
   }
@@ -1985,6 +2013,7 @@ function findCycleThrough(
 function describeValue(value: unknown): string {
   if (value === null) return "null";
   if (value === undefined) return "undefined";
+  if (isTaskRef(value)) return `the reference to task "${value.taskId}"`;
   if (typeof value === "object") return Array.isArray(value) ? "an array" : "an object";
   return `the ${typeof value} ${typeof value === "string" ? JSON.stringify(value) : String(value)}`;
 }

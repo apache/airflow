@@ -84,11 +84,12 @@ describe("public API", () => {
     const downstreamTask = async (_: { upstream: undefined }) => undefined;
     const upstream = dag.task("public_api_task", upstreamTask);
     const downstream = dag.task("public_api_downstream", downstreamTask, { upstream });
-    expect(upstream).toMatchObject({ dagId: "public_api_dag", taskId: "public_api_task" });
-    expect(downstream).toMatchObject({
-      dagId: "public_api_dag",
-      taskId: "public_api_downstream",
-    });
+    expect(upstream).toEqual(
+      expect.objectContaining({ dagId: "public_api_dag", taskId: "public_api_task" }),
+    );
+    expect(downstream).toEqual(
+      expect.objectContaining({ dagId: "public_api_dag", taskId: "public_api_downstream" }),
+    );
     expect(dag.taskIds).toEqual(["public_api_task", "public_api_downstream"]);
     expect(() => upstream.before(Label.of("rows").on(downstream))).not.toThrow();
     expectTypeOf<keyof Label>().toEqualTypeOf<"on">();

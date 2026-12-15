@@ -44,7 +44,7 @@ describe("Dag", () => {
   it("returns a frozen TaskRef with the Dag and task identity", () => {
     const dag = new Dag("example_dag");
     const ref = dag.task("my_task", async () => "hello");
-    expect(ref).toMatchObject({ dagId: "example_dag", taskId: "my_task" });
+    expect(ref).toEqual(expect.objectContaining({ dagId: "example_dag", taskId: "my_task" }));
     expect(Object.isFrozen(ref)).toBe(true);
   });
 
@@ -58,9 +58,11 @@ describe("Dag", () => {
     const transformed = dag.task("transform", transform, { extracted });
     const loaded = dag.task("load", load, { transformed }, {});
 
-    expect(extracted).toMatchObject({ dagId: "chained_dag", taskId: "extract" });
-    expect(transformed).toMatchObject({ dagId: "chained_dag", taskId: "transform" });
-    expect(loaded).toMatchObject({ dagId: "chained_dag", taskId: "load" });
+    expect(extracted).toEqual(expect.objectContaining({ dagId: "chained_dag", taskId: "extract" }));
+    expect(transformed).toEqual(
+      expect.objectContaining({ dagId: "chained_dag", taskId: "transform" }),
+    );
+    expect(loaded).toEqual(expect.objectContaining({ dagId: "chained_dag", taskId: "load" }));
 
     const inputs = getDagTaskInputs(dag);
     expect(inputs.get("extract")).toEqual({});
@@ -223,6 +225,28 @@ describe("Dag", () => {
     ).toThrowError(
       /was given 3 arguments after its handler; it takes its inputs, then its options/,
     );
+  });
+
+  it("explains a reference called as the factory dag.task used to return", () => {
+    const dag = new Dag("example_dag");
+    const extract = dag.task("extract", async () => 1);
+
+    expect(() => (extract as unknown as (inputs: unknown) => unknown)({})).toThrowError(
+      /Task "extract" of Dag "example_dag" was called, but dag\.task\(\.\.\.\) already placed it/,
+    );
+  });
+
+  it("rejects options given where the inputs of a task that takes none go", () => {
+    const dag = new Dag("example_dag");
+
+    expect(() =>
+      // @ts-expect-error the form dag.task took before its inputs came first, which code packed
+      // without tsc can still have.
+      dag.task("extract", async () => 1, { retries: 2, retryDelay: 10 }),
+    ).toThrowError(
+      /takes no inputs but was given its options \(retries, retryDelay\) in their place/,
+    );
+    expect(dag.taskIds).toEqual([]);
   });
 
   it("rejects a bare reference where a task's inputs belong", () => {
