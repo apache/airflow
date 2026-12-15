@@ -51,6 +51,12 @@ def get_provider_info():
                 "dialect-class-name": "airflow.providers.common.sql.dialects.dialect.Dialect",
             }
         ],
+        "plugins": [
+            {
+                "name": "common_sql",
+                "plugin-class": "airflow.providers.common.sql.plugins.check_metrics.CommonSQLCheckMetricsPlugin",
+            }
+        ],
         "hooks": [
             {
                 "integration-name": "Common SQL",

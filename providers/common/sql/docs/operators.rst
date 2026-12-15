@@ -220,6 +220,11 @@ metrics. ``BranchSQLOperator`` does not send them: choosing a branch is not a ch
 (``[metrics] statsd_on`` or ``[metrics] otel_on``). To stop only these metrics, add ``common_sql`` to
 ``[metrics] metrics_block_list``.
 
+The operators only keep their check results; a listener that the provider registers as a plugin sends them once
+the task attempt has ended and Airflow has decided whether the task is retried. Nothing has to be set up for it.
+On Airflow 2, ``airflow tasks test`` does not call the listeners for a task that succeeds, so passing checks
+are not sent there.
+
 .. list-table::
    :header-rows: 1
    :widths: 30 15 55
@@ -253,14 +258,19 @@ checked and the task passes. Without ``accept_none`` the checks are sent as fail
 The metrics do not carry ``map_index``, so the map indexes of a mapped check task share their series. The
 counter adds up their results, but the two gauges hold the result of whichever map index finished last.
 
-``common_sql.check_results`` also carries ``final_attempt``: ``false`` when the attempt failed on its checks and
-the task will be retried, ``true`` otherwise. A check that fails on every attempt of a task with
-``retries=2`` is counted three times; filter on ``final_attempt="true"`` to count it once.
+``common_sql.check_results`` also carries ``final_attempt``: ``false`` when Airflow retries the task after this
+attempt, ``true`` otherwise. It is Airflow's own decision, read from the state of the task instance, so it follows
+the ``retries`` left as well as a ``retry_policy`` of the task. A check that fails on every attempt of a task with
+``retries=2`` is counted three times; filter on ``final_attempt="true"`` to count it once, for example to alert only
+when the retries did not help: ``increase(airflow_common_sql_check_results{outcome="failed",final_attempt="true"}[5m]) > 0``.
+A check that fails and then passes on a retry is counted as ``failed`` with ``final_attempt="false"``, then as
+``passed`` with ``final_attempt="true"``.
 
 With plain StatsD, which drops tags, the metrics are also sent under names that carry the main tags, as
 for Airflow's own metrics: ``common_sql.check_results.<dag_id>.<task_id>.<check_name>.<outcome>``,
 ``common_sql.check_status.<dag_id>.<task_id>.<check_name>`` and
-``common_sql.check_value.<dag_id>.<task_id>.<check_name>``. Dots inside a value become ``__``.
+``common_sql.check_value.<dag_id>.<task_id>.<check_name>``. Dots inside a value become ``__``. These names do not
+carry ``final_attempt``, so with plain StatsD every attempt of a retried task is counted.
 
 .. _howto/operator:SQLInsertRowsOperator:
 
