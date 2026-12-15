@@ -280,7 +280,8 @@ Changes to CI files
 ^^^^^^^^^^^^^^^^^^^
 
 If your pull request changes files that decide which CI jobs run and where (anything under
-``.github/``, ``dev/breeze/src/`` or ``scripts/ci/prek/``, or ``dev/breeze/pyproject.toml``,
+``.github/workflows/``, ``.github/actions/``, ``dev/breeze/src/`` or ``scripts/ci/prek/``, or
+``.github/fork-ci-gate.toml``, ``dev/breeze/pyproject.toml``,
 ``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``), a run in your fork cannot verify it,
 because that run would use the files you changed. As soon as the monitor sees such a commit, the
 pull request is labelled ``needs project ci`` instead of ``ready for maintainer review``,
