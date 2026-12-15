@@ -25,28 +25,30 @@ Proposed.
 
 ## Context
 
-Core ADR-0027 defines sensors and reschedule mode. A sensor is an ADR-0026 operator whose `execute` runs the poke
+Core ADR-0028 defines sensors and reschedule mode. A sensor is an ADR-0027 operator whose `execute` runs the poke
 loop. This ADR records the Java spelling on both surfaces of [ADR-0002](0002-native-dag-interface.md).
 
 ## Decision
 
-1. **`BaseSensor<R>` is `BaseSensorOperator`.** It implements `Operator<R>` from Java ADR-0012. Its `execute` is
-   the poke loop and is final, so the author writes only `poke`.
-2. **`BaseSensor` is also a `Task`.** Its final `execute(Context, Client)` runs the same loop, so the existing
-   `dag.task(id, Class)`, `bundle.register(dagId, taskId, Class)` and `TaskOperator` take a sensor class unchanged.
-   There is no sensor-specific handler.
-3. **On the annotation surface, `@Airflow.Sensor` is its own task annotation.** In a Dag class it takes the place
-   of `@Airflow.Task`. It has the same generated task attributes plus the sensor settings, and the method body is
-   the poke. The method returns `boolean` or `PokeResult<T>`. The processor generates a `BaseSensor` subclass
-   where it would generate a `Task`, so the author never writes `execute`.
-4. **A stub sensor is still an `@Airflow.TaskHandler`.** `@Airflow.Sensor` next to it marks the method as the poke
-   and holds the settings. Task attributes such as `retries` are rejected there, because a stub task's
-   attributes live on the Python stub. Keeping `@Airflow.TaskHandler` as the only way to register a stub task
-   means the handler lookup does not change.
-5. **On the interface surface, a class extends `BaseSensor`** and overrides `settings()` to change a default.
+1. **`@Airflow.Task.Sensor` is `@task.sensor`.** In a Dag class it takes the place of `@Airflow.Task`, with the
+   same task attributes plus the sensor settings. The method body is the poke, and it returns `boolean` or
+   `PokeResult<T>`. The processor generates a `BaseSensor` subclass where it would generate a `Task`, so the author
+   never writes `execute`.
+2. **`@Airflow.TaskHandler.Sensor` is a stub sensor.** It takes `dag` and `task`, as `@Airflow.TaskHandler` does,
+   plus the sensor settings. It has no task attributes such as `retries`, because a stub task's attributes live on
+   the Python stub. The generated sensor registers as a task handler, so the handler lookup does not change.
+3. **Both are nested annotation classes**, generated with the rest of the `Airflow` class in
+   `java-sdk/sdk/build.gradle.kts`. Kotlin allows declarations inside an annotation class, and Java sees them as
+   `Airflow.Task.Sensor` and `Airflow.TaskHandler.Sensor`.
+4. **`BaseSensor<R>` is `BaseSensorOperator`.** It implements `Operator<R>` from Java ADR-0012. Its `execute` is
+   the poke loop and is final, so the author writes only `poke`. On the interface surface, a class extends
+   `BaseSensor` and overrides `settings()` to change a default.
+5. **`BaseSensor` is also a `Task`**, so `dag.task(id, Class)` and `bundle.register(dagId, taskId, Class)` take a
+   sensor class unchanged. The runtime runs a class that implements `Operator` as that operator, not through
+   `TaskOperator`, so the poke value becomes `return_value`.
 6. **A provider sensor is a `@ProviderOperator` class that extends `BaseSensor`.** The spec generator marks it a
    sensor and writes its Dag-side binding, as for any provider operator.
-7. **Settings are Python's sensor arguments.** Durations are ISO-8601 strings in the annotation, as `retryDelay`
+7. **Settings are Python's sensor arguments.** Durations are ISO-8601 strings in the annotations, as `retryDelay`
    is, and `Duration` values in `SensorSettings`.
 
 ## Signature
@@ -66,7 +68,7 @@ public abstract class BaseSensor<R> implements Operator<R>, Task {
   @Override
   public final R execute(OperatorContext context) throws Exception;
 
-  /** Lets dag.task(id, Class) and bundle.register(dagId, taskId, Class) take a sensor class. */
+  /** Runs the same loop and pushes the value, so the class fits where a Task goes. */
   @Override
   public final void execute(Context context, Client client) throws Exception;
 }
@@ -98,22 +100,48 @@ public final class SensorSettings {
 
 public enum SensorMode { POKE, RESCHEDULE }
 
-// In Airflow, generated like @Airflow.Task
-/** A sensor task: the method is the poke. Next to @Airflow.TaskHandler, only the sensor settings apply. */
-@Retention(RetentionPolicy.SOURCE) @Target(ElementType.METHOD)
-public @interface Sensor {
-  String id() default "";
-  int retries() default -1;
-  String queue() default "";
-  // and the other generated @Airflow.Task attributes
-  SensorMode mode() default SensorMode.POKE;
-  String pokeInterval() default "PT1M";
-  String timeout() default "";
-  String maxWait() default "";
-  boolean exponentialBackoff() default false;
-  boolean softFail() default false;
-  boolean neverFail() default false;
-  boolean silentFail() default false;
+// The generated Airflow class, as Java sees it
+public final class Airflow {
+  public @interface Task {
+    String id() default "";
+    // and the other generated task attributes
+
+    /** @task.sensor: the method is the poke. */
+    @Target(ElementType.METHOD)
+    @interface Sensor {
+      String id() default "";
+      int retries() default -1;
+      // and the other generated task attributes
+      SensorMode mode() default SensorMode.POKE;
+      String pokeInterval() default "PT1M";
+      String timeout() default "";
+      String maxWait() default "";
+      boolean exponentialBackoff() default false;
+      boolean softFail() default false;
+      boolean neverFail() default false;
+      boolean silentFail() default false;
+    }
+  }
+
+  public @interface TaskHandler {
+    String dag();
+    String task() default "";
+
+    /** A stub sensor: the method is the poke. */
+    @Target(ElementType.METHOD)
+    @interface Sensor {
+      String dag();
+      String task() default "";
+      SensorMode mode() default SensorMode.POKE;
+      String pokeInterval() default "PT1M";
+      String timeout() default "";
+      String maxWait() default "";
+      boolean exponentialBackoff() default false;
+      boolean softFail() default false;
+      boolean neverFail() default false;
+      boolean silentFail() default false;
+    }
+  }
 }
 ```
 
@@ -126,7 +154,7 @@ Annotation surface, in a Dag definition and as a stub task handler:
 ```java
 @Airflow.Dag(id = "reports", schedule = "@daily")
 public class Reports {
-  @Airflow.Sensor(
+  @Airflow.Task.Sensor(
       id = "wait_for_report_file",
       retries = 1,
       mode = SensorMode.RESCHEDULE,
@@ -139,8 +167,12 @@ public class Reports {
 }
 
 public class ReportHandlers {
-  @Airflow.TaskHandler(dag = "reports", task = "wait_for_report_file")
-  @Airflow.Sensor(mode = SensorMode.RESCHEDULE, pokeInterval = "PT5M", timeout = "PT6H")
+  @Airflow.TaskHandler.Sensor(
+      dag = "reports",
+      task = "wait_for_report_file",
+      mode = SensorMode.RESCHEDULE,
+      pokeInterval = "PT5M",
+      timeout = "PT6H")
   public PokeResult<String> waitForReport(Client client) {
     var path = (String) client.getVariable("report_path");
     return Files.exists(Path.of(path)) ? PokeResult.done(path) : PokeResult.notDone();
@@ -200,6 +232,6 @@ public class S3KeySensor extends BaseSensor<String> {
 
 ## Consequences
 
-The annotation processor learns `@Airflow.Sensor`, and the runtime gains the poke loop and the `RescheduleTask`
-outcome. The SDK creates an interface-style sensor while it reads the Dag, to get `settings()`. Each reschedule
-starts a new JVM, so short poke intervals fit poke mode better.
+The annotation processor learns the two nested `Sensor` annotations, and the runtime gains the poke loop and the
+`RescheduleTask` outcome. The SDK creates an interface-style sensor while it reads the Dag, to get `settings()`.
+Each reschedule starts a new JVM, so short poke intervals fit poke mode better.
