@@ -20,6 +20,7 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { AIRFLOW_METADATA_FLAG } from "../src/coordinator/manifest.js";
 import type { DagRunType as SupervisorDagRunType } from "../src/generated/supervisor.js";
+import type { JsonCompatible } from "../src/sdk/client-types.js";
 import type {
   ArgNameMap,
   ConnectionResult,
@@ -48,6 +49,8 @@ import type {
   TaskSpec,
   TaskStateStore,
   TaskStateStoreSetOpts,
+  TriggerRule,
+  WeightRule,
   XComSequence,
 } from "../src/index.js";
 import * as sdk from "../src/index.js";
@@ -58,6 +61,8 @@ import {
   getClient,
   getContext,
   getLoop,
+  isTriggerRule,
+  isWeightRule,
   Label,
   NEVER_EXPIRE,
   SUPERVISOR_API_VERSION,
@@ -66,6 +71,11 @@ import {
   VariableNotFoundError,
   withArgNames,
 } from "../src/index.js";
+
+interface RouteDelay {
+  routeId: string;
+  minutes: number;
+}
 
 describe("public API", () => {
   it("exports the Dag authoring surface", async () => {
@@ -93,6 +103,28 @@ describe("public API", () => {
     // serve() hands the bundle to the runtime, which needs the supervisor's
     // socket addresses that Airflow puts on argv.
     await expect(new Bundle(dag).serve()).rejects.toThrow("Missing --comm");
+  });
+
+  it("exports guards that narrow a rule only known at run time", () => {
+    const triggerRule: unknown = "one_failed";
+    const weightRule: unknown = "upstream";
+    if (!isTriggerRule(triggerRule) || !isWeightRule(weightRule)) throw new Error("not a rule");
+    expectTypeOf(triggerRule).toEqualTypeOf<TriggerRule>();
+    expectTypeOf(weightRule).toEqualTypeOf<WeightRule>();
+    const dag = new Dag("public_api_rules");
+    dag.task("t", async () => undefined, { triggerRule, weightRule });
+    expect(dag.taskIds).toEqual(["t"]);
+  });
+
+  it.each([
+    ["isTriggerRule", "one_succes", isTriggerRule],
+    ["isTriggerRule", "upstream", isTriggerRule],
+    ["isTriggerRule", 1, isTriggerRule],
+    ["isWeightRule", "upward", isWeightRule],
+    ["isWeightRule", "all_success", isWeightRule],
+    ["isWeightRule", 1, isWeightRule],
+  ])("%s rejects %j", (_name, value, guard) => {
+    expect(guard(value)).toBe(false);
   });
 
   // A detached `const { serve } = bundle` must say so here rather than fail
@@ -543,7 +575,11 @@ describe("public API", () => {
       <T = unknown>(key: string) => Promise<T | null>
     >();
     expectTypeOf<TaskStateStore["set"]>().toEqualTypeOf<
-      (key: string, value: NonNullable<JsonValue>, opts?: TaskStateStoreSetOpts) => Promise<void>
+      <T>(
+        key: string,
+        value: NonNullable<JsonValue | JsonCompatible<T>>,
+        opts?: TaskStateStoreSetOpts,
+      ) => Promise<void>
     >();
     expectTypeOf<TaskStateStore["delete"]>().toEqualTypeOf<(key: string) => Promise<void>>();
     expectTypeOf<TaskStateStore["clear"]>().toEqualTypeOf<() => Promise<void>>();
@@ -552,7 +588,6 @@ describe("public API", () => {
   it("rejects wire-format names and non-JSON XCom values", () => {
     function acceptsGetXComOpts(_opts: GetXComOpts): void {}
     function acceptsSetXComOpts(_opts: SetXComOpts): void {}
-    function acceptsTaskStateValue(_value: NonNullable<JsonValue>): void {}
 
     acceptsGetXComOpts({
       key: "result",
@@ -642,9 +677,19 @@ describe("public API", () => {
     expectTypeOf<TaskRef>().toHaveProperty("handler");
     // @ts-expect-error XCom values must be JSON-compatible.
     acceptsSetXComOpts({ key: "result", value: new Date() });
-    // @ts-expect-error task-state-store values must be JSON-compatible.
-    acceptsTaskStateValue(new Date());
-    // @ts-expect-error task-state-store values must not be null.
-    acceptsTaskStateValue(null);
+    // Never invoked: only the types are checked.
+    const checksClientValues = (client: TaskClient) => {
+      const delays: RouteDelay[] = [{ routeId: "r1", minutes: 3 }];
+      // An interface has no index signature, and is JSON all the same.
+      void client.setXCom({ key: "delays", value: delays });
+      void client.taskStateStore.set("delays", delays);
+      // @ts-expect-error XCom values must be JSON-compatible, at any depth.
+      void client.setXCom({ key: "at", value: { at: new Date() } });
+      // @ts-expect-error task-state-store values must be JSON-compatible.
+      void client.taskStateStore.set("at", new Date());
+      // @ts-expect-error task-state-store values must not be null.
+      void client.taskStateStore.set("k", null);
+    };
+    void checksClientValues;
   });
 });

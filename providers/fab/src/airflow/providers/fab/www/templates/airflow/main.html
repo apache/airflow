@@ -25,6 +25,23 @@
 {% endblock %}
 
 {% block head_css %}
+  <script>
+    (function () {
+      var darkSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+      function applyColorScheme() {
+        var theme = localStorage.getItem("theme");
+        var scheme = theme === "dark" || theme === "light" ? theme : darkSchemeQuery.matches ? "dark" : "light";
+        document.documentElement.setAttribute("data-color-scheme", scheme);
+      }
+      applyColorScheme();
+      window.addEventListener("storage", function (event) {
+        if (event.key === "theme") {
+          applyColorScheme();
+        }
+      });
+      darkSchemeQuery.addEventListener("change", applyColorScheme);
+    })();
+  </script>
   {{ super() }}
 
   {% if not appbuilder.app_theme %}

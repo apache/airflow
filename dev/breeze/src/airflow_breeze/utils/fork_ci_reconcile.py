@@ -1516,8 +1516,8 @@ def find_project_ci_passed_url(node: dict[str, Any]) -> str | None:
     """
     The latest project CI pull_request run's URL when its `CI passed` job succeeded on the head commit.
 
-    The job reports under another name when the run was cancelled or skipped; such a run does not
-    count, nor does it hide an older run's result. A re-run keeps its check suite, so a suite that
+    The job reports under another name when the run was cancelled or left to fork CI; such a run
+    does not count, nor does it hide an older run's result. A re-run keeps its check suite, so a suite that
     also has the exact `CI passed` check run is judged by that one, its latest attempt.
     None also when the last commit listed is not the head; ``read_project_ci_passed_url`` reads that.
     """
