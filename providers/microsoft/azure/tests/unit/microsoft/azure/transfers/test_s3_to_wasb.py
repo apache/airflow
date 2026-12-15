@@ -324,8 +324,8 @@ class TestS3ToAzureBlobStorageOperator:
         "key",
         [f"{PREFIX}/../../other-container/TEST1.csv", f"{PREFIX}/..\\..\\other-container\\TEST1.csv"],
     )
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook")
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook", autospec=True)
     def test__execute__rejects_key_outside_blob_prefix(self, wasb_mock_hook, s3_mock_hook, key):
         s3_mock_hook.return_value.list_keys.return_value = [key]
 
@@ -344,8 +344,8 @@ class TestS3ToAzureBlobStorageOperator:
         operator.s3_hook.get_conn.assert_not_called()
         operator.wasb_hook.load_file.assert_not_called()
 
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook")
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook", autospec=True)
     def test__execute__checks_all_names_before_first_upload(self, wasb_mock_hook, s3_mock_hook):
         s3_mock_hook.return_value.list_keys.return_value = [f"{PREFIX}/a.txt", f"{PREFIX}/z/../b.txt"]
 

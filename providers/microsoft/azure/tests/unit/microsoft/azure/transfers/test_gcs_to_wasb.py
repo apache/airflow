@@ -185,8 +185,8 @@ class TestGCSToAzureBlobStorageOperator:
             ("data\\..\\..\\other-container\\a.txt", False, True),
         ],
     )
-    @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.WasbHook")
-    @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.GCSHook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.WasbHook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.GCSHook", autospec=True)
     def test_execute_rejects_object_outside_blob_prefix(
         self, mock_gcs_hook, mock_wasb_hook, gcs_object, flatten_structure, replace
     ):
@@ -208,8 +208,8 @@ class TestGCSToAzureBlobStorageOperator:
         mock_wasb_hook.return_value.load_file.assert_not_called()
 
     @pytest.mark.parametrize("blob_prefix", [BLOB_PREFIX, ""])
-    @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.WasbHook")
-    @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.GCSHook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.WasbHook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.GCSHook", autospec=True)
     def test_execute_rejects_absolute_prefix_without_directory_structure(
         self, mock_gcs_hook, mock_wasb_hook, blob_prefix
     ):
