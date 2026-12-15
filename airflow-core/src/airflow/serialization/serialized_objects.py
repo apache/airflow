@@ -1039,6 +1039,13 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         if op.is_stub and "execution_timeout" in op.partial_kwargs and op.execution_timeout is None:
             serialized_op["partial_kwargs"]["execution_timeout"] = cls.serialize(datetime.timedelta(0))
 
+        if op.is_stub:
+            from airflow.sdk.bases.decorator import DecoratedMappedOperator
+            from airflow.serialization.stub_arg_bindings import build_mapped_arg_bindings
+
+            if isinstance(op, DecoratedMappedOperator) and (arg_bindings := build_mapped_arg_bindings(op)):
+                serialized_op["_arg_bindings"] = arg_bindings
+
         serialized_op["_is_mapped"] = True
         return serialized_op
 
