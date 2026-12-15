@@ -341,6 +341,35 @@ class TestOracleHookConn:
         uri = self.db_hook.get_uri()
         assert uri == expected_uri
 
+    @pytest.mark.parametrize(
+        ("login", "password", "expected_uri"),
+        [
+            pytest.param(
+                "login",
+                "p@ss",
+                "oracle+oracledb://login:p%40ss@host:1521?service_name=schema",
+                id="at_sign_in_password",
+            ),
+            pytest.param(
+                "login",
+                "100%41",
+                "oracle+oracledb://login:100%2541@host:1521?service_name=schema",
+                id="percent_sequence_in_password",
+            ),
+            pytest.param(
+                "us:er",
+                "password",
+                "oracle+oracledb://us%3Aer:password@host:1521?service_name=schema",
+                id="colon_in_login",
+            ),
+        ],
+    )
+    def test_get_uri_percent_encodes_credentials(self, login, password, expected_uri):
+        self.connection.login = login
+        self.connection.password = password
+
+        assert self.db_hook.get_uri() == expected_uri
+
     @mock.patch("airflow.providers.oracle.hooks.oracle.oracledb.connect")
     def test_get_conn_with_various_params(self, mock_connect):
         """Verify wallet/SSL, connection class, and pool parameters
