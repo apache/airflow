@@ -68,12 +68,20 @@ dependencies = [
   "multiprocess>=0.70.16",
 ]
 
+# The optional dependencies should be modified in place in the generated file
+# Any change in the dependencies is preserved when the file is regenerated
+[project.optional-dependencies]
+"openlineage" = [
+    "apache-airflow-providers-openlineage"
+]
+
 [dependency-groups]
 dev = [
     "apache-airflow",
     "apache-airflow-task-sdk",
     "apache-airflow-devel-common",
     "apache-airflow-providers-common-compat",
+    "apache-airflow-providers-openlineage",
     # Additional devel dependencies (do not remove this line and add extra development dependencies)
 ]
 
@@ -123,7 +131,6 @@ name = "airflow.providers.huggingface"
 include = [
     "docs/",
     "provider.yaml",
-    "src/airflow/providers/huggingface/assets/HuggingFaceDatasetFacet.json",
     "src/airflow/__init__.py",
     "src/airflow/providers/__init__.py",
     "tests/",

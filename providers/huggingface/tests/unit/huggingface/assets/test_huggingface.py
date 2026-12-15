@@ -106,7 +106,7 @@ def test_openlineage_converter_includes_published_commit_version():
 def test_openlineage_converter_facet_can_be_serialized():
     from openlineage.client.serde import Serde
 
-    asset = create_asset(repo_id="org/example", extra={"source_revision": None})
+    asset = create_asset(repo_id="org/example", extra={"source_revision": "rev456"})
     converted = convert_asset_to_openlineage(asset, object())
 
     serialized = Serde.to_json(converted)

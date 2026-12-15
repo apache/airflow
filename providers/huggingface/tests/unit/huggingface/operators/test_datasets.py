@@ -38,6 +38,7 @@ from airflow.providers.huggingface.operators.datasets import (
     _publication_marker,
     _save,
 )
+from airflow.sdk.execution_time.context import TaskStateStoreAccessor
 
 from tests_common.test_utils.markers import skip_if_not_installed
 
@@ -126,7 +127,7 @@ def test_non_hub_load_does_not_resolve_hub_revision(tmp_path):
 def test_stream_operator_lazily_transforms_filters_and_publishes_with_asset_event():
     transformed = lambda row, increment: {"value": row["value"] + increment}
     predicate = lambda row: row["value"] > 1
-    stream = MagicMock()
+    stream = MagicMock(spec=Dataset)
     stream.map.return_value = stream
     stream.filter.return_value = stream
     commit = commit_info("org/streamed", message="Stream dataset from Airflow")
@@ -514,7 +515,7 @@ def test_push_reuses_hub_commit_before_loading_missing_artifact(tmp_path, hub_de
             "set": lambda self, key, value: None,
         },
     )()
-    with patch("airflow.providers.huggingface.operators.datasets._load_artifact") as load:
+    with patch("airflow.providers.huggingface.operators.datasets._load_artifact", autospec=True) as load:
         result = operator.execute({"task_state_store": state})
     load.assert_not_called()
     push_to_hub.assert_not_called()
@@ -715,7 +716,7 @@ def test_load_durable_false_does_not_read_or_write_task_state(tmp_path, monkeypa
             huggingface_conn_id="huggingface_test",
             durable=False,
         )
-        store = MagicMock()
+        store = MagicMock(spec=TaskStateStoreAccessor)
         context = {"task_state_store": store}
         first = operator.execute(context)
         operator.output_uri = (tmp_path / "second.json").as_uri()
@@ -800,7 +801,7 @@ def test_existing_local_path_is_not_treated_as_hub_repo(tmp_path):
 
     with (
         patch("airflow.providers.huggingface.operators.datasets.HuggingFaceHook", autospec=True) as hook_type,
-        patch("airflow.providers.huggingface.operators.datasets._save") as save,
+        patch("airflow.providers.huggingface.operators.datasets._save", autospec=True) as save,
     ):
         hook = hook_type.return_value
         hook.load_dataset.return_value = Dataset.from_dict({"value": [1]})
@@ -818,7 +819,7 @@ def test_existing_local_path_is_not_treated_as_hub_repo(tmp_path):
 @pytest.mark.parametrize("builder", ["xml", "pandas", "hdf5"])
 def test_installed_single_segment_builder_is_not_treated_as_hub_repo(builder):
     with patch(
-        "airflow.providers.huggingface.operators.datasets.find_spec", return_value=object()
+        "airflow.providers.huggingface.operators.datasets.find_spec", autospec=True, return_value=object()
     ) as find_spec:
         assert _is_hub_repo(builder) is False
     find_spec.assert_called_once_with(f"datasets.packaged_modules.{builder}")
@@ -909,6 +910,7 @@ def test_push_lineage_strips_conn_id_from_storage_uri():
     object_dataset = object()
     with patch(
         "airflow.providers.openlineage.extractors.ExtractorManager.convert_to_ol_dataset_from_object_storage_uri",
+        autospec=True,
         return_value=object_dataset,
     ) as convert_storage_uri:
         lineage = operator.get_openlineage_facets_on_complete(None)

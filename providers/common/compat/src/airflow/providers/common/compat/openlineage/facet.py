@@ -132,9 +132,7 @@ else:
             PreviousIdentifier
         ) = OutputStatisticsOutputDatasetFacet = SchemaDatasetFacet = SchemaDatasetFacetFields = (
             DatasetVersionDatasetFacet
-        ) = (
-            SQLJobFacet
-        ) = Identifier = SymlinksDatasetFacet = create_no_op
+        ) = SQLJobFacet = Identifier = SymlinksDatasetFacet = create_no_op
 
 __all__ = [
     "BaseFacet",
