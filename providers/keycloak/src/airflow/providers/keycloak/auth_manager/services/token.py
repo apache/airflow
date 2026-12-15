@@ -96,12 +96,13 @@ def translate_keycloak_outage(rejected_detail: str | None = None) -> Iterator[No
         oauth_error = _find_oauth_error(e)
         # A wrong realm or server URL is a 404 without an OAuth error code.
         is_config_error = e.response_code == 404 or oauth_error in KEYCLOAK_CONFIG_ERRORS
-        log_rejection = log.error if is_config_error else log.warning
-        log_rejection(
-            "Keycloak rejected the request (%s, response code %s, error %s)",
+        log.log(
+            logging.ERROR if is_config_error else logging.WARNING,
+            "Keycloak rejected the request (%s, response code %s, error %s, description %s)",
             type(e).__name__,
             e.response_code,
             oauth_error,
+            _find_oauth_error(e, "error_description"),
         )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=rejected_detail)
 
@@ -335,14 +336,14 @@ def _require_cli_device_code_enabled() -> None:
         )
 
 
-def _find_oauth_error(error: KeycloakError) -> str | None:
-    """Return the RFC 6749 ``error`` code of a Keycloak error response, or ``None``."""
+def _find_oauth_error(error: KeycloakError, field: str = "error") -> str | None:
+    """Return an RFC 6749 ``field`` of a Keycloak error response, by default the code, or ``None``."""
     try:
         body = json.loads(error.response_body or b"")
     except (TypeError, ValueError):
         return None
-    code = body.get("error") if isinstance(body, dict) else None
-    return code if isinstance(code, str) else None
+    value = body.get(field) if isinstance(body, dict) else None
+    return value if isinstance(value, str) else None
 
 
 def start_device_authorization() -> dict:
