@@ -110,7 +110,7 @@ The reviewer's answer resolves to one of five outcomes:
     flowchart TD
         A[Read human_action] --> B{action}
         B -->|approve| C[Return output]
-        B -->|reject| D[Raise HITLRejectException]
+        B -->|reject| D["Raise HITLRejectException,<br/>or skip downstream with fail_on_reject=False"]
         B -->|changes_requested| E[regenerate_with_feedback]
         E --> F["Push agent_output_N<br/>status: pending_review"]
         F -.loop.-> A
@@ -158,6 +158,18 @@ Enable the review loop with ``enable_hitl_review=True``:
 - ``hitl_poll_interval``: Seconds between XCom polls while waiting for a
   human response on Airflow 3.1 and 3.2. Not used on Airflow 3.3+, where the
   task parks instead. Default ``10``.
+- ``hitl_assigned_users``: Users allowed to answer the review, as
+  ``{"id": ..., "name": ...}`` dicts where ``id`` is the auth manager's user id.
+  The chat UI and the Required Actions page refuse (403) an answer from any other
+  user. ``None`` (default) lets any user with the permission respond. On Airflow
+  3.3 the list is fixed when the review is first created; on 3.4+ a cleared or
+  retried task replaces it. Needs Airflow 3.3+.
+- ``fail_on_reject``: If ``False``, a rejected review skips the direct downstream
+  tasks except teardowns and the task succeeds, as ``ApprovalOperator`` does.
+  Default ``True``: a rejection fails the task.
+- ``ignore_downstream_trigger_rules``: If ``True``, a rejection that does not fail
+  the task skips every downstream task except teardowns rather than only the
+  direct ones. Default ``False``.
 
 **Accessing the chat UI**: The chat loads as a React plugin on the task
 instance page. Use the **HITL Review** extra link on the task instance, or
@@ -217,6 +229,9 @@ The attempt that ended logs:
 .. code-block:: text
 
     The review ended without an approved output; a retry asks the model again for the first output and starts the review over.
+
+A rejection with ``fail_on_reject=False`` does not fail the task, so it deletes the journal as
+an approval does.
 
 When the reviewer approves, the task deletes the journal and the recorded feedback. A clear
 that deletes the task's state (:ref:`durable-clear`) starts the agent and the review over.
@@ -353,7 +368,8 @@ Session lifecycle
 - **approved** / **rejected**: Terminal. The review has ended.
 
 On Airflow 3.3+ the plugin also refuses (409) an action when the task's request for
-the round has already been answered, for example on the Required Actions page.
+the round has already been answered, for example on the Required Actions page. It
+also refuses (403) an action from a user that ``hitl_assigned_users`` does not name.
 
 Chat UI
 -------

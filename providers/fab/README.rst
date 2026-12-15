@@ -74,6 +74,7 @@ PIP package                                 Version required
 ``marshmallow``                             ``>=3``
 ``flask_limiter``                           ``>3``
 ``limits``                                  ``>=3.13``
+``msgspec``                                 ``>=0.19.0``
 ==========================================  =====================================
 
 Optional dependencies

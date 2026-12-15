@@ -108,7 +108,7 @@ export const HeaderCard = ({
           <HStack gap={1}>{actions}</HStack>
         </Flex>
 
-        {Boolean(error) ? (
+        {error ? (
           <Box mb={3}>
             <ErrorAlert closable={errorClosable} error={error} />
           </Box>

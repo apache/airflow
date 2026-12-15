@@ -84,8 +84,8 @@ record captures the decisions that shape it and the alternatives rejected.
    events outside ``apache/airflow``: enabling the workflow in a fork also enables its cron,
    which would otherwise run the full canary matrix there twice a day.
 
-4. **All pull request mutations come from one scheduled, idempotent reconciler.**
-   ``breeze ci fork-ci-reconcile`` runs every 15 minutes, discovers newly opened gated pull
+4. **All pull request mutations come from one idempotent reconciler.**
+   ``breeze ci fork-ci-reconcile`` runs every 5 minutes, discovers newly opened gated pull
    requests through a 24-hour overlapping window, and drives each labelled pull request
    through a small state machine: label, draft, undraft only what it drafted, add or remove
    ``ready for maintainer review``, keep one edited state comment, post a fresh comment for
@@ -120,7 +120,15 @@ record captures the decisions that shape it and the alternatives rejected.
    not merge. Commit statuses were chosen over check
    runs because a check run created with the workflow token links to the creating workflow
    instead of the fork run. ``pull_request_target`` was rejected: it would react to
-   untrusted events with write permissions for a gain of a few minutes of latency.
+   untrusted events with write permissions for a gain of a few minutes of latency. A push does
+   start the reconciler early, through a ``workflow_run`` trigger on ``Tests (AMD)`` that
+   dispatches a targeted run with ``workflow_dispatch``, which differs in what runs and with which
+   token. The ``workflow_run`` job runs ``main``'s workflow and ``main``'s gate script only, and no
+   pull request code. Its token cannot write to pull requests, contents or statuses, and the job
+   only reads pull requests, workflow runs and gate files, and dispatches the monitor. Every
+   mutation still comes from the one reconciler, which in a targeted run reconciles only the
+   pull requests the dispatch names. The cost is a short job for every ``Tests (AMD)`` run of a pull
+   request from a fork, 198 on 2026-12-01, and a targeted run for each gated one.
 
 5. **Unknown failures are surfaced, expected states are not.** The reconciler catches errors
    per pull request, continues, and posts everything it could not classify to the
@@ -179,6 +187,8 @@ record captures the decisions that shape it and the alternatives rejected.
   request within one cadence, and a closed pull request triggers no further runs, so the
   cost is one run per attempt. A maintainer who wants the workflow change reopens with
   ``use project ci``.
-- Drafting and the setup comment arrive within a reconciler cadence, not instantly.
+- Drafting and the setup comment for a push arrive with the targeted run the push starts, after
+  it waits for two runners and for a monitor run in progress, not instantly. The end of a fork
+  run, and a push that no targeted run reconciles, wait for the next scheduled run.
 - ``COMMITTERS`` in ``global_constants.py`` is not the source of trust for gating; GitHub's
   author association is. That list continues to drive runner selection only.
