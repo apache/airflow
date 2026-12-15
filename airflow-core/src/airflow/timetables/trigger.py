@@ -213,11 +213,12 @@ class CronTriggerTimetable(CronMixin, _TriggerTimetable):
     def serialize(self) -> dict[str, Any]:
         from airflow.serialization.encoders import encode_interval, encode_run_immediately, encode_timezone
 
+        run_imm: bool | datetime.timedelta = False if self._run_immediately is None else self._run_immediately
         return {
             "expression": self._expression,
             "timezone": encode_timezone(self._timezone),
             "interval": encode_interval(self._interval),
-            "run_immediately": encode_run_immediately(self._run_immediately),
+            "run_immediately": encode_run_immediately(run_imm),
         }
 
     def _calc_first_run(self) -> DateTime:
@@ -289,11 +290,14 @@ class MultipleCronTriggerTimetable(Timetable):
         # All timetables share the same timezone, interval, and run_immediately
         # values, so we can just use the first to represent them.
         timetable = self._timetables[0]
+        run_imm: bool | datetime.timedelta = (
+            False if timetable._run_immediately is None else timetable._run_immediately
+        )
         return {
             "expressions": [t._expression for t in self._timetables],
             "timezone": encode_timezone(timetable._timezone),
             "interval": encode_interval(timetable._interval),
-            "run_immediately": encode_run_immediately(timetable._run_immediately),
+            "run_immediately": encode_run_immediately(run_imm),
         }
 
     @property
@@ -437,10 +441,11 @@ class CronPartitionTimetable(CronTriggerTimetable):
     def serialize(self) -> dict[str, Any]:
         from airflow.serialization.encoders import encode_run_immediately, encode_timezone
 
+        run_imm: bool | datetime.timedelta = False if self._run_immediately is None else self._run_immediately
         return {
             "expression": self._expression,
             "timezone": encode_timezone(self._timezone),
-            "run_immediately": encode_run_immediately(self._run_immediately),
+            "run_immediately": encode_run_immediately(run_imm),
             "run_offset": self._run_offset,
             "key_format": self._key_format,
         }
