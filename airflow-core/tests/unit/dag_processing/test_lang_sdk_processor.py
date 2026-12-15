@@ -48,7 +48,7 @@ from airflow.dag_processing.lang_sdk_processor import (
 from airflow.dag_processing.processor import DagFileParseRequest, DagFileParsingResult
 from airflow.exceptions import UnknownExecutorException
 from airflow.executors.executor_loader import ExecutorLoader
-from airflow.sdk import DAG, BaseOperator, task, task_group
+from airflow.sdk import DAG, BaseOperator, result, task, task_group
 from airflow.sdk.api.client import Client
 from airflow.sdk.api.datamodels._generated import VariableResponse
 from airflow.sdk.definitions._internal.loop import create_loop
@@ -1050,4 +1050,62 @@ def test_an_expand_over_a_loop_task_from_outside_is_refused_by_the_loop_check_fi
     assert proc.parsing_result.import_errors == {
         "dag.native": "ValueError: 'consume' cannot expand over 'body.produce', a task in loop 'body'; "
         "only tasks in the same loop can expand over its output"
+    }
+
+
+def _serialize_result_dag(dag_id: str, **task_args) -> LazyDeserializedDAG:
+    @result
+    @task(**task_args)
+    def total():
+        return 1
+
+    with DAG(dag_id, schedule=None) as dag:
+        total()
+    return LazyDeserializedDAG(data=DagSerialization.to_dict(dag))
+
+
+def test_a_dag_result_task_that_pushes_no_xcom_is_an_import_error():
+    broken = _serialize_result_dag("broken", do_xcom_push=False)
+    ok = _serialize_result_dag("ok")
+    proc = _make_process()
+
+    proc._handle_request(
+        DagFileParsingResult(fileloc="/b/dag.native", serialized_dags=[broken, ok]),
+        MagicMock(spec=FilteringBoundLogger),
+        1,
+    )
+
+    assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["ok"]
+    assert proc.parsing_result.import_errors == {
+        "dag.native": "ValueError: Task 'total' is a Dag result but sets do_xcom_push to false, "
+        "so it has no result"
+    }
+
+
+def test_a_dag_result_task_in_a_loop_is_refused_by_the_loop_check_first():
+    @task(do_xcom_push=False)
+    def produce():
+        return 1
+
+    @task_group
+    def body():
+        produce()
+
+    with DAG("result_in_loop", schedule=None) as dag:
+        create_loop(body, max_iterations=2)
+    data = DagSerialization.to_dict(dag)
+    for encoded in data["dag"]["tasks"]:
+        if encoded["__var"]["task_id"] == "body.produce":
+            encoded["__var"]["returns_dag_result"] = True
+    proc = _make_process()
+
+    proc._handle_request(
+        DagFileParsingResult(fileloc="/b/dag.native", serialized_dags=[LazyDeserializedDAG(data=data)]),
+        MagicMock(spec=FilteringBoundLogger),
+        1,
+    )
+
+    assert proc.parsing_result.serialized_dags == []
+    assert proc.parsing_result.import_errors == {
+        "dag.native": "ValueError: Task 'body.produce' is inside loop 'body' and cannot be a Dag result"
     }
