@@ -25,6 +25,7 @@ import textwrap
 import time
 from datetime import UTC, datetime as dt, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import ANY, call
 
@@ -32,7 +33,7 @@ import boto3
 import pendulum
 import pytest
 import time_machine
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError
 from moto import mock_aws
 from pydantic import TypeAdapter
 from watchtower import CloudWatchLogHandler
@@ -512,6 +513,92 @@ class TestCloudRemoteLogIO:
             events = subject.get_cloudwatch_logs_tail("triggers/trigger_id=7/x.log", None, tail_lines=10)
             with pytest.raises(ClientError, match="AccessDeniedException"):
                 list(events)
+
+    def test_stream_dedupes_retried_put_log_events_batch(self, tmp_path):
+        rel = TRIGGER_STREAM
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_group(logGroupName="tasks")
+        conn.create_log_stream(logGroupName="tasks", logStreamName=rel)
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=tmp_path, log_group_arn=TASKS_ARN, delete_local_copy=False
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            client = subject.handler.cwl_client
+            real_put = client.put_log_events
+            failed = False
+
+            def flaky_put(**kwargs):
+                nonlocal failed
+                response = real_put(**kwargs)
+                if not failed:
+                    failed = True
+                    raise ConnectionClosedError(endpoint_url="https://logs.us-west-2.amazonaws.com")
+                return response
+
+            with mock.patch.object(client, "put_log_events", autospec=True, side_effect=flaky_put):
+                logger = SimpleNamespace(_file=SimpleNamespace(name=str(tmp_path / rel), fileno=lambda: 99))
+                proc(logger, "info", {"event": "line 1"})
+                proc(logger, "info", {"event": "line 2"})
+                subject.close()
+            subject.handler.close()
+
+            _, logs = subject.stream(rel, None)
+            assert _events(logs) == ["line 1", "line 2"]
+
+    def test_get_cloudwatch_logs_dedupes_same_timestamp_and_preserves_distinct_timestamps(self):
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_group(logGroupName="tasks")
+        conn.create_log_stream(logGroupName="tasks", logStreamName=TRIGGER_STREAM)
+        now = int(time.time() * 1000)
+        batch = [
+            {"timestamp": now, "message": json.dumps({"event": "a"})},
+            {"timestamp": now, "message": json.dumps({"event": "b"})},
+        ]
+        # Same-millisecond batch sent twice (simulating one retry), plus the same message at a later ms.
+        conn.put_log_events(logGroupName="tasks", logStreamName=TRIGGER_STREAM, logEvents=batch)
+        conn.put_log_events(logGroupName="tasks", logStreamName=TRIGGER_STREAM, logEvents=batch)
+        conn.put_log_events(
+            logGroupName="tasks",
+            logStreamName=TRIGGER_STREAM,
+            logEvents=[{"timestamp": now + 1000, "message": json.dumps({"event": "a"})}],
+        )
+
+        _, logs = _subject().stream(TRIGGER_STREAM, None)
+        assert _events(logs) == ["a", "b", "a"]
+
+    def test_get_cloudwatch_logs_collapses_identical_events_in_same_millisecond(self):
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_group(logGroupName="tasks")
+        conn.create_log_stream(logGroupName="tasks", logStreamName=TRIGGER_STREAM)
+        now = int(time.time() * 1000)
+        event = {"timestamp": now, "message": json.dumps({"event": "dup"})}
+        conn.put_log_events(logGroupName="tasks", logStreamName=TRIGGER_STREAM, logEvents=[event, event])
+
+        _, logs = _subject().stream(TRIGGER_STREAM, None)
+        assert _events(logs) == ["dup"]
+
+    def test_stream_with_tail_lines_dedupes_retried_batch(self):
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_group(logGroupName="tasks")
+        conn.create_log_stream(logGroupName="tasks", logStreamName=TRIGGER_STREAM)
+        now = int(time.time() * 1000)
+        early = [
+            {"timestamp": now - 10, "message": json.dumps({"event": "line 0"})},
+            {"timestamp": now - 9, "message": json.dumps({"event": "line 1"})},
+        ]
+        tail_batch = [
+            {"timestamp": now - 8, "message": json.dumps({"event": "line 2"})},
+            {"timestamp": now - 7, "message": json.dumps({"event": "line 3"})},
+            {"timestamp": now - 6, "message": json.dumps({"event": "line 4"})},
+        ]
+        conn.put_log_events(logGroupName="tasks", logStreamName=TRIGGER_STREAM, logEvents=early)
+        conn.put_log_events(logGroupName="tasks", logStreamName=TRIGGER_STREAM, logEvents=tail_batch)
+        conn.put_log_events(logGroupName="tasks", logStreamName=TRIGGER_STREAM, logEvents=tail_batch)
+
+        _, logs = _subject().stream(TRIGGER_STREAM, None, tail_lines=4)
+        assert _events(logs) == ["line 1", "line 2", "line 3", "line 4"]
 
     @pytest.mark.parametrize(
         ("state", "next_method", "suffixes"),

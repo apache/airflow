@@ -27,7 +27,7 @@ import shutil
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -371,7 +371,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
         def _iter_events() -> Generator[CloudWatchLogEvent, None, None]:
             try:
-                yield from events
+                yield from self._dedupe_events(events)
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code") != "ResourceNotFoundException":
                     raise
@@ -388,20 +388,21 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
         def _iter_events() -> Generator[CloudWatchLogEvent, None, None]:
             pages: list[list[CloudWatchLogEvent]] = []
-            found = 0
+            seen: set[tuple[int, str]] = set()
             token: str | None = None
             try:
-                while found < tail_lines:
+                while len(seen) < tail_lines:
                     response = self.hook.conn.get_log_events(
                         logGroupName=self.log_group,
                         logStreamName=stream_name,
                         startFromHead=False,
-                        limit=min(tail_lines - found, _GET_LOG_EVENTS_MAX_LIMIT),
+                        limit=min(tail_lines - len(seen), _GET_LOG_EVENTS_MAX_LIMIT),
                         **({"endTime": end_time} if end_time is not None else {}),
                         **({"nextToken": token} if token is not None else {}),
                     )
-                    pages.append(response["events"])
-                    found += len(response["events"])
+                    page = response["events"]
+                    pages.append(page)
+                    seen.update((event["timestamp"], event["message"]) for event in page)
                     # The same token back means the head of the stream was reached.
                     if response.get("nextBackwardToken") in (None, token):
                         break
@@ -412,10 +413,32 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
                 yield self._missing_stream_notice(stream_name, end_time)
                 return
             # Each page is oldest first, and older than the one before it.
-            events = [event for page in reversed(pages) for event in page]
+            events = list(self._dedupe_events(event for page in reversed(pages) for event in page))
             yield from events[-tail_lines:]
 
         return _iter_events()
+
+    @staticmethod
+    def _dedupe_events(events: Iterable[CloudWatchLogEvent]) -> Generator[CloudWatchLogEvent, None, None]:
+        """
+        Drop events that repeat ``(timestamp, message)`` from a retried ``PutLogEvents`` batch.
+
+        Relies on CloudWatch returning events in ascending ``timestamp`` order. Trade-off: two
+        legitimately identical messages logged within the same millisecond in one stream are
+        collapsed to one.
+        """
+        current_ts: int | None = None
+        seen_messages: set[str] = set()
+        for event in events:
+            ts = event["timestamp"]
+            msg = event["message"]
+            if ts != current_ts:
+                current_ts = ts
+                seen_messages = {msg}
+                yield event
+            elif msg not in seen_messages:
+                seen_messages.add(msg)
+                yield event
 
     @staticmethod
     def _get_end_time(task_instance: RuntimeTI | None) -> int | None:
