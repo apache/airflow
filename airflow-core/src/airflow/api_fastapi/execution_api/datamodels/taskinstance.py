@@ -603,6 +603,13 @@ class TIRunContext(BaseModel):
     the resolved one before the runtime sees them. ``None`` for a regular task, and empty for a stub with no
     params.
     """
+    returns_dag_result: bool = Field(
+        default=False,
+        description=(
+            "Whether the task's return value is part of the Dag run's result. Set only for a task a language "
+            "SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true."
+        ),
+    )
 
     multi_team: bool = False
     """
