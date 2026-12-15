@@ -95,7 +95,7 @@ Describing an asset
 
 .. versionadded:: 3.5.0
 
-Give an asset a ``description`` to say what it holds. The description is shown on the asset's page in the UI and returned by the REST API, so someone who finds the asset in the list can tell what it is without opening the Dag that produces it.
+Give an asset a ``description`` to say what it holds. The asset page in the UI has a button that opens it, rendered as Markdown, and the REST API returns it, so someone who finds the asset in the list can tell what it is without opening the Dag that produces it.
 
 .. code-block:: python
 

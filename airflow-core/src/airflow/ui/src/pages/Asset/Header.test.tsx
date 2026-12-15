@@ -69,7 +69,7 @@ describe("Asset header", () => {
     expect(await screen.findAllByTestId("trigger-status-badge")).toHaveLength(statuses.length);
   });
 
-  it("shows the description of an asset that has one", async () => {
+  it("opens the description of an asset that has one from the header button", async () => {
     server.use(
       http.get("/api/v2/assets/:assetId", () =>
         HttpResponse.json({ ...assetWithDependencies, description: "One row per order" }),
@@ -77,15 +77,17 @@ describe("Asset header", () => {
     );
     render(<AppWrapper initialEntries={["/assets/1"]} />);
 
-    expect(await screen.findByTestId("asset-description")).toHaveTextContent("One row per order");
+    fireEvent.click(await screen.findByTestId("markdown-button"));
+
+    expect(await screen.findByText("One row per order")).toBeInTheDocument();
   });
 
-  it("shows no description for an asset that has none", async () => {
+  it("shows no description button for an asset that has none", async () => {
     render(<AppWrapper initialEntries={["/assets/2"]} />);
 
     await waitFor(() => expect(screen.getAllByText("plain_asset").length).toBeGreaterThan(0));
 
-    expect(screen.queryByTestId("asset-description")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("markdown-button")).not.toBeInTheDocument();
   });
 
   it("omits the aliases and watchers stats for an asset that has none", async () => {
