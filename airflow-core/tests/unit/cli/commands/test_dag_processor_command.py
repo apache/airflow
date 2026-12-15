@@ -273,12 +273,11 @@ class TestDagProcessorCommand:
 
 
 @pytest.mark.parametrize("args", [[], ["--bundle-name", "testing"]])
-@conf_vars(
-    {("dag_processor", "use_execution_api"): "True", ("dag_processor", "dag_bundle_config_list"): None}
-)
+@conf_vars({("dag_processor", "use_execution_api"): "True"})
 @mock.patch("airflow._shared.configuration.parser.run_command", autospec=True)
 @mock.patch.object(dag_processor_command, "_start_dag_processor", autospec=True)
 def test_http_reload_is_rejected_before_resolving_or_registering_bundles(start, read, monkeypatch, args):
+    monkeypatch.delenv("AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST", raising=False)
     monkeypatch.setenv("AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST_CMD", "missing-command")
     with pytest.raises(AirflowConfigException, match="not supported with an HTTP-backed"):
         dag_processor_command.dag_processor(cli_parser.get_parser().parse_args(["dag-processor", *args]))

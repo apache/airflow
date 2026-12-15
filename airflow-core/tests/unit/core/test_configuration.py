@@ -657,6 +657,22 @@ class TestConf:
         message = "section/key [core/fernet_key] not found in config"
         assert message == exception
 
+    @patch("airflow.configuration.conf", new_callable=AirflowConfigParser)
+    def test_conf_vars_restores_bundle_config_and_its_default(self, parser):
+        option = ("dag_processor", "dag_bundle_config_list")
+        default = parser.get_default_value(*option)
+        assert default is not None
+
+        with conf_vars({option: "[]"}):
+            with conf_vars({option: None}):
+                assert not parser.has_option(*option)
+            assert parser.get(*option) == "[]"
+            assert parser.get_default_value(*option) == default
+
+        # A default restored as an explicit value would take precedence over the command.
+        parser.set("dag_processor", "dag_bundle_config_list_cmd", "echo []")
+        assert parser.getjson(*option) == []
+
     def test_config_override_original_when_non_empty_envvar_is_provided(self):
         key = "AIRFLOW__CORE__FERNET_KEY"
         value = "some value"

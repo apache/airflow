@@ -547,7 +547,6 @@ class TestLangSDKDagFileProcessorProcess:
 
 
 @pytest.mark.parametrize("use_exec", [False, True], ids=["fork", "fresh_interpreter"])
-@conf_vars({("dag_processor", "dag_bundle_config_list"): None})
 def test_native_parser_uses_accepted_importers_when_source_is_unavailable(
     use_exec, tmp_path, monkeypatch, mocker
 ):
@@ -567,6 +566,7 @@ def test_native_parser_uses_accepted_importers_when_source_is_unavailable(
     coordinators["fake"]["kwargs"]["task_handler_bundle_name"] = "testing"
     monkeypatch.setenv("AIRFLOW__SDK__COORDINATORS", json.dumps(coordinators))
     monkeypatch.setenv("AIRFLOW__SDK__QUEUE_TO_COORDINATOR", json.dumps({"native": "fake"}))
+    monkeypatch.delenv("AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST", raising=False)
     monkeypatch.setenv("AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST_CMD", f"cat {bundle_list}")
     config = BundleParseContext(
         importers=[
