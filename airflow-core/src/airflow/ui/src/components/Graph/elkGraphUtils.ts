@@ -87,31 +87,21 @@ const getTextWidth = (text: string, font: string) => {
   return Math.max(200, text.length * 9);
 };
 
-// Icons, gaps and padding around a group header's name, plus the loop icon that precedes the iteration count.
-const HEADER_ICONS_WIDTH_PX = 16;
+// Group/task icon, plus slack so the name and toggle never touch, including when a translation of "N tasks" runs longer than English.
+const HEADER_ICONS_WIDTH_PX = 48;
 const LOOP_ICON_WIDTH_PX = 20;
 
-export const getGroupHeaderWidth = ({
-  childCount,
-  font,
-  isLoop,
-  label,
-  loopMaxIterations,
-}: {
-  childCount: number;
-  font: string;
-  isLoop: boolean;
-  label: string;
-  loopMaxIterations?: number | null;
-}): number => {
-  // The loop count renders as "ran/max" while a run is in view, so budget the widest form.
-  const loopSuffix = isLoop ? ` ${loopMaxIterations ?? ""}/${loopMaxIterations ?? ""}` : "";
+// Width the node's header needs: name, loop badge and the group/mapped toggle that sits beside it.
+export const getNodeHeaderWidth = (node: NodeResponse, font: string): number => {
+  // The loop badge reads "ran/max" while a run is in view, so budget that widest form.
+  const loopBadge = node.is_loop
+    ? ` ${node.loop_max_iterations ?? ""}/${node.loop_max_iterations ?? ""}`
+    : "";
+  // A mapped task carries a group-style "+ 1000 Mapped" toggle in its header, so budget for it.
+  const toggle = node.children ? ` + ${node.children.length} tasks` : node.is_mapped ? " + 1000 Mapped" : "";
+  const text = `${node.label}${node.is_mapped ? "[1000]" : ""}${loopBadge}${toggle}`;
 
-  return (
-    getTextWidth(`${label}${loopSuffix} + ${childCount} tasks`, font) +
-    HEADER_ICONS_WIDTH_PX +
-    (isLoop ? LOOP_ICON_WIDTH_PX : 0)
-  );
+  return getTextWidth(text, font) + HEADER_ICONS_WIDTH_PX + (node.is_loop ? LOOP_ICON_WIDTH_PX : 0);
 };
 
 // ---------------------------------------------------------------------------
@@ -391,13 +381,7 @@ export const generateElkGraph = ({
           ...(node.is_loop
             ? {
                 "elk.nodeSize.constraints": "MINIMUM_SIZE",
-                "elk.nodeSize.minimum": `(${getGroupHeaderWidth({
-                  childCount,
-                  font,
-                  isLoop: true,
-                  label: node.label,
-                  loopMaxIterations: node.loop_max_iterations,
-                })}, 0)`,
+                "elk.nodeSize.minimum": `(${getNodeHeaderWidth(node, font)}, 0)`,
               }
             : {}),
           "elk.padding": "[top=80,left=15,bottom=15,right=15]",
@@ -419,16 +403,7 @@ export const generateElkGraph = ({
       });
     }
 
-    // A mapped task carries a group-style "+ 1000 Mapped" toggle in its header, so budget for it.
-    const label = `${node.label}${node.is_mapped ? "[1000]" : ""}${node.children ? ` + ${node.children.length} tasks` : ""}${
-      node.is_mapped && !node.children ? " + 1000 Mapped" : ""
-    }`;
-    let width = getTextWidth(label, font) + 16; // 16 for icons
-
-    // Budget the inline loop-iteration badge's width too, else it overlaps the "+ N tasks" button.
-    if (node.is_loop) {
-      width += getTextWidth(` ${node.loop_max_iterations ?? ""}`, font) + 20; // 20 for the loop icon
-    }
+    let width = getNodeHeaderWidth(node, font);
     const hasStateBar = Boolean(node.is_mapped) || Boolean(node.children);
     let height = hasStateBar ? 90 : 80;
     const mappedRowCount = mappedRowCounts?.[node.id];

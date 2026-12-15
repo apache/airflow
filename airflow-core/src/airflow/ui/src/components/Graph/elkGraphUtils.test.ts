@@ -20,7 +20,7 @@ import { describe, expect, it } from "vitest";
 
 import type { EdgeResponse, NodeResponse } from "openapi/requests/types.gen";
 
-import { generateElkGraph, getGroupHeaderWidth, hasUniformExternalConnectivity } from "./elkGraphUtils";
+import { generateElkGraph, getNodeHeaderWidth, hasUniformExternalConnectivity } from "./elkGraphUtils";
 import type { FormattedNode } from "./elkGraphUtils";
 
 // Minimal NodeResponse builder — fills the fields the layout pipeline actually reads.
@@ -459,9 +459,7 @@ describe("open loop group header", () => {
     const options = getMinimumWidth(buildLoopGroup(10));
 
     expect(options?.["elk.nodeSize.constraints"]).toBe("MINIMUM_SIZE");
-    expect(options?.["elk.nodeSize.minimum"]).toBe(
-      `(${getGroupHeaderWidth({ childCount: 1, font, isLoop: true, label: "refine_forecast", loopMaxIterations: 10 })}, 0)`,
-    );
+    expect(options?.["elk.nodeSize.minimum"]).toBe(`(${getNodeHeaderWidth(buildLoopGroup(10), font)}, 0)`);
   });
 
   it("does not constrain an open group that is not a loop", () => {
@@ -472,11 +470,17 @@ describe("open loop group header", () => {
     expect(options).not.toHaveProperty("elk.nodeSize.minimum");
   });
 
-  it("budgets the loop icon and the widest ran/max count", () => {
-    const base = { childCount: 3, font, label: "refine_forecast" };
-    const plain = getGroupHeaderWidth({ ...base, isLoop: false });
-    const loop = getGroupHeaderWidth({ ...base, isLoop: true, loopMaxIterations: 10 });
+  it("budgets the same header width for the group whether it is open or closed", () => {
+    const node = buildLoopGroup(10);
+    const root = generateElkGraph({ direction: "RIGHT", edges: [], font, nodes: [node] });
+    const closed = (root.children as Array<FormattedNode>).find((child) => child.id === node.id);
 
-    expect(loop).toBeGreaterThan(plain);
+    expect(closed?.width).toBe(getNodeHeaderWidth(node, font));
+  });
+
+  it("budgets the loop icon and the widest ran/max count", () => {
+    const plain = buildNode({ ...buildLoopGroup(10), is_loop: false });
+
+    expect(getNodeHeaderWidth(buildLoopGroup(10), font)).toBeGreaterThan(getNodeHeaderWidth(plain, font));
   });
 });
