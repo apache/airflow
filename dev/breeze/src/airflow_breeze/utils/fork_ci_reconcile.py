@@ -86,6 +86,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     TurnCase,
     cancelled_jobs_status,
     ci_passed_description,
+    failure_notice_comment,
     find_status_state,
     find_turn_case,
     fork_actions_url,
@@ -762,6 +763,20 @@ def _set_marker_comment(plan: Plan, pr: PullRequestSnapshot, body: str) -> None:
         plan.marker_comment = body
 
 
+def is_new_failure(previous: Marker | None, new: Marker) -> bool:
+    """
+    Whether the fork run of a failed state is one the state comment did not show as failed yet.
+
+    The first state comment notifies the author itself, so a pull request without one has no new
+    failure. A re-run that fails again counts when both runs are known.
+    """
+    if previous is None or new.state != ForkState.FAILED.value:
+        return False
+    if previous.state != ForkState.FAILED.value or previous.sha != new.sha:
+        return True
+    return bool(previous.failed_run and new.failed_run and previous.failed_run != new.failed_run)
+
+
 def classify(
     pr: PullRequestSnapshot,
     fork: ForkObservation,
@@ -1068,8 +1083,15 @@ def classify(
 
     target_url = fork.run_url or fork_actions_url(pr.head_repo)
     startup_failure = state == ForkState.FAILED and fork.suite_conclusion == "STARTUP_FAILURE"
+    cancelled = state == ForkState.FAILED and fork.suite_conclusion == "CANCELLED"
     author_draft = _is_author_draft(pr)
-    case = find_turn_case(state.value, author_draft=author_draft, startup_failure=startup_failure, base=base)
+    case = find_turn_case(
+        state.value,
+        author_draft=author_draft,
+        startup_failure=startup_failure,
+        cancelled=cancelled,
+        base=base,
+    )
     _set_status(
         plan,
         pr,
@@ -1092,6 +1114,15 @@ def classify(
         gate_checked=gate_checked,
         changes_ci=False,
     )
+    # Posted only with the state comment that records this failed run: a run that keeps the old
+    # state comment would otherwise post it again every time.
+    notice = (
+        failure_notice_comment(
+            sha=pr.head_sha, run_url=fork.run_url, failed_run=new_marker.failed_run, fork=pr.head_repo
+        )
+        if not cancelled and is_new_failure(marker, new_marker)
+        else None
+    )
 
     def render(marker: Marker, failed_jobs: list[FailedJob]) -> str:
         return state_comment(
@@ -1101,6 +1132,7 @@ def classify(
             base_ref=pr.base_ref,
             author_draft=author_draft,
             startup_failure=startup_failure,
+            cancelled=cancelled,
             failed_jobs=failed_jobs,
         )
 
@@ -1122,6 +1154,8 @@ def classify(
         failed_jobs = []
         # Without a list, the next run reads the jobs again.
         new_marker = replace(new_marker, failed_run=None)
+    if notice is not None:
+        plan.new_comments.append(notice)
     _set_marker_comment(plan, pr, render(new_marker, failed_jobs))
     return plan
 

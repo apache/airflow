@@ -636,6 +636,7 @@ description (see "State comment").
 | awaiting_push | Author's turn: push a new commit | draft | remove | remove |
 | failed | Author's turn: fix the failed jobs | unchanged | remove | remove |
 | failed, the run could not start | Author's turn: check your fork's Actions settings | unchanged | remove | remove |
+| failed, the run was cancelled | Author's turn: re-run or push | unchanged | remove | remove |
 | running | No action needed: CI is running in the fork | unchanged | remove | remove |
 | green | Maintainers' turn: review | undraft | add | remove |
 | green, base too old | Author's turn: rebase and push | undraft | add | remove |
@@ -656,7 +657,7 @@ since the draft-state job runs after the close and GitHub refuses to draft a clo
 | **setup_required**: workflow state is `disabled_fork`, `disabled_manually` or `disabled_inactivity`, or the fork has no `ci-amd.yml` | `error` (red), link to the fork's Actions page for `ci-amd.yml` | create or update: the exact `gh repo sync <fork> --branch main` and `gh workflow enable ci-amd.yml -R <fork>` lines followed by `git commit --allow-empty --only -m "Trigger CI"` and `git push`, and under "More" the browser alternative and `breeze ci audit`; on transition from any other state but `closed` or `needs_project_ci` (the workflow stopped running after it worked): also post a **new** comment, "Author's turn: enable CI in your fork again", saying why it stopped |
 | **awaiting_push**: enabled, no run for the head SHA | `pending` (yellow), link to the fork's Actions page | update: names the head commit and gives the lines that push an empty commit, since a push without a new commit starts no run; on transition from setup_required: post a **new** comment, "Author's turn: push a new commit" (an edit would not notify) |
 | **running**: run in progress | `pending` (yellow), link to the run | update: names the head commit; the run link is under "More" |
-| **failed**: conclusion is failure, cancelled, timed out or startup failure | `failure` (red), link to the run | update with the jobs that did not pass and `gh run rerun <run id> --failed -R <fork>` for a flaky test; for a failure that comes from the target branch, merge or rebase once it is fixed, with a link to the contributor documentation on telling such a failure apart; for a startup failure the text says no job ran and points to the fork's Actions settings |
+| **failed**: conclusion is failure, cancelled, timed out or startup failure | `failure` (red), link to the run | update with the jobs that did not pass and `gh run rerun <run id> --failed -R <fork>` for a flaky test; for a failure that comes from the target branch, merge or rebase once it is fixed, with a link to the contributor documentation on telling such a failure apart; for a startup failure the text says no job ran and points to the fork's Actions settings; for a cancelled run it says the run has no result and asks to re-run the cancelled jobs or push. When the state comment already existed and did not show this run as failed, post a **new** comment, "Author's turn: fix the failed jobs", with a link to the run and the re-run command (an edit would not notify); not for a cancelled run, which nobody needs to be told about |
 | **green**: conclusion success and the pull request does not change CI-defining files | `success` (green), link to the run | update: maintainers review; on a base too old, the author rebases with the exact commands and maintainers can review meanwhile; on the author's draft: the author marks it ready for review when it is |
 | **needs_project_ci**: the head commit changes CI-defining files, or another gated pull request to a different base has the same head commit, whatever the fork shows (see "Trusting a green fork run") | `pending` (yellow), link to the pull request's changed files | update: says why fork CI cannot verify the pull request (its CI-defining change, or for a shared head commit the one fork CI result it holds for two bases) and that the fork run's job checks show for information only; a maintainer reviews it, adds `use project ci`, then closes and reopens; on the author's draft: the author marks it ready for review first |
 | **closed**: setup_required or awaiting_push for `close_after_days` without human comments | unchanged | close with a new comment, "Author's turn: enable CI in your fork, then reopen"; reopening restarts the clock |
@@ -700,8 +701,8 @@ Rules that sit under the table:
   closing comment or close failed, and the next run finishes the closure. The same holds for a
   `gate_bypassed` marker, where only a reopen by someone other than the author counts, so the
   closure is finished even after the offending run has left the tampering check's window.
-- **New comments go first.** A nudge, a "fork CI stopped running" notice, a closing explanation
-  or a tampering notice is posted before the state comment records the new state, so when
+- **New comments go first.** A nudge, a "fork CI stopped running" notice, a failure notice, a
+  closing explanation or a tampering notice is posted before the state comment records the new state, so when
   posting fails the next run sees the old state and posts it again; a repeat is preferred to a
   lost notice.
 - **`fork ci required` goes last.** When a run removes the label (on release, or for an
@@ -939,8 +940,13 @@ it no longer carries `fork ci required`. Its first line therefore states where C
 and the paragraphs say how project CI starts if it has not.
 
 Editing does not notify, which is the point: state churn is silent. The moments that need the
-author's attention, such as the nudge after enabling workflows, the close after inactivity and the
-close for gate tampering, are new comments.
+author's attention, such as the nudge after enabling workflows, a fork run that failed, the close
+after inactivity and the close for gate tampering, are new comments. A failure notice is posted
+once per failed run: when the state comment showed another state, another head commit, or an
+earlier attempt of the run as failed. The first state comment of a pull request notifies by
+itself, so a run that has already failed when it is posted gets no notice. GitHub's own
+notifications for failed workflow runs in the fork (Settings > Notifications > Actions,
+"Only notify for failed workflows") reach the author too, if they turned them on.
 
 A commit status belongs to the commit, not the pull request. When two gated pull requests have the
 same head commit and different turns, `Fork CI / Tests (AMD)` shows the turn of the one reconciled

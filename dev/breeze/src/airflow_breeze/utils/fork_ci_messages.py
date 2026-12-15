@@ -256,7 +256,8 @@ class TurnCase(NamedTuple):
     """
     What decides the turn besides the state.
 
-    :param state: a reconciler state, or ``startup_failure`` for a failed run that never started.
+    :param state: a reconciler state, or ``startup_failure`` for a failed run that never started and
+        ``cancelled`` for a failed run that was cancelled.
     :param author_draft: the pull request is a draft its author made, green or needing project CI.
     :param rebase: the pull request is green, but its tested base is too old for `CI passed`.
     """
@@ -345,6 +346,15 @@ TURNS = {
         maintainers=_UNTIL_GREEN,
         more=f"[When fork CI fails in code you did not change]({TARGET_BRANCH_FAILURE_URL}) shows how to "
         "tell whether a failure comes from `{base_ref}`.",
+    ),
+    # A cancelled run did not fail: someone, or GitHub, stopped it before it finished, so there is
+    # nothing to fix.
+    TurnCase("cancelled"): Turn(
+        Owner.AUTHOR,
+        "re-run or push",
+        author="The `Tests (AMD)` run for `{sha}` in your fork was cancelled before it finished, so it has "
+        "no result. Re-run its cancelled jobs, or push a new commit to start a new run.",
+        maintainers=_UNTIL_GREEN,
     ),
     # A run that fails to start has no jobs and no log: GitHub rejected the workflow before running it,
     # which the "failed" texts, asking to fix the failures, do not explain.
@@ -459,17 +469,25 @@ TURNS = {
 
 
 def find_turn_case(
-    state: str, *, author_draft: bool = False, startup_failure: bool = False, base: BaseCheck | None = None
+    state: str,
+    *,
+    author_draft: bool = False,
+    startup_failure: bool = False,
+    cancelled: bool = False,
+    base: BaseCheck | None = None,
 ) -> TurnCase:
     """
     Pick the turn of a pull request in a state.
 
     :param author_draft: the pull request is a draft its author made.
     :param startup_failure: the fork run of a failed state did not start.
+    :param cancelled: the fork run of a failed state was cancelled.
     :param base: the base a green fork run tested, None when it could not be compared.
     """
     if state == "failed" and startup_failure:
         return TurnCase("startup_failure")
+    if state == "failed" and cancelled:
+        return TurnCase("cancelled")
     if state in ("green", "needs_project_ci"):
         rebase = state == "green" and base is not None and not base.is_current
         return TurnCase(state, author_draft=author_draft, rebase=rebase)
@@ -604,6 +622,35 @@ def is_project_ci_passed_description(description: str | None) -> bool:
     ) or is_stale_ci_passed_description(description)
 
 
+_RERUN_INTROS = {
+    "failed": "To re-run only the failed jobs, for a flaky test:",
+    "cancelled": "To re-run the cancelled jobs:",
+}
+
+
+def build_rerun_block(failed_run: str, fork: str) -> str:
+    """The command that re-runs the jobs that did not pass in a fork run, from a marker's ``failed_run``."""
+    run_id = failed_run.split(":", 1)[0]
+    return _build_bash_block(f"gh run rerun {run_id} --failed -R {fork}")
+
+
+def failure_notice_comment(*, sha: str, run_url: str | None, failed_run: str | None, fork: str | None) -> str:
+    """
+    A new comment telling the author that fork CI failed.
+
+    The state comment says so too, but it is edited, and GitHub notifies nobody of an edit.
+    """
+    run = f"[The fork run]({run_url})" if run_url else "The fork run"
+    parts = [
+        f"**{Owner.AUTHOR.value}: fix the failed jobs**",
+        f"{run} of `{sha[:10]}` failed in your fork. The fork CI comment earlier in this pull request "
+        "lists the jobs that did not pass and what to do next.",
+    ]
+    if failed_run and fork:
+        parts.append(f"{_RERUN_INTROS['failed']}\n\n{build_rerun_block(failed_run, fork)}")
+    return "\n\n".join(parts) + FOOTER
+
+
 def state_comment(
     marker: Marker,
     *,
@@ -612,6 +659,7 @@ def state_comment(
     base_ref: str = "main",
     author_draft: bool = False,
     startup_failure: bool = False,
+    cancelled: bool = False,
     failed_jobs: Sequence[FailedJob] = (),
 ) -> str:
     """
@@ -619,10 +667,17 @@ def state_comment(
 
     :param author_draft: the pull request is a draft its author made.
     :param startup_failure: the fork run of a failed state did not start.
+    :param cancelled: the fork run of a failed state was cancelled.
     :param failed_jobs: the jobs of a failed state's fork run that did not pass.
     """
     base = marker.base if marker.state == "green" else None
-    case = find_turn_case(marker.state, author_draft=author_draft, startup_failure=startup_failure, base=base)
+    case = find_turn_case(
+        marker.state,
+        author_draft=author_draft,
+        startup_failure=startup_failure,
+        cancelled=cancelled,
+        base=base,
+    )
     turn = TURNS[case]
     if fork is None and any("{fork}" in text for text in (turn.author, turn.maintainers, turn.more)):
         raise ValueError(f"The texts of {case.state!r} give commands for the fork, so they need it")
@@ -640,13 +695,11 @@ def state_comment(
         f"**{turn.build_headline()}**",
         f"**Author:** {turn.author.format(**fields)}",
     ]
-    if case.state == "failed":
+    if case.state in ("failed", "cancelled"):
         if failed_jobs:
             parts.append(build_failed_job_list(failed_jobs))
         if marker.failed_run and fork:
-            run_id = marker.failed_run.split(":", 1)[0]
-            rerun = _build_bash_block(f"gh run rerun {run_id} --failed -R {fork}")
-            parts.append(f"To re-run only the failed jobs, for a flaky test:\n\n{rerun}")
+            parts.append(f"{_RERUN_INTROS[case.state]}\n\n{build_rerun_block(marker.failed_run, fork)}")
     parts.append(f"**Maintainers:** {turn.maintainers.format(**fields)}")
     more = [turn.more.format(**fields)] if turn.more else []
     if base is not None:
@@ -835,6 +888,8 @@ STATUS_STATES = {
     "failed": "failure",
     # Not a state of its own: a failed state whose fork run did not start is handled as failed.
     "startup_failure": "failure",
+    # Not a state of its own either: a failed state whose fork run was cancelled.
+    "cancelled": "failure",
     "green": "success",
     "needs_project_ci": "pending",
     "gate_bypassed": "error",
@@ -852,7 +907,7 @@ class JobCounts(NamedTuple):
 
 
 # States whose `Fork CI / Tests (AMD)` description counts the fork run's passed and cancelled jobs.
-STATES_WITH_JOB_COUNTS = frozenset({"running", "failed", "green"})
+STATES_WITH_JOB_COUNTS = frozenset({"running", "failed", "cancelled", "green"})
 _JOB_COUNTS_SUFFIX = re.compile(r" \((\d+) jobs? passed(?:, (\d+) cancelled)?\)\Z")
 
 

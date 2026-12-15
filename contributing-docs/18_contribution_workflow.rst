@@ -224,6 +224,13 @@ When the comment lists the jobs that failed, it also gives the
 ``gh run rerun <run id> --failed -R <your fork>`` command, which runs only those jobs again, for a
 flaky test. The monitor picks up the result of the re-run. Re-running the failed jobs does not help
 with a failure that comes from the target branch, see `When fork CI fails in code you did not change`_.
+When the run was cancelled, the comment asks you to re-run the cancelled jobs or push again instead.
+
+The comment is edited as CI moves on, and GitHub does not notify you of an edit. When the run in
+your fork fails, the monitor therefore also posts a short new comment, which does notify you. To
+hear about it sooner, from GitHub itself, turn on notifications for failed workflow runs: under
+**Settings > Notifications > Actions** in your GitHub account, choose
+**Only notify for failed workflows**.
 
 Draft state and labels:
 
