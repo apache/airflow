@@ -49,7 +49,11 @@ const CustomEdge = ({ data, source, target }: Props) => {
   // (asset-condition) node is shared by every asset in its AND/OR condition, so marking the gate
   // itself selected would highlight every edge touching it, not just the path relevant to the
   // currently selected asset/Dag. See getGatePathEdgeIdsForSelection.
-  const isSelected = Boolean(rest.isSelected) || nodesData.some((node) => Boolean(node.data.isSelected));
+  // Selecting a gate's endpoint already marks that edge in rest.isSelected, so a gate edge
+  // only lights up from it: the Dag being selected must not light its unmet condition's output.
+  const touchesGate = nodesData.some((node) => node.type === "asset-condition");
+  const isSelected =
+    Boolean(rest.isSelected) || (!touchesGate && nodesData.some((node) => Boolean(node.data.isSelected)));
 
   const edgeStrokeColor = isSelected ? (rest.edgeType === "data" ? dataEdgeColor : blueColor) : strokeColor;
 

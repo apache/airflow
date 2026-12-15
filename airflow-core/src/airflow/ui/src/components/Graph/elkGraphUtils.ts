@@ -427,8 +427,13 @@ export const generateElkGraph = ({
         node.asset_condition_type === "and-gate" ? "expression.all" : "expression.any",
       );
 
+      // Room for the widest count, e.g. "10/10", the gate can show.
+      const total = Math.max(10, unformattedEdges.filter((edge) => edge.target_id === node.id).length);
+
       // Padding, border, 18px icon and gap around a bold xs "Any 10/10" label and count.
-      width = Math.ceil(26 + measureText(`${conditionLabel} 10/10`, font.replace(/\d+px/u, "12px")) + 12);
+      width = Math.ceil(
+        26 + measureText(`${conditionLabel} ${total}/${total}`, font.replace(/\d+px/u, "12px")) + 12,
+      );
       height = 30;
     }
 
