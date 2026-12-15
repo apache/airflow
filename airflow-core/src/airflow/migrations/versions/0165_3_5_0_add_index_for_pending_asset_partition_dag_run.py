@@ -21,7 +21,7 @@ Add index for pending asset partition Dag run lookups.
 
 Revision ID: c7e7e43fb9ba
 Revises: b8f1c0a4d276
-Create Date: 2026-11-16 07:48:17.082327
+Create Date: 2026-12-16 12:30:00.000000
 """
 
 from __future__ import annotations
