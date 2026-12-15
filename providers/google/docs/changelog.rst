@@ -32,6 +32,11 @@ Changelog
     policy and notification channel operations instead of Application Default Credentials. Deployments
     that relied on the previous identity must grant the required permissions to the connection identity.
 
+.. warning::
+    The Cloud Logging remote log handler now writes asset watcher log lines as ``jsonPayload`` instead of
+    ``textPayload``. Log-based metrics, sinks and alerts that match a watcher's lines on ``textPayload``
+    need to match ``jsonPayload.event`` instead.
+
 23.1.0
 ......
 

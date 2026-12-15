@@ -212,7 +212,9 @@ class TestCloudLoggingRemoteLogIO:
         assert self.io.read("executor_callbacks/dag/run/cb", None) == ([], None)
         mock_client.assert_not_called()
 
-    @mock.patch("airflow.providers.google.cloud.log.cloud_logging_task_handler.LoggingServiceV2Client")
+    @mock.patch(
+        "airflow.providers.google.cloud.log.cloud_logging_task_handler.LoggingServiceV2Client", autospec=True
+    )
     def test_stream_returns_no_logs_when_ti_is_none(self, mock_client):
         assert self.io.stream("executor_callbacks/dag/run/cb", None) == ([], [])
         mock_client.assert_not_called()
@@ -300,9 +302,12 @@ class TestCloudLoggingRemoteLogIO:
         assert logs == []
 
     @mock.patch(
-        "airflow.providers.google.cloud.log.cloud_logging_task_handler.get_credentials_and_project_id"
+        "airflow.providers.google.cloud.log.cloud_logging_task_handler.get_credentials_and_project_id",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.google.cloud.log.cloud_logging_task_handler.LoggingServiceV2Client")
+    @mock.patch(
+        "airflow.providers.google.cloud.log.cloud_logging_task_handler.LoggingServiceV2Client", autospec=True
+    )
     def test_stream_logs(self, mock_client, mock_get_creds_and_project_id):
         mock_client.return_value.list_log_entries.return_value.pages = iter(
             [_create_list_log_entries_response_mock(["MSG1", "MSG2"], None)]
@@ -330,9 +335,12 @@ class TestCloudLoggingRemoteLogIO:
         assert list(streams[0]) == ["MSG1", "MSG2"]
 
     @mock.patch(
-        "airflow.providers.google.cloud.log.cloud_logging_task_handler.get_credentials_and_project_id"
+        "airflow.providers.google.cloud.log.cloud_logging_task_handler.get_credentials_and_project_id",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.google.cloud.log.cloud_logging_task_handler.LoggingServiceV2Client")
+    @mock.patch(
+        "airflow.providers.google.cloud.log.cloud_logging_task_handler.LoggingServiceV2Client", autospec=True
+    )
     def test_stream_logs_empty(self, mock_client, mock_get_creds_and_project_id):
         mock_client.return_value.list_log_entries.return_value.pages = iter(
             [_create_list_log_entries_response_mock([], None)]
