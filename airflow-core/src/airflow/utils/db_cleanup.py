@@ -237,8 +237,8 @@ config_list: list[_TableConfig] = [
     _TableConfig(
         table_name="dag_run",
         recency_column_name="start_date",
-        # start_date is NULL on runs that never started; created_at is NULL on runs created before 3.2.0.
-        recency_fallback_column_names=["created_at", "run_after"],
+        # A run marked failed while queued has only end_date. Queued runs have neither, so they are kept.
+        recency_fallback_column_names=["end_date"],
         dag_id_column_name="dag_id",
         extra_columns=["dag_id", "run_type"],
         keep_last=True,
