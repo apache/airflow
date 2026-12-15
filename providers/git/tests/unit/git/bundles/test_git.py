@@ -2010,11 +2010,12 @@ class TestGitDagBundle:
             # Verify Repo was called twice (failed attempt + retry)
             assert mock_repo_class.call_count == 2
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_interrupted_clone_leaves_no_working_repo(self, mock_githook, git_repo):
         """A clone killed part way through must not leave a repository behind at repo_path."""
         repo_path, _ = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
 
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
         # Get the bare mirror in place so only the working clone is interrupted below.
@@ -2030,7 +2031,9 @@ class TestGitDagBundle:
             raise KeyboardInterrupt("killed mid-clone")
 
         with mock.patch(
-            "airflow.providers.git.bundles.git.Repo.clone_from", side_effect=clone_then_get_killed
+            "airflow.providers.git.bundles.git.Repo.clone_from",
+            autospec=True,
+            side_effect=clone_then_get_killed,
         ):
             with pytest.raises(KeyboardInterrupt):
                 bundle._clone_repo_if_required()
@@ -2044,11 +2047,12 @@ class TestGitDagBundle:
         assert {f.name for f in bundle.path.iterdir() if f.is_file()} == {"test_dag.py"}
         assert_repo_is_closed(bundle)
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_stale_staging_directory_is_discarded(self, mock_githook, git_repo):
         """A staging directory left behind by a killed clone is cleared before the next clone starts."""
         repo_path, _ = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
 
         bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
         # Get the bare mirror in place, then recreate what a SIGKILL part way through a clone leaves.
@@ -2064,11 +2068,12 @@ class TestGitDagBundle:
         assert not staging_path.exists()
         assert {f.name for f in bundle.repo_path.iterdir() if f.is_file()} == {"test_dag.py"}
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_staging_directory_left_by_one_version_is_discarded_by_another(self, mock_githook, git_repo):
         """A version that is never cloned again must not keep the staging directory of its killed clone."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         first_commit = repo.head.commit.hexsha
         second_file = repo_path / "second_dag.py"
         second_file.write_text("second")
@@ -2093,11 +2098,12 @@ class TestGitDagBundle:
         assert not [p for p in bundle.base_dir.iterdir() if p.name.startswith(".staging")]
         assert {f.name for f in bundle.path.iterdir() if f.is_file()} == {"test_dag.py", "second_dag.py"}
 
-    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
     def test_interrupted_checkout_of_tracking_ref_leaves_no_working_repo(self, mock_githook, git_repo):
         """Checking out a tracking ref that is not the default branch must also finish before the rename."""
         repo_path, repo = git_repo
         mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
         repo.git.checkout("-b", "release")
         release_file = repo_path / "release_dag.py"
         release_file.write_text("release only")
