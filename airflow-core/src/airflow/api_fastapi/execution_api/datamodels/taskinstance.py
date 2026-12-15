@@ -574,6 +574,9 @@ class TIRunContext(BaseModel):
     Ordered argument binding spec for stub (foreign-runtime) tasks.
 
     ``None`` for regular tasks and for stub tasks that declare no parameters.
+
+    For a mapped instance of a Python Dag with stub TaskHandler, the supervisor replaces them with
+    the sidecar's ``LiteralArgBinding`` and ``XComSequenceArgBinding`` results before ``StartupDetails``.
     """
 
     needs_mapped_length: bool | None = None

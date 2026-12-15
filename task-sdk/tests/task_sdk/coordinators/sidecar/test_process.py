@@ -66,7 +66,12 @@ from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
     GetVariable,
+    TICount,
     VariableResult,
+    XComCountResponse,
+    XComResult,
+    XComSequenceIndexResult,
+    XComSequenceSliceResult,
     _ResponseFrame,
 )
 from airflow.sdk.execution_time.supervisor import ProcessTracker, WatchedSubprocess
@@ -189,6 +194,19 @@ class TestDecoders:
         assert decoder.validate_python(
             {"type": "VariableResult", "key": "k", "value": "v"}
         ) == VariableResult(key="k", value="v")
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            pytest.param(XComResult(key="return_value", value=1), id="xcom"),
+            pytest.param(XComCountResponse(len=2), id="xcom-count"),
+            pytest.param(XComSequenceIndexResult(root=1), id="xcom-sequence-item"),
+            pytest.param(XComSequenceSliceResult(root=[1]), id="xcom-sequence-slice"),
+            pytest.param(TICount(count=3), id="task-instance-count"),
+        ],
+    )
+    def test_the_sidecar_decodes_the_answers_to_the_xcom_and_task_instance_requests(self, answer):
+        assert build_decoder(_ECHO_APP).validate_python(answer.model_dump()) == answer
 
     def test_the_sidecar_decodes_no_call_its_app_does_not_take(self):
         with pytest.raises(ValueError, match="OtherCall"):
@@ -373,6 +391,27 @@ def test_a_reply_can_be_either_member_of_a_union(reply):
 
     assert outcome == SidecarCallDone(reply=reply.model_dump(mode="json"))
     assert read_reply(lookup, cast("SidecarCallDone", outcome)) == reply
+
+
+class _SparseReply(BaseModel):
+    """A reply for which a field that was never set differs from one set to its default."""
+
+    value: int = 0
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:  # type: ignore[override]
+        return super().model_dump(**{"exclude_unset": True, **kwargs})
+
+
+class _SparseCall(SidecarCall[_SparseReply]):
+    type: Literal["SparseCall"] = "SparseCall"
+
+
+def test_a_reply_is_dumped_the_way_it_dumps_itself():
+    unset = answer_call(lambda call, ctx: _SparseReply(), _SparseCall(), _CTX)
+    explicit = answer_call(lambda call, ctx: _SparseReply(value=0), _SparseCall(), _CTX)
+
+    assert unset == SidecarCallDone(reply={})
+    assert explicit == SidecarCallDone(reply={"value": 0})
 
 
 def test_a_union_reply_that_fits_no_member_is_invalid():
