@@ -17,6 +17,7 @@
  under the License.
  -->
 
+
 # ADR-0012: Operator Interface, TypeScript
 
 ## Status
@@ -25,90 +26,76 @@ Proposed.
 
 ## Context
 
-Core ADR-0026 defines the operator interface and its lifecycle. This ADR records the TypeScript spelling. The
-`ts-sdk/src/sdk/operator.ts` `Operator` stays the internal interface of built-in operators such as `triggerDagRun`.
+Core ADR-0027 defines the operator interface and its lifecycle. This ADR records the TypeScript spelling. On main, a
+task is a function, and `Operator` in `ts-sdk/src/sdk/operator.ts` is the internal shape of built-ins such as
+`triggerDagRun`. That internal shape stays.
 
 ## Decision
 
-1. `BaseOperator<TArgs, TResult>` is exported from `@apache-airflow/ts-sdk/provider`. The definition given to
-   `defineProviderOperator` extends it, so an operator is a plain object.
+1. `BaseOperator<TArgs, TResult>` is an abstract class exported from `@apache-airflow/ts-sdk`. The runtime creates
+   one instance per task run, so `execute` and `onKill` share state through instance fields, as in Go and Java.
+   A provider declares an operator class with `defineProviderOperator(meta, OperatorClass)` (TS ADR-0011).
 2. Every method takes only the rendered arguments, the same shape as a task function, and reads the context with
-   `getContext()` and the client with `getClient()`. A TS task function already works this way, so it is an
-   operator's `execute` as it is, and its helpers need no context passed down. Go and Java pass the context as an
-   argument because their task functions do. The draft provider branch's `ProviderOperatorContext` goes away. Its
-   ids and `signal` are on `getContext()`, and `skipDownstream` is out of scope here.
+   `getContext()` and the client with `getClient()`. Go and Java pass the context as an argument because their
+   task functions do.
 3. `getContext().signal` aborts first, then `onKill` runs. `onKill` is for cleanup that the signal cannot reach,
    such as cancelling a remote job. It must finish before Airflow sends SIGKILL.
-4. Scheduling arguments are the `TaskSpec` given to `dag.task(taskId, operator, options)`.
+4. Scheduling arguments are the `TaskOptions` given to `dag.task(taskId, operatorTask, options)`.
 
 ## Signature
 
 ```ts
-export interface BaseOperator<TArgs, TResult> {
-  readonly execute: (args: TArgs) => TResult | Promise<TResult>;
-  readonly preExecute?: (args: TArgs) => void | Promise<void>;
-  readonly postExecute?: (args: TArgs) => void | Promise<void>;
+// @apache-airflow/ts-sdk
+export abstract class BaseOperator<TArgs = void, TResult = unknown> {
+  abstract execute(args: TArgs): TResult | Promise<TResult>;
+  preExecute?(args: TArgs): void | Promise<void>;
+  postExecute?(args: TArgs): void | Promise<void>;
   /** Runs after `getContext().signal` aborts, when the task is killed or times out. */
-  readonly onKill?: () => void | Promise<void>;
+  onKill?(): void | Promise<void>;
 }
-
-export interface ProviderOperatorDefinition<TArgs extends object = object, TResult = unknown>
-  extends Partial<BaseOperator<ResolvedArgs<TArgs>, TResult>> {
-  readonly module: string;
-  readonly className: string;
-  readonly implementationModule?: string;
-  readonly params: Readonly<Record<string, ProviderParamDefinition>>;
-  readonly templateFields: readonly string[];
-  // templateExt, templateFieldsRenderers, uiColor, uiFgcolor, operatorName, isSensor, canSkipDownstream
-}
-
-export function defineProviderOperator<TArgs extends object, TResult = unknown>(
-  definition: ProviderOperatorDefinition<TArgs, TResult>,
-): ProviderOperatorBinding<TArgs, TResult>;
 ```
-
-A definition without `execute` binds an operator that another runtime implements (ADR-0025).
 
 ## Tasks as operators
 
 ```ts
 // coordinator/runtime.ts, internal
-export function operatorOfTask<TArgs, TReturn>(fn: TaskFunction<TArgs, TReturn>): BaseOperator<TArgs, TReturn> {
-  return { execute: fn };
+export class TaskOperator<TArgs, TResult> extends BaseOperator<TArgs, TResult> {
+  constructor(private readonly fn: (args: TArgs) => TResult | Promise<TResult>) {
+    super();
+  }
+
+  execute(args: TArgs): TResult | Promise<TResult> {
+    return this.fn(args);
+  }
 }
 ```
 
 | Task | Becomes |
 |---|---|
-| `dag.task(taskId, fn, options)` | `operatorOfTask(fn)` |
-| `new TaskHandler(dagId, taskId, fn)` | `operatorOfTask(getTaskHandlerFunction(handler))` |
-| `defineProviderOperator({...})` | the definition itself |
+| `dag.task(taskId, fn, options)` | `new TaskOperator(fn)` |
+| `new TaskHandler(dagId, taskId, fn)` | `new TaskOperator(getTaskHandlerFunction(handler))` |
+| `defineProviderOperator(meta, OperatorClass)` | `new OperatorClass()` |
 
-`runHandler` in `coordinator/runtime.ts` becomes the one runner of the ADR-0026 steps, and `handleTask` picks the
-operator. `runProviderImplementation` on the provider branch calls the same runner.
+`runHandler` in `coordinator/runtime.ts` becomes the one runner of the ADR-0027 steps, and `handleTask` picks the
+operator.
 
 ## Reference implementations
 
 ```ts
 import { spawn } from "node:child_process";
 
-import { Dag, getClient, getContext } from "@apache-airflow/ts-sdk";
-import { defineProviderOperator, type Templated } from "@apache-airflow/ts-sdk/provider";
+import { BaseOperator, Dag, defineProviderOperator, getClient, getContext } from "@apache-airflow/ts-sdk";
 
 const module = "airflow.providers.ts.example.operators";
 
-export interface BashOperatorArgs {
-  readonly bashCommand: Templated<string>;
+export interface BashArgs {
+  readonly bashCommand: string;
   readonly env?: Readonly<Record<string, string>>;
 }
 
-export const BashOperator = defineProviderOperator<BashOperatorArgs, string>({
-  module,
-  className: "BashOperator",
-  params: { bashCommand: { name: "bash_command", required: true }, env: { name: "env" } },
-  templateFields: ["bash_command", "env"],
-  execute: ({ bashCommand, env }) =>
-    new Promise((resolve, reject) => {
+class Bash extends BaseOperator<BashArgs, string> {
+  execute({ bashCommand, env }: BashArgs): Promise<string> {
+    return new Promise((resolve, reject) => {
       const child = spawn("bash", ["-c", bashCommand], { env: { ...env }, signal: getContext().signal });
       let out = "";
       child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
@@ -116,47 +103,66 @@ export const BashOperator = defineProviderOperator<BashOperatorArgs, string>({
       child.on("close", (code) =>
         code === 0 ? resolve(out.trim().split("\n").at(-1) ?? "") : reject(new Error(`exit ${code}`)),
       );
-    }),
-});
-
-export interface SubmitJobOperatorArgs {
-  readonly connId?: string;
-  readonly job: Templated<string>;
+    });
+  }
 }
 
-// One task runs per process, so state that onKill reads belongs to that task.
-let baseUrl = "";
-let jobId: string | undefined;
-
-export const SubmitJobOperator = defineProviderOperator<SubmitJobOperatorArgs, string>({
-  module,
-  className: "SubmitJobOperator",
-  params: { connId: { name: "conn_id" }, job: { name: "job", required: true } },
-  templateFields: ["job"],
-  async preExecute({ connId = "job_default" }) {
-    const conn = await getClient().getConnectionOrThrow(connId);
-    baseUrl = `https://${conn.host}:${conn.port}`;
+export const BashOperator = defineProviderOperator<BashArgs, string>(
+  {
+    module,
+    className: "BashOperator",
+    params: { bashCommand: { name: "bash_command", required: true }, env: { name: "env" } },
+    templateFields: ["bash_command", "env"],
   },
-  async execute({ job }) {
-    const res = await fetch(`${baseUrl}/jobs?wait=true`, {
+  Bash,
+);
+
+export interface SubmitJobArgs {
+  readonly connId?: string;
+  readonly job: string;
+}
+
+class SubmitJob extends BaseOperator<SubmitJobArgs, string> {
+  private baseUrl = "";
+  private jobId: string | undefined;
+
+  async preExecute({ connId = "job_default" }: SubmitJobArgs): Promise<void> {
+    const conn = await getClient().getConnectionOrThrow(connId);
+    this.baseUrl = `https://${conn.host}:${conn.port}`;
+  }
+
+  async execute({ job }: SubmitJobArgs): Promise<string> {
+    const res = await fetch(`${this.baseUrl}/jobs?wait=true`, {
       method: "POST",
       body: JSON.stringify({ job }),
       signal: getContext().signal,
     });
     const body = (await res.json()) as { id: string; state: string };
-    jobId = body.id;
+    this.jobId = body.id;
     return body.state;
+  }
+
+  async onKill(): Promise<void> {
+    if (this.jobId) await fetch(`${this.baseUrl}/jobs/${this.jobId}`, { method: "DELETE" });
+  }
+}
+
+export const SubmitJobOperator = defineProviderOperator<SubmitJobArgs, string>(
+  {
+    module,
+    className: "SubmitJobOperator",
+    params: { connId: { name: "conn_id" }, job: { name: "job", required: true } },
+    templateFields: ["job"],
   },
-  async onKill() {
-    if (jobId) await fetch(`${baseUrl}/jobs/${jobId}`, { method: "DELETE" });
-  },
-});
+  SubmitJob,
+);
 
 const dag = new Dag("reference_operators", { queue: "typescript" });
-const hello = dag.task("hello", BashOperator({ bashCommand: "echo {{ run_id }}" }), { retries: 2 });
-dag.task("submit", SubmitJobOperator({ job: hello() }));
+const hello = dag.task("hello", BashOperator({ bashCommand: "echo {{ run_id }}" }), { retries: 2 })();
+dag.task("submit", SubmitJobOperator({ job: hello }))();
 ```
 
 ## Consequences
 
-- Existing provider operators keep working, since they only set `execute`.
+- An operator keeps run state in fields, so `onKill` reaches what `execute` started without module-level variables.
+- A task function needs no change. It runs as a `TaskOperator`.

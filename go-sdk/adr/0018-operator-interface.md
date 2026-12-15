@@ -17,9 +17,10 @@
  under the License.
  -->
 
+
 # 18. Operator interface
 
-Date: 2026-12-14
+Date: 2026-12-15
 
 ## Status
 
@@ -27,17 +28,21 @@ Proposed.
 
 ## Context
 
-Core ADR-0026 defines the operator interface and its lifecycle. This ADR records the Go spelling.
+Core ADR-0027 defines the operator interface and its lifecycle. This ADR records the Go spelling. On main, a task
+is a Go function given to `DagRef.Task` or `airflow.TaskHandler`.
 
 ## Decision
 
 1. `airflow.Operator[A, R]` has `Execute`. `PreExecuter`, `PostExecuter` and `Killer` are optional interfaces
    that the runtime finds with a type assertion.
-2. `A` is the arguments struct of the provider branch. A field of type `airflow.Templated[T]` is a template field.
-3. `provider.DefineOperator` registers an operator type. It takes a constructor, so each task run gets a fresh
-   value and `OnKill` sees only that run's state. `provider.Define` keeps taking a plain function.
+2. `A` is the operator's arguments struct. A field of type `airflow.Templated[T]` is a template field. `Of` sets
+   it to a literal, and `ResultOf` sets it to another task's result. These are operator argument types, not Dag
+   params.
+3. A provider declares an operator with `provider.Define(meta, newOperator)` (Go ADR 17). `newOperator` runs once
+   per task run, so `OnKill` sees only that run's state. The call returns a function from arguments to an
+   `airflow.OperatorTask`, which `DagRef.Task` adds like a task function.
 4. `actx` is cancelled first, then `OnKill` runs with a fresh context that has a short deadline.
-5. Scheduling arguments are the `airflow.TaskSpec` given to `dag.Task`.
+5. Scheduling arguments are the `airflow.TaskSpec` given to `DagRef.Task`.
 
 ## Signature
 
@@ -62,35 +67,48 @@ type PostExecuter[A any] interface {
 type Killer interface {
     OnKill(ctx context.Context)
 }
-```
 
-```go
-package provider
+// Templated is an operator argument that Airflow renders before PreExecute.
+type Templated[T any] struct {
+    // contains filtered or unexported fields
+}
 
-func Define[A, R any](meta Meta, execute func(actx airflow.Context, args A) (R, error)) func(args A) airflow.OperatorTask
+// Of sets a literal. A string may hold a Jinja template.
+func Of[T any](value T) Templated[T]
 
-func DefineOperator[A, R any](meta Meta, newOperator func() airflow.Operator[A, R]) func(args A) airflow.OperatorTask
+// ResultOf sets the return_value XCom of task, and makes task an upstream of the operator's task.
+func ResultOf[T any](task *TaskRef) Templated[T]
+
+// Value returns the rendered value. Call it inside the operator.
+func (t Templated[T]) Value() T
+
+// OperatorTask is an operator with its arguments. DagRef.Task and TaskGroupRef.Task add it as a task.
+type OperatorTask interface {
+    // contains filtered or unexported methods
+}
 ```
 
 ## Tasks as operators
 
 ```go
-// package airflow, internal. args are the bound arguments after the Context, in order.
-type funcOperator struct {
-    call func(actx Context, args []any) (any, error)
+package execution
+
+// TaskOperator runs a task function, from DagRef.Task or airflow.TaskHandler, as an Operator.
+// args are the bound arguments after the Context, in order.
+type TaskOperator struct {
+    // contains filtered or unexported fields
 }
 
-func (f funcOperator) Execute(actx Context, args []any) (any, error) { return f.call(actx, args) }
+func (o TaskOperator) Execute(actx airflow.Context, args []any) (any, error)
 ```
 
 | Task | Becomes |
 |---|---|
-| `dag.Task(fn, opts...)` | `funcOperator`, built in `addTask` |
-| `airflow.TaskHandler(dagID, taskID, fn)` | `funcOperator`, built in `TaskHandler` |
-| `provider.Define(meta, fn)` | an operator with only `Execute` |
-| `provider.DefineOperator(meta, newOp)` | `newOp()` |
+| `dag.Task(fn, opts...)` | `TaskOperator` |
+| `airflow.TaskHandler(dagID, taskID, fn)` | `TaskOperator` |
+| `provider.Define(meta, newOperator)` | `newOperator()` |
 
-`executeTask` in `pkg/execution/task_runner.go` runs the ADR-0026 steps for all of them.
+`executeTask` in `pkg/execution/task_runner.go` runs the ADR-0027 steps for all of them.
 
 ## Reference implementations
 
@@ -129,7 +147,7 @@ func (Bash) Execute(actx airflow.Context, args BashArgs) (string, error) {
     return lines[len(lines)-1], err
 }
 
-var BashOperator = provider.DefineOperator(provider.Meta{
+var BashOperator = provider.Define(provider.Meta{
     Module: module, ClassName: "BashOperator",
 }, func() airflow.Operator[BashArgs, string] { return Bash{} })
 
@@ -142,6 +160,8 @@ type SubmitJob struct {
     baseURL string
     jobID   string
 }
+
+var _ airflow.Killer = (*SubmitJob)(nil)
 
 func (o *SubmitJob) PreExecute(actx airflow.Context, args SubmitJobArgs) error {
     connID := "job_default"
@@ -185,7 +205,7 @@ func (o *SubmitJob) OnKill(ctx context.Context) {
     }
 }
 
-var SubmitJobOperator = provider.DefineOperator(provider.Meta{
+var SubmitJobOperator = provider.Define(provider.Meta{
     Module: module, ClassName: "SubmitJobOperator",
 }, func() airflow.Operator[SubmitJobArgs, string] { return &SubmitJob{} })
 
@@ -205,6 +225,6 @@ func NewDag() *airflow.DagRef {
 
 ## Consequences
 
-- Existing `provider.Define` functions keep working.
 - A method whose signature does not match its optional interface is ignored. An assertion such as
   `var _ airflow.Killer = (*SubmitJob)(nil)` catches that at compile time.
+- A task function needs no change. It runs as a `TaskOperator`.

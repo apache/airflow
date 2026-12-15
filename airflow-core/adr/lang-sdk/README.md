@@ -48,7 +48,7 @@ bind core interfaces and apply to every language SDK, not just the Java SDK.
 - [ADR-0022](0022-callback-routing-across-lang-sdks.md): callback routing across Lang SDKs: a Dag-level `executor`, `callback_queue` and `callback_executor`, and a queue and executor per Python reference and deadline callback.
 - [ADR-0023](0023-setup-and-teardown-across-lang-sdks.md): setup and teardown across Lang SDKs, Dag definitions write Python's setup and teardown fields and core runs them unchanged.
 - [ADR-0024](0024-dag-result-across-lang-sdks.md): Dag result across Lang SDKs: the server sends `returns_dag_result` to stub tasks, SDKs flag their XCom pushes.
-- [ADR-0026](0026-operator-interface-and-lifecycle-across-lang-sdks.md): operator interface and lifecycle across Lang SDKs. One lifecycle with `execute` required, and a task handler is an operator with only `execute`.
+- [ADR-0027](0027-operator-interface-and-lifecycle-across-lang-sdks.md): operator interface and lifecycle across Lang SDKs. One lifecycle with `execute` required, and every normal task runs as a `TaskOperator`.
 - [ADR-0029](0029-lang-sdk-tasks-cannot-defer-yet.md): Lang SDK tasks cannot defer yet; built-in operators such as `TriggerDagRun` keep deferring to a fixed Python trigger.
 
 Decisions specific to a single SDK stay next to that SDK — for example, the Go SDK's bundle-format
