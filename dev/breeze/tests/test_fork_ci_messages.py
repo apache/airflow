@@ -154,7 +154,7 @@ def test_base_check_is_current(base, current):
             BaseCheck("d", MAX_BEHIND_COMMITS),
             [
                 "**Author's turn: rebase and push**",
-                "the tested base is 200 commits behind",
+                "the tested base is 300 commits behind",
                 "git rebase upstream/v3-1-test",
             ],
             [],
@@ -184,7 +184,7 @@ def test_base_check_is_current(base, current):
         pytest.param(
             "green",
             BaseCheck("d", MAX_BEHIND_COMMITS, None),
-            ["the tested base is 200 commits behind"],
+            ["the tested base is 300 commits behind"],
             ["changed too many files since to check"],
             id="far-behind-unchecked",
         ),
@@ -202,7 +202,7 @@ def test_base_check_is_current(base, current):
         pytest.param(
             "green",
             BaseCheck("d", MAX_BEHIND_COMMITS, merged=True),
-            ["merged with", "the tested base is 200 commits behind", "git rebase upstream/v3-1-test"],
+            ["merged with", "the tested base is 300 commits behind", "git rebase upstream/v3-1-test"],
             [],
             id="merged-far-behind",
         ),
@@ -317,7 +317,7 @@ def test_ci_passed_asks_for_the_rebase_the_comment_asks_for():
 
     description = rebase_needed_description(OLD_BASE)
 
-    assert description == "Author's turn: rebase and push - the tested base is 200 commits behind"
+    assert description == "Author's turn: rebase and push - the tested base is 300 commits behind"
     assert "**Author's turn: rebase and push**" in comment
 
 

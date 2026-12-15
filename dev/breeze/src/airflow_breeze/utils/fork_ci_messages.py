@@ -64,7 +64,7 @@ CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS = (
     CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
 )
 # Posted by the monitor over project CI's own `CI passed` check of an approved pull request whose latest
-# green project CI run tested a base branch commit that is too old to merge on: 200 or more commits
+# green project CI run tested a base branch commit that is too old to merge on: 300 or more commits
 # behind, or older than the newest commit that changed the files in REBASE_FLOOR_PATHS. GitHub requires
 # both a check run and a status of one required name to pass, so the failing status blocks the merge.
 CI_PASSED_STALE_PREFIX = "Author's turn: rebase onto main and push - "
@@ -83,7 +83,9 @@ CI_RUN_STARTED_PROJECT_DESCRIPTION = "Project CI runs in apache/airflow - detail
 # From this many commits behind the base branch commit a fork run tested with, `CI passed` is withheld
 # until the branch is rebased. A run that tested the head commit as it is, not merged with the base
 # branch, also gets none when the base branch has since changed a file the pull request changes.
-MAX_BEHIND_COMMITS = 200
+# 300 commits of main span a median of about nine days, so a green pull request is rarely asked to
+# rebase while it waits a week for review.
+MAX_BEHIND_COMMITS = 300
 # Overlapping files named in the state comment; the marker keeps them all.
 OVERLAP_LISTED = 10
 MARKER_PREFIX = "<!-- fork-ci-gate: "
