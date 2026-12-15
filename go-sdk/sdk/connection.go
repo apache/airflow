@@ -57,8 +57,6 @@ func (c Connection) GetURI() *url.URL {
 	uri := &url.URL{}
 
 	if c.Type != "" {
-		// A URL scheme cannot contain "_": url.URL.String would still print it,
-		// but url.Parse rejects the result. Python's get_uri maps it the same way.
 		uri.Scheme = strings.ReplaceAll(strings.ToLower(c.Type), "_", "-")
 	}
 	if strings.Contains(c.Host, "://") {
