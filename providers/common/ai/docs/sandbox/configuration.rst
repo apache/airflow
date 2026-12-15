@@ -302,9 +302,10 @@ default Dag and is read as ``None`` and refused on a native Dag. Under native re
 also reads a value that looks like a Python literal as that literal before the conversion,
 so a value such as ``"1_0"`` reaches the sandbox as ``"10"``; keep a secret whose text could
 be read that way out of a template, or render without ``render_template_as_native_obj``. A
-``{% raw %}`` block on a native Dag works for text such as ``{{ x }}``, but fails with a
-``TypeError`` when the text is itself a Python literal Jinja cannot evaluate, such as
-``{{ 1 }}``. Where you can, use the
+``{% raw %}`` block on a native Dag works for text such as ``{{ x }}``. When the whole value
+is text that Python reads as a set of literals, such as ``{{ 1 }}`` or ``{{ 'a' }}``,
+native rendering cannot hold it, and the task fails with an error that names the ``env``
+key; put other text around it, or render without ``render_template_as_native_obj``. Where you can, use the
 secret in a task to fetch the data, write the data into the sandbox, and give the
 sandbox no secret at all.
 
