@@ -30,12 +30,18 @@ from airflow.dag_processing.mapped_task_checks import check_mapped_tasks
 from airflow.dag_processing.post_parse.assets import (
     DeclaredAsset,
     drop_null_ports,
+    iter_asset_watchers,
     iter_declared_assets,
     iter_declared_references,
 )
 from airflow.models.pool import Pool
 from airflow.sdk import Asset, AssetAlias
-from airflow.sdk.coordinators._sidecar.jobs.parse import NormalizeAsset, NormalizedAsset
+from airflow.sdk.coordinators._sidecar.jobs.parse import (
+    BuildWatcherTrigger,
+    BuiltWatcherTrigger,
+    NormalizeAsset,
+    NormalizedAsset,
+)
 from airflow.serialization.dag_dependency import DagDependency
 from airflow.serialization.definitions.mappedoperator import SerializedMappedOperator
 from airflow.serialization.encoders import encode_asset_like, encode_timetable
@@ -137,6 +143,25 @@ def _construct_reference(reference: DeclaredAsset) -> AssetAlias | AssetRef:
         raise ValueError(describe_validation_error(e, kind, reference.location)) from e
     except (TypeError, ValueError) as e:
         raise ValueError(f"Invalid {kind} at {reference.location}: {e}") from e
+
+
+class BuildWatcherTriggers(RawDagStep):
+    """
+    Build the trigger of each asset watcher in the Python sidecar, so it is stored as a Python Dag's is.
+
+    An SDK writes a trigger as a reference to a Python class with the arguments to construct it. Only the
+    sidecar imports the class, which must be a ``BaseEventTrigger``, so no user code runs in the Dag
+    processor. The stored trigger is what the constructed trigger serializes to, so a wrapper such as
+    ``MessageQueueTrigger`` is stored as the provider trigger it wraps.
+    """
+
+    def collect_sidecar_requests(self, data: dict[str, Any], requests: DagRequests) -> None:
+        for location, watcher in iter_asset_watchers(data["dag"]):
+            requests.add(BuildWatcherTrigger, location, watcher)
+
+    def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
+        for location, watcher in iter_asset_watchers(data["dag"]):
+            watcher["trigger"] = ctx.sidecar_result(location, BuiltWatcherTrigger).trigger
 
 
 class BuildTimetables(RawDagStep):
@@ -242,7 +267,12 @@ def _decode_mapped_outlets(task: SerializedOperator) -> SerializedOperator:
 
 
 # Run in list order. A step appended to a list runs after the built-in ones.
-PRE_VALIDATE_STEPS: list[RawDagStep] = [FillConfigDefaults(), NormalizeAssets(), BuildTimetables()]
+PRE_VALIDATE_STEPS: list[RawDagStep] = [
+    FillConfigDefaults(),
+    NormalizeAssets(),
+    BuildWatcherTriggers(),
+    BuildTimetables(),
+]
 POST_VALIDATE_STEPS: list[SerializedDagStep] = [
     ApplyTeamRules(),
     NormalizeLoops(),
