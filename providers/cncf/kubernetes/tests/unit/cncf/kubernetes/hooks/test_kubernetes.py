@@ -59,7 +59,6 @@ from airflow.providers.cncf.kubernetes.hooks.kubernetes import (
 )
 from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
     API_RETRIES,
-    API_RETRY_WAIT_MAX,
     API_RETRY_WAIT_MIN,
     API_TIMEOUT,
     API_TIMEOUT_OFFSET_SERVER_SIDE,
@@ -1797,24 +1796,33 @@ class TestAsyncKubernetesHook:
 
         assert events == [first_event, second_event]
         assert mock_watch.stream.call_count == 2
-        mock_sleep.assert_awaited_once_with(API_RETRY_WAIT_MIN)
+        mock_sleep.assert_awaited_once_with(max(API_RETRY_WAIT_MIN, 1))
         # The reconnect resumes after the last event delivered, not from the start.
         assert mock_watch.stream.call_args_list[1].kwargs["resource_version"] == "99"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "wait_min",
+        ("wait_min", "wait_max", "expected_delays"),
         [
-            pytest.param(API_RETRY_WAIT_MIN, id="configured_minimum"),
-            pytest.param(0, id="zero_minimum"),
-            pytest.param(3, id="minimum_above_first_delays"),
+            pytest.param(1, 15, [1, 2, 4, 8], id="default_bounds"),
+            pytest.param(0, 15, [1, 2, 4, 8], id="zero_minimum"),
+            pytest.param(3, 15, [3, 3, 4, 8], id="minimum_above_first_delays"),
+            pytest.param(1, 3, [1, 2, 3, 3], id="maximum_below_last_delays"),
         ],
     )
+    @mock.patch(HOOK_MODULE + ".API_RETRIES", 5)
     @mock.patch(HOOK_MODULE + ".asyncio.sleep", autospec=True)
     @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"), autospec=True)
     @mock.patch("kubernetes_asyncio.watch.Watch", autospec=True)
     async def test_async_watch_pod_events_gives_up_after_retry_budget(
-        self, mock_watch_class, mock_get_pod, mock_sleep, wait_min, kube_config_loader
+        self,
+        mock_watch_class,
+        mock_get_pod,
+        mock_sleep,
+        wait_min,
+        wait_max,
+        expected_delays,
+        kube_config_loader,
     ):
         mock_pod = mock.MagicMock(spec=async_client.V1Pod)
         mock_pod.status.phase = "Running"
@@ -1822,7 +1830,7 @@ class TestAsyncKubernetesHook:
 
         mock_watch = self._watch_returning(
             mock_watch_class,
-            [self._failing_stream(async_client.ApiException(status=503)) for _ in range(API_RETRIES)],
+            [self._failing_stream(async_client.ApiException(status=503)) for _ in range(5)],
         )
 
         hook = AsyncKubernetesHook(
@@ -1832,18 +1840,17 @@ class TestAsyncKubernetesHook:
             cluster_context=None,
         )
 
-        with mock.patch(HOOK_MODULE + ".API_RETRY_WAIT_MIN", wait_min):
-            with pytest.raises(async_client.ApiException) as exc_info:
-                async for _ in hook.watch_pod_events(name=POD_NAME, namespace=NAMESPACE):
-                    pass
+        with (
+            mock.patch(HOOK_MODULE + ".API_RETRY_WAIT_MIN", wait_min),
+            mock.patch(HOOK_MODULE + ".API_RETRY_WAIT_MAX", wait_max),
+            pytest.raises(async_client.ApiException) as exc_info,
+        ):
+            async for _ in hook.watch_pod_events(name=POD_NAME, namespace=NAMESPACE):
+                pass
 
         assert exc_info.value.status == 503
-        assert mock_watch.stream.call_count == API_RETRIES
-        assert mock_sleep.await_count == API_RETRIES - 1
-        # Exponential backoff, floored at the minimum and capped at the maximum.
-        assert [call.args[0] for call in mock_sleep.await_args_list] == [
-            max(wait_min, min(2**n, API_RETRY_WAIT_MAX)) for n in range(API_RETRIES - 1)
-        ]
+        assert mock_watch.stream.call_count == 5
+        assert [call.args[0] for call in mock_sleep.await_args_list] == expected_delays
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1891,7 +1898,9 @@ class TestAsyncKubernetesHook:
                 break
 
         # Every backoff is the first one, so no error was counted on top of an earlier one.
-        assert [call.args[0] for call in mock_sleep.await_args_list] == [API_RETRY_WAIT_MIN] * API_RETRIES
+        assert [call.args[0] for call in mock_sleep.await_args_list] == [
+            max(API_RETRY_WAIT_MIN, 1)
+        ] * API_RETRIES
 
     @staticmethod
     def _watch_response(status, headers=None):
