@@ -78,7 +78,30 @@ class NormalizeAsset(BaseModel):
     type: Literal["NormalizeAsset"] = "NormalizeAsset"
 
 
-SidecarRequest = NormalizeAsset
+class TriggerReference(BaseModel):
+    """The trigger that ``classpath`` constructs with ``kwargs``, for the triggerer ``queue``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    classpath: str
+    kwargs: dict[str, JsonValue] | None = Field(default=None, repr=False)
+    queue: str | None = None
+
+
+class BuildWatcherTrigger(BaseModel):
+    """Construct the trigger of the asset watcher ``name``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    subject: ClassVar[str] = "asset watcher"
+
+    name: str = Field(min_length=1)
+    trigger: TriggerReference
+    location: str
+    type: Literal["BuildWatcherTrigger"] = "BuildWatcherTrigger"
+
+
+SidecarRequest = NormalizeAsset | BuildWatcherTrigger
 """What the sidecar resolves. ``subject`` is what the request is about, for the error of one that fails."""
 
 
@@ -89,6 +112,13 @@ class NormalizedAsset(BaseModel):
     type: Literal["NormalizedAsset"] = "NormalizedAsset"
 
 
+class BuiltWatcherTrigger(BaseModel):
+    """The answer to ``BuildWatcherTrigger``: the stored form of the trigger."""
+
+    trigger: StoredForm = Field(repr=False)
+    type: Literal["BuiltWatcherTrigger"] = "BuiltWatcherTrigger"
+
+
 class RequestError(BaseModel):
     """The answer to a request that failed, which fails only the Dag that asked for it."""
 
@@ -96,7 +126,7 @@ class RequestError(BaseModel):
     type: Literal["RequestError"] = "RequestError"
 
 
-SidecarReply = NormalizedAsset
+SidecarReply = NormalizedAsset | BuiltWatcherTrigger
 """What the sidecar answers a request with, when the request succeeds."""
 
 
@@ -114,7 +144,7 @@ class ParseSidecarError(SidecarCallError):
 class ResolvePythonValues(SidecarCall[ResolvedPythonValues]):
     """Answer every request of one Dag file, within ``timeout`` seconds when it is set."""
 
-    requests: list[SidecarRequest] = Field(repr=False)
+    requests: list[Annotated[SidecarRequest, Field(discriminator="type")]] = Field(repr=False)
     timeout: float | None = None
     type: Literal["ResolvePythonValues"] = "ResolvePythonValues"
     error_type = ParseSidecarError
@@ -135,8 +165,19 @@ def _normalize_asset(request: NormalizeAsset) -> NormalizedAsset:
     return NormalizedAsset(asset=encode_asset_like(Asset(**arguments)))
 
 
+def _build_watcher_trigger(request: BuildWatcherTrigger) -> BuiltWatcherTrigger:
+    """Construct the trigger of an asset watcher and return the form a Python Dag stores for it."""
+    from airflow.sdk.coordinators._sidecar.jobs.python_kwargs import construct_event_trigger
+
+    # The parse sidecar runs in the Dag processor, which has airflow-core installed.
+    from airflow.serialization.encoders import encode_trigger  # noqa: SDK002
+
+    return BuiltWatcherTrigger(trigger=encode_trigger(construct_event_trigger(request.trigger)))
+
+
 _REQUEST_HANDLERS: dict[type[Any], Callable[[Any], SidecarReply]] = {
     NormalizeAsset: _normalize_asset,
+    BuildWatcherTrigger: _build_watcher_trigger,
 }
 """The function that answers each request type."""
 

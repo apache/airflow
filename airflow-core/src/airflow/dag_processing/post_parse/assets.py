@@ -104,6 +104,13 @@ def _iter_task_ports(dag: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]
             yield base, task
 
 
+def iter_asset_watchers(dag: dict[str, Any]) -> Iterator[tuple[str, Any]]:
+    """Yield the location and the data of each watcher of the assets that the Dag declares."""
+    for asset in iter_declared_assets(dag):
+        for index, watcher in enumerate(asset.fields.get("watchers") or ()):
+            yield f"{asset.location}/watchers/{index}", watcher
+
+
 def _find_asset_likes(node: Any, location: str) -> Iterator[DeclaredAsset]:
     """Yield the assets in *node*, whose fields are in its ``__var`` or beside its type."""
     if not isinstance(node, dict):
