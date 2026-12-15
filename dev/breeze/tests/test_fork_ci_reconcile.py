@@ -113,6 +113,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     fetch_fork_observations,
     fetch_open_pull_requests,
     fetch_workflow_state,
+    find_ci_files,
     find_ci_run_since,
     find_failed_jobs,
     find_heads_shared_across_bases,
@@ -189,6 +190,82 @@ def _pr(**overrides) -> PullRequestSnapshot:
 
 def _marker(state: str, *, days_ago: float = 0, sha: str = "abc123", gate_checked: bool = False) -> Marker:
     return Marker(state=state, sha=sha, since=NOW - timedelta(days=days_ago), gate_checked=gate_checked)
+
+
+def test_find_ci_files():
+    files = [
+        {"filename": "airflow-core/x.py"},
+        {"filename": "docs/ci.md", "previous_filename": ".github/workflows/ci.yml"},
+        {"filename": ".github/workflows/ci.yml"},
+    ]
+
+    assert find_ci_files(lambda: files) == [".github/workflows/ci.yml"]
+
+
+CI_PATHS = [f".github/workflows/w{i}.yml" for i in range(12)]
+
+
+@pytest.mark.parametrize(
+    ("marker", "listings", "files", "more"),
+    [
+        pytest.param(None, 1, tuple(CI_PATHS[:10]), 2, id="lists-and-records"),
+        pytest.param(
+            dataclasses.replace(_marker("needs_project_ci"), changes_ci=True, ci_files=(".github/a.yml",)),
+            0,
+            (".github/a.yml",),
+            0,
+            id="recorded",
+        ),
+        pytest.param(
+            dataclasses.replace(_marker("needs_project_ci"), changes_ci=True),
+            1,
+            tuple(CI_PATHS[:10]),
+            2,
+            id="recorded-before",
+        ),
+    ],
+)
+def test_needs_project_ci_records_the_ci_files_once(marker, listings, files, more):
+    calls: list[str] = []
+
+    def list_ci_files():
+        calls.append("list")
+        return CI_PATHS
+
+    plan = classify(
+        _pr(marker=marker),
+        ForkObservation(),
+        config=CONFIG,
+        now=NOW,
+        repo=REPO,
+        find_bypass_run=lambda: None,
+        changes_ci_files=lambda: True,
+        list_ci_files=list_ci_files,
+    )
+
+    recorded = parse_marker(plan.marker_comment)
+    assert (recorded.ci_files, recorded.ci_files_more) == (files, more)
+    assert len(calls) == listings
+    assert f"- `{files[0]}`" in plan.marker_comment
+
+
+def test_needs_project_ci_for_a_shared_head_lists_no_files():
+    def list_ci_files():
+        raise AssertionError("not listed")
+
+    plan = classify(
+        _pr(),
+        ForkObservation(),
+        config=CONFIG,
+        now=NOW,
+        repo=REPO,
+        find_bypass_run=lambda: None,
+        changes_ci_files=lambda: False,
+        list_ci_files=list_ci_files,
+        head_shared_across_bases=True,
+    )
+
+    assert parse_marker(plan.marker_comment).ci_files is None
 
 
 def _classify(
@@ -3321,7 +3398,14 @@ def test_run_reconcile_lists_the_files_once_for_both_checks(client, tmp_path):
 
 
 def _reconcile_with_unreadable_fork_workflow(client, tmp_path, *, changes_ci):
-    marker = Marker("running", "sha1", NOW - timedelta(hours=1), gate_checked=True, changes_ci=changes_ci)
+    marker = Marker(
+        "running",
+        "sha1",
+        NOW - timedelta(hours=1),
+        gate_checked=True,
+        changes_ci=changes_ci,
+        ci_files=(".github/workflows/ci.yml",) if changes_ci else None,
+    )
     marker_comment = {"databaseId": 5, "body": render_marker(marker), "author": {"login": "github-actions"}}
     client.graphql.side_effect = [
         _search_result(),

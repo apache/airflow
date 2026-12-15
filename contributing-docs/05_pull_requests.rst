@@ -274,7 +274,7 @@ your PR, so this does not wait for the next scheduled check, unless your fork li
 many pushes come at once. The PR's runs are approved
 automatically unless the PR changes files that decide which CI jobs run and on which runners (see
 `Changes to CI files <18_contribution_workflow.rst#changes-to-ci-files>`__). Then the runs wait for
-a maintainer and a comment on the PR explains why. Changes to the other files
+a maintainer, and the fork CI comment on the PR explains why and lists the files. Changes to the other files
 CI uses are not held, but a one-time comment points them out to the reviewer. CI in your fork
 runs either way.
 

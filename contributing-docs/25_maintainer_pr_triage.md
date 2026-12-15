@@ -263,8 +263,10 @@ of scope for each:
 - **`needs project ci`.** The reconciler adds it as soon as the head commit changes CI-defining
   files, whatever the fork run is doing, and removes it once the state is anything else. These
   pull requests are not drafted, not closed for inactivity and get no `ready for maintainer review`
-  label. Their `Fork CI / Tests (AMD)` status stays pending without `CI passed`, and they keep
-  `needs project ci` until a maintainer reviews the CI change and adds `use project ci`. A draft
+  label. Their `Fork CI / Tests (AMD)` status stays pending, `CI passed` fails with "Changes CI
+  files: a maintainer adds `use project ci` after review", and the state comment lists the CI files
+  they change. They keep `needs project ci` until a maintainer reviews the CI change and adds
+  `use project ci`. A draft
   the author made gets neither label until the author marks it ready for review.
 - **Closing for changing the gate.** The reconciler closes a pull request that changes the fork
   CI gate (its code, configuration other than the author's own `[pilot]` entry, the `gate` job

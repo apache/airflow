@@ -413,10 +413,11 @@ maintainer. One rule applies instead:
   `pull_request` workflows (CodeQL for the changed languages, the newsfragment check, dependency
   review) run on GitHub-hosted runners.
 - Otherwise the runs wait for a maintainer, its head commit gets a pending `Workflow approval`
-  status naming the CI files (as for every pull request whose runs wait), and the workflow posts one comment explaining that the change to the listed CI files needs a
-  maintainer to review it and approve the runs. The comment starts with the marker
-  `<!-- workflow-approval: ci-change -->` and is posted once per pull request; only comments by
-  `github-actions[bot]` with the marker count. A change to `.github/` can remove the gate or add a
+  status naming the CI files (as for every pull request whose runs wait). The workflow posts no
+  comment: the reconciler's state comment for `needs_project_ci` already says that the change
+  needs a maintainer and lists the CI files, so a second bot comment would only repeat it. Pull
+  requests from before this have a comment starting with `<!-- workflow-approval: ci-change -->`,
+  which is left as it is. A change to `.github/` can remove the gate or add a
   workflow that does run, so such a run must not start without a review. The pull request does
   not get the `need workflow approval` label, and loses it if it has it. Approving its runs does
   not start project CI. A maintainer adds `use project ci` for that.
@@ -658,7 +659,7 @@ since the draft-state job runs after the close and GitHub refuses to draft a clo
 | **running**: run in progress | `pending` (yellow), link to the run | update: names the head commit; the run link is under "More" |
 | **failed**: conclusion is failure, cancelled, timed out or startup failure | `failure` (red), link to the run | update with the jobs that did not pass and `gh run rerun <run id> --failed -R <fork>` for a flaky test; for a failure that comes from the target branch, merge or rebase once it is fixed, with a link to the contributor documentation on telling such a failure apart; for a startup failure the text says no job ran and points to the fork's Actions settings |
 | **green**: conclusion success and the pull request does not change CI-defining files | `success` (green), link to the run | update: maintainers review; on a base too old, the author rebases with the exact commands and maintainers can review meanwhile; on the author's draft: the author marks it ready for review when it is |
-| **needs_project_ci**: the head commit changes CI-defining files, or another gated pull request to a different base has the same head commit, whatever the fork shows (see "Trusting a green fork run") | `pending` (yellow), link to the pull request's changed files | update: says why fork CI cannot verify the pull request (its CI-defining change, or for a shared head commit the one fork CI result it holds for two bases) and that the fork run's job checks show for information only; a maintainer reviews it, adds `use project ci`, then closes and reopens; on the author's draft: the author marks it ready for review first |
+| **needs_project_ci**: the head commit changes CI-defining files, or another gated pull request to a different base has the same head commit, whatever the fork shows (see "Trusting a green fork run") | `pending` (yellow), link to the pull request's changed files | update: says why fork CI cannot verify the pull request (its CI-defining change, or for a shared head commit the one fork CI result it holds for two bases) and that the fork run's job checks show for information only, and under "More" lists the CI-defining files it changes (see "Trusting a green fork run"); a maintainer reviews it, adds `use project ci`, then closes and reopens; on the author's draft: the author marks it ready for review first |
 | **closed**: setup_required or awaiting_push for `close_after_days` without human comments | unchanged | close with a new comment, "Author's turn: enable CI in your fork, then reopen"; reopening restarts the clock |
 | **released**: the pull request carries `use project ci` | `success` (green), link to the pull request's checks | update: the label alone starts nothing, so a maintainer closes and reopens unless a push has started project CI; `fork ci required` is removed |
 | **ungated**: the base branch has no gate, for example after retargeting to an older release branch | `success` (green), link to the pull request's checks | update: project CI is in use and starts on the next push, or when a maintainer closes and reopens; `fork ci required` is removed |
@@ -753,9 +754,13 @@ state starts again with a new `since`, so later runs reuse the new answer. Only 
 comment with a marker counts (see "Discovery"). Still, a green fork run counts only on the word of
 the `Fork CI / Tests (AMD)` status, which only `apache/airflow`'s own tokens write, never of a
 comment: unless that status already records `green` for the head commit, written after the last
-retarget, the files are listed again before the state becomes `green`. A marker written before the
-field existed lists the files once, and the answer is recorded with the next state comment the
-reconciler writes; a failed run whose jobs cannot be read keeps the old comment, so the files are
+retarget, the files are listed again before the state becomes `green`. For `needs_project_ci` the
+marker also keeps the first 10 CI-defining files (`ci_files`) and how many more there are
+(`ci_files_more`), which the state comment lists, so later runs show them without listing the files
+again. The names are the contributor's, so `>` is written as `\u003e` in the marker, which keeps a
+name from ending the HTML comment it is in, and the comment shows them sanitized. A marker written
+before the field existed lists the files once, and the answer is recorded with the next state
+comment the reconciler writes; a failed run whose jobs cannot be read keeps the old comment, so the files are
 listed again on the next run. A green run's tested base is compared again after a retarget too
 ("Tested base"), and the status is written again to date that. A commit status belongs to the
 commit, so it cannot hold one result per base: when another gated pull request with a different
@@ -1498,7 +1503,8 @@ Two cases list the changed files more often. A pull request whose fork state can
 no new marker, so its files are listed again on every run until the fork can be read; a change to
 CI-defining files is still labelled meanwhile. The first run after the `changes_ci` marker field
 was introduced lists the files once for every gated pull request, and edits each state comment to
-record the answer.
+record the answer; likewise, the first run after `ci_files` was introduced lists them once for each
+pull request in `needs_project_ci` for its CI-defining files.
 
 A pull request push from a fork adds, in the dispatch job, one REST call listing the pull requests
 of the head branch, and for each a GraphQL call reading its base branch's gate files and a REST

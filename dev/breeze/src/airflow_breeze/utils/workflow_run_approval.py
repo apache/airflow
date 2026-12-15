@@ -61,9 +61,7 @@ from airflow_breeze.utils.fork_ci_gate import (
     parse_github_datetime,
 )
 from airflow_breeze.utils.fork_ci_messages import (
-    CI_CHANGE_MARKER,
     CI_MODIFICATION_MARKER,
-    ci_change_approval_comment,
     ci_modification_note_comment,
 )
 from airflow_breeze.utils.fork_ci_reconcile import changes_ci_definition
@@ -171,11 +169,9 @@ class ApprovalDecision:
     approve: bool
     reasons: list[str] = field(default_factory=list)
     estimate: CiMinutesEstimate | None = None
-    # Posted on the PR once, when the runs are left for a maintainer.
-    comment: str | None = None
     # Whether a PR whose runs are left for a maintainer gets the ``need workflow approval`` label.
     add_approval_label: bool = True
-    # Posted on the PR once whatever the decision, unless ``comment`` is posted instead.
+    # Posted on the PR once whatever the decision.
     note: str | None = None
     # The labels the decision depends on: runs started before one of them changed are not approved.
     decision_labels: frozenset[str] = TEST_SELECTION_LABELS
@@ -274,15 +270,14 @@ def decide_gated_approval(*, changed_files: list[ChangedFile]) -> ApprovalDecisi
     Decide on the runs of a PR whose CI runs in the contributor's fork.
 
     Its project CI run only executes the gate, so its cost and size do not matter. A change to the CI
-    definition could remove the gate or add a workflow that does run, so it still needs a maintainer,
-    and the author is told why.
+    definition could remove the gate or add a workflow that does run, so it still needs a maintainer;
+    the fork CI state comment tells the author why and lists the files.
     """
     ci_files = find_fork_ci_definition_files([file.path for file in changed_files])
     if ci_files:
         return ApprovalDecision(
             approve=False,
             reasons=[f"its CI runs in the fork, but it changes CI definition files: {', '.join(ci_files)}"],
-            comment=ci_change_approval_comment(ci_files=ci_files),
             # Approving does not start project CI; a maintainer adds `use project ci` for that.
             add_approval_label=False,
         )
@@ -1011,10 +1006,6 @@ def apply_run_decisions(
     if (label_added or status_changed) and clear_if_runs_were_approved(api, pr=pr, run_ids=waiting_run_ids):
         post_note(api, pr_number=pr_number, decision=note_decision)
         return
-    comment = next((decision.comment for _, decision in waiting if decision.comment is not None), None)
-    # Once per PR: every later push would otherwise repeat it while the change stays.
-    if comment is not None and not api.has_bot_comment(pr_number, CI_CHANGE_MARKER):
-        api.create_comment(pr_number, comment)
     post_note(api, pr_number=pr_number, decision=note_decision)
 
 
