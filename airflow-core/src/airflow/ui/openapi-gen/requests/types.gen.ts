@@ -4484,7 +4484,7 @@ export type GetDagRunsData = {
     bundleVersion?: string | null;
     confContains?: string;
     /**
-     * Case-insensitive substring match against the consuming asset name or URI. Unlike the wildcard `*_pattern` parameters, `%` and `_` are matched literally, `|` is not an OR separator, and `~` does not match everything.
+     * Case-insensitive substring match against the consuming asset name or URI. Unlike the wildcard `*_pattern` parameters, `%` and `_` are matched literally, `|` is not an OR separator, and `~` does not match everything. Only assets the user can read are matched.
      */
     consumingAssetPattern?: string | null;
     /**
@@ -4741,7 +4741,7 @@ export type ListDagWarningsResponse = DAGWarningCollectionResponse;
 
 export type GetDagsData = {
     /**
-     * Filter Dags by asset dependency (name or URI)
+     * Filter Dags by asset dependency (name or URI). Only assets the user can read are matched.
      */
     assetDependency?: string | null;
     bundleName?: string | null;
@@ -4888,7 +4888,7 @@ export type GetDagTagsResponse = DAGTagCollectionResponse;
 
 export type GetDagsUiData = {
     /**
-     * Filter Dags by asset dependency (name or URI)
+     * Filter Dags by asset dependency (name or URI). Only assets the user can read are matched.
      */
     assetDependency?: string | null;
     bundleName?: string | null;

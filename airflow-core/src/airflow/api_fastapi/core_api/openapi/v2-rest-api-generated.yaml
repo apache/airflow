@@ -3117,11 +3117,12 @@ paths:
           description: Case-insensitive substring match against the consuming asset
             name or URI. Unlike the wildcard `*_pattern` parameters, `%` and `_` are
             matched literally, `|` is not an OR separator, and `~` does not match
-            everything.
+            everything. Only assets the user can read are matched.
           title: Consuming Asset Pattern
         description: Case-insensitive substring match against the consuming asset
           name or URI. Unlike the wildcard `*_pattern` parameters, `%` and `_` are
           matched literally, `|` is not an OR separator, and `~` does not match everything.
+          Only assets the user can read are matched.
       responses:
         '200':
           description: Successful Response
@@ -4425,9 +4426,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: Filter Dags by asset dependency (name or URI)
+          description: Filter Dags by asset dependency (name or URI). Only assets
+            the user can read are matched.
           title: Asset Dependency
-        description: Filter Dags by asset dependency (name or URI)
+        description: Filter Dags by asset dependency (name or URI). Only assets the
+          user can read are matched.
       - name: dag_run_start_date_gte
         in: query
         required: false

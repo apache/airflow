@@ -780,6 +780,8 @@ class TestGetDagRuns(TestPublicDagEndpoint):
         body = response.json()
         assert body["total_entries"] == expected_dag_count
         assert len(body["dags"]) == expected_dag_count
+        # The asset_dependency filter shares the readable assets the route already looks up.
+        mock_get_authorized_assets.assert_called_once()
 
     def test_is_favorite_field_with_multiple_favorites(self, test_client, session):
         """Test is_favorite field with multiple DAGs marked as favorites."""
