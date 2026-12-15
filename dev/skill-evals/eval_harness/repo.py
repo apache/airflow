@@ -30,12 +30,11 @@ def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
 
 
 def resolve_base_branch() -> str:
+    """Return ``main``, or the current branch where no ``main`` branch exists."""
     result = run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", "main"])
     if result.returncode == 0:
         return "main"
-    branch = run(["git", "-C", str(REPO_ROOT), "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
-    print(f"Warning: 'main' not found, using current branch '{branch}' as base")
-    return branch
+    return run(["git", "-C", str(REPO_ROOT), "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
 
 
 def git_show_file(base_branch: str, path: str, dest: Path) -> bool:

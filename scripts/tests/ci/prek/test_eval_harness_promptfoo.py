@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 from eval_harness import promptfoo
+from eval_harness.exceptions import EvalSetupError
 from eval_harness.runtimes import SDK_PACKAGES
 
 
@@ -65,19 +66,15 @@ def test_find_sdk_modules_resolves_the_hook_installed_copy(promptfoo_layout, run
 def test_find_sdk_modules_ignores_the_copy_bundled_with_promptfoo(promptfoo_layout, runtime):
     promptfoo_layout.install(promptfoo_layout.bundled, SDK_PACKAGES[runtime])
 
-    with pytest.raises(SystemExit) as exit_info:
+    with pytest.raises(EvalSetupError, match="not found"):
         promptfoo.find_sdk_modules(runtime)
-
-    assert exit_info.value.code == 1
 
 
 def test_find_sdk_modules_requires_the_selected_runtimes_sdk(promptfoo_layout):
     promptfoo_layout.install(promptfoo_layout.install_root, SDK_PACKAGES["claude"])
 
-    with pytest.raises(SystemExit) as exit_info:
+    with pytest.raises(EvalSetupError, match="codex-sdk not found"):
         promptfoo.find_sdk_modules("codex")
-
-    assert exit_info.value.code == 1
 
 
 def test_find_sdk_modules_runs_version_check_with_repo_local_config(monkeypatch, promptfoo_layout):

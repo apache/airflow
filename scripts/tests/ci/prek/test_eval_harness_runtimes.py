@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import pytest
 from eval_harness import runtimes
+from eval_harness.exceptions import EvalSetupError
 
 
 @pytest.mark.parametrize(
@@ -40,7 +41,7 @@ def test_get_runtime(monkeypatch, configured, expected):
 def test_get_runtime_rejects_unknown_runtime(monkeypatch):
     monkeypatch.setenv("AGENT_RUNTIME", "unknown")
 
-    with pytest.raises(ValueError, match="claude, codex"):
+    with pytest.raises(EvalSetupError, match="claude, codex"):
         runtimes.get_runtime()
 
 
@@ -109,7 +110,5 @@ def test_read_claude_token_env_rejects_unusable_file(monkeypatch, tmp_path, toke
         token_file.write_text(token_file_content)
     monkeypatch.setenv("SKILL_EVAL_CLAUDE_TOKEN_FILE", str(token_file))
 
-    with pytest.raises(SystemExit) as exit_info:
+    with pytest.raises(EvalSetupError, match="SKILL_EVAL_CLAUDE_TOKEN_FILE"):
         runtimes.read_claude_token_env("claude")
-
-    assert exit_info.value.code == 1
