@@ -125,13 +125,9 @@ before the GA, so no extra bump is needed after a beta.
 
 ### Build the release notes
 
-A pull request with a user-visible change to the SDK adds a newsfragment to
-`java-sdk/newsfragments/`, named `<PR number>.<type>.rst`. The types, and when a
-change deserves one, are the same as for
-[Airflow core](../contributing-docs/18_contribution_workflow.rst#newsfragments).
-
 Before tagging the first release candidate of a version, preview the notes
-towncrier builds from them:
+towncrier builds from the [newsfragments](#newsfragments) in
+`java-sdk/newsfragments/`:
 
 ```bash
 uv run --project devel-common towncrier build --draft --version <VERSION> \
@@ -581,6 +577,15 @@ E2E_TEST_MODE=java_sdk uv run --project airflow-e2e-tests pytest \
 `execution/Frame.kt`. `CommTest.kt` covers encode/decode round-trips; add a
 regression test reproducing the bug before fixing it.
 
+### Newsfragments
+
+A pull request with a user-visible change to the SDK adds a newsfragment to
+`java-sdk/newsfragments/`, named `<PR number>.<type>.rst`; the release notes are
+built from them. How and when to add one is described in
+[Newsfragments](../contributing-docs/18_contribution_workflow.rst#newsfragments)
+in the Airflow contribution workflow, and it applies to the SDK as it does to
+Airflow core.
+
 ### PR checklist
 
 - Run `./gradlew build test` (JVM) and the relevant pytest suite (Python
@@ -592,4 +597,4 @@ regression test reproducing the bug before fixing it.
 - Add or update tests for every changed behaviour.
 - For user-visible changes to `task-sdk/`, add a newsfragment under
   `airflow-core/newsfragments/`, and for those to the Java SDK, under
-  `java-sdk/newsfragments/`.
+  `java-sdk/newsfragments/` (see [Newsfragments](#newsfragments)).
