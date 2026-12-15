@@ -85,12 +85,9 @@ export const ScheduleCell = ({ row: { original } }: CellProps) => (
 export const NextRunCell = ({ row: { original } }: CellProps) =>
   original.is_paused ? undefined : original.scheduling_state === "draining" ? (
     <DrainingBadge dagId={original.dag_id} isPauseLocked={original.is_pause_locked} />
-  ) : Boolean(original.next_dagrun_run_after) ? (
+  ) : original.next_dagrun_run_after ? (
     <Box whiteSpace="nowrap">
-      <DagRunInfo
-        logicalDate={original.next_dagrun_logical_date}
-        runAfter={original.next_dagrun_run_after as string}
-      />
+      <DagRunInfo logicalDate={original.next_dagrun_logical_date} runAfter={original.next_dagrun_run_after} />
     </Box>
   ) : undefined;
 

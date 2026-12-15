@@ -161,11 +161,11 @@ export const Header = ({
         ]),
     { label: translate("startDate"), value: <Time datetime={taskInstance.start_date} /> },
     { label: translate("endDate"), value: <Time datetime={taskInstance.end_date} /> },
-    ...(Boolean(taskInstance.start_date)
+    ...(taskInstance.start_date
       ? [
           {
             label: translate("duration"),
-            value: Boolean(taskInstance.duration)
+            value: taskInstance.duration
               ? renderDuration(taskInstance.duration)
               : formatElapsed(taskInstance.start_date, taskInstance.end_date),
           },

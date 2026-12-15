@@ -108,7 +108,7 @@ const RunBackfillForm = ({ dag, disabled = false, onClose }: RunBackfillFormProp
   });
 
   useEffect(() => {
-    if (Boolean(dateValidationError)) {
+    if (dateValidationError) {
       setErrors((prev) => ({ ...prev, date: dateValidationError }));
     }
   }, [dateValidationError]);
@@ -119,7 +119,7 @@ const RunBackfillForm = ({ dag, disabled = false, onClose }: RunBackfillFormProp
   }, [conf, reset]);
   const dataIntervalStart = watch("from_date");
   const dataIntervalEnd = watch("to_date");
-  const noDataInterval = !Boolean(dataIntervalStart) || !Boolean(dataIntervalEnd);
+  const noDataInterval = !dataIntervalStart || !dataIntervalEnd;
   const dataIntervalInvalid = dayjs(dataIntervalStart).isAfter(dayjs(dataIntervalEnd));
 
   const onSubmit = (fdata: BackfillFormProps) => {
@@ -277,7 +277,7 @@ const RunBackfillForm = ({ dag, disabled = false, onClose }: RunBackfillFormProp
               isPauseLocked={dag.is_pause_locked}
               onChange={(action) => {
                 setSelectedPausedDagAction(action);
-                if (Boolean(error)) {
+                if (error) {
                   resetError();
                 }
               }}

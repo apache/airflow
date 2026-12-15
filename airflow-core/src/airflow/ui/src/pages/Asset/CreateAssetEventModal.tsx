@@ -256,7 +256,7 @@ export const CreateAssetEventModal = ({ asset, onClose, open }: Props) => {
           isPaused={dag.is_paused}
           isPauseLocked={dag.is_pause_locked}
           isPending={isMaterializePending}
-          onPausedDagActionChange={Boolean(materializeError) ? resetMaterializeError : undefined}
+          onPausedDagActionChange={materializeError ? resetMaterializeError : undefined}
           onSubmitTrigger={handleMaterializeSubmit}
           open={open}
         />

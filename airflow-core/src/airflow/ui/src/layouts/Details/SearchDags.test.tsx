@@ -16,6 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+// oxlint-disable typescript/no-deprecated -- `UIMatch` still requires its deprecated `data` field
 import type { ReactNode } from "react";
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
