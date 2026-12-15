@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from cadwyn import (
     RequestInfo,
@@ -193,3 +193,17 @@ class AddMappedStubArgBindings(VersionChangeWithSideEffects):
     def remove_needs_mapped_length(response: ResponseInfo) -> None:  # type: ignore[misc]
         """Strip ``needs_mapped_length`` from the run context for older clients."""
         response.body.pop("needs_mapped_length", None)
+
+
+def is_mapped_arg_binding(binding: dict[str, Any]) -> bool:
+    """Whether *binding* is of a kind that ``AddMappedStubArgBindings`` added."""
+    return binding.get("kind") not in ("xcom", "literal")
+
+
+def get_mapped_task_need_newer_client_message() -> str:
+    """Return why ``ti_run`` fails a task whose bindings need ``AddMappedStubArgBindings`` on the client."""
+    # Imported here: the versions package imports this module.
+    from airflow.api_fastapi.execution_api.versions import bundle
+
+    version = next(v.value for v in bundle.versions if AddMappedStubArgBindings in v.changes)
+    return f"The task's arguments need a client at Execution API version {version} or later"
