@@ -36,7 +36,6 @@ from airflow.providers.common.compat.sdk import AirflowConfigException
 from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 from airflow.providers.fab.auth_manager.models import (
     Action,
-    Group,
     Permission,
     Resource,
     Role,
@@ -507,22 +506,18 @@ class TestFabAirflowSecurityManagerOverride:
 
     def test_update_user_clears_cached_permissions(self):
         sm = EmptySecurityManager()
-        user = Mock(
-            spec=User,
-            id=1,
-            roles=[Mock(spec=Role, id=2)],
-            groups=[Mock(spec=Group, id=3)],
-            _perms={("can_read", "DAG")},
-        )
-        mock_merged_user = Mock(spec=User, id=1, _perms={("can_edit", "DAG")})
+        user = User(id=1)
+        user._perms = {("can_read", "DAG")}
+        merged_user = User(id=1)
+        merged_user._perms = {("can_edit", "DAG")}
         mock_session = MagicMock(spec=Session)
-        mock_session.merge.return_value = mock_merged_user
+        mock_session.merge.return_value = merged_user
 
         with mock.patch.object(EmptySecurityManager, "session", mock_session):
             assert sm.update_user(user)
 
         assert user._perms == {("can_read", "DAG")}
-        assert mock_merged_user._perms is None
+        assert merged_user._perms is None
         mock_session.commit.assert_called_once_with()
 
     @mock.patch("airflow.providers.fab.www.utils.get_auth_manager", autospec=True)
@@ -536,7 +531,7 @@ class TestFabAirflowSecurityManagerOverride:
         manager is not a ``FabAuthManager``, instead of failing after the change is committed.
         """
         mock_get_auth_manager.return_value = Mock(spec=BaseAuthManager)
-        user = Mock(spec=User, id=1, roles=[], groups=[])
+        user = User(id=1)
         mock_session.merge.return_value = user
         cache[user.id] = Mock(spec=User)
 

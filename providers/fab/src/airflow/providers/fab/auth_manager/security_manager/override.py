@@ -67,7 +67,7 @@ from markupsafe import Markup, escape
 from packaging.version import Version
 from sqlalchemy import delete, exists, func, inspect, or_, select
 from sqlalchemy.exc import IntegrityError, MultipleResultsFound
-from sqlalchemy.orm import InstanceState, joinedload
+from sqlalchemy.orm import joinedload
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from airflow.providers.common.compat.sdk import AirflowConfigException, conf
@@ -1804,10 +1804,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         try:
             with self.session.no_autoflush:
                 merged_user = self.session.merge(user)
-                state: InstanceState[User] | None = inspect(merged_user, raiseerr=False)
-                if isinstance(state, InstanceState) and (
-                    state.attrs.roles.history.has_changes() or state.attrs.groups.history.has_changes()
-                ):
+                state = inspect(merged_user)
+                if state.attrs.roles.history.has_changes() or state.attrs.groups.history.has_changes():
                     merged_user.changed_on = datetime.datetime.now(tz=datetime.UTC)
             user_id = merged_user.id
             self.session.commit()
