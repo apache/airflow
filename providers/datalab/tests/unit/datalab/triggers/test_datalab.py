@@ -164,6 +164,25 @@ class TestDatalabRequestTrigger:
         assert [e.payload["status"] for e in events] == expected
         assert no_sleep.called is (expected == ["done"])
 
+    @pytest.mark.parametrize(
+        ("end_time", "expected"),
+        [
+            pytest.param(None, 3600, id="no-end-time"),
+            pytest.param(NOW + 60, 60, id="end-time-sooner"),
+            pytest.param(NOW + 7200, 3600, id="end-time-later"),
+        ],
+    )
+    @time_machine.travel(NOW, tick=False)
+    @pytest.mark.asyncio
+    async def test_sleep_stops_at_end_time(self, client, no_sleep, end_time, expected):
+        client.check_status.side_effect = [RUNNING, COMPLETE]
+
+        await collect_events(
+            DatalabRequestTrigger(check_url=CHECK_URL, poll_interval=3600, end_time=end_time)
+        )
+
+        no_sleep.assert_called_once_with(expected)
+
 
 class TestDatalabPipelineTrigger:
     @pytest.mark.asyncio

@@ -81,6 +81,12 @@ class _DatalabStatusTrigger(BaseTrigger):
         # A wall-clock timestamp, because it is set on the worker and read in the triggerer.
         return self.end_time is not None and time.time() >= self.end_time
 
+    def compute_sleep_seconds(self) -> float:
+        """Wait ``poll_interval``, but wake at ``end_time`` so a long interval cannot overshoot it."""
+        if self.end_time is None:
+            return self.poll_interval
+        return min(self.poll_interval, max(0.0, self.end_time - time.time()))
+
     def build_event(self, status: str, message: str, **fields: Any) -> TriggerEvent:
         return TriggerEvent({"status": status, "external_id": self.external_id, "message": message, **fields})
 
@@ -110,7 +116,7 @@ class _DatalabStatusTrigger(BaseTrigger):
                         "timeout", f"{self.external_id} is still running after wait_timeout"
                     )
                     return
-                await asyncio.sleep(self.poll_interval)
+                await asyncio.sleep(self.compute_sleep_seconds())
 
 
 class DatalabRequestTrigger(_DatalabStatusTrigger):

@@ -510,14 +510,24 @@ class TestExecute:
         assert info.value.__cause__ is error
         assert isinstance(info.value, AirflowFailException) is not durable
 
-    def test_retryable_error_is_left_to_airflow_retries(self):
+    @pytest.mark.parametrize(
+        ("durable", "expected"),
+        [
+            pytest.param(True, DatalabServerError, id="retry-reconnects"),
+            pytest.param(False, AirflowFailException, id="retry-would-resubmit"),
+        ],
+    )
+    def test_retryable_error_after_submitting_is_retried_only_when_a_retry_reconnects(
+        self, durable, expected
+    ):
         operator, client = with_client(DatalabConvertOperator(task_id="t", file_url="https://x"))
+        operator.durable = durable
         client.submit_convert.return_value = SUBMITTED
         error = DatalabServerError("Service unavailable", 503)
         client.get_result.side_effect = error
         assert error.retryable
 
-        with pytest.raises(DatalabServerError):
+        with pytest.raises(expected, match="Service unavailable"):
             operator.execute({})
 
     @requires_task_state_store
@@ -642,7 +652,49 @@ class TestRunPipeline:
             ],
             "output_path": None,
         }
-        client.get_pipeline_execution.assert_called_once_with("pex_1", max_polls=17280, poll_interval=5)
+        client.get_pipeline_execution.assert_called_once_with("pex_1")
+
+    @mock.patch("airflow.providers.datalab.operators.datalab.time", autospec=True)
+    def test_waits_for_a_pending_execution_and_checks_again_after_a_transient_error(self, mock_time):
+        operator, client = with_client(
+            DatalabRunPipelineOperator(
+                task_id="t", pipeline_id="pl_1", file_url="https://x", poll_interval=60, wait_timeout=60
+            )
+        )
+        client.run_pipeline.return_value = execution(status="pending")
+        client.get_pipeline_execution.side_effect = [
+            DatalabServerError("Service unavailable", 503),
+            execution(),
+        ]
+
+        output = operator.execute({})
+
+        assert output["status"] == "completed"
+        mock_time.sleep.assert_called_once_with(60)
+
+    @pytest.mark.parametrize(
+        ("durable", "expected"),
+        [
+            pytest.param(True, DatalabWaitTimeoutError, id="retry-reconnects"),
+            pytest.param(False, AirflowFailException, id="retry-would-resubmit"),
+        ],
+    )
+    @mock.patch("airflow.providers.datalab.operators.datalab.time", autospec=True)
+    def test_sleeps_add_up_to_wait_timeout_before_timing_out(self, mock_time, durable, expected):
+        operator, client = with_client(
+            DatalabRunPipelineOperator(
+                task_id="t", pipeline_id="pl_1", file_url="https://x", poll_interval=4, wait_timeout=10
+            )
+        )
+        operator.durable = durable
+        client.run_pipeline.return_value = execution(status="pending")
+        client.get_pipeline_execution.return_value = execution(status="running")
+
+        with pytest.raises(expected, match="still running"):
+            operator.execute({})
+
+        assert mock_time.sleep.call_args_list == [mock.call(4), mock.call(4), mock.call(2)]
+        assert client.get_pipeline_execution.call_count == 4
 
     def test_failed_execution_raises_with_step_errors(self):
         operator, client = with_client(
@@ -859,6 +911,52 @@ class TestDeferrable:
 
         assert isinstance(info.value, AirflowFailException) is not durable
         client.get_result.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param("Trigger timeout", id="airflow-3"),
+            pytest.param("Trigger/execution timeout", id="airflow-2"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("durable", "expected"),
+        [
+            pytest.param(True, DatalabWaitTimeoutError, id="retry-reconnects"),
+            pytest.param(False, AirflowFailException, id="retry-would-resubmit"),
+        ],
+    )
+    def test_deferral_timeout_is_handled_like_a_wait_timeout(self, durable, expected, error):
+        operator, client = with_client(
+            DatalabConvertOperator(task_id="t", file_url="https://x", deferrable=True)
+        )
+        operator.durable = durable
+
+        with pytest.raises(expected, match="deferral timeout fired") as info:
+            operator.resume_execution("__fail__", {"error": error}, {})
+
+        assert isinstance(info.value, AirflowFailException) is not durable
+        client.get_result.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("durable", "expected"),
+        [
+            pytest.param(True, DatalabServerError, id="retry-reconnects"),
+            pytest.param(False, AirflowFailException, id="retry-would-resubmit"),
+        ],
+    )
+    def test_retryable_error_fetching_the_result_is_retried_only_when_a_retry_reconnects(
+        self, durable, expected
+    ):
+        operator, client = with_client(
+            DatalabConvertOperator(task_id="t", file_url="https://x", deferrable=True)
+        )
+        operator.durable = durable
+        client.get_result.side_effect = DatalabServerError("Service unavailable", 503)
+        event = {"status": "done", "external_id": CHECK_URL, "message": "done"}
+
+        with pytest.raises(expected, match="Service unavailable"):
+            operator.execute_complete({}, event)
 
     def test_pipeline_defers_on_the_execution_and_completes_with_its_summary(self):
         operator, client = with_client(
@@ -1226,6 +1324,7 @@ class TestDirectUpload:
     )
     def test_execute_complete_deletes_the_upload_once_the_request_finished(self, status, raised, deleted):
         operator, client = with_client(DatalabConvertOperator(task_id="t", file_path="/data/a.pdf"))
+        operator.durable = True
         client.get_result.return_value = conversion()
         event = {"status": status, "external_id": CHECK_URL, "message": status}
 
