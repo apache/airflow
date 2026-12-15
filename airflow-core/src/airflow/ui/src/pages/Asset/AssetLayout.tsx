@@ -141,6 +141,11 @@ export const AssetLayout = () => {
               paddingInlineStart={2} // not 3 because the transparent resize handle is 1 unit wide
             >
               <Header asset={asset} />
+              {asset?.description ? (
+                <Text data-testid="asset-description" whiteSpace="pre-wrap">
+                  {asset.description}
+                </Text>
+              ) : null}
               {asset?.extra && Object.keys(asset.extra).length > 0 ? (
                 <div>
                   <Text fontWeight="bold" mb={2}>

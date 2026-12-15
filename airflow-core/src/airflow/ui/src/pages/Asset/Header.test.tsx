@@ -69,6 +69,25 @@ describe("Asset header", () => {
     expect(await screen.findAllByTestId("trigger-status-badge")).toHaveLength(statuses.length);
   });
 
+  it("shows the description of an asset that has one", async () => {
+    server.use(
+      http.get("/api/v2/assets/:assetId", () =>
+        HttpResponse.json({ ...assetWithDependencies, description: "One row per order" }),
+      ),
+    );
+    render(<AppWrapper initialEntries={["/assets/1"]} />);
+
+    expect(await screen.findByTestId("asset-description")).toHaveTextContent("One row per order");
+  });
+
+  it("shows no description for an asset that has none", async () => {
+    render(<AppWrapper initialEntries={["/assets/2"]} />);
+
+    await waitFor(() => expect(screen.getAllByText("plain_asset").length).toBeGreaterThan(0));
+
+    expect(screen.queryByTestId("asset-description")).not.toBeInTheDocument();
+  });
+
   it("omits the aliases and watchers stats for an asset that has none", async () => {
     render(<AppWrapper initialEntries={["/assets/2"]} />);
 

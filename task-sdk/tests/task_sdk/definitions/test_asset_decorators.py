@@ -101,6 +101,12 @@ class TestAssetDecorator:
         assert asset_definition._function == example_asset_func
         assert asset_definition._source.schedule is None
 
+    def test_description_describes_both_the_asset_and_its_dag(self, example_asset_func):
+        asset_definition = asset(schedule=None, description="One row per order")(example_asset_func)
+
+        assert asset_definition.description == "One row per order"
+        assert asset_definition._source.description == "One row per order"
+
     def test_with_group_and_extra(self, example_asset_func):
         asset_definition = asset(schedule=None, uri="s3://bucket/object", group="MLModel", extra={"k": "v"})(
             example_asset_func
