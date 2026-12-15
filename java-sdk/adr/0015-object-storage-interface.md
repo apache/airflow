@@ -21,11 +21,11 @@
 
 ## Status
 
-Proposed. The library and the packaging option wait for the spike in core ADR-0030.
+Proposed. The library and the packaging option wait for the spike in core ADR-0031.
 
 ## Context
 
-Core ADR-0030 defines the path value, its XCom shape, the filesystem interface and the two packaging options. This
+Core ADR-0031 defines the path value, its XCom shape, the filesystem interface and the two packaging options. This
 ADR records the Java spelling.
 
 ## Decision

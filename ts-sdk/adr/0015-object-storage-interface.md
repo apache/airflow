@@ -21,11 +21,11 @@
 
 ## Status
 
-Proposed. The library and the packaging option wait for the spike in core ADR-0030.
+Proposed. The library and the packaging option wait for the spike in core ADR-0031.
 
 ## Context
 
-Core ADR-0030 defines the path value, its XCom shape, the filesystem interface and the two packaging options. This
+Core ADR-0031 defines the path value, its XCom shape, the filesystem interface and the two packaging options. This
 ADR records the TypeScript spelling.
 
 ## Decision
@@ -182,7 +182,7 @@ Option B, `@apache-airflow/providers-ts-amazon`: a backend built on the provider
 
 ```ts
 import type { StorageBackend } from "@apache-airflow/ts-sdk";
-import { S3Hook } from "@apache-airflow/providers-ts-amazon";
+import { S3Hook } from "@apache-airflow/providers-ts-amazon/hooks/s3";
 
 export const s3Backend: StorageBackend = {
   schemes: ["s3", "s3a", "s3n"],
