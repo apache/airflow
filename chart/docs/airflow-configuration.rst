@@ -40,3 +40,27 @@ configuration prior to installing and deploying the service.
    The recommended way to load example Dags using the official Docker image and chart is to configure the ``AIRFLOW__CORE__LOAD_EXAMPLES`` environment variable
    in ``extraEnv`` (see :doc:`Parameters reference <parameters-ref>`). The official Docker image has ``AIRFLOW__CORE__LOAD_EXAMPLES=False``
    set within the image, so you need to override it with an environment variable, when deploying the chart, in order for the examples to be present.
+
+.. _helm-chart-pod-field-env:
+
+Environment variables from pod fields
+-------------------------------------
+
+Use ``valueFrom.fieldRef`` in a component's ``env`` list to expose pod fields through the Kubernetes Downward API.
+This is supported by ``apiServer``, ``scheduler``, ``triggerer``, ``dagProcessor``, ``flower``, ``createUserJob``,
+``cleanup``, ``databaseCleanup``, ``workers.celery``, and ``workers.kubernetes``.
+Set the required ``fieldPath`` and, optionally, ``apiVersion``:
+
+.. code-block:: yaml
+   :caption: override.yaml
+
+   scheduler:
+     env:
+       - name: POD_NAME
+         valueFrom:
+           fieldRef:
+             fieldPath: metadata.name
+             apiVersion: v1
+
+These component environment settings do not support ``valueFrom.resourceFieldRef``.
+They do not change the global ``env`` setting or enable OpenLineage worker-identity collection automatically.
