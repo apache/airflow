@@ -27,6 +27,7 @@ from airflow.sdk import task_handler
 from airflow.sdk.api.datamodels._generated import LiteralArgBinding, TaskArgBinding, XComArgBinding
 from airflow.sdk.definitions.task_handlers import TaskHandlerDeclaration, call_handler, get_handler
 from airflow.sdk.definitions.task_handlers.declaration import TaskHandlerSignatureError
+from airflow.sdk.exceptions import AirflowFailException
 
 pytestmark = pytest.mark.usefixtures("clean_task_handlers")
 
@@ -141,3 +142,21 @@ class TestBinding:
 
     def test_none_bindings_is_empty(self):
         assert _bound(None) == {}
+
+    @pytest.mark.parametrize(
+        ("binding", "match"),
+        [
+            pytest.param(
+                {"kind": "sequence", "task_id": "t", "name": "row"}, "'row'.*'sequence'", id="sequence"
+            ),
+            pytest.param({"kind": "param", "name": "row"}, "'row'.*'param'", id="param"),
+            pytest.param({"kind": "kwargs"}, "binding kind 'kwargs'", id="kwargs"),
+        ],
+    )
+    def test_binding_kind_the_binder_cannot_deliver_fails_without_retry_before_any_pull(self, binding, match):
+        pulled = []
+        bindings = [_xc("events", "extract"), TaskArgBinding.model_validate(binding)]
+
+        with pytest.raises(AirflowFailException, match=match):
+            _bound(bindings, lambda *args: pulled.append(args))
+        assert pulled == []

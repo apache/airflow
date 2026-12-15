@@ -3,6 +3,73 @@
   "api_version": "2027-02-28",
   "description": "Apache Airflow SDK Supervisor Schema",
   "$defs": {
+    "ArgBindingsFailed": {
+      "description": "The Python sidecar could not resolve a mapped task's arguments, and what to do about it.",
+      "properties": {
+        "type": {
+          "const": "ArgBindingsFailed",
+          "default": "ArgBindingsFailed",
+          "title": "Type",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "skip",
+            "fail",
+            "fail_without_retry"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "error": {
+          "title": "Error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "error"
+      ],
+      "title": "ArgBindingsFailed",
+      "type": "object"
+    },
+    "ArgBindingsResult": {
+      "description": "A mapped task's arguments at this map index, as the Python sidecar resolved them.",
+      "properties": {
+        "type": {
+          "const": "ArgBindingsResult",
+          "default": "ArgBindingsResult",
+          "title": "Type",
+          "type": "string"
+        },
+        "bindings": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "literal": "#/$defs/ResolvedLiteralArgBinding",
+                "sequence": "#/$defs/XComSequenceArgBinding"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ResolvedLiteralArgBinding"
+              },
+              {
+                "$ref": "#/$defs/XComSequenceArgBinding"
+              }
+            ]
+          },
+          "title": "Bindings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "bindings"
+      ],
+      "title": "ArgBindingsResult",
+      "type": "object"
+    },
     "AssetAliasReferenceAssetEventDagRun": {
       "additionalProperties": false,
       "description": "Schema for AssetAliasModel used in AssetEventDagRunReference.",
@@ -3228,6 +3295,25 @@
       "title": "GetXComSequenceSlice",
       "type": "object"
     },
+    "GroupArg": {
+      "description": "The expand argument of an enclosing mapped task group that a ``param`` binding reads.",
+      "properties": {
+        "group_id": {
+          "title": "Group Id",
+          "type": "string"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "group_id",
+        "key"
+      ],
+      "title": "GroupArg",
+      "type": "object"
+    },
     "HITLDetailRequestResult": {
       "description": "Response to CreateHITLDetailPayload request.",
       "properties": {
@@ -3459,6 +3545,21 @@
         "boolean",
         "null"
       ]
+    },
+    "KwargsArgBinding": {
+      "description": "A Dag definition's own task only: this index's ``expand_kwargs()`` dict, which the runtime spreads.\n\nHas no name; the binding it resolves to is named ``**``.",
+      "properties": {
+        "kind": {
+          "const": "kwargs",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "KwargsArgBinding",
+      "type": "object"
     },
     "LazyDeserializedDAG": {
       "description": "Lazily build information from the serialized DAG structure.\n\nAn object that will present \"enough\" of the DAG like interface to update DAG db models etc, without having\nto deserialize the full DAG and Task hierarchy.",
@@ -3886,6 +3987,116 @@
         }
       },
       "title": "ResendLoggingFD",
+      "type": "object"
+    },
+    "ResolveArgBindings": {
+      "description": "Have the Python sidecar resolve a Dag definition's task arguments at this map index.",
+      "properties": {
+        "type": {
+          "const": "ResolveArgBindings",
+          "default": "ResolveArgBindings",
+          "title": "Type",
+          "type": "string"
+        },
+        "dag": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Dag",
+          "type": "object"
+        }
+      },
+      "required": [
+        "dag"
+      ],
+      "title": "ResolveArgBindings",
+      "type": "object"
+    },
+    "ResolvedLiteralArgBinding": {
+      "description": "A task argument at one map index, with what the runtime still has to do to it.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value_schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArgValueSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "const": "literal",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "from_default": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": false,
+          "title": "From Default"
+        },
+        "apply_map": {
+          "default": false,
+          "title": "Apply Map",
+          "type": "boolean"
+        },
+        "kwarg": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kwarg"
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "spread": {
+          "default": false,
+          "title": "Spread",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "title": "ResolvedLiteralArgBinding",
       "type": "object"
     },
     "RetryTask": {
@@ -5089,10 +5300,66 @@
       "title": "LiteralArgBinding",
       "type": "object"
     },
+    "ParamArgBinding": {
+      "description": "A parameter whose value differs per map index.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value_schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArgValueSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "const": "param",
+          "title": "Kind",
+          "type": "string"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "group_arg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroupArg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "title": "ParamArgBinding",
+      "type": "object"
+    },
     "TaskArgBinding": {
       "discriminator": {
         "mapping": {
+          "kwargs": "#/$defs/KwargsArgBinding",
           "literal": "#/$defs/LiteralArgBinding",
+          "param": "#/$defs/ParamArgBinding",
+          "sequence": "#/$defs/XComSequenceArgBinding",
           "xcom": "#/$defs/XComArgBinding"
         },
         "propertyName": "kind"
@@ -5103,6 +5370,15 @@
         },
         {
           "$ref": "#/$defs/LiteralArgBinding"
+        },
+        {
+          "$ref": "#/$defs/XComSequenceArgBinding"
+        },
+        {
+          "$ref": "#/$defs/ParamArgBinding"
+        },
+        {
+          "$ref": "#/$defs/KwargsArgBinding"
         }
       ],
       "title": "TaskArgBinding"
@@ -5141,6 +5417,42 @@
         "task_id"
       ],
       "title": "XComArgBinding",
+      "type": "object"
+    },
+    "XComSequenceArgBinding": {
+      "description": "A mapped producer's whole output, read as a lazy sequence.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value_schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArgValueSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "const": "sequence",
+          "title": "Kind",
+          "type": "string"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "task_id"
+      ],
+      "title": "XComSequenceArgBinding",
       "type": "object"
     },
     "AssetEventDagRunReference": {
@@ -5634,6 +5946,18 @@
           ],
           "default": null,
           "title": "Arg Bindings"
+        },
+        "needs_mapped_length": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Needs Mapped Length"
         },
         "execution_timeout": {
           "anyOf": [

@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from airflow.sdk.api.datamodels._generated import LiteralArgBinding, XComArgBinding
 from airflow.sdk.bases.xcom import BaseXCom
+from airflow.sdk.exceptions import AirflowFailException
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -57,9 +58,19 @@ def _bind_arguments(
     keyword consumer can leave them unclaimed. Set false to bind them explicitly.
 
     ``None`` (an argless call) yields nothing.
+
+    :raises AirflowFailException: if a binding is of a kind this binder cannot deliver, checked for
+        every binding before any XCom is pulled. A retry would read the same Dag, so it does not retry.
     """
-    for binding in arg_bindings or ():
-        match binding.root:
+    bindings = [binding.root for binding in arg_bindings or ()]
+    for binding in bindings:
+        if not isinstance(binding, LiteralArgBinding | XComArgBinding):
+            raise AirflowFailException(
+                f"Task argument {getattr(binding, 'name', None)!r}: binding kind {binding.kind!r} "
+                "is not supported by the stub TaskHandler"
+            )
+    for binding in bindings:
+        match binding:
             case LiteralArgBinding(from_default=True) if skip_defaults:
                 continue
             case LiteralArgBinding(name=name, value=value):

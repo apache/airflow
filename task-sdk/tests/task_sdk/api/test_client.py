@@ -553,6 +553,36 @@ class TestTaskInstanceOperations:
             assert resp == ti_context
             assert call_count == 3
 
+    def test_task_instance_start_parses_every_arg_binding_kind(self, make_ti_context):
+        ti_id = uuid6.uuid7()
+        entries = [
+            {"name": "a", "kind": "xcom", "task_id": "extract"},
+            {"name": "b", "kind": "literal", "value": 1},
+            {"name": "c", "kind": "sequence", "task_id": "transform"},
+            {"name": "d", "kind": "param"},
+            {"name": "e", "kind": "param", "default": None},
+            {"name": "f", "kind": "param", "group_arg": {"group_id": "g", "key": "k"}},
+            {"kind": "kwargs"},
+        ]
+        body = make_ti_context().model_dump(mode="json") | {
+            "arg_bindings": entries,
+            "needs_mapped_length": True,
+        }
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(status_code=200, json=body)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        context = client.task_instances.start(ti_id, 100, "2024-10-31T12:00:00Z")
+
+        assert [b.root.kind for b in context.arg_bindings] == [e["kind"] for e in entries]
+        assert context.needs_mapped_length is True
+        # A param's default is present exactly when the server sent one, ``null`` included.
+        assert [b.root.model_dump(exclude_unset=True) for b in context.arg_bindings[3:5]] == [
+            {"name": "d", "kind": "param"},
+            {"name": "e", "kind": "param", "default": None},
+        ]
+
     @pytest.mark.parametrize(
         ("reason", "previous_state"),
         [("invalid_state", "running"), ("running_elsewhere", "restarting")],

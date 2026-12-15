@@ -463,6 +463,36 @@ describe("resolveArgs", () => {
     );
   });
 
+  it.each([
+    [
+      "sequence",
+      { name: "totals", kind: "sequence", task_id: "transform" },
+      /"totals" has binding kind "sequence"/,
+    ],
+    ["param", { name: "row", kind: "param" }, /"row" has binding kind "param"/],
+    ["kwargs", { kind: "kwargs" }, /A task argument has binding kind "kwargs"/],
+  ])(
+    "refuses the %s binding of a mapped task until it is bound",
+    async (_kind, binding, message) => {
+      await expect(bind([binding] as ArgBindings)).rejects.toThrowError(message);
+    },
+  );
+
+  it("refuses a mapped binding before pulling an upstream output", async () => {
+    const mapped = { name: "row", kind: "param" };
+    const { client, getXComEntry } = makeClient({ upstream: { found: true, value: 1 } });
+    const { logs } = makeLogs();
+    await expect(
+      resolveArgs([xcom("total", "upstream"), mapped] as ArgBindings, {
+        client,
+        signal: new AbortController().signal,
+        logs,
+        argNames: NO_RENAMES,
+      }),
+    ).rejects.toThrowError(/has binding kind "param"/);
+    expect(getXComEntry).not.toHaveBeenCalled();
+  });
+
   describe("with explicit renames", () => {
     it("binds a name the Python side never used", async () => {
       const { args } = await bind([literal("run_label", "nightly")], {

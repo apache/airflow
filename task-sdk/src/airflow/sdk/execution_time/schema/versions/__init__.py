@@ -53,6 +53,7 @@ def get_bundle() -> VersionBundle:
         AddDescriptionToAssetResult,
         AddExecutionTimeoutToSupervisorTIRunContext,
         AddExternalClearTargetToSucceedTask,
+        AddMappedStubArgBindingsToSupervisorTIRunContext,
         AddRegionToGetXCom,
         AddXComBackendErrorType,
         MakeSupervisorVariableValueNonNullable,
@@ -70,6 +71,7 @@ def get_bundle() -> VersionBundle:
             AddXComBackendErrorType,
             AddRegionToGetXCom,
             AddDescriptionToAssetResult,
+            AddMappedStubArgBindingsToSupervisorTIRunContext,
         ),
         Version("2026-12-01", RemoveStringTriggerKwargsFromDeferTask),
         Version(
