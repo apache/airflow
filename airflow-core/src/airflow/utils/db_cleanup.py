@@ -237,7 +237,8 @@ config_list: list[_TableConfig] = [
     _TableConfig(
         table_name="dag_run",
         recency_column_name="start_date",
-        # A run marked failed while queued has only end_date. Queued runs have neither, so they are kept.
+        # Never-started runs are aged by end_date, which DagRun.set_state sets only when a run finishes.
+        # cancel_backfill fails queued runs in a bulk update that sets neither date, so they are not cleaned.
         recency_fallback_column_names=["end_date"],
         dag_id_column_name="dag_id",
         extra_columns=["dag_id", "run_type"],
