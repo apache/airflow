@@ -79,10 +79,12 @@ from airflow_breeze.utils.fork_ci_messages import (
     STATES_WITH_JOB_COUNTS,
     STATUS_CONTEXT,
     STATUS_STATES,
+    TURNS,
     BaseCheck,
     FailedJob,
     JobCounts,
     Marker,
+    Owner,
     TurnCase,
     cancelled_jobs_status,
     ci_passed_description,
@@ -359,6 +361,8 @@ class PullRequestSnapshot:
     last_reopened_by_anyone_at: datetime | None = None
     last_base_change_at: datetime | None = None
     last_comment_at: datetime | None = None
+    # The latest review by a maintainer (an author association in MAINTAINER_ASSOCIATIONS).
+    last_maintainer_review_at: datetime | None = None
     # (changed at, previous base, new base) for each retarget, oldest first.
     base_changes: tuple[tuple[datetime, str, str], ...] = ()
     current_status: tuple[str, str, str] | None = None
@@ -1173,6 +1177,7 @@ fragment PassTwoFields on PullRequest {
         nodes {
           createdAt
           author { login }
+          authorAssociation
           comments(last: 10) {
             nodes { createdAt author { login } }
           }
@@ -1258,6 +1263,7 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
     last_reopened_by_anyone = None
     last_base_change = None
     last_comment_at = None
+    last_maintainer_review_at = None
     base_changes = []
     for item in (node.get("timelineItems") or {}).get("nodes") or []:
         if item["__typename"] == "ConvertToDraftEvent":
@@ -1290,6 +1296,8 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
             t = parse_github_datetime(r["createdAt"])
             if t is not None:
                 last_comment_at = max(filter(None, (last_comment_at, t)), default=t)
+                if r.get("authorAssociation") in MAINTAINER_ASSOCIATIONS:
+                    last_maintainer_review_at = max(filter(None, (last_maintainer_review_at, t)), default=t)
         for rc in (r.get("comments") or {}).get("nodes") or []:
             if not _is_bot(_login(rc.get("author"))) and rc.get("createdAt"):
                 t = parse_github_datetime(rc["createdAt"])
@@ -1350,6 +1358,7 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
         last_reopened_by_anyone_at=last_reopened_by_anyone,
         last_base_change_at=last_base_change,
         last_comment_at=last_comment_at,
+        last_maintainer_review_at=last_maintainer_review_at,
         base_changes=tuple(base_changes),
         current_status=current_status,
         status_created_at=status_created_at,
@@ -3377,15 +3386,99 @@ def _escape_slack(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+# Who reviews as a maintainer: committers have write access, so GitHub reports them as members of
+# the organisation or as collaborators.
+MAINTAINER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+# A pull request on the maintainers' turn for longer than this is listed in the daily digest. About
+# two thirds of the pilot's pull requests (November and December 2026) had a first review within three
+# days, so a longer wait is usually one that nobody picked up.
+MAINTAINER_TURN_DIGEST_AFTER = timedelta(days=3)
+# The digest is posted by the first scheduled run at or after this hour (UTC) of each day.
+MAINTAINER_TURN_DIGEST_HOUR = 8
+# Longest waits first; the rest are counted. Keeps the message within Slack's limits.
+MAINTAINER_TURN_DIGEST_MAX_ITEMS = 25
+DIGEST_DATE_KEY = "maintainer_turn_digest_date"
+
+
+@dataclass(frozen=True)
+class MaintainerTurnWait:
+    number: int
+    since: datetime
+    action: str
+
+
+def find_maintainer_turn_wait(pr: PullRequestSnapshot, plan: Plan) -> MaintainerTurnWait | None:
+    """
+    When a gated pull request has been on the maintainers' turn since, and what they do next.
+
+    The turn starts when the state comment's state began for the head commit, so a push starts it
+    again, and so does a maintainer's review; None when it is not the maintainers' turn.
+    """
+    if plan.close:
+        return None
+    try:
+        marker = parse_marker(plan.marker_comment) if plan.marker_comment is not None else pr.marker
+    except ValueError:
+        return None
+    if marker is None or marker.sha != pr.head_sha:
+        return None
+    case = find_turn_case(
+        marker.state,
+        author_draft=_is_author_draft(pr),
+        base=marker.base if marker.state == ForkState.GREEN.value else None,
+    )
+    turn = TURNS.get(case)
+    if turn is None or turn.owner != Owner.MAINTAINERS:
+        return None
+    since = max(filter(None, (marker.since, pr.last_maintainer_review_at)))
+    return MaintainerTurnWait(number=pr.number, since=since, action=turn.action)
+
+
+def read_digest_date(reported_file: Path | None) -> str | None:
+    """The day (UTC, ISO format) of the last posted maintainer turn digest, as the record holds it."""
+    if reported_file is None:
+        return None
+    try:
+        previous = json.loads(reported_file.read_text())
+    except (OSError, ValueError):
+        return None
+    value = previous.get(DIGEST_DATE_KEY) if isinstance(previous, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def build_maintainer_turn_digest(
+    waits: Iterable[MaintainerTurnWait], *, now: datetime
+) -> tuple[list[tuple[int, str]], int]:
+    """The waits longer than ``MAINTAINER_TURN_DIGEST_AFTER``, longest first, and how many more there are."""
+    long_waits = sorted(
+        (wait for wait in waits if now - wait.since > MAINTAINER_TURN_DIGEST_AFTER),
+        key=lambda wait: (wait.since, wait.number),
+    )
+    items = [
+        (wait.number, f"{(now - wait.since).days} days: {wait.action}")
+        for wait in long_waits[:MAINTAINER_TURN_DIGEST_MAX_ITEMS]
+    ]
+    return items, max(len(long_waits) - MAINTAINER_TURN_DIGEST_MAX_ITEMS, 0)
+
+
 def build_slack_payload(
     *,
     unknown: list[tuple[int, str]],
     attention: list[tuple[int, str]],
     notes: Sequence[str] = (),
+    waiting: Sequence[tuple[int, str]] = (),
+    waiting_more: int = 0,
     repo: str,
     run_url: str,
     channel: str,
 ) -> dict[str, Any]:
+    """
+    The Slack message of a run.
+
+    :param waiting: the daily digest of pull requests long on the maintainers' turn, never left out
+        as already reported; ``waiting_more`` counts those beyond it.
+    """
+
     def shorten(text: str) -> str:
         return text if len(text) <= SLACK_ITEM_LIMIT else f"{text[: SLACK_ITEM_LIMIT - 1]}…"
 
@@ -3398,12 +3491,19 @@ def build_slack_payload(
     for heading, items in (
         ("*Could not classify or update:*", unknown),
         ("*Attention (expected, for a maintainer to see):*", attention),
+        (
+            f"*Waiting for maintainers for more than {MAINTAINER_TURN_DIGEST_AFTER.days} days "
+            "(daily digest, longest first):*",
+            waiting,
+        ),
     ):
         if not items:
             continue
         text = heading
-        for number, reason in items:
-            line = item(number, reason)
+        lines = [item(number, reason) for number, reason in items]
+        if items is waiting and waiting_more:
+            lines.append(f"_and {waiting_more} more_")
+        for line in lines:
             if len(text) + 1 + len(line) > SLACK_SECTION_LIMIT:
                 texts.append(text)
                 text = line
@@ -3430,6 +3530,7 @@ def drop_reported(
     targeted: bool = False,
     rate_limited_runs: int = 0,
     job_status_failure_runs: dict[int, int] | None = None,
+    digest_date: str | None = None,
 ) -> tuple[list[tuple[int, str]], list[tuple[int, str]], list[str]]:
     """
     Leave out the items the previous run already reported, and record this run's items.
@@ -3442,6 +3543,8 @@ def drop_reported(
     :param rate_limited_runs: the consecutive runs GitHub rate-limited, recorded for the next run.
     :param job_status_failure_runs: per pull request, the consecutive runs whose job statuses failed,
         recorded for the next run.
+    :param digest_date: the day this run posts the maintainer turn digest; without it the record
+        keeps the previous one.
     """
     current: dict[str, Any] = {
         "unknown": [list(item) for item in unknown],
@@ -3458,6 +3561,10 @@ def drop_reported(
         previous = {}
     if not isinstance(previous, dict):
         previous = {}
+    if digest_date is not None:
+        current[DIGEST_DATE_KEY] = digest_date
+    elif isinstance(previous.get(DIGEST_DATE_KEY), str):
+        current[DIGEST_DATE_KEY] = previous[DIGEST_DATE_KEY]
     if record:
         recorded = current
         if targeted:
@@ -3465,6 +3572,8 @@ def drop_reported(
             for key in ("unknown", "attention", "notes"):
                 seen = previous.get(key) or []
                 recorded[key] = [*seen, *(stored for stored in current[key] if stored not in seen)]
+            if digest_date is not None:
+                recorded[DIGEST_DATE_KEY] = digest_date
         reported_file.write_text(json.dumps(recorded, indent=2))
 
     def drop(key: str, items: list[Any]) -> list[Any]:
@@ -3820,6 +3929,7 @@ def run_reconcile(
     job_status_failure_runs: dict[int, int] = {}
     shared_heads = find_heads_shared_across_bases([*prs, *same_head_others])
     gate_change_finder = GateChangeFinder(client, repo=repo)
+    maintainer_turn_waits: list[MaintainerTurnWait] = []
     for listed in prs:
         try:
             pr = listed if listed.comments_cursor is None else find_state_comment(client, repo, listed)
@@ -3910,6 +4020,8 @@ def run_reconcile(
                     client.delete_run(pr.number, run.id)
             unknown.extend((pr.number, reason) for reason in plan.unknown)
             attention.extend((pr.number, item) for item in plan.attention)
+            if wait := find_maintainer_turn_wait(pr, plan):
+                maintainer_turn_waits.append(wait)
         except PullRequestChangedError as e:
             console_print(f"[info]#{listed.number}: {e}; checked again on the next run[/]")
         except Exception as e:
@@ -3940,6 +4052,18 @@ def run_reconcile(
         notes.append(RATE_LIMITED_NOTE)
     if draft_changes_file is not None:
         draft_changes_file.write_text(json.dumps([asdict(change) for change in draft_changes]))
+    # Only a scheduled run sees every gated pull request. The day is recorded only when the record is
+    # saved, which the workflow does once Slack has the message, so a failed post is retried.
+    today = now.date().isoformat()
+    digest_due = (
+        scheduled is not None
+        and reported_file is not None
+        and now.hour >= MAINTAINER_TURN_DIGEST_HOUR
+        and read_digest_date(reported_file) != today
+    )
+    waiting, waiting_more = (
+        build_maintainer_turn_digest(maintainer_turn_waits, now=now) if digest_due else ([], 0)
+    )
     if reported_file is not None:
         unknown, attention, notes = drop_reported(
             reported_file,
@@ -3950,11 +4074,19 @@ def run_reconcile(
             targeted=targeted,
             rate_limited_runs=rate_limited_runs,
             job_status_failure_runs=job_status_failure_runs,
+            digest_date=today if digest_due else None,
         )
-    has_alerts = bool(unknown or attention or notes)
+    has_alerts = bool(unknown or attention or notes or waiting)
     if has_alerts:
         payload = build_slack_payload(
-            unknown=unknown, attention=attention, notes=notes, repo=repo, run_url=run_url, channel=channel
+            unknown=unknown,
+            attention=attention,
+            notes=notes,
+            waiting=waiting,
+            waiting_more=waiting_more,
+            repo=repo,
+            run_url=run_url,
+            channel=channel,
         )
         output_file.write_text(json.dumps(payload, indent=2))
     return has_alerts

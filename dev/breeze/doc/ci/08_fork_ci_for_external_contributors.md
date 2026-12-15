@@ -1458,6 +1458,18 @@ Attention items are expected outcomes that a maintainer should still see: a pull
 closed for gate tampering, and a pull request carrying both override labels. They are listed
 in their own section of the message so they are not mistaken for reconciler failures.
 
+Once a day the message also lists the pull requests that have waited on the maintainers' turn for
+more than three days (`MAINTAINER_TURN_DIGEST_AFTER`): those whose state comment says
+"Maintainers' turn", such as a green run ready for review or `needs project ci`. The wait starts
+when the state comment's state began for the head commit, or at the latest review by a maintainer
+(author association `OWNER`, `MEMBER` or `COLLABORATOR`) if that is later, so a push or a review
+starts it again. The longest waits come first, at most 25 of them, with a count of the rest. Only a
+scheduled run posts the digest, the first one at or after 08:00 UTC each day: the record carries the
+day of the last digest, and the workflow keeps it only once Slack accepted the message, so a failed
+post is retried by the next run. The digest is not left out as already reported, as the other items
+are: it repeats every day while the pull requests wait. It reads nothing beyond what the run already
+reads: the state comment and the last ten reviews of each pull request.
+
 Unknown means any of:
 
 - GraphQL or REST error that is not a rate limit or a GitHub server error, or one of those

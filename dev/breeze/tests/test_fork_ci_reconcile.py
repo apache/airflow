@@ -67,10 +67,12 @@ from airflow_breeze.utils.fork_ci_messages import (
     status_description,
 )
 from airflow_breeze.utils.fork_ci_reconcile import (
+    DIGEST_DATE_KEY,
     GATE_PROTECTED_PATHS,
     GITHUB_ACTIONS_APP_ID,
     JOB_STATUS_FAILURE_RUNS_BEFORE_ALERT,
     JOB_STATUSES_FAILED_REASON,
+    MAINTAINER_TURN_DIGEST_MAX_ITEMS,
     MAX_CI_RUN_STARTED_PER_RUN,
     MAX_JOB_STATUS_BUDGET_INTERVAL,
     MAX_PROJECT_CI_PASSED_PER_RUN,
@@ -89,6 +91,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     GateChangeFinder,
     HeadCommit,
     JobStatusReporter,
+    MaintainerTurnWait,
     PassedRun,
     Plan,
     Projection,
@@ -98,6 +101,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     _is_bot,
     apply_plan,
     build_job_statuses,
+    build_maintainer_turn_digest,
     build_slack_payload,
     changes_ci_definition,
     check_head_repo_unavailable,
@@ -117,6 +121,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     find_failed_jobs,
     find_heads_shared_across_bases,
     find_job_counts,
+    find_maintainer_turn_wait,
     find_passed_run,
     find_project_ci_label_heads,
     find_project_ci_passed_url,
@@ -7889,3 +7894,174 @@ def test_run_reconcile_checks_that_pull_requests_tested_a_recent_main(
     report.assert_called_once_with(client, repo=REPO, attention=mock.ANY, cutoff=CUTOFF)
     if has_alerts:
         assert "checking that pull requests tested a recent main failed" in output.read_text()
+
+
+def _review(association, created_at="2026-11-09T10:00:00Z", login="reviewer"):
+    return {"createdAt": created_at, "author": {"login": login}, "authorAssociation": association}
+
+
+def test_parse_pull_request_reads_the_latest_maintainer_review():
+    node = _pr_node(
+        1,
+        latestReviews={
+            "nodes": [
+                _review("MEMBER", "2026-11-08T10:00:00Z"),
+                _review("COLLABORATOR", "2026-11-09T10:00:00Z"),
+                _review("CONTRIBUTOR", "2026-11-10T10:00:00Z"),
+                _review("MEMBER", "2026-11-10T11:00:00Z", login="github-actions[bot]"),
+            ]
+        },
+    )
+
+    pr = parse_pull_request(node)
+
+    assert pr.last_maintainer_review_at == datetime(2026, 11, 9, 10, 0, tzinfo=UTC)
+    assert pr.last_comment_at == datetime(2026, 11, 10, 10, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("marker", "plan_marker", "review_days_ago", "close", "expected_days_ago"),
+    [
+        pytest.param(_marker("needs_project_ci", days_ago=5), None, None, False, 5, id="needs-project-ci"),
+        pytest.param(_marker("needs_project_ci", days_ago=5), None, 2, False, 2, id="reviewed-since"),
+        pytest.param(_marker("needs_project_ci", days_ago=5), None, 9, False, 5, id="reviewed-before"),
+        pytest.param(
+            _marker("running", days_ago=5),
+            _marker("needs_project_ci", days_ago=0),
+            None,
+            False,
+            0,
+            id="entered-in-this-run",
+        ),
+        pytest.param(_marker("failed", days_ago=5), None, None, False, None, id="authors-turn"),
+        pytest.param(
+            _marker("needs_project_ci", days_ago=5, sha="old"), None, None, False, None, id="older-head"
+        ),
+        pytest.param(_marker("needs_project_ci", days_ago=5), None, None, True, None, id="closing"),
+        pytest.param(None, None, None, False, None, id="no-marker"),
+    ],
+)
+def test_find_maintainer_turn_wait(marker, plan_marker, review_days_ago, close, expected_days_ago):
+    review = None if review_days_ago is None else NOW - timedelta(days=review_days_ago)
+    pr = _pr(marker=marker, last_maintainer_review_at=review)
+    plan = Plan(
+        marker_comment=None if plan_marker is None else render_marker(plan_marker) + "\n\ntext",
+        close=close,
+    )
+
+    wait = find_maintainer_turn_wait(pr, plan)
+
+    if expected_days_ago is None:
+        assert wait is None
+    else:
+        assert wait == MaintainerTurnWait(
+            number=42,
+            since=NOW - timedelta(days=expected_days_ago),
+            action="review and add `use project ci`",
+        )
+
+
+def test_build_maintainer_turn_digest_lists_the_longest_waits_first():
+    waits = [
+        MaintainerTurnWait(number=number, since=NOW - timedelta(days=days), action="act")
+        for number, days in [
+            (1, 3),
+            (2, 10),
+            (3, 4),
+            *((100 + n, 5) for n in range(MAINTAINER_TURN_DIGEST_MAX_ITEMS)),
+        ]
+    ]
+
+    items, more = build_maintainer_turn_digest(waits, now=NOW)
+
+    assert items[0] == (2, "10 days: act")
+    assert items[1:] == [(100 + n, "5 days: act") for n in range(MAINTAINER_TURN_DIGEST_MAX_ITEMS - 1)]
+    assert more == 2
+
+
+def test_build_slack_payload_shows_the_digest_and_how_many_more():
+    payload = build_slack_payload(
+        unknown=[],
+        attention=[],
+        waiting=[(7, "5 days: review")],
+        waiting_more=3,
+        repo=REPO,
+        run_url="https://run",
+        channel="c",
+    )
+
+    assert payload["blocks"][1]["text"]["text"] == (
+        "*Waiting for maintainers for more than 3 days (daily digest, longest first):*\n"
+        f"• <https://github.com/{REPO}/pull/7|#7>: 5 days: review\n"
+        "_and 3 more_"
+    )
+
+
+@pytest.mark.parametrize(
+    ("previous", "digest_date", "targeted", "expected"),
+    [
+        pytest.param({}, "2026-11-10", False, "2026-11-10", id="posted"),
+        pytest.param({DIGEST_DATE_KEY: "2026-11-09"}, None, False, "2026-11-09", id="kept"),
+        pytest.param({DIGEST_DATE_KEY: "2026-11-09"}, None, True, "2026-11-09", id="kept-by-targeted-run"),
+        pytest.param({}, None, False, None, id="never-posted"),
+    ],
+)
+def test_drop_reported_records_the_digest_day(tmp_path, previous, digest_date, targeted, expected):
+    reported_file = tmp_path / "reported.json"
+    reported_file.write_text(json.dumps(previous))
+
+    drop_reported(
+        reported_file, unknown=[], attention=[], notes=[], targeted=targeted, digest_date=digest_date
+    )
+
+    assert json.loads(reported_file.read_text()).get(DIGEST_DATE_KEY) == expected
+
+
+@pytest.mark.parametrize(
+    ("now", "recorded", "posted"),
+    [
+        pytest.param(NOW, None, True, id="first-run-of-the-day"),
+        pytest.param(NOW, NOW.date().isoformat(), False, id="already-posted-today"),
+        pytest.param(NOW.replace(hour=7), None, False, id="before-the-hour"),
+        pytest.param(NOW, "2026-11-09", True, id="posted-yesterday"),
+    ],
+)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.find_maintainer_turn_wait", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.JobStatusReporter", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+def test_run_reconcile_posts_the_maintainer_turn_digest_once_a_day(
+    mock_classify, mock_reporter, mock_wait, client, tmp_path, now, recorded, posted
+):
+    mock_classify.return_value = Plan(state=ForkState.GREEN)
+    mock_reporter.return_value.report.return_value = None
+    mock_reporter.return_value.deferred = []
+    mock_reporter.return_value.delayed = []
+    client.dry_run = False
+    mock_wait.return_value = MaintainerTurnWait(number=1, since=now - timedelta(days=4), action="review")
+    reported_file = tmp_path / "reported.json"
+    reported_file.write_text(json.dumps({} if recorded is None else {DIGEST_DATE_KEY: recorded}))
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(_pr_node(1, headRepository={"nameWithOwner": "someone/airflow"})),
+        _search_result(),
+        {"pr0": {"object": None}},
+    ]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+    client.rest_get.return_value = {"state": "active"}
+
+    has_alerts = run_reconcile(
+        client,
+        CONFIG,
+        now=now,
+        run_url="https://run",
+        output_file=tmp_path / "s.json",
+        workflows_dir=tmp_path,
+        reported_file=reported_file,
+    )
+
+    assert has_alerts is posted
+    if posted:
+        assert "#1>: 4 days: review" in (tmp_path / "s.json").read_text()
+    expected_record = now.date().isoformat() if posted else recorded
+    assert json.loads(reported_file.read_text()).get(DIGEST_DATE_KEY) == expected_record
