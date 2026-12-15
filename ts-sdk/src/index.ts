@@ -34,7 +34,6 @@ export type {
   Branch,
   Condition,
   ConditionElse,
-  DeciderArgs,
   DagSpec,
   LoopOptions,
   LoopRef,

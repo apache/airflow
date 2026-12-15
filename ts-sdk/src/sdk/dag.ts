@@ -235,7 +235,8 @@ export interface TaskGroupRef extends Node {
   ): TaskRef<TResult>;
   task<TArgs extends object | void = void, TResult = unknown>(
     operator: Operator<TArgs, TResult>,
-    ...args: TaskArgs<NoInfer<TArgs>>
+    inputs: TaskArgs<NoInfer<TArgs>>[0],
+    options: TaskOptions,
   ): TaskRef<TResult>;
   /** Declare and place a task in this group; its id carries the group prefix unless it is turned off. */
   task<TArgs extends object | void = void, TReturn = unknown>(
@@ -253,12 +254,12 @@ export interface TaskGroupRef extends Node {
   /** Declare a condition in this group; its id is prefixed as a task's is. */
   if<TArgs extends object | void = void>(
     handler: (args: TArgs) => boolean | Promise<boolean>,
-    ...args: DeciderArgs<NoInfer<TArgs>>
+    ...args: TaskArgs<NoInfer<TArgs>>
   ): Condition;
   /** Declare a switch in this group; its id is prefixed as a task's is. */
   switch<TArgs extends object | void = void>(
     handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
-    ...args: DeciderArgs<NoInfer<TArgs>>
+    ...args: TaskArgs<NoInfer<TArgs>>
   ): Branch;
   /**
    * Run this group again and again, `maxIterations` times at most, as a task loop.
@@ -690,9 +691,6 @@ export type TaskArgs<TArgs extends object | void> = [TArgs] extends [void]
   ? [inputs?: undefined, options?: TaskOptions]
   : [inputs: TaskInputs<TArgs>, options?: TaskOptions];
 
-/** The arguments after a decider's handler: its inputs, then its {@link TaskSpec}. */
-export type DeciderArgs<TArgs extends object | void> = TaskArgs<TArgs>;
-
 /**
  * A placed multi-way branch: name each task the decider chooses between.
  *
@@ -897,7 +895,8 @@ export class Dag {
   ): TaskRef<TResult>;
   task<TArgs extends object | void = void, TResult = unknown>(
     operator: Operator<TArgs, TResult>,
-    ...args: TaskArgs<NoInfer<TArgs>>
+    inputs: TaskArgs<NoInfer<TArgs>>[0],
+    options: TaskOptions,
   ): TaskRef<TResult>;
   /**
    * Declare a task of this Dag and place it, returning its reference.
@@ -944,7 +943,7 @@ export class Dag {
    */
   if<TArgs extends object | void = void>(
     handler: (args: TArgs) => boolean | Promise<boolean>,
-    ...args: DeciderArgs<NoInfer<TArgs>>
+    ...args: TaskArgs<NoInfer<TArgs>>
   ): Condition {
     return this.#placeCondition("dag.if", undefined, handler, args);
   }
@@ -1055,7 +1054,7 @@ export class Dag {
    */
   switch<TArgs extends object | void = void>(
     handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
-    ...args: DeciderArgs<NoInfer<TArgs>>
+    ...args: TaskArgs<NoInfer<TArgs>>
   ): Branch {
     return this.#placeBranch("dag.switch", undefined, handler, args);
   }
@@ -1195,7 +1194,7 @@ export class Dag {
     if (args.length > 2) {
       throw new Error(
         `Task "${declared}" of Dag "${this.dagId}" was given ${args.length} arguments after its ` +
-          'handler; it takes its inputs and its options: dag.task("load", load, { rows })',
+          "handler; it takes its inputs, then its options",
       );
     }
     if (declared.includes(GROUP_SEPARATOR)) {

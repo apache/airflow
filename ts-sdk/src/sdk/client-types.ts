@@ -26,9 +26,10 @@ export type JsonValue =
  *
  * `Extract<T, JsonValue>` would do for a type literal but collapses an
  * `interface` to `never`, since an interface gets no implicit index signature
- * and so never matches `JsonValue`'s object arm. An object survives only if
- * every property does, which leaves types JSON cannot carry — a `Date`, a
- * method — as `never`.
+ * and so never matches `JsonValue`'s object arm. Each property keeps the part
+ * of its type JSON can carry, so one typed `string | Date` takes a string. An
+ * object with a property JSON cannot carry at all — a `Date`, a method — is
+ * `never`.
  */
 export type JsonCompatible<T> = T extends JsonValue
   ? T

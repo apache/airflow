@@ -220,7 +220,9 @@ describe("Dag", () => {
         {},
         "us",
       ),
-    ).toThrowError(/was given 3 arguments after its handler; it takes its inputs and its options/);
+    ).toThrowError(
+      /was given 3 arguments after its handler; it takes its inputs, then its options/,
+    );
   });
 
   it("rejects a bare reference where a task's inputs belong", () => {
@@ -231,6 +233,21 @@ describe("Dag", () => {
     expect(() => dag.task("load", load, dag.task("extract", extract) as never)).toThrowError(
       /takes one object naming its inputs/,
     );
+  });
+
+  it("leaves no task behind when its inputs are rejected, so its id can be declared again", () => {
+    const first = new Dag("first_dag");
+    const dag = new Dag("second_dag");
+    const extracted = first.task("extract", async (): Promise<number> => 1);
+    const load = async ({ rows }: { rows: number }) => rows;
+
+    expect(() => dag.task("load", load, { rows: extracted })).toThrowError(
+      /Input "rows" of task "load" comes from Dag "first_dag", not "second_dag"/,
+    );
+    expect(dag.taskIds).toEqual([]);
+
+    dag.task("load", load, { rows: 1 });
+    expect(dag.taskIds).toEqual(["load"]);
   });
 
   it("rejects a handler that declares more than one parameter", () => {

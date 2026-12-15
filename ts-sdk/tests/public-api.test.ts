@@ -446,6 +446,12 @@ describe("public API", () => {
     // Each input takes any upstream reference or a literal of its own type.
     expectTypeOf<TaskInputs<{ rows: number }>>().toEqualTypeOf<{ rows: TaskRef | number }>();
     expectTypeOf<TaskInput<number>>().toEqualTypeOf<TaskRef<number> | number>();
+    // A literal takes the part of each field JSON can carry, and a field it cannot carry at all
+    // leaves the argument to an upstream reference.
+    expectTypeOf<TaskInput<{ when: string | Date }>>().toEqualTypeOf<
+      TaskRef<{ when: string | Date }> | { when: string }
+    >();
+    expectTypeOf<TaskInput<{ at: Date }>>().toEqualTypeOf<TaskRef<{ at: Date }>>();
     // A handler with no arguments takes no inputs; one that takes an object
     // takes its inputs named, and the options follow either.
     expectTypeOf<TaskArgs<void>>().toEqualTypeOf<[inputs?: undefined, options?: TaskOptions]>();
@@ -458,6 +464,15 @@ describe("public API", () => {
     const typedDag = new Dag("typed_dag");
     expectTypeOf(typedDag.task("extract", async () => 1)).toEqualTypeOf<TaskRef<number>>();
     expectTypeOf(typedDag.task(async function load() {})).toEqualTypeOf<TaskRef<void>>();
+    // An operator has no handler name to take an id from, so without a positional id its options,
+    // which carry the id, are required. Checked without running: the call would throw.
+    const declareUnnamedOperators = () => {
+      // @ts-expect-error neither an id nor options
+      typedDag.task(sdk.triggerDagRun({ dagId: "downstream" }));
+      // @ts-expect-error neither an id nor options
+      typedDag.taskGroup("group").task(sdk.triggerDagRun({ dagId: "downstream" }));
+    };
+    void declareUnnamedOperators;
     // A handler's return type reaches the reference dag.task hands back.
     expectTypeOf(typedDag.task("decide", async () => true)).toEqualTypeOf<TaskRef<boolean>>();
     expectTypeOf(typedDag.task("plain", async () => undefined)).toEqualTypeOf<TaskRef<undefined>>();
