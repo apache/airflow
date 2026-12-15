@@ -1604,7 +1604,7 @@ repos:
         name: Verify skill-eval ran on current AGENTS.md, skills and cases
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
-        entry: ./scripts/ci/prek/check_eval_hash.py
+        entry: ./dev/skill-evals/check_eval_hash.py
         language: python
         files: >
           (?x)

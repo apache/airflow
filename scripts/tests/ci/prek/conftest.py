@@ -129,3 +129,27 @@ def capabilities_doc_without_dag_definition(capabilities_doc, capabilities_entry
         return doc
 
     return _doc
+
+
+@pytest.fixture
+def guidance(tmp_path):
+    """A tmp AGENTS.md and cases dir mirroring the eval input layout."""
+    agents_file = tmp_path / "AGENTS.md"
+    agents_file.write_text("golden rule\n")
+    cases_dir = tmp_path / "cases"
+    cases_dir.mkdir()
+    (cases_dir / "newsfragment.yaml").write_text("- description: case\n")
+    return agents_file, cases_dir
+
+
+@pytest.fixture
+def skill(tmp_path):
+    """A tmp skill and its eval suite, laid out like .agents/skills and dev/skill-evals/skills."""
+    skill_file = tmp_path / "agent-skills" / "draft-text" / "SKILL.md"
+    skill_file.parent.mkdir(parents=True)
+    skill_file.write_text("draft rules\n")
+    suite_dir = tmp_path / "skill-suites" / "draft-text"
+    (suite_dir / "cases").mkdir(parents=True)
+    (suite_dir / "cases" / "titles.yaml").write_text("- description: title case\n")
+    (suite_dir / "output-schema.json").write_text('{"type": "object"}\n')
+    return skill_file, suite_dir
