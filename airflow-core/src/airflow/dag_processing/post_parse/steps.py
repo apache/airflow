@@ -1,0 +1,116 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING, Any, Protocol
+
+from airflow.dag_processing.dag_result_checks import check_dag_result_tasks
+from airflow.dag_processing.dagbag import _get_bundle_team_name, _validate_executor_fields
+from airflow.dag_processing.loop_checks import normalize_loops
+from airflow.dag_processing.mapped_task_checks import check_mapped_tasks
+from airflow.models.pool import Pool
+from airflow.serialization.enums import Encoding
+from airflow.serialization.serialized_objects import DagSerialization
+
+if TYPE_CHECKING:
+    from airflow.dag_processing.post_parse.context import PostParseContext
+    from airflow.serialization.definitions.dag import SerializedDAG
+
+
+class RawDagStep(ABC):
+    """A step on the raw Dag data, before it is validated."""
+
+    @abstractmethod
+    def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
+        """Change *data* in place; an exception is the import error of this Dag."""
+
+
+class SerializedDagStep(Protocol):
+    """A step on a Dag that validated, with the raw data that gets stored."""
+
+    def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None:
+        """
+        Check *dag* and change *data* in place; an exception is the import error of this Dag.
+
+        *dag* is *data* deserialized, so a change to *data* is not seen in *dag*.
+        """
+
+
+class FillConfigDefaults(RawDagStep):
+    """Fill the Dag settings the runtime left unset from the Airflow config."""
+
+    def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
+        DagSerialization.fill_config_defaults(data)
+
+
+class ApplyTeamRules(SerializedDagStep):
+    """
+    Check each task's executor and move tasks in the default pool to the team's, as the Dag bag does.
+
+    The bundle's team owns the Dag.
+
+    :raises UnknownExecutorException: if a task's executor is not available to the team or globally.
+    """
+
+    def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None:
+        if ctx.bundle_config is not None:
+            team_name = ctx.bundle_config.team_name
+        else:
+            team_name = _get_bundle_team_name(ctx.bundle_name)
+        _validate_executor_fields(dag, ctx.bundle_name, team_name=team_name)
+        if not team_name:
+            return
+        tasks = {task.task_id: task for task in dag.tasks}
+        for encoded in data["dag"]["tasks"]:
+            task_data = encoded[Encoding.VAR]
+            if tasks[task_data["task_id"]].pool != Pool.DEFAULT_POOL_NAME:
+                continue
+            # A mapped task reads its pool from its partial kwargs first.
+            target = task_data.setdefault("partial_kwargs", {}) if task_data.get("_is_mapped") else task_data
+            target["pool"] = Pool.get_default_team_pool_name(team_name)
+
+
+class NormalizeLoops(SerializedDagStep):
+    """Refuse a loop core cannot run and make each loop's gate its only way out."""
+
+    def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None:
+        normalize_loops(data, dag)
+
+
+class CheckMappedTasks(SerializedDagStep):
+    """Apply the rules a Python Dag gets to the mapped tasks and the arguments that bind to them."""
+
+    def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None:
+        check_mapped_tasks(data, dag)
+
+
+class CheckDagResultTasks(SerializedDagStep):
+    """Refuse a Dag result task that has no return value to report."""
+
+    def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None:
+        check_dag_result_tasks(dag)
+
+
+# Run in list order. A step appended to a list runs after the built-in ones.
+PRE_VALIDATE_STEPS: list[RawDagStep] = [FillConfigDefaults()]
+POST_VALIDATE_STEPS: list[SerializedDagStep] = [
+    ApplyTeamRules(),
+    NormalizeLoops(),
+    CheckMappedTasks(),
+    CheckDagResultTasks(),
+]
