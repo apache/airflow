@@ -116,7 +116,10 @@
         "reconnected": "已沿用現有工作，避免約 {{duration}}的重複執行。",
         "reconnectedFailed": "已等待現有工作完成（不重複執行），但該工作最終失敗。",
         "reconnectedNoDuration": "已沿用現有工作，無需重複執行。",
-        "reconnectedRunning": "正在等待執行中的工作，無需重新啟動。"
+        "reconnectedRunning": "正在等待執行中的工作，無需重新啟動。",
+        "resumed": "已重新執行工作中失敗的部分，無需從頭開始。",
+        "resumedFailed": "已重新執行工作中失敗的部分，但工作再次失敗。",
+        "resumedRunning": "正在重新執行工作中失敗的部分，無需從頭開始。"
       },
       "job": {
         "id": "工作 ID：{{id}}",
@@ -125,7 +128,8 @@
       },
       "title": {
         "already_succeeded": "已沿用先前完成工作的結果",
-        "reconnected": "已重新連線至現有工作"
+        "reconnected": "已重新連線至現有工作",
+        "resumed": "已恢復執行失敗的工作"
       }
     },
     "error": "ERROR",

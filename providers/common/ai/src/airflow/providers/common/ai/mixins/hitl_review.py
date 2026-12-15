@@ -83,6 +83,7 @@ if TYPE_CHECKING:
     from airflow.providers.common.ai.utils.notifiers import RenderedNotifier
     from airflow.providers.common.compat.notifier import BaseNotifier
     from airflow.sdk import Context
+    from airflow.sdk.execution_time.hitl import HITLUser
 
 
 def _read_review_state(context: Context, state_sha256: str) -> str:
@@ -141,6 +142,7 @@ class HITLReviewProtocol(Protocol):
     hitl_timeout: timedelta | None
     hitl_poll_interval: float
     hitl_notifiers: Sequence[BaseNotifier]
+    hitl_assigned_users: list[HITLUser]
     task_id: str
     log: Any
     subject: str
@@ -229,10 +231,14 @@ class HITLReviewMixin:
     And must implement :meth:`regenerate_with_feedback`. To park between rounds on Airflow 3.3+,
     it also implements :meth:`dump_review_state` and :meth:`load_review_state`; without them the
     review polls, as on older Airflow.
+
+    ``hitl_assigned_users`` (``list[HITLUser]``) is optional. Its default, an empty list, lets
+    any user with the permission respond.
     """
 
     # A class-level default, so an operator that never sets ``hitl_notifiers`` still reviews.
     hitl_notifiers: Sequence[BaseNotifier] = ()
+    hitl_assigned_users: list[HITLUser] = []
 
     def _parks_between_rounds(self) -> bool:
         """Whether the review parks between rounds; it needs Airflow 3.3+ and a saved conversation."""
@@ -416,6 +422,7 @@ class HITLReviewMixin:
                     "schema": {"type": ["string", "null"]},
                 },
             },
+            assigned_users=self.hitl_assigned_users,
         )
         ti.xcom_push(key=XCOM_AGENT_SESSION, value=session.model_dump(mode="json"))
         ti.xcom_push(

@@ -134,6 +134,9 @@ export const Calendar = () => {
   );
 
   const deadlineMap = buildDeadlineDateMap(deadlineData?.deadlines ?? [], selectedTimezone, granularity);
+  const plannedRunsCapped = Boolean(
+    data?.planned_runs_capped && data.dag_runs.some((run) => run.state === "planned"),
+  );
 
   const scale = createCalendarScale(data?.dag_runs ?? [], {
     granularity,
@@ -215,9 +218,9 @@ export const Calendar = () => {
                 fontWeight="bold"
                 minWidth="120px"
                 onClick={() => {
-                  if (
-                    !(selectedDate.isSame(currentDate, "month") && selectedDate.isSame(currentDate, "year"))
-                  ) {
+                  if (!(
+                    selectedDate.isSame(currentDate, "month") && selectedDate.isSame(currentDate, "year")
+                  )) {
                     setSelectedDate(currentDate.startOf("month"));
                   }
                 }}
@@ -295,7 +298,12 @@ export const Calendar = () => {
               timezone={selectedTimezone}
               viewMode={viewMode}
             />
-            <CalendarLegend hasDeadlines={deadlineMap.size > 0} scale={scale} viewMode={viewMode} />
+            <CalendarLegend
+              hasDeadlines={deadlineMap.size > 0}
+              plannedRunsCapped={plannedRunsCapped}
+              scale={scale}
+              viewMode={viewMode}
+            />
           </>
         ) : (
           <HStack align="start" gap={2}>
@@ -313,6 +321,7 @@ export const Calendar = () => {
             <Box display="flex" flex="1" justifyContent="center" pt={16}>
               <CalendarLegend
                 hasDeadlines={deadlineMap.size > 0}
+                plannedRunsCapped={plannedRunsCapped}
                 scale={scale}
                 vertical
                 viewMode={viewMode}

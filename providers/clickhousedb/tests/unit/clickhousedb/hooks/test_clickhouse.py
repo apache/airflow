@@ -22,6 +22,7 @@ import re
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
+from clickhouse_connect.driver.client import Client
 
 from airflow.models import Connection
 from airflow.providers.clickhousedb.hooks.clickhouse import (
@@ -158,6 +159,7 @@ class TestClickHouseHookGetConn:
             database="analytics",
             secure=False,
             verify=True,
+            autogenerate_session_id=False,
             client_name=ANY,  # always set; format verified in TestClickHouseHookClientName
         )
         assert isinstance(conn, ClickHouseConnection)
@@ -180,6 +182,7 @@ class TestClickHouseHookGetConn:
             connect_timeout=30,
             send_receive_timeout=600,
             compress=False,
+            autogenerate_session_id=False,
             client_name=ANY,  # contains Airflow version + "(my-airflow)" comment
         )
 
@@ -199,6 +202,7 @@ class TestClickHouseHookGetConn:
             database="default",
             secure=False,
             verify=True,
+            autogenerate_session_id=False,
             client_name=ANY,  # always set; format verified in TestClickHouseHookClientName
         )
 
@@ -485,6 +489,31 @@ class TestClickHouseHookClientKwargs:
 
         assert "settings" not in kwargs
 
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_autogenerate_session_id_defaults_to_false(self, mock_get_client, mock_get_connection):
+        """The shared/reused client must default to no auto-generated session ID."""
+        mock_get_connection.return_value = BASE_CONN
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+
+        # The kwargs builder is pure; the default is applied when the client is created.
+        assert "autogenerate_session_id" not in hook._get_client_kwargs()
+        hook.get_client()
+
+        assert mock_get_client.call_args.kwargs["autogenerate_session_id"] is False
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    def test_constructor_client_kwargs_can_enable_session_id(self, mock_get_connection):
+        """An explicit autogenerate_session_id in client_kwargs is not overridden by the hook's default."""
+        mock_get_connection.return_value = BASE_CONN
+        hook = ClickHouseHook(
+            clickhouse_conn_id="clickhouse_test",
+            client_kwargs={"autogenerate_session_id": True},
+        )
+        kwargs = hook._get_client_kwargs()
+
+        assert kwargs["autogenerate_session_id"] is True
+
     @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
     def test_optional_keys_with_null_values_not_forwarded(self, mock_get_connection):
         """Optional kwargs set to null/None in extra must not be forwarded to the driver."""
@@ -707,11 +736,12 @@ class TestClickHouseConnection:
         assert isinstance(c1, Cursor)
         assert isinstance(c2, Cursor)
 
-    def test_close_delegates_to_client(self):
+    def test_close_is_noop(self):
+        """close() must NOT close the wrapped client — it is owned/reused by the hook."""
         mock_client = MagicMock()
         conn = ClickHouseConnection(mock_client)
         conn.close()
-        mock_client.close.assert_called_once()
+        mock_client.close.assert_not_called()
 
     def test_commit_is_noop(self):
         ClickHouseConnection(MagicMock()).commit()  # must not raise
@@ -721,6 +751,128 @@ class TestClickHouseConnection:
 
     def test_autocommit_attribute_is_true(self):
         assert ClickHouseConnection(MagicMock()).autocommit is True
+
+    def test_cursor_without_session_uses_client_directly(self):
+        mock_client = MagicMock(spec=Client)
+        assert ClickHouseConnection(mock_client).cursor().client is mock_client
+
+    def test_cursor_with_session_is_a_dbapi_cursor_on_the_shared_client(self):
+        from clickhouse_connect.dbapi.cursor import Cursor
+
+        mock_client = MagicMock(spec=Client)
+        cursor = ClickHouseConnection(mock_client, session_id="sess-1").cursor()
+
+        assert isinstance(cursor, Cursor)
+        assert cursor.client is mock_client
+
+    @patch("clickhouse_connect.dbapi.cursor.Cursor.execute", autospec=True)
+    def test_cursor_with_session_adds_session_id_to_execute(self, mock_execute):
+        cursor = ClickHouseConnection(MagicMock(spec=Client), session_id="sess-1").cursor()
+
+        cursor.execute("SELECT 1")
+        cursor.execute("SELECT 1", None, {"max_threads": 2})
+
+        assert mock_execute.call_args_list[0].args[3] == {"session_id": "sess-1"}
+        assert mock_execute.call_args_list[1].args[3] == {"session_id": "sess-1", "max_threads": 2}
+
+    @patch("clickhouse_connect.dbapi.cursor.Cursor.executemany", autospec=True)
+    def test_cursor_with_session_adds_session_id_to_executemany(self, mock_executemany):
+        cursor = ClickHouseConnection(MagicMock(spec=Client), session_id="sess-1").cursor()
+
+        cursor.executemany("INSERT INTO t VALUES (%s)", [(1,), (2,)])
+
+        assert mock_executemany.call_args.args[3] == {"session_id": "sess-1"}
+
+    @patch("clickhouse_connect.dbapi.cursor.Cursor.execute", autospec=True)
+    def test_cursor_with_session_keeps_explicit_session_id(self, mock_execute):
+        cursor = ClickHouseConnection(MagicMock(spec=Client), session_id="sess-1").cursor()
+
+        cursor.execute("SELECT 1", None, {"session_id": "other"})
+
+        assert mock_execute.call_args.args[3] == {"session_id": "other"}
+
+
+# ---------------------------------------------------------------------------
+# Tests: ClickHouse sessions
+# ---------------------------------------------------------------------------
+
+
+class TestClickHouseHookSessions:
+    @pytest.fixture
+    def mock_get_connection(self):
+        with patch(
+            "airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection",
+            return_value=BASE_CONN,
+            spec=True,
+        ) as mock_get_connection:
+            yield mock_get_connection
+
+    @pytest.fixture
+    def mock_client(self, mock_get_connection):
+        with patch("clickhouse_connect.get_client", autospec=True) as mock_get_client:
+            yield mock_get_client.return_value
+
+    @staticmethod
+    def _session_ids(mock_method: MagicMock) -> list[str | None]:
+        return [(call.kwargs.get("settings") or {}).get("session_id") for call in mock_method.call_args_list]
+
+    def test_each_run_gets_its_own_session_shared_by_its_statements(self, mock_client):
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+
+        statements = ["CREATE TEMPORARY TABLE t (x UInt8)", "SELECT x FROM t"]
+
+        hook.run(statements)
+        hook.run(statements)
+
+        first_create, first_select, second_create, second_select = self._session_ids(mock_client.query)
+        assert first_create is not None
+        assert first_create == first_select
+        assert second_create == second_select
+        assert first_create != second_create
+
+    @pytest.mark.parametrize(
+        "hook_kwargs",
+        [
+            pytest.param({"client_kwargs": {"autogenerate_session_id": True}}, id="client-session"),
+            pytest.param({"client_kwargs": {"autogenerate_session_id": False}}, id="sessions-off"),
+            pytest.param({"client_kwargs": {"session_id": "fixed"}}, id="client-session-id"),
+            pytest.param({"session_settings": {"session_id": "fixed"}}, id="settings-session-id"),
+        ],
+    )
+    def test_user_configured_session_disables_per_connection_session(self, mock_client, hook_kwargs):
+        ClickHouseHook(clickhouse_conn_id="clickhouse_test", **hook_kwargs).run("SELECT 1")
+
+        assert self._session_ids(mock_client.query) == [None]
+
+    def test_session_id_setting_in_connection_extra_disables_per_connection_session(
+        self, mock_client, mock_get_connection
+    ):
+        mock_get_connection.return_value = Connection(
+            conn_id="ch_sessions_off",
+            conn_type="clickhouse",
+            host="host",
+            extra=json.dumps({"client_kwargs": {"autogenerate_session_id": False}}),
+        )
+        ClickHouseHook(clickhouse_conn_id="ch_sessions_off").run("SELECT 1")
+
+        assert self._session_ids(mock_client.query) == [None]
+
+    def test_user_session_is_respected_when_client_is_set_without_get_client(self, mock_client):
+        """A subclass or test that assigns the client directly must not get a per-connection session."""
+        hook = ClickHouseHook(
+            clickhouse_conn_id="clickhouse_test", client_kwargs={"autogenerate_session_id": True}
+        )
+        hook._client = mock_client
+
+        hook.run("SELECT 1")
+
+        assert self._session_ids(mock_client.query) == [None]
+
+    def test_global_autogenerate_session_id_off_disables_per_connection_session(self, mock_client):
+        with patch("clickhouse_connect.common.get_setting", return_value=False, autospec=True):
+            ClickHouseHook(clickhouse_conn_id="clickhouse_test").run("SELECT 1")
+
+        assert self._session_ids(mock_client.query) == [None]
 
 
 # ---------------------------------------------------------------------------
@@ -1204,18 +1356,145 @@ class TestClickHouseHookGetClient:
 
     @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
     @patch("clickhouse_connect.get_client")
-    def test_get_client_and_get_conn_use_same_kwargs(self, mock_get_client, mock_get_connection):
-        """get_client() and get_conn() should build kwargs from the same source."""
+    def test_get_client_and_get_conn_share_same_client(self, mock_get_client, mock_get_connection):
+        """get_client() and get_conn() must return/wrap the same lazily-created client."""
+        mock_get_connection.return_value = BASE_CONN
+        mock_client = MagicMock(spec=Client)
+        mock_get_client.return_value = mock_client
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+
+        conn = hook.get_conn()
+        client_from_client = hook.get_client()
+
+        # clickhouse_connect.get_client() is only invoked once — the client is reused.
+        mock_get_client.assert_called_once()
+        assert conn._client is client_from_client is mock_client
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_get_client_is_lazy(self, mock_get_client, mock_get_connection):
+        """The client must not be created until first accessed."""
         mock_get_connection.return_value = BASE_CONN
         hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
 
-        hook.get_conn()
-        kwargs_from_conn = mock_get_client.call_args.kwargs
-
+        mock_get_client.assert_not_called()
         hook.get_client()
-        kwargs_from_client = mock_get_client.call_args.kwargs
+        mock_get_client.assert_called_once()
 
-        assert kwargs_from_conn == kwargs_from_client
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_get_client_reused_across_multiple_calls(self, mock_get_client, mock_get_connection):
+        """Repeated get_client() calls must reuse the cached client, not create new ones."""
+        mock_get_connection.return_value = BASE_CONN
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+
+        client1 = hook.get_client()
+        client2 = hook.get_client()
+
+        mock_get_client.assert_called_once()
+        assert client1 is client2
+
+
+# ---------------------------------------------------------------------------
+# Tests: ClickHouseHook.close() / context manager
+# ---------------------------------------------------------------------------
+
+
+class TestClickHouseHookClientLifecycle:
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_close_closes_and_clears_cached_client(self, mock_get_client, mock_get_connection):
+        mock_get_connection.return_value = BASE_CONN
+        mock_client = MagicMock(spec=Client)
+        mock_get_client.return_value = mock_client
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+        hook.get_client()
+
+        hook.close()
+
+        mock_client.close.assert_called_once()
+        assert hook._client is None
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_close_without_client_is_noop(self, mock_get_client, mock_get_connection):
+        """close() before the client is ever created must not raise or call get_client()."""
+        mock_get_connection.return_value = BASE_CONN
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+
+        hook.close()
+
+        mock_get_client.assert_not_called()
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_close_after_close_is_safe(self, mock_get_client, mock_get_connection):
+        mock_get_connection.return_value = BASE_CONN
+        mock_client = MagicMock(spec=Client)
+        mock_get_client.return_value = mock_client
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+        hook.get_client()
+
+        hook.close()
+        hook.close()  # must not raise or close the client twice
+
+        mock_client.close.assert_called_once()
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_new_client_created_after_close(self, mock_get_client, mock_get_connection):
+        """After close(), the next get_client() call must create a fresh client."""
+        mock_get_connection.return_value = BASE_CONN
+        first_client, second_client = MagicMock(spec=Client), MagicMock(spec=Client)
+        mock_get_client.side_effect = [first_client, second_client]
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+
+        assert hook.get_client() is first_client
+        hook.close()
+        assert hook.get_client() is second_client
+        assert mock_get_client.call_count == 2
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_context_manager_closes_client_on_exit(self, mock_get_client, mock_get_connection):
+        mock_get_connection.return_value = BASE_CONN
+        mock_client = MagicMock(spec=Client)
+        mock_get_client.return_value = mock_client
+
+        with ClickHouseHook(clickhouse_conn_id="clickhouse_test") as hook:
+            hook.get_client()
+
+        mock_client.close.assert_called_once()
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_context_manager_closes_client_on_exception(self, mock_get_client, mock_get_connection):
+        mock_get_connection.return_value = BASE_CONN
+        mock_client = MagicMock(spec=Client)
+        mock_get_client.return_value = mock_client
+
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+        hook.get_client()
+
+        with pytest.raises(RuntimeError, match="boom"), hook:
+            raise RuntimeError("boom")
+
+        mock_client.close.assert_called_once()
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_run_does_not_close_cached_client(self, mock_get_client, mock_get_connection):
+        """run() closes its DB-API connection; the shared client must stay open for the next call."""
+        mock_get_connection.return_value = BASE_CONN
+        mock_client = MagicMock(spec=Client)
+        mock_get_client.return_value = mock_client
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+
+        hook.run("SELECT 1")
+        hook.run("SELECT 1")
+
+        mock_get_client.assert_called_once()
+        mock_client.close.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -1293,8 +1572,8 @@ class TestClickHouseHookBulkInsert:
 
     @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
     @patch("clickhouse_connect.get_client")
-    def test_client_closed_after_success(self, mock_get_client, mock_get_connection):
-        """Client must be closed after successful insert."""
+    def test_client_not_closed_after_success(self, mock_get_client, mock_get_connection):
+        """Client must NOT be closed after a successful insert — it is reused by the hook."""
         mock_get_connection.return_value = BASE_CONN
         mock_client = MagicMock()
         mock_get_client.return_value = mock_client
@@ -1302,12 +1581,12 @@ class TestClickHouseHookBulkInsert:
         hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
         hook.bulk_insert_rows("t", [(1,)], column_names=["id"])
 
-        mock_client.close.assert_called_once()
+        mock_client.close.assert_not_called()
 
     @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
     @patch("clickhouse_connect.get_client")
-    def test_client_closed_on_insert_error(self, mock_get_client, mock_get_connection):
-        """Client must be closed even when insert raises."""
+    def test_client_not_closed_on_insert_error(self, mock_get_client, mock_get_connection):
+        """Client must remain open (for reuse) even when insert raises."""
         mock_get_connection.return_value = BASE_CONN
         mock_client = MagicMock()
         mock_client.insert.side_effect = RuntimeError("insert failed")
@@ -1317,7 +1596,21 @@ class TestClickHouseHookBulkInsert:
         with pytest.raises(RuntimeError, match="insert failed"):
             hook.bulk_insert_rows("t", [(1,)], column_names=["id"])
 
-        mock_client.close.assert_called_once()
+        mock_client.close.assert_not_called()
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_bulk_insert_reuses_client_across_calls(self, mock_get_client, mock_get_connection):
+        """bulk_insert_rows() uses the hook's shared client, the same one get_client() returns."""
+        mock_get_connection.return_value = BASE_CONN
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+        client = hook.get_client()
+
+        hook.bulk_insert_rows("t", [(1,)], column_names=["id"])
+        hook.bulk_insert_rows("t", [(2,)], column_names=["id"])
+
+        mock_get_client.assert_called_once()
+        assert client.insert.call_count == 2
 
     @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
     @patch("clickhouse_connect.get_client")
@@ -1346,3 +1639,47 @@ class TestClickHouseHookBulkInsert:
         hook.bulk_insert_rows("t", [("a",)], column_names=["name"])
 
         mock_client.insert.assert_called_once()
+
+
+class TestClickHouseHookCloseOnTestConnection:
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_test_connection_closes_client(self, mock_get_client, mock_get_connection):
+        mock_get_connection.return_value = BASE_CONN
+        mock_client = mock_get_client.return_value
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+
+        with patch.object(
+            hook, "get_first", side_effect=lambda sql: hook.get_client() and (1,), autospec=True
+        ):
+            status, _ = hook.test_connection()
+
+        assert status is True
+        mock_client.close.assert_called_once()
+        assert hook._client is None
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection", spec=True)
+    @patch("clickhouse_connect.get_client", autospec=True)
+    def test_test_connection_closes_client_on_failure(self, mock_get_client, mock_get_connection):
+        mock_get_connection.return_value = BASE_CONN
+        mock_client = mock_get_client.return_value
+        mock_client.query.side_effect = RuntimeError("boom")
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+
+        status, message = hook.test_connection()
+
+        assert status is False
+        assert "boom" in message
+        mock_client.close.assert_called_once()
+
+    def test_del_closes_client(self):
+        hook = ClickHouseHook(clickhouse_conn_id="clickhouse_test")
+        mock_client = MagicMock(spec=Client)
+        hook._client = mock_client
+
+        hook.__del__()
+
+        mock_client.close.assert_called_once()
+
+    def test_del_on_partially_initialised_hook_does_not_raise(self):
+        ClickHouseHook.__new__(ClickHouseHook).__del__()

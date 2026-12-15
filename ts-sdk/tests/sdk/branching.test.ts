@@ -35,9 +35,9 @@ import { runInTaskScope, type TaskContext } from "../../src/sdk/task.js";
 
 function branchedDag(dagId = "d", choose?: (refs: Record<string, TaskRef>) => unknown) {
   const dag = new Dag(dagId);
-  const long = dag.task("handle_long", async () => undefined)();
-  const short = dag.task("handle_short", async () => undefined)();
-  const other = dag.task("handle_other", async () => undefined)();
+  const long = dag.task("handle_long", async () => undefined);
+  const short = dag.task("handle_short", async () => undefined);
+  const other = dag.task("handle_other", async () => undefined);
   const refs = { long, short, other };
   const decider = dag.switch(async () => (choose ? (choose(refs) as TaskRef) : long), undefined, {
     taskId: "pick_path",
@@ -149,7 +149,7 @@ describe("dag.switch", () => {
 
   it("carries edges of its own, like any task", () => {
     const { dag, long, decider } = branchedDag();
-    const extracted = dag.task("extract", async () => undefined)();
+    const extracted = dag.task("extract", async () => undefined);
     decider.case(long);
 
     decider.after(extracted);
@@ -160,10 +160,10 @@ describe("dag.switch", () => {
     });
   });
 
-  it("takes the decider's id from the handler's name, and its inputs from the factory", () => {
+  it("takes the decider's id from the handler's name, and its inputs as a task does", () => {
     const dag = new Dag("d");
-    const long = dag.task("handle_long", async () => undefined)();
-    const extracted = dag.task("extract", async () => 3)();
+    const long = dag.task("handle_long", async () => undefined);
+    const extracted = dag.task("extract", async () => 3);
     async function pickPath({ rows }: { rows: number }): Promise<TaskRef> {
       return rows > 1 ? long : long;
     }
@@ -176,7 +176,7 @@ describe("dag.switch", () => {
 
   it("stands at the other end of an edge, as Go's .After(pick) does", () => {
     const { dag, long, decider } = branchedDag();
-    const notified = dag.task("notify", async () => undefined)();
+    const notified = dag.task("notify", async () => undefined);
     decider.case(long);
 
     notified.after(decider);
@@ -186,8 +186,8 @@ describe("dag.switch", () => {
 
   it("declares a switch in a task group, under the group's prefix", async () => {
     const dag = new Dag("d");
-    const long = dag.task("handle_long", async () => undefined)();
-    const short = dag.task("handle_short", async () => undefined)();
+    const long = dag.task("handle_long", async () => undefined);
+    const short = dag.task("handle_short", async () => undefined);
     const pick = dag
       .taskGroup("routing")
       .switch(async () => long, undefined, { taskId: "pick_path" });

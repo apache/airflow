@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 import pytest
@@ -26,6 +29,7 @@ from google.cloud.secretmanager_v1.types import AccessSecretVersionResponse
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.google.cloud.secrets import secret_manager
 from airflow.providers.google.cloud.secrets.secret_manager import TEAM_SEP, CloudSecretManagerBackend
 
 from tests_common.test_utils.config import conf_vars
@@ -277,6 +281,66 @@ class TestCloudSecretManagerBackend:
 
         backend = CloudSecretManagerBackend(project_id="explicit-project")
         assert backend.project_id == "explicit-project"
+
+    @mock.patch(MODULE_NAME + ".get_credentials_and_project_id")
+    @mock.patch(CLIENT_MODULE_NAME + ".SecretManagerServiceClient")
+    def test_lookups_share_one_client(self, mock_client_callable, mock_get_creds):
+        mock_get_creds.return_value = CREDENTIALS, PROJECT_ID
+        mock_client_callable.return_value.access_secret_version.return_value = AccessSecretVersionResponse(
+            payload={"data": VAR_VALUE.encode("UTF-8")}
+        )
+
+        backend = CloudSecretManagerBackend()
+        assert backend.get_variable(VAR_KEY) == VAR_VALUE
+        assert backend.get_conn_value(CONN_ID) == VAR_VALUE
+        assert backend.get_config(CONFIG_KEY) == VAR_VALUE
+
+        mock_client_callable.assert_called_once()
+        assert mock_client_callable.return_value.access_secret_version.call_count == 3
+
+    @mock.patch(MODULE_NAME + ".os.getpid", autospec=True)
+    @mock.patch(MODULE_NAME + ".get_credentials_and_project_id")
+    @mock.patch(CLIENT_MODULE_NAME + ".SecretManagerServiceClient")
+    def test_client_is_rebuilt_after_fork(self, mock_client_callable, mock_get_creds, mock_getpid):
+        mock_get_creds.return_value = CREDENTIALS, PROJECT_ID
+        mock_getpid.return_value = 100
+
+        backend = CloudSecretManagerBackend()
+        parent_client = backend.client
+        assert backend.client is parent_client
+
+        mock_getpid.return_value = 101
+        child_client = backend.client
+
+        assert child_client is not parent_client
+        assert backend.client is child_client
+
+    @mock.patch(MODULE_NAME + ".get_credentials_and_project_id")
+    @mock.patch(CLIENT_MODULE_NAME + ".SecretManagerServiceClient")
+    def test_concurrent_first_lookups_open_one_channel(self, mock_client_callable, mock_get_creds):
+        mock_get_creds.return_value = CREDENTIALS, PROJECT_ID
+        mock_client_callable.side_effect = lambda **kwargs: time.sleep(0.05) or mock.MagicMock()
+        backend = CloudSecretManagerBackend()
+        threads = 8
+        barrier = threading.Barrier(threads)
+
+        def first_lookup(_):
+            barrier.wait()
+            return backend.client.client
+
+        with ThreadPoolExecutor(max_workers=threads) as executor:
+            service_clients = {id(client) for client in executor.map(first_lookup, range(threads))}
+
+        mock_client_callable.assert_called_once()
+        assert len(service_clients) == 1
+
+    def test_client_lock_is_replaced_in_forked_child(self):
+        held_lock = secret_manager._client_lock
+        with held_lock:
+            secret_manager._reset_client_lock()
+
+        assert secret_manager._client_lock is not held_lock
+        assert not secret_manager._client_lock.locked()
 
 
 class TestCloudSecretManagerBackendTeamScope:

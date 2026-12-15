@@ -34,6 +34,7 @@ from typing import TextIO
 import requests
 from click import Choice
 from in_container_utils import AIRFLOW_DIST_PATH, AIRFLOW_ROOT_PATH, click, console, run_command
+from packaging.requirements import Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
@@ -558,6 +559,16 @@ def is_file_installable(pypi_file: dict, target_python: Version) -> bool:
         return True
 
 
+def get_upload_time(installable_files: list[dict]) -> datetime | None:
+    """When a release was published: the earliest upload among its installable files, if PyPI says."""
+    upload_times = [
+        datetime.fromisoformat(pypi_file["upload_time_iso_8601"])
+        for pypi_file in installable_files
+        if pypi_file.get("upload_time_iso_8601")
+    ]
+    return min(upload_times) if upload_times else None
+
+
 def find_newest_version_in_pypi(
     distribution: str,
     python_version: str,
@@ -567,8 +578,13 @@ def find_newest_version_in_pypi(
     """Return the newest version of ``distribution`` PyPI can install for ``python_version``.
 
     A pre-release is only ever considered when ``allow_pre_releases`` is set, and even then it wins
-    only by sorting above every final release - so a provider with a candidate in the wave being
-    voted on resolves to that candidate while one without keeps its last release. The one exception
+    only by sorting above every final release, by being uploaded after the last final release, and
+    by being the most recently uploaded candidate that has no final release of its own - so a
+    provider with a candidate in the wave being voted on resolves to that candidate while one
+    without keeps its last release. Upload order matters because version order does not tell an
+    abandoned candidate from a live one: a ``2.0.0rc1`` left behind while ``1.22.0`` shipped after
+    it, or while a later wave put up ``1.23.0rc1``, is passed over even though it sorts higher.
+    A version whose upload time PyPI does not report is compared by version alone. The one exception
     is ``kept_pre_release``, the candidate the baseline constraints already pin: it stays eligible so
     that a run without pre-releases does not move the provider back below it. Versions PyPI can
     no longer serve for the Python being resolved - fully yanked, or excluded by ``requires_python``
@@ -583,7 +599,7 @@ def find_newest_version_in_pypi(
     response.raise_for_status()
     target_python = Version(python_version)
     kept_version = Version(kept_pre_release) if kept_pre_release else None
-    newest_version: Version | None = None
+    installable_releases: list[tuple[Version, datetime | None]] = []
     for version, files in response.json().get("releases", {}).items():
         try:
             parsed_version = Version(version)
@@ -591,8 +607,41 @@ def find_newest_version_in_pypi(
             continue
         if parsed_version.is_prerelease and not allow_pre_releases and parsed_version != kept_version:
             continue
-        if not any(is_file_installable(pypi_file, target_python) for pypi_file in files):
+        installable_files = [
+            pypi_file for pypi_file in files if is_file_installable(pypi_file, target_python)
+        ]
+        if not installable_files:
             continue
+        installable_releases.append((parsed_version, get_upload_time(installable_files)))
+    released_versions = {
+        parsed_version.base_version
+        for parsed_version, _ in installable_releases
+        if not parsed_version.is_prerelease
+    }
+    final_upload_times = [
+        upload_time
+        for parsed_version, upload_time in installable_releases
+        if not parsed_version.is_prerelease and upload_time is not None
+    ]
+    pending_candidate_upload_times = [
+        upload_time
+        for parsed_version, upload_time in installable_releases
+        if parsed_version.is_prerelease
+        and parsed_version.base_version not in released_versions
+        and upload_time is not None
+    ]
+    last_final_upload_time = max(final_upload_times, default=None)
+    last_pending_candidate_upload_time = max(pending_candidate_upload_times, default=None)
+    newest_version: Version | None = None
+    for parsed_version, upload_time in installable_releases:
+        if parsed_version.is_prerelease and upload_time is not None:
+            if last_final_upload_time is not None and upload_time <= last_final_upload_time:
+                continue
+            if (
+                last_pending_candidate_upload_time is not None
+                and upload_time < last_pending_candidate_upload_time
+            ):
+                continue
         if newest_version is None or parsed_version > newest_version:
             newest_version = parsed_version
     if newest_version is None:
@@ -698,6 +747,25 @@ def get_locally_build_distribution_specs() -> list[str]:
     return all_distribution_specs
 
 
+def build_airflow_requirement(pinned_provider_requirements: list[str]) -> str:
+    with (AIRFLOW_ROOT_PATH / "pyproject.toml").open("rb") as f:
+        optional = tomllib.load(f)["project"]["optional-dependencies"]
+
+    # The generated "all" lists local extras in a self-reference alongside the full provider list.
+    root = next(req for req in map(Requirement, optional["all"]) if req.name == "apache-airflow")
+    pinned = {Requirement(pin).name for pin in pinned_provider_requirements}
+    extras = [
+        extra
+        for extra in sorted(root.extras)
+        if all(
+            req.name in pinned
+            for req in map(Requirement, optional[extra])
+            if req.name.startswith("apache-airflow-providers-")
+        )
+    ]
+    return f"apache-airflow[{','.join(extras)}]=={AIRFLOW_VERSION}"
+
+
 def generate_constraints_pypi_providers(config_params: ConfigParams) -> None:
     """
     Generates constraints with provider installed from PyPI. This is the default constraints file
@@ -772,7 +840,7 @@ def generate_constraints_pypi_providers(config_params: ConfigParams) -> None:
             "--no-sources",
             "--exact",
             "--strict",
-            f"apache-airflow[all]=={AIRFLOW_VERSION}",
+            build_airflow_requirement(pinned_provider_requirements),
             f"apache-airflow-core[all]=={AIRFLOW_CORE_VERSION}",
             f"apache-airflow-task-sdk=={AIRFLOW_TASK_SDK_VERSION}",
             "./airflow-ctl",
