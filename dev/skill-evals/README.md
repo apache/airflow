@@ -28,6 +28,7 @@
   - [Cleanup](#cleanup)
   - [Adding cases](#adding-cases)
   - [How it works](#how-it-works)
+  - [What the agent can see](#what-the-agent-can-see)
   - [Eval-run hash gate](#eval-run-hash-gate)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -38,10 +39,13 @@ Test whether changes to `AGENTS.md` break or improve agent decisions.
 The harness compares the `main` branch version against your working
 tree, running the same cases against both and reporting the diff.
 
-Each arm is a **shared clone** (`git clone --shared`) of the real repo in a
-temp directory — the agent sees actual source files (`pyproject.toml`,
-directory structure, etc.). The only difference between arms is which
-`AGENTS.md` is present. Unlike `git worktree add`, a shared clone writes
+Each arm is a **workspace**: a folder in your system temp directory with
+the files tracked on `main`, so the agent sees actual source files
+(`pyproject.toml`, directory structure, etc.). The only difference between
+arms is which `AGENTS.md` (and, for a skill run, which `SKILL.md`) is
+present. A workspace has no git history and no `dev/skill-evals/`, so the
+agent can't find the expected answers there (see
+[What the agent can see](#what-the-agent-can-see)). Building it writes
 nothing into the repo's own `.git`, so the eval also runs inside an agent
 sandbox where `.git` is read-only.
 
@@ -106,8 +110,9 @@ leaked.
 
 Claude is the default runtime. The `run-skill-eval-codex` hook runs the same
 arms and cases through the official Codex SDK instead. The Codex provider uses
-a fresh thread for every prompt, read-only sandboxing, disabled network access,
-disabled session-history persistence, and the SDK's structured-output support.
+a fresh thread for every prompt, a permission profile that lets it read only
+the workspace, disabled network access, disabled session-history persistence,
+and the SDK's structured-output support.
 
 The two runtimes are separate hooks, not one hook with a flag, because the
 Codex env carries a ~300 MB Codex CLI binary. Keeping it separate means prek
@@ -163,7 +168,7 @@ SKILL_NAME=airflow-pr-draft-summary prek run run-skill-eval --hook-stage manual 
 prek run view-skill-eval --hook-stage manual --all-files
 ```
 
-Other promptfoo flags (`--filter*`, `--no-cache`) are argv-only —
+Other promptfoo flags (such as `--filter*`) are argv-only —
 `prek run` can't forward arguments, so wire them as fixed entry args
 on a hook variant if a preset is needed.
 
@@ -180,8 +185,9 @@ Everything the harness stores lives inside the repo — nothing is left
 in your home directory:
 
 ```bash
-rm -rf .build/promptfoo   # eval history and cache
-prek clean                # prek-provisioned node envs
+rm -rf .build/promptfoo     # eval history
+rm -rf .build/skill-eval-*  # agent config folders left by an interrupted run
+prek clean                  # prek-provisioned node envs
 ```
 
 ## Adding cases
@@ -224,14 +230,47 @@ Without a suite, `SKILL_NAME` runs the `cases/*.yaml` above.
 
 ## How it works
 
-1. Creates shared clones — one with `main`'s AGENTS.md, one with
-   your working tree version. Both are full repo checkouts.
+1. Exports the files tracked on `main` once, then makes one workspace
+   per arm from it: one with `main`'s AGENTS.md, one with your working
+   tree version. Workspaces share the exported files through hard links,
+   so each costs little disk space.
 2. Generates a [promptfoo](https://github.com/promptfoo/promptfoo)
    config for the selected runtime. Claude uses promptfoo's
    `anthropic:claude-agent-sdk` provider; Codex uses its `openai:codex-sdk`
    provider. Both request schema-constrained structured output.
 3. Runs each case against all arms in parallel.
-4. Reports pass/fail diff. Worktrees cleaned up on exit.
+4. Reports pass/fail diff. Workspaces and the agents' throwaway config
+   folders are deleted on exit.
+
+## What the agent can see
+
+Every case should be answered from the guidance and the repository, the
+way a contributor's agent would answer it. So the harness keeps everything
+else out of the agent's reach:
+
+| What could reach the agent | How the eval keeps it out |
+|---|---|
+| The cases and their expected answers | `dev/skill-evals/` is left out of every workspace |
+| Git history, other branches, merged PRs | Workspaces have no `.git`; agents get no shell, web or network |
+| Files outside the workspace (your checkout, other arms) | Claude reads only inside the workspace; Codex runs with a permission profile that denies every other path |
+| Your own setup: settings, skills, plugins, `~/.claude/CLAUDE.md`, MCP servers, memory, past sessions | Each run gets a throwaway config folder (`CLAUDE_CONFIG_DIR` for Claude, `CODEX_HOME` and `HOME` for Codex) under `.build/`, deleted afterwards. Only your login is used |
+| An answer from an earlier run | promptfoo runs with `--no-cache`, and agents keep no sessions or memory |
+
+Known limits:
+
+- Claude Code's built-in skills and plugins (listed as `builtin`) are
+  offered in every run. They come with the CLI that the pinned Agent SDK
+  bundles, not from your files, so every run with the same pin gets the
+  same ones.
+- The model's own knowledge can't be removed. A `baseline` arm
+  (`EVAL_FULL=1`) shows what the model answers without the guidance.
+- The results report holds paths from your machine, such as your home
+  directory, and Codex's answers can include its command output. Check it
+  before pasting it into a PR.
+- If your Claude or Codex login token is refreshed during a run, the
+  runtime writes the new token back to your login. This was not observed
+  directly. If a run ever logs you out, log in again with `claude /login`
+  or `codex login`.
 
 ## Eval-run hash gate
 

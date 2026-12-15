@@ -21,8 +21,14 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from eval_harness.exceptions import EvalSetupError
+
 # dev/skill-evals/eval_harness/repo.py
 REPO_ROOT = Path(__file__).resolve().parents[3]
+# The eval's own folder, relative to REPO_ROOT. Left out of every workspace: the cases
+# and their expected answers live here.
+EVAL_DIR = Path(__file__).resolve().parents[1].relative_to(REPO_ROOT).as_posix()
+BUILD_DIR = REPO_ROOT / ".build"
 
 
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
@@ -43,3 +49,11 @@ def git_show_file(base_branch: str, path: str, dest: Path) -> bool:
         return False
     dest.write_text(result.stdout)
     return True
+
+
+def run_git(args: list[str], env: dict[str, str]) -> str:
+    """Run a git command in the repository and return its output."""
+    result = run(["git", "-C", str(REPO_ROOT), *args], env=env)
+    if result.returncode != 0:
+        raise EvalSetupError(f"'git {' '.join(args[:2])} ...' failed:\n{result.stderr.strip()}")
+    return result.stdout
