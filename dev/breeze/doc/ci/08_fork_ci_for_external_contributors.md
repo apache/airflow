@@ -1357,8 +1357,8 @@ as it is and is compared as such:
   files the base branch changed since. `overlap` is the paths in both lists, a renamed file
   counting under both paths.
 
-`CI passed` is reported only when the base is current: fewer than `MAX_BEHIND_COMMITS` (200, about
-four days of `main`) commits behind, and, for a run that did not test the merge, no overlap.
+`CI passed` is reported only when the base is current: fewer than `MAX_BEHIND_COMMITS` (300, a
+median of about nine days of `main`, two to three weeks in quiet periods) commits behind, and, for a run that did not test the merge, no overlap.
 Otherwise the state stays `green` (the pull request can be reviewed, and its status, labels and
 draft state are those of `green`), the state comment says how far behind the base is or lists the
 overlapping files and gives the rebase commands, and `CI passed` is posted as `pending` with a
@@ -1401,7 +1401,7 @@ are judged by the same rules from the base their fork run tested (see "Tested ba
 Once per run it computes a cutoff time (`find_rebase_cutoff`), the later of:
 
 - when the commit `MAX_BEHIND_COMMITS - 1` behind the tip of `main` landed
-  (`GET /repos/apache/airflow/commits?sha=main&per_page=1&page=200`);
+  (`GET /repos/apache/airflow/commits?sha=main&per_page=1&page=300`);
 - when the rebase floor merged: the newest pull request merged to `main` with the
   `must rebase` label (`LABEL_MUST_REBASE`), found by a search for
   `is:pr is:merged base:main label:"must rebase"`. A maintainer adds the label to a change that

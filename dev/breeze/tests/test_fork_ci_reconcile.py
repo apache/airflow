@@ -7642,7 +7642,7 @@ def test_find_rebase_cutoff(client, behind_date, floor_prs, expected):
     client.graphql.return_value = _search_result(*floor_prs)
 
     assert find_rebase_cutoff(client, REPO) == expected
-    client.rest_get.assert_called_once_with(f"repos/{REPO}/commits?sha=main&per_page=1&page=200")
+    client.rest_get.assert_called_once_with(f"repos/{REPO}/commits?sha=main&per_page=1&page=300")
     assert client.graphql.call_args.args[1]["q"] == (
         f'repo:{REPO} is:pr is:merged base:main label:"must rebase"'
     )

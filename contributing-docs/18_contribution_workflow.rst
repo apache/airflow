@@ -244,7 +244,7 @@ Draft state and labels:
 Like project CI, fork CI tests your branch merged with the target branch, as the target branch was
 when the run started; a push that conflicts with it fails at once and asks you to rebase. The
 ``CI passed`` check that merging requires is reported only when that commit of the target branch is
-fewer than 200 commits behind the target branch. Otherwise the pull request comment asks you to
+fewer than 300 commits behind the target branch. Otherwise the pull request comment asks you to
 rebase on ``upstream/main`` (or the target branch) and push, which runs fork CI again. On a pull
 request to ``main`` this is checked again while it waits, by the rules in
 `When CI passed asks to rebase`_, so a green pull request that waits long for review can be asked
@@ -358,8 +358,8 @@ merges. On a pull request to ``main`` that is not a draft, ``CI passed`` therefo
 with "Author's turn: rebase onto main and push" when its latest green run started before
 ``main`` reached a commit that is:
 
-* 199 commits behind the current ``main``, so the run tested a ``main`` 200 or more commits
-  behind, or
+* 299 commits behind the current ``main``, so the run tested a ``main`` 300 or more commits
+  behind (about nine days of ``main``), or
 * the merge of the newest pull request a maintainer labelled ``must rebase``, for example one
   that added a static check open pull requests may fail. The status names that pull request.
 
