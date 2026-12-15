@@ -217,46 +217,37 @@ class TestAirbyteTriggerSyncOp:
             result = op.execute_complete(context={}, event=event)
             assert result is None
 
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.cancel_job")
-    def test_on_kill(self, mock_cancel_job, mock_get_job_status, create_connection_without_db):
-        conn = Connection(conn_id=self.airbyte_conn_id, conn_type="airbyte", host="airbyte.com")
-        create_connection_without_db(conn)
+    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteHook", autospec=True)
+    def test_on_kill_before_job_submission(self, mock_hook):
+        op = AirbyteTriggerSyncOperator(task_id="test_Airbyte_op", connection_id=self.connection_id)
 
-        op = AirbyteTriggerSyncOperator(
-            task_id="test_Airbyte_op",
-            airbyte_conn_id=self.airbyte_conn_id,
-            connection_id=self.connection_id,
-            wait_seconds=self.wait_seconds,
-            timeout=self.timeout,
-        )
-
-        op.job_id = self.job_id
         op.on_kill()
 
-        mock_cancel_job.assert_called_once_with(self.job_id)
-        mock_get_job_status.assert_called_once_with(self.job_id)
+        mock_hook.assert_not_called()
 
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.cancel_job")
-    def test_on_kill_cancel_failure(self, mock_cancel_job, mock_get_job_status, create_connection_without_db):
-        conn = Connection(conn_id=self.airbyte_conn_id, conn_type="airbyte", host="airbyte.com")
-        create_connection_without_db(conn)
-
-        mock_cancel_job.side_effect = Exception("cancel failed")
-
-        op = AirbyteTriggerSyncOperator(
-            task_id="test_Airbyte_op",
-            airbyte_conn_id=self.airbyte_conn_id,
-            connection_id=self.connection_id,
-            wait_seconds=self.wait_seconds,
-            timeout=self.timeout,
-        )
-
+    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteHook", autospec=True)
+    def test_on_kill_cancels_without_status_lookup(self, mock_hook):
+        op = AirbyteTriggerSyncOperator(task_id="test_Airbyte_op", connection_id=self.connection_id)
         op.job_id = self.job_id
+        hook = mock_hook.return_value
+        hook.get_job_status.side_effect = TimeoutError("status lookup timed out")
+
         op.on_kill()
 
-        mock_get_job_status.assert_called_once_with(self.job_id)
+        hook.cancel_job.assert_called_once_with(self.job_id)
+        hook.get_job_status.assert_not_called()
+
+    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteHook", autospec=True)
+    def test_on_kill_cancel_failure(self, mock_hook):
+        op = AirbyteTriggerSyncOperator(task_id="test_Airbyte_op", connection_id=self.connection_id)
+        op.job_id = self.job_id
+        hook = mock_hook.return_value
+        hook.cancel_job.side_effect = Exception("cancel failed")
+
+        op.on_kill()
+
+        hook.cancel_job.assert_called_once_with(self.job_id)
+        hook.get_job_status.assert_not_called()
 
     @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteHook.cancel_job")
     def test_execute_complete_timeout_cancels_job(self, mock_cancel_job, create_connection_without_db):
