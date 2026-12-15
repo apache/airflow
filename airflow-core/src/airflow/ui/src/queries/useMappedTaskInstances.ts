@@ -28,6 +28,8 @@ import { isStatePending, useAutoRefresh } from "src/utils";
 
 export type MappedPageRequest = {
   page: number;
+  /** Whose page this is: the mapped task's own id, or that of the mapped task group listing it. */
+  pageKey?: string;
   runId: string;
   runState?: DagRunState | null | undefined;
   taskId: string;

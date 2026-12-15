@@ -116,6 +116,8 @@ export const TaskNames = ({
         }
 
         const isSelected = isTaskRowSelected(node, { groupId, mapIndex, taskId });
+        // A map index of a mapped task group, or a task group inside one: a heading over the rows below.
+        const isMapGroupRow = node.mapGroupLeafIds !== undefined;
 
         return (
           <Box
@@ -138,58 +140,100 @@ export const TaskNames = ({
             transform={`translateY(${virtualItem.start}px)`}
             transition="background-color 0.2s"
           >
-            {node.mapParent === undefined ? (
-              node.isGroup ? (
-                <Link
-                  _hover={{ textDecoration: "none" }}
-                  asChild
-                  data-testid={node.id}
-                  display="block"
-                  width="100%"
-                >
-                  <RouterLink
-                    data-group-id={node.id}
-                    onClick={onClick}
-                    replace
-                    style={{ outline: "none" }}
-                    to={{
-                      pathname: `/dags/${dagId}/tasks/group/${node.id}`,
-                      search: searchFor(node.id),
-                    }}
+            {isMapGroupRow ? (
+              <Flex alignItems="center" width="100%">
+                <TaskName
+                  fontSize="sm"
+                  fontWeight="normal"
+                  isGroup={node.isOpen !== undefined}
+                  label={node.label}
+                  paddingLeft={indent(node.depth)}
+                />
+                {node.isOpen === undefined ? undefined : (
+                  // A task group inside a mapped task group opens and closes under every map index at once.
+                  <chakra.span
+                    _focus={{ outline: "none" }}
+                    alignItems="center"
+                    aria-label={translate("grid.buttons.toggleGroup")}
+                    cursor="pointer"
+                    data-group-id={node.mapSourceId}
+                    display="inline-flex"
+                    ml={1}
+                    onClick={handleToggleGroup}
+                    px={1}
                   >
-                    <Flex alignItems="center" width="100%">
-                      <TaskName
-                        fontSize="sm"
-                        fontWeight="normal"
-                        isGroup={true}
-                        isLoop={Boolean(node.is_loop)}
-                        isMapped={Boolean(node.is_mapped)}
-                        label={node.label}
-                        paddingLeft={indent(node.depth)}
-                        setupTeardownType={node.setup_teardown_type}
-                      />
-                      <chakra.span
-                        _focus={{ outline: "none" }}
-                        alignItems="center"
-                        aria-label={translate("grid.buttons.toggleGroup")}
-                        cursor="pointer"
-                        data-group-id={node.id}
-                        display="inline-flex"
-                        ml={1}
-                        onClick={handleToggleGroup}
-                        px={1}
-                      >
-                        <FiChevronUp
-                          size={16}
-                          style={{
-                            transform: `rotate(${node.isOpen ? 0 : 180}deg)`,
-                            transition: "transform 0.5s",
-                          }}
+                    <FiChevronUp
+                      size={16}
+                      style={{
+                        transform: `rotate(${node.isOpen ? 0 : 180}deg)`,
+                        transition: "transform 0.5s",
+                      }}
+                    />
+                  </chakra.span>
+                )}
+              </Flex>
+            ) : node.mapParent === undefined ? (
+              node.isGroup ? (
+                <Flex alignItems="center" width="100%">
+                  <Link
+                    _hover={{ textDecoration: "none" }}
+                    asChild
+                    data-testid={node.id}
+                    display="block"
+                    flex={1}
+                    minW={0}
+                  >
+                    <RouterLink
+                      data-group-id={node.id}
+                      onClick={onClick}
+                      replace
+                      style={{ outline: "none" }}
+                      to={{
+                        pathname: `/dags/${dagId}/tasks/group/${node.id}`,
+                        search: searchFor(node.id),
+                      }}
+                    >
+                      <Flex alignItems="center" width="100%">
+                        <TaskName
+                          fontSize="sm"
+                          fontWeight="normal"
+                          isGroup={true}
+                          isLoop={Boolean(node.is_loop)}
+                          isMapped={Boolean(node.is_mapped)}
+                          label={node.label}
+                          paddingLeft={indent(node.depth)}
+                          setupTeardownType={node.setup_teardown_type}
                         />
-                      </chakra.span>
-                    </Flex>
-                  </RouterLink>
-                </Link>
+                        <chakra.span
+                          _focus={{ outline: "none" }}
+                          alignItems="center"
+                          aria-label={translate("grid.buttons.toggleGroup")}
+                          cursor="pointer"
+                          data-group-id={node.id}
+                          display="inline-flex"
+                          ml={1}
+                          onClick={handleToggleGroup}
+                          px={1}
+                        >
+                          <FiChevronUp
+                            size={16}
+                            style={{
+                              transform: `rotate(${node.isOpen ? 0 : 180}deg)`,
+                              transition: "transform 0.5s",
+                            }}
+                          />
+                        </chakra.span>
+                      </Flex>
+                    </RouterLink>
+                  </Link>
+                  {node.isMappedOpen === true ? (
+                    <MappedPager
+                      onPageChange={(page) => setPage(node.id, page)}
+                      page={node.mapPage ?? 0}
+                      pageCount={node.mapPageCount ?? 0}
+                    />
+                  ) : undefined}
+                </Flex>
               ) : (
                 <Flex alignItems="center" width="100%">
                   <Link _hover={{ textDecoration: "none" }} asChild data-testid={node.id} display="inline">
