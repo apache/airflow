@@ -189,9 +189,31 @@ signed source package in `dist/dev`. Go has no binary artifacts: the module is
 fetched straight from the git tag, so the release candidate is installable for
 testing as soon as `go-sdk/v<VERSION>-rc<N>` is pushed.
 
+Build the release notes before tagging the release candidate, so the tagged
+commit carries them.
+
 Put the signed source package in the dist dev area as
 `go-sdk/<VERSION>-rc<N>/apache-airflow-go-sdk-<VERSION>-src.tar.gz`, with its
 `.asc` signature and `.sha512` checksum.
+
+### Building the release notes
+
+A pull request with a user-visible change to the SDK adds a newsfragment to
+`go-sdk/newsfragments/`, named `<PR number>.<type>.rst`. The types, and when a
+change deserves one, are the same as for
+[Airflow core](../contributing-docs/18_contribution_workflow.rst#newsfragments).
+
+Before tagging the first release candidate of a version, preview the notes
+towncrier builds from them:
+
+```bash
+uv run --project devel-common towncrier build --draft --version <VERSION> \
+  --date <YYYY-MM-DD> --dir go-sdk --config go-sdk/newsfragments/config.toml
+```
+
+Then run the same command without `--draft`. It adds the version's notes to
+`go-sdk/RELEASE_NOTES.rst` and removes the newsfragments it used; commit both.
+With no newsfragments, the notes for the version read "No significant changes."
 
 ### Vote email template
 
@@ -204,6 +226,9 @@ I would like to call a vote to release Apache Airflow Go SDK <VERSION>, based
 on release candidate <VERSION>-rc<N>.
 
 Changes since <the last release>: <a one-line description>
+
+Release notes:
+https://github.com/apache/airflow/blob/go-sdk/v<VERSION>-rc<N>/go-sdk/RELEASE_NOTES.rst
 
 The release candidate contains the Go module github.com/apache/airflow/go-sdk.
 
@@ -247,6 +272,7 @@ Pre-send checklist:
   Run it only after pushing the RC tag (see the warning in
   [After a successful vote](#after-a-successful-vote)).
 * `Changes since <the last release>` and the vote deadline are filled in.
+* `go-sdk/RELEASE_NOTES.rst` at the tag has a section for `<VERSION>`.
 * The RC commit passes the
   [commit check](../dev/README_RELEASE_LANGUAGE_SDKS.md#check-the-release-candidate-commit).
 * Run `grep '<' email.txt` on the rendered email and confirm **no output** —
