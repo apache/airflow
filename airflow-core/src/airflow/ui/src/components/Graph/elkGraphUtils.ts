@@ -87,8 +87,9 @@ const getTextWidth = (text: string, font: string) => {
   return Math.max(200, text.length * 9);
 };
 
-// Group/task icon, plus slack so the name and toggle never touch, including when a translation of "N tasks" runs longer than English.
-const HEADER_ICONS_WIDTH_PX = 64;
+const HEADER_ICONS_WIDTH_PX = 16;
+// Extra slack for nodes with a toggle or loop badge, so the name never touches them, including when a translation of "N tasks" runs longer than English.
+const HEADER_TOGGLE_SLACK_PX = 48;
 const LOOP_ICON_WIDTH_PX = 20;
 
 // Width the node's header needs: name, loop badge and the group/mapped toggle that sits beside it.
@@ -101,7 +102,9 @@ export const getNodeHeaderWidth = (node: NodeResponse, font: string): number => 
   const toggle = node.children ? ` + ${node.children.length} tasks` : node.is_mapped ? " + 1000 Mapped" : "";
   const text = `${node.label}${node.is_mapped ? "[1000]" : ""}${loopBadge}${toggle}`;
 
-  return getTextWidth(text, font) + HEADER_ICONS_WIDTH_PX + (node.is_loop ? LOOP_ICON_WIDTH_PX : 0);
+  const slack = Boolean(node.children) || Boolean(node.is_loop) ? HEADER_TOGGLE_SLACK_PX : 0;
+
+  return getTextWidth(text, font) + HEADER_ICONS_WIDTH_PX + slack + (node.is_loop ? LOOP_ICON_WIDTH_PX : 0);
 };
 
 // ---------------------------------------------------------------------------
