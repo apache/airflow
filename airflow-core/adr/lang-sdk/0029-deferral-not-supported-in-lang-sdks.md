@@ -17,7 +17,7 @@
  under the License.
  -->
 
-# ADR-0028: Deferral Is Not Supported in Lang SDKs
+# ADR-0029: Deferral Is Not Supported in Lang SDKs
 
 ## Status
 
@@ -48,11 +48,11 @@ Lang SDKs do not support deferral for now.
   method. It does not run `execute` again.
 
 The likely future path is a public `defer` that names a Python trigger by classpath and kwargs and
-resumes through the operator lifecycle of ADR-0026.
-Resumable jobs (`ResumableJobMixin`) are covered by ADR-0029.
+resumes through the operator lifecycle of ADR-0027.
+Resumable jobs (`ResumableJobMixin`) are covered by ADR-0030.
 
 ## Consequences
 
 - A long wait in a Lang SDK task holds a worker slot. Authors can use sensors in reschedule mode
-  (ADR-0027) or split the work across tasks instead.
+  (ADR-0028) or split the work across tasks instead.
 - Adding a public `defer` later is additive. The protocol already carries `DeferTask`.
