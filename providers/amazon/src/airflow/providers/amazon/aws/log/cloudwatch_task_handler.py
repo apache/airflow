@@ -114,6 +114,8 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         init=False, factory=OrderedDict, repr=False
     )
     _stream_names_lock: threading.Lock = attrs.field(init=False, factory=threading.Lock, repr=False, eq=False)
+    _stream_dirs: dict[Path, str] = attrs.field(init=False, factory=dict, repr=False)
+    _stream_dirs_lock: threading.Lock = attrs.field(init=False, factory=threading.Lock, repr=False, eq=False)
 
     @log_group.default
     def _(self):
@@ -217,7 +219,11 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             # We can't set the log stream name in the above init handler because
             # the log path isn't known at that stage.
             # Instead, we should always rely on the path (log stream name) provided by the logger.
-            handler.log_stream_name = stream_name.as_posix().replace(":", "_")
+            stream = stream_name.as_posix().replace(":", "_")
+            handler.log_stream_name = stream
+            if self._stream_dirs.get(stream_name.parent) != stream:
+                with self._stream_dirs_lock:
+                    self._stream_dirs[stream_name.parent] = stream
             name = event.get("logger_name") or event.get("logger", "")
             level = structlog.stdlib.NAME_TO_LEVEL.get(method_name.lower(), logging.INFO)
             msg = copy.copy(event)
@@ -241,9 +247,9 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         """
         Flush pending events one last time and mark the IO closed.
 
-        Only ever called from :meth:`upload`. Mark the IO closed first so ``handler`` stops
-        rebuilding: a record arriving after teardown must be dropped, not revive a fresh
-        handler. Read the cached handler directly so we never build one just to flush it.
+        Mark the IO closed first so ``handler`` stops rebuilding: a record arriving after
+        teardown must be dropped, not revive a fresh handler. Read the cached handler directly
+        so we never build one just to flush it.
         """
         self._closed = True
         handler = self._cached_handler
@@ -252,10 +258,46 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
         handler.flush()
 
+    def _flush_stream(self, path: os.PathLike | str) -> None:
+        handler = self._cached_handler
+        if handler is None or handler.shutting_down:
+            return
+
+        rel = Path(path)
+        if rel.is_absolute():
+            try:
+                rel = rel.resolve().relative_to(self.base_log_folder.resolve())
+            except ValueError:
+                return
+
+        direct = rel.as_posix().replace(":", "_")
+        queues = getattr(handler, "queues", None)
+        if isinstance(queues, dict) and hasattr(handler, "FLUSH") and hasattr(handler, "FLUSH_TIMEOUT"):
+            q = queues.get(direct)
+            if q is None:
+                # Rotated and held watcher files share the live file's stream under its producer dir.
+                with self._stream_dirs_lock:
+                    stream = self._stream_dirs.get(rel.parent) or self._stream_dirs.get(rel.parent.parent)
+                q = queues.get(stream) if stream is not None else None
+            if q is None:
+                return
+            if hasattr(q, "all_tasks_done") and hasattr(q, "unfinished_tasks"):
+                q.put(handler.FLUSH)
+                with q.all_tasks_done:
+                    q.all_tasks_done.wait_for(lambda: q.unfinished_tasks == 0, timeout=handler.FLUSH_TIMEOUT)
+                return
+
+        # Degrade to a full flush if watchtower no longer exposes per-stream queue internals.
+        with self._stream_dirs_lock:
+            has_stream = rel.parent in self._stream_dirs or rel.parent.parent in self._stream_dirs
+        if has_stream:
+            handler.flush()
+
     def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> None:
         """Upload the given log path to the remote storage."""
-        # No batch upload — logs stream in real-time. Flush pending events and clean up.
-        self.close()
+        # No batch upload — logs stream in real-time. Flush this path's stream and clean up.
+        self._closed = True
+        self._flush_stream(path)
         if self.delete_local_copy:
             base = self.base_log_folder.resolve()
             raw = Path(path)
