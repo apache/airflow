@@ -145,3 +145,25 @@ class WaiterNoCredentialsError(WaiterMaxAttemptsError):
 
 class SensorTriggerFailedError(AirflowException):
     """Raised when the trigger a deferred sensor was waiting on reports a failure."""
+
+
+class AthenaQueryNotSucceededError(RuntimeError):
+    """
+    Raised when the results of an Athena query are read while the query is not in the ``SUCCEEDED`` state.
+
+    :param message: The error message.
+    :param query_execution_id: Id of the Athena query.
+    :param state: The state of the query, or *None* if Athena reported none.
+    :param reason: The ``StateChangeReason`` of the query, or *None* if Athena reported none.
+    """
+
+    def __init__(self, message: str, query_execution_id: str, state: str | None, reason: str | None = None):
+        super().__init__(message)
+        self.message = message
+        self.query_execution_id = query_execution_id
+        self.state = state
+        self.reason = reason
+
+    def __reduce__(self):
+        """Return the message, the query execution id, the state and the reason."""
+        return AthenaQueryNotSucceededError, (self.message, self.query_execution_id, self.state, self.reason)

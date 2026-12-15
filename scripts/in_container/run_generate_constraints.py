@@ -34,6 +34,7 @@ from typing import TextIO
 import requests
 from click import Choice
 from in_container_utils import AIRFLOW_DIST_PATH, AIRFLOW_ROOT_PATH, click, console, run_command
+from packaging.requirements import Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
@@ -746,6 +747,25 @@ def get_locally_build_distribution_specs() -> list[str]:
     return all_distribution_specs
 
 
+def build_airflow_requirement(pinned_provider_requirements: list[str]) -> str:
+    with (AIRFLOW_ROOT_PATH / "pyproject.toml").open("rb") as f:
+        optional = tomllib.load(f)["project"]["optional-dependencies"]
+
+    # The generated "all" lists local extras in a self-reference alongside the full provider list.
+    root = next(req for req in map(Requirement, optional["all"]) if req.name == "apache-airflow")
+    pinned = {Requirement(pin).name for pin in pinned_provider_requirements}
+    extras = [
+        extra
+        for extra in sorted(root.extras)
+        if all(
+            req.name in pinned
+            for req in map(Requirement, optional[extra])
+            if req.name.startswith("apache-airflow-providers-")
+        )
+    ]
+    return f"apache-airflow[{','.join(extras)}]=={AIRFLOW_VERSION}"
+
+
 def generate_constraints_pypi_providers(config_params: ConfigParams) -> None:
     """
     Generates constraints with provider installed from PyPI. This is the default constraints file
@@ -820,7 +840,7 @@ def generate_constraints_pypi_providers(config_params: ConfigParams) -> None:
             "--no-sources",
             "--exact",
             "--strict",
-            f"apache-airflow[all]=={AIRFLOW_VERSION}",
+            build_airflow_requirement(pinned_provider_requirements),
             f"apache-airflow-core[all]=={AIRFLOW_CORE_VERSION}",
             f"apache-airflow-task-sdk=={AIRFLOW_TASK_SDK_VERSION}",
             "./airflow-ctl",
