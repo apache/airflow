@@ -16,24 +16,47 @@
 # under the License.
 from __future__ import annotations
 
+import copy
+import dataclasses
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
+
+from pydantic import ConfigDict, ValidationError, validate_call
 
 from airflow.dag_processing.dag_result_checks import check_dag_result_tasks
 from airflow.dag_processing.dagbag import _get_bundle_team_name, _validate_executor_fields
 from airflow.dag_processing.loop_checks import normalize_loops
 from airflow.dag_processing.mapped_task_checks import check_mapped_tasks
+from airflow.dag_processing.post_parse.assets import (
+    DeclaredAsset,
+    drop_null_ports,
+    iter_declared_assets,
+    iter_declared_references,
+)
 from airflow.models.pool import Pool
-from airflow.serialization.encoders import encode_timetable
-from airflow.serialization.enums import Encoding
+from airflow.sdk import Asset, AssetAlias
+from airflow.sdk.coordinators._sidecar.jobs.parse import NormalizeAsset, NormalizedAsset
+from airflow.serialization.dag_dependency import DagDependency
+from airflow.serialization.definitions.mappedoperator import SerializedMappedOperator
+from airflow.serialization.encoders import encode_asset_like, encode_timetable
+from airflow.serialization.enums import DagAttributeTypes, Encoding
 from airflow.serialization.lang_sdk.encoders import build_timetable
-from airflow.serialization.lang_sdk.helpers import is_stored_form
-from airflow.serialization.serialized_objects import DagSerialization
+from airflow.serialization.lang_sdk.helpers import describe_validation_error, is_stored_form
+from airflow.serialization.serialized_objects import (
+    BaseSerialization,
+    DagSerialization,
+    OperatorSerialization,
+    _DependencyDetector,
+)
 
 if TYPE_CHECKING:
     from airflow.dag_processing.post_parse.context import PostParseContext
     from airflow.dag_processing.post_parse.sidecar import DagRequests
+    from airflow.sdk import DAG
+    from airflow.sdk.definitions.asset import AssetRef
+    from airflow.sdk.types import Operator as SdkOperator
     from airflow.serialization.definitions.dag import SerializedDAG
+    from airflow.serialization.definitions.mappedoperator import Operator as SerializedOperator
 
 
 class RawDagStep(ABC):
@@ -69,6 +92,52 @@ class FillConfigDefaults(RawDagStep):
 
     def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
         DagSerialization.fill_config_defaults(data)
+
+
+class NormalizeAssets(RawDagStep):
+    """
+    Store each asset, alias and reference as a Python Dag does, so one asset has one key in every language.
+
+    It reads the assets a Dag schedules on and the inlets and outlets of its tasks. The Python sidecar constructs
+    each ``Asset``, since only it runs the URI handlers of providers. An alias or a reference runs none, so it is
+    constructed here. A reference keeps its raw URI, as in Python.
+    """
+
+    def collect_sidecar_requests(self, data: dict[str, Any], requests: DagRequests) -> None:
+        for asset in iter_declared_assets(data["dag"]):
+            requests.add(NormalizeAsset, asset.location, asset.arguments)
+        for reference in iter_declared_references(data["dag"]):
+            try:
+                _construct_reference(reference)
+            except ValueError as e:
+                requests.errors.append(str(e))
+
+    def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
+        drop_null_ports(data["dag"])
+        for asset in iter_declared_assets(data["dag"]):
+            asset.store(ctx.sidecar_result(asset.location, NormalizedAsset).asset)
+        for reference in iter_declared_references(data["dag"]):
+            reference.store(encode_asset_like(_construct_reference(reference)))
+
+
+_construct_asset_ref = validate_call(config=ConfigDict(strict=True))(Asset.ref)
+
+
+def _construct_reference(reference: DeclaredAsset) -> AssetAlias | AssetRef:
+    """
+    Construct the alias or the reference that an SDK wrote, where a null is an argument that is left out.
+
+    :raises ValueError: naming where it sits and what Python refuses.
+    """
+    is_alias = reference.type == DagAttributeTypes.ASSET_ALIAS
+    kind = "asset alias" if is_alias else "asset reference"
+    arguments = {name: value for name, value in reference.arguments.items() if value is not None}
+    try:
+        return AssetAlias(**arguments) if is_alias else _construct_asset_ref(**arguments)
+    except ValidationError as e:
+        raise ValueError(describe_validation_error(e, kind, reference.location)) from e
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"Invalid {kind} at {reference.location}: {e}") from e
 
 
 class BuildTimetables(RawDagStep):
@@ -136,12 +205,50 @@ class CheckDagResultTasks(SerializedDagStep):
         check_dag_result_tasks(dag)
 
 
-PRE_VALIDATE_STEPS: tuple[RawDagStep, ...] = (FillConfigDefaults(), BuildTimetables())
+class DeriveDagDependencies(SerializedDagStep):
+    """
+    Add the dependencies of the Dag's assets to the ones the SDK wrote.
+
+    It runs the detectors Python runs when it serializes a Dag, on the normalized assets of the schedule and
+    of the task outlets.
+    """
+
+    def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None:
+        # The detectors are typed for the objects of a Python Dag file, and read a deserialized Dag as well.
+        derived = [
+            *_DependencyDetector.detect_dag_dependencies(cast("DAG", dag)),
+            *(
+                dep
+                for task in dag.tasks
+                for dep in OperatorSerialization.detect_dependencies(
+                    cast("SdkOperator", _decode_mapped_outlets(task))
+                )
+            ),
+        ]
+        written = [DagDependency(**dep) for dep in data["dag"].get("dag_dependencies") or ()]
+        unique = {(d.source, d.target, d.dependency_type, d.dependency_id): d for d in [*derived, *written]}
+        data["dag"]["dag_dependencies"] = [dataclasses.asdict(dep) for dep in sorted(unique.values())]
+
+
+def _decode_mapped_outlets(task: SerializedOperator) -> SerializedOperator:
+    """Return *task* with its outlets decoded, which only a mapped task keeps encoded, in its partial arguments."""
+    if not isinstance(task, SerializedMappedOperator) or "outlets" not in task.partial_kwargs:
+        return task
+    decoded = copy.copy(task)
+    decoded.partial_kwargs = {
+        **task.partial_kwargs,
+        "outlets": [BaseSerialization.deserialize(item) for item in task.partial_kwargs["outlets"]],
+    }
+    return decoded
+
+
+PRE_VALIDATE_STEPS: tuple[RawDagStep, ...] = (FillConfigDefaults(), NormalizeAssets(), BuildTimetables())
 POST_VALIDATE_STEPS: tuple[SerializedDagStep, ...] = (
     ApplyTeamRules(),
     NormalizeLoops(),
     CheckMappedTasks(),
     CheckDagResultTasks(),
+    DeriveDagDependencies(),
 )
 
 
