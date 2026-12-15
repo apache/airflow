@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 from collections.abc import Callable, Iterable
 from enum import Enum
@@ -72,6 +73,14 @@ Internal use only.
 """
 
 log = logging.getLogger(__name__)
+
+
+class UnstorableTriggerEventError(Exception):
+    """
+    A trigger event that cannot be written where it goes, so storing it again would fail the same way.
+
+    :meta private:
+    """
 
 
 class RecordedFailure(NamedTuple):
@@ -512,6 +521,15 @@ class Trigger(Base):
             )
         )
         active_watchers = [watcher for watcher in asset_watchers if not watcher.is_paused]
+        if active_watchers:
+            try:
+                # As the asset event's JSON column writes it. Raised before the database is reached, e.g. by
+                # the tuple keys to_dict() returns after a pandas groupby on several columns.
+                json.dumps(event.payload)
+            except (TypeError, ValueError) as e:
+                raise UnstorableTriggerEventError(
+                    f"The trigger event cannot be stored as an asset event: {type(e).__name__}: {e}"
+                ) from e
         for asset_watcher in active_watchers:
             asset_manager.register_asset_change(
                 asset=asset_watcher.asset.to_serialized(),
