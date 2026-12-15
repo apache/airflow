@@ -1090,7 +1090,7 @@ describe("serializeDag", () => {
 
     it.each(["maxActiveTisPerDag", "maxActiveTisPerDagrun"])("rejects fractional %s", (name) => {
       expect(() => serializeWith({}, { [name]: 1.5 })).toThrowError(
-        `${name} for task "t" of Dag "d" must be an integer`,
+        `${name} for task "t" of Dag "d" must be an integer, not 1.5`,
       );
     });
 
