@@ -43,6 +43,15 @@ class MCPToolsetNotSupportedError(NotImplementedError):
     """
 
 
+class MCPToolCallError(RuntimeError):
+    """
+    Raised when an MCP server answers a tool call with ``isError: true``.
+
+    The protocol call itself succeeded: the server ran the tool, or tried to, and reports
+    that it failed. The message carries the text the server sent back.
+    """
+
+
 class ToolApprovalError(RuntimeError):
     """
     Raised when a run paused for tool approval cannot resume safely.
@@ -81,8 +90,9 @@ class SQLToolsetConnectionError(AirflowException):
     """
     Raised when a ``SQLToolset`` tool cannot reach its database.
 
-    The connection is not defined or does not supply a ``DbApiHook``, connecting fails, or
-    SQLAlchemy cannot be set up or loses the connection. No change to the SQL fixes it, so
+    The connection is not defined or does not supply a ``DbApiHook``, the hook rejects one
+    of the toolset's ``hook_params``, connecting fails, or SQLAlchemy cannot be set up or
+    loses the connection. No change to the SQL fixes it, so
     the attempt fails for Airflow to retry instead of the model getting the error. Match it
     in a retry policy to treat an unreachable database differently from other failures.
 

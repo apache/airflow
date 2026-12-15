@@ -61,6 +61,23 @@ with ``--builder``. For example:
     # or:
     breeze --builder=default --python 3.11 --backend mysql --mysql-version 8.0
 
+Running Breeze behind a restricted Docker daemon
+------------------------------------------------
+
+An agent sandbox can put a policy-enforcing proxy in front of the Docker daemon. The Apache Magpie
+container gateway is one: it refuses added capabilities, bind mounts from outside the checkout, the
+Docker socket itself, volumes that it did not create, and writable mounts of agent configuration.
+Breeze detects that gateway from ``DOCKER_HOST`` and then leaves out:
+
+* the ``SYS_PTRACE`` capability and the ``/dev/urandom`` mount (``host-access.yml``),
+* the Docker socket, so Docker cannot be used from inside the container,
+* the main git directory of a worktree, so ``git`` does not work inside the container there,
+* the shared ``mypy`` and ``__pycache__`` cache volumes.
+
+It also mounts ``.github`` read-only. Set ``BREEZE_RESTRICTED_DOCKER`` to ``true`` or ``false`` to
+override the detection. Building the CI image does not work through the gateway, which refuses
+BuildKit sessions: build the image from a terminal that reaches the daemon directly.
+
 The choices you make are persisted in the ``./.build/`` cache directory so that next time when you use the
 ``breeze`` script, it could use the values that were used previously. This way you do not have to specify
 them when you run the script. You can delete the ``.build/`` directory in case you want to restore the
@@ -318,15 +335,17 @@ Finding out what CI will run for your change
 
 ``breeze verify`` reads the files changed against the target branch (the merge-base of
 ``--base-ref`` and ``HEAD``, plus untracked files), runs the same selective-checks logic CI uses
-and lists the commands to run locally for the change. Nothing is executed. The only non-zero exit
-is a usage error such as a base ref git cannot resolve.
+and lists the commands to run locally for the change. Nothing is executed unless you pass ``--run``.
+Without ``--run``, the only non-zero exit is a usage error such as a base ref git cannot resolve.
 
 By default ``--base-ref`` is ``main`` on the git remote that points at apache/airflow (``upstream``
 if several do), the same base GitHub compares a PR with. A local ``main`` that is behind the
 ``main`` your branch has merged would count every merged-in commit as your change. Without such a
 remote, ``breeze verify`` falls back to the local ``main`` branch and says so. It also warns when
-the branch has merged commits the base does not have, for example after GitHub's "Update branch"
-when the remote was not fetched since. With ``--json`` the warnings go to stderr.
+the base may be out of date: the branch has merged commits the base does not have, for example
+after GitHub's "Update branch" when the remote was not fetched since, or the branch was rebased onto
+a remote's ``main`` that is newer than the base. A merge of another unmerged branch looks the same,
+so the warning can be a false alarm. With ``--json`` the warnings go to stderr.
 
 .. code-block:: bash
 
@@ -334,6 +353,7 @@ when the remote was not fetched since. With ``--json`` the warnings go to stderr
      breeze verify --json
      breeze verify --full
      breeze verify --base-ref main
+     breeze verify --run
 
 Each row says what kind of check it is, whether it runs on the host or needs Docker and the
 CI image (``breeze``), and the exact command. When there is no command to list, a single line
@@ -344,9 +364,16 @@ Static checks are not listed either: ``prek`` already picks the hooks to run for
 so run it as usual. The exception is the ``mypy-providers`` and ``migration-round-trip`` hooks,
 which CI runs but a default ``prek install`` does not (they are ``pre-push`` or ``manual`` stage
 hooks). When the change triggers them, ``breeze verify`` prints the
-``prek run --stage manual <hook> --from-ref <base>`` command to run each one, and ``--json``
+``prek run --stage manual <hook> --all-files`` command to run each one, as CI does, and ``--json``
 lists them under ``manual_prek_hooks``.
 Use ``--json`` for machine-readable output with the same fields.
+
+``--run`` runs the listed commands one after another from the repository root, then the manual
+prek hooks. A failure does not stop the rest. ``breeze verify`` ends with the commands that failed
+and exits non-zero if any did. Ctrl+C stops the run and still prints what failed and what did not
+finish. A change touching providers, core and docs can take hours, so look at the list first.
+The listed breeze commands pass the default Python and the backend, and ``--run`` does not save
+them as your breeze choices.
 
 When a change touches CI tooling or dependency files, selective checks make CI run the full suite.
 The default list leaves that expansion out and only shows what the changed files match themselves,
@@ -557,6 +584,24 @@ to enter the running container. It's as easy as launching ``breeze exec`` while 
 Breeze environment. You will be dropped into bash and environment variables will be read in the same
 way as when you enter the environment. You can do it multiple times and open as many terminals as you need.
 
+``breeze exec`` looks for the container in the default compose project of the checkout. If you started
+the environment with ``--project-name``, pass the same name:
+
+.. code-block:: bash
+
+    breeze exec --project-name my-project
+
+Arguments after ``--`` are passed to ``bash`` in the container, so you can run a command without entering
+the shell. ``breeze exec`` exits with the exit code of the command:
+
+.. code-block:: bash
+
+    breeze exec --project-name my-project -- -c "airflow dags list"
+
+When its input or its output is not a terminal, for example in a pipe or in CI, ``breeze exec`` does not
+allocate one. Breeze and the setup scripts in the container print their messages to standard error, so the
+standard output holds only the output of the command.
+
 These are all available flags of ``exec`` command:
 
 .. image:: ./images/output_exec.svg
@@ -582,6 +627,18 @@ All those unused images, networks and cache can be removed by running ``breeze c
 it will not remove the most recent images that you might need to run breeze commands, but you
 can also remove those breeze images to clean-up everything by adding ``--all`` command (note that you will
 need to build the images again from scratch - pulling from the registry might take a while).
+
+Without ``--all``, ``breeze cleanup`` only removes the containers, networks and volumes that Breeze created
+and the dangling (untagged) Airflow images, so the containers of other projects using the same Docker engine
+are kept. The dangling Docker build cache is shared by all of them, so Breeze asks about it in a separate
+step.
+
+Tagged images, such as CI images for other Python versions or branches, are not removed without ``--all``.
+After ``breeze ci-image build`` without ``--run-in-parallel`` or ``--prepare-buildx-cache``, after
+``breeze ci-image pull`` without ``--run-in-parallel``, and after the automatic CI image build of commands
+such as ``breeze shell``, Breeze lists the other tagged Airflow CI images that no container uses when the
+layers that no other image shares add up to more than 20 GB, so you can remove the ones you no longer need
+with ``docker rmi``.
 
 Breeze will ask you to confirm each step, unless you specify ``--answer yes`` flag.
 
@@ -816,8 +873,14 @@ Discovery includes volumes and networks even when no containers remain. Resource
 directly through Docker, so deleted worktrees do not need their Compose files restored.
 ``--preserve-volumes`` keeps named and anonymous volumes, including those from deleted worktrees.
 Shared MyPy and bytecode caches remain controlled by their explicit cleanup flags.
+``down`` keeps the build cache volume of each project (``/root/.cache`` in the container) until
+``--cleanup-build-cache`` is passed, which also works together with ``--preserve-volumes``.
+Without ``--preserve-volumes``, build cache volumes of deleted worktrees are removed without the flag.
+``breeze doctor`` removes the build cache volumes of existing worktrees only when you confirm the
+cache removal. Other commands that bring a project down, such as ``breeze shell --restart``, still
+remove its build cache volume with the other volumes.
 Unlike ``breeze cleanup``, ``down`` does not delete local source files, environments, images,
-or build caches unless an explicit cache-cleanup flag is passed.
+or the build caches of existing worktrees unless an explicit cache-cleanup flag is passed.
 
 These are all available flags of ``down`` command:
 

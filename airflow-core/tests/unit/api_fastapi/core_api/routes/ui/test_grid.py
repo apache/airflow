@@ -889,6 +889,13 @@ class TestGetGridDataEndpoint:
             ti["latest_region_id"] = None
             ti["latest_region_index"] = None
             ti["retry_at"] = None
+            # mapped_task_2 expands over an upstream result that has not been pushed yet.
+            ti["mapped_count"] = {
+                "mapped_task_2": 0,
+                "mapped_task_group.subtask": 3,
+                "task_group.inner_task_group.inner_task_group_sub_task": 2,
+                "task_group.mapped_task": 4,
+            }.get(ti["task_id"])
         for obj in actual, expected:
             tis = obj["task_instances"]
             tis[:] = sorted(tis, key=lambda x: x["task_id"])
@@ -937,7 +944,7 @@ class TestGetGridDataEndpoint:
                 "state": "running",
                 "task_id": "mapped_task_group.subtask",
                 "task_display_name": "mapped_task_group.subtask",
-                "child_states": None,
+                "child_states": {"success": 1, "running": 1, "none": 1},
                 "dag_version_number": 1,
                 "has_note": False,
                 "max_end_date": "2024-12-30T01:02:03Z",
@@ -999,6 +1006,13 @@ class TestGetGridDataEndpoint:
             ti["latest_region_id"] = None
             ti["latest_region_index"] = None
             ti["retry_at"] = None
+            # mapped_task_2 expands over an upstream result that has not been pushed yet.
+            ti["mapped_count"] = {
+                "mapped_task_2": 0,
+                "mapped_task_group.subtask": 3,
+                "task_group.inner_task_group.inner_task_group_sub_task": 2,
+                "task_group.mapped_task": 4,
+            }.get(ti["task_id"])
         expected = sort_dict(expected)
         actual = sort_dict(actual)
         assert actual == expected

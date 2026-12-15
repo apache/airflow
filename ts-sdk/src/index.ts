@@ -17,12 +17,12 @@
  * under the License.
  */
 
-export { Dag, Label } from "./sdk/dag.js";
+export { Dag, isTriggerRule, isWeightRule, Label } from "./sdk/dag.js";
 export { triggerDagRun } from "./sdk/trigger-dag-run.js";
 export { Bundle } from "./sdk/bundle.js";
 export { TaskHandler } from "./sdk/task-handler.js";
 export { withArgNames } from "./sdk/arg-names.js";
-export { getClient, getContext } from "./sdk/task.js";
+export { getClient, getContext, TaskTimeoutError } from "./sdk/task.js";
 export { getLoop } from "./sdk/loop.js";
 export { ConnectionNotFoundError, VariableNotFoundError } from "./sdk/client.js";
 export { NEVER_EXPIRE } from "./sdk/client-types.js";
@@ -47,6 +47,8 @@ export type {
   TaskOptions,
   TaskRef,
   TaskSpec,
+  TriggerRule,
+  WeightRule,
 } from "./sdk/dag.js";
 export type { TaskClient, TaskStateStore } from "./sdk/client.js";
 export type {
@@ -56,6 +58,6 @@ export type {
   SetXComOpts,
   TaskStateStoreSetOpts,
 } from "./sdk/client-types.js";
-export type { TaskContext, TaskFunction } from "./sdk/task.js";
+export type { DagRun, DagRunType, TaskContext, TaskFunction } from "./sdk/task.js";
 export type { LoopContext, LoopDecision, UntilCallable } from "./sdk/loop.js";
 export type { XComSequence } from "./sdk/xcom-sequence.js";

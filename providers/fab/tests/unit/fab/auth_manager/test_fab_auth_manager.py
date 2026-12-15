@@ -83,6 +83,7 @@ from airflow.providers.fab.www.security.permissions import (
     RESOURCE_DOCS,
     RESOURCE_JOB,
     RESOURCE_PLUGIN,
+    RESOURCE_POOL,
     RESOURCE_PROVIDER,
     RESOURCE_TASK_INSTANCE,
     RESOURCE_TRIGGER,
@@ -1247,17 +1248,39 @@ class TestFabAuthManager:
         result = auth_manager.filter_authorized_menu_items(menu_items, user=user)
         assert result == expected_result
 
-    def test_get_authorized_assets(self, auth_manager):
-        session = Mock()
+    @pytest.mark.parametrize(
+        ("method", "user_permissions", "expected_result"),
+        [
+            ("GET", [(ACTION_CAN_READ, RESOURCE_ASSET)], {1, 2}),
+            ("GET", [(ACTION_CAN_READ, RESOURCE_DAG)], set()),
+            ("PUT", [(ACTION_CAN_EDIT, RESOURCE_ASSET)], {1, 2}),
+            ("PUT", [(ACTION_CAN_READ, RESOURCE_ASSET)], set()),
+        ],
+    )
+    def test_get_authorized_assets(self, method, user_permissions, expected_result, auth_manager):
+        user = Mock(spec=User)
+        user.perms = user_permissions
+        session = Mock(spec=Session)
         session.execute.return_value.scalars.return_value.all.return_value = [1, 2]
-        result = auth_manager.get_authorized_assets(user=Mock(), method="GET", session=session)
-        assert result == {1, 2}
+        result = auth_manager.get_authorized_assets(user=user, method=method, session=session)
+        assert result == expected_result
 
-    def test_get_authorized_connections(self, auth_manager):
-        session = Mock()
+    @pytest.mark.parametrize(
+        ("method", "user_permissions", "expected_result"),
+        [
+            ("GET", [(ACTION_CAN_READ, RESOURCE_CONNECTION)], {"conn1", "conn2"}),
+            ("GET", [(ACTION_CAN_READ, RESOURCE_DAG)], set()),
+            ("PUT", [(ACTION_CAN_EDIT, RESOURCE_CONNECTION)], {"conn1", "conn2"}),
+            ("PUT", [(ACTION_CAN_READ, RESOURCE_CONNECTION)], set()),
+        ],
+    )
+    def test_get_authorized_connections(self, method, user_permissions, expected_result, auth_manager):
+        user = Mock(spec=User)
+        user.perms = user_permissions
+        session = Mock(spec=Session)
         session.execute.return_value.scalars.return_value.all.return_value = ["conn1", "conn2"]
-        result = auth_manager.get_authorized_connections(user=Mock(), method="GET", session=session)
-        assert result == {"conn1", "conn2"}
+        result = auth_manager.get_authorized_connections(user=user, method=method, session=session)
+        assert result == expected_result
 
     @pytest.mark.parametrize(
         ("method", "user_permissions", "expected_results"),
@@ -1406,17 +1429,39 @@ class TestFabAuthManager:
 
         assert results == {"test_dag1"}
 
-    def test_get_authorized_pools(self, auth_manager):
-        session = Mock()
+    @pytest.mark.parametrize(
+        ("method", "user_permissions", "expected_result"),
+        [
+            ("GET", [(ACTION_CAN_READ, RESOURCE_POOL)], {"pool1", "pool2"}),
+            ("GET", [(ACTION_CAN_READ, RESOURCE_DAG)], set()),
+            ("PUT", [(ACTION_CAN_EDIT, RESOURCE_POOL)], {"pool1", "pool2"}),
+            ("PUT", [(ACTION_CAN_READ, RESOURCE_POOL)], set()),
+        ],
+    )
+    def test_get_authorized_pools(self, method, user_permissions, expected_result, auth_manager):
+        user = Mock(spec=User)
+        user.perms = user_permissions
+        session = Mock(spec=Session)
         session.execute.return_value.scalars.return_value.all.return_value = ["pool1", "pool2"]
-        result = auth_manager.get_authorized_pools(user=Mock(), method="GET", session=session)
-        assert result == {"pool1", "pool2"}
+        result = auth_manager.get_authorized_pools(user=user, method=method, session=session)
+        assert result == expected_result
 
-    def test_get_authorized_variables(self, auth_manager):
-        session = Mock()
+    @pytest.mark.parametrize(
+        ("method", "user_permissions", "expected_result"),
+        [
+            ("GET", [(ACTION_CAN_READ, RESOURCE_VARIABLE)], {"var1", "var2"}),
+            ("GET", [(ACTION_CAN_READ, RESOURCE_DAG)], set()),
+            ("PUT", [(ACTION_CAN_EDIT, RESOURCE_VARIABLE)], {"var1", "var2"}),
+            ("PUT", [(ACTION_CAN_READ, RESOURCE_VARIABLE)], set()),
+        ],
+    )
+    def test_get_authorized_variables(self, method, user_permissions, expected_result, auth_manager):
+        user = Mock(spec=User)
+        user.perms = user_permissions
+        session = Mock(spec=Session)
         session.execute.return_value.scalars.return_value.all.return_value = ["var1", "var2"]
-        result = auth_manager.get_authorized_variables(user=Mock(), method="GET", session=session)
-        assert result == {"var1", "var2"}
+        result = auth_manager.get_authorized_variables(user=user, method=method, session=session)
+        assert result == expected_result
 
     def test_security_manager_return_fab_security_manager_override(self, auth_manager_with_appbuilder):
         assert isinstance(auth_manager_with_appbuilder.security_manager, FabAirflowSecurityManagerOverride)

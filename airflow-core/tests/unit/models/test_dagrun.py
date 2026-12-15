@@ -1198,8 +1198,7 @@ class TestDagRun:
         """
         A scheduling pass must not load the run's conf once per task instance.
 
-        ``downstream`` waits for ``upstream``, so besides fetching the run's task instances the pass
-        re-reads the waiting ones to see whether their state changed.
+        ``downstream`` waits for ``upstream``, so the pass also checks the dependencies of a waiting task.
         """
         with dag_maker(session=session):
             EmptyOperator(task_id="upstream") >> EmptyOperator(task_id="downstream")
@@ -1214,6 +1213,36 @@ class TestDagRun:
         assert not selecting_conf, (
             f"{len(selecting_conf)} of {len(statements)} task-instance queries select the run conf"
         )
+
+    @pytest.mark.parametrize(
+        ("upstream_state", "downstream_state", "changed_tis"),
+        [
+            pytest.param(None, None, False, id="upstream-not-done"),
+            pytest.param(
+                TaskInstanceState.FAILED, TaskInstanceState.UPSTREAM_FAILED, True, id="upstream-failed"
+            ),
+        ],
+    )
+    def test_scheduling_decisions_do_not_reread_waiting_tis(
+        self, dag_maker, session, upstream_state, downstream_state, changed_tis
+    ):
+        """The task instances whose dependencies are not met are not selected again after the checks."""
+        with dag_maker(session=session):
+            EmptyOperator(task_id="upstream") >> [EmptyOperator(task_id=f"downstream_{i}") for i in range(3)]
+        dag_run = dag_maker.create_dagrun()
+        dag_run.get_task_instance("upstream", session=session).state = upstream_state
+        session.flush()
+
+        with capture_orm_selects("task_instance") as statements:
+            decision = dag_run.task_instance_scheduling_decisions(session=session)
+
+        assert decision.changed_tis is changed_tis
+        downstream = [
+            ti for ti in decision.unfinished_tis + decision.finished_tis if ti.task_id != "upstream"
+        ]
+        assert {ti.state for ti in downstream} == {downstream_state}
+        rereads = [sql for sql in statements if "task_instance.id IN" in sql]
+        assert not rereads, rereads
 
     def test_get_latest_runs(self, dag_maker, session):
         with dag_maker(

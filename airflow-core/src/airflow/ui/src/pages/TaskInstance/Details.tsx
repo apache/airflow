@@ -120,7 +120,8 @@ export const Details = () => {
 
   // omit kwargs from trigger
   const triggerWithoutKwargs = taskInstance?.trigger
-    ? (({ kwargs, ...rest }) => rest)(taskInstance.trigger)
+    ? // oxlint-disable-next-line typescript/no-deprecated -- naming the deprecated field is how it gets dropped
+      (({ kwargs, ...rest }) => rest)(taskInstance.trigger)
     : undefined;
 
   const rawTaskInstanceDetails: Array<{ label: string; value: unknown }> = [
@@ -252,11 +253,11 @@ export const Details = () => {
               <Time datetime={tryInstance?.end_date} />
             </Table.Cell>
           </Table.Row>
-          {Boolean(tryInstance?.retry_at) ? (
+          {tryInstance?.retry_at ? (
             <Table.Row>
               <Table.Cell>{translate("taskInstance.retryAt")}</Table.Cell>
               <Table.Cell>
-                <Time datetime={tryInstance?.retry_at} />
+                <Time datetime={tryInstance.retry_at} />
               </Table.Cell>
             </Table.Row>
           ) : undefined}

@@ -25,6 +25,17 @@ Airflow delegates all authentication and authorization operations to Keycloak, q
 
 If you don't have a Keycloak environment set up, please refer to the `official Keycloak documentation <https://www.keycloak.org/guides>`__ for installation and configuration guidance.
 
+Set the decision strategy of the client
+---------------------------------------
+
+The Airflow permissions only work when the decision strategy of the client is ``Affirmative``. The
+``create-all``, ``create-permissions`` and ``create-team`` commands of the Airflow CLI set it for you (see
+:doc:`/auth-manager/manage/permissions`). This setting applies to the whole client, including custom permissions.
+
+If you do not use these commands, set it yourself: in the Keycloak console, open the Airflow client, then
+``Authorization``, ``Settings``, and set ``Decision strategy`` to ``Affirmative``. With ``Unanimous``, the Keycloak
+default, a permission that does not grant access to a role denies it, even when another permission grants it.
+
 Setup and run Keycloak with Breeze (local development)
 ------------------------------------------------------
 
