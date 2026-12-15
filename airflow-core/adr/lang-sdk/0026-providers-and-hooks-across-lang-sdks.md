@@ -18,7 +18,7 @@
  -->
 
 
-# ADR-0025: Providers and Hooks Across Lang SDKs
+# ADR-0026: Providers and Hooks Across Lang SDKs
 
 ## Status
 
@@ -32,8 +32,25 @@ imports a module only when it is used. A hook reads a connection with `BaseHook.
 into a client.
 
 Some integrations need a library that only exists in another language. This ADR covers a provider implemented in a
-Lang SDK: how it declares operators and hooks, how a runtime finds its code, naming, and installation. ADR-0026 covers
+Lang SDK: how it declares operators and hooks, how a runtime finds its code, naming, and installation. ADR-0025 covers
 Python providers used from a Lang SDK Dag. ADR-0027 defines the operator interface, and ADR-0031 storage backends.
+
+Amazon in this ADR is an example. Airflow does not reimplement its Python providers in Lang SDKs. A Lang SDK provider
+is added only where that language's library gives users something the Python provider cannot.
+
+## Candidates
+
+| SDK | Priority | Candidate (library) | Python today | Win over Python | Why users care |
+|---|---|---|---|---|---|
+| TS | P1 | Browser automation (Playwright) | No provider | Node is Playwright's main runtime, and TS test code runs as-is | Reuse existing E2E suites and page objects for scraping, synthetic checks or deploy gates |
+| TS | P2 | AI agents (Vercel AI SDK) | `common.ai` (pydantic-ai) | Runs agents and tools the app team already wrote in TS | No porting of agent code to Python just to schedule it |
+| Java | P1 | Enterprise databases (JDBC) | `jdbc` through JayDeBeApi and JPype | Native JDBC, with no Python-to-JVM bridge or JPype wheel issues | Oracle, DB2 (z/OS), Teradata and SAP HANA work with the vendor driver jar |
+| Java | P2 | Kafka (kafka-clients and Schema Registry serdes) | `apache.kafka` on confluent-kafka, with a user-written callback to produce or consume | Reference client, with built-in Avro and Protobuf serdes and transactions | Typed, schema-checked, exactly-once produce without hand-written serialization |
+| Java | P2 | Iceberg maintenance (iceberg-core) | `apache.iceberg`: a hook and a snapshot trigger only | Reference implementation with maintenance APIs | Scheduled snapshot expiry, compaction and orphan cleanup in plain Dags |
+| Go | P1 | Kubernetes apply and wait (client-go server-side apply, kstatus, Kustomize) | `cncf.kubernetes`: create only, a guessed CRD plural, no readiness wait | Idempotent apply, real discovery, and readiness for any kind, CRDs included | "Deploy this and tell me when it's healthy", with safe retries |
+| Go | P1 | Helm releases (Helm SDK) | None, users shell out to `helm` | In-process install, upgrade, rollback and test, with atomic upgrades | Release history and rollback as Dag tasks, with no CLI in the image |
+| Go | P2 | Storage sync (rclone) | Per-cloud transfer operators | One operator across 70+ backends | Move data between any two clouds or on-premises storage with one config |
+| Go | P3 | Cluster operations (kubectl drain, rollout status) | None | PDB-aware drain and rollout gating as libraries | Scheduled node maintenance and post-deploy gates |
 
 ## Decision
 
@@ -49,14 +66,23 @@ Python providers used from a Lang SDK Dag. ADR-0027 defines the operator interfa
    The task always runs on the implementing SDK's runtime. A Lang SDK task cannot call a Python hook. It uses a Lang
    SDK hook that reads the same Airflow connection.
 
-2. **Names follow the language prefix of the provider ID.** A provider implemented in a Lang SDK gets the ID
-   `<lang>.<name>`, as the `ts.localfile`, `go.localfile` and `java.localfile` proofs of concept do:
+2. **A native package has no language segment. A wrapper or binding names the language that implements the
+   provider.** A provider implemented in a Lang SDK gets the ID `<lang>.<name>`, as the `ts.localfile`,
+   `go.localfile` and `java.localfile` proofs of concept do. For an `amazon` provider implemented in Go, and the
+   Python `common.ai` provider (ADR-0025):
 
-   | | Python wrapper | TypeScript | Go | Java |
+   | Implemented in | Python | TypeScript | Go | Java |
    |---|---|---|---|---|
-   | Package | `apache-airflow-providers-ts-amazon` | `@apache-airflow/providers-ts-amazon` | module `github.com/apache/airflow/go-sdk/providers/amazon` | `org.apache.airflow:airflow-provider-java-amazon` |
-   | Code | `airflow.providers.ts.amazon` | subpaths `hooks/s3`, `operators/s3` | packages `amazon/hooks`, `amazon/operators` | `org.apache.airflow.providers.java.amazon` |
-   | Providers path entry | | `node_modules_path/@apache-airflow/providers-ts-amazon/` | `<go_providers_path>/go-amazon/` | `<java_providers_path>/java-amazon/` |
+   | Go | `apache-airflow-providers-go-amazon` | `@apache-airflow/providers-go-amazon` | `github.com/apache/airflow/go-sdk/providers/amazon` | `org.apache.airflow:airflow-provider-go-amazon` |
+   | Python | `apache-airflow-providers-common-ai` | `@apache-airflow/providers-python-common-ai` | `github.com/apache/airflow/go-sdk/providers/python/common/ai` | `org.apache.airflow:airflow-provider-python-common-ai` |
+
+   The Python wrapper's code is `airflow.providers.<lang>.<name>`, and every operator class path starts with it. A
+   native package's code and its entry in the coordinator providers path:
+
+   | | TypeScript | Go | Java |
+   |---|---|---|---|
+   | Code | subpaths `hooks/s3`, `operators/s3` | packages `amazon/hooks`, `amazon/operators` | `org.apache.airflow.providers.amazon` |
+   | Providers path entry | `node_modules_path/@apache-airflow/providers-amazon/` | `<go_providers_path>/amazon/` | `<java_providers_path>/amazon/` |
 
    Hook and operator class names match Python's, such as `S3Hook`. A provider needs the Python wrapper only when
    Python Dags or other SDKs use its operators, or when it adds a connection type.
@@ -65,7 +91,35 @@ Python providers used from a Lang SDK Dag. ADR-0027 defines the operator interfa
    OperatorClass)`, Go `provider.Define(meta, newOperator)`, and Java a class annotated with `@ProviderOperator`. The
    per-SDK ADRs show the signatures, and ADR-0027 defines the operator they implement.
 
-4. **A hook turns a connection into a client.**
+4. **The Python wrapper and other SDKs' bindings are generated from the provider's operator spec.** A prek hook
+   exports the spec from the provider's declarations, in the format of ADR-0025. A Python generator writes the
+   wrapper, one operator class per declaration, which serializes its arguments as ADR-0025's bindings do. The SDK
+   generators of ADR-0025 write the bindings. Everything generated is committed, and prek fails when it drifts:
+
+   ```
+   go-sdk/providers/amazon/                       provider.Define(meta, newOperator), with airflow:"..." field tags
+     prek: spec export    TypeScript   airflow-ts-provider-spec reads TArgs with the TypeScript compiler
+                          Go           the provider executable's --airflow-metadata, from the argument struct
+                          Java         the annotation processor, from @Param fields
+   go-sdk/providers/amazon/operator-spec.json
+     prek: Python generator  -> providers/go/amazon/                  apache-airflow-providers-go-amazon
+     prek: TS generator      -> ts-sdk/providers/go/amazon/           @apache-airflow/providers-go-amazon
+     prek: Java generator    -> java-sdk/providers/go/amazon/         org.apache.airflow:airflow-provider-go-amazon
+   ```
+
+   The generated Python class keeps the class name and argument names:
+
+   ```python
+   class S3ListOperator(LangSdkProviderOperator):
+       template_fields = ("bucket", "prefix")
+
+       def __init__(self, *, bucket: str, prefix: str = "", aws_conn_id: str = "aws_default", **kwargs): ...
+   ```
+
+   `LangSdkProviderOperator` is a new Task SDK base class. It writes `task_type`, `_task_module`,
+   `_operator_kwargs` and `is_stub`, as ADR-0025's bindings do, and runs nothing in Python.
+
+5. **A hook turns a connection into a client.**
 
    ```
    Hook<Client>
@@ -77,10 +131,10 @@ Python providers used from a Lang SDK Dag. ADR-0027 defines the operator interfa
 
    A task builds a hook when it needs one. A hook keeps no state between tasks.
 
-5. **Connection types and their UI forms stay in Python.** A Lang SDK provider that adds a connection type declares
+6. **Connection types and their UI forms stay in Python.** A Lang SDK provider that adds a connection type declares
    it in its Python wrapper, released with the same version as the native package.
 
-6. **Each runtime has a provider registry, which plays the role of `ProvidersManager`.** It is internal, and Dag
+7. **Each runtime has a provider registry, which plays the role of `ProvidersManager`.** It is internal, and Dag
    authors never call it. A provider registers its ID, its Python wrapper, and three maps of lazy entries: operators
    by Python class path, hooks by `conn_type`, and storage backends by scheme. The registry reads providers from two
    places:
@@ -94,7 +148,7 @@ Python providers used from a Lang SDK Dag. ADR-0027 defines the operator interfa
    Listing a provider loads no client or library code. A lookup loads the entry on first use. A lookup that matches
    nothing fails the task with an error naming the package and where to install it.
 
-7. **Each SDK ships a provider runner, a second entry point next to the Dag bundle.** A task from a Python Dag, or
+8. **Each SDK ships a provider runner, a second entry point next to the Dag bundle.** A task from a Python Dag, or
    from another SDK's Dag, that uses a Lang SDK provider operator has no bundle in the implementing SDK. For a task
    that no bundle declares, the coordinator starts the provider runner in place of a bundle:
 
@@ -108,10 +162,10 @@ Python providers used from a Lang SDK Dag. ADR-0027 defines the operator interfa
 
    The per-SDK ADRs show how each runner is shipped and started.
 
-8. **Provider packages are optional.** An SDK's core package depends on no provider. A provider depends on the SDK
+9. **Provider packages are optional.** An SDK's core package depends on no provider. A provider depends on the SDK
    as a peer, so the runtime and its providers share one copy of the SDK.
 
-9. **Users install a provider where its tasks run.**
+10. **Users install a provider where its tasks run.**
 
    | Used from | Install |
    |---|---|

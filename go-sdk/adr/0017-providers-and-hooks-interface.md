@@ -23,7 +23,7 @@ Date: 2026-12-14
 
 ## Status
 
-Proposed. It records the Go spelling of core ADR-0025.
+Proposed. It records the Go spelling of core ADR-0026.
 
 ## Context
 
@@ -41,11 +41,13 @@ Dag runs a provider through the provider's own executable in `go_providers_path`
 3. `provider.Define(meta, newOperator)` declares an operator under its Python class path and returns the function a
    Dag calls to add it as a task. `newOperator` runs once per task run, so each run gets a fresh operator (Go
    ADR 18). With a nil `newOperator`, the result binds an operator that Python or another SDK implements (core
-   ADR-0026). Argument struct fields carry the Python name in an `airflow:"name[,required]"` tag.
+   ADR-0025). Argument struct fields carry the Python name in an `airflow:"name[,required]"` tag.
 4. The registry is internal. A provider executable prints its registrations when run with `--airflow-metadata`,
-   so the coordinator learns which executable has which operator without starting a task. No factory runs.
+   so the coordinator learns which executable has which operator without starting a task. No factory runs. The
+   output includes each operator's argument schema, read from the argument struct by reflection, so it is also the
+   provider's operator spec (core ADR-0026).
 5. `go_providers_path` has the same layout as Java's `java_providers_path`: one directory per provider, named after
-   the provider ID. The SDK's `airflow-provider-runner` sits at the root. For a task that no bundle declares, the
+   the provider. The SDK's `airflow-provider-runner` sits at the root. For a task that no bundle declares, the
    runner reads `--airflow-metadata` from each provider executable and starts the one that registers the task's
    class path.
 
@@ -252,7 +254,7 @@ worker image holds the runner and one directory per provider under `go_providers
 
 ```
 /opt/airflow/go-providers/airflow-provider-runner
-/opt/airflow/go-providers/go-amazon/airflow-provider-go-amazon
+/opt/airflow/go-providers/amazon/airflow-provider-amazon
 ```
 
 ```
@@ -262,6 +264,12 @@ Go coordinator      no bundle declares the task
     start the one that registers TIRunContext.provider_operator's class path
       provider.Serve()                                       runs the operator as Go ADR 18 describes
 ```
+
+## Open questions
+
+- Can the runner find which executable has an operator without starting any process? Each provider directory could
+  ship the provider's `operator-spec.json` next to the executable, or the executable could carry its registrations in
+  a section that the runner reads from the file.
 
 ## Consequences
 

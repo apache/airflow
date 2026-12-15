@@ -21,17 +21,18 @@
 
 ## Status
 
-Proposed. It records the Java spelling of core ADR-0025.
+Proposed. It records the Java spelling of core ADR-0026.
 
 ## Decision
 
 1. `org.apache.airflow.sdk.Hook<C>` is an abstract class. A task passes its injected `Client` to the hook.
-2. A provider is the Maven artifact `org.apache.airflow:airflow-provider-java-<name>`, with the SDK as a `provided`
-   dependency. Its classes live in `org.apache.airflow.providers.java.<name>`.
+2. A provider is the Maven artifact `org.apache.airflow:airflow-provider-<name>`, with the SDK as a `provided`
+   dependency. Its classes live in `org.apache.airflow.providers.<name>`.
 3. An operator is a class annotated with `@ProviderOperator` that implements `Operator<R>` (Java ADR-0012), with
-   `@Param` fields for its arguments. The annotation processor generates its Dag-side binding in the package that
-   mirrors the Python module, with a builder per `@Param`. A binding for an operator that Python implements has the
-   same shape (core ADR-0026).
+   `@Param` fields for its arguments. The annotation processor generates its Dag-side binding in the operator's
+   package, named after the Python class, with a builder per `@Param`. It also writes each operator's argument schema
+   into `provider.json`, which is the provider's operator spec (core ADR-0026). A binding for an operator that Python
+   implements has the same shape (core ADR-0025).
 4. A provider jar carries `META-INF/airflow/provider.json`. The registry reads it from the bundle's jars and from each
    directory under `java_providers_path`, which gets its own `URLClassLoader`. It loads a class by name on first use.
    A hook class has a public `(Client, String connId)` constructor, so the registry can build it.
@@ -114,8 +115,8 @@ interface ProviderRegistry {
 {"provider": "java.amazon",
  "pythonPackage": "apache-airflow-providers-java-amazon",
  "operators": {"airflow.providers.java.amazon.operators.s3.S3ListOperator":
-               "org.apache.airflow.providers.java.amazon.operators.S3List"},
- "hooks": {"aws": "org.apache.airflow.providers.java.amazon.hooks.S3Hook"}}
+               "org.apache.airflow.providers.amazon.operators.S3List"},
+ "hooks": {"aws": "org.apache.airflow.providers.amazon.hooks.S3Hook"}}
 ```
 
 ## Example
@@ -123,7 +124,7 @@ interface ProviderRegistry {
 The provider's hook and operator:
 
 ```java
-package org.apache.airflow.providers.java.amazon.hooks;
+package org.apache.airflow.providers.amazon.hooks;
 
 public final class S3Hook extends Hook<S3Client> {
   public S3Hook(Client client) {
@@ -146,7 +147,7 @@ public final class S3Hook extends Hook<S3Client> {
 ```
 
 ```java
-package org.apache.airflow.providers.java.amazon.operators;
+package org.apache.airflow.providers.amazon.operators;
 
 @ProviderOperator(module = "airflow.providers.java.amazon.operators.s3", name = "S3ListOperator")
 public class S3List implements Operator<List<String>> {
@@ -159,8 +160,8 @@ public class S3List implements Operator<List<String>> {
   @Param public String awsConnId = "aws_default";
 
   @Override
-  public List<String> execute(OperatorContext context) {
-    try (var s3 = new S3Hook(context.client, awsConnId).getConn()) {
+  public List<String> execute(Context context, Client client) {
+    try (var s3 = new S3Hook(client, awsConnId).getConn()) {
       var request = ListObjectsV2Request.builder().bucket(bucket).prefix(prefix).build();
       return s3.listObjectsV2(request).contents().stream().map(S3Object::key).collect(Collectors.toList());
     }
@@ -168,8 +169,8 @@ public class S3List implements Operator<List<String>> {
 }
 ```
 
-The processor generates `org.apache.airflow.providers.java.amazon.operators.s3.S3ListOperator`. A Dag definition
-adds `implementation("org.apache.airflow:airflow-provider-java-amazon:<version>")` to its build. The bundle carries
+The processor generates `org.apache.airflow.providers.amazon.operators.S3ListOperator`. A Dag definition
+adds `implementation("org.apache.airflow:airflow-provider-amazon:<version>")` to its build. The bundle carries
 the jar, so workers need nothing more. Annotation style:
 
 ```java
@@ -220,7 +221,7 @@ directory under `java_providers_path`:
 
 ```
 /opt/airflow/java-providers/sdk/...
-/opt/airflow/java-providers/java-amazon/airflow-provider-java-amazon-<version>.jar
+/opt/airflow/java-providers/amazon/airflow-provider-amazon-<version>.jar
 ```
 
 ```
