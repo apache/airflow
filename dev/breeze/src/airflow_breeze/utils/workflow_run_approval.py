@@ -256,6 +256,8 @@ def find_head_approver(api: GitHubApi, pr: dict[str, Any]) -> str | None:
     A maintainer who approved the exact head commit has reviewed every change in it, CI changes
     included, which is what approving its runs by hand asks of them. An approval of an earlier
     commit does not cover a later push, and a later request for changes or a dismissal withdraws it.
+    A request for changes that any maintainer still stands by blocks it too, as for the
+    ``use self-hosted runners`` label in selective checks.
     """
     latest: dict[str, dict[str, Any]] = {}
     # Listed oldest first, so each reviewer's last verdict wins.
@@ -263,12 +265,20 @@ def find_head_approver(api: GitHubApi, pr: dict[str, Any]) -> str | None:
         login = (review.get("user") or {}).get("login")
         if login and review.get("state") in REVIEW_VERDICT_STATES:
             latest[login] = review
-    for login, review in latest.items():
-        if (
-            review["state"] == "APPROVED"
-            and review.get("commit_id") == pr["head"]["sha"]
-            and api.get_permission(login) in MAINTAINER_PERMISSIONS
-        ):
+    approvers = [
+        login
+        for login, review in latest.items()
+        if review["state"] == "APPROVED" and review.get("commit_id") == pr["head"]["sha"]
+    ]
+    if not approvers:
+        return None
+    if any(
+        review["state"] == "CHANGES_REQUESTED" and api.get_permission(login) in MAINTAINER_PERMISSIONS
+        for login, review in latest.items()
+    ):
+        return None
+    for login in approvers:
+        if api.get_permission(login) in MAINTAINER_PERMISSIONS:
             return login
     return None
 

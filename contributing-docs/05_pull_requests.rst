@@ -285,7 +285,9 @@ the rules above apply to them.
 Once a maintainer approves your PR in a review of its latest commit, its waiting runs are approved
 too, whatever the rules above say: the maintainer has read the change, CI changes included. A
 review of an earlier commit does not count for a later push, and neither does an approval the
-maintainer later replaced with a request for changes.
+maintainer later replaced with a request for changes. While another maintainer's request for
+changes stands, the runs wait for a maintainer as well. A rebase that leaves the diff unchanged
+keeps the approval: GitHub moves it to the new commit.
 
 Each new push is checked again, because approval applies to one commit. Only runs started in the
 last 24 hours are considered, so older waiting runs stay with maintainers. If your PR does not

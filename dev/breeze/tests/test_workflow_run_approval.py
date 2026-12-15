@@ -1876,6 +1876,28 @@ PERMISSIONS = {"committer": "write", "admin": "admin", "triager": "read", "other
             "other-committer",
             id="one-of-several-reviewers",
         ),
+        pytest.param(
+            [
+                _review("committer", "APPROVED"),
+                _review("other-committer", "CHANGES_REQUESTED", commit_id="old"),
+            ],
+            None,
+            id="another-maintainer-requested-changes",
+        ),
+        pytest.param(
+            [_review("committer", "APPROVED"), _review("triager", "CHANGES_REQUESTED")],
+            "committer",
+            id="changes-requested-without-write-access",
+        ),
+        pytest.param(
+            [
+                _review("other-committer", "CHANGES_REQUESTED"),
+                _review("other-committer", "APPROVED", commit_id="old"),
+                _review("committer", "APPROVED"),
+            ],
+            "committer",
+            id="withdrawn-request-for-changes",
+        ),
         pytest.param([{"user": None, "state": "APPROVED", "commit_id": "aaa"}], None, id="deleted-user"),
         pytest.param([], None, id="no-reviews"),
     ],

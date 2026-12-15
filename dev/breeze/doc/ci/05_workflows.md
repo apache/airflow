@@ -152,7 +152,9 @@ was opened, retargeted or relabelled.
 
 The runs of a PR whose head commit a maintainer approved are approved whatever the PR changes, as
 for a trusted stakeholder. The reviewer's latest verdict on the PR must be an `APPROVED` review of
-that exact commit (a later `CHANGES_REQUESTED` or a dismissal withdraws it, a comment does not), and
+that exact commit (a later `CHANGES_REQUESTED` or a dismissal by the same reviewer withdraws it, a
+comment does not), no other reviewer with `write` or `admin` permission may have a request for
+changes as their latest verdict, as for the `use self-hosted runners` label, and
 the reviewer must have `write` or `admin` permission on the repository, as read from
 `GET /repos/apache/airflow/collaborators/<login>/permission`; collaborators granted triage in
 `.asf.yaml` have `read` and do not count. A maintainer who approved the exact commit has reviewed
