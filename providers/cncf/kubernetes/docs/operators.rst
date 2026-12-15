@@ -68,8 +68,8 @@ XCom pod identity, cleanup and deferral.
 These tags identify the workload pod, not the Airflow worker. To collect worker identity separately
 in ``environmentVariables``, opt in to ``POD_NAME`` and ``POD_NAMESPACE`` through the
 `OpenLineage client configuration <https://openlineage.io/docs/client/python/configuration#attaching-environment-variables>`_
-and populate them on task-running workers using the Kubernetes Downward API (see the
-`Helm chart environment parameters <https://airflow.apache.org/docs/helm-chart/stable/parameters-ref.html>`_).
+and populate them on task-running workers using the
+`Kubernetes Downward API <https://kubernetes.io/docs/concepts/workloads/pods/downward-api/>`_.
 
 Debugging KubernetesPodOperator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
