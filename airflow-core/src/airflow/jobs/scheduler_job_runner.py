@@ -2371,8 +2371,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 session=session,
             )
         if max_start_from_trigger_tis and not num_deferred_tis:
-            # Pool or concurrency limits block them, and the probe can't see these limits: without a pause, every
-            # loop with full executors would take the lock for them again.
+            # The probe can't see the pool and concurrency limits that block them: look again at most once per
+            # scheduler_idle_sleep_time rather than in every loop.
             self._skip_start_from_trigger_tis_until = time.monotonic() + self._scheduler_idle_sleep_time
         return queued_tis, num_deferred_tis
 
