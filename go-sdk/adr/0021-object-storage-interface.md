@@ -23,11 +23,11 @@ Date: 2026-12-14
 
 ## Status
 
-Proposed. The library and the packaging option wait for the spike in core ADR-0030.
+Proposed. The library and the packaging option wait for the spike in core ADR-0031.
 
 ## Context
 
-Core ADR-0030 defines the path value, its XCom shape, the filesystem interface and the two packaging options. This
+Core ADR-0031 defines the path value, its XCom shape, the filesystem interface and the two packaging options. This
 ADR records the Go spelling.
 
 ## Decision
@@ -35,51 +35,54 @@ ADR records the Go spelling.
 1. `ObjectStoragePath`, `FileSystem`, `StorageBackend` and `RegisterStorageBackend` live in the `airflow` package.
    I/O methods take the task's `airflow.Context`, which carries the client that reads connections and cancels the
    transfer when the task is killed.
-2. Go cannot load code at run time, so a backend registers its schemes in `init()` and a blank import enables it, as
+2. `airflow.ObjectStoragePath(url)` returns a `*ObjectStoragePathRef`, like `airflow.Dag` returns a `*DagRef`. It
+   panics on a URL it cannot parse, as `airflow.Dag` panics on a bad `DagSpec`. The runtime turns a panic inside a
+   task into a failed try.
+3. Go cannot load code at run time, so a backend registers its schemes in `init()` and a blank import enables it, as
    `database/sql` drivers do. For option A, `github.com/apache/airflow/go-sdk/storage` is a module of its own, so the
    SDK never links OpenDAL, with one subpackage per OpenDAL service, such as `.../storage/s3`. An executable links
    only the services it imports. For option B, the import is a provider package such as
    `github.com/apache/airflow/go-sdk/providers/amazon/s3fs`.
-3. `MarshalJSON` and `UnmarshalJSON` read and write the Python envelope.
+4. `MarshalJSON` and `UnmarshalJSON` read and write the Python envelope.
 
 ## Signature
 
 ```go
-// ObjectStoragePath is a path in an object store, such as s3://aws_default@bucket/key.
-type ObjectStoragePath struct{ /* unexported fields */ }
+// ObjectStoragePathRef is a path in an object store, such as s3://aws_default@bucket/key.
+type ObjectStoragePathRef struct{ /* unexported fields */ }
 
-// ObjectStoragePathOption configures NewObjectStoragePath.
-type ObjectStoragePathOption func(*ObjectStoragePath)
+// ObjectStoragePathOption configures ObjectStoragePath.
+type ObjectStoragePathOption func(*ObjectStoragePathRef)
 
 func WithConnID(connID string) ObjectStoragePathOption
 func WithStorageOptions(storageOptions map[string]any) ObjectStoragePathOption
 
-func NewObjectStoragePath(url string, opts ...ObjectStoragePathOption) (ObjectStoragePath, error)
-func MustObjectStoragePath(url string, opts ...ObjectStoragePathOption) ObjectStoragePath
+// ObjectStoragePath returns the path for url. It panics if url does not parse.
+func ObjectStoragePath(url string, opts ...ObjectStoragePathOption) *ObjectStoragePathRef
 
-func (p ObjectStoragePath) Protocol() string
-func (p ObjectStoragePath) ConnID() string
-func (p ObjectStoragePath) Container() string
-func (p ObjectStoragePath) Key() string
-func (p ObjectStoragePath) StorageOptions() map[string]any
-func (p ObjectStoragePath) Name() string
-func (p ObjectStoragePath) Parent() ObjectStoragePath
-func (p ObjectStoragePath) Join(parts ...string) ObjectStoragePath
-func (p ObjectStoragePath) String() string
-func (p ObjectStoragePath) MarshalJSON() ([]byte, error)
-func (p *ObjectStoragePath) UnmarshalJSON(b []byte) error
+func (p *ObjectStoragePathRef) Protocol() string
+func (p *ObjectStoragePathRef) ConnID() string
+func (p *ObjectStoragePathRef) Container() string
+func (p *ObjectStoragePathRef) Key() string
+func (p *ObjectStoragePathRef) StorageOptions() map[string]any
+func (p *ObjectStoragePathRef) Name() string
+func (p *ObjectStoragePathRef) Parent() *ObjectStoragePathRef
+func (p *ObjectStoragePathRef) Join(parts ...string) *ObjectStoragePathRef
+func (p *ObjectStoragePathRef) String() string
+func (p *ObjectStoragePathRef) MarshalJSON() ([]byte, error)
+func (p *ObjectStoragePathRef) UnmarshalJSON(b []byte) error
 
-func (p ObjectStoragePath) Exists(actx Context) (bool, error)
-func (p ObjectStoragePath) Stat(actx Context) (FileInfo, error)
-func (p ObjectStoragePath) List(actx Context) iter.Seq2[ObjectStoragePath, error]
-func (p ObjectStoragePath) OpenRead(actx Context) (io.ReadCloser, error)
-func (p ObjectStoragePath) OpenWrite(actx Context) (io.WriteCloser, error)
-func (p ObjectStoragePath) ReadBytes(actx Context) ([]byte, error)
-func (p ObjectStoragePath) WriteBytes(actx Context, b []byte) error
-func (p ObjectStoragePath) Mkdir(actx Context, existOK bool) error
-func (p ObjectStoragePath) Remove(actx Context, recursive bool) error
-func (p ObjectStoragePath) CopyTo(actx Context, dst ObjectStoragePath) error
-func (p ObjectStoragePath) MoveTo(actx Context, dst ObjectStoragePath) error
+func (p *ObjectStoragePathRef) Exists(actx Context) (bool, error)
+func (p *ObjectStoragePathRef) Stat(actx Context) (FileInfo, error)
+func (p *ObjectStoragePathRef) List(actx Context) iter.Seq2[*ObjectStoragePathRef, error]
+func (p *ObjectStoragePathRef) OpenRead(actx Context) (io.ReadCloser, error)
+func (p *ObjectStoragePathRef) OpenWrite(actx Context) (io.WriteCloser, error)
+func (p *ObjectStoragePathRef) ReadBytes(actx Context) ([]byte, error)
+func (p *ObjectStoragePathRef) WriteBytes(actx Context, b []byte) error
+func (p *ObjectStoragePathRef) Mkdir(actx Context, existOK bool) error
+func (p *ObjectStoragePathRef) Remove(actx Context, recursive bool) error
+func (p *ObjectStoragePathRef) CopyTo(actx Context, dst *ObjectStoragePathRef) error
+func (p *ObjectStoragePathRef) MoveTo(actx Context, dst *ObjectStoragePathRef) error
 
 // FileInfo describes one object or directory.
 type FileInfo struct {
@@ -127,12 +130,12 @@ import (
     _ "github.com/apache/airflow/go-sdk/storage/s3" // option A; option B imports .../providers/amazon/s3fs
 )
 
-var base = airflow.MustObjectStoragePath("s3://aws_default@airflow-tutorial-data/")
+var base = airflow.ObjectStoragePath("s3://aws_default@airflow-tutorial-data/")
 
-func getAirQualityData(actx airflow.Context) (airflow.ObjectStoragePath, error) {
+func getAirQualityData(actx airflow.Context) (*airflow.ObjectStoragePathRef, error) {
     path := base.Join("air_quality.json")
     if err := base.Mkdir(actx, true); err != nil {
-        return airflow.ObjectStoragePath{}, err
+        return nil, err
     }
     return path, path.WriteBytes(actx, fetchRows()) // returned as the Python envelope
 }
@@ -224,7 +227,7 @@ package s3fs
 
 import (
     "github.com/apache/airflow/go-sdk/airflow"
-    "github.com/apache/airflow/go-sdk/providers/amazon"
+    "github.com/apache/airflow/go-sdk/providers/amazon/hooks"
 )
 
 type backend struct{}
@@ -232,7 +235,7 @@ type backend struct{}
 func (backend) Schemes() []string { return []string{"s3", "s3a", "s3n"} }
 
 func (backend) FileSystem(actx airflow.Context, connID string, storageOptions map[string]any) (airflow.FileSystem, error) {
-    client, err := amazon.NewS3Hook(connID).Conn(actx)
+    client, err := hooks.NewS3Hook(connID).Conn(actx)
     if err != nil {
         return nil, err
     }
@@ -248,7 +251,7 @@ func init() {
 
 - Build both options. Check OpenDAL's native library against the self-contained executable bundle
   ([ADR-0004](0004-self-contained-executable-bundle.md)) and cross-compilation.
-- Check that a backend registered in `init()` also works in the provider runner plugin.
+- Check that a backend registered in `init()` also works in a provider executable under `go_providers_path`.
 
 ## Consequences
 

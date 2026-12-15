@@ -17,7 +17,7 @@
  under the License.
  -->
 
-# ADR-0030: Object Storage Across Lang SDKs
+# ADR-0031: Object Storage Across Lang SDKs
 
 ## Status
 
