@@ -47,7 +47,7 @@ Core ADR-0026 defines the operator interface and its lifecycle. This ADR records
 export interface BaseOperator<TArgs, TResult> {
   readonly execute: (args: TArgs) => TResult | Promise<TResult>;
   readonly preExecute?: (args: TArgs) => void | Promise<void>;
-  readonly postExecute?: (args: TArgs, result: TResult) => void | Promise<void>;
+  readonly postExecute?: (args: TArgs) => void | Promise<void>;
   /** Runs after `getContext().signal` aborts, when the task is killed or times out. */
   readonly onKill?: () => void | Promise<void>;
 }

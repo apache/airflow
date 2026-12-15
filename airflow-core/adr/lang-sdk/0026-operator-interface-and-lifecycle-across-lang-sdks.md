@@ -50,13 +50,15 @@ Each runs through its own path, and only `execute` exists.
    render        render template fields in Python through the supervisor
    preExecute?   (args)
    execute       (args) -> result, under execution_timeout
-   postExecute?  (args, result)
+   postExecute?  (args)
    report        push return_value, then SucceedTask, RetryTask or TaskState
 
    onKill?       on SIGTERM or timeout, after the SDK's cancel signal fires
    ```
 
    An error in `preExecute`, `execute` or `postExecute` fails the task, or retries it, and pushes no XCom.
+   `postExecute` gets no result, as Python's runner calls an overridden `post_execute` without one
+   (`task_runner.py:3444`).
 4. **A task function and a stub TaskHandler are adapted to the interface.** The adapter gives them `execute`, and
    `onKill` where the SDK already has one (Java's `StoppableTask`). They keep their authoring shape and get no
    template fields, `preExecute` or `postExecute`, as Python's stub path does.

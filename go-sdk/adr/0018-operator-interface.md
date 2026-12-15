@@ -54,8 +54,8 @@ type PreExecuter[A any] interface {
 }
 
 // PostExecuter is optional. The runtime calls PostExecute after Execute and before it pushes the result.
-type PostExecuter[A, R any] interface {
-    PostExecute(actx Context, args A, result R) error
+type PostExecuter[A any] interface {
+    PostExecute(actx Context, args A) error
 }
 
 // Killer is optional. OnKill runs after actx is cancelled, with a context that has a short deadline.
