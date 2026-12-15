@@ -20,7 +20,6 @@
 import { describe, it, expect } from "vitest";
 import { Dag } from "../../src/sdk/dag.js";
 import { Bundle, bundleDagTaskIds, finalizeBundleDags } from "../../src/sdk/bundle.js";
-import { untyped } from "../helpers/casts.js";
 
 describe("Bundle", () => {
   it("registers a Dag and retrieves its handlers", () => {
@@ -53,7 +52,8 @@ describe("Bundle", () => {
   });
 
   it("rejects constructor values that are neither a Dag nor a task handler", () => {
-    expect(() => new Bundle(untyped<Dag>({ dagId: "example_dag" }))).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => new Bundle({ dagId: "example_dag" })).toThrowError(
       /only Dag and TaskHandler instances can be registered/,
     );
   });
@@ -131,7 +131,8 @@ describe("Bundle", () => {
 
   it("rejects values that are neither a Dag nor a task handler", () => {
     const bundle = new Bundle();
-    expect(() => bundle.register(untyped<Dag>({ dagId: "example_dag" }))).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => bundle.register({ dagId: "example_dag" })).toThrowError(
       /only Dag and TaskHandler instances can be registered/,
     );
   });
@@ -140,9 +141,8 @@ describe("Bundle", () => {
     // Stands in for a Dag from a second resolved copy: same brand, other class.
     const foreign = { dagId: "foreign_dag" };
     Object.defineProperty(foreign, Symbol.for("airflow.ts-sdk.Dag"), { value: true });
-    expect(() => new Bundle(untyped<Dag>(foreign))).toThrowError(
-      /different copy of @apache-airflow\/ts-sdk/,
-    );
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => new Bundle(foreign)).toThrowError(/different copy of @apache-airflow\/ts-sdk/);
   });
 
   it("lists every registered Dag with its tasks, empty Dags included", () => {

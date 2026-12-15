@@ -505,6 +505,14 @@ describe("getConnection", () => {
     const c = client([{ body: { type: "ErrorResponse", error: "CONNECTION_NOT_FOUND" } }]);
     expect(await c.getConnection("missing")).toBeNull();
   });
+
+  it("rejects a connection result without its id and type", async () => {
+    const c = client([{ body: { type: "ConnectionResult", conn_id: "bare" } }]);
+
+    await expect(c.getConnection("bare")).rejects.toThrow(
+      /the supervisor answered without a conn_id and conn_type/,
+    );
+  });
 });
 
 describe("getConnectionOrThrow", () => {

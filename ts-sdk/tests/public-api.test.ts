@@ -53,7 +53,6 @@ import type {
   WeightRule,
   XComSequence,
 } from "../src/index.js";
-import { untyped } from "./helpers/casts.js";
 import * as sdk from "../src/index.js";
 import {
   Bundle,
@@ -136,7 +135,7 @@ describe("public API", () => {
     ["undefined, as a detached serve receives", undefined],
   ])("rejects %s as the receiver of serve()", async (_label, value) => {
     const detached = Bundle.prototype.serve;
-    await expect(detached.call(untyped<Bundle>(value))).rejects.toThrow(
+    await expect(detached.call(value)).rejects.toThrow(
       /bundle\.serve\(\) must be called on a Bundle/,
     );
   });
@@ -147,7 +146,7 @@ describe("public API", () => {
     const foreign = {};
     Object.defineProperty(foreign, Symbol.for("airflow.ts-sdk.Bundle"), { value: true });
     const detached = Bundle.prototype.serve;
-    await expect(detached.call(untyped<Bundle>(foreign))).rejects.toThrow(
+    await expect(detached.call(foreign)).rejects.toThrow(
       /different copy of @apache-airflow\/ts-sdk/,
     );
   });

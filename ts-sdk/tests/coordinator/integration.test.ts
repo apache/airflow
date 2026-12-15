@@ -46,7 +46,6 @@ import { getClient, getContext, TaskTimeoutError } from "../../src/sdk/task.js";
 import { getLoop, type LoopContext } from "../../src/sdk/loop.js";
 import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
-import { untyped } from "../helpers/casts.js";
 
 /** The arguments `py_dag.bound`'s Python call site passes, as its handler
  *  spells them. Folding absorbs the snake_case on the wire. */
@@ -1717,7 +1716,8 @@ describe("coordinator runtime integration", () => {
     it("fails without writing the request when its body function returns a number", async () => {
       testDag.task(
         "sign_off",
-        approval({ subject: "Ship?", body: untyped<() => string>(() => 7) }),
+        // @ts-expect-error exercising the runtime guard against an untyped caller.
+        approval({ subject: "Ship?", body: () => 7 }),
       );
 
       const result = await parkedWith("sign_off", { should_retry: true });
@@ -2531,7 +2531,7 @@ describe("coordinator runtime integration", () => {
       async (_label, until, reason) => {
         const group = testDag.taskGroup("g");
         const leaf = group.task("leaf", async () => 1);
-        group.loop(until, { value: leaf } as never, { maxIterations: 3 });
+        group.loop(until, { value: leaf }, { maxIterations: 3 });
 
         const result = await driveSupervisor(
           makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
@@ -2609,7 +2609,8 @@ describe("coordinator runtime integration", () => {
     ])("fails the gate without a retry for %s", async (_label, returned, message) => {
       const group = testDag.taskGroup("g");
       group.task("leaf", async () => 1);
-      group.loop(async () => returned as never, {}, { maxIterations: 3 });
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      group.loop(async () => returned, {}, { maxIterations: 3 });
 
       const result = await driveSupervisor(
         makeStartupDetails("g.__loop_gate", "test_dag", "r1", {

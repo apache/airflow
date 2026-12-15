@@ -214,7 +214,8 @@ describe("dag.switch", () => {
     it("a labelled case", () => {
       const { long, decider } = branchedDag();
 
-      expect(() => decider.case(Label.of("long").on(long) as never)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => decider.case(Label.of("long").on(long))).toThrowError(
         'A case of "pick_path" of Dag "d" was given Label.of(...).on(...); label a branch ' +
           'edge by redrawing it from "pick_path" with before(Label.of("text").on(task))',
       );
@@ -224,7 +225,8 @@ describe("dag.switch", () => {
       const { dag, decider } = branchedDag();
       const group = dag.taskGroup("staging");
 
-      expect(() => decider.case(group as never)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => decider.case(group)).toThrowError(
         /A case of Dag "d" branch "pick_path" has to be a task, not a task group/,
       );
     });

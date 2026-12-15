@@ -260,7 +260,8 @@ describe("serializeDag", () => {
     ])("rejects a literal holding %s, which JSON cannot carry", (description, value) => {
       const dag = new Dag("d");
       const transform = async (_: { options: unknown }) => undefined;
-      dag.task("transform", transform, { options: { items: [value] } } as never);
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      dag.task("transform", transform, { options: { items: [value] } });
 
       expect(() => serializeDag(dag, "", ".")).toThrowError(
         `Input "options" of task "transform" of Dag "d" holds ${description} at items[0], which JSON cannot carry`,
@@ -1084,7 +1085,8 @@ describe("serializeDag", () => {
     });
 
     it("names the task a bad task field belongs to", () => {
-      expect(() => serializeWith({}, untyped<TaskSpec>({ retries: "two" }))).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => serializeWith({}, { retries: "two" })).toThrowError(
         /retries for task "t" of Dag "d" must be a finite number/,
       );
     });

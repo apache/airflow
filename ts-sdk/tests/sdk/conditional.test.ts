@@ -31,7 +31,7 @@ import {
 import { serializeDag } from "../../src/coordinator/serde.js";
 import type { CoordinatorClient } from "../../src/coordinator/client.js";
 import { runInTaskScope, type TaskContext } from "../../src/sdk/task.js";
-import { fakeOf, untyped } from "../helpers/casts.js";
+import { fakeOf } from "../helpers/casts.js";
 
 function gatedDag(dagId = "d", holds: boolean | unknown = true) {
   const dag = new Dag(dagId);
@@ -239,7 +239,7 @@ describe("dag.if", () => {
       .taskGroup("checks")
       .if(async () => true, undefined, { taskId: "has_rows" });
 
-    await expect(Promise.resolve(untyped<Promise<void>>(gate))).rejects.toThrow(
+    await expect(Promise.resolve(gate)).rejects.toThrow(
       /taskGroup\("checks"\)\.if\(\.\.\.\) of Dag "d" was awaited/,
     );
   });
@@ -274,7 +274,8 @@ describe("dag.if", () => {
     it("a labelled branch", () => {
       const { ifReady, gated } = gatedDag();
 
-      expect(() => gated.then(Label.of("rows found").on(ifReady) as never)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => gated.then(Label.of("rows found").on(ifReady))).toThrowError(
         'The "then" branch of "has_rows" of Dag "d" was given Label.of(...).on(...); label a ' +
           'branch edge by redrawing it from "has_rows" with before(Label.of("text").on(task))',
       );
@@ -284,7 +285,8 @@ describe("dag.if", () => {
       const { dag, gated } = gatedDag();
       const group = dag.taskGroup("staging");
 
-      expect(() => gated.then(group as never)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => gated.then(group)).toThrowError(
         /The "then" branch of Dag "d" condition "has_rows" has to be a task, not a task group/,
       );
     });
@@ -348,7 +350,7 @@ describe("dag.if", () => {
     it("being awaited, which would resolve the chain rather than build it", async () => {
       const { gated } = gatedDag();
 
-      await expect(Promise.resolve(untyped<Promise<void>>(gated))).rejects.toThrow(
+      await expect(Promise.resolve(gated)).rejects.toThrow(
         /dag.if\(\.\.\.\) of Dag "d" was awaited/,
       );
     });

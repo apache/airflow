@@ -90,7 +90,7 @@ describe("a native task's bound arguments", () => {
     const handler = new Bundle(dag).getTaskHandler("d", "store")!;
 
     const { args } = await bind([literal("rows", 7)]);
-    await handler(args as never);
+    await (handler as (args: unknown) => Promise<unknown>)(args);
 
     expect(seen).toEqual([7]);
   });

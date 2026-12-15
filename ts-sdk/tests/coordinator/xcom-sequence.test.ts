@@ -31,7 +31,8 @@ import { fakeOf } from "../helpers/casts.js";
 function makeSequence(values: JsonValue[]) {
   const getXComSequenceSlice = vi.fn(async () => values);
   const client = fakeOf<CoordinatorClient>({ getXComSequenceSlice });
-  const sequence = new LazyXComSequence(client, { taskId: "t" } as never);
+  const opts = fakeOf<ConstructorParameters<typeof LazyXComSequence>[1]>({ taskId: "t" });
+  const sequence = new LazyXComSequence(client, opts);
   return { client, sequence, getXComSequenceSlice };
 }
 

@@ -89,7 +89,16 @@ function resolveXComTarget(opts: XComTargetOpts, ctx: TaskContext) {
   };
 }
 
-function fromWireConnection(body: WireConnectionResult): ConnectionResult {
+function isWireConnection(
+  body: Record<string, unknown> | null,
+): body is Record<string, unknown> & WireConnectionResult {
+  return body !== null && typeof body.conn_id === "string" && typeof body.conn_type === "string";
+}
+
+function fromWireConnection(body: Record<string, unknown> | null): ConnectionResult {
+  if (!isWireConnection(body)) {
+    throw new Error("GetConnection: the supervisor answered without a conn_id and conn_type");
+  }
   return {
     id: body.conn_id,
     type: body.conn_type,
@@ -269,11 +278,11 @@ export function createCoordinatorClient(
   tiId: string,
   logs: LogChannel | null = null,
 ): CoordinatorClient {
-  async function rpc<T, TBody = Record<string, unknown>>(
+  async function rpc<T>(
     op: string,
     expectedType: string | null,
     request: unknown,
-    extract: (body: TBody | null) => T,
+    extract: (body: Record<string, unknown> | null) => T,
     absent: AbsentRowPolicy,
     allowedError?: string,
   ): Promise<T | null> {
@@ -301,7 +310,7 @@ export function createCoordinatorClient(
       throw new Error(`${op}: unexpected response type ${JSON.stringify(body?.type)}`);
     }
     logs?.debug(`${op} ok`);
-    return extract(frame.body as TBody | null);
+    return extract(body);
   }
 
   const taskStateStore: TaskStateStore = {
@@ -578,11 +587,11 @@ export function createCoordinatorClient(
 
     async getConnection(connId: string): Promise<ConnectionResult | null> {
       const msg: GetConnection = { type: "GetConnection", conn_id: connId };
-      return rpc<ConnectionResult, WireConnectionResult>(
+      return rpc(
         "GetConnection",
         "ConnectionResult",
         msg,
-        (body) => fromWireConnection(body!),
+        (body) => fromWireConnection(body),
         CONNECTION_ABSENT_POLICY,
       );
     },
