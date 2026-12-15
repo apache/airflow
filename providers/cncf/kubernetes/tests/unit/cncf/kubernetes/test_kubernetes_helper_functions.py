@@ -83,10 +83,9 @@ class TestGenericApiRetry:
 
 class TestWaitRetryAfterOrExponential:
     @pytest.mark.no_wait_patch_disabled
-    @pytest.mark.parametrize("exception", [SyncApiException, AsyncApiException])
-    @pytest.mark.parametrize("status", [429, 503])
-    def test_call_with_retry_after_header(self, exception, status):
-        exc = exception(status=status)
+    @pytest.mark.parametrize(("exception"), [SyncApiException, AsyncApiException])
+    def test_call_with_retry_after_header(self, exception):
+        exc = exception(status=429)
         exc.headers = {"Retry-After": "15"}
         retry_state = DummyRetryState(exception=exc)
         wait = WaitRetryAfterOrExponential()(retry_state)

@@ -89,7 +89,7 @@ def _raise_for_watch_status(list_func):
 
     ``Watch.stream`` passes ``_preload_content=False``, which skips the client's status check, and
     ``Watch`` then raises an ``ApiException`` built from the Status body alone. That exception has
-    no headers, so the response's ``Retry-After`` would never reach the reconnect loop.
+    no headers, so a 429's ``Retry-After`` would never reach the reconnect loop.
 
     ``wraps`` is required: ``Watch`` reads the list call's docstring to find its return type.
     """
