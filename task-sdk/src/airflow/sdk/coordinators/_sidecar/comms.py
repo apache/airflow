@@ -25,6 +25,7 @@ the supervisor answers with the next call once it has one. The sidecar answers a
 
 from __future__ import annotations
 
+import re
 from typing import Any, ClassVar, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
@@ -35,6 +36,28 @@ ReplyT = TypeVar("ReplyT", bound=BaseModel)
 
 
 _POLICY_METHODS = frozenset({"get_timeout", "get_fallback"})
+
+CUT_SHORT_ERROR = "The Python sidecar call was cut short"
+"""The error of a call that the supervisor cancels because the task is about to be stopped."""
+
+_TIMED_OUT_ERROR = re.compile(
+    r"\w+ (?:did not finish within its timeout of \S+s|ran \S+s past its timeout of \S+s)"
+)
+
+
+def call_timed_out_error(call_name: str, timeout: float | None) -> str:
+    """Return the error of a call that the sidecar stopped, since it ran past ``timeout``."""
+    return f"{call_name} did not finish within its timeout of {timeout}s"
+
+
+def call_stuck_error(call_name: str, margin: float, timeout: float | None) -> str:
+    """Return the error of a call that outlived its ``timeout`` by ``margin``, so the supervisor killed the sidecar."""
+    return f"{call_name} ran {margin}s past its timeout of {timeout}s"
+
+
+def is_timeout_failure(error: str) -> bool:
+    """Say whether ``error`` is what ``call_timed_out_error`` or ``call_stuck_error`` returns."""
+    return _TIMED_OUT_ERROR.fullmatch(error) is not None
 
 
 class SidecarCallError(RuntimeError):

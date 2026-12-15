@@ -46,6 +46,7 @@ from airflow.sdk.coordinators._sidecar.comms import (
     SidecarCall,
     SidecarCallDone,
     SidecarCallFailed,
+    is_timeout_failure,
 )
 from airflow.sdk.coordinators._sidecar.process import EXITED_ERROR, STOPPED_ERROR, PythonSidecar
 from airflow.sdk.execution_time.supervisor import ProcessTracker
@@ -376,6 +377,7 @@ class TestLostProcess:
         on_running.assert_called_once_with(
             SidecarCallFailed(error="_TimedCall ran 5.0s past its timeout of 3.0s")
         )
+        assert is_timeout_failure(on_running.call_args.args[0].error)
         self._assert_queued_calls_run_on_a_new_process(starter, old, on_queued)
 
     def test_a_process_that_cannot_be_killed_still_fails_its_call_and_moves_the_queue(

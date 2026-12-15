@@ -23,6 +23,7 @@ import signal
 import socket
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast, get_args
 from unittest.mock import ANY, MagicMock, call, create_autospec, patch
 
@@ -37,7 +38,7 @@ from uuid6 import uuid7
 
 from airflow.sdk import Connection
 from airflow.sdk.api.client import Client
-from airflow.sdk.api.datamodels._generated import DagRunState
+from airflow.sdk.api.datamodels._generated import DagRunState, TaskInstance
 from airflow.sdk.bases.xcom import BaseXCom, XComCoordinate
 from airflow.sdk.coordinators._sidecar.app import SidecarApp, SidecarRouter
 from airflow.sdk.coordinators._sidecar.comms import (
@@ -46,8 +47,10 @@ from airflow.sdk.coordinators._sidecar.comms import (
     SidecarCallDone,
     SidecarCallFailed,
     SidecarExit,
+    is_timeout_failure,
 )
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
+from airflow.sdk.coordinators._sidecar.jobs.retry_policy import SidecarEvaluateRetryPolicy
 from airflow.sdk.coordinators._sidecar.jobs.xcom import LoadXCom, PurgeXCom, StoreXCom, XComValue, purge
 from airflow.sdk.coordinators._sidecar.process import (
     EXITED_ERROR,
@@ -64,15 +67,25 @@ from airflow.sdk.coordinators._sidecar.process import (
     serve,
 )
 from airflow.sdk.coordinators._sidecar.task import run_task_sidecar
+from airflow.sdk.definitions.retry_policy import (
+    ExceptionRetryPolicy,
+    RetryAction,
+    RetryDecision,
+    RetryPolicy,
+    RetryRule,
+)
 from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
     DagRunStateResult,
     DRCount,
     GetVariable,
+    LangSdkError,
     PreviousDagRunResult,
     PrevSuccessfulDagRunResult,
     PutVariable,
+    PythonRetryPolicyRef,
+    RetryDecisionResult,
     TICount,
     VariableKeysResult,
     VariableResult,
@@ -109,6 +122,25 @@ class _ConnectionXCom(BaseXCom):
         if xcom.value == "stuck":
             time.sleep(60)
         raise PermissionError("purge refused")
+
+
+def lang_sdk_retry_policy() -> RetryPolicy:
+    return ExceptionRetryPolicy(
+        rules=[
+            RetryRule(
+                exception="airflow.sdk.exceptions.LangSdkTaskError",
+                action=RetryAction.RETRY,
+                retry_delay=timedelta(seconds=2),
+                reason="slow",
+            )
+        ]
+    )
+
+
+class _SleepyRetryPolicy(RetryPolicy):
+    def evaluate(self, exception, try_number, max_tries, context=None):
+        time.sleep(30)
+        return RetryDecision.default()
 
 
 class _EchoReply(BaseModel):
@@ -331,6 +363,7 @@ class TestCallTimeout:
         outcome = answer_call(_hang, _TimedCall(seconds=0.1), _CTX)
 
         assert outcome == SidecarCallFailed(error="_TimedCall did not finish within its timeout of 0.1s")
+        assert is_timeout_failure(outcome.error)
 
     def test_a_timeout_is_logged_as_the_call_s_not_the_process_s(self):
         with structlog.testing.capture_logs() as logs:
@@ -609,6 +642,37 @@ class TestPythonSidecarProcess:
         result = _run_call(sidecar_process, PurgeXCom(key="return_value", row={}))
 
         assert result.error == "PermissionError: purge refused"
+
+    def test_evaluates_a_retry_policy_and_serves_the_next_call_after_its_timeout(
+        self, sidecar_process, make_ti_context
+    ):
+        def evaluate_call(path: str, timeout_seconds: float) -> SidecarEvaluateRetryPolicy:
+            return SidecarEvaluateRetryPolicy(
+                error=LangSdkError(
+                    language="go", error_types=["*net.OpError"], message="refused", stack=None
+                ),
+                ref=PythonRetryPolicyRef(path=path),
+                max_tries=2,
+                ti=TaskInstance(
+                    id=uuid7(), task_id="t", dag_id="d", run_id="r", try_number=1, dag_version_id=uuid7()
+                ),
+                dag_run=make_ti_context(dag_id="d", run_id="r").dag_run,
+                start_date=datetime(2024, 12, 1, tzinfo=UTC),
+                timeout_seconds=timeout_seconds,
+            )
+
+        decided = _run_call(sidecar_process, evaluate_call(f"{__name__}.lang_sdk_retry_policy", 30))
+        slow = evaluate_call(f"{__name__}._SleepyRetryPolicy", 0.5)
+        timed_out = _run_call(sidecar_process, slow)
+        decided_again = _run_call(sidecar_process, evaluate_call(f"{__name__}.lang_sdk_retry_policy", 30))
+
+        expected = RetryDecisionResult(action=RetryAction.RETRY, retry_delay_seconds=2.0, reason="slow")
+        assert decided == expected
+        assert isinstance(timed_out, SidecarCallFailed)
+        assert slow.get_fallback(timed_out.error) == RetryDecisionResult(
+            action=RetryAction.DEFAULT, reason="retry policy timed out"
+        )
+        assert decided_again == expected
 
     def test_a_killed_process_is_reaped_without_logging_it_as_out_of_memory(
         self, sidecar_process, captured_logs

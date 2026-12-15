@@ -44,7 +44,7 @@ from uuid import UUID
 import attrs
 
 from airflow.sdk.coordinators._sidecar.breaker import CircuitBreaker
-from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed
+from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed, call_stuck_error
 from airflow.sdk.coordinators._sidecar.process import EXIT_TIMEOUT, STOPPED_ERROR, PendingCall, PythonSidecar
 
 if TYPE_CHECKING:
@@ -156,9 +156,7 @@ class SidecarClient:
             return
         if time.monotonic() - since < limit:
             return
-        error = (
-            f"{type(running).__name__} ran {_TIMEOUT_MARGIN}s past its timeout of {running.get_timeout()}s"
-        )
+        error = call_stuck_error(type(running).__name__, _TIMEOUT_MARGIN, running.get_timeout())
         self.logger.warning("The Python sidecar is stuck in a call; replacing it", error=error)
         self._replace(error)
 

@@ -22,7 +22,14 @@ from typing import ClassVar, Literal
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from airflow.sdk.coordinators._sidecar.comms import SidecarCall, SidecarCallError
+from airflow.sdk.coordinators._sidecar.comms import (
+    CUT_SHORT_ERROR,
+    SidecarCall,
+    SidecarCallError,
+    call_stuck_error,
+    call_timed_out_error,
+    is_timeout_failure,
+)
 from airflow.sdk.exceptions import ErrorType
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -130,3 +137,38 @@ def test_a_union_reply_is_validated_and_dumped_as_either_member(reply):
 def test_a_union_reply_that_fits_no_member_is_invalid():
     with pytest.raises(ValidationError):
         _UnionCall.reply_adapter.validate_python({"type": "Reply", "value": "one"})
+
+
+def test_the_error_of_a_call_that_the_sidecar_stopped():
+    assert call_timed_out_error("LoadXCom", 0.1) == "LoadXCom did not finish within its timeout of 0.1s"
+
+
+def test_the_error_of_a_call_that_made_the_supervisor_kill_the_sidecar():
+    assert call_stuck_error("LoadXCom", 5.0, 3.0) == "LoadXCom ran 5.0s past its timeout of 3.0s"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        call_timed_out_error("LoadXCom", 60.0),
+        call_timed_out_error("_TimedCall", 0.1),
+        call_stuck_error("LoadXCom", 5.0, 60.0),
+    ],
+)
+def test_a_timeout_failure_is_known_by_its_error(error):
+    assert is_timeout_failure(error)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        CUT_SHORT_ERROR,
+        "The Python sidecar was stopped",
+        "ValueError: LoadXCom did not finish within its timeout of 0.1s",
+        "AirflowTaskTimeout: upload timed out",
+        "LoadXCom did not finish within its timeout of 0.1s, then crashed",
+        "",
+    ],
+)
+def test_any_other_failure_is_not_a_timeout_failure(error):
+    assert not is_timeout_failure(error)
