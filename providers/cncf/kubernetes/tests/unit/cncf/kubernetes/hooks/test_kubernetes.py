@@ -1802,11 +1802,19 @@ class TestAsyncKubernetesHook:
         assert mock_watch.stream.call_args_list[1].kwargs["resource_version"] == "99"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "wait_min",
+        [
+            pytest.param(API_RETRY_WAIT_MIN, id="configured_minimum"),
+            pytest.param(0, id="zero_minimum"),
+            pytest.param(3, id="minimum_above_first_delays"),
+        ],
+    )
     @mock.patch(HOOK_MODULE + ".asyncio.sleep", autospec=True)
     @mock.patch(KUBE_ASYNC_HOOK.format("get_pod"), autospec=True)
     @mock.patch("kubernetes_asyncio.watch.Watch", autospec=True)
     async def test_async_watch_pod_events_gives_up_after_retry_budget(
-        self, mock_watch_class, mock_get_pod, mock_sleep, kube_config_loader
+        self, mock_watch_class, mock_get_pod, mock_sleep, wait_min, kube_config_loader
     ):
         mock_pod = mock.MagicMock(spec=async_client.V1Pod)
         mock_pod.status.phase = "Running"
@@ -1824,16 +1832,17 @@ class TestAsyncKubernetesHook:
             cluster_context=None,
         )
 
-        with pytest.raises(async_client.ApiException) as exc_info:
-            async for _ in hook.watch_pod_events(name=POD_NAME, namespace=NAMESPACE):
-                pass
+        with mock.patch(HOOK_MODULE + ".API_RETRY_WAIT_MIN", wait_min):
+            with pytest.raises(async_client.ApiException) as exc_info:
+                async for _ in hook.watch_pod_events(name=POD_NAME, namespace=NAMESPACE):
+                    pass
 
         assert exc_info.value.status == 503
         assert mock_watch.stream.call_count == API_RETRIES
         assert mock_sleep.await_count == API_RETRIES - 1
-        # Exponential backoff, capped.
+        # Exponential backoff, floored at the minimum and capped at the maximum.
         assert [call.args[0] for call in mock_sleep.await_args_list] == [
-            min(API_RETRY_WAIT_MIN * 2**n, API_RETRY_WAIT_MAX) for n in range(API_RETRIES - 1)
+            max(wait_min, min(2**n, API_RETRY_WAIT_MAX)) for n in range(API_RETRIES - 1)
         ]
 
     @pytest.mark.asyncio

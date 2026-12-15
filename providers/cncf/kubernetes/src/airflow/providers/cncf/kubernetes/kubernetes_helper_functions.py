@@ -86,8 +86,12 @@ def _should_retry_api(exc: BaseException) -> bool:
 
 
 def _get_retry_after_seconds(exc: BaseException | None) -> float | None:
-    """Return the delay a 429 response asks for in Retry-After, or None when it gives no usable one."""
-    if isinstance(exc, (SyncApiException, AsyncApiException)) and exc.status == 429:
+    """
+    Return the delay a response asks for in Retry-After, or None when it gives no usable one.
+
+    The API server sends the header on 429 (throttling) and on 503 while it shuts down.
+    """
+    if isinstance(exc, (SyncApiException, AsyncApiException)) and exc.status in (429, 503):
         retry_after = (exc.headers or {}).get("Retry-After")
         if retry_after:
             try:
@@ -98,7 +102,7 @@ def _get_retry_after_seconds(exc: BaseException | None) -> float | None:
 
 
 class WaitRetryAfterOrExponential(tenacity.wait.wait_base):
-    """Wait strategy that honors Retry-After header on 429, else falls back to exponential backoff."""
+    """Wait strategy that honors Retry-After header on 429 and 503, else falls back to exponential backoff."""
 
     def __call__(self, retry_state):
         exc = retry_state.outcome.exception() if retry_state.outcome else None
@@ -114,7 +118,7 @@ def generic_api_retry(func):
     Retry to Kubernetes API calls.
 
     - Retries only transient ApiException status codes.
-    - Honors Retry-After on 429.
+    - Honors Retry-After on 429 and 503.
     """
     if inspect.isasyncgenfunction(func):
         # tenacity sees an async generator function as an ordinary sync callable, so it would wrap

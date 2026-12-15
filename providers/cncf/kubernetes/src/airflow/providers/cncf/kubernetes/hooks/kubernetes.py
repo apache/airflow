@@ -89,7 +89,7 @@ def _raise_for_watch_status(list_func):
 
     ``Watch.stream`` passes ``_preload_content=False``, which skips the client's status check, and
     ``Watch`` then raises an ``ApiException`` built from the Status body alone. That exception has
-    no headers, so a 429's ``Retry-After`` would never reach the reconnect loop.
+    no headers, so the response's ``Retry-After`` would never reach the reconnect loop.
 
     ``wraps`` is required: ``Watch`` reads the list call's docstring to find its return type.
     """
@@ -1381,7 +1381,9 @@ class AsyncKubernetesHook(KubernetesHook):
                     transient_retries += 1
                     delay = _get_retry_after_seconds(e)
                     if delay is None:
-                        delay = min(API_RETRY_WAIT_MIN * 2 ** (transient_retries - 1), API_RETRY_WAIT_MAX)
+                        # Same curve as generic_api_retry's wait_exponential: the configured
+                        # minimum is a floor, not a multiplier, so a minimum of 0 still backs off.
+                        delay = max(API_RETRY_WAIT_MIN, min(2 ** (transient_retries - 1), API_RETRY_WAIT_MAX))
                     self.log.warning(
                         "Transient error while watching events for pod '%s' (attempt %d/%d), "
                         "reconnecting in %.1fs: %s",
