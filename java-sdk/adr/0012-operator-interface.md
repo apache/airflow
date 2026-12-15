@@ -41,9 +41,8 @@ value with `client.setXCom`.
    `.config("retries", 2)` in the interface style.
 5. In the annotation style, a `@Airflow.Task` method that returns `OperatorTask<R>` adds a provider operator
    task. It runs when the Dag is built, as a method that returns `TriggerDagRun` does.
-6. Methods get an `OperatorContext`, which holds the `Context` and `Client` that `Task.execute` gets. They are
-   wrapped because `Operator.execute` returns `R` and `Task.execute` returns `void`, so a class such as `BaseSensor`
-   (ADR-0013) could not implement both if they took the same parameters.
+6. Methods take the `Context` and `Client` that `Task.execute` takes. A class implements `Operator` or `Task`, never
+   both, because the two `execute` methods differ only in their return type.
 7. `TaskOperator` runs every normal task and is an `Operator<Object>`. For a `@Airflow.Task` or
    `@Airflow.TaskHandler` method, the processor generates a `ValueTask` whose `call` returns the method's value.
    `execute` returns it and the runner pushes it as `return_value`, so the generated code no longer calls
@@ -56,19 +55,13 @@ value with `client.setXCom`.
 package org.apache.airflow.sdk.provider;
 
 public interface Operator<R> {
-  R execute(OperatorContext context) throws Exception;
+  R execute(Context context, Client client) throws Exception;
 
-  default void preExecute(OperatorContext context) throws Exception {}
+  default void preExecute(Context context, Client client) throws Exception {}
 
-  default void postExecute(OperatorContext context) throws Exception {}
+  default void postExecute(Context context, Client client) throws Exception {}
 
-  default void onKill(OperatorContext context) throws Exception {}
-}
-
-// Kotlin class, as Java sees it
-public final class OperatorContext {
-  public final Context context;
-  public final Client client;
+  default void onKill(Context context, Client client) throws Exception {}
 }
 
 @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.TYPE)
@@ -112,11 +105,12 @@ public interface ValueTask extends Task {
 ```java
 package org.apache.airflow.sdk.execution;
 
+import org.apache.airflow.sdk.Client;
+import org.apache.airflow.sdk.Context;
 import org.apache.airflow.sdk.StoppableTask;
 import org.apache.airflow.sdk.Task;
 import org.apache.airflow.sdk.internal.ValueTask;
 import org.apache.airflow.sdk.provider.Operator;
-import org.apache.airflow.sdk.provider.OperatorContext;
 
 // Runs a normal task as an Operator.
 final class TaskOperator implements Operator<Object> {
@@ -127,15 +121,15 @@ final class TaskOperator implements Operator<Object> {
   }
 
   @Override
-  public Object execute(OperatorContext context) throws Exception {
-    if (task instanceof ValueTask) return ((ValueTask) task).call(context.context, context.client);
-    task.execute(context.context, context.client);
+  public Object execute(Context context, Client client) throws Exception {
+    if (task instanceof ValueTask) return ((ValueTask) task).call(context, client);
+    task.execute(context, client);
     return null;
   }
 
   @Override
-  public void onKill(OperatorContext context) throws Exception {
-    if (task instanceof StoppableTask) ((StoppableTask) task).onKill(context.context);
+  public void onKill(Context context, Client client) throws Exception {
+    if (task instanceof StoppableTask) ((StoppableTask) task).onKill(context);
   }
 }
 ```
@@ -152,14 +146,15 @@ final class TaskOperator implements Operator<Object> {
 ## Reference implementations
 
 ```java
-package org.apache.airflow.providers.java.example.operators;
+package org.apache.airflow.providers.example.operators;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import org.apache.airflow.sdk.Client;
+import org.apache.airflow.sdk.Context;
 import org.apache.airflow.sdk.provider.Operator;
-import org.apache.airflow.sdk.provider.OperatorContext;
 import org.apache.airflow.sdk.provider.Param;
 import org.apache.airflow.sdk.provider.ProviderOperator;
 
@@ -174,7 +169,7 @@ public class Bash implements Operator<String> {
   private volatile Process process;
 
   @Override
-  public String execute(OperatorContext context) throws Exception {
+  public String execute(Context context, Client client) throws Exception {
     var builder = new ProcessBuilder("bash", "-c", bashCommand).redirectErrorStream(true);
     builder.environment().putAll(env);
     process = builder.start();
@@ -188,7 +183,7 @@ public class Bash implements Operator<String> {
   }
 
   @Override
-  public void onKill(OperatorContext context) {
+  public void onKill(Context context, Client client) {
     Process running = process;
     if (running != null) running.destroy();
   }
@@ -196,15 +191,16 @@ public class Bash implements Operator<String> {
 ```
 
 ```java
-package org.apache.airflow.providers.java.example.operators;
+package org.apache.airflow.providers.example.operators;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import org.apache.airflow.sdk.Client;
+import org.apache.airflow.sdk.Context;
 import org.apache.airflow.sdk.Connection;
 import org.apache.airflow.sdk.provider.Operator;
-import org.apache.airflow.sdk.provider.OperatorContext;
 import org.apache.airflow.sdk.provider.Param;
 import org.apache.airflow.sdk.provider.ProviderOperator;
 
@@ -220,13 +216,13 @@ public class SubmitJob implements Operator<String> {
   private volatile String jobId;
 
   @Override
-  public void preExecute(OperatorContext context) {
-    Connection conn = context.client.getConnection(connId);
+  public void preExecute(Context context, Client client) {
+    Connection conn = client.getConnection(connId);
     baseUrl = "https://" + conn.host + ":" + conn.port;
   }
 
   @Override
-  public String execute(OperatorContext context) throws Exception {
+  public String execute(Context context, Client client) throws Exception {
     var submit = HttpRequest.newBuilder(URI.create(baseUrl + "/jobs?wait=true"))
         .POST(HttpRequest.BodyPublishers.ofString(job))
         .build();
@@ -236,7 +232,7 @@ public class SubmitJob implements Operator<String> {
   }
 
   @Override
-  public void onKill(OperatorContext context) throws Exception {
+  public void onKill(Context context, Client client) throws Exception {
     if (jobId == null) return;
     http.send(HttpRequest.newBuilder(URI.create(baseUrl + "/jobs/" + jobId)).DELETE().build(),
         HttpResponse.BodyHandlers.discarding());
@@ -244,7 +240,7 @@ public class SubmitJob implements Operator<String> {
 }
 ```
 
-The spec generator writes the Dag-side binding, `org.apache.airflow.providers.java.example.operators.BashOperator`,
+The spec generator writes the Dag-side binding, `org.apache.airflow.providers.example.operators.BashOperator`,
 with a builder per `@Param`. Both Dag styles use it.
 
 Interface style:
@@ -252,7 +248,7 @@ Interface style:
 ```java
 package org.apache.airflow.example;
 
-import org.apache.airflow.providers.java.example.operators.BashOperator;
+import org.apache.airflow.providers.example.operators.BashOperator;
 import org.apache.airflow.sdk.Client;
 import org.apache.airflow.sdk.Context;
 import org.apache.airflow.sdk.DagDef;
@@ -286,7 +282,7 @@ Annotation style:
 ```java
 package org.apache.airflow.example;
 
-import org.apache.airflow.providers.java.example.operators.BashOperator;
+import org.apache.airflow.providers.example.operators.BashOperator;
 import org.apache.airflow.sdk.Airflow;
 import org.apache.airflow.sdk.provider.OperatorTask;
 
