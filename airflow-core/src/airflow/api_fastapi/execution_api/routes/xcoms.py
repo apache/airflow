@@ -36,6 +36,7 @@ from sqlalchemy.sql.selectable import Select
 from airflow.api_fastapi.common.dagbag import DagBagDep
 from airflow.api_fastapi.common.db.common import SessionDep
 from airflow.api_fastapi.common.xcom import reject_reserved_xcom_key
+from airflow.api_fastapi.compat import HTTP_422_UNPROCESSABLE_CONTENT
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.execution_api.datamodels.token import DagParseToken, ExecutionToken, TIToken
 from airflow.api_fastapi.execution_api.datamodels.xcom import (
@@ -55,7 +56,10 @@ from airflow.api_fastapi.execution_api.security import (
     require_task_token,
 )
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
-from airflow.api_fastapi.execution_api.versions.v2027_02_28 import ResolveOmittedXComMapIndexByTaskDefinition
+from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
+    RejectZeroXComSliceStep,
+    ResolveOmittedXComMapIndexByTaskDefinition,
+)
 from airflow.exceptions import TaskNotFound
 from airflow.models.dagrun import DagRun
 from airflow.models.dynamic_region import (
@@ -443,6 +447,7 @@ def _get_sliced_query_or_empty(query: Select, low: int, high: int) -> Select:
         [
             (status.HTTP_400_BAD_REQUEST, "The request selects an invalid combination of producers"),
             (status.HTTP_409_CONFLICT, "Several live task instances produce the requested value"),
+            (HTTP_422_UNPROCESSABLE_CONTENT, "step must not be zero"),
         ]
     ),
     description="Get XCom values from a mapped task by sequence slice",
@@ -457,6 +462,13 @@ def get_mapped_xcom_by_slice(
     resolver: _ResolverDep,
     token: ExecutionToken = _TriggerAwareToken,
 ) -> XComSequenceSliceResponse:
+    if params.step == 0 and RejectZeroXComSliceStep.is_applied:
+        raise HTTPException(
+            status_code=HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"reason": "invalid_step", "message": "step must not be zero"},
+        )
+    step = params.step if params.step not in (None, 0) else 1
+
     xcom_read = _build_xcom_read(
         dag_id=dag_id,
         run_id=run_id,
@@ -472,8 +484,6 @@ def get_mapped_xcom_by_slice(
     entity = xcom_entity(xcom_read.statement)
     query = xcom_read.statement.order_by(None)
     ascending, descending = xcom_read.get_order(entity), xcom_read.get_order(entity, descending=True)
-
-    step = params.step or 1
 
     # We want to optimize negative slicing (e.g. seq[-10:]) by not doing an
     # additional COUNT query if possible. This is possible unless both start and
