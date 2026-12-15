@@ -278,8 +278,15 @@ const flowEdge = (source: string, target: string) => ({
   type: "custom",
 });
 
-const renderGraph = (status: ReturnType<typeof useAssetConditionStatus>) => {
-  mockParams = { dagId: "test_dag" };
+const renderGraph = (
+  status: ReturnType<typeof useAssetConditionStatus>,
+  dagRun: typeof mockDagRun | undefined = undefined,
+) => {
+  mockParams = dagRun === undefined ? { dagId: "test_dag" } : { dagId: "test_dag", runId: dagRun.run_id };
+  vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({
+    data: dagRun,
+    isLoading: false,
+  } as ReturnType<typeof useDagRunServiceGetDagRun>);
   vi.mocked(useGraphLayout).mockReturnValue({
     data: {
       edges: [flowEdge("asset:1", GATE), flowEdge("asset:2", GATE), flowEdge(GATE, "dag:test_dag")],
@@ -308,6 +315,12 @@ describe("Graph asset condition status", () => {
     const { edgeRest } = renderGraph(undefined);
 
     expect(edgeRest(`asset:2-${GATE}`)).toMatchObject({ isSelected: true });
+  });
+
+  it("highlights no input of the Dag's condition for a run the condition didn't trigger", () => {
+    const { edgeRest } = renderGraph(undefined, mockDagRun);
+
+    expect(edgeRest(`asset:2-${GATE}`)?.isSelected).toBeFalsy();
   });
 
   it("bolds only the used inputs once the status is known", () => {
