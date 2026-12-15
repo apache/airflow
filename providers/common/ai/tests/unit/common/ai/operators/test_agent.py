@@ -2576,6 +2576,52 @@ class TestAgentOperatorDurable:
             "t__function_toolset__tools.call_tool:send_email" in caplog.text
         )
 
+    def test_failed_durable_run_pushes_the_transcript_it_got_to(self):
+        """The capture sees the messages of a run that goes through the journal."""
+
+        def send_email() -> str:
+            return "sent"
+
+        def explode() -> str:
+            raise RuntimeError("downstream failure")
+
+        def model_fn(messages, info):
+            returned = [p.tool_name for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+            name = "explode" if "send_email" in returned else "send_email"
+            return ModelResponse(parts=[ToolCallPart(tool_name=name, args={}, tool_call_id=name)])
+
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            durable=True,
+            emit_message_history=True,
+            enable_tool_logging=False,
+            toolsets=[FunctionToolset(tools=[send_email, explode], id="tools")],
+        )
+        op.llm_hook = MagicMock(spec=["create_agent"])
+        op.llm_hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
+        context = _make_context()
+
+        with (
+            patch.object(
+                AgentOperator, "_build_durable_storage", autospec=True, return_value=MemoryStorage()
+            ),
+            pytest.raises(RuntimeError, match="downstream failure"),
+        ):
+            op.execute(context=context)
+
+        pushes = {
+            c.kwargs["key"]: c.kwargs["value"] for c in context["task_instance"].xcom_push.call_args_list
+        }
+        tool_names = [
+            part.tool_name
+            for message in ModelMessagesTypeAdapter.validate_json(pushes["failed_message_history"])
+            for part in message.parts
+            if isinstance(part, (ToolCallPart, ToolReturnPart))
+        ]
+        assert tool_names == ["send_email", "send_email", "explode"]
+
     def test_cleanup_skipped_when_post_run_step_fails(self):
         """The journal must survive a post-run step (the message-history XCom push) that
         fails, so the Airflow retry can still replay the recorded steps."""
@@ -2724,6 +2770,106 @@ class TestAgentOperatorMessageHistory:
         assert ("message_history" in pushes) is emits
         if emits:
             assert len(ModelMessagesTypeAdapter.validate_json(pushes["message_history"])) == 2
+
+    @staticmethod
+    def _run_failing_agent(mock_hook_cls, *, failure, context=None, **kwargs):
+        """Run an agent that calls a tool that raises ``failure`` (or loops until ``request_limit``)."""
+
+        def lookup() -> str:
+            if failure is not None:
+                raise failure
+            return "found"
+
+        def model_fn(messages, info: AgentInfo) -> ModelResponse:
+            return ModelResponse(parts=[ToolCallPart("lookup", {}, tool_call_id="c1")])
+
+        mock_hook_cls.get_hook.return_value.create_agent.side_effect = lambda **kw: Agent(
+            FunctionModel(model_fn), tools=[lookup], **kw
+        )
+        context = _make_context() if context is None else context
+        op = AgentOperator(task_id="t", prompt="run", llm_conn_id="c", **kwargs)
+        with pytest.raises((UsageLimitExceeded, ConnectionError)) as raised:
+            op.execute(context=context)
+        pushes = {
+            c.kwargs["key"]: c.kwargs["value"] for c in context["task_instance"].xcom_push.call_args_list
+        }
+        return raised.value, pushes
+
+    @pytest.mark.parametrize(
+        ("failure", "usage_limits"),
+        [
+            pytest.param(None, UsageLimits(request_limit=2), id="usage-limit"),
+            pytest.param(ConnectionError("db down"), None, id="tool-raises"),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_run_pushes_the_transcript_it_got_to(
+        self, mock_hook_cls, failure, usage_limits, task_state_store_accessor
+    ):
+        """A run that raises still leaves its transcript, under a key a new run is never seeded from."""
+        _, pushes = self._run_failing_agent(
+            mock_hook_cls,
+            failure=failure,
+            context=_make_context(task_state_store=task_state_store_accessor),
+            usage_limits=usage_limits,
+            emit_message_history=True,
+        )
+
+        messages = ModelMessagesTypeAdapter.validate_json(pushes["failed_message_history"])
+        assert isinstance(messages[0], ModelRequest)
+        assert messages[0].parts[0].content == "run"
+        # The tool call the run got stuck on is in the transcript.
+        assert any(
+            isinstance(part, ToolCallPart)
+            for message in messages
+            if isinstance(message, ModelResponse)
+            for part in message.parts
+        )
+        assert "message_history" not in pushes
+        assert {"run_id", "usage"} <= pushes.keys()
+
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_run_transcript_starts_with_the_seeded_history(self, mock_hook_cls):
+        _, pushes = self._run_failing_agent(
+            mock_hook_cls, failure=ConnectionError("db down"), message_history=_sample_history()
+        )
+
+        messages = ModelMessagesTypeAdapter.validate_json(pushes["failed_message_history"])
+        assert [part.content for message in messages[:2] for part in message.parts] == [
+            "first question",
+            "first answer",
+        ]
+        assert messages[2].parts[0].content == "run"
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({}, id="not-requested"),
+            pytest.param({"emit_message_history": True, "do_xcom_push": False}, id="no-xcom-push"),
+        ],
+    )
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_run_pushes_no_transcript_unless_asked_to(self, mock_hook_cls, kwargs):
+        _, pushes = self._run_failing_agent(mock_hook_cls, failure=ConnectionError("db down"), **kwargs)
+
+        assert "failed_message_history" not in pushes
+
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_transcript_push_does_not_mask_the_run_error(self, mock_hook_cls):
+        context = _make_context()
+
+        def _push(*, key, value):
+            if key == "failed_message_history":
+                raise RuntimeError("xcom too big")
+
+        context["task_instance"].xcom_push.side_effect = _push
+        error, _ = self._run_failing_agent(
+            mock_hook_cls, failure=ConnectionError("db down"), context=context, emit_message_history=True
+        )
+
+        assert str(error) == "db down"
+        pushed_keys = [c.kwargs["key"] for c in context["task_instance"].xcom_push.call_args_list]
+        assert {"run_id", "usage", "failed_message_history"} <= set(pushed_keys)
 
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
     def test_usage_limits_still_forwarded_with_history(

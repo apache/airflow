@@ -706,6 +706,24 @@ class TestResume:
         assert "order 1 costs $10" in pushed["message_history"]
         assert "refunded order 1" in pushed["message_history"]
 
+    @pytest.mark.parametrize(("kwargs", "pushes"), [({"message_history": []}, True), ({}, False)])
+    def test_a_failed_resume_pushes_the_transcript_it_got_to(self, kwargs, pushes):
+        shop, store = _Shop(), _FakeTaskStateStore()
+        model = _fails_once_after_refund(_lookup_and_refund)
+        paused = _pause(_operator(model, [shop.toolset()], **kwargs), _context(store))
+        ctx = _context(store)
+
+        with pytest.raises(RuntimeError, match="model unavailable"):
+            _operator(model, [shop.toolset()], **kwargs).resume_after_tool_approval(
+                ctx, **paused.kwargs, event=APPROVE
+            )
+
+        pushed = {c.kwargs["key"]: c.kwargs["value"] for c in ctx["task_instance"].xcom_push.call_args_list}
+        assert ("failed_message_history" in pushed) is pushes
+        if pushes:
+            assert "refunded order 1" in pushed["failed_message_history"]
+            assert "message_history" not in pushed
+
     @staticmethod
     def _seed_earlier_attempts_spend(store: _FakeTaskStateStore, requests: int) -> None:
         store.data[USAGE_BUDGET_KEY] = {

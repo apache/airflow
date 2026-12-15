@@ -31,7 +31,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeGuard
 
 from pydantic import TypeAdapter
-from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
+from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied, capture_run_messages
 from pydantic_ai.capabilities import (
     AbstractCapability,
     CapabilityOrdering,
@@ -728,7 +728,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         otherwise. Set ``True`` to record a single-turn run without seeding it, or ``False``
         to keep a seeded run from pushing it. With ``enable_hitl_review``, the transcript
         of the approved output is pushed, and nothing is pushed when the review ends
-        without an approval.
+        without an approval. A run that raises pushes the transcript it got to under
+        ``failed_message_history`` instead, which can end on a tool call without a
+        result, so it is not a history to seed a new run with.
 
     **HITL Review parameters** (requires the ``hitl_review`` plugin):
 
@@ -1388,9 +1390,20 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             first_run=first_run,
         )
 
-    def _report_failed_run(self, context: Context, run_usage: RunUsage, *, run_id: str | None = None) -> None:
+    def _report_failed_run(
+        self,
+        context: Context,
+        run_usage: RunUsage,
+        *,
+        run_id: str | None = None,
+        messages: list[ModelMessage] | None = None,
+    ) -> None:
         """
         Log and XCom-push the usage a failed attempt incurred before it raised.
+
+        ``messages`` is the transcript the run got to, pushed as ``failed_message_history``. It
+        is a separate key from ``message_history`` because a failed run can end on a tool call
+        that has no result, which pydantic-ai refuses as the history of a new run.
 
         ``run_usage`` is the (possibly cross-attempt) cumulative total; the delta this
         attempt itself contributed is computed here, against ``self._run_usage_base`` --
@@ -1429,6 +1442,17 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 ti.xcom_push(key="usage", value=format_usage_for_xcom(attempt_usage))
             except Exception:
                 self.log.warning("Failed to push usage XCom for the failed run", exc_info=True)
+        if messages:
+            try:
+                ti.xcom_push(
+                    key="failed_message_history", value=ModelMessagesTypeAdapter.dump_json(messages).decode()
+                )
+            except Exception:
+                self.log.warning("Failed to push the transcript XCom for the failed run", exc_info=True)
+
+    def _capture_failed_run_messages(self) -> AbstractContextManager[list[ModelMessage]]:
+        """Collect the run's messages while it runs, when ``emit_message_history`` asks for the transcript."""
+        return capture_run_messages() if self.emit_message_history else nullcontext([])
 
     def _run_agent_tracked(
         self,
@@ -1461,8 +1485,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         run_kwargs: dict[str, Any],
     ) -> Any:
         """Run ``self.prompt`` via ``_run_agent_tracked``, reporting usage-at-failure on any raise."""
+        messages: list[ModelMessage] = []
         try:
-            with self._journal_scope():
+            with self._journal_scope(), self._capture_failed_run_messages() as messages:
                 result, _ = self._run_agent_tracked(agent, self.prompt, run_usage=run_usage, **run_kwargs)
             return result
         except BaseException as error:
@@ -1470,7 +1495,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 refusal = str(error)
             else:
                 if not _is_awaiting_input(error):
-                    self._report_failed_run(context, run_usage, run_id=run_kwargs["run_id"])
+                    self._report_failed_run(
+                        context, run_usage, run_id=run_kwargs["run_id"], messages=messages
+                    )
                 elif error.method_name == _DURABLE_APPROVAL_RESUME:
                     # The durable run paused for approval. Its usage so far, known only now that the run
                     # has settled it, goes with the pause, so the resume reports both sides of it.
@@ -1961,26 +1988,28 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         agent = self._build_agent()
         self._run_identity_attrs = self._span_attributes(ti)
         stamp_identity_on_agent_spans(agent, self._run_identity_attrs)
+        messages: list[ModelMessage] = []
         try:
-            # The full transcript, not a trimmed one: pydantic-ai reads its last request to skip
-            # the calls that already ran in the paused step. No new prompt: it would land after
-            # the tool results as a second user turn.
-            result, _ = self._run_agent_tracked(
-                agent,
-                None,
-                run_usage=run_usage,
-                message_history=ModelMessagesTypeAdapter.validate_json(transcript),
-                deferred_tool_results=DeferredToolResults(
-                    approvals={tool_call_id: approval for tool_call_id in tool_call_ids}
-                ),
-                usage_limits=usage_limits,
-                # pydantic-ai refuses a run_id already in the history, so each resume of the try
-                # gets its own; the task-instance id stays the prefix, so the resumed run still
-                # joins back to the task.
-                run_id=f"{ti.id}-resumed-{self._approval_pause_number}",
-            )
+            with self._capture_failed_run_messages() as messages:
+                # The full transcript, not a trimmed one: pydantic-ai reads its last request to skip
+                # the calls that already ran in the paused step. No new prompt: it would land after
+                # the tool results as a second user turn.
+                result, _ = self._run_agent_tracked(
+                    agent,
+                    None,
+                    run_usage=run_usage,
+                    message_history=ModelMessagesTypeAdapter.validate_json(transcript),
+                    deferred_tool_results=DeferredToolResults(
+                        approvals={tool_call_id: approval for tool_call_id in tool_call_ids}
+                    ),
+                    usage_limits=usage_limits,
+                    # pydantic-ai refuses a run_id already in the history, so each resume of the try
+                    # gets its own; the task-instance id stays the prefix, so the resumed run still
+                    # joins back to the task.
+                    run_id=f"{ti.id}-resumed-{self._approval_pause_number}",
+                )
         except BaseException:
-            self._report_failed_run(context, run_usage)
+            self._report_failed_run(context, run_usage, messages=messages)
             raise
         return self._complete_run(
             context, result, attempt_usage=subtract_run_usage(run_usage, self._run_usage_base)

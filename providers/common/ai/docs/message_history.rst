@@ -37,6 +37,13 @@ downstream tasks for inspection, evaluation or storage. ``emit_message_history``
 to ``True`` when ``message_history`` is set; pass ``False`` to keep a seeded run from
 pushing it.
 
+When the run raises, such as with ``UsageLimitExceeded`` or ``UnexpectedModelBehavior``, the
+transcript it got to is pushed under ``failed_message_history`` instead, next to the ``run_id`` and
+``usage`` a failed run already pushes. It shows where the run went wrong, for example an agent that
+kept calling tools until it hit ``request_limit``. Do not pass it as ``message_history`` to a new
+run: it can end on a tool call with no result, which pydantic-ai refuses as a history. The push is
+best-effort, so a failing XCom backend never hides the run's own exception.
+
 The operator does **not** decide *where* a session is stored -- that keying is
 deployment-specific. The pattern is three tasks: load the prior transcript for
 the session, run the agent, store the updated transcript. The example keys a
