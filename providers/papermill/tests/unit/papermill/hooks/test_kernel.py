@@ -21,6 +21,8 @@ from unittest.mock import patch
 from airflow.models import Connection
 from airflow.providers.papermill.get_provider_info import get_provider_info
 
+KERNEL_MODULE = "airflow.providers.papermill.hooks.kernel"
+
 
 class TestKernelHook:
     """
@@ -36,7 +38,7 @@ class TestKernelHook:
         conn = Connection(
             conn_type="jupyter_kernel", host="test_host", extra='{"shell_port": 60000, "session_key": "key"}'
         )
-        with patch.object(KernelHook, "get_connection", return_value=conn):
+        with patch(f"{KERNEL_MODULE}.BaseHook.get_connection", autospec=True, return_value=conn):
             hook = KernelHook()
         assert hook.get_conn().ip == "test_host"
         assert hook.get_conn().shell_port == 60000
@@ -47,7 +49,7 @@ class TestKernelHook:
         from airflow.providers.papermill.hooks.kernel import KernelHook
 
         conn = Connection(conn_type="jupyter_kernel", host="test_host", extra='{"session_key": null}')
-        with patch.object(KernelHook, "get_connection", return_value=conn):
+        with patch(f"{KERNEL_MODULE}.BaseHook.get_connection", autospec=True, return_value=conn):
             hook = KernelHook()
         assert hook.get_conn().session_key == ""
 
