@@ -1067,11 +1067,18 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         toolset a wrapper or any other capability contributes reaches the sandbox with its
         ``env`` templates as literal text, which for a credential is a wrong value that looks
         valid. One whose ``env`` has no templates and whose ``spec`` is not a callable is
-        unaffected. A capability whose ``get_toolset()`` fails here is skipped, as for durable
-        execution; the worker parses the Dag again.
+        unaffected.
+
+        This runs when the Dag loads, so it calls ``get_toolset()`` on each capability that
+        overrides it, once per operator: a capability that does not override it contributes no
+        toolset and is not called. The cost is whatever those methods do, which is the same
+        call ``_durable_sandbox_toolsets`` makes under ``durable=True``. A capability whose
+        ``get_toolset()`` fails here is skipped; the worker parses the Dag again.
         """
         for capability, top_level in _iter_capabilities(self._declared_capabilities):
             if top_level and isinstance(capability, Toolset):
+                continue
+            if type(capability).get_toolset is AbstractCapability.get_toolset:
                 continue
             try:
                 toolset = capability.get_toolset()
@@ -1079,12 +1086,19 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 continue
             if not isinstance(toolset, AbstractToolset):
                 continue
-            if any(sandbox.has_templated_spec for sandbox in _sandboxes_in([toolset])):
+            for sandbox in _sandboxes_in([toolset]):
+                if not sandbox.has_templated_spec:
+                    continue
+                templated_keys = sandbox.get_templated_env_keys()
+                reason = (
+                    f"its SandboxSpec.env values for {templated_keys!r} are templates that would reach the "
+                    "sandbox as text"
+                    if templated_keys
+                    else "its spec is a function, which would not be called"
+                )
                 raise ValueError(
-                    f"A SandboxToolset inside a {type(capability).__name__} capability is not rendered, "
-                    "so its spec would reach the sandbox unrendered: a callable spec would not be "
-                    "called and a SandboxSpec.env template such as '{{ conn.my_api.password }}' would "
-                    "be passed as text. Pass the toolset in toolsets=... or as a top-level "
+                    f"A SandboxToolset contributed by a {type(capability).__name__} capability is not "
+                    f"rendered, and {reason}. Pass the toolset in toolsets=... or as a top-level "
                     "Toolset(...) capability, or write its env values without Jinja markers."
                 )
 

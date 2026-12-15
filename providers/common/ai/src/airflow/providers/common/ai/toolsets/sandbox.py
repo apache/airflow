@@ -31,6 +31,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 from fsspec.implementations.local import LocalFileSystem
+from jinja2 import TemplateSyntaxError
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets.abstract import AbstractToolset, ToolsetTool
@@ -323,7 +324,8 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         returns. The ``env`` the callable returns is used as is, not rendered as a
         template. Without an ``AgentOperator`` nothing calls it and the run fails with
         a message saying so. Only a toolset in ``toolsets`` or in a top-level ``Toolset``
-        capability is rendered; ``AgentOperator`` refuses one inside a wrapper capability.
+        capability is rendered; ``AgentOperator`` refuses one in any other capability when its
+        spec is a function or its ``env`` has Jinja markers.
         Cannot be combined with ``attach_to``.
     :param default_command_timeout: Seconds allowed for a ``run_command`` call
         when the model does not ask for one. Default ``60``.
@@ -460,8 +462,8 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         self._spec_factory: _SpecFactory | SandboxSpec | None = _SpecFactory(spec) if callable(spec) else None
         self._spec = spec if isinstance(spec, SandboxSpec) else SandboxSpec()
         # The environment values lifted out of the spec so AgentOperator can render them
-        # on its copy (a real ``dict``, which is what the templater recurses into). Keys
-        # are not rendered. A callable spec supplies its environment after rendering.
+        # on its copy: ``render_env`` rewrites this dict, the generic templater never sees it.
+        # Keys are not rendered. A callable spec supplies its environment after rendering.
         self._spec_env: dict[str, str] = dict(self._spec.env or {})
         self._default_command_timeout = default_command_timeout
         self._max_command_timeout = max_command_timeout
@@ -525,10 +527,14 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
             max_export_bytes=self._max_export_bytes,
         )
 
+    def get_templated_env_keys(self) -> list[str]:
+        """Return the ``env`` keys whose value has Jinja markers; never the values."""
+        return [key for key, value in self._spec_env.items() if has_jinja_markers(value)]
+
     @property
     def has_templated_spec(self) -> bool:
         """Whether the spec needs AgentOperator to render it: a callable, or an env value with Jinja markers."""
-        return self._spec_mode_callable or any(has_jinja_markers(value) for value in self._spec_env.values())
+        return self._spec_mode_callable or bool(self.get_templated_env_keys())
 
     def render_env(self, render_value: Callable[[str], Any]) -> None:
         """
@@ -537,8 +543,9 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         AgentOperator calls this on its copy. A value without markers is passed through as written:
         rendering it would change ``"8080"`` into a number and ``""`` into ``None`` under native
         rendering, and fail on text such as ``{{`` that is not a template. A result that is not a
-        string is converted when it is a plain number or bool; ``None`` is refused, naming the key
-        and never a value, since an env value is often a credential.
+        string is converted when it is a plain number or bool; ``None`` is refused, and so is a
+        template Jinja cannot parse. Both errors name the key and never a value, since an env
+        value is often a credential.
         """
         rendered: dict[str, str] = {}
         for key, value in self._spec_env.items():
@@ -549,9 +556,15 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
                 result = render_value(value)
             except _RenderedNone:
                 result = None
+            except TemplateSyntaxError as err:
+                raise SandboxTerminalError(
+                    f"SandboxSpec.env[{key!r}] is not a valid Jinja template ({err.message}, line "
+                    f"{err.lineno}). A value that contains {{{{, {{% or {{# is rendered; write a literal "
+                    "one inside {% raw %}...{% endraw %}."
+                ) from None
             if result is None:
                 raise SandboxTerminalError(
-                    f"SandboxSpec.env[{key!r}] is a template that rendered to None, for example "
+                    f"SandboxSpec.env[{key!r}] is a template that produced None, for example "
                     "a connection without a password. Check the template or the value it reads."
                 )
             rendered[key] = str(result) if isinstance(result, (int, float)) else result

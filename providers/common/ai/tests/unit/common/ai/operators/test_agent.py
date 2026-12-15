@@ -516,17 +516,17 @@ class TestAgentOperatorToolsetTemplating:
             "{{ params.customer }}_KEY": "v",
         }
 
+    @staticmethod
+    def _build_operator_in_dag(native, **kwargs):
+        """Build the operator in a Dag, the one place every supported Airflow takes the native flag."""
+        with DAG(dag_id="t", schedule=None, render_template_as_native_obj=native):
+            return AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **kwargs)
+
     @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
     @pytest.mark.parametrize("literal", ["8080", "", "True", "${HOME}/bin"])
     def test_sandbox_spec_env_literals_are_passed_through_unrendered(self, native, literal):
         toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": literal}, block_network=False))
-        op = AgentOperator(
-            task_id="t",
-            prompt="p",
-            llm_conn_id="llm",
-            toolsets=[toolset],
-            render_template_as_native_obj=native,
-        )
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
 
         op.render_template_fields(self.CONTEXT)
 
@@ -534,17 +534,24 @@ class TestAgentOperatorToolsetTemplating:
         assert rendered._effective_spec.env == {"K": literal}
 
     @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    def test_sandbox_spec_env_raw_block_keeps_the_marker_text(self, native):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"K": "{% raw %}{{ x }}{% endraw %}"}, block_network=False),
+        )
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": "{{ x }}"}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
     def test_sandbox_spec_env_template_rendering_a_number_is_passed_as_a_string(self, native):
         toolset = SandboxToolset(
             _NoopBackend(), spec=SandboxSpec(env={"PORT": "{{ params.port }}"}, block_network=False)
         )
-        op = AgentOperator(
-            task_id="t",
-            prompt="p",
-            llm_conn_id="llm",
-            toolsets=[toolset],
-            render_template_as_native_obj=native,
-        )
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
 
         op.render_template_fields({"params": {"port": 8080}})
 
@@ -558,26 +565,65 @@ class TestAgentOperatorToolsetTemplating:
             pytest.param(False, "Bearer {{ params.password }}", id="default-inside-text"),
             pytest.param(True, "{{ params.password }}", id="native-whole-value"),
             pytest.param(True, "{% if false %}x{% endif %}", id="native-nothing-rendered"),
+            pytest.param(True, "{{ 'None' }}", id="native-the-text-None"),
         ],
     )
     def test_sandbox_spec_env_template_rendering_none_is_refused_naming_only_the_key(self, native, template):
         secret = "hunter2-not-a-real-secret"
         toolset = SandboxToolset(
             _NoopBackend(),
-            spec=SandboxSpec(env={"API_TOKEN": template, "OTHER": "{{ params.other }}"}, block_network=False),
+            # OTHER renders first, so its value has been rendered by the time API_TOKEN fails.
+            spec=SandboxSpec(env={"OTHER": "{{ params.other }}", "API_TOKEN": template}, block_network=False),
         )
-        op = AgentOperator(
-            task_id="t",
-            prompt="p",
-            llm_conn_id="llm",
-            toolsets=[toolset],
-            render_template_as_native_obj=native,
-        )
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
 
         with pytest.raises(SandboxTerminalError, match="API_TOKEN") as exc_info:
             op.render_template_fields({"params": {"password": None, "other": secret}})
 
-        assert secret not in str(exc_info.value)
+        message = str(exc_info.value)
+        assert secret not in message
+        assert "params.other" not in message
+        assert template not in message
+
+    def test_sandbox_spec_env_template_with_no_output_is_an_empty_string_on_a_default_dag(self):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"K": "{% if false %}x{% endif %}"}, block_network=False)
+        )
+        op = self._build_operator_in_dag(False, toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": ""}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize(
+        ("template", "expected"),
+        [
+            pytest.param("{{ params.password or '' }}", "", id="or-empty"),
+            pytest.param("{{ params.password | default('', true) }}", "", id="default-true"),
+        ],
+    )
+    def test_sandbox_spec_env_none_can_be_replaced_inside_the_template(self, native, template, expected):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": template}, block_network=False))
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        op.render_template_fields({"params": {"password": None}})
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": expected}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    def test_sandbox_spec_env_template_that_does_not_parse_is_refused_naming_the_key(self, native):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"LEN": "${#arr[@]}"}, block_network=False)
+        )
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
+
+        with pytest.raises(SandboxTerminalError, match="LEN") as exc_info:
+            op.render_template_fields(self.CONTEXT)
+
+        assert "arr" not in str(exc_info.value)
 
     @pytest.mark.parametrize(
         "spec",
@@ -592,8 +638,38 @@ class TestAgentOperatorToolsetTemplating:
     def test_templated_sandbox_inside_a_wrapper_capability_is_refused_when_the_dag_loads(self, spec):
         wrapped = PrefixTools(wrapped=Toolset(SandboxToolset(_NoopBackend(), spec=spec)), prefix="box")
 
-        with pytest.raises(ValueError, match="inside a PrefixTools capability is not rendered"):
+        with pytest.raises(ValueError, match="contributed by a PrefixTools capability is not rendered"):
             AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[wrapped])
+
+    def test_the_load_error_names_the_env_keys_and_never_a_value(self):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"API_TOKEN": "{{ conn.my_api.password }}", "PLAIN": "p4ss"}),
+        )
+        wrapped = PrefixTools(wrapped=Toolset(toolset), prefix="box")
+
+        with pytest.raises(ValueError, match=r"\['API_TOKEN'\]") as exc_info:
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[wrapped])
+
+        assert "PLAIN" not in str(exc_info.value)
+        assert "p4ss" not in str(exc_info.value)
+
+    def test_templated_sandbox_from_a_top_level_custom_capability_is_refused(self):
+        class ContributesToolset(AbstractCapability):
+            def get_toolset(self):
+                return SandboxToolset(
+                    _NoopBackend(), spec=SandboxSpec(env={"K": "{{ params.k }}"}, block_network=False)
+                )
+
+        with pytest.raises(ValueError, match="contributed by a ContributesToolset capability"):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[ContributesToolset()])
+
+    def test_a_capability_whose_get_toolset_fails_does_not_fail_the_dag_load(self):
+        class NeedsWorkerKey(AbstractCapability):
+            def get_toolset(self):
+                raise RuntimeError("only a worker has the key")
+
+        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[NeedsWorkerKey()])
 
     def test_literal_static_sandbox_inside_a_wrapper_capability_is_accepted(self):
         toolset = SandboxToolset(
@@ -3511,7 +3587,7 @@ class TestSandboxCallableSpecRenderToExecute:
         assert spec.block_network is False
         assert spec.env == {"A": "1"}
 
-    def test_a_backend_refusal_fails_the_task_and_provisions_nothing(self):
+    def test_a_backend_refusal_fails_the_task(self):
         backend = _RefusingEnvRecordingBackend()
         op = self._build_op(backend)
         op.render_template_fields({"params": {"offline": False}})
