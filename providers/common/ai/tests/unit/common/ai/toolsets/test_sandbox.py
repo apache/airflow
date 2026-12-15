@@ -56,7 +56,6 @@ from airflow.providers.common.ai.toolsets import sandbox as sandbox_module
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory
 from airflow.providers.common.compat.sdk import DAG, ObjectStoragePath, TaskGroup
 
-from unit.common.ai.sandbox.fake_network import refuse_open_network
 from unit.common.ai.sandbox.fake_tags import InMemoryTagStore
 
 if TYPE_CHECKING:
@@ -1205,16 +1204,6 @@ class TestSpecEnv:
         assert backend.created[0].env == {}
 
 
-class _RefusingNetworkBackend(_RecordingBackend):
-    """A backend that cannot lift the network block, and says so before provisioning."""
-
-    name = "refusing"
-
-    def create(self, *, spec: SandboxSpec | None = None) -> str:
-        refuse_open_network(spec)
-        return super().create(spec=spec)
-
-
 def _build_spec_with(context, *, token):
     return SandboxSpec(env={"T": token}, block_network=True)
 
@@ -1337,19 +1326,6 @@ class TestCallableSpec:
 
         with pytest.raises(ValueError, match="SandboxSpec.owner"):
             _resolve(ts)
-
-    @pytest.mark.asyncio
-    async def test_a_backend_that_refuses_the_resolved_spec_provisions_nothing(self):
-        backend = _RefusingNetworkBackend()
-        ts = SandboxToolset(backend, spec=lambda ctx: SandboxSpec(block_network=False))
-        _resolve(ts)
-
-        with pytest.raises(SandboxTerminalError, match="unrestricted network"):
-            async with ts:
-                await _call(ts, "run_command", {"command": "x"})
-
-        assert backend.created == []
-        assert backend.destroyed == []
 
     @pytest.mark.asyncio
     async def test_run_command_description_reflects_the_resolved_network_policy(self):

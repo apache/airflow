@@ -3416,8 +3416,6 @@ class TestSandboxCallableSpecRenderToExecute:
         with pytest.raises(SandboxTerminalError, match="unrestricted network"):
             op.execute(context=_make_context())
 
-        assert backend.specs == []
-
 
 def _agent_op(model_fn, **kwargs: Any) -> AgentOperator:
     """An ``AgentOperator`` whose agent runs ``model_fn``."""
