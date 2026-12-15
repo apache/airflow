@@ -222,6 +222,68 @@ def find_idle_fork_workflows(workflows_dir: Path) -> frozenset[str]:
     return frozenset(idle)
 
 
+# Fixed text of the empty commit, so that `--fix` and the state comment's commands agree.
+TRIGGER_CI_COMMIT = 'git commit --allow-empty --only -m "Trigger CI"'
+
+
+def check_fork_run(*, fork: str, tracking: str, run: Runner) -> CheckResult:
+    """
+    Whether the fork has a `Tests (AMD)` run for the latest commit of the current branch.
+
+    A push starts no run while the workflow or GitHub Actions is off in the fork, and turning it on
+    later does not start one for that push either, so the commit needs a new push.
+    """
+    head = run(["git", "rev-parse", "HEAD"])
+    pushed = run(["git", "rev-parse", tracking])
+    if not _ok(head) or not _ok(pushed):
+        return CheckResult(9, "fork run", CheckStatus.INFO, "could not read the latest commit of this branch")
+    sha = _out(head)
+    if sha != _out(pushed):
+        return CheckResult(
+            9,
+            "fork run",
+            CheckStatus.INFO,
+            f"your latest commit is not pushed to {tracking}; fork CI starts when you `git push`",
+        )
+    runs = run(
+        [
+            "gh",
+            "api",
+            f"repos/{fork}/actions/workflows/{CI_WORKFLOW_FILE}/runs?head_sha={sha}&per_page=1",
+            "--jq",
+            "(.workflow_runs[0] // {}) | [.status, .conclusion, .html_url] | @tsv",
+        ]
+    )
+    if not _ok(runs):
+        return CheckResult(
+            9,
+            "fork run",
+            CheckStatus.INFO,
+            f"could not list the `Tests (AMD)` runs of {fork}: {(runs.stderr or '').strip() or 'gh api failed'}",
+        )
+    status, conclusion, url = (_out(runs).split("\t") + ["", "", ""])[:3]
+    if not status:
+        return CheckResult(
+            9,
+            "fork run",
+            CheckStatus.FAIL,
+            f"{fork} has no `Tests (AMD)` run for your latest commit {sha[:10]}: a push made while the "
+            "workflow or GitHub Actions was off in the fork starts no run, also after it is turned on; "
+            "fix the checks above, then push a new commit",
+            (TRIGGER_CI_COMMIT, "git push"),
+        )
+    if status != "completed":
+        return CheckResult(
+            9, "fork run", CheckStatus.OK, f"`Tests (AMD)` is {status} in {fork} for {sha[:10]}: {url}"
+        )
+    return CheckResult(
+        9,
+        "fork run",
+        CheckStatus.OK if conclusion == "success" else CheckStatus.INFO,
+        f"`Tests (AMD)` finished `{conclusion}` in {fork} for {sha[:10]}: {url}",
+    )
+
+
 def run_audit(
     *, run: Runner, config: GateConfig, collaborators: frozenset[str], idle_workflows: frozenset[str]
 ) -> list[CheckResult]:
@@ -566,4 +628,13 @@ def run_audit(
     results.append(CheckResult(7, "branch", CheckStatus.INFO, finding))
     if idle_result is not None:
         results.append(idle_result)
+    if (
+        fork_ok
+        and fork is not None
+        and required is True
+        and branch not in ("main", "HEAD", "")
+        and _ok(tracking)
+        and _out(tracking).startswith("origin/")
+    ):
+        results.append(check_fork_run(fork=fork, tracking=_out(tracking), run=run))
     return results
