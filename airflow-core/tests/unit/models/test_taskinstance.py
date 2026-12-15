@@ -54,6 +54,7 @@ from airflow.exceptions import (
     AirflowSkipException,
     NotMapped,
 )
+from airflow.executors.workloads import ExecuteTask
 from airflow.listeners.listener import get_listener_manager
 from airflow.models.asset import (
     AssetActive,
@@ -874,6 +875,114 @@ class TestTaskInstance:
             .execution_options(include_all_attempts=True)
         )
         assert history.try_number == try_number
+
+    @pytest.mark.parametrize("group_default", [False, True])
+    @pytest.mark.parametrize("decorated", [False, True])
+    @pytest.mark.parametrize("use_kwargs", [False, True])
+    def test_mapped_interpreter_defaults(self, dag_maker, session, group_default, decorated, use_kwargs):
+        key = "execute_tasks_new_python_interpreter"
+        defaults = {key: True}
+        with dag_maker(serialized=True, default_args={key: None} if group_default else defaults):
+            with TaskGroup("group", default_args=defaults if group_default else {}):
+
+                def process(item):
+                    return item
+
+                if decorated:
+                    factory = task(process)
+                    mapped = (
+                        factory.expand_kwargs([{"item": 1}]) if use_kwargs else factory.expand(item=[1])
+                    ).operator
+                    inherited = factory.override(task_id="inherit", **{key: None}).expand(item=[1]).operator
+                else:
+                    factory = PythonOperator.partial(task_id="process", python_callable=process)
+                    mapped = (
+                        factory.expand_kwargs([{"op_args": [1]}])
+                        if use_kwargs
+                        else factory.expand(op_args=[[1]])
+                    )
+                    inherited = PythonOperator.partial(
+                        task_id="inherit", python_callable=process, **{key: None}
+                    ).expand(op_args=[[1]])
+                other = BashOperator.partial(task_id="other").expand(bash_command=["true"])
+                assert mapped.execute_tasks_new_python_interpreter is True
+                assert inherited.execute_tasks_new_python_interpreter is None
+                assert key not in other.partial_kwargs
+        dr = dag_maker.create_dagrun(session=session)
+        session.flush()
+        session.expire_all()
+        assert dag_maker.serialized_dag.get_task(mapped.task_id).execute_tasks_new_python_interpreter is True
+        assert {ti.task_id for ti in dr.task_instances} == {mapped.task_id, inherited.task_id, other.task_id}
+        for ti in dr.task_instances:
+            expected = True if ti.task_id == mapped.task_id else None
+            assert ti.execute_tasks_new_python_interpreter is expected
+            ti.task = None
+            assert ExecuteTask.make(ti).execute_tasks_new_python_interpreter is expected
+
+    @pytest.mark.parametrize("decorated", [False, True])
+    def test_iterated_interpreter_default(self, dag_maker, session, decorated):
+        with dag_maker(serialized=True, default_args={"execute_tasks_new_python_interpreter": True}):
+
+            def process(item):
+                return item
+
+            if decorated:
+                task(process).iterate_kwargs([{"item": 1}])
+            else:
+                PythonOperator.partial(task_id="process", python_callable=process).iterate(op_args=[[1]])
+        dr = dag_maker.create_dagrun(session=session)
+        (ti,) = dr.task_instances
+        assert ti.execute_tasks_new_python_interpreter is True
+
+    @pytest.mark.parametrize("decorated", [False, True])
+    @pytest.mark.parametrize("method", ["expand", "iterate"])
+    def test_invalid_mapped_interpreter_default(self, dag_maker, decorated, method):
+        with dag_maker(default_args={"execute_tasks_new_python_interpreter": "True"}):
+
+            def process(item):
+                return item
+
+            factory = (
+                task(process)
+                if decorated
+                else PythonOperator.partial(task_id="process", python_callable=process)
+            )
+            kwargs = {"item": [1]} if decorated else {"op_args": [[1]]}
+            with pytest.raises(ValueError, match="True or None"):
+                getattr(factory, method)(**kwargs)
+
+    @time_machine.travel("2026-10-29 12:00:00+00:00", tick=False)
+    def test_interpreter_requirement_across_attempts(self, dag_maker, session):
+        with dag_maker(serialized=True):
+            task = PythonOperator(
+                task_id="ordinary", python_callable=str, retries=2, execute_tasks_new_python_interpreter=True
+            )
+            PythonOperator.partial(
+                task_id="mapped", python_callable=str, execute_tasks_new_python_interpreter=True
+            ).expand(op_args=[[1], [2]])
+        dr = dag_maker.create_dagrun(session=session)
+        session.flush()
+        session.expire_all()
+        assert len(dr.task_instances) == 3
+        assert all(ti.execute_tasks_new_python_interpreter is True for ti in dr.task_instances)
+        ti = next(ti for ti in dr.task_instances if ti.task_id == task.task_id)
+        ti.task = task
+        ti.try_number = 1
+        ti.state = State.UP_FOR_RETRY
+        ti.start_date = ti.end_date = timezone.utcnow()
+        session.flush()
+        old_id = ti.id
+        successor = ti.prepare_db_for_next_try(session)
+        session.flush()
+        session.expire(successor)
+        assert successor.execute_tasks_new_python_interpreter is True
+        task.execute_tasks_new_python_interpreter = None
+        successor.refresh_from_task(task)
+        assert successor.execute_tasks_new_python_interpreter is None
+        history = session.scalar(
+            select(TaskInstance).where(TaskInstance.id == old_id).execution_options(include_all_attempts=True)
+        )
+        assert history.execute_tasks_new_python_interpreter is True
 
     @time_machine.travel("2026-10-29 12:00:00+00:00", tick=False)
     def test_prepare_next_try_for_retry_stores_deadline_and_starts_empty(self, dag_maker, session):
@@ -3183,6 +3292,7 @@ class TestTaskInstance:
             "operator": "some_custom_operator",
             "custom_operator_name": "some_custom_operator",
             "is_stub": False,
+            "execute_tasks_new_python_interpreter": True,
             "queued_dttm": run_date + datetime.timedelta(hours=1),
             "scheduled_dttm": run_date + datetime.timedelta(hours=1),
             "rendered_map_index": None,

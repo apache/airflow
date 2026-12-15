@@ -1364,7 +1364,12 @@ class TestTaskIdentity:
             monkeypatch.setattr(AwsLambdaExecutor, "supports_task_instance_uuid", False)
             task_identity_workloads[1].ti.try_number = 2
         keys = [TaskInstanceUuid(w.ti.id) if native else w.ti.key for w in task_identity_workloads]
+        supports_interpreter = (
+            "execute_tasks_new_python_interpreter" in type(task_identity_workloads[0]).model_fields
+        )
         for workload in task_identity_workloads:
+            if supports_interpreter:
+                workload.execute_tasks_new_python_interpreter = True
             mock_executor.queue_workload(workload, session=None)
         mock_executor._process_workloads(task_identity_workloads)
         assert mock_executor.running == set(keys)
@@ -1374,6 +1379,8 @@ class TestTaskIdentity:
         ]
         first_key = str(keys[0]) if native else json.dumps(keys[0]._asdict())
         assert payloads[0]["task_key"] == first_key
+        if supports_interpreter:
+            assert json.loads(payloads[0]["command"][-1])["execute_tasks_new_python_interpreter"] is True
         assert payloads[0]["task_key"] != payloads[1]["task_key"]
         mock_executor.get_event_buffer()
         mock_executor.sqs_client.receive_message.return_value = {

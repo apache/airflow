@@ -280,6 +280,22 @@ class TestAssetStateStoreOperations:
 
 
 class TestTaskInstanceOperations:
+    @pytest.mark.parametrize("actual", [None, False, True])
+    def test_required_interpreter(self, task_sdk_client, create_task_instance, session, actual):
+        ti = create_task_instance(state=TaskInstanceState.QUEUED, session=session)
+        ti.execute_tasks_new_python_interpreter = True
+        session.commit()
+        if actual:
+            task_sdk_client.task_instances.start(ti.id, 1, timezone.utcnow(), actual_fresh_interpreter=True)
+        else:
+            with pytest.raises(ServerResponseError) as error:
+                task_sdk_client.task_instances.start(
+                    ti.id, 1, timezone.utcnow(), actual_fresh_interpreter=actual
+                )
+            assert error.value.detail["reason"] == "fresh_interpreter_required"
+        session.refresh(ti)
+        assert ti.state == (TaskInstanceState.RUNNING if actual else TaskInstanceState.QUEUED)
+
     @pytest.mark.parametrize("state", [TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING])
     def test_start_running_elsewhere(self, task_sdk_client, create_task_instance, session, state):
         ti = create_task_instance(state=state, hostname="other-host", pid=1, session=session)
