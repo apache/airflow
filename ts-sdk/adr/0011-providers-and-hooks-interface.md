@@ -33,8 +33,9 @@ Proposed. It records the TypeScript spelling of core ADR-0025.
 3. `defineProviderOperator(meta, OperatorClass)` declares an operator under its Python class path, and returns the
    function a Dag calls to add it as a task. The class extends `BaseOperator` (TS ADR-0012). Without a class, the
    result binds an operator that Python or another SDK implements (core ADR-0026).
-4. The provider runner is a second entry point of `@apache-airflow/ts-sdk`, `airflow-ts-provider-runner`. The Node
-   coordinator starts it, in place of a bundle, for a task that no bundle declares, such as a Python Dag's task.
+4. The provider runner is a second `bin` of `@apache-airflow/ts-sdk`, `airflow-ts-provider-runner`, next to
+   `airflow-ts-pack`. The Node coordinator starts it, in place of a bundle, for a task that no bundle declares, such as
+   a Python Dag's task.
 5. The registry is internal to the runtime.
 
 ## Signature
@@ -205,6 +206,8 @@ dag.task("count_reports", async () => {
 });
 ```
 
+## Provider runner
+
 For Python Dags and other SDKs, the worker image installs the SDK and the provider into one directory, and the
 coordinator's `node_modules_path` names it:
 
@@ -216,6 +219,16 @@ npm install --prefix /opt/airflow/ts @apache-airflow/ts-sdk @apache-airflow/prov
 {"ts": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator",
         "kwargs": {"node_modules_path": "/opt/airflow/ts/node_modules"}}}
 ```
+
+```
+Node coordinator     no bundle declares the task
+  node_modules/.bin/airflow-ts-provider-runner
+    import the entry of each package with an "airflow" field   registerProvider() fills the registry
+    look up TIRunContext.provider_operator's class path         import() loads only that operator's module
+    new OperatorClass(), then run it as TS ADR-0012 describes
+```
+
+The provider imports `@apache-airflow/ts-sdk` from the same `node_modules`, so it shares the runner's copy of the SDK.
 
 ## Consequences
 

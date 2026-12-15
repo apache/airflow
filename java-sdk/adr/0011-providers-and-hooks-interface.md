@@ -35,6 +35,8 @@ Proposed. It records the Java spelling of core ADR-0025.
 4. A provider jar carries `META-INF/airflow/provider.json`. The registry reads it from the bundle's jars and from each
    directory under `java_providers_path`, which gets its own `URLClassLoader`. It loads a class by name on first use.
    A hook class has a public `(Client, String connId)` constructor, so the registry can build it.
+5. The provider runner is a second main class of the SDK jar, `org.apache.airflow.sdk.execution.ProviderRunner`. The
+   Java coordinator starts it, in place of a bundle, for a task that no bundle declares, such as a Python Dag's task.
 
 ## Signature
 
@@ -211,12 +213,22 @@ public class S3ReportInterface {
 }
 ```
 
-For Python Dags and other SDKs, the worker image puts the provider jars in their own directory under
-`java_providers_path`, next to the SDK:
+## Provider runner
+
+For Python Dags and other SDKs, the worker image puts the SDK jars in `sdk/` and each provider's jars in their own
+directory under `java_providers_path`:
 
 ```
 /opt/airflow/java-providers/sdk/...
 /opt/airflow/java-providers/java-amazon/airflow-provider-java-amazon-<version>.jar
+```
+
+```
+Java coordinator    no bundle declares the task
+  java -cp '<java_providers_path>/sdk/*' org.apache.airflow.sdk.execution.ProviderRunner
+    read META-INF/airflow/provider.json of each directory      one URLClassLoader each, no class initialized
+    load TIRunContext.provider_operator's class path            from its provider's class loader
+    build it, set its @Param fields, then run it as Java ADR-0012 describes
 ```
 
 ## Consequences

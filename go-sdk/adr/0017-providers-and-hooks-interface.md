@@ -103,6 +103,10 @@ type Registration struct {
 
 // Register adds a provider. Call it from the provider package's init().
 func Register(r Registration)
+
+// Serve is the main of a provider executable. With --airflow-metadata it prints the registrations and exits.
+// Otherwise it runs the task the provider runner started it for, as a bundle executable does.
+func Serve()
 ```
 
 Internal to the runtime, in `internal/providers`:
@@ -240,12 +244,23 @@ func main() {
 }
 ```
 
-For Python Dags and other SDKs, the worker image holds the runner and one directory per provider under
-`go_providers_path`:
+## Provider runner
+
+`airflow-provider-runner` is a command of the Go SDK, built from `cmd/airflow-provider-runner`. A provider executable
+is a `main` package that blank-imports the provider and calls `provider.Serve()`. For Python Dags and other SDKs, the
+worker image holds the runner and one directory per provider under `go_providers_path`:
 
 ```
 /opt/airflow/go-providers/airflow-provider-runner
 /opt/airflow/go-providers/go-amazon/airflow-provider-go-amazon
+```
+
+```
+Go coordinator      no bundle declares the task
+  <go_providers_path>/airflow-provider-runner
+    run each provider executable with --airflow-metadata     it prints its class paths, no factory runs
+    start the one that registers TIRunContext.provider_operator's class path
+      provider.Serve()                                       runs the operator as Go ADR 18 describes
 ```
 
 ## Consequences

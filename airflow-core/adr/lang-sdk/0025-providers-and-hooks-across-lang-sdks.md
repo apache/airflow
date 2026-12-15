@@ -94,10 +94,24 @@ Python providers used from a Lang SDK Dag. ADR-0027 defines the operator interfa
    Listing a provider loads no client or library code. A lookup loads the entry on first use. A lookup that matches
    nothing fails the task with an error naming the package and where to install it.
 
-7. **Provider packages are optional.** An SDK's core package depends on no provider. A provider depends on the SDK
+7. **Each SDK ships a provider runner, a second entry point next to the Dag bundle.** A task from a Python Dag, or
+   from another SDK's Dag, that uses a Lang SDK provider operator has no bundle in the implementing SDK. For a task
+   that no bundle declares, the coordinator starts the provider runner in place of a bundle:
+
+   ```
+   Python Dag        S3ListOperator(...)            the Python wrapper writes the class path and arguments
+   worker            coordinator of the implementing SDK, no bundle declares the task
+     provider runner   lists the providers path     loads no provider code
+                       looks up the class path      loads only that operator
+                       builds the operator from TIRunContext.provider_operator and runs it (ADR-0027)
+   ```
+
+   The per-SDK ADRs show how each runner is shipped and started.
+
+8. **Provider packages are optional.** An SDK's core package depends on no provider. A provider depends on the SDK
    as a peer, so the runtime and its providers share one copy of the SDK.
 
-8. **Users install a provider where its tasks run.**
+9. **Users install a provider where its tasks run.**
 
    | Used from | Install |
    |---|---|
@@ -110,7 +124,7 @@ Each SDK ran a local check with a fake `amazon` provider and no cloud services:
 
 | | Linked into the Dag's artifact | Coordinator providers path |
 |---|---|---|
-| TypeScript | An entry module that calls `registerProvider()` survives esbuild bundling, and its `import()` entries stay lazy | For a task that no bundle declares, the Node coordinator starts the provider runner, a second entry point shipped in `@apache-airflow/ts-sdk`, in place of a bundle. It imports the entry of each package in `node_modules_path` whose `package.json` has an `airflow` field. The provider's import of `@apache-airflow/ts-sdk` resolves to the runner's copy |
+| TypeScript | An entry module that calls `registerProvider()` survives esbuild bundling, and its `import()` entries stay lazy | The provider runner imports the entry of each package in `node_modules_path` whose `package.json` has an `airflow` field. The provider's import of `@apache-airflow/ts-sdk` resolves to the runner's copy |
 | Go | Blank imports fill the registry in `init()`, and the hook factory runs only on lookup | Each provider executable prints its registrations when run with `--airflow-metadata`, so the coordinator learns which executable has which operator without starting a task. No factory runs |
 | Java | `META-INF/airflow/provider.json` is read from every jar on the classpath | The same resource is read through a `URLClassLoader` per provider directory. Neither the resource read nor `ServiceLoader.stream()` initializes provider classes |
 
