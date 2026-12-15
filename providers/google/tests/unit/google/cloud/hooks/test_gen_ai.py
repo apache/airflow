@@ -140,6 +140,12 @@ def assert_warning(msg: str, warnings):
             TEST_UNIVERSE_DOMAIN, "global", f"https://aiplatform.{TEST_UNIVERSE_DOMAIN}/", id="global"
         ),
         pytest.param(
+            TEST_UNIVERSE_DOMAIN,
+            "us",
+            f"https://aiplatform.us.rep.{TEST_UNIVERSE_DOMAIN}/",
+            id="multi-regional",
+        ),
+        pytest.param(
             TEST_UNIVERSE_DOMAIN, None, f"https://aiplatform.{TEST_UNIVERSE_DOMAIN}/", id="no-location"
         ),
     ],

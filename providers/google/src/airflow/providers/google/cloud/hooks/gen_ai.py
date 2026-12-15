@@ -67,6 +67,10 @@ class BatchJobStatus(enum.Enum):
     EXPIRED = "JOB_STATE_EXPIRED"
 
 
+# Multi-regional locations ``google-genai`` serves from ``aiplatform.<location>.rep.<domain>``.
+_MULTI_REGIONAL_LOCATIONS = frozenset({"us", "eu"})
+
+
 def get_vertex_ai_http_options(location: str | None) -> HttpOptions | None:
     """
     Return the ``HttpOptions`` that point ``google-genai`` at Vertex AI in the configured universe.
@@ -82,6 +86,8 @@ def get_vertex_ai_http_options(location: str | None) -> HttpOptions | None:
     universe_domain = os.environ["GOOGLE_CLOUD_UNIVERSE_DOMAIN"]
     if not location or location == "global":
         return HttpOptions(base_url=f"https://aiplatform.{universe_domain}/")
+    if location in _MULTI_REGIONAL_LOCATIONS:
+        return HttpOptions(base_url=f"https://aiplatform.{location}.rep.{universe_domain}/")
     return HttpOptions(base_url=f"https://{location}-aiplatform.{universe_domain}/")
 
 
