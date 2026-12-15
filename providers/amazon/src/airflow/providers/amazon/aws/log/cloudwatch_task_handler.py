@@ -329,12 +329,21 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
     def _list_task_log_stream_names(self, relative_path: str, ti: RuntimeTI, job_id: int | None) -> list[str]:
         """
-        List a task log's streams, reusing a listing for a minute while its state and triggerer job stay.
+        List a task log's streams, reusing a listing for a minute while its state, job and queued time stay.
 
         A new trigger stream comes with a new state or triggerer job, as the current job's stream is read
-        live while the task is deferred. The minute covers a stream whose first upload comes late.
+        live while the task is deferred. A task that defers again goes back through the same states, but
+        the scheduler queues it again after each deferral, so the queued time keeps a listing from an
+        earlier deferral from being reused, even when no read saw the task deferred in between. The
+        minute covers a stream whose first upload comes late.
         """
-        key = (relative_path, getattr(ti, "try_number", None), getattr(ti, "state", None), job_id)
+        key = (
+            relative_path,
+            getattr(ti, "try_number", None),
+            getattr(ti, "queued_dttm", None),
+            getattr(ti, "state", None),
+            job_id,
+        )
         with self._stream_names_lock:
             cached = self._stream_names.get(key)
         if cached and time.monotonic() - cached[0] < _STREAM_NAMES_TTL:
