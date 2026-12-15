@@ -60,7 +60,7 @@ except ImportError:
 
 XCOM_LOGICAL_DATE_ISO = "trigger_logical_date_iso"
 XCOM_RUN_ID = "trigger_run_id"
-_DAG_RUN_NOT_FOUND = "not_found"
+_DAG_RUN_NOT_FOUND = "NOT_FOUND"
 
 
 if TYPE_CHECKING:
@@ -79,10 +79,6 @@ class DagIsPaused(AirflowException):
 
     def __str__(self) -> str:
         return f"Dag {self.dag_id} is paused"
-
-
-class _TriggeredDagRunFailed(AirflowException):
-    """Raise when the triggered Dag run ends in one of the failed states."""
 
 
 class TriggerDagRunLink(BaseOperatorLink):
@@ -167,11 +163,12 @@ class TriggerDagRunOperator(ResumableJobMixin, BaseOperator):
         and existing OpenLineage-related settings in the conf will not be overwritten. The injection process
         is safeguarded against exceptions - if any error occurs during metadata injection, it is gracefully
         handled and the conf remains unchanged - so it's safe to use. Default is ``True``
-    :param durable: If True (default), store the triggered run ID in the task state store so that a
-        retry reconnects to that Dag run instead of triggering a new one. A retry whose stored run is
-        still running waits on it, and one whose run reached an allowed state succeeds. With
-        ``wait_for_completion=True``, a retry whose run reached a failed state triggers a new run.
-        Clearing the task discards the stored ID. Requires Airflow 3.3+.
+    :param durable: If True (default), store the triggered run ID in the task state store before the
+        trigger, so that a retry reconnects to that Dag run instead of triggering a new one. With
+        ``wait_for_completion=True``, the retry waits on a run that is still going, succeeds if the
+        run reached an allowed state, and triggers a new run if it reached a failed state. Without it,
+        the retry succeeds as soon as the run exists. Set to ``False`` to trigger a new run on every
+        try. Needs Airflow 3.3 or later; on earlier versions it has no effect.
     """
 
     template_fields: Sequence[str] = (
@@ -328,8 +325,8 @@ class TriggerDagRunOperator(ResumableJobMixin, BaseOperator):
         run existed, trigger that same ID.
         """
         decision = self.get_resume_decision(context)
-        stored_run_id = decision.external_id if isinstance(decision.external_id, str) else None
-        if stored_run_id and decision.action in ("reconnect", "already_succeeded"):
+        stored_run_id = cast("str | None", decision.external_id)
+        if decision.action in ("reconnect", "already_succeeded"):
             self.trigger_run_id = stored_run_id
             context["ti"].xcom_push(key=XCOM_RUN_ID, value=stored_run_id)
             self._push_dag_run_link(context, stored_run_id)
@@ -339,6 +336,7 @@ class TriggerDagRunOperator(ResumableJobMixin, BaseOperator):
         if stored_run_id and not self._dag_run_exists(stored_run_id, context):
             self.log.info("Dag run %s was stored but never created, triggering it now", stored_run_id)
             self.trigger_run_id = stored_run_id
+            return False
         self.persist_job_id(context, self.trigger_run_id)
         return False
 
@@ -376,14 +374,19 @@ class TriggerDagRunOperator(ResumableJobMixin, BaseOperator):
                 ),
                 method_name="execute_complete",
             )
+        finished_states = self.allowed_states + self.failed_states
         while True:
+            self.log.info(
+                "Waiting for %s on %s to become allowed state %s ...",
+                self.trigger_dag_id,
+                run_id,
+                self.allowed_states,
+            )
             time.sleep(self.poke_interval)
             state = context["ti"].get_dagrun_state(dag_id=self.trigger_dag_id, run_id=run_id)
-            if state in self.failed_states:
-                raise _TriggeredDagRunFailed(f"{self.trigger_dag_id} failed with failed state {state}")
-            if state in self.allowed_states:
-                self.log.info("%s finished with allowed state %s", self.trigger_dag_id, state)
-                return
+            if state in finished_states:
+                break
+        self._trigger_dag_run_af_3_execute_complete(event_data={"run_ids": [run_id], run_id: state})
 
     def get_job_result(self, external_id: JsonValue, context: Context) -> None:
         return None

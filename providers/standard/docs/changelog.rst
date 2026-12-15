@@ -35,6 +35,14 @@
 Changelog
 ---------
 
+.. note::
+
+    ``TriggerDagRunOperator`` supports durable execution and ``durable`` defaults to ``True``. A retry
+    now reconnects to the Dag run the previous try triggered instead of triggering a new one. Pass
+    ``durable=False`` to keep the old behaviour. Reconnecting needs Airflow 3.3 or later. On Airflow 3.3
+    and 3.4 most clears keep the stored run id, so a cleared task whose run already succeeded returns
+    without triggering a new one.
+
 1.22.1
 ......
 

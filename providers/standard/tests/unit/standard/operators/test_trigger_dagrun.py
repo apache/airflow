@@ -34,7 +34,6 @@ from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred, 
 from airflow.providers.standard.operators.trigger_dagrun import (
     TriggerDagRunLink,
     TriggerDagRunOperator,
-    _TriggeredDagRunFailed,
 )
 from airflow.providers.standard.triggers.external_task import DagStateTrigger
 from airflow.utils.session import create_session
@@ -45,6 +44,7 @@ from tests_common.test_utils.db import parse_and_sync_to_db
 from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_0_PLUS,
     AIRFLOW_V_3_2_PLUS,
+    AIRFLOW_V_3_3_PLUS,
 )
 
 if AIRFLOW_V_3_0_PLUS:
@@ -655,7 +655,7 @@ class _FakeTaskStateStore(dict):
         self[key] = value
 
 
-@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Durable execution needs the Airflow 3 task state store")
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Durable execution needs Airflow 3.3+")
 class TestDagRunOperatorDurable:
     STORED_RUN_ID = "manual__stored"
 
@@ -707,7 +707,7 @@ class TestDagRunOperatorDurable:
     def test_retry_fails_when_reconnected_run_fails(self):
         context, _, _ = self._context(self.STORED_RUN_ID, states=[DagRunState.RUNNING, DagRunState.FAILED])
 
-        with pytest.raises(_TriggeredDagRunFailed, match="failed with failed state failed"):
+        with pytest.raises(AirflowException, match="failed with failed states"):
             self._operator(wait_for_completion=True).execute(context=context)
 
     def test_retry_defers_on_running_run_when_deferrable(self):
@@ -776,7 +776,7 @@ class TestDagRunOperatorDurable:
         assert store == {"trigger_run_id": self.STORED_RUN_ID}
         ti.get_dr_count.assert_not_called()
 
-    def test_no_task_state_store_triggers_as_before(self):
+    def test_no_task_state_store_triggers_new_run(self):
         with pytest.raises(DagRunTriggerException):
             self._operator().execute(context={"ti": mock.MagicMock(spec=RuntimeTaskInstance)})
 
