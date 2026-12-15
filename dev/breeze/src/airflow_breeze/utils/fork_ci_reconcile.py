@@ -242,6 +242,9 @@ JOB_STATUSES_PER_HOUR = 240
 # of GitHub's limit of 80 content-creating requests a minute.
 MAX_JOB_STATUS_BUDGET_INTERVAL = timedelta(minutes=10)
 MONITOR_WORKFLOW_FILE = "fork-ci-monitor.yml"
+# A gated run of a contributor whose runs need approval has two attempts: the one held for approval,
+# and the approved one. Runs re-run beyond that are kept, which bounds the attempts read per run.
+MAX_GATED_RUN_ATTEMPTS = 2
 # Enough to find the previous started scheduled run behind those waiting in the concurrency group.
 MONITOR_RUNS_READ = 10
 NOT_STARTED_RUN_STATUSES = frozenset({"queued", "waiting", "pending", "requested"})
@@ -2830,7 +2833,9 @@ class BypassFinder:
         A commit that changes workflows could do project CI work under the gate's name within its
         time limit, so its runs are kept as evidence, as are runs whose change set is too large
         to check. The jobs read are those of the latest attempt, and deleting a run deletes every
-        attempt, so a re-run is kept: an earlier attempt may have run project CI.
+        attempt, so a re-run is kept when an earlier attempt may have run project CI. One whose
+        earlier attempts only waited for approval ran nothing before: approving a contributor's
+        held run re-runs it as a new attempt.
         """
         if not pr.head_repo:
             return []
@@ -2840,14 +2845,29 @@ class BypassFinder:
             if run.workflow_file == CI_WORKFLOW_FILE
             and run.event == "pull_request"
             and run.status == "completed"
-            and run.run_attempt == 1
+            and run.run_attempt <= MAX_GATED_RUN_ATTEMPTS
             and not self._did_run_project_ci(run)
             and (
                 is_gated_skip_run(self._get_jobs(run), self._now)
                 or is_cancelled_gate_run(self._get_jobs(run), self._now)
             )
+            and self._earlier_attempts_awaited_approval(run)
             and self._commit_changes_workflows(run, pr.base_ref) is False
         ]
+
+    def _earlier_attempts_awaited_approval(self, run: WorkflowRun) -> bool:
+        """Whether every attempt before the latest one ended waiting for approval, so it ran no jobs."""
+        for attempt in range(1, run.run_attempt):
+            try:
+                conclusion = self._client.rest_get(
+                    f"repos/{self._repo}/actions/runs/{run.id}/attempts/{attempt}"
+                ).get("conclusion")
+            except GitHubError as e:
+                console_print(f"[warning]Run {run.id} is kept: attempt {attempt} cannot be read: {e}[/]")
+                return False
+            if conclusion != "action_required":
+                return False
+        return True
 
     def _commit_changes_workflows(self, run: WorkflowRun, base_ref: str) -> bool | None:
         """Whether the run's commit changes workflows against the base; None when not knowable."""

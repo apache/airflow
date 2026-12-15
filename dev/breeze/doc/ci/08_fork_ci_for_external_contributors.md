@@ -1310,13 +1310,17 @@ other job was skipped. A run in which anything else happened, including a run th
 counts as project CI work, is kept, and so is a run whose commit changes `.github/workflows/` or
 whose change set is too large to check: such a commit could do project CI work under the gate's
 name within its time limit, and its run is the evidence. A re-run is kept too: deleting a run
-deletes every attempt, and an earlier attempt may have run project CI. Nothing is deleted for a
-pull request in the `gate_bypassed` state. A dry run only reports the deletions.
+deletes every attempt, and an earlier attempt may have run project CI. The exception is a run of a
+contributor whose workflow runs need approval: its first attempt ends as `action_required` without
+running a job, and approving it re-runs it as a second attempt. A second attempt whose first one
+ended that way is deleted under the same conditions; the reconciler reads the first attempt to tell,
+and keeps the run when it cannot, or when the run was re-run again. Nothing is deleted for a pull
+request in the `gate_bypassed` state. A dry run only reports the deletions.
 
 A push soon after opening a pull request cancels its first run, often while the gate is still
 deciding, and the run that replaces it is the one left to fork CI. The cancelled run lists its
 jobs as cancelled checks next to the fork's green result, so it is deleted too, under the same
-conditions: completed, first attempt, its commit does not change `.github/workflows/`, and no job
+conditions: completed, first attempt or one approved after waiting, its commit does not change `.github/workflows/`, and no job
 did project CI work by the tampering check's rules. Of its jobs only the gate and the jobs that
 also run in a gated run started, none failed, and at least one was cancelled.
 
