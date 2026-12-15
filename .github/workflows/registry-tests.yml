@@ -26,6 +26,10 @@ on:  # yamllint disable-line rule:truthy
       - 'providers/*/provider.yaml'
       - 'providers/*/*/provider.yaml'
       - '.github/workflows/registry-tests.yml'
+      # test_derive_wave_providers.py pins NON_PROVIDER_TOKENS to the copies in
+      # these two files, so a PR touching only them still has to run the guard.
+      - '.github/workflows/publish-docs-to-s3.yml'
+      - 'dev/breeze/src/airflow_breeze/global_constants.py'
   push:
     branches: [main]
     paths:
@@ -41,16 +45,27 @@ concurrency:
 jobs:
   registry-tests:
     name: "Registry extraction tests"
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Runs the pull request's code, so it takes RunsOn as selective checks would: for pull requests
+    # from apache/airflow branches, not from forks (see "Runners" in dev/breeze/doc/ci/05_workflows.md).
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') &&
+      !contains(github.event.pull_request.labels.*.name, 'non committer build') &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+    # ubuntu-slim, used for fork pull requests, is single-core, so the uv sync plus the suite need
+    # more headroom than the 5 minutes that suffice on a 2-core runner.
+    timeout-minutes: 10
     steps:
       - name: "Checkout repository"
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
       - name: "Install uv"
-        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39  # v8.2.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           python-version: "3.12"
 

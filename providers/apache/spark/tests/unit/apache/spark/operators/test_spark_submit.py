@@ -28,8 +28,10 @@ import pytest
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import DagRun, TaskInstance
 from airflow.models.dag import DAG
-from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
-from airflow.utils import timezone
+from airflow.providers.apache.spark.operators.spark_submit import (
+    SparkSubmitOperator,
+)
+from airflow.providers.common.compat.sdk import timezone
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.dag import sync_dag_to_db
@@ -335,7 +337,7 @@ class TestSparkSubmitOperator:
             "spark.openlineage.transport.timeoutInMillis": "5050000",
             "spark.openlineage.transport.compression": "gzip",
             "spark.openlineage.transport.auth.type": "api_key",
-            "spark.openlineage.transport.auth.apiKey": "Bearer 12345",
+            "spark.openlineage.transport.auth.apiKey": "12345",
             "spark.openlineage.transport.headers.X-OpenLineage-Custom-Header": "airflow",
         }
 
@@ -410,7 +412,7 @@ class TestSparkSubmitOperator:
             "spark.openlineage.transport.transports.test1.endpoint": "api/v2/lineage",
             "spark.openlineage.transport.transports.test1.timeoutInMillis": "5050000",
             "spark.openlineage.transport.transports.test1.auth.type": "api_key",
-            "spark.openlineage.transport.transports.test1.auth.apiKey": "Bearer 12345",
+            "spark.openlineage.transport.transports.test1.auth.apiKey": "12345",
             "spark.openlineage.transport.transports.test1.compression": "gzip",
             "spark.openlineage.transport.transports.test1.headers.X-OpenLineage-Custom-Header": "airflow",
             "spark.openlineage.transport.transports.test2.type": "http",
@@ -598,7 +600,14 @@ class TestSparkSubmitOperatorResumable:
             operator = self._make_operator(reconnect_on_retry=False)
         assert len(w) == 1
         assert issubclass(w[0].category, AirflowProviderDeprecationWarning)
-        assert "reconnect_on_retry" in str(w[0].message)
+        assert str(w[0].message) == (
+            "`reconnect_on_retry` is deprecated and will be removed once this provider's "
+            "minimum supported Airflow version reaches 3.3. Use `durable` instead."
+        )
+        assert operator.durable is False
+
+    def test_default_args_durable_reaches_operator(self):
+        operator = self._make_operator(default_args={"durable": False})
         assert operator.durable is False
 
     def test_durable_false_submits_fresh_and_polls(self):
@@ -819,7 +828,10 @@ class TestSparkSubmitOperatorResumable:
         hook._conf = {"spark.yarn.submit.waitAppCompletion": "true"}
         operator._hook = hook
 
-        with pytest.raises(ValueError, match="waitAppCompletion=true"):
+        with pytest.raises(
+            ValueError,
+            match=r"spark\.yarn\.submit\.waitAppCompletion=true cannot be set for cluster mode as it conflicts with the need",
+        ):
             operator.submit_job(context={})
 
     def test_yarn_poll_tolerates_transient_resourcemanager_failures(self):
@@ -913,6 +925,16 @@ class TestSparkSubmitOperatorK8sTracking:
         hook._conf = {}
         return hook
 
+    def test_get_hook_passes_kubernetes_driver_container_name(self):
+        operator = self._make_operator(kubernetes_driver_container_name="custom-driver")
+
+        hook = operator._get_hook()
+
+        assert hook.kubernetes_driver_container_name == "custom-driver"
+
+    def test_kubernetes_driver_container_name_is_templatable(self):
+        assert "kubernetes_driver_container_name" in SparkSubmitOperator.template_fields
+
     def test_execute_calls_submit_then_poll_when_flag_set(self):
         operator = self._make_operator(track_driver_via_k8s_api=True)
         hook = self._make_k8s_hook()
@@ -942,7 +964,7 @@ class TestSparkSubmitOperatorK8sTracking:
     def test_k8s_submit_job_returns_encoded_external_id(self):
         operator = self._make_operator(track_driver_via_k8s_api=True)
         hook = self._make_k8s_hook()
-        hook._kubernetes_driver_pod = "spark-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-abc-driver"
         hook._connection = {"namespace": "mynamespace"}
         operator._hook = hook
 
@@ -955,7 +977,7 @@ class TestSparkSubmitOperatorK8sTracking:
     def test_k8s_submit_job_raises_when_pod_name_missing(self):
         operator = self._make_operator(track_driver_via_k8s_api=True)
         hook = self._make_k8s_hook()
-        hook._kubernetes_driver_pod = None
+        hook._kubernetes_driver_pod_name = None
         hook._connection = {"namespace": "mynamespace"}
         operator._hook = hook
 
@@ -1036,7 +1058,7 @@ class TestSparkSubmitOperatorK8sTracking:
 
         operator.poll_until_complete("mynamespace:spark-abc-driver", {})
 
-        assert hook._kubernetes_driver_pod == "spark-abc-driver"
+        assert hook._kubernetes_driver_pod_name == "spark-abc-driver"
         hook._poll_k8s_driver_via_api.assert_called_once()
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="task_state_store requires Airflow 3.3+")
@@ -1089,7 +1111,7 @@ class TestSparkSubmitOperatorK8sTracking:
         """execute() with durable=True stores the pod ID in task_store before polling."""
         operator = self._make_operator(track_driver_via_k8s_api=True, durable=True)
         hook = self._make_k8s_hook()
-        hook._kubernetes_driver_pod = "spark-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-abc-driver"
         hook._connection = {"namespace": "mynamespace"}
         operator._hook = hook
         task_store = FakeTaskStateStore()
@@ -1112,7 +1134,7 @@ class TestSparkSubmitOperatorK8sTracking:
         """execute() with durable=False does not write spark_job_id to task_store."""
         operator = self._make_operator(track_driver_via_k8s_api=True, durable=False)
         hook = self._make_k8s_hook()
-        hook._kubernetes_driver_pod = "spark-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-abc-driver"
         hook._connection = {"namespace": "mynamespace"}
         operator._hook = hook
         task_store = FakeTaskStateStore()

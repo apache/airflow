@@ -17,20 +17,25 @@
  * under the License.
  */
 import { FilterBar } from "src/components/FilterBar";
-import { SearchParamsKeys } from "src/constants/searchParams";
-import { useFiltersHandler, type FilterableSearchParamsKeys } from "src/utils";
 
-const searchParamKeys: Array<FilterableSearchParamsKeys> = [
-  SearchParamsKeys.STATE,
-  SearchParamsKeys.RUN_TYPE,
-  SearchParamsKeys.TRIGGERING_USER_NAME_PATTERN,
-  SearchParamsKeys.RUN_AFTER_RANGE,
-];
+import { GANTT_DATE_FILTER_KEYS, GRID_FILTER_KEYS } from "src/constants/persistentSearchParams";
+import { useFiltersHandler } from "src/utils";
 
-export const GridFilters = () => {
+type Props = {
+  readonly showGanttDateFilters?: boolean;
+};
+
+export const GridFilters = ({ showGanttDateFilters = false }: Props) => {
+  const searchParamKeys = [...GRID_FILTER_KEYS, ...(showGanttDateFilters ? GANTT_DATE_FILTER_KEYS : [])];
+
   const { filterConfigs, handleFiltersChange, initialValues } = useFiltersHandler(searchParamKeys);
 
   return (
-    <FilterBar configs={filterConfigs} initialValues={initialValues} onFiltersChange={handleFiltersChange} />
+    <FilterBar
+      configs={filterConfigs}
+      initialValues={initialValues}
+      onFiltersChange={handleFiltersChange}
+      showPresetFilters={false}
+    />
   );
 };

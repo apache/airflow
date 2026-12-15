@@ -34,12 +34,12 @@ from typing import TYPE_CHECKING, Any
 
 from airflow.models import BaseOperator
 from airflow.models.dag import DAG
-from airflow.models.variable import Variable
 from airflow.providers.common.compat.sdk import (
     AirflowNotFoundException,
     AirflowSkipException,
 )
 from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import Variable
 from airflow.sdk.execution_time.context import context_to_airflow_vars
 
 try:
@@ -140,7 +140,7 @@ class CmdOperator(BaseOperator):
 
     template_fields: Sequence[str] = ("command", "env", "cwd")
     template_fields_renderers = {"command": "bash", "env": "json"}
-    template_ext: Sequence[str] = ".bat"
+    template_ext: Sequence[str] = (".bat",)
 
     subprocess: Popen | None = None
 
@@ -311,7 +311,7 @@ with DAG(
         def connection():
             try:
                 conn = BaseHook.get_connection("integration_test")
-                print(f"Got connection {conn}")
+                print(f"Got connection {conn.conn_id}")
             except AirflowNotFoundException:
                 print("Connection 'integration_test' not found... but also OK.")
 

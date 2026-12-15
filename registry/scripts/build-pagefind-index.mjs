@@ -20,6 +20,8 @@
 import fs from 'fs';
 import * as pagefind from "pagefind";
 
+import { collectExternalServices, filterServicesForSearchText } from '../src/_data/providerExternalServices.js';
+
 async function buildPagefindIndex() {
   console.log('Building PageFind index with custom records...');
 
@@ -40,16 +42,34 @@ async function buildPagefindIndex() {
   let modulesAdded = 0;
 
   for (const provider of providers.providers) {
+    const integrations = (provider.categories || [])
+      .map((category) => category.name)
+      .filter(Boolean)
+      .join(' ');
+    const externalServicesList = collectExternalServices(provider);
+    // Colliding names (e.g. "AWS Bedrock") are dropped here only -- pagefind's
+    // length-normalised BM25 would otherwise let a mention in Common AI's much
+    // shorter record outrank the provider that actually implements it.
+    const searchTextServices = filterServicesForSearchText(externalServicesList, provider, providers.providers);
+    const externalServices = searchTextServices.join(' ');
+
     await index.addCustomRecord({
       url: `/providers/${provider.id}/${provider.version}/`,
-      content: `${provider.name} ${provider.description}`,
+      // The id is indexed on its own, not as part of the distribution name:
+      // the `apache-airflow-providers-` prefix is shared by every provider and
+      // would make 'apache' or 'airflow' match all of them.
+      content: `${provider.name} ${provider.id} ${provider.description} ${integrations} ${externalServices}`,
       language: 'en',
       meta: {
         type: 'provider',
         name: provider.name,
         description: provider.description,
         providerId: provider.id,
-        providerName: provider.name
+        providerName: provider.name,
+        // Comma-joined so search.js can tell a query apart from a plain
+        // description/category match and badge the specific service it hit
+        // (e.g. "anthropic" surfaces the provider *and* which service matched).
+        externalServices: externalServicesList.join(',')
       },
       filters: {
         type: ['provider']
@@ -64,7 +84,12 @@ async function buildPagefindIndex() {
       ? `/providers/${module.provider_id}/${version}/#${module.id}`
       : `/providers/${module.provider_id}/#${module.id}`;
 
-    const content = `${module.name} ${module.name} ${module.name} ${module.short_description} ${module.provider_name} ${module.import_path}`;
+    // Lets "durable" and "deferrable" find these modules; the flags are not in their name or description.
+    const capabilityText = [
+      module.supports_durable_execution ? 'durable execution' : '',
+      module.supports_deferrable ? 'deferrable' : ''
+    ].join(' ');
+    const content = `${module.name} ${module.name} ${module.name} ${module.short_description} ${module.provider_name} ${module.import_path} ${capabilityText}`;
 
     await index.addCustomRecord({
       url: url,
@@ -90,6 +115,21 @@ async function buildPagefindIndex() {
     modulesAdded++;
   }
 
+  await index.addCustomRecord({
+    url: '/durable/',
+    // Repeated like module names above, so the page stays near the top when hundreds of modules also match "deferrable".
+    content: 'Durable Execution Durable Execution Durable Execution durable durable deferrable deferrable deferrable operators sensors decorators reconnect to their job on retry',
+    language: 'en',
+    meta: {
+      type: 'page',
+      name: 'Durable Execution',
+      description: 'Operators across all providers that reconnect to their job on retry or defer to the Triggerer'
+    },
+    filters: {
+      type: ['page']
+    }
+  });
+
   await index.writeFiles({
     outputPath: './_site/pagefind'
   });
@@ -99,9 +139,10 @@ async function buildPagefindIndex() {
   // clean up once complete
   await pagefind.close();
 
-  console.log(`✓ Built PageFind index with ${providersAdded + modulesAdded} custom records`);
+  console.log(`✓ Built PageFind index with ${providersAdded + modulesAdded + 1} custom records`);
   console.log(`  - ${providersAdded} providers`);
   console.log(`  - ${modulesAdded} modules`);
+  console.log('  - 1 page');
 }
 
 buildPagefindIndex().catch(err => { console.error(err); process.exit(1); });

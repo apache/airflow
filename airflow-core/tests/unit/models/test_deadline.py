@@ -17,34 +17,41 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest import mock
 
 import pytest
 import time_machine
 from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
 
-from airflow.api_fastapi.core_api.datamodels.dag_run import DAGRunResponse
+from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
 from airflow.models import DagRun
-from airflow.models.deadline import Deadline, _fetch_from_db
+from airflow.models.deadline import Deadline, ReferenceModels
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import timezone
 from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
 from airflow.sdk.definitions.deadline import (
+    DAGRUN_CREATED_TIMING,
+    DAGRUN_EXECUTION_STARTED_TIMING,
+    DAGRUN_QUEUED_TIMING,
     AverageRuntimeDeadline,
     BaseDeadlineReference,
+    DagRunExecutionStartedDeadline,
     DagRunLogicalDateDeadline,
     DagRunQueuedAtDeadline,
     DeadlineReference,
     FixedDatetimeDeadline,
     deadline_reference,
 )
+from airflow.sdk.exceptions import RemovedInAirflow4Warning
 from airflow.serialization.definitions.deadline import SerializedReferenceModels
 from airflow.utils.state import DagRunState
 
 from tests_common.test_utils import db
+from tests_common.test_utils.config import conf_vars
 from unit.models import DEFAULT_DATE
 
 if TYPE_CHECKING:
@@ -54,15 +61,6 @@ DAG_ID = "dag_id_1"
 INVALID_DAG_ID = "invalid_dag_id"
 INVALID_RUN_ID = -1
 
-REFERENCE_TYPES = [
-    pytest.param(SerializedReferenceModels.DagRunLogicalDateDeadline(), id="logical_date"),
-    pytest.param(SerializedReferenceModels.DagRunQueuedAtDeadline(), id="queued_at"),
-    pytest.param(SerializedReferenceModels.FixedDatetimeDeadline(DEFAULT_DATE), id="fixed_deadline"),
-    pytest.param(
-        SerializedReferenceModels.AverageRuntimeDeadline(max_runs=10, min_runs=10), id="average_runtime"
-    ),
-]
-
 
 async def callback_for_deadline():
     """Used in a number of tests to confirm that Deadlines and DeadlineAlerts function correctly."""
@@ -70,6 +68,7 @@ async def callback_for_deadline():
 
 
 TEST_CALLBACK_PATH = f"{__name__}.{callback_for_deadline.__name__}"
+
 TEST_CALLBACK_KWARGS = {"arg1": "value1"}
 TEST_ASYNC_CALLBACK = AsyncCallback(TEST_CALLBACK_PATH, kwargs=TEST_CALLBACK_KWARGS)
 TEST_SYNC_CALLBACK = SyncCallback(TEST_CALLBACK_PATH, kwargs=TEST_CALLBACK_KWARGS)
@@ -132,10 +131,6 @@ def deadline_orm(dagrun, session):
 
 @pytest.mark.db_test
 class TestDeadline:
-    @staticmethod
-    def setup_method():
-        _clean_db()
-
     @staticmethod
     def teardown_method():
         _clean_db()
@@ -212,6 +207,23 @@ class TestDeadline:
             assert f"needed by {DEFAULT_DATE}" in repr_str
             assert TEST_CALLBACK_PATH in repr_str
 
+    def test_repr_with_dagrun_id_but_no_dagrun_relationship(self, deadline_orm):
+        """__repr__ must NOT raise when dagrun_id is set but the dagrun relationship is None.
+
+        The FK (dagrun_id) can be set while the relationship resolves to None — e.g. the DagRun
+        was deleted (ondelete=CASCADE) and this is a stale/expired in-memory Deadline. A __repr__
+        that raised AttributeError here would break log lines, tracebacks, and debugger displays
+        exactly when something is already going wrong. The repr falls back to an id-only form.
+        """
+        # Sever the relationship while keeping the FK id (simulates deleted/detached DagRun).
+        deadline_orm.dagrun = None
+        assert deadline_orm.dagrun_id is not None
+
+        repr_str = repr(deadline_orm)  # must not raise
+        assert "[DagRun Deadline]" in repr_str
+        assert f"Run: {deadline_orm.dagrun_id}" in repr_str
+        assert "Dag: <unknown>" in repr_str
+
     @pytest.mark.db_test
     def test_bundle_name_propagated_to_callback(self, dagrun, session):
         """The bundle name is forwarded to the callback so the triggerer can resolve its team."""
@@ -248,16 +260,15 @@ class TestDeadline:
 
         assert deadline_orm.missed
 
-        callback_kwargs = deadline_orm.callback.data["kwargs"]
-        context = callback_kwargs.pop("context")
-        assert callback_kwargs == TEST_CALLBACK_KWARGS
-
-        assert context["deadline"]["id"] == str(deadline_orm.id)
-        assert context["deadline"]["deadline_time"].timestamp() == deadline_orm.deadline_time.timestamp()
-        assert context["dag_run"] == DAGRunResponse.model_validate(dagrun).model_dump(mode="json")
+        data = deadline_orm.callback.data
+        assert data["kwargs"] == TEST_CALLBACK_KWARGS
+        assert data["dag_id"] == dagrun.dag_id
+        assert data[DEADLINE_CONTEXT_KEY]["run_id"] == dagrun.run_id
+        assert data[DEADLINE_CONTEXT_KEY]["deadline_id"] == str(deadline_orm.id)
+        assert data[DEADLINE_CONTEXT_KEY]["deadline_time"] == deadline_orm.deadline_time.isoformat()
 
     @pytest.mark.db_test
-    def test_handle_miss_persists_triggerer_callback_context(self, dagrun, session):
+    def test_handle_miss_persists_triggerer_callback_routing_data(self, dagrun, session):
         deadline_orm = Deadline(
             deadline_time=DEFAULT_DATE,
             callback=AsyncCallback(TEST_CALLBACK_PATH, TEST_CALLBACK_KWARGS),
@@ -271,7 +282,6 @@ class TestDeadline:
         callback_id = deadline_orm.callback.id
         deadline_id = deadline_orm.id
         deadline_time = deadline_orm.deadline_time
-        expected_dag_run = DAGRunResponse.model_validate(dagrun).model_dump(mode="json")
 
         deadline_orm.handle_miss(session)
         session.commit()
@@ -280,20 +290,18 @@ class TestDeadline:
         callback = session.scalar(select(Deadline).where(Deadline.id == deadline_id)).callback
         assert callback.id == callback_id
 
-        callback_kwargs = callback.data["kwargs"]
-        context = callback_kwargs["context"]
-        assert {
-            key: value for key, value in callback_kwargs.items() if key != "context"
-        } == TEST_CALLBACK_KWARGS
-        assert context["deadline"]["id"] == str(deadline_id)
-        assert context["deadline"]["deadline_time"].timestamp() == deadline_time.timestamp()
-        assert context["dag_run"] == expected_dag_run
+        assert callback.data["kwargs"] == TEST_CALLBACK_KWARGS
+        assert callback.data["dag_id"] == dagrun.dag_id
+        assert callback.data[DEADLINE_CONTEXT_KEY]["run_id"] == dagrun.run_id
+        assert callback.data[DEADLINE_CONTEXT_KEY]["deadline_id"] == str(deadline_id)
+        assert callback.data[DEADLINE_CONTEXT_KEY]["deadline_time"] == deadline_time.isoformat()
 
         callback.trigger = None
         session.commit()
 
     @pytest.mark.db_test
-    def test_handle_miss_persists_executor_callback_routing_data(self, dagrun, session):
+    @pytest.mark.parametrize("multi_team", [True, False])
+    def test_handle_miss_persists_executor_callback_routing_data(self, dagrun, session, multi_team):
         deadline_orm = Deadline(
             deadline_time=DEFAULT_DATE,
             callback=SyncCallback(TEST_CALLBACK_PATH, TEST_CALLBACK_KWARGS),
@@ -308,155 +316,74 @@ class TestDeadline:
         deadline_id = deadline_orm.id
         dagrun_id = dagrun.id
         dag_id = dagrun.dag_id
+        run_id = dagrun.run_id
 
-        deadline_orm.handle_miss(session)
+        with conf_vars({("core", "multi_team"): str(multi_team)}):
+            deadline_orm.handle_miss(session)
         session.commit()
         session.expunge_all()
 
         callback = session.scalar(select(Deadline).where(Deadline.id == deadline_id)).callback
         assert callback.id == callback_id
+        assert callback.data["kwargs"] == TEST_CALLBACK_KWARGS
         assert callback.data["dag_run_id"] == str(dagrun_id)
+        assert callback.data[DEADLINE_CONTEXT_KEY]["multi_team"] is multi_team
         assert callback.data["dag_id"] == dag_id
-        assert callback.data["deadline_id"] == str(deadline_id)
+        assert callback.data[DEADLINE_CONTEXT_KEY]["run_id"] == run_id
+        assert callback.data[DEADLINE_CONTEXT_KEY]["deadline_id"] == str(deadline_id)
 
 
 @pytest.mark.db_test
-class TestCalculatedDeadlineDatabaseCalls:
-    @staticmethod
-    def setup_method():
-        _clean_db()
-
+class TestCalculatedDeadlineReferences:
     @staticmethod
     def teardown_method():
         _clean_db()
 
     @pytest.mark.parametrize(
-        ("column", "conditions", "expected_query"),
+        ("reference", "attribute"),
         [
             pytest.param(
-                DagRun.logical_date,
-                {"dag_id": DAG_ID},
-                "SELECT dag_run.logical_date \nFROM dag_run \nWHERE dag_run.dag_id = :dag_id_1",
-                id="single_condition_logical_date",
+                SerializedReferenceModels.DagRunLogicalDateDeadline(), "logical_date", id="logical_date"
+            ),
+            pytest.param(SerializedReferenceModels.DagRunQueuedAtDeadline(), "queued_at", id="queued_at"),
+            pytest.param(
+                SerializedReferenceModels.DagRunExecutionStartedDeadline(),
+                "start_date",
+                id="start_date",
             ),
             pytest.param(
-                DagRun.queued_at,
-                {"dag_id": DAG_ID},
-                "SELECT dag_run.queued_at \nFROM dag_run \nWHERE dag_run.dag_id = :dag_id_1",
-                id="single_condition_queued_at",
+                ReferenceModels.DagRunLogicalDateDeadline(), "logical_date", id="legacy_logical_date"
             ),
+            pytest.param(ReferenceModels.DagRunQueuedAtDeadline(), "queued_at", id="legacy_queued_at"),
             pytest.param(
-                DagRun.logical_date,
-                {"dag_id": DAG_ID, "state": "running"},
-                "SELECT dag_run.logical_date \nFROM dag_run \nWHERE dag_run.dag_id = :dag_id_1 AND dag_run.state = :state_1",
-                id="multiple_conditions",
+                ReferenceModels.DagRunExecutionStartedDeadline(),
+                "start_date",
+                id="legacy_start_date",
             ),
         ],
     )
-    @mock.patch("sqlalchemy.orm.Session")
-    def test_fetch_from_db_success(self, mock_session, column, conditions, expected_query):
-        """Test successful database queries."""
-        mock_session.scalar.return_value = DEFAULT_DATE
-
-        result = _fetch_from_db(column, session=mock_session, **conditions)
-
-        assert isinstance(result, datetime)
-        mock_session.scalar.assert_called_once()
-
-        # Check that the correct query was constructed
-        call_args = mock_session.scalar.call_args[0][0]
-        assert str(call_args) == expected_query
-
-        # Verify the actual parameter values
-        compiled = call_args.compile()
-        for key, value in conditions.items():
-            # Note that SQLAlchemy appends the _1 to ensure unique template field names
-            assert compiled.params[f"{key}_1"] == value
-
-    @pytest.mark.parametrize(
-        ("use_valid_conditions", "scalar_side_effect", "expected_error", "expected_message"),
-        [
-            pytest.param(
-                False,
-                mock.DEFAULT,  # This will allow the call to pass through
-                AttributeError,
-                None,
-                id="invalid_attribute",
-            ),
-            pytest.param(
-                True,
-                SQLAlchemyError("Database connection failed"),
-                SQLAlchemyError,
-                "Database connection failed",
-                id="database_error",
-            ),
-            pytest.param(
-                True, lambda x: None, ValueError, "No matching record found in the database", id="no_results"
-            ),
-        ],
-    )
-    @mock.patch("sqlalchemy.orm.Session")
-    def test_fetch_from_db_error_cases(
-        self, mock_session, use_valid_conditions, scalar_side_effect, expected_error, expected_message
-    ):
-        """Test database access error handling."""
-        model_reference = DagRun.logical_date
-        conditions = {"dag_id": "test_dag"} if use_valid_conditions else {"non_existent_column": "some_value"}
-
-        # Configure mock session
-        mock_session.scalar.side_effect = scalar_side_effect
-
-        with pytest.raises(expected_error, match=expected_message):
-            _fetch_from_db(model_reference, session=mock_session, **conditions)
-
-    @pytest.mark.parametrize(
-        ("reference", "expected_column"),
-        [
-            pytest.param(
-                SerializedReferenceModels.DagRunLogicalDateDeadline(), DagRun.logical_date, id="logical_date"
-            ),
-            pytest.param(
-                SerializedReferenceModels.DagRunQueuedAtDeadline(), DagRun.queued_at, id="queued_at"
-            ),
-            pytest.param(
-                SerializedReferenceModels.FixedDatetimeDeadline(DEFAULT_DATE), None, id="fixed_deadline"
-            ),
-            pytest.param(
-                SerializedReferenceModels.AverageRuntimeDeadline(max_runs=10, min_runs=10),
-                None,
-                id="average_runtime",
-            ),
-        ],
-    )
-    def test_deadline_database_integration(self, reference, expected_column, session):
-        """
-        Test database integration for all deadline types.
-
-        Verifies:
-        1. Calculated deadlines call _fetch_from_db with correct column.
-        2. Fixed deadlines do not interact with database.
-        3. Intervals are added to reference times.
-        """
-        conditions = {"dag_id": DAG_ID, "run_id": "dagrun_1"}
+    def test_dagrun_references_use_supplied_dagrun(self, reference, attribute, session):
+        """DagRun references use the in-memory DagRun instead of querying it again."""
+        dagrun = SimpleNamespace(
+            dag_id=DAG_ID,
+            logical_date=DEFAULT_DATE,
+            queued_at=DEFAULT_DATE,
+            start_date=DEFAULT_DATE,
+        )
         interval = timedelta(hours=1)
-        with mock.patch("airflow.serialization.definitions.deadline._fetch_from_db") as mock_fetch:
-            mock_fetch.return_value = DEFAULT_DATE
 
-            if expected_column is not None:
-                result = reference.evaluate_with(session=session, interval=interval, **conditions)
-                mock_fetch.assert_called_once_with(expected_column, session=session, **conditions)
-            elif isinstance(reference, SerializedReferenceModels.AverageRuntimeDeadline):
-                with mock.patch("airflow._shared.timezones.timezone.utcnow") as mock_utcnow:
-                    mock_utcnow.return_value = DEFAULT_DATE
-                    # No DAG runs exist, so it should use 24-hour default
-                    result = reference.evaluate_with(session=session, interval=interval, dag_id=DAG_ID)
-                    mock_fetch.assert_not_called()
-                    # Should return None when no DAG runs exist
-                    assert result is None
-            else:
-                result = reference.evaluate_with(session=session, interval=interval)
-                mock_fetch.assert_not_called()
-                assert result == DEFAULT_DATE + interval
+        assert getattr(dagrun, attribute) == DEFAULT_DATE
+        assert (
+            reference.evaluate_with(
+                session=session,
+                interval=interval,
+                dagrun=dagrun,
+                dag_id=DAG_ID,
+                run_id="dagrun_1",
+                unexpected="ignored",
+            )
+            == DEFAULT_DATE + interval
+        )
 
     def test_average_runtime_with_sufficient_history(self, session, dag_maker):
         """Test AverageRuntimeDeadline when enough historical data exists."""
@@ -487,7 +414,9 @@ class TestCalculatedDeadlineDatabaseCalls:
 
         with mock.patch("airflow._shared.timezones.timezone.utcnow") as mock_utcnow:
             mock_utcnow.return_value = DEFAULT_DATE
-            result = reference.evaluate_with(session=session, interval=interval, dag_id=DAG_ID)
+            result = reference.evaluate_with(
+                session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
+            )
 
             # Calculate expected average: sum(durations) / len(durations)
             expected_avg_seconds = sum(durations) / len(durations)
@@ -524,7 +453,9 @@ class TestCalculatedDeadlineDatabaseCalls:
 
         with mock.patch("airflow._shared.timezones.timezone.utcnow") as mock_utcnow:
             mock_utcnow.return_value = DEFAULT_DATE
-            result = reference.evaluate_with(session=session, interval=interval, dag_id=DAG_ID)
+            result = reference.evaluate_with(
+                session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
+            )
 
             # Should return None since insufficient runs
             assert result is None
@@ -558,7 +489,9 @@ class TestCalculatedDeadlineDatabaseCalls:
 
         with mock.patch("airflow._shared.timezones.timezone.utcnow") as mock_utcnow:
             mock_utcnow.return_value = DEFAULT_DATE
-            result = reference.evaluate_with(session=session, interval=interval, dag_id=DAG_ID)
+            result = reference.evaluate_with(
+                session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
+            )
 
             # Should calculate average from 3 runs
             expected_avg_seconds = sum(durations) / len(durations)  # 4200 seconds
@@ -571,7 +504,9 @@ class TestCalculatedDeadlineDatabaseCalls:
 
         with mock.patch("airflow._shared.timezones.timezone.utcnow") as mock_utcnow:
             mock_utcnow.return_value = DEFAULT_DATE
-            result = reference.evaluate_with(session=session, interval=interval, dag_id=DAG_ID)
+            result = reference.evaluate_with(
+                session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
+            )
             assert result is None
 
     def test_average_runtime_min_runs_validation(self):
@@ -620,7 +555,9 @@ class TestCalculatedDeadlineDatabaseCalls:
 
         with mock.patch("airflow._shared.timezones.timezone.utcnow") as mock_utcnow:
             mock_utcnow.return_value = DEFAULT_DATE
-            result = reference.evaluate_with(session=session, interval=interval, dag_id=DAG_ID)
+            result = reference.evaluate_with(
+                session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
+            )
 
         # Average must be over the 3 successful 60s runs only (not the 36000s failures).
         expected = DEFAULT_DATE + timedelta(seconds=success_duration) + interval
@@ -644,60 +581,39 @@ class TestCalculatedDeadlineDatabaseCalls:
         session.commit()
 
         reference = SerializedReferenceModels.AverageRuntimeDeadline(max_runs=10, min_runs=3)
-        result = reference.evaluate_with(session=session, interval=timedelta(hours=1), dag_id=DAG_ID)
+        result = reference.evaluate_with(
+            session=session, interval=timedelta(hours=1), dagrun=SimpleNamespace(dag_id=DAG_ID)
+        )
         assert result is None
+
+    @pytest.mark.parametrize(
+        "reference",
+        [
+            pytest.param(
+                SerializedReferenceModels.DagRunExecutionStartedDeadline(),
+                id="serialized",
+            ),
+            pytest.param(
+                ReferenceModels.DagRunExecutionStartedDeadline(),
+                id="legacy",
+            ),
+        ],
+    )
+    def test_start_date_reference_without_execution_started(self, reference, session):
+        dagrun = SimpleNamespace(dag_id=DAG_ID, start_date=None)
+
+        assert (
+            reference.evaluate_with(
+                session=session,
+                interval=timedelta(minutes=30),
+                dagrun=dagrun,
+            )
+            is None
+        )
 
 
 class TestDeadlineReference:
     """DeadlineReference lives in definitions/deadlines.py but properly testing them requires DB access."""
-
-    DEFAULT_INTERVAL = timedelta(hours=1)
-    DEFAULT_ARGS = {"interval": DEFAULT_INTERVAL}
-
-    @pytest.mark.parametrize("reference", REFERENCE_TYPES)
-    @pytest.mark.db_test
-    def test_deadline_evaluate_with(self, reference, session):
-        """Test that all deadline types evaluate correctly with their required conditions."""
-        conditions = {
-            "dag_id": DAG_ID,
-            "run_id": "dagrun_1",
-            "unexpected": "param",  # Add an unexpected parameter.
-            "extra": "kwarg",  # Add another unexpected parameter.
-        }
-
-        with mock.patch.object(reference, "_evaluate_with") as mock_evaluate:
-            mock_evaluate.return_value = DEFAULT_DATE
-
-            if reference.required_kwargs:
-                result = reference.evaluate_with(**self.DEFAULT_ARGS, session=session, **conditions)
-            else:
-                result = reference.evaluate_with(**self.DEFAULT_ARGS, session=session)
-
-            # Verify only expected kwargs are passed through.
-            expected_kwargs = {k: conditions[k] for k in reference.required_kwargs if k in conditions}
-            expected_kwargs["session"] = session
-
-            mock_evaluate.assert_called_once_with(**expected_kwargs)
-
-            assert result == DEFAULT_DATE + self.DEFAULT_INTERVAL
-
-    @pytest.mark.parametrize("reference", REFERENCE_TYPES)
-    @pytest.mark.db_test
-    def test_deadline_missing_required_kwargs(self, reference, session):
-        """Test that deadlines raise appropriate errors for missing required parameters."""
-        if reference.required_kwargs:
-            with pytest.raises(
-                ValueError, match=re.escape(f"{reference.__class__.__name__} is missing required parameters:")
-            ) as raised_exception:
-                reference.evaluate_with(session=session, **self.DEFAULT_ARGS)
-
-            assert all(substring in str(raised_exception.value) for substring in reference.required_kwargs)
-        else:
-            # Let the lack of an exception here effectively assert that no exception is raised.
-            reference.evaluate_with(session=session, **self.DEFAULT_ARGS)
-
-        for required_param in reference.required_kwargs:
-            assert required_param in str(raised_exception.value)
 
     def test_deadline_reference_creation(self):
         """Test that DeadlineReference provides consistent interface and types."""
@@ -711,6 +627,9 @@ class TestDeadlineReference:
         queued_reference = DeadlineReference.DAGRUN_QUEUED_AT
         assert isinstance(queued_reference, DagRunQueuedAtDeadline)
 
+        start_date_reference = DeadlineReference.DAGRUN_EXECUTION_STARTED
+        assert isinstance(start_date_reference, DagRunExecutionStartedDeadline)
+
         average_runtime_reference = DeadlineReference.AVERAGE_RUNTIME()
         assert isinstance(average_runtime_reference, AverageRuntimeDeadline)
         assert average_runtime_reference.max_runs == 10
@@ -723,6 +642,20 @@ class TestDeadlineReference:
 
 
 class TestCustomDeadlineReference:
+    @staticmethod
+    def create_custom_ref_named(name, module):
+        """Build a valid reference class with a chosen ``__name__`` and module path."""
+        reference = type(
+            name,
+            (BaseDeadlineReference,),
+            {
+                "_evaluate_with": lambda self, **kwargs: None,
+                "serialize_reference": lambda self: {},
+            },
+        )
+        reference.__module__ = module
+        return reference
+
     class MyCustomRef(BaseDeadlineReference):
         def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
             return timezone.datetime(DEFAULT_DATE)
@@ -739,13 +672,18 @@ class TestCustomDeadlineReference:
     def setup_method(self):
         self.original_dagrun_created = DeadlineReference.TYPES.DAGRUN_CREATED
         self.original_dagrun_queued = DeadlineReference.TYPES.DAGRUN_QUEUED
+        self.original_execution_started = DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED
         self.original_dagrun = DeadlineReference.TYPES.DAGRUN
         self.original_deadline_attrs = set(dir(DeadlineReference))
 
     def teardown_method(self):
         DeadlineReference.TYPES.DAGRUN_CREATED = self.original_dagrun_created
         DeadlineReference.TYPES.DAGRUN_QUEUED = self.original_dagrun_queued
+        DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED = self.original_execution_started
         DeadlineReference.TYPES.DAGRUN = self.original_dagrun
+
+        DeadlineReference._custom_reference_name_map.clear()
+        DeadlineReference._contested_reference_names.clear()
 
         for attr in set(dir(DeadlineReference)):
             if attr not in self.original_deadline_attrs:
@@ -759,35 +697,41 @@ class TestCustomDeadlineReference:
         ],
     )
     @pytest.mark.parametrize(
-        "timing",
+        ("timing", "expected_evaluation_timing"),
         [
-            pytest.param(None, id="default_timing"),
-            pytest.param(DeadlineReference.TYPES.DAGRUN_CREATED, id="dagrun_created"),
-            pytest.param(DeadlineReference.TYPES.DAGRUN_QUEUED, id="dagrun_queued"),
+            pytest.param(None, DAGRUN_CREATED_TIMING, id="default_timing"),
+            pytest.param(DeadlineReference.TYPES.DAGRUN_CREATED, DAGRUN_CREATED_TIMING, id="dagrun_created"),
+            pytest.param(DeadlineReference.TYPES.DAGRUN_QUEUED, DAGRUN_QUEUED_TIMING, id="dagrun_queued"),
+            pytest.param(
+                DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED,
+                DAGRUN_EXECUTION_STARTED_TIMING,
+                id="dagrun_execution_started",
+            ),
         ],
     )
-    def test_register_custom_reference(self, timing, reference):
+    def test_add_custom_reference_to_namespace(self, timing, expected_evaluation_timing, reference):
         if timing is None:
-            result = DeadlineReference.register_custom_reference(reference)
+            result = DeadlineReference._add_custom_reference_to_namespace(reference)
             expected_timing = DeadlineReference.TYPES.DAGRUN_CREATED
         else:
-            result = DeadlineReference.register_custom_reference(reference, timing)
+            result = DeadlineReference._add_custom_reference_to_namespace(reference, timing)
             expected_timing = timing
 
         assert result is reference
         assert hasattr(DeadlineReference, reference.__name__)
         assert getattr(DeadlineReference, reference.__name__).__class__ is reference
+        assert reference.evaluation_timing == expected_evaluation_timing
 
         assert_correct_timing(reference, expected_timing)
         assert_builtin_types_unchanged(
             DeadlineReference.TYPES.DAGRUN_QUEUED, DeadlineReference.TYPES.DAGRUN_CREATED
         )
 
-    def test_register_custom_reference_invalid_inheritance(self):
+    def test_add_custom_reference_invalid_inheritance(self):
         with pytest.raises(ValueError, match="must inherit from BaseDeadlineReference"):
-            DeadlineReference.register_custom_reference(self.MyInvalidCustomRef)
+            DeadlineReference._add_custom_reference_to_namespace(self.MyInvalidCustomRef)
 
-    def test_register_custom_reference_invalid_timing(self):
+    def test_add_custom_reference_invalid_timing(self):
         invalid_timing = ("not", "a", "valid", "timing")
 
         with pytest.raises(
@@ -797,17 +741,159 @@ class TestCustomDeadlineReference:
                 f"must be a valid DeadlineReference.TYPES option."
             ),
         ):
-            DeadlineReference.register_custom_reference(self.MyCustomRef, invalid_timing)
+            DeadlineReference._add_custom_reference_to_namespace(self.MyCustomRef, invalid_timing)
 
     def test_custom_reference_discoverable_on_deadline_reference(self):
         # Custom references are only registered on DeadlineReference, not on ReferenceModels.
         # During deserialization, custom refs are discovered via __class_path in the
         # serialized data (using import_string), not through ReferenceModels lookup.
-        DeadlineReference.register_custom_reference(self.MyCustomRef)
+        DeadlineReference._add_custom_reference_to_namespace(self.MyCustomRef)
 
         assert hasattr(DeadlineReference, self.MyCustomRef.__name__)
         found_instance = getattr(DeadlineReference, self.MyCustomRef.__name__)
         assert isinstance(found_instance, self.MyCustomRef)
+
+    def test_reparsing_the_same_reference_rebinds_the_shorthand(self):
+        """
+        A Dag re-parse builds a new class object for the same reference.
+
+        The shorthand must point at the new class's instance, not keep the one belonging to the class
+        object the re-parse replaced.
+        """
+        first = self.create_custom_ref_named("Reparsed", "team_a.refs")
+        DeadlineReference._add_custom_reference_to_namespace(first)
+        assert DeadlineReference.Reparsed.__class__ is first
+
+        second = self.create_custom_ref_named("Reparsed", "team_a.refs")
+        assert second is not first
+        DeadlineReference._add_custom_reference_to_namespace(second)
+
+        assert DeadlineReference.Reparsed.__class__ is second
+
+    def test_reparsing_the_same_reference_replaces_its_types_entry(self):
+        """A re-parse must replace the reference's classification entry rather than append beside it."""
+        first = self.create_custom_ref_named("Reparsed", "team_a.refs")
+        DeadlineReference._add_custom_reference_to_namespace(first)
+        after_first = DeadlineReference.TYPES.DAGRUN_CREATED
+
+        second = self.create_custom_ref_named("Reparsed", "team_a.refs")
+        DeadlineReference._add_custom_reference_to_namespace(second)
+
+        assert len(DeadlineReference.TYPES.DAGRUN_CREATED) == len(after_first)
+        assert second in DeadlineReference.TYPES.DAGRUN_CREATED
+        assert first not in DeadlineReference.TYPES.DAGRUN_CREATED
+
+    def test_reclassifying_a_reference_moves_it_between_types(self):
+        """Re-registering under a different classification must not leave it in the one it left."""
+        first = self.create_custom_ref_named("Reclassified", "team_a.refs")
+        DeadlineReference._add_custom_reference_to_namespace(first)
+        assert first in DeadlineReference.TYPES.DAGRUN_CREATED
+
+        second = self.create_custom_ref_named("Reclassified", "team_a.refs")
+        DeadlineReference._add_custom_reference_to_namespace(second, DeadlineReference.TYPES.DAGRUN_QUEUED)
+
+        assert second in DeadlineReference.TYPES.DAGRUN_QUEUED
+        assert second not in DeadlineReference.TYPES.DAGRUN_CREATED
+        assert first not in DeadlineReference.TYPES.DAGRUN_CREATED
+
+    def test_a_saved_types_value_survives_a_registration_under_the_other_type(self):
+        """Registering under one classification must not invalidate a saved copy of the other."""
+        queued = DeadlineReference.TYPES.DAGRUN_QUEUED
+        DeadlineReference._add_custom_reference_to_namespace(
+            self.create_custom_ref_named("Created", "team_a.refs")
+        )
+
+        later = self.create_custom_ref_named("Queued", "team_a.refs")
+        DeadlineReference._add_custom_reference_to_namespace(later, queued)
+
+        assert later in DeadlineReference.TYPES.DAGRUN_QUEUED
+
+    def test_a_saved_types_value_can_be_reused(self):
+        """A saved TYPES value must stay valid after a registration under that same classification."""
+        queued = DeadlineReference.TYPES.DAGRUN_QUEUED
+        first = self.create_custom_ref_named("First", "team_a.refs")
+        second = self.create_custom_ref_named("Second", "team_a.refs")
+
+        DeadlineReference._add_custom_reference_to_namespace(first, queued)
+        DeadlineReference._add_custom_reference_to_namespace(second, queued)
+
+        assert {first, second} <= set(DeadlineReference.TYPES.DAGRUN_QUEUED)
+
+    def test_two_modules_claiming_one_name_leaves_it_bound_to_neither(self, cap_structlog):
+        """
+        The shorthand is withheld from both rather than awarded by import order.
+
+        A Dag file is written against the short name, so letting the last import win means the same
+        Dag silently evaluates a different class after a restart.
+        """
+        first = self.create_custom_ref_named("Contested", "team_a.refs")
+        second = self.create_custom_ref_named("Contested", "team_b.reports")
+
+        # Queued rather than the default, so the timing check below cannot pass on the class default.
+        DeadlineReference._add_custom_reference_to_namespace(first, DeadlineReference.TYPES.DAGRUN_QUEUED)
+        assert DeadlineReference.Contested.__class__ is first
+
+        DeadlineReference._add_custom_reference_to_namespace(second, DeadlineReference.TYPES.DAGRUN_QUEUED)
+
+        assert not hasattr(DeadlineReference, "Contested")
+        with pytest.raises(AttributeError, match=r"\(team_a\.refs\.Contested, team_b\.reports\.Contested\)"):
+            DeadlineReference.Contested
+        assert {
+            "event": re.compile(r".*team_a\.refs\.Contested.*team_b\.reports\.Contested"),
+            "level": "warning",
+        } in cap_structlog
+
+        # Both remain valid references; only the shorthand is gone.
+        assert first in DeadlineReference.TYPES.DAGRUN_QUEUED
+        assert second in DeadlineReference.TYPES.DAGRUN_QUEUED
+        assert first.evaluation_timing == second.evaluation_timing == DAGRUN_QUEUED_TIMING
+
+    def test_a_contested_name_is_not_rebound_by_a_later_claimant(self):
+        """A third claim is recorded alongside the others, and still does not get the shorthand."""
+        for module in ("team_a.refs", "team_b.reports", "team_c.other"):
+            DeadlineReference._add_custom_reference_to_namespace(
+                self.create_custom_ref_named("Contested", module)
+            )
+
+        assert not hasattr(DeadlineReference, "Contested")
+        with pytest.raises(AttributeError, match=r"team_c\.other\.Contested"):
+            DeadlineReference.Contested
+        assert DeadlineReference._contested_reference_names["Contested"] == [
+            "team_a.refs.Contested",
+            "team_b.reports.Contested",
+            "team_c.other.Contested",
+        ]
+
+    def test_an_invalid_claim_does_not_unbind_the_existing_one(self):
+        """A claim that fails validation must leave the namespace as it found it."""
+        first = self.create_custom_ref_named("Contested", "team_a.refs")
+        DeadlineReference._add_custom_reference_to_namespace(first)
+
+        with pytest.raises(ValueError, match="Invalid deadline reference type"):
+            DeadlineReference._add_custom_reference_to_namespace(
+                self.create_custom_ref_named("Contested", "team_b.reports"), ("not", "a", "valid", "timing")
+            )
+
+        assert DeadlineReference.Contested.__class__ is first
+        assert "Contested" not in DeadlineReference._contested_reference_names
+
+    def test_shadowing_a_builtin_reference_raises(self):
+        """A builtin must never be unbound, so this is an error rather than a contested name."""
+        with pytest.raises(ValueError, match="DeadlineReference.DAGRUN_QUEUED_AT already exists"):
+            DeadlineReference._add_custom_reference_to_namespace(
+                self.create_custom_ref_named("DAGRUN_QUEUED_AT", "team_a.refs")
+            )
+
+        assert DeadlineReference.DAGRUN_QUEUED_AT is not None
+
+    def test_register_custom_reference_is_a_deprecated_shim(self):
+        reference = self.create_custom_ref_named("ViaShim", "team_a.refs")
+
+        with pytest.warns(RemovedInAirflow4Warning, match="register_custom_reference is deprecated"):
+            result = DeadlineReference.register_custom_reference(reference)
+
+        assert result is reference
+        assert DeadlineReference.ViaShim.__class__ is reference
 
 
 class TestDeadlineReferenceDecorator:
@@ -821,6 +907,9 @@ class TestDeadlineReferenceDecorator:
         DeadlineReference.TYPES.DAGRUN_CREATED = self.original_dagrun_created
         DeadlineReference.TYPES.DAGRUN_QUEUED = self.original_dagrun_queued
         DeadlineReference.TYPES.DAGRUN = self.original_dagrun
+
+        DeadlineReference._custom_reference_name_map.clear()
+        DeadlineReference._contested_reference_names.clear()
 
         for attr in set(dir(DeadlineReference)):
             if attr not in self.original_deadline_attrs:
@@ -855,6 +944,15 @@ class TestDeadlineReferenceDecorator:
 
         return DecoratedCustomRefQueued
 
+    @staticmethod
+    def create_decorated_custom_ref_execution_started():
+        @deadline_reference(DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED)
+        class DecoratedCustomRefExecutionStarted(BaseDeadlineReference):
+            def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+                return timezone.datetime(DEFAULT_DATE)
+
+        return DecoratedCustomRefExecutionStarted
+
     @pytest.mark.parametrize(
         ("reference_factory", "expected_timing"),
         [
@@ -872,6 +970,11 @@ class TestDeadlineReferenceDecorator:
                 create_decorated_custom_ref_queued,
                 DeadlineReference.TYPES.DAGRUN_QUEUED,
                 id="decorated_ref_queued",
+            ),
+            pytest.param(
+                create_decorated_custom_ref_execution_started,
+                DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED,
+                id="decorated_ref_execution_started",
             ),
         ],
     )
@@ -910,8 +1013,8 @@ class TestDeadlineReferenceDecorator:
                 def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
                     return timezone.datetime(DEFAULT_DATE)
 
-    @mock.patch.object(DeadlineReference, "register_custom_reference")
-    def test_deadline_reference_decorator_calls_register_method(self, mock_register):
+    @mock.patch.object(DeadlineReference, "_add_custom_reference_to_namespace")
+    def test_deadline_reference_decorator_calls_the_namespace_method(self, mock_add):
         timing = DeadlineReference.TYPES.DAGRUN_QUEUED
 
         @deadline_reference(timing)
@@ -919,7 +1022,45 @@ class TestDeadlineReferenceDecorator:
             def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
                 return timezone.datetime(DEFAULT_DATE)
 
-        mock_register.assert_called_once_with(DecoratedCustomRef, timing)
+        mock_add.assert_called_once_with(DecoratedCustomRef, timing)
+
+    def test_deadline_reference_decorator_without_parentheses(self):
+        @deadline_reference
+        class BareDecoratedRef(BaseDeadlineReference):
+            def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+                return timezone.datetime(DEFAULT_DATE)
+
+        # The decorated name must still be the class, not the inner decorator function.
+        assert isinstance(BareDecoratedRef, type)
+        assert issubclass(BareDecoratedRef, BaseDeadlineReference)
+
+        assert hasattr(DeadlineReference, BareDecoratedRef.__name__)
+        assert getattr(DeadlineReference, BareDecoratedRef.__name__).__class__ is BareDecoratedRef
+
+        assert_correct_timing(BareDecoratedRef, DeadlineReference.TYPES.DAGRUN_CREATED)
+        assert_builtin_types_unchanged(
+            DeadlineReference.TYPES.DAGRUN_QUEUED, DeadlineReference.TYPES.DAGRUN_CREATED
+        )
+
+    def test_deadline_reference_decorator_without_parentheses_invalid_class(self):
+        """Test that the bare form must inherit the base class."""
+        with pytest.raises(ValueError, match="InvalidBareRef must inherit from BaseDeadlineReference"):
+
+            @deadline_reference
+            class InvalidBareRef:
+                pass
+
+    def test_deadline_reference_requiring_arguments_raises_helpful_error(self):
+        """Test that a reference which cannot be instantiated with no arguments explains itself."""
+        with pytest.raises(TypeError, match="must be constructible with no arguments"):
+
+            @deadline_reference()
+            @dataclass
+            class RefWithRequiredField(BaseDeadlineReference):
+                required_field: str
+
+                def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+                    return timezone.datetime(DEFAULT_DATE)
 
 
 @pytest.mark.db_test

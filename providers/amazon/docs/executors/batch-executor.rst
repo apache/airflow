@@ -1,4 +1,4 @@
-.. Licensed to the Apache Software Foundation (ASF) under one
+ .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
     regarding copyright ownership.  The ASF licenses this file
@@ -208,6 +208,24 @@ created via this readme, with the Batch Executor can be found
 .. note::
    Configuration options must be consistent across all the hosts/environments running the Airflow components (Scheduler, Webserver, Executor managed resources, etc). See `here <https://airflow.apache.org/docs/apache-airflow/stable/configurations-ref.html>`__ for more details on setting configurations.
 
+Connection testing
+~~~~~~~~~~~~~~~~~~
+
+With Airflow 3.3 and later this executor can run
+`asynchronous connection tests <https://airflow.apache.org/docs/apache-airflow/stable/howto/connection.html#asynchronous-worker-dispatched-connection-testing>`__.
+Each test is submitted as its own Batch job, so the result is only available after the job has
+been placed on a compute resource and its image pulled. A compute environment that is scaled
+down to zero has to launch an instance first, which commonly takes several minutes.
+
+The scheduler fails a connection test that no worker has picked up within
+``[connection_test] timeout`` plus a grace period of half that value (at least 30 seconds),
+which is 90 seconds with the default configuration. A test that is still waiting for its
+container at that point is reported as failed with the message ``Connection test was queued
+but never started before timeout``, even if the connection itself is fine.
+
+If you see that message, raise ``[connection_test] timeout`` so that the window covers your
+slowest start. The same option also bounds how long the test itself may run.
+
 .. _batch_setup_guide:
 
 
@@ -296,9 +314,9 @@ Create a Job Definition
 
 - ``AIRFLOW__DATABASE__SQL_ALCHEMY_CONN``, with the value being the PostgreSQL connection string in the following format using the values set during the `Database section <#create-the-rds-db-instance>`_ above:
 
-.. code-block:: bash
-
-   postgresql+psycopg2://<username>:<password>@<endpoint>/<database_name>
+.. include:: general.rst
+  :start-after: .. BEGIN SQL_ALCHEMY_CONN
+  :end-before: .. END SQL_ALCHEMY_CONN
 
 7. Add other configuration as necessary for Airflow generally (see `here <https://airflow.apache.org/docs/apache-airflow/stable/configurations-ref.html>`__), the Batch executor (see :ref:`here <config-options>`) or for remote logging (see :ref:`here <logging>`). Note that any configuration changes should be made across the entire Airflow environment to keep configuration consistent.
 
@@ -341,3 +359,7 @@ To configure Airflow to utilize the Batch Executor and leverage the resources we
 .. include:: general.rst
    :start-after: .. BEGIN INIT_DB
    :end-before: .. END INIT_DB
+
+.. include:: general.rst
+  :start-after: .. BEGIN TASK_INSTANCE_IDENTITY
+  :end-before: .. END TASK_INSTANCE_IDENTITY

@@ -55,7 +55,7 @@ class TestConnectionTestKey:
     def test_is_frozen(self):
         key = ConnectionTestKey(id="abc")
         with pytest.raises(dataclasses.FrozenInstanceError):
-            key.id = "xyz"  # type: ignore[misc]
+            key.id = "xyz"
 
     def test_not_a_str_instance(self):
         assert not isinstance(ConnectionTestKey(id="abc"), str)
@@ -202,7 +202,6 @@ class TestCommitToConnectionTable:
     def setup_teardown(self):
         clear_db_connections(add_default_connections_back=False)
         clear_db_connection_tests()
-        clear_db_teams()
         yield
         clear_db_connections(add_default_connections_back=False)
         clear_db_connection_tests()
@@ -262,11 +261,12 @@ class TestCommitToConnectionTable:
             host="new-host.example.com",
             login="new_user",
             password="new_secret",
+            commit_allows_update=True,
         )
         session.add(ct)
         session.flush()
 
-        ct.commit_to_connection_table(session=session)
+        assert ct.commit_to_connection_table(session=session) is True
         session.flush()
         session.refresh(conn)
 
@@ -274,3 +274,81 @@ class TestCommitToConnectionTable:
         assert conn.host == "new-host.example.com"
         assert conn.login == "new_user"
         assert conn.password == "new_secret"
+
+    @pytest.mark.parametrize(
+        ("queued_team", "current_team", "updated"),
+        [
+            ("team_a", "team_b", False),
+            ("team_a", "team_a", True),
+            (None, "team_b", False),
+            (None, None, True),
+        ],
+    )
+    def test_update_requires_unchanged_team(self, session, queued_team, current_team, updated):
+        for name in {queued_team, current_team} - {None}:
+            session.add(Team(name=name))
+        session.flush()
+
+        conn = Connection(
+            conn_id="existing_conn",
+            conn_type="http",
+            host="original.example.com",
+            port=8000,
+            password="stored_secret",
+            team_name=queued_team,
+        )
+        session.add(conn)
+        session.flush()
+        ct = ConnectionTestRequest(
+            connection_id="existing_conn",
+            conn_type="http",
+            host="tested.example.com",
+            port=9000,
+            commit_allows_update=True,
+            team_name=queued_team,
+        )
+        session.add(ct)
+        session.flush()
+
+        conn.team_name = current_team
+        conn.host = "later.example.com"
+        conn.port = 8001
+        session.flush()
+
+        assert ct.commit_to_connection_table(session=session) is updated
+        session.flush()
+        session.expire_all()
+        stored = session.scalar(select(Connection).filter_by(conn_id="existing_conn"))
+        assert stored.team_name == current_team
+        assert stored.host == ("tested.example.com" if updated else "later.example.com")
+        assert stored.port == (9000 if updated else 8001)
+        assert stored.password == "stored_secret"
+
+    def test_does_not_update_existing_connection_without_commit_allows_update(self, session):
+        """A create-only commit leaves a connection that appeared after enqueue untouched."""
+        conn = Connection(conn_id="existing_conn", conn_type="http", host="old-host.example.com")
+        session.add(conn)
+        session.flush()
+
+        ct = ConnectionTestRequest(
+            connection_id="existing_conn",
+            conn_type="postgres",
+            host="new-host.example.com",
+            login="new_user",
+            password="new_secret",
+        )
+        session.add(ct)
+        session.flush()
+
+        assert ct.commit_to_connection_table(session=session) is False
+        session.flush()
+        session.refresh(conn)
+
+        assert conn.conn_type == "http"
+        assert conn.host == "old-host.example.com"
+        assert conn.login is None
+        assert conn.password is None
+
+    def test_commit_allows_update_defaults_to_false(self):
+        ct = ConnectionTestRequest(connection_id="test_conn", conn_type="postgres", commit_on_success=True)
+        assert ct.commit_allows_update is False

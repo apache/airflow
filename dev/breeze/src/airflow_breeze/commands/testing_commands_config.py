@@ -123,7 +123,10 @@ TEST_PARAMS: list[dict[str, str | list[str]]] = [
             "--skip-db-tests",
         ],
     },
-    TEST_ENVIRONMENT_DB,
+    {
+        **TEST_ENVIRONMENT_DB,
+        "options": [*TEST_ENVIRONMENT_DB["options"], "--project-name"],
+    },
     TEST_PARALLELISM_OPTIONS,
     TEST_UPGRADING_PACKAGES,
 ]
@@ -215,26 +218,6 @@ TESTING_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
             ],
         },
     ],
-    "breeze testing providers-e2e-tests": [
-        {
-            "name": "Docker-compose tests flag",
-            "options": [
-                "--image-name",
-                "--python",
-                "--airflow-version",
-                "--skip-docker-compose-deletion",
-                "--skip-mounting-local-volumes",
-                "--down",
-            ],
-        },
-        {
-            "name": "Common CI options",
-            "options": [
-                "--include-success-outputs",
-                "--github-repository",
-            ],
-        },
-    ],
     "breeze testing airflow-ctl-tests": [
         {
             "name": "Test environment",
@@ -252,6 +235,7 @@ TESTING_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--python",
                 "--skip-docker-compose-deletion",
                 "--airflow-ctl-version",
+                "--airflow-version",
             ],
         },
         {
@@ -271,7 +255,10 @@ TESTING_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
     "breeze testing providers-integration-tests": [
         TEST_OPTIONS_DB,
         TEST_ENVIRONMENT_DB,
-        INTEGRATION_TESTS,
+        {
+            **INTEGRATION_TESTS,
+            "options": [*INTEGRATION_TESTS["options"], "--elasticsearch-version", "--opensearch-version"],
+        },
         TEST_ADVANCED_FLAGS,
     ],
     "breeze testing system-tests": [
@@ -333,6 +320,7 @@ TESTING_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--include-success-outputs",
                 "--github-repository",
                 "--e2e-test-mode",
+                "--airflow-version",
             ],
         }
     ],

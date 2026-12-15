@@ -33,13 +33,13 @@ import yaml
 from kubernetes.client import models as k8s
 
 from airflow import DAG
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection, DagRun, TaskInstance
 from airflow.providers.cncf.kubernetes.operators.spark_kubernetes import SparkKubernetesOperator
 from airflow.providers.cncf.kubernetes.pod_generator import MAX_LABEL_LEN
 from airflow.providers.cncf.kubernetes.triggers.pod import KubernetesPodTrigger
 from airflow.providers.cncf.kubernetes.utils.pod_manager import PodPhase
-from airflow.providers.common.compat.sdk import TaskDeferred
-from airflow.utils import timezone
+from airflow.providers.common.compat.sdk import TaskDeferred, timezone
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.taskinstance import create_task_instance
@@ -122,50 +122,6 @@ def _get_expected_k8s_dict():
     }
 
 
-def _get_expected_application_dict_with_labels(task_name="default_yaml"):
-    """Create expected application dict with task context labels on-demand."""
-    task_context_labels = {
-        "dag_id": "dag",
-        "task_id": task_name,
-        "run_id": "manual__2016-01-01T0100000100-da4d1ce7b",
-        "spark_kubernetes_operator": "True",
-        "try_number": "0",
-        "version": "2.4.5",
-    }
-
-    return {
-        "apiVersion": "sparkoperator.k8s.io/v1beta2",
-        "kind": "SparkApplication",
-        "metadata": {"name": task_name, "namespace": "default"},
-        "spec": {
-            "type": "Scala",
-            "mode": "cluster",
-            "image": "gcr.io/spark-operator/spark:v2.4.5",
-            "imagePullPolicy": "Always",
-            "mainClass": "org.apache.spark.examples.SparkPi",
-            "mainApplicationFile": "local:///opt/spark/examples/jars/spark-examples_2.11-2.4.5.jar",
-            "sparkVersion": "2.4.5",
-            "restartPolicy": {"type": "Never"},
-            "volumes": [{"name": "test-volume", "hostPath": {"path": "/tmp", "type": "Directory"}}],
-            "driver": {
-                "cores": 1,
-                "coreLimit": "1200m",
-                "memory": "512m",
-                "labels": task_context_labels.copy(),
-                "serviceAccount": "spark",
-                "volumeMounts": [{"name": "test-volume", "mountPath": "/tmp"}],
-            },
-            "executor": {
-                "cores": 1,
-                "instances": 1,
-                "memory": "512m",
-                "labels": task_context_labels.copy(),
-                "volumeMounts": [{"name": "test-volume", "mountPath": "/tmp"}],
-            },
-        },
-    }
-
-
 def _get_expected_application_dict_without_task_context_labels(task_name="default_yaml", app_name=None):
     """Create expected application dict without task context labels (only original file labels)."""
     original_file_labels = {
@@ -223,7 +179,14 @@ def test_spark_kubernetes_operator(mock_kubernetes_hook, data_file):
     assert "hook" not in operator.__dict__  # Cached property has not been accessed as part of construction.
 
 
-def test_init_spark_kubernetes_operator(data_file):
+@pytest.mark.parametrize(
+    ("container_logs", "expected_container_logs"),
+    [
+        pytest.param(None, "spark-kubernetes-driver", id="default"),
+        pytest.param(["sidecar"], ["spark-kubernetes-driver"], id="requested"),
+    ],
+)
+def test_init_spark_kubernetes_operator(data_file, container_logs, expected_container_logs):
     operator = SparkKubernetesOperator(
         task_id="task_id",
         application_file=data_file("spark/application_test.yaml").as_posix(),
@@ -232,10 +195,11 @@ def test_init_spark_kubernetes_operator(data_file):
         cluster_context="cluster_context",
         config_file="config_file",
         base_container_name="base",
+        container_logs=container_logs,
         get_logs=True,
     )
     assert operator.base_container_name == "spark-kubernetes-driver"
-    assert operator.container_logs == ["spark-kubernetes-driver"]
+    assert operator.container_logs == expected_container_logs
 
 
 @patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
@@ -299,7 +263,11 @@ def create_context(task):
 @patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.client")
 @patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.cleanup")
 @patch("kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object_status")
-@patch("kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object")
+@patch(
+    "kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object",
+    autospec=True,
+    side_effect=lambda self, *, body, **kwargs: body,
+)
 class TestSparkKubernetesOperatorCreateApplication:
     @pytest.fixture(autouse=True)
     def setup_connections(self, create_connection_without_db):
@@ -386,6 +354,7 @@ class TestSparkKubernetesOperatorCreateApplication:
         )
         expected_dict["metadata"]["name"] = done_op.name
         mock_create_namespaced_crd.assert_called_with(
+            mock.ANY,
             body=expected_dict,
             **self.call_commons,
         )
@@ -434,6 +403,7 @@ class TestSparkKubernetesOperatorCreateApplication:
         )
         expected_dict["metadata"]["name"] = done_op.name
         mock_create_namespaced_crd.assert_called_with(
+            mock.ANY,
             body=expected_dict,
             **self.call_commons,
         )
@@ -479,6 +449,7 @@ class TestSparkKubernetesOperatorCreateApplication:
         )
         expected_dict["metadata"]["name"] = done_op.name
         mock_create_namespaced_crd.assert_called_with(
+            mock.ANY,
             body=expected_dict,
             **self.call_commons,
         )
@@ -516,6 +487,7 @@ class TestSparkKubernetesOperatorCreateApplication:
         expected_dict["spec"]["driver"]["env"] = [{"name": "SPARK_APPLICATION_NAME", "value": done_op.name}]
         expected_dict["spec"]["executor"]["env"] = [{"name": "SPARK_APPLICATION_NAME", "value": done_op.name}]
         mock_create_namespaced_crd.assert_called_with(
+            mock.ANY,
             body=expected_dict,
             **self.call_commons,
         )
@@ -554,6 +526,7 @@ class TestSparkKubernetesOperatorCreateApplication:
         expected_dict["spec"]["driver"]["env"] = [{"name": "SPARK_APPLICATION_NAME", "value": done_op.name}]
         expected_dict["spec"]["executor"]["env"] = [{"name": "SPARK_APPLICATION_NAME", "value": done_op.name}]
         mock_create_namespaced_crd.assert_called_with(
+            mock.ANY,
             body=expected_dict,
             **self.call_commons,
         )
@@ -566,7 +539,11 @@ class TestSparkKubernetesOperatorCreateApplication:
 @patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.SparkKubernetesOperator.create_job_name")
 @patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.cleanup")
 @patch("kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object_status")
-@patch("kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object")
+@patch(
+    "kubernetes.client.api.custom_objects_api.CustomObjectsApi.create_namespaced_custom_object",
+    autospec=True,
+    side_effect=lambda self, *, body, **kwargs: body,
+)
 @patch("airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.execute", return_value=None)
 @patch(
     "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.is_in_cluster",
@@ -1334,7 +1311,9 @@ class TestSparkKubernetesOperator:
         context = create_context(op)
 
         mock_file = mock_open(read_data='{"a": "b"}')
-        mocker.patch("builtins.open", mock_file)
+        # Patch only the module that reads the kube config: a builtins.open patch would also feed this
+        # data to any module first imported during execute(), such as the metrics registry.
+        mocker.patch("airflow.providers.cncf.kubernetes.operators.pod.open", mock_file, create=True)
 
         with pytest.raises(TaskDeferred) as exc:
             op.execute(context)
@@ -1550,6 +1529,22 @@ class TestSparkKubernetesLifecycle:
 
     @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher")
     @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
+    def test_on_kill_keeps_spark_job_when_pod_kept_after_timeout(self, mock_hook, mock_launcher_cls):
+        op = SparkKubernetesOperator(
+            task_id="test_task",
+            namespace="default",
+            application_file="example.yaml",
+            name="test-job",
+            on_kill_action="keep_pod",
+        )
+        op._keep_pod_after_timeout = True
+
+        op.on_kill()
+
+        mock_launcher_cls.return_value.delete_spark_job.assert_not_called()
+
+    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher")
+    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
     @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesPodOperator.execute")
     def test_reattach_skips_launcher_creation_in_execute(
         self, mock_super_execute, mock_hook, mock_launcher_cls
@@ -1652,3 +1647,19 @@ class TestSparkKubernetesLifecycle:
             app_name_envs = [e for e in env if e["name"] == "SPARK_APPLICATION_NAME"]
             assert len(app_name_envs) == 1  # not duplicated
             assert app_name_envs[0]["value"] == "user-defined"
+
+    def test_success_run_history_limit_deprecated_warning(self):
+        with pytest.warns(
+            AirflowProviderDeprecationWarning,
+            match="`success_run_history_limit` is deprecated",
+        ):
+            op = SparkKubernetesOperator(
+                task_id="test_task",
+                success_run_history_limit=5,
+            )
+        assert op.success_run_history_limit == 5
+
+    def test_success_run_history_limit_default_no_warning(self, recwarn):
+        op = SparkKubernetesOperator(task_id="test_task")
+        assert op.success_run_history_limit == 1
+        assert not [w for w in recwarn if issubclass(w.category, AirflowProviderDeprecationWarning)]

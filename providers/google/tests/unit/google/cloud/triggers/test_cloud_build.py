@@ -45,42 +45,7 @@ TEST_BUILD_WORKING = {
 TEST_CONN_ID = "google_cloud_default"
 TEST_POLL_INTERVAL = 4.0
 TEST_LOCATION = "global"
-TEST_BUILD_INSTANCE = dict(
-    id="test-build-id-9832662",
-    status=3,
-    steps=[
-        {
-            "name": "ubuntu",
-            "env": [],
-            "args": [],
-            "dir_": "",
-            "id": "",
-            "wait_for": [],
-            "entrypoint": "",
-            "secret_env": [],
-            "volumes": [],
-            "status": 0,
-            "script": "",
-            "allow_failure": False,
-            "exit_code": 0,
-            "allow_exit_codes": [],
-        }
-    ],
-    name="",
-    project_id="",
-    status_detail="",
-    images=[],
-    logs_bucket="",
-    build_trigger_id="",
-    log_url="",
-    substitutions={},
-    tags=[],
-    secrets=[],
-    timing={},
-    service_account="",
-    warnings=[],
-    dependencies=[],
-)
+TEST_IMPERSONATION_CHAIN = "impersonated-account@developer.gserviceaccount.com"
 
 
 @pytest.fixture
@@ -119,21 +84,39 @@ class TestCloudBuildCreateBuildTrigger:
             "location": TEST_LOCATION,
         }
 
+    @mock.patch(CLOUD_BUILD_PATH.format("CloudBuildAsyncHook"), autospec=True)
+    def test_get_async_hook_builds_hook_with_impersonation_chain(self, mock_hook):
+        trigger = CloudBuildCreateBuildTrigger(
+            id_=TEST_BUILD_ID,
+            project_id=TEST_PROJECT_ID,
+            gcp_conn_id=TEST_CONN_ID,
+            impersonation_chain=TEST_IMPERSONATION_CHAIN,
+            poll_interval=TEST_POLL_INTERVAL,
+            location=TEST_LOCATION,
+        )
+
+        trigger._get_async_hook()
+
+        mock_hook.assert_called_once_with(
+            gcp_conn_id=TEST_CONN_ID,
+            impersonation_chain=TEST_IMPERSONATION_CHAIN,
+        )
+
     @pytest.mark.asyncio
     @mock.patch(CLOUD_BUILD_PATH.format("CloudBuildAsyncHook"))
     async def test_trigger_on_success_yield_successfully(self, mock_hook, trigger):
         """
         Tests the CloudBuildCreateBuildTrigger only fires once the job execution reaches a successful state.
         """
-        mock_hook.return_value.get_cloud_build.return_value = self._mock_build_result(
-            Build(id=TEST_BUILD_ID, status=Build.Status.SUCCESS, steps=[BuildStep(name="ubuntu")])
-        )
+        build = Build(id=TEST_BUILD_ID, status=Build.Status.SUCCESS, steps=[BuildStep(name="ubuntu")])
+        mock_hook.return_value.get_cloud_build.return_value = self._mock_build_result(build)
         generator = trigger.run()
         actual = await generator.asend(None)
         assert (
             TriggerEvent(
                 {
-                    "instance": TEST_BUILD_INSTANCE,
+                    # The serialized fields differ between google-cloud-build releases.
+                    "instance": Build.to_dict(build),
                     "id_": TEST_BUILD_ID,
                     "status": "success",
                     "message": "Build completed",

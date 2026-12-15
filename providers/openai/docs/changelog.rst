@@ -20,6 +20,262 @@
 Changelog
 ---------
 
+.. note::
+    The provider now requires ``openai>=3.13.0``, the first release with the Managed Agents API.
+    Environments that hold ``openai`` below 3 need to upgrade it before upgrading the provider.
+
+3.0.0
+.....
+
+.. warning::
+    The Assistants and Threads methods of ``OpenAIHook`` are removed. OpenAI shut down the
+    Assistants API on 2026-08-26, so these methods, deprecated since 1.8.0, could only fail.
+    Calling one now raises ``AttributeError``. Use the Responses and Conversations methods instead
+    (see OpenAI's `migration guide <https://developers.openai.com/api/docs/assistants/migration>`__):
+
+    * ``create_assistant``, ``get_assistant``, ``get_assistants``, ``modify_assistant`` and
+      ``delete_assistant``: there is no stored assistant object any more. Pass ``model``,
+      ``instructions`` and ``tools`` to ``create_response`` on each call.
+    * ``create_thread``: use ``create_conversation``.
+    * ``modify_thread``: use ``update_conversation``.
+    * ``delete_thread``: use ``delete_conversation``.
+    * ``create_message``: to add a message without running the model, use
+      ``hook.conn.conversations.items.create(conversation_id, items=[{"role": ..., "content": ...}])``.
+      To add a message and get the model's reply in one call (the old ``create_message`` followed by
+      ``create_run``), pass it as ``input`` to ``create_response`` together with
+      ``conversation=<conversation id>``.
+    * ``get_messages``: use ``hook.conn.conversations.items.list(conversation_id)``.
+    * ``modify_message``: no replacement. Conversation items can be created, read and deleted,
+      but not modified.
+    * ``create_run`` and ``create_run_and_poll``: use ``create_response``, which returns once the
+      response is complete. For long-running work pass ``background=True`` and poll
+      ``get_response``.
+    * ``get_run``: use ``get_response``.
+    * ``get_runs``: no replacement. The Responses API cannot list responses; read a conversation's
+      history with ``hook.conn.conversations.items.list(conversation_id)``.
+    * ``modify_run``: no replacement. A response cannot be modified after it is created.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Remove Assistants and Threads methods from the OpenAI hook (#77570)``
+* ``Change the default model of 'OpenAIHook' and 'OpenAIResponseOperator' from 'gpt-4o-mini' to 'gpt-6-luna' (#77266)``
+
+Features
+~~~~~~~~
+
+* ``Let 'OpenAIHook' build an 'AsyncOpenAI' client from sync code (#77139)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Note the unparseable-output case in OpenAIResponseOperator XCom docs (#74519)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76334)``
+   * ``Prepare providers release 2026-11-03 (#76490)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
+2.2.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Add async aget_conn and acreate_embeddings to OpenAIHook (#74149)``
+
+Misc
+~~~~
+
+* ``Require common.compat 1.21.0 for asynchronous OpenAI hook helpers (#74933)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+2.1.0
+.....
+
+.. warning::
+    A deferred ``OpenAITriggerBatchOperator`` that times out now raises ``OpenAIBatchTimeout``
+    instead of ``OpenAIBatchJobException``, which is what 1.8.2 and earlier raised for the same
+    condition. ``OpenAIBatchTimeout`` is not a subclass of ``OpenAIBatchJobException``, so an
+    ``on_failure_callback``, ``except`` clause, or retry rule keyed on
+    ``OpenAIBatchJobException`` no longer matches a deferred timeout. Catch or check for
+    ``OpenAIBatchTimeout`` as well to keep handling timeouts.
+
+    A cancelled batch now raises ``OpenAIBatchCancelled``, a subclass of
+    ``OpenAIBatchJobException``, so existing code that catches ``OpenAIBatchJobException`` keeps
+    matching cancellations unchanged.
+
+.. note::
+    A deferred ``OpenAITriggerBatchOperator`` that times out now requests cancellation of the
+    batch, matching the non-deferrable path. Previously a deferred timeout only failed the
+    task and left the batch running (and billing) on OpenAI's side. Cancellation on OpenAI's
+    side is asynchronous, so the batch reports ``cancelling`` for a while before it settles as
+    ``cancelled``.
+
+Features
+~~~~~~~~
+
+* ``Support Pydantic structured outputs in 'OpenAIResponseOperator' (#69812)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Distinguish OpenAI batch timeout and cancellation in deferrable tasks (#72149)``
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#73629)``
+
+2.0.0
+.....
+
+.. warning::
+    ``OpenAIHook.create_embeddings`` -- and therefore the XCom pushed by
+    ``OpenAIEmbeddingOperator`` -- now returns one embedding per input when it is
+    given a list: ``list[list[float]]`` instead of the single ``list[float]`` that
+    up to 1.8.2 was taken from the first element only. Every embedding past the
+    first was silently discarded. A task that passes a single string is unchanged,
+    but a downstream task that consumed the XCom of a batched call now receives a
+    list of vectors rather than one vector, with no error to signal it. Take
+    ``result[0]`` to keep the old value, or index the list per input.
+
+.. note::
+    ``OpenAIResponseOperator.response_kwargs`` is now a template field. If an
+    existing Dag passes a ``response_kwargs`` dict containing a literal
+    ``{{ ... }}`` string, Jinja will now render it, and the outcome depends on
+    whether the referenced variable is defined: an undefined variable makes
+    the task **fail** at render time (Airflow's default ``template_undefined``
+    is ``StrictUndefined``), while a defined variable is substituted
+    **silently**, sending a different prompt or tool schema to the paid API
+    than before, with no error to signal the change.
+
+    To keep a ``{{ ... }}`` value literal, wrap it in a ``{% raw %}`` block,
+    for example ``{% raw %}{{ not_a_variable }}{% endraw %}``.
+
+    Rendered ``response_kwargs`` — including the full ``instructions`` text and
+    any tool schema — are written to ``rendered_task_instance_fields`` in the
+    metadata DB on every run, regardless of the operator's ``do_xcom_push``
+    setting.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Return all embeddings for batched OpenAI inputs (#71989)``
+
+Features
+~~~~~~~~
+
+* ``Template every connection id accepted by provider operators (#73286)``
+* ``Add 'OpenAIAgentSessionOperator' for OpenAI Managed Agents (#73447)``
+* ``Record OpenAI Responses token usage and response id in XCom (#72151)``
+* ``Make OpenAI batch options reachable from OpenAITriggerBatchOperator (#72051)``
+* ``Make OpenAI Responses token ceilings templated and surface truncation (#72150)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document the Responses API options OpenAIResponseOperator can pass through (#72049)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Revert "[main] Upgrade important CI environment (#73308)" (#73621)``
+   * ``[main] Upgrade important CI environment (#73308)``
+   * ``Adopt flit 4 as the provider distribution build backend (#71186)``
+
+1.8.2
+.....
+
+.. note::
+    ``OpenAITriggerBatchOperator`` now fails the task when a deferred batch ends in a
+    non-success state. Previously only ``status="error"`` raised, so a batch that was
+    **cancelled** while the task was deferred completed **successfully** with no results,
+    and an unrecognized or missing trigger event either succeeded silently or crashed with
+    ``TypeError: 'NoneType' object is not subscriptable``.
+
+    This aligns the deferrable path with the non-deferrable one, which has raised for
+    ``CANCELLED``/``CANCELLING`` since ``OpenAIHook.wait_for_batch`` was fixed.
+
+    Dags whose batches are cancelled will now fail where they previously reported success.
+    That is the intended correction — the earlier green runs produced no batch output — but
+    if you were relying on cancellation being treated as success, handle it explicitly, for
+    example with a trigger rule or by catching ``OpenAIBatchJobException`` downstream.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Use monotonic clock for OpenAIBatchTrigger polling timeout (#69534)``
+* ``Validate trigger events in Openai deferrable tasks (#69506)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix broken OpenAI batch trigger test blocking main (#70938)``
+
+
+1.8.1
+.....
+
+.. note::
+    The ``[datalib]`` extra of the ``openai`` SDK is no longer part of this
+    provider's base install. That extra existed to support the SDK's legacy
+    ``openai tools fine_tunes.prepare_data`` CLI (removed in openai 1.x) and
+    transitively pulled in ``numpy``, ``pandas``, and ``pandas-stubs`` for every
+    provider user. None of these packages are imported by the provider's
+    source, tests, or example Dags, so the extra was pure transitive bloat.
+
+    Users whose Dag code relied on ``numpy`` or ``pandas`` being installed as a
+    side-effect of installing this provider should declare those packages
+    explicitly, or install the SDK extra directly:
+
+    .. code-block:: bash
+
+        pip install 'openai[datalib]'
+
+Misc
+~~~~
+
+* ``Remove unused [datalib] extra from OpenAI provider base install (#69408)``
+
+Doc-only
+~~~~~~~~
+
+* ``Fix broken class references and truncated wording in OpenAI provider docs (#69710)``
+* ``Add feature-comparison table and toolset links to common.ai provider docs (#69649)``
+* ``Add quickstart to OpenAI provider (#69590)``
+* ``Document when to use common.ai vs vendor-specific AI providers (#69551)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+
+.. Bug fix
+
+``OpenAIBatchTrigger`` now measures its polling timeout with
+:func:`time.monotonic` instead of :func:`time.time`, so a batch task's
+timeout is no longer affected by wall-clock adjustments (NTP corrections,
+DST, VM pause/resume) that happen while the trigger is deferred.
+
+To make that possible the trigger's preferred constructor argument changed
+from ``end_time`` (an absolute wall-clock deadline) to ``timeout`` (a
+duration in seconds). ``OpenAITriggerBatchOperator`` has been updated to
+pass ``timeout``. ``OpenAIBatchTrigger`` still accepts the legacy
+``end_time`` argument so that triggers serialized by the previous version
+of the operator continue to run after an upgrade; direct users of the
+trigger should switch to ``timeout``.
+
 1.8.0
 .....
 

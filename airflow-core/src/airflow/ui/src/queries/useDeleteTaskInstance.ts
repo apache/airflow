@@ -25,14 +25,15 @@ import {
   useTaskInstanceServiceGetTaskInstancesKey,
   useDagRunServiceGetDagRunsKey,
   UseDagRunServiceGetDagRunKeyFn,
-  UseGanttServiceGetGanttDataKeyFn,
   useTaskInstanceServiceGetHitlDetailsKey,
   useTaskInstanceServiceGetMappedTaskInstanceKey,
 } from "openapi/queries";
-import { toaster } from "src/components/ui";
+
+import { toaster } from "src/system-components";
+
 import { createErrorToaster } from "src/utils";
 
-import { gridQueryKeys, tiPerAttemptQueryKeys } from "./gridViewQueryKeys";
+import { ganttQueryKey, gridQueryKeys, tiPerAttemptQueryKeys } from "./gridViewQueryKeys";
 
 type DeleteTaskInstanceParams = {
   dagId: string;
@@ -70,7 +71,7 @@ export const useDeleteTaskInstance = ({
       [useTaskInstanceServiceGetTaskInstancesKey],
       [useTaskInstanceServiceGetTaskInstanceKey, { dagId, dagRunId, mapIndex, taskId }],
       [useTaskInstanceServiceGetHitlDetailsKey],
-      UseGanttServiceGetGanttDataKeyFn({ dagId, runId: dagRunId }),
+      ganttQueryKey(dagId, dagRunId),
       [useTaskInstanceServiceGetMappedTaskInstanceKey],
       ...tiPerAttemptQueryKeys,
     ];

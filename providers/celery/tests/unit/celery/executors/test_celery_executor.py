@@ -18,22 +18,25 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import signal
 import sys
 from datetime import timedelta
+from pathlib import Path
 from unittest import mock
+from uuid import UUID, uuid4
 
 # Leave this it is used by the test worker.
 import celery.contrib.testing.tasks  # noqa: F401
 import pytest
 import time_machine
 from celery import Celery
+from celery.backends.base import BaseBackend
 from celery.result import AsyncResult
 from kombu.asynchronous import set_event_loop
 
-from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.executors.base_executor import BaseExecutor
 from airflow.models.dag import DAG
 from airflow.models.taskinstance import TaskInstance, TaskInstanceKey
@@ -52,7 +55,11 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_1_PLUS,
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
+    AIRFLOW_V_3_4_PLUS,
 )
+
+if hasattr(BaseExecutor, "get_task_key"):
+    from airflow.executors.workloads.types import TaskInstanceUuid
 
 try:
     # Check whether a module-level function from stats is importable.
@@ -65,14 +72,16 @@ except ImportError:
     _executor_name_tag_key = "name"
 
 if AIRFLOW_V_3_0_PLUS:
+    from airflow.executors import workloads
     from airflow.models.dag_version import DagVersion
 if AIRFLOW_V_3_2_PLUS:
     from airflow.executors.base_executor import ExecutorConf
+from airflow.providers.common.compat.sdk import timezone
+
 if AIRFLOW_V_3_1_PLUS:
-    from airflow.sdk import BaseOperator, timezone
+    from airflow.sdk import BaseOperator
 else:
     from airflow.models.baseoperator import BaseOperator  # type: ignore[attr-defined,no-redef]
-    from airflow.utils import timezone  # type: ignore[attr-defined,no-redef]
 
 pytestmark = pytest.mark.db_test
 
@@ -94,6 +103,8 @@ def _prepare_test_bodies():
 
 
 class FakeCeleryResult:
+    backend = mock.MagicMock(spec=BaseBackend)
+
     @property
     def state(self):
         raise Exception(FAKE_EXCEPTION_MSG)
@@ -192,9 +203,12 @@ class TestCeleryExecutor:
         assert FAKE_EXCEPTION_MSG in caplog.text, caplog.record_tuples
 
     @mock.patch("airflow.providers.celery.executors.celery_executor.CeleryExecutor.sync")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.CeleryExecutor.trigger_tasks")
+    @mock.patch(
+        "airflow.providers.celery.executors.celery_executor.CeleryExecutor."
+        + ("trigger_workloads" if AIRFLOW_V_3_4_PLUS else "trigger_tasks")
+    )
     @mock.patch(f"{stats_reference}.gauge")
-    def test_gauge_executor_metrics(self, mock_stats_gauge, mock_trigger_tasks, mock_sync):
+    def test_gauge_executor_metrics(self, mock_stats_gauge, mock_trigger, mock_sync):
         executor = celery_executor.CeleryExecutor()
         executor.heartbeat()
         calls = [
@@ -361,8 +375,8 @@ class TestCeleryExecutor:
 
         not_adopted_tis = executor.try_adopt_task_instances(tis)
 
-        key_1 = TaskInstanceKey(dag.dag_id, task_1.task_id, None, 0)
-        key_2 = TaskInstanceKey(dag.dag_id, task_2.task_id, None, 0)
+        key_1 = TaskInstanceUuid(ti1.id) if executor.supports_task_instance_uuid else ti1.key
+        key_2 = TaskInstanceUuid(ti2.id) if executor.supports_task_instance_uuid else ti2.key
         assert executor.running == {key_1, key_2}
 
         assert executor.workloads == {key_1: AsyncResult("231"), key_2: AsyncResult("232")}
@@ -396,7 +410,7 @@ class TestCeleryExecutor:
         executor = celery_executor.CeleryExecutor()
         not_adopted_tis = executor.try_adopt_task_instances([ti_with_id, ti_without_id])
 
-        key_1 = TaskInstanceKey(dag.dag_id, task_1.task_id, None, 0)
+        key_1 = TaskInstanceUuid(ti_with_id.id) if executor.supports_task_instance_uuid else ti_with_id.key
         assert key_1 in executor.running
         assert executor.workloads == {key_1: AsyncResult("231")}
         assert not_adopted_tis == [ti_without_id]
@@ -406,42 +420,6 @@ class TestCeleryExecutor:
         with _prepare_app() as app:
             app.control.revoke = mock.MagicMock()
             yield app.control.revoke
-
-    @pytest.mark.backend("mysql", "postgres")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.CeleryExecutor.fail")
-    def test_cleanup_stuck_queued_tasks(
-        self, mock_fail, clean_dags_dagruns_and_dagbundles, testing_dag_bundle
-    ):
-        start_date = timezone.utcnow() - timedelta(days=2)
-
-        with DAG("test_cleanup_stuck_queued_tasks_failed", schedule=None) as dag:
-            task = BaseOperator(task_id="task_1", start_date=start_date)
-
-        if AIRFLOW_V_3_0_PLUS:
-            sync_dag_to_db(dag)
-            dag_version = DagVersion.get_latest_version(task.dag.dag_id)
-            ti = create_task_instance(task=task, run_id=None, dag_version_id=dag_version.id)
-        else:
-            ti = TaskInstance(task=task, run_id=None)
-        ti.external_executor_id = "231"
-        ti.state = State.QUEUED
-        ti.queued_dttm = timezone.utcnow() - timedelta(minutes=30)
-        ti.queued_by_job_id = 1
-        tis = [ti]
-        with _prepare_app() as app:
-            app.control.revoke = mock.MagicMock()
-            executor = celery_executor.CeleryExecutor()
-            executor.job_id = 1
-            executor.running = {ti.key}
-            executor.workloads = {ti.key: AsyncResult("231")}
-            assert executor.has_task(ti)
-            with pytest.warns(AirflowProviderDeprecationWarning, match="cleanup_stuck_queued_tasks"):
-                executor.cleanup_stuck_queued_tasks(tis=tis)
-            executor.sync()
-        assert executor.workloads == {}
-        app.control.revoke.assert_called_once_with("231")
-        mock_fail.assert_called()
-        assert not executor.has_task(ti)
 
     @pytest.mark.backend("mysql", "postgres")
     @mock.patch("airflow.providers.celery.executors.celery_executor.CeleryExecutor.fail")
@@ -466,8 +444,11 @@ class TestCeleryExecutor:
             app.control.revoke = mock.MagicMock()
             executor = celery_executor.CeleryExecutor()
             executor.job_id = 1
-            executor.running = {ti.key}
-            executor.workloads = {ti.key: AsyncResult("231")}
+            if hasattr(executor, "_register_task"):
+                executor._register_task(ti)
+            key = executor.get_task_key(ti) if executor.supports_task_instance_uuid else ti.key
+            executor.running = {key}
+            executor.workloads = {key: AsyncResult("231")}
             assert executor.has_task(ti)
             for ti in tis:
                 executor.revoke_task(ti=ti)
@@ -477,28 +458,26 @@ class TestCeleryExecutor:
         assert not executor.has_task(ti)
         mock_fail.assert_not_called()
 
-    @conf_vars({("celery", "result_backend_sqlalchemy_engine_options"): '{"pool_recycle": 1800}'})
-    def test_result_backend_sqlalchemy_engine_options(self):
-        import importlib
-
-        # Scope the mock using context manager so we can clean up afterward.
-        with mock.patch("celery.Celery") as mock_celery:
-            # Reload celery conf to apply the new config.
-            importlib.reload(default_celery)
-            # reload celery_executor_utils to recreate the celery app with new config.
-            importlib.reload(celery_executor_utils)
-
-            call_args = mock_celery.call_args.kwargs.get("config_source")
-            assert "database_engine_options" in call_args
-            assert call_args["database_engine_options"] == {"pool_recycle": 1800}
-
-        # Clean up: reload modules with real Celery to restore clean state for subsequent tests.
-        importlib.reload(default_celery)
-        importlib.reload(celery_executor_utils)
-
 
 def test_operation_timeout_config():
     assert celery_executor_utils.OPERATION_TIMEOUT == 1
+
+
+def test_bulk_state_fetcher_reads_failed_task_state_from_db_backend(tmp_path):
+    db_app = Celery("test_db_backend", broker="memory://", backend=f"db+sqlite:///{tmp_path}/results.db")
+    db_app.backend.mark_as_failure("failed-task", ValueError("fail"))
+    db_app.backend.mark_as_done("succeeded-task", None)
+
+    fetcher = celery_executor_utils.BulkStateFetcher(1, celery_app=db_app)
+    result = fetcher.get_many(
+        [db_app.AsyncResult(task_id) for task_id in ("failed-task", "succeeded-task", "unknown-task")]
+    )
+
+    assert result == {
+        "failed-task": ("FAILURE", None),
+        "succeeded-task": ("SUCCESS", None),
+        "unknown-task": ("PENDING", None),
+    }
 
 
 class MockWorkload:
@@ -708,193 +687,6 @@ def test_send_workload_keeps_celery_app_cache_team_scoped():
     team_b_task.apply_async.assert_called_once()
 
 
-@conf_vars({("celery", "result_backend"): "rediss://test_user:test_password@localhost:6379/0"})
-def test_celery_executor_with_no_recommended_result_backend(caplog):
-    import importlib
-
-    from airflow.providers.celery.executors.default_celery import log
-
-    with caplog.at_level(logging.WARNING, logger=log.name):
-        # Reload celery conf to apply the new config.
-        importlib.reload(default_celery)
-        assert "test_password" not in caplog.text
-        assert (
-            "You have configured a result_backend using the protocol `rediss`,"
-            " it is highly recommended to use an alternative result_backend (i.e. a database)."
-        ) in caplog.text
-
-
-@conf_vars({("celery_broker_transport_options", "sentinel_kwargs"): '{"service_name": "mymaster"}'})
-def test_sentinel_kwargs_loaded_from_string():
-    import importlib
-
-    # Reload celery conf to apply the new config.
-    importlib.reload(default_celery)
-    assert default_celery.DEFAULT_CELERY_CONFIG["broker_transport_options"]["sentinel_kwargs"] == {
-        "service_name": "mymaster"
-    }
-
-
-@conf_vars({("celery", "task_acks_late"): "False"})
-def test_celery_task_acks_late_loaded_from_string():
-    import importlib
-
-    # Reload celery conf to apply the new config.
-    importlib.reload(default_celery)
-    assert default_celery.DEFAULT_CELERY_CONFIG["task_acks_late"] is False
-
-
-@conf_vars({("celery", "BROKER_URL"): "redis://localhost:6379/0"})
-def test_visibility_timeout_default_warns_when_not_configured(caplog):
-    """Test that a warning is logged when visibility_timeout defaults to 86400 (24h)."""
-    import importlib
-
-    from airflow.providers.celery.executors.default_celery import log
-
-    with caplog.at_level(logging.WARNING, logger=log.name):
-        importlib.reload(default_celery)
-        assert default_celery.DEFAULT_CELERY_CONFIG["broker_transport_options"]["visibility_timeout"] == 86400
-        assert "No visibility_timeout configured" in caplog.text
-        assert "86400" in caplog.text
-        assert "long-running tasks" in caplog.text
-
-
-@conf_vars(
-    {
-        ("celery", "BROKER_URL"): "redis://localhost:6379/0",
-        ("celery_broker_transport_options", "visibility_timeout"): "172800",
-    }
-)
-def test_visibility_timeout_no_warning_when_configured(caplog):
-    """Test that no warning is logged when visibility_timeout is explicitly configured."""
-    import importlib
-
-    from airflow.providers.celery.executors.default_celery import log
-
-    with caplog.at_level(logging.WARNING, logger=log.name):
-        importlib.reload(default_celery)
-        assert (
-            int(default_celery.DEFAULT_CELERY_CONFIG["broker_transport_options"]["visibility_timeout"])
-            == 172800
-        )
-        assert "No visibility_timeout configured" not in caplog.text
-
-
-@conf_vars({("celery", "BROKER_URL"): "amqp://guest:guest@localhost:5672//"})
-def test_visibility_timeout_not_set_for_unsupported_broker(caplog):
-    """Test that visibility_timeout is not set for brokers that don't support it (e.g. RabbitMQ)."""
-    import importlib
-
-    from airflow.providers.celery.executors.default_celery import log
-
-    with caplog.at_level(logging.WARNING, logger=log.name):
-        importlib.reload(default_celery)
-        assert "visibility_timeout" not in default_celery.DEFAULT_CELERY_CONFIG.get(
-            "broker_transport_options", {}
-        )
-        assert "No visibility_timeout configured" not in caplog.text
-
-
-@conf_vars({("celery", "extra_celery_config"): '{"worker_max_tasks_per_child": 10}'})
-def test_celery_extra_celery_config_loaded_from_string():
-    import importlib
-
-    # Reload celery conf to apply the new config.
-    importlib.reload(default_celery)
-    assert default_celery.DEFAULT_CELERY_CONFIG["worker_max_tasks_per_child"] == 10
-
-
-@conf_vars({("celery_result_backend_transport_options", "sentinel_kwargs"): '{"password": "redis_password"}'})
-def test_result_backend_sentinel_kwargs_loaded_from_string():
-    """Test that sentinel_kwargs for result backend transport options is correctly parsed."""
-    import importlib
-
-    # Reload celery conf to apply the new config.
-    importlib.reload(default_celery)
-    assert "result_backend_transport_options" in default_celery.DEFAULT_CELERY_CONFIG
-    assert default_celery.DEFAULT_CELERY_CONFIG["result_backend_transport_options"]["sentinel_kwargs"] == {
-        "password": "redis_password"
-    }
-
-
-@conf_vars({("celery_result_backend_transport_options", "master_name"): "mymaster"})
-def test_result_backend_master_name_loaded():
-    """Test that master_name for result backend transport options is correctly loaded."""
-    import importlib
-
-    # Reload celery conf to apply the new config.
-    importlib.reload(default_celery)
-    assert "result_backend_transport_options" in default_celery.DEFAULT_CELERY_CONFIG
-    assert (
-        default_celery.DEFAULT_CELERY_CONFIG["result_backend_transport_options"]["master_name"] == "mymaster"
-    )
-
-
-@conf_vars(
-    {
-        ("celery_result_backend_transport_options", "sentinel_kwargs"): '{"password": "redis_password"}',
-        ("celery_result_backend_transport_options", "master_name"): "mymaster",
-    }
-)
-def test_result_backend_transport_options_with_multiple_options():
-    """Test that multiple result backend transport options are correctly loaded."""
-    import importlib
-
-    # Reload celery conf to apply the new config.
-    importlib.reload(default_celery)
-    result_backend_opts = default_celery.DEFAULT_CELERY_CONFIG["result_backend_transport_options"]
-    assert result_backend_opts["sentinel_kwargs"] == {"password": "redis_password"}
-    assert result_backend_opts["master_name"] == "mymaster"
-
-
-@conf_vars({("celery_result_backend_transport_options", "sentinel_kwargs"): "invalid_json"})
-def test_result_backend_sentinel_kwargs_invalid_json():
-    """Test that invalid JSON in sentinel_kwargs raises an error."""
-    import importlib
-
-    from airflow.providers.common.compat.sdk import AirflowException
-
-    with pytest.raises(
-        AirflowException, match="sentinel_kwargs.*should be written in the correct dictionary format"
-    ):
-        importlib.reload(default_celery)
-
-
-@conf_vars({("celery_result_backend_transport_options", "sentinel_kwargs"): '"not_a_dict"'})
-def test_result_backend_sentinel_kwargs_not_dict():
-    """Test that non-dict sentinel_kwargs raises an error."""
-    import importlib
-
-    from airflow.providers.common.compat.sdk import AirflowException
-
-    with pytest.raises(
-        AirflowException, match="sentinel_kwargs.*should be written in the correct dictionary format"
-    ):
-        importlib.reload(default_celery)
-
-
-@conf_vars(
-    {
-        ("celery", "result_backend"): "sentinel://sentinel1:26379;sentinel://sentinel2:26379",
-        ("celery_result_backend_transport_options", "sentinel_kwargs"): '{"password": "redis_pass"}',
-        ("celery_result_backend_transport_options", "master_name"): "mymaster",
-    }
-)
-def test_result_backend_sentinel_full_config():
-    """Test full Redis Sentinel configuration for result backend."""
-    import importlib
-
-    # Reload celery conf to apply the new config.
-    importlib.reload(default_celery)
-
-    assert default_celery.DEFAULT_CELERY_CONFIG["result_backend"] == (
-        "sentinel://sentinel1:26379;sentinel://sentinel2:26379"
-    )
-    result_backend_opts = default_celery.DEFAULT_CELERY_CONFIG["result_backend_transport_options"]
-    assert result_backend_opts["sentinel_kwargs"] == {"password": "redis_pass"}
-    assert result_backend_opts["master_name"] == "mymaster"
-
-
 @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Multi-team support requires Airflow 3.2+")
 class TestMultiTeamCeleryExecutor:
     """Test multi-team functionality in CeleryExecutor."""
@@ -1044,18 +836,35 @@ def test_celery_tasks_registered_on_import():
 
 @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="ExecuteCallback requires Airflow 3.2+")
 @pytest.mark.parametrize(
-    ("callback_data", "expected_queue"),
+    ("callback_data", "configured_default_queue", "expected_queue"),
     [
-        pytest.param({"path": "tests.callbacks.test_callback", "kwargs": {}}, "default", id="default_queue"),
+        pytest.param(
+            {"path": "tests.callbacks.test_callback", "kwargs": {}}, None, "default", id="default_queue"
+        ),
         pytest.param(
             {"path": "tests.callbacks.test_callback", "kwargs": {}, "queue": "callback_queue"},
+            None,
             "callback_queue",
             id="callback_queue",
+        ),
+        pytest.param(
+            {"path": "tests.callbacks.test_callback", "kwargs": {}},
+            "custom_default_queue",
+            "custom_default_queue",
+            id="configured_default_queue",
+        ),
+        pytest.param(
+            {"path": "tests.callbacks.test_callback", "kwargs": {}, "queue": "callback_queue"},
+            "custom_default_queue",
+            "callback_queue",
+            id="callback_queue_overrides_configured_default_queue",
         ),
     ],
 )
 @mock.patch("airflow.providers.celery.executors.celery_executor.CeleryExecutor._send_workloads")
-def test_process_workloads_routes_execute_callback(mock_send_workloads, callback_data, expected_queue):
+def test_process_workloads_routes_execute_callback(
+    mock_send_workloads, callback_data, configured_default_queue, expected_queue
+):
     """CeleryExecutor routes callback workloads to Celery with the expected queue."""
     from airflow.executors import workloads
     from airflow.executors.workloads.callback import CallbackDTO
@@ -1073,22 +882,23 @@ def test_process_workloads_routes_execute_callback(mock_send_workloads, callback
         log_path="callback.log",
     )
 
-    executor = celery_executor.CeleryExecutor()
-    executor._process_workloads([workload])
+    config = {("operators", "default_queue"): configured_default_queue} if configured_default_queue else {}
+    with conf_vars(config):
+        executor = celery_executor.CeleryExecutor()
+        executor._process_workloads([workload])
 
     mock_send_workloads.assert_called_once_with([(workload.callback.key, workload, expected_queue, None)])
 
 
-@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="execute_workload is only used for Airflow 3+")
-@pytest.mark.skipif(AIRFLOW_V_3_3_PLUS, reason="pre-3.3 compatibility path only applies before Airflow 3.3")
-def test_execute_workload_runs_execute_task_before_airflow_3_3():
-    """execute_workload routes serialized ExecuteTask payloads to supervise on Airflow 3.0-3.2."""
+@pytest.fixture
+def execute_task_workload_json() -> str:
+    """A serialized ExecuteTask workload usable by execute_workload tests."""
     from airflow.executors import workloads
 
     workload = workloads.ExecuteTask(
         ti=workloads.TaskInstance(
-            id="00000000-0000-0000-0000-000000000001",
-            dag_version_id="00000000-0000-0000-0000-000000000002",
+            id=UUID("00000000-0000-0000-0000-000000000001"),
+            dag_version_id=UUID("00000000-0000-0000-0000-000000000002"),
             task_id="test_task",
             dag_id="test_dag",
             run_id="test_run",
@@ -1098,21 +908,31 @@ def test_execute_workload_runs_execute_task_before_airflow_3_3():
             queue="default",
             priority_weight=1,
         ),
-        dag_rel_path="test_dag.py",
+        dag_rel_path=Path("test_dag.py"),
         bundle_info=workloads.BundleInfo(name="test-bundle", version=None),
         token="test-token",
         log_path="test.log",
     )
+    return workload.model_dump_json()
+
+
+@pytest.fixture
+def mock_celery_app():
+    """Patch celery_executor_utils.app with a worker whose current_task id is fixed."""
     mock_current_task = mock.MagicMock()
     mock_current_task.request.id = "test-celery-task-id"
     mock_app = mock.MagicMock()
     mock_app.current_task = mock_current_task
+    with mock.patch.object(celery_executor_utils, "app", mock_app):
+        yield mock_app
 
-    with (
-        mock.patch.object(celery_executor_utils, "app", mock_app),
-        mock.patch("airflow.sdk.execution_time.supervisor.supervise") as mock_supervise,
-    ):
-        celery_executor_utils.execute_workload.__wrapped__(workload.model_dump_json())
+
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="execute_workload is only used for Airflow 3+")
+@pytest.mark.skipif(AIRFLOW_V_3_3_PLUS, reason="pre-3.3 compatibility path only applies before Airflow 3.3")
+def test_execute_workload_runs_execute_task_before_airflow_3_3(execute_task_workload_json, mock_celery_app):
+    """execute_workload routes serialized ExecuteTask payloads to supervise on Airflow 3.0-3.2."""
+    with mock.patch("airflow.sdk.execution_time.supervisor.supervise") as mock_supervise:
+        celery_executor_utils.execute_workload.__wrapped__(execute_task_workload_json)
 
     mock_supervise.assert_called_once()
     assert mock_supervise.call_args.kwargs["ti"].task_id == "test_task"
@@ -1121,39 +941,113 @@ def test_execute_workload_runs_execute_task_before_airflow_3_3():
     assert mock_supervise.call_args.kwargs["log_path"] == "test.log"
 
 
-@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="3.3+ path uses BaseExecutor.run_workload")
-def test_execute_workload_runs_base_executor_workload_on_airflow_3_3_plus():
-    """execute_workload routes serialized ExecuteTask payloads to BaseExecutor on Airflow 3.3+."""
+@pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="ExecuteCallback requires Airflow 3.2+")
+@pytest.mark.parametrize(
+    ("callback_result", "expected_error"),
+    [
+        pytest.param((True, None), None, id="callback-succeeds"),
+        pytest.param((False, "Callback failed"), "Callback failed", id="callback-fails"),
+    ],
+)
+def test_execute_workload_runs_execute_callback_before_airflow_3_3(
+    mock_celery_app, monkeypatch, callback_result, expected_error
+):
+    """The pre-3.3 fallback executes ExecuteCallback with the Airflow 3.2 callback helper."""
     from airflow.executors import workloads
+    from airflow.executors.workloads.callback import CallbackDTO
 
-    workload = workloads.ExecuteTask(
-        ti=workloads.TaskInstance(
-            id="00000000-0000-0000-0000-000000000001",
-            dag_version_id="00000000-0000-0000-0000-000000000002",
-            task_id="test_task",
-            dag_id="test_dag",
-            run_id="test_run",
-            try_number=1,
-            map_index=-1,
-            pool_slots=1,
-            queue="default",
-            priority_weight=1,
+    workload = workloads.ExecuteCallback(
+        callback=CallbackDTO(
+            id="00000000-0000-0000-0000-000000000003",
+            fetch_method=workloads.CallbackFetchMethod.IMPORT_PATH,
+            data={"path": "tests.callbacks.test_callback", "kwargs": {}},
         ),
-        dag_rel_path="test_dag.py",
+        dag_rel_path=Path("test_dag.py"),
         bundle_info=workloads.BundleInfo(name="test-bundle", version=None),
         token="test-token",
-        log_path="test.log",
+        log_path="callback.log",
     )
-    mock_current_task = mock.MagicMock()
-    mock_current_task.request.id = "test-celery-task-id"
-    mock_app = mock.MagicMock()
-    mock_app.current_task = mock_current_task
+    monkeypatch.setattr(celery_executor_utils, "AIRFLOW_V_3_3_PLUS", False)
+    with mock.patch(
+        "airflow.executors.workloads.callback.execute_callback_workload",
+        create=True,
+        return_value=callback_result,
+    ) as mock_execute_callback:
+        execute = celery_executor_utils.execute_workload.__wrapped__
+        if expected_error:
+            with pytest.raises(RuntimeError, match=expected_error):
+                execute(workload.model_dump_json())
+        else:
+            execute(workload.model_dump_json())
 
+    mock_execute_callback.assert_called_once_with(workload.callback, celery_executor_utils.log)
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="execute_workload is only used for Airflow 3+")
+@pytest.mark.skipif(AIRFLOW_V_3_3_PLUS, reason="pre-3.3 compatibility path only applies before Airflow 3.3")
+@pytest.mark.parametrize(
+    ("config_overrides", "expected"),
+    [
+        pytest.param({}, False, id="unset-defaults-to-false"),
+        pytest.param({("logging", "task_logs_to_stdout"): "True"}, True, id="global-fallback"),
+        pytest.param({("celery", "task_logs_to_stdout"): "True"}, True, id="celery-override-only"),
+        pytest.param(
+            {("logging", "task_logs_to_stdout"): "True", ("celery", "task_logs_to_stdout"): "False"},
+            False,
+            id="celery-overrides-global",
+        ),
+    ],
+)
+def test_execute_workload_forwards_task_logs_to_stdout_before_airflow_3_3(
+    execute_task_workload_json, mock_celery_app, config_overrides, expected
+):
+    """Before Airflow 3.3, supervise() receives the resolved [celery]/[logging] task_logs_to_stdout value."""
     with (
-        mock.patch.object(celery_executor_utils, "app", mock_app),
+        conf_vars(config_overrides),
+        mock.patch("airflow.sdk.execution_time.supervisor.supervise") as mock_supervise,
+    ):
+        celery_executor_utils.execute_workload.__wrapped__(execute_task_workload_json)
+
+    assert mock_supervise.call_args.kwargs["subprocess_logs_to_stdout"] is expected
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="3.3+ path uses BaseExecutor.run_workload")
+@pytest.mark.parametrize(
+    ("config_overrides", "expected"),
+    [
+        pytest.param({}, False, id="unset-defaults-to-false"),
+        pytest.param({("logging", "task_logs_to_stdout"): "True"}, True, id="global-fallback"),
+        pytest.param({("celery", "task_logs_to_stdout"): "True"}, True, id="celery-override-only"),
+        pytest.param({("celery", "task_logs_to_stdout"): "False"}, False, id="celery-override-false"),
+        pytest.param(
+            {("logging", "task_logs_to_stdout"): "True", ("celery", "task_logs_to_stdout"): "False"},
+            False,
+            id="celery-overrides-global",
+        ),
+    ],
+)
+def test_execute_workload_forwards_task_logs_to_stdout_on_airflow_3_3_plus(
+    execute_task_workload_json, mock_celery_app, config_overrides, expected
+):
+    """On Airflow 3.3+, run_workload() receives the resolved [celery]/[logging] task_logs_to_stdout
+    value, since older 3.3.x releases predate core's own [logging] fallback in run_workload().
+    """
+    with (
+        conf_vars(config_overrides),
         mock.patch("airflow.executors.base_executor.BaseExecutor.run_workload") as mock_run_workload,
     ):
-        celery_executor_utils.execute_workload.__wrapped__(workload.model_dump_json())
+        celery_executor_utils.execute_workload.__wrapped__(execute_task_workload_json)
+
+    assert mock_run_workload.call_args.kwargs["subprocess_logs_to_stdout"] is expected
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="3.3+ path uses BaseExecutor.run_workload")
+def test_execute_workload_runs_base_executor_workload_on_airflow_3_3_plus(
+    execute_task_workload_json, mock_celery_app
+):
+    """execute_workload routes serialized ExecuteTask payloads to BaseExecutor on Airflow 3.3+."""
+    with mock.patch("airflow.executors.base_executor.BaseExecutor.run_workload") as mock_run_workload:
+        celery_executor_utils.execute_workload.__wrapped__(execute_task_workload_json)
 
     mock_run_workload.assert_called_once()
     decoded_workload = mock_run_workload.call_args.args[0]
@@ -1213,203 +1107,6 @@ def test_execute_workload_ignores_already_running_task():
         """
         with pytest.raises(Ignore):
             execute_workload_unwrapped(workload_json)
-
-
-class TestAmqpsSslConfig:
-    """Tests for amqps:// broker URL SSL configuration (Fix for substring match bug)."""
-
-    @conf_vars(
-        {
-            ("celery", "BROKER_URL"): "amqps://guest:guest@rabbitmq:5671//",
-            ("celery", "SSL_ACTIVE"): "True",
-            ("celery", "SSL_KEY"): "/path/to/key.pem",
-            ("celery", "SSL_CERT"): "/path/to/cert.pem",
-            ("celery", "SSL_CACERT"): "/path/to/ca.pem",
-        }
-    )
-    def test_amqps_broker_url_builds_ssl_config(self):
-        """Test that amqps:// broker URLs correctly build broker_use_ssl with AMQP param names."""
-        import importlib
-        import ssl
-
-        importlib.reload(default_celery)
-
-        config = default_celery.DEFAULT_CELERY_CONFIG
-        assert "broker_use_ssl" in config, "broker_use_ssl should be set for amqps:// URLs"
-        broker_ssl = config["broker_use_ssl"]
-        assert broker_ssl["keyfile"] == "/path/to/key.pem"
-        assert broker_ssl["certfile"] == "/path/to/cert.pem"
-        assert broker_ssl["ca_certs"] == "/path/to/ca.pem"
-        assert broker_ssl["cert_reqs"] == ssl.CERT_REQUIRED
-        # Must NOT have ssl_ prefixed keys (those are for Redis)
-        assert "ssl_keyfile" not in broker_ssl
-        assert "ssl_certfile" not in broker_ssl
-
-    @conf_vars(
-        {
-            ("celery", "BROKER_URL"): "amqp://guest:guest@rabbitmq:5672//",
-            ("celery", "SSL_ACTIVE"): "True",
-            ("celery", "SSL_KEY"): "/path/to/key.pem",
-            ("celery", "SSL_CERT"): "/path/to/cert.pem",
-            ("celery", "SSL_CACERT"): "/path/to/ca.pem",
-        }
-    )
-    def test_amqp_broker_url_still_builds_ssl_config(self):
-        """Test that amqp:// (non-TLS) broker URLs still build SSL config correctly (no regression)."""
-        import importlib
-        import ssl
-
-        importlib.reload(default_celery)
-
-        config = default_celery.DEFAULT_CELERY_CONFIG
-        assert "broker_use_ssl" in config
-        broker_ssl = config["broker_use_ssl"]
-        assert broker_ssl["keyfile"] == "/path/to/key.pem"
-        assert broker_ssl["cert_reqs"] == ssl.CERT_REQUIRED
-
-    @conf_vars(
-        {
-            ("celery", "BROKER_URL"): "rediss://redis:6380//",
-            ("celery", "SSL_ACTIVE"): "True",
-            ("celery", "SSL_KEY"): "/path/to/key.pem",
-            ("celery", "SSL_CERT"): "/path/to/cert.pem",
-            ("celery", "SSL_CACERT"): "/path/to/ca.pem",
-        }
-    )
-    def test_redis_mutual_tls_builds_ssl_config(self):
-        """Test mutual TLS: all three SSL keys produce correct broker_use_ssl for Redis."""
-        import importlib
-        import ssl
-
-        importlib.reload(default_celery)
-
-        config = default_celery.DEFAULT_CELERY_CONFIG
-        assert "broker_use_ssl" in config
-        broker_ssl = config["broker_use_ssl"]
-        assert broker_ssl["ssl_keyfile"] == "/path/to/key.pem"
-        assert broker_ssl["ssl_certfile"] == "/path/to/cert.pem"
-        assert broker_ssl["ssl_ca_certs"] == "/path/to/ca.pem"
-        assert broker_ssl["ssl_cert_reqs"] == ssl.CERT_REQUIRED
-
-    @conf_vars(
-        {
-            ("celery", "BROKER_URL"): "amqps://guest:guest@rabbitmq:5671//",
-            ("celery", "SSL_ACTIVE"): "True",
-            ("celery", "SSL_CACERT"): "/path/to/ca.pem",
-        }
-    )
-    def test_amqps_mutual_tls_missing_key_cert_raises(self):
-        """Test that mutual TLS (default) raises error when SSL_KEY/SSL_CERT are missing."""
-        import importlib
-
-        with pytest.raises(ValueError, match="SSL_MUTUAL_TLS is True.*but SSL_KEY and/or SSL_CERT"):
-            importlib.reload(default_celery)
-
-    @conf_vars(
-        {
-            ("celery", "BROKER_URL"): "amqps://guest:guest@rabbitmq:5671//",
-            ("celery", "SSL_ACTIVE"): "True",
-            ("celery", "SSL_KEY"): "/path/to/key",
-            ("celery", "SSL_CERT"): "/path/to/cert",
-            ("celery", "SSL_CACERT"): "",
-        }
-    )
-    def test_ssl_active_without_cacert_uses_system_cas(self):
-        """Test that empty SSL_CACERT falls back to system CAs (ca_certs omitted from config)."""
-        import importlib
-        import ssl
-
-        importlib.reload(default_celery)
-        broker_ssl = default_celery.DEFAULT_CELERY_CONFIG["broker_use_ssl"]
-
-        assert "ca_certs" not in broker_ssl
-        assert broker_ssl["cert_reqs"] == ssl.CERT_REQUIRED
-
-    @conf_vars(
-        {
-            ("celery", "BROKER_URL"): "amqps://guest:guest@rabbitmq:5671//",
-            ("celery", "SSL_ACTIVE"): "False",
-        }
-    )
-    def test_amqps_broker_url_no_ssl_when_inactive(self):
-        """Test that amqps:// broker URLs don't get SSL config when SSL_ACTIVE is False."""
-        import importlib
-
-        importlib.reload(default_celery)
-
-        config = default_celery.DEFAULT_CELERY_CONFIG
-        assert "broker_use_ssl" not in config
-
-    @conf_vars(
-        {
-            ("celery", "BROKER_URL"): "amqps://guest:guest@rabbitmq:5671//",
-            ("celery", "SSL_ACTIVE"): "True",
-            ("celery", "SSL_MUTUAL_TLS"): "False",
-            ("celery", "SSL_CACERT"): "/path/to/ca.pem",
-        }
-    )
-    def test_amqps_one_way_tls(self):
-        """Test one-way TLS for AMQP: only ca_certs, no keyfile/certfile."""
-        import importlib
-        import ssl
-
-        importlib.reload(default_celery)
-
-        config = default_celery.DEFAULT_CELERY_CONFIG
-        assert "broker_use_ssl" in config
-        broker_ssl = config["broker_use_ssl"]
-        assert broker_ssl["ca_certs"] == "/path/to/ca.pem"
-        assert broker_ssl["cert_reqs"] == ssl.CERT_REQUIRED
-        assert "keyfile" not in broker_ssl
-        assert "certfile" not in broker_ssl
-
-    @conf_vars(
-        {
-            ("celery", "BROKER_URL"): "rediss://redis:6380//",
-            ("celery", "SSL_ACTIVE"): "True",
-            ("celery", "SSL_MUTUAL_TLS"): "False",
-            ("celery", "SSL_CACERT"): "/path/to/ca.pem",
-        }
-    )
-    def test_redis_one_way_tls(self):
-        """Test one-way TLS for Redis: only ssl_ca_certs, no ssl_keyfile/ssl_certfile."""
-        import importlib
-        import ssl
-
-        importlib.reload(default_celery)
-
-        config = default_celery.DEFAULT_CELERY_CONFIG
-        assert "broker_use_ssl" in config
-        broker_ssl = config["broker_use_ssl"]
-        assert broker_ssl["ssl_ca_certs"] == "/path/to/ca.pem"
-        assert broker_ssl["ssl_cert_reqs"] == ssl.CERT_REQUIRED
-        assert "ssl_keyfile" not in broker_ssl
-        assert "ssl_certfile" not in broker_ssl
-
-    @conf_vars(
-        {
-            ("celery", "BROKER_URL"): "amqps://guest:guest@rabbitmq:5671//",
-            ("celery", "SSL_ACTIVE"): "True",
-            ("celery", "SSL_MUTUAL_TLS"): "False",
-            ("celery", "SSL_KEY"): "/path/to/key.pem",
-            ("celery", "SSL_CERT"): "/path/to/cert.pem",
-            ("celery", "SSL_CACERT"): "/path/to/ca.pem",
-        }
-    )
-    def test_one_way_tls_ignores_key_cert(self):
-        """Test that SSL_KEY/SSL_CERT are ignored when SSL_MUTUAL_TLS is False."""
-        import importlib
-        import ssl
-
-        importlib.reload(default_celery)
-
-        config = default_celery.DEFAULT_CELERY_CONFIG
-        assert "broker_use_ssl" in config
-        broker_ssl = config["broker_use_ssl"]
-        assert broker_ssl["ca_certs"] == "/path/to/ca.pem"
-        assert broker_ssl["cert_reqs"] == ssl.CERT_REQUIRED
-        assert "keyfile" not in broker_ssl
-        assert "certfile" not in broker_ssl
 
 
 class TestCreateCeleryAppTeamIsolation:
@@ -1487,3 +1184,379 @@ class TestCreateCeleryAppTeamIsolation:
         team_conf = ExecutorConf(team_name="team_beta")
         celery_app = celery_executor_utils.create_celery_app(team_conf)
         assert "team_beta" in celery_app.main
+
+
+@pytest.fixture
+def identity_workload():
+    if not AIRFLOW_V_3_0_PLUS:
+        pytest.skip("Task workloads require Airflow 3+")
+    return workloads.ExecuteTask(
+        ti=workloads.TaskInstance(
+            id=uuid4(),
+            dag_version_id=uuid4(),
+            dag_id="dag",
+            task_id="task",
+            run_id="run",
+            try_number=1,
+            map_index=-1,
+            pool_slots=1,
+            priority_weight=1,
+            queue="default",
+            external_executor_id="celery-a",
+        ),
+        dag_rel_path="dag.py",
+        bundle_info=workloads.BundleInfo(name="bundle"),
+        token="",
+        log_path=None,
+    )
+
+
+def _queue_identity_workload(executor, workload):
+    if AIRFLOW_V_3_1_PLUS:
+        executor.queue_workload(workload, session=None)
+    else:
+        executor.queue_command(workload.ti, [workload], workload.ti.priority_weight, workload.ti.queue)
+
+
+@pytest.fixture
+def identity_executor(mocker):
+    app = Celery("identity-test", broker="memory://", backend="cache+memory://")
+    mocker.patch.object(celery_executor_utils, "create_celery_app", autospec=True, return_value=app)
+    executor = CeleryExecutor()
+    yield executor
+    app.close()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("state", ["SUCCESS", "FAILURE"])
+def test_task_identity_survives_celery_dispatch_and_completion(
+    identity_executor, identity_workload, legacy, state, monkeypatch, mocker
+):
+    executor, workload = identity_executor, identity_workload
+    native = hasattr(BaseExecutor, "get_task_key") and not legacy
+    if legacy and hasattr(BaseExecutor, "get_task_key"):
+        monkeypatch.setattr(CeleryExecutor, "supports_task_instance_uuid", False)
+    key = TaskInstanceUuid(workload.ti.id) if native else workload.ti.key
+    result = executor.celery_app.AsyncResult("celery-a")
+    sender = mocker.patch.object(
+        executor,
+        "_send_workloads_to_celery",
+        autospec=True,
+        side_effect=lambda items: [(item[0], None, result) for item in items],
+    )
+    _queue_identity_workload(executor, workload)
+    executor._process_workloads([workload])
+
+    assert executor.running == {key}
+    assert executor.workloads == {key: result}
+    assert not executor.queued_tasks
+    assert executor.get_event_buffer() == {key: (State.QUEUED, "celery-a")}
+    assert sender.call_args.args[0][0][0] == key
+
+    mocker.patch.object(
+        executor.bulk_state_fetcher, "get_many", autospec=True, return_value={"celery-a": (state, None)}
+    )
+    executor.sync()
+    assert not executor.running
+    assert not executor.workloads
+    assert executor.get_event_buffer() == {key: (State.SUCCESS if state == "SUCCESS" else State.FAILED, None)}
+
+
+@pytest.mark.skipif(not hasattr(BaseExecutor, "get_task_key"), reason="Requires UUID executor contract")
+def test_same_coordinate_tasks_keep_distinct_celery_results(identity_executor, identity_workload, mocker):
+    first = identity_workload
+    second = first.model_copy(
+        update={"ti": first.ti.model_copy(update={"id": uuid4(), "external_executor_id": "celery-b"})}
+    )
+    executor = identity_executor
+    results = {
+        "celery-a": executor.celery_app.AsyncResult("celery-a"),
+        "celery-b": executor.celery_app.AsyncResult("celery-b"),
+    }
+    mocker.patch.object(
+        executor,
+        "_send_workloads_to_celery",
+        autospec=True,
+        side_effect=lambda items: [
+            (item[0], None, results[item[1].ti.external_executor_id]) for item in items
+        ],
+    )
+    executor.queue_workload(first, session=None)
+    executor.queue_workload(second, session=None)
+    executor._process_workloads([first, second])
+    executor.get_event_buffer()
+    mocker.patch.object(
+        executor.bulk_state_fetcher,
+        "get_many",
+        autospec=True,
+        return_value={"celery-a": ("SUCCESS", None), "celery-b": ("PENDING", None)},
+    )
+    executor.sync()
+    assert executor.get_event_buffer() == {TaskInstanceUuid(first.ti.id): (State.SUCCESS, None)}
+    assert executor.running == {TaskInstanceUuid(second.ti.id)}
+    assert executor.workloads == {TaskInstanceUuid(second.ti.id): results["celery-b"]}
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Adoption DTOs require Airflow 3.2+")
+@pytest.mark.parametrize("state", ["PENDING", "SUCCESS", "FAILURE"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_celery_adoption_keeps_original_task_identity(
+    identity_executor, identity_workload, state, legacy, monkeypatch, mocker
+):
+    executor, ti = identity_executor, identity_workload.ti
+    native = hasattr(BaseExecutor, "get_task_key") and not legacy
+    if legacy and hasattr(BaseExecutor, "get_task_key"):
+        monkeypatch.setattr(CeleryExecutor, "supports_task_instance_uuid", False)
+    key = TaskInstanceUuid(ti.id) if native else ti.key
+    result = executor.celery_app.AsyncResult("celery-a")
+    mocker.patch("celery.result.AsyncResult", autospec=True, return_value=result)
+    mocker.patch.object(
+        executor.bulk_state_fetcher, "get_many", autospec=True, return_value={"celery-a": (state, None)}
+    )
+    assert executor.try_adopt_task_instances([ti]) == []
+    ti.id = uuid4()
+    if state == "PENDING":
+        assert executor.running == {key}
+        assert executor.workloads == {key: result}
+    else:
+        assert not executor.running
+        assert not executor.workloads
+        assert executor.get_event_buffer() == {
+            key: (State.SUCCESS if state == "SUCCESS" else State.FAILED, None)
+        }
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_celery_revoke_removes_only_target_attempt(
+    identity_executor, identity_workload, legacy, monkeypatch, mocker
+):
+    executor, workload = identity_executor, identity_workload
+    native = hasattr(BaseExecutor, "get_task_key") and not legacy
+    if legacy and hasattr(BaseExecutor, "get_task_key"):
+        monkeypatch.setattr(CeleryExecutor, "supports_task_instance_uuid", False)
+    key = TaskInstanceUuid(workload.ti.id) if native else workload.ti.key
+    _queue_identity_workload(executor, workload)
+    executor.running.add(key)
+    executor.workloads[key] = executor.celery_app.AsyncResult("celery-a")
+    other_key = TaskInstanceUuid(uuid4()) if native else workload.ti.key.with_try_number(2)
+    executor.running.add(other_key)
+    executor.workloads[other_key] = executor.celery_app.AsyncResult("celery-b")
+    revoke = mocker.patch.object(executor.celery_app.control, "revoke", autospec=True)
+    executor.revoke_task(ti=workload.ti)
+    assert executor.running == {other_key}
+    assert set(executor.workloads) == {other_key}
+    assert not executor.queued_tasks
+    revoke.assert_called_once_with("celery-a")
+
+
+@pytest.mark.skipif(not hasattr(BaseExecutor, "get_task_key"), reason="Requires UUID executor contract")
+def test_uuid_publish_timeout_keeps_task_queued_for_retry(identity_executor, identity_workload, mocker):
+    executor, workload = identity_executor, identity_workload
+    key = TaskInstanceUuid(workload.ti.id)
+    executor.queue_workload(workload, session=None)
+    failure = celery_executor_utils.ExceptionWithTraceback(AirflowTaskTimeout(), "traceback")
+    mocker.patch.object(
+        executor, "_send_workloads_to_celery", autospec=True, return_value=[(key, None, failure)]
+    )
+    executor._process_workloads([workload])
+    assert executor.workload_publish_retries[key] == 1
+    assert executor.has_task(workload.ti)
+    assert executor.get_event_buffer() == {}
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Callback keys require Airflow 3.3+")
+def test_celery_task_and_callback_results_keep_distinct_states(identity_executor, identity_workload, mocker):
+    executor = identity_executor
+    callback = workloads.ExecuteCallback(
+        callback={
+            "id": str(identity_workload.ti.id),
+            "fetch_method": "import_path",
+            "data": {"path": "tests.callbacks.callback"},
+        },
+        dag_rel_path="dag.py",
+        bundle_info=workloads.BundleInfo(name="bundle"),
+        token="",
+        log_path=None,
+    )
+    task_key = (
+        TaskInstanceUuid(identity_workload.ti.id)
+        if executor.supports_task_instance_uuid
+        else identity_workload.ti.key
+    )
+    results = {
+        task_key: executor.celery_app.AsyncResult("celery-task"),
+        callback.key: executor.celery_app.AsyncResult("celery-callback"),
+    }
+    mocker.patch.object(
+        executor,
+        "_send_workloads_to_celery",
+        autospec=True,
+        side_effect=lambda items: [(item[0], None, results[item[0]]) for item in items],
+    )
+    for workload in (identity_workload, callback):
+        executor.queue_workload(workload, session=None)
+    executor._process_workloads([identity_workload, callback])
+    executor.get_event_buffer()
+    mocker.patch.object(
+        executor.bulk_state_fetcher,
+        "get_many",
+        autospec=True,
+        return_value={"celery-task": ("SUCCESS", None), "celery-callback": ("FAILURE", None)},
+    )
+    executor.sync()
+    events = executor.get_event_buffer()
+    assert events == {
+        task_key: (identity_workload.success_state, None),
+        callback.key: (callback.failure_state, None),
+    }
+    assert type(events[task_key][0]) is type(identity_workload.success_state)
+    assert type(events[callback.key][0]) is type(callback.failure_state)
+    assert not executor.running
+    assert not executor.workloads
+
+
+class _StoredException(Exception):
+    """Exception class named in the stored results below; counts how often it is built."""
+
+    built = 0
+
+    def __init__(self, *args):
+        type(self).built += 1
+        super().__init__(*args)
+
+
+_STORED_EXCEPTION = {"exc_module": __name__, "exc_type": _StoredException.__name__, "exc_message": []}
+
+
+def _get_stored_meta(task_id, status):
+    return {
+        "task_id": task_id,
+        "status": status,
+        "result": _STORED_EXCEPTION,
+        "traceback": None,
+        "children": [],
+    }
+
+
+@pytest.fixture(params=["kv", "db"])
+def stored_failure_executor(request, mocker, tmp_path):
+    """CeleryExecutor whose result backend holds a FAILURE result for Celery task ``celery-a``."""
+    backend = f"file://{tmp_path}" if request.param == "kv" else f"db+sqlite:///{tmp_path}/results.db"
+    app = Celery("stored-result-test", broker="memory://", backend=backend)
+    app.backend.store_result("celery-a", _STORED_EXCEPTION, "FAILURE")
+    mocker.patch.object(celery_executor_utils, "create_celery_app", autospec=True, return_value=app)
+    _StoredException.built = 0
+    yield CeleryExecutor()
+    app.close()
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        "sync",
+        "end",
+        pytest.param(
+            "adopt",
+            marks=pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Adoption DTOs require Airflow 3.2+"),
+        ),
+    ],
+)
+def test_reading_task_state_does_not_load_stored_result(
+    stored_failure_executor, identity_workload, read, mocker
+):
+    executor, ti = stored_failure_executor, identity_workload.ti
+    key = TaskInstanceUuid(ti.id) if executor.supports_task_instance_uuid else ti.key
+    result = executor.celery_app.AsyncResult("celery-a")
+    if read == "adopt":
+        mocker.patch("celery.result.AsyncResult", autospec=True, return_value=result)
+        assert executor.try_adopt_task_instances([ti]) == []
+    else:
+        executor.running.add(key)
+        executor.workloads[key] = result
+        if read == "sync":
+            executor.sync()
+        else:
+            executor.end(synchronous=True)
+    assert executor.get_event_buffer() == {key: (State.FAILED, None)}
+    assert _StoredException.built == 0
+
+
+def test_fetch_celery_task_state_does_not_rebuild_stored_exception():
+    class StoredFailureBackend(BaseBackend):
+        def _get_task_meta_for(self, task_id):
+            return self.meta_from_decoded(_get_stored_meta(task_id, "FAILURE"))
+
+    app = Celery("stored-result-test", broker="memory://")
+    _StoredException.built = 0
+    async_result = AsyncResult("celery-a", backend=StoredFailureBackend(app=app))
+    assert celery_executor_utils.fetch_celery_task_state(async_result) == (
+        "celery-a",
+        "FAILURE",
+        _STORED_EXCEPTION,
+    )
+    assert _StoredException.built == 0
+    assert isinstance(async_result.backend.exception_to_python(_STORED_EXCEPTION), _StoredException)
+    app.close()
+
+
+@conf_vars({("celery", "broker_url"): "memory://", ("celery", "result_backend"): "redis://"})
+def test_send_workload_does_not_rebuild_stored_exception_after_redis_reconnect(identity_workload, mocker):
+    redis = pytest.importorskip("redis")
+    app = celery_executor_utils._get_celery_app_for_workload(None)
+    client = mock.MagicMock(spec=redis.Redis)
+    client.connection_pool = mock.MagicMock(spec=redis.ConnectionPool)
+    mocker.patch.object(type(app.backend), "client", new=mock.PropertyMock(return_value=client))
+    # A failed subscribe makes Celery reconnect and read the stored results of subscribed tasks.
+    client.pubsub.return_value.subscribe.side_effect = [redis.ConnectionError, None]
+    # The Celery task id is pre-assigned only on Airflow versions whose workload carries
+    # external_executor_id, so answer for whichever id was subscribed.
+    client.mget.side_effect = lambda keys: [
+        json.dumps(_get_stored_meta(key.decode().removeprefix("celery-task-meta-"), "RETRY")) for key in keys
+    ]
+    _StoredException.built = 0
+
+    _, _, result = celery_executor_utils.send_workload_to_executor(
+        (identity_workload.ti.key, identity_workload, "default", None)
+    )
+
+    client.mget.assert_called_once_with({f"celery-task-meta-{result.task_id}".encode()})
+    assert _StoredException.built == 0
+    assert isinstance(app.backend.exception_to_python(_STORED_EXCEPTION), _StoredException)
+    app.close()
+
+
+def test_disable_exception_rebuild_nested_restores_on_outermost_exit():
+    app = Celery("stored-result-test", broker="memory://")
+    backend = BaseBackend(app=app)
+    with celery_executor_utils._disable_exception_rebuild(backend):
+        with celery_executor_utils._disable_exception_rebuild(backend):
+            pass
+        assert backend.exception_to_python(_STORED_EXCEPTION) is _STORED_EXCEPTION
+    assert "exception_to_python" not in vars(backend)
+    app.close()
+
+
+def test_end_synchronous_waits_for_workload_missing_from_fetch(mocker):
+    executor = CeleryExecutor()
+    done = mock.MagicMock(spec=AsyncResult, task_id="done")
+    running = mock.MagicMock(spec=AsyncResult, task_id="running")
+    executor.workloads = {"a": done, "b": running}
+    mocker.patch.object(executor, "sync", autospec=True)
+    sleep = mocker.patch.object(celery_executor.time, "sleep", autospec=True)
+    get_many = mocker.patch.object(
+        executor.bulk_state_fetcher,
+        "get_many",
+        autospec=True,
+        side_effect=[
+            # The fetch for "running" failed, so it is missing; it must still be waited for.
+            {"done": ("SUCCESS", None)},
+            # "done" is no longer polled, so its result expiring cannot block the loop.
+            {"running": ("SUCCESS", None)},
+        ],
+    )
+
+    executor.end(synchronous=True)
+
+    assert get_many.call_count == 2
+    assert get_many.call_args_list[1].args[0] == [running]
+    sleep.assert_called_once_with(5)

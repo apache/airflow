@@ -16,8 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { useParams } from "react-router-dom";
+
+import { useDagServiceGetLatestRunInfo } from "openapi/queries";
 import type { GridRunsResponse } from "openapi/requests";
-import { useGridRuns } from "src/queries/useGridRuns.ts";
 
 type Params = {
   gridRuns: Array<GridRunsResponse> | undefined;
@@ -55,7 +57,9 @@ export const computePaginationState = ({
   hasNewerRuns: offset > 0,
   hasOlderRuns: (gridRuns?.length ?? 0) > limit,
   latestNotVisible:
-    latestRunId !== undefined && gridRuns !== undefined && !gridRuns.some((dr) => dr.run_id === latestRunId),
+    latestRunId !== undefined &&
+    gridRuns !== undefined &&
+    !gridRuns.some((dagRun) => dagRun.run_id === latestRunId),
 });
 
 /**
@@ -64,10 +68,11 @@ export const computePaginationState = ({
  * handlers that advance the offset in either direction.
  */
 export const useGridPagination = ({ gridRuns, limit, offset, setOffset }: Params): Result => {
-  // Fetch only the latest run (no filters) so we can tell whether it is
-  // already visible in the current grid window.
-  const { data: latestRuns } = useGridRuns({ limit: 1 });
-  const latestRunId = latestRuns?.[0]?.run_id;
+  const { dagId = "" } = useParams();
+  const { data: latestRun } = useDagServiceGetLatestRunInfo({ dagId }, undefined, {
+    enabled: Boolean(dagId),
+  });
+  const latestRunId = latestRun?.run_id;
 
   return {
     ...computePaginationState({ gridRuns, latestRunId, limit, offset }),

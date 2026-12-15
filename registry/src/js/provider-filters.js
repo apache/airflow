@@ -32,17 +32,44 @@
   let currentCategory = 'all';
   let currentSearch = '';
   let debounceTimer;
+  const trackSearch = window.createRegistrySearchTracker('registry-providers');
+
+  // Kept in sync by hand with normalize() in search.js and
+  // src/_data/providerKeywordMatch.js (this file and search.js are browser
+  // IIFEs; providerKeywordMatch runs at build time under CommonJS). If they
+  // drift, 'pydantic-ai' stops finding the integration named "Pydantic AI".
+  function normalize(text) {
+    return text.toLowerCase().replace(/[-_\s]+/g, ' ');
+  }
+
+  // The card prints the full distribution name under the title, so that string
+  // has to be a working query. Matching against it directly would make
+  // 'apache', 'airflow' and 'providers' match every card, so drop the shared
+  // prefix off the query instead and match the id alone.
+  const PACKAGE_PREFIX = normalize('apache-airflow-providers-');
+
+  function normalizeSearch(text) {
+    const search = normalize(text);
+    return search.startsWith(PACKAGE_PREFIX) ? search.slice(PACKAGE_PREFIX.length) : search;
+  }
 
   function filterProviders() {
     let visibleCount = 0;
+    const search = normalizeSearch(currentSearch);
 
     providerItems.forEach(item => {
       const lifecycle = item.dataset.lifecycle;
       const name = item.dataset.name || '';
+      const id = item.dataset.id || '';
       const categories = item.dataset.categories || '';
+      const integrations = item.dataset.integrations || '';
+      const services = item.dataset.services || '';
 
       const matchesLifecycle = currentLifecycle === 'all' || lifecycle === currentLifecycle;
-      const matchesSearch = name.includes(currentSearch.toLowerCase());
+      const matchesSearch = normalize(name).includes(search) ||
+        normalize(id).includes(search) ||
+        normalize(integrations).includes(search) ||
+        normalize(services).includes(search);
       const matchesCategory = currentCategory === 'all' ||
         categories.split(',').includes(currentCategory);
 
@@ -70,6 +97,7 @@
     }
 
     updateURL();
+    return visibleCount;
   }
 
   function updateURL() {
@@ -109,7 +137,10 @@
   searchInput.addEventListener('input', (e) => {
     currentSearch = e.target.value.trim();
     clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(filterProviders, 200);
+    debounceTimer = setTimeout(() => {
+      const visibleCount = filterProviders();
+      trackSearch(currentSearch, visibleCount);
+    }, 200);
   });
 
   lifecycleButtons.forEach(btn => {

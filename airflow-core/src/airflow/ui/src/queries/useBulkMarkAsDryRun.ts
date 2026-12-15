@@ -16,8 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
+
+import { useQueries } from "@tanstack/react-query";
 
 import { TaskInstanceService } from "openapi/requests/services.gen";
 import type {
@@ -50,33 +51,37 @@ export const useBulkMarkAsDryRun = (
   },
 ) => {
   const affectedInstances = useMemo(
-    () => selectedTaskInstances.filter((ti) => ti.state !== targetState),
+    () => selectedTaskInstances.filter((taskInstance) => taskInstance.state !== targetState),
     [selectedTaskInstances, targetState],
   );
 
   const results = useQueries({
-    queries: affectedInstances.map((ti) => ({
+    queries: affectedInstances.map((taskInstance) => ({
       enabled,
       queryFn: () =>
         TaskInstanceService.patchTaskInstanceDryRun({
-          dagId: ti.dag_id,
-          dagRunId: ti.dag_run_id,
-          mapIndex: ti.map_index,
+          dagId: taskInstance.dag_id,
+          dagRunId: taskInstance.dag_run_id,
+          mapIndex: taskInstance.map_index,
           requestBody: {
+            ...(taskInstance.region_id === undefined
+              ? {}
+              : { region_id: taskInstance.region_id, region_index: taskInstance.region_index }),
             include_downstream: options.includeDownstream,
             include_future: options.includeFuture,
             include_past: options.includePast,
             include_upstream: options.includeUpstream,
             new_state: targetState,
           },
-          taskId: ti.task_id,
+          taskId: taskInstance.task_id,
         }),
       queryKey: [
         useBulkMarkAsDryRunKey,
-        ti.dag_id,
-        ti.dag_run_id,
-        ti.task_id,
-        ti.map_index,
+        taskInstance.dag_id,
+        taskInstance.dag_run_id,
+        taskInstance.task_id,
+        taskInstance.map_index,
+        taskInstance.id,
         {
           include_downstream: options.includeDownstream,
           include_future: options.includeFuture,
@@ -96,12 +101,12 @@ export const useBulkMarkAsDryRun = (
     const merged: Array<TaskInstanceResponse> = [];
 
     for (const result of results) {
-      for (const ti of result.data?.task_instances ?? []) {
-        const key = `${ti.dag_id}:${ti.dag_run_id}:${ti.task_id}:${ti.map_index}`;
+      for (const taskInstance of result.data?.task_instances ?? []) {
+        const key = taskInstance.id;
 
         if (!seen.has(key)) {
           seen.add(key);
-          merged.push(ti);
+          merged.push(taskInstance);
         }
       }
     }

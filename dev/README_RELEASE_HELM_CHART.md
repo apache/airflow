@@ -377,6 +377,31 @@ you need to run several workflows to publish the documentation. More details abo
 emergency cases.
 
 
+### Sync staging with main (skip if another vote is in progress)
+
+Before publishing the staging docs, reset the `staging` branches of
+[`apache/airflow-site`](https://github.com/apache/airflow-site) and
+[`apache/airflow-site-archive`](https://github.com/apache/airflow-site-archive) to `main`, so the staging
+site starts from the current live site rather than from whatever an earlier release left there:
+
+```shell script
+breeze workflow-run sync-staging-to-main
+```
+
+It triggers the `Reset staging to main` workflow in
+[`airflow-site`](https://github.com/apache/airflow-site/actions/workflows/reset-staging.yml) and in
+[`airflow-site-archive`](https://github.com/apache/airflow-site-archive/actions/workflows/reset-staging.yml).
+Each force-updates its repository's `staging` branch to the current `main` commit (`main` itself is not
+changed); in `airflow-site` it also rebuilds the staging site.
+
+> [!WARNING]
+> **Skip this step if a vote for any other release (Airflow, Providers, Helm Chart, airflowctl, ...) is
+> in progress.** Its release candidate docs are on the `staging` branches, and resetting `staging` to `main`
+> would overwrite the staging docs prepared for that vote. The command asks for confirmation before it
+> does anything; answer `n` to skip it.
+
+### Publish the docs
+
 You should use the `breeze` command to publish the documentation.
 The command does the following:
 
@@ -387,6 +412,13 @@ The command does the following:
 ```shell script
 breeze workflow-run publish-docs --ref helm-chart/${VERSION}${VERSION_SUFFIX} --site-env staging helm-chart
 ```
+
+> [!NOTE]
+> `breeze workflow-run publish-docs` runs the publishing workflows of the ref you pass. Refs created
+> before the docs upload moved to the workflows of `main` (#78517), such as older tags or `-docs` fix
+> branches made from them, have workflows that upload with AWS keys that are being retired. For such a
+> ref, add `--workflow-branch main`. A ref old enough to lack Breeze options or scripts that the workflows
+> of `main` use cannot be built that way: make a `-docs` branch from it with those backported first.
 
 ## Prepare issue for testing status of rc
 
@@ -972,7 +1004,12 @@ The command does the following:
 
 1. Triggers [Publish Docs to S3](https://github.com/apache/airflow/actions/workflows/publish-docs-to-s3.yml).
 2. Triggers workflow in apache/airflow-site to refresh
-3. Triggers S3 to GitHub Sync
+3. Triggers S3 to GitHub Sync. For the `live` bucket, the sync does not push to `main` of
+   [`apache/airflow-site-archive`](https://github.com/apache/airflow-site-archive) directly: it pushes to
+   the `sync-s3-to-github` branch and opens (or updates) a pull request with auto-merge enabled, and posts
+   its link to the `#release-management` channel of the Airflow Slack. Watch for that message and get the
+   linked [pull request](https://github.com/apache/airflow-site-archive/pulls?q=is%3Apr+is%3Aopen+head%3Async-s3-to-github)
+   approved by a maintainer; it merges itself once approved.
 
 ```shell script
 breeze workflow-run publish-docs --ref helm-chart/${VERSION} --site-env live helm-chart
@@ -1171,7 +1208,7 @@ Announcement is done from official Apache-Airflow accounts.
 
 * LinkedIn: https://www.linkedin.com/company/apache-airflow/
 * Fosstodon: https://fosstodon.org/@airflow
-* Bluesky: https://bsky.app/profile/apache-airflow.bsky.social
+* Bluesky: https://bsky.app/profile/airflow.apache.org
 
 Make sure attach the release image generated with Figma to the post.
 If you don't have access to the account ask a PMC member to post.

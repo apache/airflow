@@ -24,12 +24,14 @@ from collections.abc import Generator
 from datetime import datetime
 from functools import cache
 from multiprocessing.pool import Pool
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import sleep
 
 import click
 from click import IntRange
 
-from airflow_breeze.commands.ci_image_commands import rebuild_or_pull_ci_image_if_needed
+from airflow_breeze.commands.ci_image_commands import build_ci_image_if_needed
 from airflow_breeze.commands.common_options import (
     option_airflow_ui_base_url,
     option_allow_pre_releases,
@@ -47,6 +49,7 @@ from airflow_breeze.commands.common_options import (
     option_e2e_reporter,
     option_e2e_timeout,
     option_e2e_workers,
+    option_elasticsearch_version,
     option_excluded_providers,
     option_force_lowest_dependencies,
     option_force_reinstall_deps,
@@ -60,8 +63,10 @@ from airflow_breeze.commands.common_options import (
     option_mount_sources,
     option_mysql_version,
     option_no_db_cleanup,
+    option_opensearch_version,
     option_parallelism,
     option_postgres_version,
+    option_project_name,
     option_providers_integration,
     option_python,
     option_run_db_tests_only,
@@ -89,9 +94,11 @@ from airflow_breeze.global_constants import (
     ALL_TEST_TYPE,
     ALLOWED_KUBERNETES_VERSIONS,
     ALLOWED_TEST_TYPE_CHOICES,
+    PROVIDER_TEST_SPLITS,
     TESTCONTAINERS_IMAGES_BY_PROVIDER,
     GroupOfTests,
     all_selective_core_test_types,
+    get_provider_split_test_types,
     providers_test_type,
 )
 from airflow_breeze.params.build_prod_params import BuildProdParams
@@ -104,6 +111,7 @@ from airflow_breeze.utils.docker_command_utils import (
     fix_ownership_using_docker,
     notify_on_unhealthy_backend_container,
     perform_environment_checks,
+    pull_images_with_retries,
     remove_docker_networks,
 )
 from airflow_breeze.utils.environment_check import is_ci_environment
@@ -113,13 +121,20 @@ from airflow_breeze.utils.parallel import (
     check_async_run_results,
     run_with_pool,
 )
-from airflow_breeze.utils.path_utils import AIRFLOW_CTL_ROOT_PATH, FILES_PATH, cleanup_python_generated_files
+from airflow_breeze.utils.path_utils import (
+    AIRFLOW_CTL_ROOT_PATH,
+    AIRFLOW_ROOT_PATH,
+    FILES_PATH,
+    cleanup_python_generated_files,
+    get_default_project_name,
+)
 from airflow_breeze.utils.run_tests import (
-    PROVIDERS_E2E_TESTS_ROOT_PATH,
     TASK_SDK_INTEGRATION_TESTS_ROOT_PATH,
     are_all_test_paths_excluded,
     file_name_from_test_type,
     generate_args_for_pytest,
+    get_selected_test_paths,
+    is_path_under_any,
     is_provider_selected_in_test_types,
     run_docker_compose_tests,
 )
@@ -195,6 +210,8 @@ TEST_PROGRESS_REGEXP = (
     r"airflow-core/tests/.*|providers/.*/tests/.*|task-sdk/tests/.*|airflow-ctl/tests/.*|.*=====.*"
 )
 PERCENT_TEST_PROGRESS_REGEXP = r"^tests/.*\[[ \d%]*\].*|^\..*\[[ \d%]*\].*"
+# pytest.ExitCode.NO_TESTS_COLLECTED - spelled out so that breeze does not have to import pytest
+PYTEST_NO_TESTS_COLLECTED_EXIT_CODE = 5
 
 
 def _run_test(
@@ -261,16 +278,30 @@ def _run_test(
         integration=shell_params.integration,
     )
     pytest_args.extend(extra_pytest_args)
-    # Skip "FOLDER" in case "--ignore=FOLDER" is passed as an argument
-    # Which might be the case if we are ignoring some providers during compatibility checks
-    pytest_args_before_skip = pytest_args
-    pytest_args = [arg for arg in pytest_args if f"--ignore={arg}" not in pytest_args]
-    # If no test directory is left (all positional args were excluded/ignored), skip
-    if pytest_args_before_skip != pytest_args and pytest_args[0].startswith("--"):
+    # Drop the test paths the test type selects under an "--ignore=FOLDER" argument, which is the case when
+    # some providers are skipped during compatibility checks: pytest runs an explicitly selected path even
+    # when it or an ancestor is ignored. Paths the user passes explicitly go to pytest as they are.
+    ignored_folders = [arg.removeprefix("--ignore=") for arg in pytest_args if arg.startswith("--ignore=")]
+    selected_paths = get_selected_test_paths(
+        test_group=shell_params.test_group,
+        test_type=shell_params.test_type,
+        skip_db_tests=shell_params.skip_db_tests,
+        parallel_test_types_list=shell_params.parallel_test_types_list,
+        integration=shell_params.integration,
+    )
+    ignored_selections = {path for path in selected_paths if is_path_under_any(path, ignored_folders)}
+    if selected_paths and ignored_selections == set(selected_paths):
         return 0, f"Skipped test, no tests needed: {shell_params.test_type}"
+    pytest_args = [arg for arg in pytest_args if arg not in ignored_selections]
     run_cmd.extend(pytest_args)
     try:
         remove_docker_networks(networks=[f"{compose_project_name}_default"])
+        if shell_params.test_group in (GroupOfTests.INTEGRATION_CORE, GroupOfTests.INTEGRATION_PROVIDERS):
+            pull_images_with_retries(
+                compose_project_name=compose_project_name,
+                env=env,
+                skip_images={shell_params.airflow_image_name},
+            )
         result = run_command(
             run_cmd,
             output=output,
@@ -278,6 +309,14 @@ def _run_test(
             output_outside_the_group=output_outside_the_group,
             env=env,
         )
+        if shell_params.run_db_tests_only and result.returncode == PYTEST_NO_TESTS_COLLECTED_EXIT_CODE:
+            # --run-db-tests-only deselects non-DB tests at collection time, so a test type without DB
+            # tests collects nothing. This must be decided here, per test type: the parallel run turns
+            # any non-zero code into exit code 1, which looks the same as a failing test.
+            get_console(output=output).print(
+                f"[info]No DB tests collected for {shell_params.test_type}. Nothing to run.[/]"
+            )
+            return 0, f"No DB tests collected: {shell_params.test_type}"
         if result.returncode != 0:
             notify_on_unhealthy_backend_container(
                 project_name=compose_project_name, backend=shell_params.backend, output=output
@@ -312,9 +351,9 @@ def _get_project_names(shell_params: ShellParams) -> tuple[str, str]:
     """Return compose project name and project name."""
     project_name = file_name_from_test_type(shell_params.test_type)
     if shell_params.test_type == ALL_TEST_TYPE:
-        compose_project_name = "breeze-airflow-test"
+        compose_project_name = f"{shell_params.project_name}-airflow-test"
     else:
-        compose_project_name = f"breeze-airflow-test-{project_name}"
+        compose_project_name = f"{shell_params.project_name}-airflow-test-{project_name}"
     return compose_project_name, project_name
 
 
@@ -368,6 +407,11 @@ def _run_tests_in_pool(
     # tests are still running. We are only adding here test types that take more than 2 minutes to run
     # on a fast machine in parallel
     sorting_order = [
+        *(
+            test_type
+            for provider_id in PROVIDER_TEST_SPLITS
+            for test_type in get_provider_split_test_types(provider_id)
+        ),
         "Providers[standard]",
         "Providers[amazon]",
         "Providers[google]",
@@ -695,6 +739,7 @@ option_total_test_timeout = click.option(
 @option_parallel_core_test_types
 @option_parallelism
 @option_postgres_version
+@option_project_name
 @option_python
 @option_run_db_tests_only
 @option_run_in_parallel
@@ -759,6 +804,7 @@ def core_tests(**kwargs):
 @option_parallel_providers_test_types
 @option_parallelism
 @option_postgres_version
+@option_project_name
 @option_providers_constraints_location
 @option_providers_skip_constraints
 @option_python
@@ -923,174 +969,6 @@ def task_sdk_integration_tests(
     sys.exit(return_code)
 
 
-def _available_e2e_providers() -> list[str]:
-    if not PROVIDERS_E2E_TESTS_ROOT_PATH.exists():
-        return []
-    return sorted(
-        d.name
-        for d in PROVIDERS_E2E_TESTS_ROOT_PATH.iterdir()
-        if d.is_dir() and (d / "pyproject.toml").exists()
-    )
-
-
-def _build_providers_e2e_compat_image(provider: str, airflow_version: str, python: str) -> str:
-    """Build a lightweight image: released ``apache/airflow:<version>`` + current providers from main.
-
-    Replicates the provider-compatibility approach (current provider code on an older Airflow core)
-    without a full PROD image build — the released image is pulled and the providers are reinstalled
-    from wheels built from main.
-
-    The list of providers to install is read from ``providers-e2e-tests/<provider>/pyproject.toml``
-    under ``[tool.e2e-tests] required-providers``.
-    """
-    import shutil
-    from pathlib import Path
-
-    try:
-        import tomllib
-    except ImportError:
-        import tomli as tomllib  # type: ignore[no-redef]
-
-    from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
-
-    provider_root = PROVIDERS_E2E_TESTS_ROOT_PATH / provider
-    pyproject_path = provider_root / "pyproject.toml"
-    required_providers: list[str] = tomllib.loads(pyproject_path.read_text())["tool"]["e2e-tests"][
-        "required-providers"
-    ]
-    console_print(f"[info]Building provider wheels from main: {required_providers}[/]")
-    run_command(
-        [
-            "breeze",
-            "release-management",
-            "prepare-provider-distributions",
-            *required_providers,
-            "--distribution-format",
-            "wheel",
-            "--skip-tag-check",
-            "--include-not-ready-providers",
-            "--clean-dist",
-        ],
-        check=True,
-        cwd=AIRFLOW_ROOT_PATH,
-    )
-    provider_dist = provider_root / "provider_dist"
-    if provider_dist.exists():
-        shutil.rmtree(provider_dist)
-    provider_dist.mkdir(parents=True)
-    for wheel in (AIRFLOW_ROOT_PATH / "dist").glob("*.whl"):  # With --clean-dist above we can copy all
-        shutil.copy2(wheel, provider_dist / wheel.name)
-
-    base_image = f"apache/airflow:{airflow_version}-python{python}"
-    image_name = f"{provider}-e2e/airflow:{airflow_version}-python{python}"
-    console_print(f"[info]Building {image_name} from {base_image}[/]")
-    run_command(
-        [
-            "docker",
-            "build",
-            "--build-arg",
-            f"AIRFLOW_BASE_IMAGE={base_image}",
-            "-t",
-            image_name,
-            "-f",
-            (provider_root / "Dockerfile").as_posix(),
-            Path(provider_root).as_posix(),
-        ],
-        check=True,
-    )
-    return image_name
-
-
-@testing_group.command(
-    name="providers-e2e-tests",
-    context_settings=dict(
-        ignore_unknown_options=True,
-        allow_extra_args=True,
-    ),
-)
-@click.argument("provider", type=click.Choice(_available_e2e_providers()))
-@option_python
-@option_image_name
-@click.option(
-    "--airflow-version",
-    help="Run against a released Airflow version (e.g. 3.0.6) with current providers from main, "
-    "instead of the default PROD image. Builds a lightweight image from apache/airflow:<version>.",
-    default=None,
-)
-@option_skip_docker_compose_deletion
-@option_skip_mounting_local_volumes
-@click.option(
-    "--down",
-    help="Shuts down the docker-compose setup without running any tests. "
-    "Useful to make sure to free resources.",
-    is_flag=True,
-)
-@option_github_repository
-@option_include_success_outputs
-@option_verbose
-@option_dry_run
-@click.argument("extra_pytest_args", nargs=-1, type=click.Path(path_type=str))
-def providers_e2e_tests(
-    provider: str,
-    python: str,
-    image_name: str | None,
-    airflow_version: str | None,
-    down: bool,
-    skip_docker_compose_deletion: bool,
-    skip_mounting_local_volumes: bool,
-    github_repository: str,
-    include_success_outputs: bool,
-    extra_pytest_args: tuple,
-):
-    """Run provider end-to-end tests against a deployed Airflow stack.
-
-    Defaults to the PROD image (current Airflow + providers from sources). Pass --airflow-version to
-    run against an older released Airflow version with the current providers installed from main.
-    """
-    perform_environment_checks()
-
-    if airflow_version:
-        # prepare_dags.py reads this to drop DAGs that need a newer Airflow than the target.
-        os.environ["E2E_TARGET_AIRFLOW_VERSION"] = airflow_version
-        if image_name is None:
-            image_name = _build_providers_e2e_compat_image(provider, airflow_version, python)
-    else:
-        image_name = image_name or os.environ.get("DOCKER_IMAGE")
-        if not image_name:
-            build_params = BuildProdParams(python=python, github_repository=github_repository)
-            image_name = build_params.airflow_image_name
-
-    if down:
-        env = {
-            **os.environ,
-            "DOCKER_IMAGE": image_name,
-        }
-        down_cmd = [
-            "docker",
-            "compose",
-            "down",
-            "--remove-orphans",
-            "--volumes",
-        ]
-        console_print("[info]Running docker-compose down[/]")
-        run_command(down_cmd, output=None, check=False, env=env, cwd=PROVIDERS_E2E_TESTS_ROOT_PATH / provider)
-        sys.exit(0)
-
-    console_print(f"[info]Running {provider} e2e tests with image: {image_name}[/]")
-    return_code, info = run_docker_compose_tests(
-        image_name=image_name,
-        python_version=python,
-        include_success_outputs=include_success_outputs,
-        extra_pytest_args=extra_pytest_args,
-        skip_docker_compose_deletion=skip_docker_compose_deletion,
-        skip_mounting_local_volumes=skip_mounting_local_volumes,
-        test_type="providers-e2e-tests",
-        provider=provider,
-        skip_image_check=bool(airflow_version),
-    )
-    sys.exit(return_code)
-
-
 @testing_group.command(
     name="airflow-ctl-integration-tests",
     context_settings=dict(
@@ -1112,6 +990,12 @@ def providers_e2e_tests(
     show_default=True,
     envvar="AIRFLOW_CTL_VERSION",
 )
+@click.option(
+    "--airflow-version",
+    help="Run the tests against a released Airflow version (e.g. 3.3.2) by pulling "
+    "apache/airflow:<version>-python<python> instead of using the PROD image built locally.",
+    default=None,
+)
 @click.argument("extra_pytest_args", nargs=-1, type=click.Path(path_type=str))
 def airflowctl_integration_tests(
     python: str,
@@ -1120,15 +1004,20 @@ def airflowctl_integration_tests(
     github_repository: str,
     include_success_outputs: bool,
     airflow_ctl_version: str | None,
+    airflow_version: str | None,
     extra_pytest_args: tuple,
 ):
     """Run airflowctl integration tests."""
     # Export the AIRFLOW_CTL_VERSION environment variable for the test
     import os
 
+    if airflow_version and image_name:
+        raise click.UsageError("--airflow-version and --image-name cannot be used together.")
     perform_environment_checks()
     if airflow_ctl_version:
         os.environ["AIRFLOW_CTL_VERSION"] = airflow_ctl_version
+    if airflow_version:
+        image_name = f"apache/airflow:{airflow_version}-python{python}"
     image_name = image_name or os.environ.get("DOCKER_IMAGE")
 
     if image_name is None:
@@ -1145,6 +1034,7 @@ def airflowctl_integration_tests(
         skip_docker_compose_deletion=skip_docker_compose_deletion,
         skip_mounting_local_volumes=False,
         test_type="airflow-ctl-integration",
+        skip_image_check=bool(airflow_version),
     )
     sys.exit(return_code)
 
@@ -1164,17 +1054,42 @@ def airflowctl_integration_tests(
 @click.argument("extra_pytest_args", nargs=-1, type=click.Path(path_type=str))
 def airflow_ctl_tests(python: str, parallelism: int, extra_pytest_args: tuple):
     parallelism_args = ["-n", str(parallelism)] if parallelism > 1 else []
-    test_command = [
-        "uv",
-        "run",
-        "--python",
-        python,
-        "pytest",
-        "--color=yes",
-        *parallelism_args,
-        *extra_pytest_args,
-    ]
-    result = run_command(test_command, cwd=AIRFLOW_CTL_ROOT_PATH, check=False)
+    with TemporaryDirectory(prefix="airflow-ctl-tests-") as work_dir:
+        requirements = str(Path(work_dir) / "requirements.txt")
+        venv = Path(work_dir) / "venv"
+        run_command(
+            [
+                "uv",
+                "export",
+                "--frozen",
+                "--package",
+                "apache-airflow-ctl",
+                "--output-file",
+                requirements,
+                "--quiet",
+            ],
+            cwd=AIRFLOW_ROOT_PATH,
+        )
+        run_command(["uv", "venv", "--no-project", "--python", python, str(venv)])
+        interpreter = run_command(
+            ["uv", "python", "find", "--no-project", str(venv)], capture_output=True, text=True
+        )
+        # In dry-run mode the lookup has no stdout.
+        test_python = (interpreter.stdout or str(venv / "<python>")).strip()
+        run_command(
+            ["uv", "pip", "sync", "--python", test_python, requirements],
+            cwd=AIRFLOW_ROOT_PATH,
+        )
+        test_command = [test_python, "-m", "pytest", "--color=yes", *parallelism_args, *extra_pytest_args]
+        result = run_command(
+            test_command,
+            cwd=AIRFLOW_CTL_ROOT_PATH,
+            env={
+                "VIRTUAL_ENV": str(venv),
+                "PATH": f"{Path(test_python).parent}{os.pathsep}{os.environ['PATH']}",
+            },
+            check=False,
+        )
     if result.returncode != 0:
         console_print(
             f"[error]airflowctl tests failed with return code {result.returncode}.[/]\n"
@@ -1283,12 +1198,14 @@ def core_integration_tests(
 @option_enable_coverage
 @option_force_sa_warnings
 @option_forward_credentials
+@option_elasticsearch_version
 @option_github_repository
 @option_providers_integration
 @option_keep_env_variables
 @option_mount_sources
 @option_mysql_version
 @option_no_db_cleanup
+@option_opensearch_version
 @option_postgres_version
 @option_python
 @option_skip_docker_compose_down
@@ -1300,6 +1217,7 @@ def integration_providers_tests(
     collect_only: bool,
     custom_db_url: str | None,
     db_reset: bool,
+    elasticsearch_version: str,
     enable_coverage: bool,
     extra_pytest_args: tuple,
     force_sa_warnings: bool,
@@ -1310,6 +1228,7 @@ def integration_providers_tests(
     mount_sources: str,
     mysql_version: str,
     no_db_cleanup: bool,
+    opensearch_version: str,
     postgres_version: str,
     python: str,
     skip_docker_compose_down: bool,
@@ -1320,6 +1239,7 @@ def integration_providers_tests(
         backend=backend,
         collect_only=collect_only,
         custom_db_url=custom_db_url or "",
+        elasticsearch_version=elasticsearch_version,
         enable_coverage=enable_coverage,
         forward_credentials=forward_credentials,
         forward_ports=False,
@@ -1329,6 +1249,7 @@ def integration_providers_tests(
         mount_sources=mount_sources,
         mysql_version=mysql_version,
         no_db_cleanup=no_db_cleanup,
+        opensearch_version=opensearch_version,
         postgres_version=postgres_version,
         python=python,
         test_type="All",
@@ -1584,7 +1505,7 @@ def python_api_client_tests(
         install_airflow_python_client=True,
         start_api_server_with_examples=True,
     )
-    rebuild_or_pull_ci_image_if_needed(command_params=shell_params)
+    build_ci_image_if_needed(command_params=shell_params)
     fix_ownership_using_docker()
     cleanup_python_generated_files()
     perform_environment_checks()
@@ -1598,6 +1519,66 @@ def python_api_client_tests(
         skip_docker_compose_down=skip_docker_compose_down,
     )
     sys.exit(returncode)
+
+
+# Providers reinstalled from main onto the released Airflow base for the OpenLineage compat image:
+# OpenLineage plus the providers its system-test DAGs import.
+OPENLINEAGE_E2E_COMPAT_PROVIDERS = ["openlineage", "standard", "common.compat", "common.sql", "common.io"]
+
+
+def _build_openlineage_e2e_compat_image(airflow_version: str, python: str) -> str:
+    """Build a lightweight image: released ``apache/airflow:<version>`` + current OL providers from main.
+
+    Replicates the provider-compatibility approach (current provider code on an older Airflow version)
+    without a full PROD image build — the released image is pulled and the providers are reinstalled
+    from wheels built from main.
+    """
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    console_print(f"[info]Building provider wheels from main: {OPENLINEAGE_E2E_COMPAT_PROVIDERS}[/]")
+    run_command(
+        [
+            "breeze",
+            "release-management",
+            "prepare-provider-distributions",
+            *OPENLINEAGE_E2E_COMPAT_PROVIDERS,
+            "--distribution-format",
+            "wheel",
+            "--skip-tag-check",
+            "--include-not-ready-providers",
+            "--clean-dist",
+        ],
+        check=True,
+        cwd=AIRFLOW_ROOT_PATH,
+    )
+    build_context = Path(tempfile.mkdtemp(prefix="ol-e2e-compat-"))
+    provider_dist = build_context / "provider_dist"
+    provider_dist.mkdir()
+    for wheel in (AIRFLOW_ROOT_PATH / "dist").glob("*.whl"):  # --clean-dist above leaves only our wheels
+        shutil.copy2(wheel, provider_dist / wheel.name)
+    shutil.copy2(
+        AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "docker" / "openlineage-compat.Dockerfile",
+        build_context / "Dockerfile",
+    )
+
+    base_image = f"apache/airflow:{airflow_version}-python{python}"
+    image_name = f"openlineage-e2e/airflow:{airflow_version}-python{python}"
+    console_print(f"[info]Building {image_name} from {base_image}[/]")
+    run_command(
+        [
+            "docker",
+            "build",
+            "--build-arg",
+            f"AIRFLOW_BASE_IMAGE={base_image}",
+            "-t",
+            image_name,
+            build_context.as_posix(),
+        ],
+        check=True,
+    )
+    return image_name
 
 
 option_e2e_test_mode = click.option(
@@ -1616,6 +1597,10 @@ option_e2e_test_mode = click.option(
             "event_driven",
             "java_sdk",
             "go_sdk",
+            "openlineage",
+            "ts_sdk",
+            "yaml_dag",
+            "lang_sdk_xcom_object_storage",
         ],
         case_sensitive=False,
     ),
@@ -1637,6 +1622,13 @@ option_e2e_test_mode = click.option(
 @option_verbose
 @option_dry_run
 @option_e2e_test_mode
+@click.option(
+    "--airflow-version",
+    help="Run the openlineage mode against a released Airflow version (e.g. 3.1.8) with current "
+    "providers from main, instead of the default PROD image. Builds a lightweight image from "
+    "apache/airflow:<version>. Only used by the openlineage compat matrix.",
+    default=None,
+)
 @click.argument("extra_pytest_args", nargs=-1, type=click.Path(path_type=str))
 def airflow_e2e_tests(
     python: str,
@@ -1645,19 +1637,28 @@ def airflow_e2e_tests(
     github_repository: str,
     include_success_outputs: bool,
     e2e_test_mode: str,
+    airflow_version: str | None,
     extra_pytest_args: tuple,
 ):
     """Run Airflow E2E tests."""
 
     perform_environment_checks()
     image_name = image_name or os.environ.get("DOCKER_IMAGE")
-    if image_name is None or image_name.strip() == "":
+    if image_name and image_name.strip() == "":
+        image_name = None
+    if airflow_version:
+        # prepare_dags.py reads this to drop DAGs that need a newer Airflow than the target.
+        os.environ["E2E_TARGET_AIRFLOW_VERSION"] = airflow_version
+        if not image_name:
+            image_name = _build_openlineage_e2e_compat_image(airflow_version, python)
+    elif not image_name:
         build_params = BuildProdParams(python=python, github_repository=github_repository)
         image_name = build_params.airflow_image_name
 
-    console_print(f"[info]Running Airflow E2E tests with PROD image: {image_name}[/]")
-    # If the image is used from docker hub, test container will pull that part of test.
-    skip_image_check = bool(image_name and image_name.startswith("apache/airflow"))
+    console_print(f"[info]Running Airflow E2E tests with image: {image_name}[/]")
+    # If the image is used from docker hub, test container will pull that part of test. A locally
+    # built compat image (--airflow-version) is present on the host, so skip the check for it too.
+    skip_image_check = bool(image_name and image_name.startswith("apache/airflow")) or bool(airflow_version)
     return_code, info = run_docker_compose_tests(
         image_name=image_name,
         python_version=python,
@@ -1785,6 +1786,8 @@ def ui_e2e_tests(
             "TEST_PASSWORD": test_admin_password,
             "TEST_DAG_ID": "example_bash_operator",
         }
+        if browser != "all":
+            env_vars["TEST_BROWSER"] = browser
 
         if force_reinstall_deps:
             clean_cmd = ["pnpm", "install", "--force"]
@@ -1983,6 +1986,7 @@ def _run_test_command(
     use_xdist: bool,
     mysql_version: str = "",
     postgres_version: str = "",
+    project_name: str | None = None,
 ):
     _verify_parallelism_parameters(
         excluded_parallel_test_types, run_db_tests_only, run_in_parallel, use_xdist
@@ -2017,6 +2021,7 @@ def _run_test_command(
         parallel_test_types_list=test_list,
         parallelism=parallelism,
         postgres_version=postgres_version,
+        project_name=project_name or get_default_project_name(),
         providers_constraints_location=providers_constraints_location,
         providers_skip_constraints=providers_skip_constraints,
         python=python,
@@ -2032,7 +2037,7 @@ def _run_test_command(
         run_tests=True,
         db_reset=db_reset if not skip_db_tests else False,
     )
-    rebuild_or_pull_ci_image_if_needed(command_params=shell_params)
+    build_ci_image_if_needed(command_params=shell_params)
     fix_ownership_using_docker()
     cleanup_python_generated_files()
     perform_environment_checks()

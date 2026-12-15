@@ -16,8 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+
+import { useQueryClient } from "@tanstack/react-query";
 
 import {
   useDagServiceGetDagDetailsKey,
@@ -38,11 +39,11 @@ export const useRefreshOnNewDagRuns = (
   const previousLatestRunSignatureRef = useRef<string>("");
   const autoRefreshInterval = useConfig("auto_refresh_interval") as number;
 
-  const pollIntervalMs = Boolean(autoRefreshInterval) ? autoRefreshInterval * 1000 : 5000;
+  const pollIntervalMs = autoRefreshInterval ? autoRefreshInterval * 1000 : 5000;
 
   const { data: latestDagRun } = useDagServiceGetLatestRunInfo({ dagId }, undefined, {
     enabled: Boolean(dagId),
-    refetchInterval: Boolean(dagId) && !hasPendingRuns && !isPaused ? pollIntervalMs : false,
+    refetchInterval: Boolean(dagId) && !hasPendingRuns && !isPaused && pollIntervalMs,
   });
 
   useEffect(() => {

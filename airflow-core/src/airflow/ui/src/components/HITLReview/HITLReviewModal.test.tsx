@@ -21,13 +21,14 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { HITLDetail } from "openapi/requests/types.gen.ts";
+
 import { Wrapper } from "src/utils/Wrapper";
 
 import { HITLReviewModal } from "./HITLReviewModal";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    // eslint-disable-next-line id-length
+    i18n: { language: "en" },
     t: (key: string) => key,
   }),
 }));

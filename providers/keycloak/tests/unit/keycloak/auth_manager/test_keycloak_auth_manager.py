@@ -17,12 +17,14 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from jwt import InvalidTokenError
 from keycloak import KeycloakPostError
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX
@@ -40,19 +42,25 @@ from airflow.api_fastapi.auth.managers.models.resource_details import (
 )
 
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_7_PLUS, AIRFLOW_V_3_2_PLUS
+from tests_common.test_utils.version_compat import (
+    AIRFLOW_V_3_1_7_PLUS,
+    AIRFLOW_V_3_2_PLUS,
+    AIRFLOW_V_3_3_PLUS,
+    AIRFLOW_V_3_4_PLUS,
+)
+
+if AIRFLOW_V_3_1_7_PLUS:
+    from airflow.api_fastapi.auth.managers.exceptions import AuthManagerRefreshTokenExpiredException
+else:
+    AuthManagerRefreshTokenExpiredException = None  # type: ignore[assignment,misc]
 
 if AIRFLOW_V_3_2_PLUS:
     from airflow.api_fastapi.auth.managers.models.resource_details import TeamDetails
 else:
     TeamDetails = None  # type: ignore[assignment,misc]
+from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
 from airflow.api_fastapi.common.types import MenuItem
 from airflow.exceptions import AirflowProviderDeprecationWarning
-
-try:
-    from airflow.providers.common.compat.sdk import AirflowException
-except ModuleNotFoundError:
-    from airflow.exceptions import AirflowException
 from airflow.providers.keycloak.auth_manager import cache as cache_module
 from airflow.providers.keycloak.auth_manager.constants import (
     CONF_CLIENT_ID_KEY,
@@ -61,19 +69,21 @@ from airflow.providers.keycloak.auth_manager.constants import (
     CONF_REQUESTS_POOL_SIZE_KEY,
     CONF_SECTION_NAME,
     CONF_SERVER_URL_KEY,
+    CONF_TEAM_LEVEL_AUTHORIZATION_KEY,
+)
+from airflow.providers.keycloak.auth_manager.exceptions import (
+    KeycloakAuthorizationRequestError,
+    KeycloakUnexpectedResponseError,
 )
 from airflow.providers.keycloak.auth_manager.keycloak_auth_manager import (
     RESOURCE_ID_ATTRIBUTE_NAME,
+    CliLoginMethods,
     KeycloakAuthManager,
 )
+from airflow.providers.keycloak.auth_manager.middleware import KeycloakJWTMiddleware
 from airflow.providers.keycloak.auth_manager.user import KeycloakAuthManagerUser
 
-
-def _build_access_token(payload: dict[str, object]) -> str:
-    header = {"alg": "none", "typ": "JWT"}
-    header_b64 = base64.urlsafe_b64encode(json.dumps(header).encode()).decode().rstrip("=")
-    payload_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
-    return f"{header_b64}.{payload_b64}."
+from unit.keycloak.utils import keycloak_token, token_with_payload
 
 
 @pytest.fixture
@@ -105,7 +115,11 @@ def auth_manager_multi_team():
 
 @pytest.fixture
 def user():
-    user = Mock()
+    user = Mock(spec=KeycloakAuthManagerUser)
+    user.user_id = "user_id"
+    user.get_id.return_value = "user_id"
+    user.name = "name"
+    user.get_name.return_value = "name"
     user.access_token = "access_token"
     user.refresh_token = "refresh_token"
     return user
@@ -122,19 +136,45 @@ def _clear_filter_cache():
 
 
 class TestKeycloakAuthManager:
-    def test_deserialize_user(self, auth_manager):
-        result = auth_manager.deserialize_user(
-            {
-                "user_id": "user_id",
-                "name": "name",
-                "access_token": "access_token",
-                "refresh_token": "refresh_token",
-            }
-        )
-        assert result.user_id == "user_id"
-        assert result.name == "name"
-        assert result.access_token == "access_token"
-        assert result.refresh_token == "refresh_token"
+    @pytest.mark.parametrize(
+        ("token_data", "exp"),
+        [
+            pytest.param(
+                {
+                    "user_id": "user_id",
+                    "name": "name",
+                },
+                {
+                    "user_id": "user_id",
+                    "name": "name",
+                    "access_token": "",
+                    "refresh_token": None,
+                },
+                id="no-Keycloak-tokens",
+            ),
+            pytest.param(
+                {
+                    "user_id": "user_id",
+                    "name": "name",
+                    "access_token": "access_token",
+                    "refresh_token": "refresh_token",
+                },
+                {
+                    "user_id": "user_id",
+                    "name": "name",
+                    "access_token": "access_token",
+                    "refresh_token": "refresh_token",
+                },
+                id="with-Keycloak-tokens",
+            ),
+        ],
+    )
+    def test_deserialize_user(self, auth_manager, token_data, exp):
+        result = auth_manager.deserialize_user(token_data)
+        assert result.user_id == exp["user_id"]
+        assert result.name == exp["name"]
+        assert result.access_token == exp["access_token"]
+        assert result.refresh_token == exp["refresh_token"]
 
     def test_serialize_user(self, auth_manager):
         result = auth_manager.serialize_user(
@@ -142,20 +182,263 @@ class TestKeycloakAuthManager:
                 user_id="user_id", name="name", access_token="access_token", refresh_token="refresh_token"
             )
         )
-        assert result == {
-            "user_id": "user_id",
-            "name": "name",
-            "access_token": "access_token",
-            "refresh_token": "refresh_token",
-        }
+        if AIRFLOW_V_3_3_PLUS:
+            assert result == {"user_id": "user_id", "name": "name"}
+        else:
+            assert result == {
+                "user_id": "user_id",
+                "name": "name",
+                "access_token": "access_token",
+                "refresh_token": "refresh_token",
+            }
+
+    @pytest.mark.asyncio
+    async def test_get_user_from_token(self, auth_manager):
+        mock_token_validator = Mock()
+        mock_get_token_validator = Mock(return_value=mock_token_validator)
+        access_token = keycloak_token("user_id")
+        serialised_user = (
+            dict(user_id="user_id", name="name")
+            if AIRFLOW_V_3_3_PLUS
+            else dict(
+                user_id="user_id", name="name", access_token=access_token, refresh_token="refresh_token"
+            )
+        )
+
+        mock_token_validator.avalidated_claims = AsyncMock(return_value=serialised_user)
+        with patch.object(
+            KeycloakAuthManager,
+            "_get_token_validator",
+            mock_get_token_validator,
+        ):
+            user = await auth_manager.get_user_from_token("token", should_return_user=True)
+        mock_token_validator.avalidated_claims.assert_called_with("token")
+        assert user.get_id() == "user_id"
+        assert user.get_name() == "name"
+        if AIRFLOW_V_3_3_PLUS:
+            # Keycloak tokens are injected by KeycloakJWTMiddleware.refresh_user()
+            assert user.access_token == ""
+            assert user.refresh_token is None
+        else:
+            # Keycloak tokens are passed as arguments or JWT claims.
+            assert user.access_token == access_token
+            assert user.refresh_token == "refresh_token"
+
+    @pytest.mark.asyncio
+    async def test_api_token_authenticates_without_cookies(self, auth_manager):
+        """A token from ``POST /auth/token`` must authorize an ``Authorization`` header request.
+
+        Such a client sends no cookies, so ``get_user_from_token`` is called with the
+        token alone and the user has to be reconstructible from its claims.
+        """
+        access_token = keycloak_token("user_id")
+        user = KeycloakAuthManagerUser(
+            user_id="user_id", name="name", access_token=access_token, refresh_token="refresh_token"
+        )
+
+        minted_claims: dict = {}
+
+        class _CapturingSigner:
+            def generate(self, claims):
+                minted_claims.update(claims)
+                return "token"
+
+        with patch.object(KeycloakAuthManager, "_get_token_signer", Mock(return_value=_CapturingSigner())):
+            auth_manager.generate_api_jwt(user)
+
+        mock_token_validator = Mock()
+        mock_token_validator.avalidated_claims = AsyncMock(return_value=minted_claims)
+        with patch.object(
+            KeycloakAuthManager, "_get_token_validator", Mock(return_value=mock_token_validator)
+        ):
+            resolved = await auth_manager.get_user_from_token("token")
+
+        assert resolved is not None
+        assert resolved.get_id() == "user_id"
+        assert resolved.access_token == access_token
+        assert resolved.refresh_token == "refresh_token"
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Browser tokens omit the Keycloak JWTs")
+    @pytest.mark.asyncio
+    async def test_browser_token_without_cookies_is_not_authenticated(self, auth_manager, user):
+        """A browser token carries no Keycloak JWTs, so it cannot stand in for the cookies."""
+        browser_claims = auth_manager.serialize_user(user)
+        assert "access_token" not in browser_claims
+
+        mock_token_validator = Mock()
+        mock_token_validator.avalidated_claims = AsyncMock(return_value=browser_claims)
+        with patch.object(BaseAuthManager, "_get_token_validator", return_value=mock_token_validator):
+            user = await auth_manager.get_user_from_token("token", should_return_user=False)
+            assert user is None
+
+    @pytest.mark.asyncio
+    async def test_get_user_from_token_on_refresh_middleware(self, auth_manager):
+        """When called from JWTRefreshMiddleware, KeycloakAuthManager.get_user_from_token() should return a None."""
+        access_token, refresh_token = ("", None) if AIRFLOW_V_3_3_PLUS else ("access_token", "refresh_token")
+        mock_user = KeycloakAuthManagerUser(
+            user_id="user_id", name="name", access_token=access_token, refresh_token=refresh_token
+        )
+        mock_get_user_from_token = AsyncMock(return_value=mock_user)
+        with (
+            patch.object(
+                BaseAuthManager,
+                "get_user_from_token",
+                mock_get_user_from_token,
+            ),
+        ):
+            result = await auth_manager.get_user_from_token("token", should_return_user=False)
+            if AIRFLOW_V_3_3_PLUS:
+                # Should skip refresh in JWTRefreshMiddleware
+                assert result is None
+            else:
+                # Keycloak JWTs should be included in JWT claims
+                assert result == mock_user
+
+    @pytest.mark.parametrize(
+        "refresh_token",
+        [
+            pytest.param(keycloak_token("someone_else"), id="another-subject"),
+            pytest.param("not-a-jwt", id="unparsable"),
+        ],
+    )
+    def test_attach_keycloak_tokens_rejects_refresh_token_of_another_subject(self, refresh_token):
+        """A refresh token that does not name the session's subject must not attach to it."""
+        user = KeycloakAuthManagerUser(user_id="user_id", name="name", access_token="", refresh_token=None)
+
+        with pytest.raises(InvalidTokenError, match="refresh token does not belong to this Airflow session"):
+            KeycloakAuthManager._attach_keycloak_tokens(user, keycloak_token("user_id"), refresh_token)
+
+        assert user.refresh_token is None
+
+    @pytest.mark.asyncio
+    async def test_get_user_from_token_rejects_another_subjects_token(self, auth_manager):
+        """A Keycloak token naming a different subject must not attach to this session."""
+        mock_get_user_from_token = AsyncMock(
+            return_value=KeycloakAuthManagerUser(
+                user_id="user_id", name="name", access_token="", refresh_token=None
+            )
+        )
+        with (
+            patch.object(BaseAuthManager, "get_user_from_token", mock_get_user_from_token),
+            pytest.raises(InvalidTokenError, match="does not belong to this Airflow session"),
+        ):
+            auth_manager._attach_keycloak_tokens(
+                await auth_manager.get_user_from_token("token", should_return_user=True),
+                keycloak_token("someone_else"),
+                "refresh_token",
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "access_token",
+        [
+            pytest.param("not-a-jwt", id="no-payload-segment"),
+            pytest.param(token_with_payload("not json"), id="payload-not-json"),
+            pytest.param(token_with_payload("1"), id="payload-not-an-object"),
+            pytest.param(token_with_payload('{"other": "user_id"}'), id="payload-without-sub"),
+            pytest.param(token_with_payload('{"sub": null}'), id="payload-with-null-sub"),
+        ],
+    )
+    async def test_get_user_from_token_rejects_unparsable_token(self, auth_manager, access_token):
+        """A token whose subject cannot be read matches no user and is refused."""
+        mock_get_user_from_token = AsyncMock(
+            return_value=KeycloakAuthManagerUser(
+                user_id="user_id", name="name", access_token="", refresh_token=None
+            )
+        )
+        with (
+            patch.object(BaseAuthManager, "get_user_from_token", mock_get_user_from_token),
+            pytest.raises(InvalidTokenError, match="does not belong to this Airflow session"),
+        ):
+            auth_manager._attach_keycloak_tokens(
+                await auth_manager.get_user_from_token("token", should_return_user=True),
+                access_token,
+                "refresh_token",
+            )
 
     def test_get_url_login(self, auth_manager):
         result = auth_manager.get_url_login()
         assert result == f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login"
 
+    def test_get_url_login_with_next_url(self, auth_manager):
+        result = auth_manager.get_url_login(next_url="/dags/my_dag?tab=grid")
+        assert result == f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login?next=%2Fdags%2Fmy_dag%3Ftab%3Dgrid"
+
     def test_get_url_logout(self, auth_manager):
         result = auth_manager.get_url_logout()
         assert result == f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/logout"
+
+    @pytest.mark.skipif(
+        CliLoginMethods is None, reason="CLI login discovery is not available in this Airflow"
+    )
+    @pytest.mark.parametrize(
+        ("authorization_code_enabled", "device_code_enabled", "expected"),
+        [
+            (
+                "False",
+                "False",
+                {
+                    "grant_types_supported": ["password", "refresh_token"],
+                    "code_challenge_methods_supported": [],
+                    "authorization_endpoint": None,
+                    "device_authorization_endpoint": None,
+                    "token_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli",
+                },
+            ),
+            (
+                "True",
+                "False",
+                {
+                    "grant_types_supported": ["password", "refresh_token", "authorization_code"],
+                    "code_challenge_methods_supported": ["S256"],
+                    "authorization_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login/cli",
+                    "device_authorization_endpoint": None,
+                    "token_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli",
+                },
+            ),
+            (
+                "False",
+                "True",
+                {
+                    "grant_types_supported": [
+                        "password",
+                        "refresh_token",
+                        "urn:ietf:params:oauth:grant-type:device_code",
+                    ],
+                    "code_challenge_methods_supported": [],
+                    "authorization_endpoint": None,
+                    "device_authorization_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli/device",
+                    "token_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli",
+                },
+            ),
+            (
+                "True",
+                "True",
+                {
+                    "grant_types_supported": [
+                        "password",
+                        "refresh_token",
+                        "authorization_code",
+                        "urn:ietf:params:oauth:grant-type:device_code",
+                    ],
+                    "code_challenge_methods_supported": ["S256"],
+                    "authorization_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login/cli",
+                    "device_authorization_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli/device",
+                    "token_endpoint": f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli",
+                },
+            ),
+        ],
+    )
+    def test_get_cli_login_methods(
+        self, auth_manager, authorization_code_enabled, device_code_enabled, expected
+    ):
+        with conf_vars(
+            {
+                (CONF_SECTION_NAME, "cli_authorization_code_enabled"): authorization_code_enabled,
+                (CONF_SECTION_NAME, "cli_device_code_enabled"): device_code_enabled,
+            }
+        ):
+            assert dataclasses.asdict(auth_manager.get_cli_login_methods()) == expected
 
     @patch.object(KeycloakAuthManager, "_token_expired")
     def test_refresh_user_not_expired(self, mock_token_expired, auth_manager):
@@ -164,6 +447,10 @@ class TestKeycloakAuthManager:
         result = auth_manager.refresh_user(user=Mock())
 
         assert result is None
+
+    def test_refresh_user_not_user(self, auth_manager):
+        """When called from JWTRefreshMiddleware, ensure a None user can be passed through."""
+        assert auth_manager.refresh_user(user=None) is None
 
     def test_refresh_user_no_refresh_token(self, auth_manager):
         """Test that refresh_user returns None when refresh_token is empty (client_credentials case)."""
@@ -208,8 +495,6 @@ class TestKeycloakAuthManager:
         mock_get_keycloak_client.return_value = keycloak_client
 
         if AIRFLOW_V_3_1_7_PLUS:
-            from airflow.api_fastapi.auth.managers.exceptions import AuthManagerRefreshTokenExpiredException
-
             with pytest.raises(AuthManagerRefreshTokenExpiredException):
                 auth_manager.refresh_user(user=user)
         else:
@@ -382,10 +667,8 @@ class TestKeycloakAuthManager:
                     )
                 )
 
-            with pytest.raises(AirflowException) as e:
+            with pytest.raises(KeycloakUnexpectedResponseError, match="Unexpected error"):
                 getattr(auth_manager, function)(method="GET", user=user)
-
-            assert "Unexpected error" in str(e.value)
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="team_name not supported before Airflow 3.2.0")
     @conf_vars({("core", "multi_team"): "True"})
@@ -403,6 +686,16 @@ class TestKeycloakAuthManager:
         assert result is False
         assert "Keycloak authorization resource is missing; denying access" in caplog.text
         assert "Resource with id [Dag:team-a] does not exist." in caplog.text
+
+    def test_is_authorized_invalid_grant(self, auth_manager, user):
+        resp = Mock()
+        resp.status_code = 400
+        resp.text = '{"error": "invalid_grant", "error_description": "Invalid bearer token"}'
+        auth_manager.http_session.post = Mock(return_value=resp)
+
+        result = auth_manager.is_authorized_dag(method="GET", details=DagDetails(id="dag_0"), user=user)
+
+        assert result is False
 
     @pytest.mark.parametrize(
         "function",
@@ -433,10 +726,11 @@ class TestKeycloakAuthManager:
                     )
                 )
 
-            with pytest.raises(AirflowException) as e:
+            with pytest.raises(
+                KeycloakAuthorizationRequestError,
+                match="Request not recognized by Keycloak. invalid_scope. Invalid scopes: GET",
+            ):
                 getattr(auth_manager, function)(method="GET", user=user)
-
-            assert "Request not recognized by Keycloak. invalid_scope. Invalid scopes: GET" in str(e.value)
 
     @pytest.mark.parametrize(
         ("method", "access_entity", "details", "permission", "attributes"),
@@ -640,7 +934,7 @@ class TestKeycloakAuthManager:
         self, auth_manager_multi_team, user, function, details_cls, details_kwargs, permission
     ):
         details = details_cls(**details_kwargs)
-        user.access_token = _build_access_token({"groups": ["team-a"]})
+        user.access_token = keycloak_token(payload={"groups": ["team-a"]})
         mock_response = Mock()
         mock_response.status_code = 200
         auth_manager_multi_team.http_session.post = Mock(return_value=mock_response)
@@ -772,6 +1066,56 @@ class TestKeycloakAuthManager:
         assert result == expected
 
     @pytest.mark.parametrize(
+        ("view_name", "multi_team", "expected_permission"),
+        [
+            ("AUDIT_LOGS_ALL", "True", "AdminView#GET"),
+            ("IMPORT_ERRORS_ALL", "True", "AdminView#GET"),
+            ("REPARSE_ALL", "True", "AdminView#GET"),
+            ("AUDIT_LOGS_ALL", "False", "View#GET"),
+            ("IMPORT_ERRORS", "True", "View#GET"),
+            ("PLUGINS", "True", "View#GET"),
+            ("DAG_BUNDLES", "True", "AdminView#GET"),
+            ("DAG_BUNDLES", "False", "View#GET"),
+        ],
+    )
+    def test_is_authorized_view_resource(
+        self, view_name, multi_team, expected_permission, auth_manager, user
+    ):
+        access_view = getattr(AccessView, view_name, None)
+        if access_view is None:
+            pytest.skip(f"AccessView.{view_name} is not available in this Airflow version")
+        mock_response = Mock()
+        mock_response.status_code = 200
+        auth_manager.http_session.post = Mock(return_value=mock_response)
+
+        with conf_vars({("core", "multi_team"): multi_team}):
+            assert auth_manager.is_authorized_view(access_view=access_view, user=user) is True
+
+        payload = auth_manager._get_payload(
+            "client_id", expected_permission, {RESOURCE_ID_ATTRIBUTE_NAME: view_name}
+        )
+        auth_manager.http_session.post.assert_called_once_with(
+            auth_manager._get_token_url("server_url", "realm"),
+            data=payload,
+            headers=auth_manager._get_headers(user.access_token),
+            timeout=5,
+        )
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="AccessView.AUDIT_LOGS_ALL not available")
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_is_authorized_view_missing_admin_view_resource(self, auth_manager, user, caplog):
+        resp = Mock()
+        resp.status_code = 400
+        resp.text = '{"error": "invalid_resource", "error_description": "Resource with id [AdminView] does not exist."}'
+        auth_manager.http_session.post = Mock(return_value=resp)
+        caplog.set_level("WARNING", logger="airflow.providers.keycloak.auth_manager.keycloak_auth_manager")
+
+        result = auth_manager.is_authorized_view(access_view=AccessView.AUDIT_LOGS_ALL, user=user)
+
+        assert result is False
+        assert "Keycloak authorization resource is missing; denying access" in caplog.text
+
+    @pytest.mark.parametrize(
         ("status_code", "expected"),
         [
             [200, True],
@@ -833,10 +1177,12 @@ class TestKeycloakAuthManager:
         assert set(result) == expected
 
     @pytest.mark.parametrize(
-        "status_code",
-        [400, 500],
+        ("status_code", "expected_exception"),
+        [(400, KeycloakAuthorizationRequestError), (500, KeycloakUnexpectedResponseError)],
     )
-    def test_filter_authorized_menu_items_with_failure(self, status_code, auth_manager, user):
+    def test_filter_authorized_menu_items_with_failure(
+        self, status_code, expected_exception, auth_manager, user
+    ):
         resp = Mock()
         resp.status_code = status_code
         resp.text = json.dumps({})
@@ -844,7 +1190,7 @@ class TestKeycloakAuthManager:
 
         menu_items = [MenuItem.ASSETS, MenuItem.CONNECTIONS]
 
-        with pytest.raises(AirflowException):
+        with pytest.raises(expected_exception):
             auth_manager.filter_authorized_menu_items(menu_items, user=user)
 
         token_url = auth_manager._get_token_url("server_url", "realm")
@@ -855,6 +1201,16 @@ class TestKeycloakAuthManager:
         auth_manager.http_session.post.assert_called_once_with(
             token_url, data=payload, headers=headers, timeout=5
         )
+
+    def test_filter_authorized_menu_items_invalid_grant(self, auth_manager, user):
+        resp = Mock()
+        resp.status_code = 400
+        resp.text = '{"error": "invalid_grant", "error_description": "Invalid bearer token"}'
+        auth_manager.http_session.post = Mock(return_value=resp)
+
+        result = auth_manager.filter_authorized_menu_items([MenuItem.ASSETS, MenuItem.CONNECTIONS], user=user)
+
+        assert result == []
 
     def test_get_cli_commands_return_cli_commands(self, auth_manager):
         assert len(auth_manager.get_cli_commands()) == 1
@@ -913,6 +1269,19 @@ class TestKeycloakAuthManager:
         )
         assert client == mock_keycloak_openid.return_value
 
+    @patch("airflow.providers.keycloak.auth_manager.keycloak_auth_manager.KeycloakOpenID")
+    def test_get_keycloak_client_with_connection_settings(self, mock_keycloak_openid, auth_manager):
+        auth_manager.get_keycloak_client(timeout=5, max_retries=0)
+
+        mock_keycloak_openid.assert_called_once_with(
+            server_url="server_url",
+            realm_name="realm",
+            client_id="client_id",
+            client_secret_key="client_secret",
+            timeout=5,
+            max_retries=0,
+        )
+
     @pytest.mark.parametrize(
         ("client_id", "permission", "attributes", "expected_claims"),
         [
@@ -946,6 +1315,7 @@ class TestKeycloakAuthManager:
         assert payload["grant_type"] == "urn:ietf:params:oauth:grant-type:uma-ticket"
         assert payload["audience"] == client_id
         assert payload["permission"] == permission
+        assert payload["response_mode"] == "decision"
 
         if attributes is None:
             # When no attributes, claim_token should not be present
@@ -1096,7 +1466,8 @@ class TestKeycloakAuthManager:
         result = auth_manager.batch_is_authorized_dag([], user=user)
         assert result is True
 
-    def test_batch_is_authorized_dag_with_access_entity(self, auth_manager, user):
+    @patch.object(KeycloakAuthManager, "_is_authorized", return_value=True)
+    def test_batch_is_authorized_dag_with_access_entity(self, mock_is_authorized, auth_manager, user):
         requests = [
             {
                 "method": "GET",
@@ -1105,8 +1476,7 @@ class TestKeycloakAuthManager:
             }
         ]
 
-        with patch.object(KeycloakAuthManager, "_is_authorized", return_value=True) as mock_is_authorized:
-            result = auth_manager.batch_is_authorized_dag(requests, user=user)
+        result = auth_manager.batch_is_authorized_dag(requests, user=user)
 
         assert result is True
         # Verify the call included the dag_entity attribute
@@ -1150,6 +1520,163 @@ class TestKeycloakAuthManager:
         # is_authorized_dag should only be called for the first invocation (2 dag_ids × 1 call)
         assert mock_is_authorized.call_count == 2
 
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_4_PLUS, reason="AssetDetails name and uri not available before Airflow 3.4.0"
+    )
+    @patch.object(
+        KeycloakAuthManager,
+        "is_authorized_asset",
+        side_effect=lambda *, details, **kw: details.uri.startswith("s3://team-a/"),
+    )
+    def test_filter_authorized_assets(self, mock_is_authorized, auth_manager, user):
+        assets = [
+            AssetDetails(id="1", name="sales", uri="s3://team-a/sales.csv"),
+            AssetDetails(id="2", name="salary", uri="s3://team-b/salary.csv"),
+            AssetDetails(id="3", name="logs", uri="s3://team-a/logs.csv"),
+        ]
+
+        result = auth_manager.filter_authorized_assets(assets=assets, user=user, method="GET")
+
+        assert result == {"1", "3"}
+        assert mock_is_authorized.call_count == 3
+
+    def test_filter_authorized_assets_empty(self, auth_manager, user):
+        assert auth_manager.filter_authorized_assets(assets=[], user=user, method="GET") == set()
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_4_PLUS, reason="AssetDetails name and uri not available before Airflow 3.4.0"
+    )
+    @patch.object(KeycloakAuthManager, "is_authorized_asset", return_value=True)
+    def test_filter_authorized_assets_cache_hit(self, mock_is_authorized, auth_manager, user):
+        """A second identical call is served from the cache without asking Keycloak again."""
+        assets = [AssetDetails(id="1", name="sales", uri="s3://team-a/sales.csv")]
+
+        first = auth_manager.filter_authorized_assets(assets=assets, user=user, method="GET")
+        second = auth_manager.filter_authorized_assets(assets=assets, user=user, method="GET")
+
+        assert first == second == {"1"}
+        assert mock_is_authorized.call_count == 1
+
+    @patch.object(
+        KeycloakAuthManager,
+        "is_authorized_connection",
+        side_effect=lambda *, details, **kw: {"conn_0": True, "conn_1": False, "conn_2": True}[
+            details.conn_id
+        ],
+    )
+    def test_filter_authorized_connections(self, mock_is_authorized, auth_manager, user):
+        result = auth_manager.filter_authorized_connections(
+            conn_ids={"conn_0", "conn_1", "conn_2"}, user=user, method="GET"
+        )
+
+        assert result == {"conn_0", "conn_2"}
+        assert mock_is_authorized.call_count == 3
+
+    def test_filter_authorized_connections_empty(self, auth_manager, user):
+        result = auth_manager.filter_authorized_connections(conn_ids=set(), user=user, method="GET")
+        assert result == set()
+
+    @patch.object(KeycloakAuthManager, "is_authorized_connection", return_value=False)
+    def test_filter_authorized_connections_all_denied(self, mock_is_authorized, auth_manager, user):
+        result = auth_manager.filter_authorized_connections(
+            conn_ids={"conn_0", "conn_1"}, user=user, method="GET"
+        )
+
+        assert result == set()
+        assert mock_is_authorized.call_count == 2
+
+    @patch.object(KeycloakAuthManager, "is_authorized_connection", return_value=True)
+    def test_filter_authorized_connections_cache_hit(self, mock_is_authorized, auth_manager, user):
+        """Second call with same args should return cached result without hitting Keycloak."""
+        conn_ids = {"conn_0", "conn_1"}
+
+        result1 = auth_manager.filter_authorized_connections(conn_ids=conn_ids, user=user, method="GET")
+        result2 = auth_manager.filter_authorized_connections(conn_ids=conn_ids, user=user, method="GET")
+
+        assert result1 == conn_ids
+        assert result2 == conn_ids
+        assert mock_is_authorized.call_count == 2
+
+    @patch.object(
+        KeycloakAuthManager,
+        "is_authorized_pool",
+        side_effect=lambda *, details, **kw: {"pool_0": True, "pool_1": False, "pool_2": True}[details.name],
+    )
+    def test_filter_authorized_pools(self, mock_is_authorized, auth_manager, user):
+        result = auth_manager.filter_authorized_pools(
+            pool_names={"pool_0", "pool_1", "pool_2"}, user=user, method="GET"
+        )
+
+        assert result == {"pool_0", "pool_2"}
+        assert mock_is_authorized.call_count == 3
+
+    def test_filter_authorized_pools_empty(self, auth_manager, user):
+        result = auth_manager.filter_authorized_pools(pool_names=set(), user=user, method="GET")
+        assert result == set()
+
+    @patch.object(KeycloakAuthManager, "is_authorized_pool", return_value=False)
+    def test_filter_authorized_pools_all_denied(self, mock_is_authorized, auth_manager, user):
+        result = auth_manager.filter_authorized_pools(
+            pool_names={"pool_0", "pool_1"}, user=user, method="GET"
+        )
+
+        assert result == set()
+        assert mock_is_authorized.call_count == 2
+
+    @patch.object(KeycloakAuthManager, "is_authorized_pool", return_value=True)
+    def test_filter_authorized_pools_cache_hit(self, mock_is_authorized, auth_manager, user):
+        """Second call with same args should return cached result without hitting Keycloak."""
+        pool_names = {"pool_0", "pool_1"}
+
+        result1 = auth_manager.filter_authorized_pools(pool_names=pool_names, user=user, method="GET")
+        result2 = auth_manager.filter_authorized_pools(pool_names=pool_names, user=user, method="GET")
+
+        assert result1 == pool_names
+        assert result2 == pool_names
+        assert mock_is_authorized.call_count == 2
+
+    @patch.object(
+        KeycloakAuthManager,
+        "is_authorized_variable",
+        side_effect=lambda *, details, **kw: {"var_0": True, "var_1": False, "var_2": True}[details.key],
+    )
+    def test_filter_authorized_variables(self, mock_is_authorized, auth_manager, user):
+        result = auth_manager.filter_authorized_variables(
+            variable_keys={"var_0", "var_1", "var_2"}, user=user, method="GET"
+        )
+
+        assert result == {"var_0", "var_2"}
+        assert mock_is_authorized.call_count == 3
+
+    def test_filter_authorized_variables_empty(self, auth_manager, user):
+        result = auth_manager.filter_authorized_variables(variable_keys=set(), user=user, method="GET")
+        assert result == set()
+
+    @patch.object(KeycloakAuthManager, "is_authorized_variable", return_value=False)
+    def test_filter_authorized_variables_all_denied(self, mock_is_authorized, auth_manager, user):
+        result = auth_manager.filter_authorized_variables(
+            variable_keys={"var_0", "var_1"}, user=user, method="GET"
+        )
+
+        assert result == set()
+        assert mock_is_authorized.call_count == 2
+
+    @patch.object(KeycloakAuthManager, "is_authorized_variable", return_value=True)
+    def test_filter_authorized_variables_cache_hit(self, mock_is_authorized, auth_manager, user):
+        """Second call with same args should return cached result without hitting Keycloak."""
+        variable_keys = {"var_0", "var_1"}
+
+        result1 = auth_manager.filter_authorized_variables(
+            variable_keys=variable_keys, user=user, method="GET"
+        )
+        result2 = auth_manager.filter_authorized_variables(
+            variable_keys=variable_keys, user=user, method="GET"
+        )
+
+        assert result1 == variable_keys
+        assert result2 == variable_keys
+        assert mock_is_authorized.call_count == 2
+
     @pytest.mark.parametrize(
         ("dag_count", "pool_size", "expected_max_workers"),
         [
@@ -1179,3 +1706,107 @@ class TestKeycloakAuthManager:
             auth_manager.filter_authorized_dag_ids(dag_ids=dag_ids, user=user)
 
         mock_executor.assert_called_once_with(max_workers=expected_max_workers)
+
+    @pytest.mark.parametrize(
+        ("filter_name", "check_name", "resources", "expected"),
+        [
+            pytest.param(
+                "filter_authorized_dag_ids",
+                "is_authorized_dag",
+                {"dag_ids": {"dag_0", "dag_1", "dag_2"}},
+                {"dag_0", "dag_1", "dag_2"},
+                id="dags",
+            ),
+            pytest.param(
+                "filter_authorized_assets",
+                "is_authorized_asset",
+                {"assets": [AssetDetails(id="1"), AssetDetails(id="2"), AssetDetails(id=None)]},
+                {"1", "2"},
+                id="assets",
+            ),
+            pytest.param(
+                "filter_authorized_connections",
+                "is_authorized_connection",
+                {"conn_ids": {"conn_0", "conn_1", "conn_2"}},
+                {"conn_0", "conn_1", "conn_2"},
+                id="connections",
+            ),
+            pytest.param(
+                "filter_authorized_pools",
+                "is_authorized_pool",
+                {"pool_names": {"pool_0", "pool_1", "pool_2"}},
+                {"pool_0", "pool_1", "pool_2"},
+                id="pools",
+            ),
+            pytest.param(
+                "filter_authorized_variables",
+                "is_authorized_variable",
+                {"variable_keys": {"var_0", "var_1", "var_2"}},
+                {"var_0", "var_1", "var_2"},
+                id="variables",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("authorized", [True, False])
+    @conf_vars({(CONF_SECTION_NAME, CONF_TEAM_LEVEL_AUTHORIZATION_KEY): "True"})
+    def test_filter_with_team_level_authorization_asks_keycloak_once(
+        self, auth_manager, user, filter_name, check_name, resources, expected, authorized
+    ):
+        """One decision of Keycloak applies to every resource of the list, and is cached."""
+        with patch.object(
+            KeycloakAuthManager, check_name, autospec=True, return_value=authorized
+        ) as mock_is_authorized:
+            first = getattr(auth_manager, filter_name)(**resources, user=user, method="GET")
+            second = getattr(auth_manager, filter_name)(**resources, user=user, method="GET")
+
+        assert first == second == (expected if authorized else set())
+        mock_is_authorized.assert_called_once()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="team_name not supported before Airflow 3.2.0")
+    @conf_vars({(CONF_SECTION_NAME, CONF_TEAM_LEVEL_AUTHORIZATION_KEY): "True"})
+    @patch.object(KeycloakAuthManager, "is_authorized_dag", autospec=True, return_value=True)
+    def test_filter_with_team_level_authorization_asks_for_a_listed_dag_of_the_team(
+        self, mock_is_authorized, auth_manager_multi_team, user
+    ):
+        """The request names a Dag of the list and its team, as a check of that single Dag would."""
+        auth_manager_multi_team.filter_authorized_dag_ids(
+            dag_ids={"dag_1", "dag_0"}, user=user, method="PUT", team_name="team_a"
+        )
+
+        mock_is_authorized.assert_called_once_with(
+            auth_manager_multi_team,
+            method="PUT",
+            user=user,
+            details=DagDetails(id="dag_0", team_name="team_a"),
+        )
+
+    @patch.object(KeycloakAuthManager, "is_authorized_variable", autospec=True, return_value=False)
+    @patch.object(KeycloakAuthManager, "is_authorized_pool", autospec=True, return_value=True)
+    def test_filter_authorized_caches_the_decision_per_resource_type(
+        self, mock_is_authorized_pool, mock_is_authorized_variable, auth_manager, user
+    ):
+        """A pool and a variable of the same name do not share a cached decision."""
+        pools = auth_manager.filter_authorized_pools(pool_names={"default_pool"}, user=user)
+        variables = auth_manager.filter_authorized_variables(variable_keys={"default_pool"}, user=user)
+
+        assert pools == {"default_pool"}
+        assert variables == set()
+        mock_is_authorized_variable.assert_called_once()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="_STATIC_URL_PATH was added in 3.4.0")
+    def test_get_jwt_refresh_middleware(self, auth_manager):
+
+        _STATIC_URL_PATH = "/static"
+        middlewares = auth_manager.get_jwt_refresh_middleware()
+        assert middlewares == [(KeycloakJWTMiddleware, {"skip_path_prefixes": (f"{_STATIC_URL_PATH}/",)})]
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="get_fastapi_middleware was added in 3.3.0")
+    def test_get_fastapi_middleware(self, auth_manager):
+        middlewares = auth_manager.get_fastapi_middlewares()
+        if not hasattr(BaseAuthManager, "get_jwt_refresh_middleware"):
+            from airflow.providers.keycloak.auth_manager.middleware import KeycloakJWTMiddleware
+
+            _STATIC_URL_PATH = "/static"
+            assert middlewares == [(KeycloakJWTMiddleware, {"skip_path_prefixes": (f"{_STATIC_URL_PATH}/",)})]
+        else:
+            assert middlewares == []

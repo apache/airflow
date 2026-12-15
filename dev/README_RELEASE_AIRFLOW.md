@@ -23,6 +23,8 @@
 - [Collect ambiguities during the release (for a follow-up doc PR)](#collect-ambiguities-during-the-release-for-a-follow-up-doc-pr)
 - [Perform review of security issues that are marked for the release](#perform-review-of-security-issues-that-are-marked-for-the-release)
 - [Selecting what to put into the release](#selecting-what-to-put-into-the-release)
+  - [CI of the `vX-Y-test` branch](#ci-of-the-vx-y-test-branch)
+  - [Beta releases: fast-forwarding `vX-Y-test` to `main`](#beta-releases-fast-forwarding-vx-y-test-to-main)
   - [i18n workflow](#i18n-workflow)
   - [Selecting what to cherry-pick](#selecting-what-to-cherry-pick)
   - [Making the cherry picking](#making-the-cherry-picking)
@@ -44,6 +46,7 @@
 - [Verify the release candidate by Contributors](#verify-the-release-candidate-by-contributors)
   - [Installing release candidate in your local virtual environment](#installing-release-candidate-in-your-local-virtual-environment)
 - [Publish the final Apache Airflow release](#publish-the-final-apache-airflow-release)
+  - [Release or yank the outstanding provider candidates](#release-or-yank-the-outstanding-provider-candidates)
   - [Summarize the voting for the Apache Airflow release](#summarize-the-voting-for-the-apache-airflow-release)
   - [Publish release to SVN](#publish-release-to-svn)
   - [Manually prepare production Docker Image](#manually-prepare-production-docker-image)
@@ -103,6 +106,151 @@ The first step of a release is to work out what is being included. This differs 
 - For a *major* or *minor* release, you want to include everything in `main` at the time of release; you'll turn this into a new release branch as part of the rest of the process.
 
 - For a *patch* release, you will be selecting specific commits to cherry-pick and backport into the existing release branch.
+
+## CI of the `vX-Y-test` branch
+
+Release branches do not run the full CI on every push. Backports land in bursts while a release is
+prepared, and a full AMD + ARM run per merged commit was mostly cancelled by the next merge. Instead:
+
+- **Full runs** are started by
+  [`release-branch-ci.yml`](../.github/workflows/release-branch-ci.yml) on every release branch whose
+  HEAD has not had a successful full run yet: `Tests (AMD)` at 04:43 and 16:43 UTC, `Tests (ARM)` at
+  10:43 and 22:43 UTC. A failed or cancelled run of HEAD is repeated at the next slot. They are
+  `workflow_dispatch` runs of `ci-amd.yml` / `ci-arm.yml` on the branch, run the full matrix, and
+  refresh the branch's constraints and image cache, as the push runs used to.
+- **Incremental tests on push**: every push starts a `Tests (AMD)` run that tests only what changed
+  since the last successful run of `Tests (AMD)` on the branch (push or full run), selected the same
+  way as for a PR with those changes. A newer push cancels the push run still in progress, and its
+  run then also covers the cancelled run's changes; changes from a failed run are tested again by
+  the next one. A broken backport therefore shows up within the hour, not at the next full run.
+
+Nothing needs to be switched on or off for a release. Branches cut from `main` after this was
+introduced have it already. An older release branch only behaves this way once the change to
+`ci-amd.yml` / `ci-arm.yml` that introduced it has been backported to it; until then it keeps
+running the full CI on every push.
+
+### Before cutting a beta or an RC: refresh the base images and the important CI versions
+
+The images are built on hardened Python base images pinned to digests, and the legacy images compile
+a pinned Python patch release. Only the "Upgrade important CI environment" upgrade moves those pins,
+so a release ships with the latest base images, Python patch releases and their security fixes only
+when the upgrade ran right before it. It is one command, which first mirrors the latest hardened base
+images (a workflow run on `main`, as the mirror is shared by all branches) and waits for it. It needs
+`gh` credentials that may dispatch `apache/airflow` workflows, and checks that first.
+
+- **Beta** - before you fast-forward `vX-Y-test` to `main` for the beta (see
+  [Beta releases](#beta-releases-fast-forwarding-vx-y-test-to-main)), as during the beta phase
+  `vX-Y-test` takes its changes only from `main`:
+
+  ```shell script
+  breeze workflow-run upgrade-check --branch main
+  ```
+
+  It runs the upgrade check workflow for `main` and waits for it. When anything moved, the workflow
+  opens (or updates) the `[main] Upgrade important CI environment` PR as a draft. Mark it ready for
+  review, which starts its CI, and merge it once the CI has passed.
+
+- **RC** - before you open the PR syncing `vX-Y-test` into `vX-Y-stable`, and before the full-run
+  check in the next section:
+
+  ```shell script
+  git switch vX-Y-test
+  git pull --ff-only upstream vX-Y-test
+  breeze workflow-run upgrade-check --branch vX-Y-test
+  ```
+
+  It runs the upgrade in your checkout and pushes the `[vX-Y-test] CI: Upgrade important CI
+  environment` commit straight to `vX-Y-test`, the head of the test-to-stable PR, so the PR's CI tests
+  it. This runs locally because the release branch rules let only committers push to `vX-Y-test`
+  without CI having passed. It never switches, resets or cleans your checkout: it fails and tells you
+  what to do when you are not on `vX-Y-test` at the tip of `apache/airflow`, or have local changes.
+
+### Before cutting an RC: check the full run of the branch HEAD
+
+The incremental push runs do not replace the full run. Before you cut an RC (or open the PR syncing
+`vX-Y-test` into `vX-Y-stable`), make sure both the AMD and the ARM full run of the current HEAD of
+`vX-Y-test` have succeeded:
+
+```shell script
+git ls-remote https://github.com/apache/airflow.git refs/heads/vX-Y-test
+gh run list --repo apache/airflow --workflow ci-amd.yml --branch vX-Y-test --event workflow_dispatch \
+    --limit 1 --json headSha,status,conclusion,url
+gh run list --repo apache/airflow --workflow ci-arm.yml --branch vX-Y-test --event workflow_dispatch \
+    --limit 1 --json headSha,status,conclusion,url
+```
+
+The `headSha` of each run must be the SHA `git ls-remote` printed. If the last run is for an older
+commit, start the full runs now instead of waiting for the next slot, and check again when they finish:
+
+```shell script
+gh workflow run release-branch-ci.yml --repo apache/airflow -f branch=vX-Y-test
+```
+
+This starts both architectures for the branch HEAD (add `-f platform=amd` or `-f platform=arm` for
+one of them, and `-f force=true` to repeat a run that already succeeded for HEAD). You can also start
+one directly with `gh workflow run ci-amd.yml --repo apache/airflow --ref vX-Y-test`. Starting a new
+full run cancels the full run of the same workflow already in progress on the branch.
+
+## Beta releases: fast-forwarding `vX-Y-test` to `main`
+
+For a *major* or *minor* release, the `vX-Y-test` branch is created early (see
+[Build RC artifacts](#build-rc-artifacts)), but while the beta releases (`X.Y.0b1`, `X.Y.0b2`, ...)
+are being prepared nothing is cherry-picked to it yet. Instead, the release manager periodically
+moves `vX-Y-test` forward to the current `main` - only the branch-specific commits (such as
+`Update default branches for X.Y`) are kept on top of `main`. Each beta is cut from the branch
+in that state, so everything merged to `main` lands in the next beta.
+
+### Cutting a beta
+
+A beta is cut with `breeze release-management start-beta-process`, not `start-rc-process`. A beta is
+released from `vX-Y-test` only: there is no `vX-Y-stable` branch yet and therefore no sync PR (a sync
+PR exists only to carry changes from `vX-Y-test` into `vX-Y-stable` for an `rc`/final), and there is
+no vote.
+
+1. Run the upgrade check for `main` and merge its PR, as described in
+   [Before cutting a beta or an RC](#before-cutting-a-beta-or-an-rc-refresh-the-base-images-and-the-important-ci-versions),
+   then fast-forward `vX-Y-test` to `main`.
+2. Push the version-bump and release-notes commits to `vX-Y-test` through normal PRs, so the tip of
+   `vX-Y-test` is exactly what the beta should ship.
+3. Run:
+
+   ```shell script
+   breeze release-management start-beta-process \
+       --version ${VERSION} \
+       --task-sdk-version ${TASK_SDK_VERSION}
+   ```
+
+   It validates that `vX-Y-test` exists, checks out its tip, tags the beta there, builds and signs
+   the artifacts, resolves constraints through the `release-constraints` workflow from `vX-Y-test`
+   (exactly like an `rc`: provider rc waves are allowed, the result is committed onto the shared
+   `constraints-X-Y` branch and tagged `constraints-X.Y.0bN`), uploads to
+   SVN dev and PyPI, and pushes the tags. Everything downstream of the tag is the same as an `rc`;
+   only the branch/sync/vote handling differs.
+
+During this phase, all automation that would add commits directly to `vX-Y-test` must be paused -
+any such commit makes `vX-Y-test` diverge from `main` and breaks the next fast-forward. Upgrades and
+fixes land on `main` only and reach `vX-Y-test` with the next fast-forward. When you add the new
+branch to the `.github/` configuration on `main` (see below), pause the following on `main` for
+`vX-Y-test` at the same time (every paused place is marked with a comment pointing to this section):
+
+- `.github/workflows/scheduled-upgrade-check-vX-Y-test.yml` - comment out the `schedule` trigger
+  (keep `workflow_dispatch`), so no `[vX-Y-test] Upgrade important CI environment` PRs are opened.
+- `.github/dependabot.yml` - add `open-pull-requests-limit: 0` to every `target-branch: vX-Y-test`
+  entry, so Dependabot does not open version-update PRs against the branch.
+- `.github/boring-cyborg.yml` - comment out the `backport-to-vX-Y-test` auto-labelling rule.
+- `.github/workflows/automatic-backport.yml` - add `vX-Y-test` to `BACKPORT_PAUSED_BRANCHES`, so a
+  `backport-to-vX-Y-test` label added by hand does not open a backport PR either.
+
+Close any PR that was opened against `vX-Y-test` by this automation before it was paused - the
+change reaches the branch from `main` anyway.
+
+The fast-forward phase ends when the release manager stops taking everything from `main` - usually
+just before the first release candidate (`X.Y.0rc1`), when `main` starts accepting changes meant for
+the next minor release. From that point on `vX-Y-test` diverges from `main` and changes reach it
+only by cherry-picking, as for a patch release. Announce the switch on the dev@airflow.apache.org
+list (so contributors know they need to start adding `backport-to-vX-Y-test` labels and milestones
+to the PRs they want in `X.Y.0`) and revert all the pauses listed above in a PR to `main`
+(this step is also called out at the start of [Build RC artifacts](#build-rc-artifacts)).
 
 
 ## i18n workflow
@@ -231,13 +379,15 @@ and mark those as well. You can accomplish this by running the following command
 ./dev/airflow-github needs-categorization 2.3.2 HEAD
 ```
 
-You are likely want to cherry-pick some of the latest doc changes in order to bring clarification and
-explanations added to the documentation. Usually you can see the list of such changes via:
+To find documentation changes to consider for backporting, run these commands from
+the repository root. Replace `vX-Y-test` in both commands with your target release
+test branch.
 
 ```shell
 git fetch upstream
-git log --oneline upstream/v3-2-test | sed -n 's/.*\((#[0-9]*)\)$/\1/p' > /tmp/merged
-git log --oneline --decorate upstream/v2-2-stable..upstream/main -- docs/apache-airflow docs/docker-stack/ | grep -vf /tmp/merged
+git log --oneline upstream/vX-Y-test | sed -n 's/.*\((#[0-9]*)\)$/\1/p' > /tmp/merged
+git log --oneline --decorate upstream/vX-Y-test..upstream/main -- \
+  airflow-core/docs/ docker-stack-docs/ task-sdk/docs/ | grep -vf /tmp/merged
 ```
 
 Those changes that are "doc-only" changes should be marked with `type:doc-only` label so that they
@@ -359,6 +509,20 @@ Before cutting an RC, we should look at the milestone and merge anything ready, 
 
 The Release Candidate artifacts we vote upon should be the exact ones we vote against, without any modification other than renaming – i.e. the contents of the files must be the same between voted release candidate and final release. Because of this the version in the built artifacts that will become the official Apache releases must not include the rcN suffix.
 
+**Before you build the artifacts**, run the upgrade check, as described in
+[Before cutting a beta or an RC](#before-cutting-a-beta-or-an-rc-refresh-the-base-images-and-the-important-ci-versions).
+
+> [!IMPORTANT]
+> When you start the release candidates of a major/minor release that went through beta releases
+> (`X.Y.0rc1`), `vX-Y-test` stops being fast-forwarded to `main` and changes reach it only by
+> cherry-picking from now on. Before cutting `X.Y.0rc1`, re-enable the `vX-Y-test` automation that
+> was paused for the betas in a PR to `main`: uncomment the `schedule` in
+> `.github/workflows/scheduled-upgrade-check-vX-Y-test.yml` and the `backport-to-vX-Y-test` rule in
+> `.github/boring-cyborg.yml`, remove `open-pull-requests-limit: 0` from the `vX-Y-test` entries in
+> `.github/dependabot.yml`, and remove `vX-Y-test` from `BACKPORT_PAUSED_BRANCHES` in
+> `.github/workflows/automatic-backport.yml`. See
+> [Beta releases: fast-forwarding `vX-Y-test` to `main`](#beta-releases-fast-forwarding-vx-y-test-to-main).
+
 - Set environment variables
 
 ```shell script
@@ -388,7 +552,7 @@ export AIRFLOW_REPO_ROOT=$(pwd)
 ```
 
 - Install `breeze` command (recommended — installs a shim at `~/.local/bin/breeze` that runs
-  breeze via `uvx` from the current git worktree's `dev/breeze`; see
+  breeze via `uv run --locked` from the current git worktree's `dev/breeze`; see
   [ADR 0017](breeze/doc/adr/0017-use-uvx-to-run-breeze-from-local-sources.md)):
 
 ```shell script
@@ -461,7 +625,11 @@ still works but is no longer recommended.
   - Update the Task SDK version `>=` part in `pyproject.toml` to `==` TASK_SDK_VERSION without RC
 - Run `git commit` without a message to update versions in `docs`.
 - Add supported Airflow version to `./scripts/ci/prek/supported_versions.py` and let prek do the job again.
-- Replace the versions in `README.md` about installation and verify that installation instructions work fine.
+  The `update-supported-versions` hook also rewrites the "Stable version" header and the installation
+  `pip install` / constraints pins in `README.md`, and the latest published version constant in
+  `airflow-core/src/airflow/utils/docs.py` and
+  `airflow-core/src/airflow/ui/src/constants/latestPublishedAirflowVersion.ts` - verify that
+  installation instructions work fine, and commit those files too.
 - Update the build status badge in `README.md` to point to the new `vX-Y-test` branch (the `3.x` row in the
   build status table). The `uv run dev/update_github_branch_config.py X Y` script does this automatically.
 - Add entry for default python version to `PROVIDERS_COMPATIBILITY_TESTS_MATRIX` in `src/airflow_breeze/global_constants.py`
@@ -485,6 +653,10 @@ still works but is no longer recommended.
   - `.github/workflows/milestone-tag-assistant.yml` — add `vX-Y-test` to the push branches list.
   - `.github/workflows/basic-tests.yml` — update the release-management dry-run commands to test the new version.
   - `.github/workflows/ci-notification.yml` — switch the `workflow-status` matrix branch to the new branch.
+
+  If the new branch is going through beta releases first, pause the automation that adds commits to
+  `vX-Y-test` in the same PR, as described in
+  [Beta releases: fast-forwarding `vX-Y-test` to `main`](#beta-releases-fast-forwarding-vx-y-test-to-main).
 - Commit the above changes with the message `Update version to ${VERSION}`.
 - Build the release notes:
 
@@ -510,6 +682,11 @@ still works but is no longer recommended.
 
 - PR from the 'test' branch to the 'stable' branch
 
+  Before you open it, run `breeze workflow-run upgrade-check --branch vX-Y-test`, which pushes the
+  upgrade onto `vX-Y-test`, as described in
+  [Before cutting a beta or an RC](#before-cutting-a-beta-or-an-rc-refresh-the-base-images-and-the-important-ci-versions),
+  so the release is built on the latest base images.
+
   Cherry-picked commits often include provider dependency bumps (changes to `>=` constraints on
   `apache-airflow-providers-*` packages in `pyproject.toml`). CI blocks such changes by default —
   only Release Managers should perform them. To allow the PR to pass, add the
@@ -533,10 +710,12 @@ still works but is no longer recommended.
 > RC testing. In this case, the release manager can prepare the RC directly from the `v3-X-test` branch
 > without opening a PR to `v3-X-stable`. This saves the overhead of creating and managing a PR that will
 > likely need additional changes before GA. However, when using this shortcut, the release manager **must**
-> verify that the `v3-X-test` push CI action ("Tests" workflow) has succeeded before cutting the RC. You can
-> check this at:
-> https://github.com/apache/airflow/actions/workflows/ci-amd.yml?query=event%3Apush+branch%3Av3-2-test
-> (adjust the branch filter for the relevant `v3-X-test` branch).
+> verify that the full CI runs ("Tests (AMD)" and "Tests (ARM)" workflows) of the `v3-X-test` HEAD have
+> succeeded before cutting the RC, as described in
+> [Before cutting an RC: check the full run of the branch HEAD](#before-cutting-an-rc-check-the-full-run-of-the-branch-head).
+> You can see them at:
+> https://github.com/apache/airflow/actions/workflows/ci-amd.yml?query=event%3Aworkflow_dispatch+branch%3Av3-2-test
+> (adjust the branch filter for the relevant `v3-X-test` branch, and check `ci-arm.yml` the same way).
 
 - When the PR is approved (or when using the shortcut above), install `dev/breeze` in a virtualenv:
 
@@ -588,6 +767,23 @@ still works but is no longer recommended.
         --sync-branch ${SYNC_BRANCH}
    ```
 
+   Note: when it reaches the constraints step, `start-rc-process` triggers the `Release
+   constraints` workflow and waits. The candidate resolves constraints of its own rather than
+   tagging the `constraints-X-Y` branch tip, and it resolves them **allowing pre-releases for the
+   providers** — the providers of the wave being voted on exist on PyPI only as `rcN` versions, so
+   constraints that refused them could not describe what a tester is asked to install. The
+   allowance is scoped to `apache-airflow-providers-*`; no other package can resolve to a
+   pre-release, so a beta of some third-party library cannot slip into what the candidate ships.
+
+   The result is committed onto the shared `constraints-X-Y` branch and tagged
+   `constraints-${VERSION_RC}`. There is no `constraints-${VERSION_RC}` branch — a branch with the
+   same name as the tag would make the name ambiguous, so the workflow fails if it finds one.
+
+   The regular constraints generation for the `vX-Y-test` branch, which runs without
+   pre-releases, keeps the `rcN` provider pins it finds on `constraints-X-Y` for as long as PyPI
+   serves them, so it does not undo the candidate's constraints while the vote is on. A pinned
+   candidate gives way once its final is published, and is dropped if it is yanked.
+
    **Testing the start-rc-process command:**
    Before running the actual release command, you can safely test it using:
 
@@ -628,6 +824,29 @@ emergency cases.
 
 We have two options publishing the documentation 1. Using breeze commands 2. Manually using GitHub Actions.:
 
+### Sync staging with main (skip if another vote is in progress)
+
+Before publishing the staging docs, reset the `staging` branches of
+[`apache/airflow-site`](https://github.com/apache/airflow-site) and
+[`apache/airflow-site-archive`](https://github.com/apache/airflow-site-archive) to `main`, so the staging
+site starts from the current live site rather than from whatever an earlier release left there:
+
+```shell script
+breeze workflow-run sync-staging-to-main
+```
+
+It triggers the `Reset staging to main` workflow in
+[`airflow-site`](https://github.com/apache/airflow-site/actions/workflows/reset-staging.yml) and in
+[`airflow-site-archive`](https://github.com/apache/airflow-site-archive/actions/workflows/reset-staging.yml).
+Each force-updates its repository's `staging` branch to the current `main` commit (`main` itself is not
+changed); in `airflow-site` it also rebuilds the staging site.
+
+> [!WARNING]
+> **Skip this step if a vote for any other release (Airflow, Providers, Helm Chart, airflowctl, ...) is
+> in progress.** Its release candidate docs are on the `staging` branches, and resetting `staging` to `main`
+> would overwrite the staging docs prepared for that vote. The command asks for confirmation before it
+> does anything; answer `n` to skip it.
+
 ### Using breeze commands
 
 You can use the `breeze` command to publish the documentation.
@@ -638,13 +857,19 @@ The command does the following:
 3. Triggers S3 to GitHub Sync
 
 ```shell script
-breeze workflow-run publish-docs --ref <tag> --site-env <staging/live/auto> apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref <tag> --workflow-branch main --site-env <staging/live/auto> apache-airflow docker-stack task-sdk
 
 # Example for RC
-breeze workflow-run publish-docs --ref ${VERSION_RC} --site-env staging apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref ${VERSION_RC} --workflow-branch main --site-env staging apache-airflow docker-stack task-sdk
 ```
 
 The `--ref` parameter should be the tag of the release candidate you are publishing.
+
+The `--workflow-branch main` parameter is required: Airflow is tagged on a `v3-*-test` branch, which has
+no publishing workflows of its own, so its docs are built and published by the workflows of `main`.
+These workflows build refs from Airflow 3.4 onwards. Refs of older releases, including `-docs` branches
+made from them, lack Breeze options and scripts that the workflows use, so they cannot be republished
+this way unless those are backported to the ref first.
 
 The `--site-env` parameter should be set to `staging` for pre-release versions or `live` for final releases. the default option is `auto`
 if the tag is rc it publishes to `staging` bucket, otherwise it publishes to `live` bucket.
@@ -662,14 +887,14 @@ be automatically derived from tag name. Normally both are automatically derived 
 One of the interesting features of publishing this way is that you can also rebuild historical version of
 the documentation with patches applied to the documentation (if they can be applied cleanly).
 
-Yoy should specify the `--apply-commits` parameter with the list of commits you want to apply
+You should specify the `--apply-commits` parameter with the list of commits you want to apply
 separated by commas and the workflow will apply those commits to the documentation before
 building it. (don't forget to add --skip-write-to-stable-folder if you are publishing
 previous version of the distribution). Example:
 
 ```shell script
-breeze workflow-run publish-docs --ref 3.0.3 --site-env staging \
-  --apply-commits 4ae273cbedec66c87dc40218c7a94863390a380d,e61e9618bdd6be8213d277b1427f67079fcb1d9b \
+breeze workflow-run publish-docs --ref 3.4.0 --workflow-branch main --site-env staging \
+  --apply-commits <commit-sha-1>,<commit-sha-2> \
   --skip-write-to-stable-folder \
   apache-airflow docker-stack task-sdk
 ```
@@ -711,6 +936,9 @@ to have an environment prepared to build multi-platform images. You can achieve 
 
 Building the image is triggered by running the
 [Release PROD Images](https://github.com/apache/airflow/actions/workflows/release_dockerhub_image.yml) workflow.
+
+Run it from ``main`` or from the release line's ``vX-Y-stable`` branch, never from ``vX-Y-test``: the
+Docker Hub credentials are only available to runs from ``main`` and the ``vX-Y-stable`` branches.
 
 When you trigger it you need to pass Airflow Version (including the right `rc` suffix). The workflow will
 normalize and verify version passed. When you are testing or want to release image faster you can also
@@ -1253,7 +1481,7 @@ Optionally it can be followed with constraints
 
 ```shell script
 pip install apache-airflow==<VERSION>rc<X> \
-  --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-<VERSION>rc<X>/constraints-3.10.txt"
+  --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-<VERSION>rc<X>/constraints-3.11.txt"
 ```
 
 Note that the constraints contain python version that you are installing it with.
@@ -1265,7 +1493,7 @@ There is also an easy way of installation with Breeze if you have the latest sou
 Running the following command will use tmux inside breeze, create `admin` user and run Webserver & Scheduler:
 
 ```shell script
-breeze start-airflow --use-airflow-version 3.1.3rc1 --python 3.10 --backend postgres
+breeze start-airflow --use-airflow-version 3.1.3rc1 --python 3.11 --backend postgres
 ```
 
 You can also choose different executors and extras to install when you are installing airflow this way. For
@@ -1273,7 +1501,7 @@ example in order to run Airflow with CeleryExecutor and install celery, google a
 Airflow 2.7.0, you need to have celery provider installed to run Airflow with CeleryExecutor) you can run:
 
 ```shell script
-breeze start-airflow --use-airflow-version 3.1.3rc1 --python 3.10 --backend postgres \
+breeze start-airflow --use-airflow-version 3.1.3rc1 --python 3.11 --backend postgres \
   --executor CeleryExecutor --airflow-extras "celery,google,amazon"
 ```
 
@@ -1286,6 +1514,44 @@ simple instructions described in
 [Manually testing release candidate packages](https://github.com/apache/airflow/blob/main/contributing-docs/testing/testing-packages.rst)
 
 # Publish the final Apache Airflow release
+
+## Release or yank the outstanding provider candidates
+
+The constraints of the final release cannot pin a provider release candidate, and they will not
+silently pass over one either. If the candidate's constraints pinned providers at `rcN` versions
+(see the `start-rc-process` note above), every one of them must be cleared before `start-release`
+reaches its constraints step:
+
+* **release it** - the provider vote passed and its final version is published on PyPI, or
+* **yank it** on PyPI - it is not going to be released; yanked versions are skipped.
+
+Until then, the `Release constraints` workflow for the final version fails, listing every
+provider whose newest version on PyPI is a candidate that is neither released nor yanked. To see
+which providers the candidate pinned:
+
+```shell script
+curl -s "https://raw.githubusercontent.com/apache/airflow/constraints-${VERSION_RC}/constraints-3.13.txt" \
+  | grep -E '^apache-airflow-providers-.*(a|b|rc)[0-9]+$'
+```
+
+Agree with the providers' release manager on the decision early in the vote, so the final
+release does not wait on it.
+
+If the provider wave is independent of this release and you deliberately want to ship the final
+against the currently-released providers - for example an accelerated core release that overlaps a
+wave carrying breaking provider majors the release was not tested against - you can override the
+guard. ``start-release`` checks for pending provider candidates before anything is uploaded and
+asks whether to proceed; answer ``y`` to pin the currently-released providers, or ``n`` to stop the
+release until the candidates are released or yanked. The standalone workflow takes the same override:
+
+```shell script
+breeze workflow-run release-constraints --version ${VERSION} --ref v3-1-stable \
+  --fail-on-pending-provider-candidates false
+```
+
+The constraints still never pin a release candidate; the override only lets the run pin the newest
+*final* of each provider instead of stopping. The pending candidates are simply left out, exactly
+as they were before they were cut.
 
 ## Summarize the voting for the Apache Airflow release
 
@@ -1372,15 +1638,52 @@ breeze release-management start-release \
 
 Note: The `--task-sdk-version` parameter is optional. If you are releasing Airflow without a corresponding Task SDK release, you can omit this parameter.
 
-Note: When it reaches the constraints step, `start-release` asks whether to base the final
-`constraints-${VERSION}` tag on the latest `constraints-X-Y` branch tip instead of the RC
-constraints tag. The RC constraints are frozen when the RC is cut, so if any providers were
-released (or constraints were otherwise refreshed - see
+Note: When it reaches the constraints step, `start-release` resolves the constraints again rather
+than promoting the ones the RC was cut with. The RC constraints deliberately pin pre-releases -
+that wave's providers exist on PyPI only as `rcN` versions at candidate time - so they can never
+become the released constraints by retagging. The regeneration runs without pre-releases against
+the same providers now published as finals, commits the result onto the `constraints-X-Y` branch,
+pushes it, and tags it `constraints-${VERSION}`. That commit is what makes the released
+constraints the new baseline, so refreshing the branch beforehand (see
 [MANUALLY_GENERATING_IMAGE_CACHE_AND_CONSTRAINTS.md](MANUALLY_GENERATING_IMAGE_CACHE_AND_CONSTRAINTS.md))
-after the last RC and you want the released constraints to reflect that, answer **yes** to tag the
-`constraints-X-Y` branch tip. Otherwise (the default) the final tag matches the RC exactly. If you
-do refresh, run the `Update constraints` workflow from `main` with `ref` set to the ref you are
-releasing (typically `v3-*-stable`) **before** running `start-release`.
+is no longer necessary.
+
+The resolution runs on CI runners through the `Release constraints` workflow, so the release
+manager's machine does not need a CI image for every supported Python. `start-release` triggers it
+and waits. You can also run it on its own - to redo a candidate's constraints, or to produce them
+for a release cut before this existed:
+
+```shell script
+breeze workflow-run release-constraints --version ${VERSION} --ref v3-1-stable
+```
+
+The workflow derives the stage from `--version` alone, so there is no separate switch that could
+disagree with the version:
+
+| `--version` | Provider pins | Lands on | Tagged |
+|---|---|---|---|
+| `3.3.1rc1` | newest in PyPI, `rcN` included | `constraints-3-3` (commit) | `constraints-3.3.1rc1` |
+| `3.3.1` | newest final in PyPI | `constraints-3-3` (commit) | `constraints-3.3.1` |
+
+The providers are pinned rather than resolved: every `apache-airflow-providers-*` is named with
+`==` at the newest version PyPI can install, so the constraints record what is actually published
+instead of whatever the resolver settles on. A candidate takes the wave's `rcN` versions along with
+it - a pre-release only wins by sorting above every final release, by being uploaded after the
+provider's last final release, and by being the provider's most recently uploaded candidate that
+has no final release of its own. So a provider without a candidate in the wave keeps its release,
+and an abandoned candidate (say `2.0.0rc1`, left behind while `1.22.0` or `1.23.0rc1` was
+uploaded after it) is passed over even though its version sorts higher - and it does not count as
+pending for a final either. A final never pins a candidate, which is what makes it
+impossible for a released constraints file to carry an `rc` pin - and it fails instead of passing
+one over: a provider whose newest version on PyPI is a candidate must be released or yanked first
+(see [Release or yank the outstanding provider candidates](#release-or-yank-the-outstanding-provider-candidates)).
+Yanked versions are skipped. Nothing else in the dependency graph can resolve to a pre-release,
+since no other requirement mentions one.
+
+Re-running the workflow for the same candidate adds another commit onto `constraints-X-Y` and
+re-creates the candidate's tag on it, so redoing a candidate's constraints just works. If a
+leftover `constraints-${VERSION}` branch exists (from when candidates had a branch of their own),
+the workflow stops and asks for it to be deleted first.
 
 
 4. Make sure to update Airflow version in ``v3-*-test`` branch after cherry-picking to X.Y.1 in
@@ -1397,7 +1700,7 @@ When you trigger it you need to pass:
 * Airflow Version
 * Optional "true" in skip latest field if you do not want to re-tag the latest image
 
-Make sure you use ``v3-*-test`` branch to run the workflow.
+Run the workflow from ``main`` or from the release line's ``vX-Y-stable`` branch, never from ``vX-Y-test``.
 
 ![Release prod image](images/release_prod_image.png)
 
@@ -1411,7 +1714,7 @@ the older branches, you should set the "skip" field to true.
 ## Verify production images
 
 ```shell script
-for PYTHON in 3.10 3.11 3.12 3.13 3.14
+for PYTHON in 3.11 3.12 3.13 3.14
 do
     docker pull apache/airflow:${VERSION}-python${PYTHON}
     breeze prod-image verify --image-name apache/airflow:${VERSION}-python${PYTHON}
@@ -1439,14 +1742,20 @@ The command does the following:
 
 1. Triggers [Publish Docs to S3](https://github.com/apache/airflow/actions/workflows/publish-docs-to-s3.yml).
 2. Triggers workflow in apache/airflow-site to refresh
-3. Triggers S3 to GitHub Sync
+3. Triggers S3 to GitHub Sync. For the `live` bucket, the sync does not push to `main` of
+   [`apache/airflow-site-archive`](https://github.com/apache/airflow-site-archive) directly: it pushes to
+   the `sync-s3-to-github` branch and opens (or updates) a pull request with auto-merge enabled, and posts
+   its link to the `#release-management` channel of the Airflow Slack. Watch for that message and get the
+   linked [pull request](https://github.com/apache/airflow-site-archive/pulls?q=is%3Apr+is%3Aopen+head%3Async-s3-to-github)
+   approved by a maintainer; it merges itself once approved.
 
 ```shell script
 # Example for final release
-breeze workflow-run publish-docs --ref ${VERSION} --site-env live apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref ${VERSION} --workflow-branch main --site-env live apache-airflow docker-stack task-sdk
 ```
 
-The `--ref` parameter should be the tag of the final version you are publishing.
+The `--ref` parameter should be the tag of the final version you are publishing. As for the release
+candidate, `--workflow-branch main` is required.
 
 The `--site-env` parameter should be set to `staging` for pre-release versions or `live` for final releases. the default option is `auto`
 if the tag is rc it publishes to `staging` bucket, otherwise it publishes to `live` bucket.
@@ -1605,7 +1914,7 @@ Post on social media about the release:
 
 * LinkedIn: https://www.linkedin.com/company/apache-airflow/
 * Fosstodon: https://fosstodon.org/@airflow
-* Bluesky: https://bsky.app/profile/apache-airflow.bsky.social
+* Bluesky: https://bsky.app/profile/airflow.apache.org
 
 Make sure to attach the release image generated with Figma to the post.
 If you don't have access to the account ask a PMC member to post.
@@ -1616,7 +1925,10 @@ If you don't have access to the account ask a PMC member to post.
 
 This includes:
 
-- Modify `./scripts/ci/prek/supported_versions.py` and let prek do the job.
+- Modify `./scripts/ci/prek/supported_versions.py` and let prek do the job (it also updates the stable
+  version pins in the `README.md` installation instructions and the latest published version constant
+  in `airflow-core/src/airflow/utils/docs.py` and
+  `airflow-core/src/airflow/ui/src/constants/latestPublishedAirflowVersion.ts`; commit them all).
 - For major/minor release, update version in `airflow/__init__.py` and `docker-stack-docs/` to the next likely major version release.
   - New version should be, current major release + 1.0
 - Sync `RELEASE_NOTES.rst` (including deleting relevant `newsfragments`) and `README.md` changes.
@@ -1631,9 +1943,12 @@ Update the values of `airflowVersion`, `defaultAirflowTag` and `appVersion` in t
 will use the latest released version. You'll need to update `chart/values.yaml`, `chart/values.schema.json` and
 `chart/Chart.yaml`.
 
-Add or adjust significant `chart/newsfragments` to express that the default version of Airflow has changed.
+Add or adjust already existing significant `chart/newsfragments` to express that the default version of Airflow
+has changed.
 
 In `chart/Chart.yaml`, make sure the screenshot annotations are still all valid URLs.
+
+Add `backport-to-chart/v1-2x-test` for automatic backport PR creation for Helm Chart 1.2x release line. Manual backport is required when automatic one will fail.
 
 ## Update airflow/config_templates/config.yml file
 
@@ -1707,7 +2022,7 @@ In this case the process is as follows:
 In case you are releasing latest released version of Airflow (which should be most of the cases), run this:
 
 ```bash
-breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
+breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs --workflow-branch main \
    --skip-tag-validation --airflow-version 3.X.Y \
    apache-airflow
 ```
@@ -1715,7 +2030,7 @@ breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
 In case you are releasing an older version of Airflow, you should skip writing to the stable folder
 
 ```bash
-breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
+breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs --workflow-branch main \
    --skip-tag-validation --airflow-version 3.X.Y \
    --skip-write-to-stable-folder \
    apache-airflow

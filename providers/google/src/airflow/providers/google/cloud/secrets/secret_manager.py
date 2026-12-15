@@ -19,11 +19,13 @@
 from __future__ import annotations
 
 import logging
+import os
+import threading
 from collections.abc import Sequence
 
 from google.auth.exceptions import DefaultCredentialsError
 
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, conf
 from airflow.providers.google.cloud._internal_client.secret_manager_client import _SecretManagerClient
 from airflow.providers.google.cloud.utils.credentials_provider import (
     _get_target_principal_and_delegates,
@@ -36,6 +38,21 @@ from airflow.utils.log.logging_mixin import LoggingMixin
 log = logging.getLogger(__name__)
 
 SECRET_ID_PATTERN = r"^[a-zA-Z0-9-_]*$"
+
+# Separator between the team name and the secret id in a team scoped secret name.
+# Matches the convention the other secrets backends use.
+TEAM_SEP = "--"
+
+_client_lock = threading.Lock()
+
+
+def _reset_client_lock() -> None:
+    # Another thread of the parent may have held the lock when it forked.
+    global _client_lock
+    _client_lock = threading.Lock()
+
+
+os.register_at_fork(after_in_child=_reset_client_lock)
 
 
 class CloudSecretManagerBackend(BaseSecretsBackend, LoggingMixin):
@@ -100,6 +117,8 @@ class CloudSecretManagerBackend(BaseSecretsBackend, LoggingMixin):
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
+        self._client: _SecretManagerClient | None = None
+        self._client_pid: int | None = None
         self.connections_prefix = connections_prefix
         self.variables_prefix = variables_prefix
         self.config_prefix = config_prefix
@@ -146,11 +165,26 @@ class CloudSecretManagerBackend(BaseSecretsBackend, LoggingMixin):
     @property
     def client(self) -> _SecretManagerClient:
         """
-        Property returning secret client.
+        Return the secrets client, created once per process.
+
+        Each client opens its own gRPC channel. A new client per lookup grows memory with
+        every lookup when ``GRPC_ENABLE_FORK_SUPPORT`` is set, because gRPC then keeps every
+        channel until it is closed. The client is rebuilt after a fork, since a gRPC channel
+        must not be used across ``fork()``.
 
         :return: Secrets client
         """
-        return _SecretManagerClient(credentials=self.credentials)
+        pid = os.getpid()
+        if self._client is None or self._client_pid != pid:
+            with _client_lock:
+                if self._client is None or self._client_pid != pid:
+                    client = _SecretManagerClient(credentials=self.credentials)
+                    # Opened under the lock: ``cached_property`` has no lock on Python 3.12+,
+                    # so concurrent first lookups would each open a channel.
+                    _ = client.client
+                    self._client = client
+                    self._client_pid = pid
+        return self._client
 
     def _is_valid_prefix_and_sep(self) -> bool:
         prefix = self.connections_prefix + self.sep
@@ -166,7 +200,11 @@ class CloudSecretManagerBackend(BaseSecretsBackend, LoggingMixin):
         if self.connections_prefix is None:
             return None
 
-        return self._get_secret(self.connections_prefix, conn_id)
+        if self._names_a_team_namespace(conn_id):
+            self._log_refusal("connection", conn_id)
+            return None
+
+        return self._get_secret(self.connections_prefix, conn_id, team_name)
 
     def get_variable(self, key: str, team_name: str | None = None) -> str | None:
         """
@@ -179,7 +217,11 @@ class CloudSecretManagerBackend(BaseSecretsBackend, LoggingMixin):
         if self.variables_prefix is None:
             return None
 
-        return self._get_secret(self.variables_prefix, key)
+        if self._names_a_team_namespace(key):
+            self._log_refusal("variable", key)
+            return None
+
+        return self._get_secret(self.variables_prefix, key, team_name)
 
     def get_config(self, key: str) -> str | None:
         """
@@ -193,12 +235,78 @@ class CloudSecretManagerBackend(BaseSecretsBackend, LoggingMixin):
 
         return self._get_secret(self.config_prefix, key)
 
-    def _get_secret(self, path_prefix: str, secret_id: str) -> str | None:
+    def _log_refusal(self, kind: str, secret_id: str) -> None:
+        self.log.warning(
+            "%s id %r contains %r, which separates the team name from the secret id in a team "
+            "scoped secret name. Such an id is ambiguous and is not looked up. Returning None.",
+            kind.capitalize(),
+            secret_id,
+            TEAM_SEP,
+        )
+
+    def _build_team_secret_name(self, path_prefix: str, team_name: str, secret_id: str) -> str:
+        """
+        Build a team scoped secret name using a dedicated separator before the secret id.
+
+        The secret id is used verbatim. Normalizing it (``_`` -> ``sep``, as the Azure Key
+        Vault backend does) would let a plain id manufacture ``TEAM_SEP``: team ``a`` asking
+        for ``b__c`` would build the same name as team ``a--b`` asking for ``c``. It would
+        also contradict this backend's naming, which keeps underscores everywhere else --
+        unlike Azure, this backend does not override :meth:`build_path`.
+        """
+        team_prefix = self.build_path(path_prefix, team_name, self.sep)
+        return f"{team_prefix}{TEAM_SEP}{secret_id}"
+
+    def _names_a_team_namespace(self, secret_id: str) -> bool:
+        """
+        Whether ``secret_id`` spells out a team scoped secret name.
+
+        A team scoped secret is named ``<prefix><sep><team><TEAM_SEP><secret id>``, so an id
+        that itself contains the team separator makes the built name ambiguous: team ``a``
+        with id ``b--c`` and team ``a--b`` with id ``c`` produce the same string. Such an id
+        is refused for *every* lookup -- team scoped as well as team agnostic -- because the
+        ambiguity exists in both directions and the caller's own namespace is not a safe
+        harbor for it.
+
+        The id is never parsed to work out *which* team it names, because it cannot be:
+        nothing in the string distinguishes the two readings above. Comparing the id against
+        the prefix the caller's own team builds looks equivalent and is not -- a caller in
+        team ``a`` would match ``a--b``'s namespace on the prefix and read its secrets. Only
+        the caller's own namespace is ever constructed, never parsed.
+
+        The raw id is matched. Routing it through :meth:`build_path` first, as the Azure
+        backend does, is wrong here: the inherited implementation prepends a separator to an
+        empty prefix (``'' -> '-smtp_default'``) and normalizes nothing, so the guard would
+        both mis-anchor and miss ids whose separator only appears after normalization.
+
+        Only checked in multi-team mode: ``team_name`` is never non-``None`` otherwise, so no
+        team scoped secret can exist to collide with.
+        """
+        if not conf.getboolean("core", "multi_team", fallback=False):
+            return False
+        return TEAM_SEP in secret_id
+
+    def _get_secret(self, path_prefix: str, secret_id: str, team_name: str | None = None) -> str | None:
         """
         Get secret value from the SecretManager based on prefix.
 
         :param path_prefix: Prefix for the Path to get Secret
         :param secret_id: Secret Key
+        :param team_name: Team the lookup is scoped to (if any)
         """
-        secret_id = self.build_path(path_prefix, secret_id, self.sep)
-        return self.client.get_secret(secret_id=secret_id, project_id=self.project_id)
+        client = self.client
+
+        # The team scoped name is tried first and is safe by construction: it can only ever
+        # build the caller's own namespace. Ids that would make that name ambiguous are
+        # refused by the callers before reaching here.
+        if team_name:
+            team_secret = client.get_secret(
+                secret_id=self._build_team_secret_name(path_prefix, team_name, secret_id),
+                project_id=self.project_id,
+            )
+            if team_secret is not None:
+                return team_secret
+
+        return client.get_secret(
+            secret_id=self.build_path(path_prefix, secret_id, self.sep), project_id=self.project_id
+        )

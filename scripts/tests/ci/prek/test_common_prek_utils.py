@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -23,19 +24,33 @@ import ci.prek.common_prek_utils as common_prek_utils
 import pytest
 from ci.prek.common_prek_utils import (
     ConsoleDiff,
+    changed_since_merge_base,
     check_list_sorted,
+    fetch_target_branch_ref,
+    get_changed_files,
+    get_commit_base_ref,
     get_imports_from_file,
     get_provider_base_dir_from_path,
     get_provider_id_from_path,
+    get_provider_namespace_from_path,
+    get_target_branch,
     initialize_breeze_prek,
     insert_documentation,
+    is_duplicated_namespace_init,
+    is_hidden_within_root,
     pre_process_mypy_files,
+    read_airflow_branch,
     read_airflow_version,
     read_allowed_kubernetes_versions,
+    read_allowed_python_major_minor_versions,
+    read_current_mysql_versions,
+    read_current_postgres_versions,
     read_default_python_major_minor_version_for_images,
+    resolve_commit,
     resolve_github_token,
     retrieve_gh_token,
     temporary_tsc_project,
+    temporary_worktree,
 )
 
 PROVIDERS_AMAZON_S3_PATH = "providers/amazon/hooks/s3.py"
@@ -168,6 +183,21 @@ class TestPreProcessMypyFiles:
         files = [PROVIDERS_AMAZON_S3_PATH]
         result = pre_process_mypy_files(files)
         assert PROVIDERS_AMAZON_S3_PATH in result
+
+
+class TestIsHiddenWithinRoot:
+    @pytest.mark.parametrize(
+        ("relative_path", "expected"),
+        [
+            ("airflow-core/src/airflow/models/dag.py", False),
+            (".build/mypy-venvs/foo.py", True),
+            ("airflow-core/.venv/lib/foo.py", True),
+            (".hidden.py", True),
+        ],
+    )
+    def test_only_components_below_root_count(self, tmp_path, relative_path, expected):
+        root = tmp_path / ".claude" / "worktrees"
+        assert is_hidden_within_root(root / relative_path, root) is expected
 
 
 class TestGetImportsFromFile:
@@ -370,6 +400,70 @@ class TestReadDefaultPythonMajorMinorVersionForImages:
         assert parts[1].isdigit()
 
 
+class TestReadAllowedPythonMajorMinorVersions:
+    def test_returns_list_of_versions(self):
+        versions = read_allowed_python_major_minor_versions()
+        assert isinstance(versions, list)
+        assert len(versions) > 0
+
+    def test_versions_look_like_major_minor(self):
+        for version in read_allowed_python_major_minor_versions():
+            parts = version.split(".")
+            assert len(parts) == 2, f"Version {version!r} should be major.minor"
+            assert parts[0].isdigit()
+            assert parts[1].isdigit()
+
+
+class TestReadCurrentPostgresVersions:
+    def test_returns_list_of_versions(self):
+        versions = read_current_postgres_versions()
+        assert isinstance(versions, list)
+        assert len(versions) > 0
+
+    def test_versions_are_numeric_major_versions(self):
+        for version in read_current_postgres_versions():
+            assert version.isdigit(), f"Postgres version {version!r} should be a numeric major version"
+
+
+class TestReadCurrentMysqlVersions:
+    def test_returns_list_of_versions(self):
+        versions = read_current_mysql_versions()
+        assert isinstance(versions, list)
+        assert len(versions) > 0
+
+    def test_reads_annotated_assignment(self):
+        # MYSQL_LTS_RELEASES is an annotated assignment (``NAME: list[str] = [...]``);
+        # the reader must handle it, so its value must show up here.
+        assert "8.4" in read_current_mysql_versions()
+
+
+class TestReadAirflowBranch:
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            pytest.param('    AIRFLOW_BRANCH = "v2-2-test"\nAIRFLOW_BRANCH = "main"\n', "main", id="main"),
+            pytest.param('AIRFLOW_BRANCH = "v3-4-test"\n', "v3-4-test", id="release-branch"),
+        ],
+    )
+    def test_reads_branch_defaults(self, monkeypatch, tmp_path, content, expected):
+        branch_defaults = tmp_path / "branch_defaults.py"
+        branch_defaults.write_text(content)
+        monkeypatch.setattr(common_prek_utils, "BRANCH_DEFAULTS_PATH", branch_defaults)
+
+        assert read_airflow_branch() == expected
+
+    def test_requires_the_branch_default(self, monkeypatch, tmp_path):
+        branch_defaults = tmp_path / "branch_defaults.py"
+        branch_defaults.write_text('DEFAULT_AIRFLOW_CONSTRAINTS_BRANCH = "constraints-main"\n')
+        monkeypatch.setattr(common_prek_utils, "BRANCH_DEFAULTS_PATH", branch_defaults)
+
+        with pytest.raises(RuntimeError, match="No AIRFLOW_BRANCH"):
+            read_airflow_branch()
+
+    def test_this_checkout_has_a_branch(self):
+        assert read_airflow_branch()
+
+
 class TestConsoleDiff:
     def test_dump_added_lines(self):
         diff = ConsoleDiff()
@@ -485,6 +579,95 @@ class TestGetProviderBaseDirFromPath:
         assert result == outer
 
 
+class TestGetProviderNamespaceFromPath:
+    @pytest.mark.parametrize(
+        ("provider_path", "expected"),
+        [
+            pytest.param("providers/apache/hive", "apache", id="nested-provider"),
+            pytest.param("providers/acme/widget", "acme", id="unknown-nested-provider"),
+            pytest.param("providers/amazon", None, id="top-level-provider"),
+        ],
+    )
+    def test_namespace_comes_from_the_directory_tree(self, create_provider_tree, provider_path, expected):
+        assert get_provider_namespace_from_path(create_provider_tree(provider_path)) == expected
+
+    def test_returns_none_outside_any_provider(self, tmp_path):
+        unrelated = tmp_path / "file.py"
+        unrelated.touch()
+        assert get_provider_namespace_from_path(unrelated) is None
+
+
+class TestIsDuplicatedNamespaceInit:
+    @staticmethod
+    def _make_provider(tmp_path, provider_path: str, init_relative_path: str):
+        provider_dir = tmp_path / provider_path
+        provider_dir.mkdir(parents=True)
+        (provider_dir / "provider.yaml").touch()
+        init_file = provider_dir / init_relative_path
+        init_file.parent.mkdir(parents=True, exist_ok=True)
+        init_file.touch()
+        return init_file
+
+    @pytest.mark.parametrize(
+        ("provider_path", "init_relative_path", "expected"),
+        [
+            pytest.param(
+                "providers/apache/hive",
+                "src/airflow/providers/apache/__init__.py",
+                True,
+                id="src-namespace-init",
+            ),
+            pytest.param(
+                "providers/apache/hive", "tests/unit/apache/__init__.py", True, id="unit-namespace-init"
+            ),
+            pytest.param(
+                "providers/apache/hive",
+                "tests/integration/apache/__init__.py",
+                True,
+                id="integration-namespace-init",
+            ),
+            pytest.param(
+                "providers/apache/hive", "tests/system/apache/__init__.py", True, id="system-namespace-init"
+            ),
+            pytest.param(
+                "providers/acme/widget",
+                "src/airflow/providers/acme/__init__.py",
+                True,
+                id="unknown-namespace-init",
+            ),
+            pytest.param(
+                "providers/apache/hive",
+                "src/airflow/providers/apache/hive/__init__.py",
+                False,
+                id="provider-own-init-is-unique",
+            ),
+            pytest.param(
+                "providers/amazon",
+                "src/airflow/providers/amazon/__init__.py",
+                False,
+                id="top-level-provider-init-is-unique",
+            ),
+            pytest.param(
+                "providers/apache/hive",
+                "src/airflow/providers/apache/hive/hooks/hive.py",
+                False,
+                id="not-an-init-file",
+            ),
+        ],
+    )
+    def test_only_repeated_namespace_inits_are_reported(
+        self, tmp_path, provider_path, init_relative_path, expected
+    ):
+        init_file = self._make_provider(tmp_path, provider_path, init_relative_path)
+        assert is_duplicated_namespace_init(init_file) is expected
+
+    def test_returns_false_outside_any_provider(self, tmp_path):
+        unrelated = tmp_path / "airflow" / "providers" / "apache" / "__init__.py"
+        unrelated.parent.mkdir(parents=True)
+        unrelated.touch()
+        assert is_duplicated_namespace_init(unrelated) is False
+
+
 class TestInitializeBreezePrek:
     def test_raises_when_not_main(self):
         with pytest.raises(SystemExit, match="intended to be executed"):
@@ -502,6 +685,53 @@ class TestInitializeBreezePrek:
         with pytest.raises(SystemExit) as exc_info:
             initialize_breeze_prek("__main__", "script.py")
         assert exc_info.value.code == 1
+
+
+class TestDescribeBreezeNotRunningFromLock:
+    @staticmethod
+    def _install(tmp_path, monkeypatch, breeze_body: str, setup_version: str = "2"):
+        breeze_bin = tmp_path / "breeze"
+        breeze_bin.write_text(breeze_body)
+        setup_breeze = tmp_path / "setup_breeze"
+        setup_breeze.write_text(f'SHIM_VERSION="{setup_version}"\n')
+        monkeypatch.setattr(common_prek_utils, "SETUP_BREEZE_PATH", setup_breeze)
+        monkeypatch.setattr(common_prek_utils, "BREEZE_LOCKED_VENV_PATH", tmp_path / "locked" / ".venv")
+        monkeypatch.setattr(common_prek_utils.shutil, "which", lambda _: str(breeze_bin))
+        return breeze_bin
+
+    def _shim(self, version: int | None) -> str:
+        version_line = f"# breeze-shim-version: {version}\n" if version is not None else ""
+        return f"#!/usr/bin/env bash\n# {common_prek_utils.BREEZE_SHIM_MARKER}\n{version_line}"
+
+    def test_reports_an_outdated_shim(self, tmp_path, monkeypatch):
+        self._install(tmp_path, monkeypatch, self._shim(1))
+        assert "needs to be upgraded" in common_prek_utils.describe_breeze_not_running_from_lock()
+
+    def test_reports_a_shim_predating_versioning(self, tmp_path, monkeypatch):
+        self._install(tmp_path, monkeypatch, self._shim(None))
+        assert "pre-versioning" in common_prek_utils.describe_breeze_not_running_from_lock()
+
+    def test_reports_a_legacy_global_install(self, tmp_path, monkeypatch):
+        self._install(
+            tmp_path, monkeypatch, "#!/usr/bin/env python\nfrom airflow_breeze.breeze import main\n"
+        )
+        assert "legacy global install" in common_prek_utils.describe_breeze_not_running_from_lock()
+
+    def test_accepts_a_current_shim(self, tmp_path, monkeypatch):
+        self._install(tmp_path, monkeypatch, self._shim(2))
+        assert common_prek_utils.describe_breeze_not_running_from_lock() is None
+
+    def test_accepts_the_locked_venv_ci_syncs(self, tmp_path, monkeypatch):
+        venv_bin = tmp_path / "locked" / ".venv" / "bin"
+        venv_bin.mkdir(parents=True)
+        (venv_bin / "breeze").write_text("#!/usr/bin/env python\n")
+        monkeypatch.setattr(common_prek_utils, "BREEZE_LOCKED_VENV_PATH", tmp_path / "locked" / ".venv")
+        monkeypatch.setattr(common_prek_utils.shutil, "which", lambda _: str(venv_bin / "breeze"))
+        assert common_prek_utils.describe_breeze_not_running_from_lock() is None
+
+    def test_accepts_a_missing_breeze(self, monkeypatch):
+        monkeypatch.setattr(common_prek_utils.shutil, "which", lambda _: None)
+        assert common_prek_utils.describe_breeze_not_running_from_lock() is None
 
 
 class TestTemporaryTscProject:
@@ -527,3 +757,157 @@ class TestTemporaryTscProject:
             content = Path(temp.name).read_text()
             assert f'"extends": "./{tsconfig.name}"' in content
             assert '"include": ["file.ts"]' in content
+
+
+def _git(repo: Path, *args: str | Path) -> str:
+    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout
+
+
+@pytest.fixture
+def git_repo(tmp_path, monkeypatch):
+    """A repository with two commits, as the current directory."""
+    monkeypatch.delenv("PRE_COMMIT_FROM_REF", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.fspath(tmp_path.joinpath("gitconfig")))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for name in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{name}_NAME", "Test")
+        monkeypatch.setenv(f"GIT_{name}_EMAIL", "test@example.com")
+    repo = tmp_path.joinpath("repo")
+    subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+    for content in ("one", "two"):
+        repo.joinpath("file.txt").write_text(content)
+        _git(repo, "add", "file.txt")
+        _git(repo, "commit", "-q", "-m", content)
+    monkeypatch.chdir(repo)
+    return repo
+
+
+class TestGetCommitBaseRef:
+    def test_from_ref_is_used(self, git_repo, monkeypatch):
+        monkeypatch.setenv("PRE_COMMIT_FROM_REF", "main~1")
+        assert get_commit_base_ref("file.txt") == "main~1"
+        assert get_commit_base_ref() == "main~1"
+
+    def test_staged_change_means_head(self, git_repo):
+        git_repo.joinpath("file.txt").write_text("three")
+        _git(git_repo, "add", "file.txt")
+        assert get_commit_base_ref("file.txt") == "HEAD"
+
+    def test_unrelated_staged_change_has_no_base(self, git_repo):
+        # As with ``prek run --files file.txt`` while something else is staged.
+        git_repo.joinpath("other.txt").write_text("other")
+        _git(git_repo, "add", "other.txt")
+        assert get_commit_base_ref("file.txt") is None
+
+    def test_no_paths_has_no_base(self, git_repo):
+        git_repo.joinpath("file.txt").write_text("three")
+        _git(git_repo, "add", "file.txt")
+        assert get_commit_base_ref() is None
+
+    def test_committed_tree_has_no_base(self, git_repo):
+        # As when CI checks a list of files: the tree is HEAD itself.
+        git_repo.joinpath("file.txt").write_text("unstaged")
+        assert get_commit_base_ref("file.txt") is None
+
+
+class TestResolveCommit:
+    def test_resolves_to_commit(self, git_repo):
+        assert resolve_commit("HEAD") == _git(git_repo, "rev-parse", "HEAD").strip()
+        assert resolve_commit("main~1") == _git(git_repo, "rev-parse", "HEAD~1").strip()
+
+    def test_unknown_ref_is_none(self, git_repo):
+        assert resolve_commit("no-such-ref") is None
+
+
+class TestChangedSinceMergeBase:
+    def test_path_changed_on_branch(self, git_repo):
+        _git(git_repo, "checkout", "-q", "-b", "feature")
+        git_repo.joinpath("versions").mkdir()
+        git_repo.joinpath("versions", "v1.py").write_text("v1")
+        _git(git_repo, "add", "versions")
+        _git(git_repo, "commit", "-q", "-m", "Add a version")
+        assert changed_since_merge_base("main", "versions") is True
+        assert changed_since_merge_base("main", "file.txt") is False
+
+    def test_staged_change_counts(self, git_repo):
+        git_repo.joinpath("versions").mkdir()
+        git_repo.joinpath("versions", "v1.py").write_text("v1")
+        _git(git_repo, "add", "versions")
+        assert changed_since_merge_base("main", "versions") is True
+
+    def test_unknown_ref_is_unchanged(self, git_repo):
+        assert changed_since_merge_base("no-such-ref", "file.txt") is False
+
+
+class TestTemporaryWorktree:
+    def test_checks_out_ref_and_cleans_up(self, git_repo):
+        with temporary_worktree("main~1") as worktree_path:
+            assert worktree_path.joinpath("file.txt").read_text() == "one"
+        assert not worktree_path.exists()
+        assert _git(git_repo, "worktree", "list").count("\n") == 1
+
+    def test_checked_out_branch_can_be_used(self, git_repo):
+        # Detached, so a branch checked out elsewhere does not conflict.
+        with temporary_worktree("main") as worktree_path:
+            assert worktree_path.joinpath("file.txt").read_text() == "two"
+
+    def test_cleans_up_on_error(self, git_repo):
+        with pytest.raises(RuntimeError), temporary_worktree("HEAD") as worktree_path:
+            raise RuntimeError("boom")
+        assert not worktree_path.exists()
+        assert _git(git_repo, "worktree", "list").count("\n") == 1
+
+
+class TestGetTargetBranch:
+    @pytest.mark.parametrize(
+        ("github_base_ref", "default_branch", "expected"),
+        [
+            ("v3-1-test", "main", "v3-1-test"),
+            (None, "v3-0-test", "v3-0-test"),
+            ("", "v3-0-test", "v3-0-test"),
+            (None, None, "main"),
+            ("", "", "main"),
+        ],
+    )
+    def test_resolves_target_branch(self, monkeypatch, github_base_ref, default_branch, expected):
+        if github_base_ref is None:
+            monkeypatch.delenv("GITHUB_BASE_REF", raising=False)
+        else:
+            monkeypatch.setenv("GITHUB_BASE_REF", github_base_ref)
+        if default_branch is None:
+            monkeypatch.delenv("DEFAULT_BRANCH", raising=False)
+        else:
+            monkeypatch.setenv("DEFAULT_BRANCH", default_branch)
+        assert get_target_branch() == expected
+
+
+class TestGetChangedFiles:
+    def test_returns_explicit_filenames(self):
+        assert get_changed_files(["a.py", "b.py"]) == ["a.py", "b.py"]
+
+    def test_falls_back_to_staged_files(self, git_repo):
+        git_repo.joinpath("staged.py").write_text("x = 1\n")
+        _git(git_repo, "add", "staged.py")
+        assert get_changed_files([]) == ["staged.py"]
+
+    def test_returns_empty_when_nothing_staged(self, git_repo):
+        assert get_changed_files([]) == []
+
+
+class TestFetchTargetBranchRef:
+    def test_fetches_target_branch_from_remote(self, git_repo, tmp_path, monkeypatch):
+        monkeypatch.setenv("GITHUB_BASE_REF", "release-branch")
+        origin = tmp_path.joinpath("origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], check=True)
+        _git(git_repo, "remote", "add", "origin", origin)
+        _git(git_repo, "push", "-q", "origin", "HEAD:release-branch")
+        _git(git_repo, "update-ref", "-d", "refs/remotes/origin/release-branch")
+
+        ref = fetch_target_branch_ref()
+        assert ref == "origin/release-branch"
+        assert resolve_commit(ref) == resolve_commit("HEAD")
+
+    def test_returns_ref_even_when_fetch_fails(self, git_repo, monkeypatch):
+        monkeypatch.delenv("GITHUB_BASE_REF", raising=False)
+        monkeypatch.delenv("DEFAULT_BRANCH", raising=False)
+        assert fetch_target_branch_ref() == "origin/main"

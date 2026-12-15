@@ -16,29 +16,40 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import random
 import re
 import string
 import time
 from datetime import datetime, timedelta
+from queue import Queue
 from unittest import mock
+from uuid import uuid4
 
 import pytest
 import yaml
-from kubernetes.client import models as k8s
+from aiohttp import ClientConnectionError
+from kubernetes.client import ApiClient, CoreV1Api, models as k8s
 from kubernetes.client.rest import ApiException
+from kubernetes.dynamic.resource import ResourceInstance
 from sqlalchemy import inspect
-from urllib3 import HTTPResponse
+from sqlalchemy.orm import Session
+from urllib3 import HTTPConnectionPool, HTTPResponse
+from urllib3.exceptions import MaxRetryError, ProtocolError
 
+from airflow.exceptions import AirflowConfigException
+from airflow.executors.base_executor import BaseExecutor
 from airflow.jobs.job import Job
 from airflow.models.taskinstancekey import TaskInstanceKey
 from airflow.providers.cncf.kubernetes import pod_generator
 from airflow.providers.cncf.kubernetes.executors.kubernetes_executor import (
     KubernetesExecutor,
     PodReconciliationError,
+    _PodLaunchAttempt,
 )
 from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types import (
     ADOPTED,
+    TASK_INSTANCE_ID_LABEL,
     KubernetesJob,
     KubernetesResults,
     KubernetesWatch,
@@ -47,8 +58,10 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils impor
     AirflowKubernetesScheduler,
     KubernetesJobWatcher,
     ResourceVersion,
+    collect_pod_failure_details,
     get_base_pod_from_template,
 )
+from airflow.providers.cncf.kubernetes.kube_config import KubeConfig
 from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
     add_unique_suffix,
     annotations_for_logging_task_metadata,
@@ -56,15 +69,10 @@ from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
     create_unique_id,
     get_logs_task_metadata,
 )
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, timezone
 from airflow.providers.standard.operators.empty import EmptyOperator
-
-try:
-    from airflow.sdk import timezone
-except ImportError:
-    # Fallback for older Airflow location where timezone is in utils
-    from airflow.utils import timezone  # type: ignore[attr-defined,no-redef]
 from airflow.utils.state import State, TaskInstanceState
+from airflow.version import version as airflow_version
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.version_compat import (
@@ -72,6 +80,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_1_PLUS,
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
+    AIRFLOW_V_3_4_PLUS,
 )
 
 try:
@@ -85,9 +94,49 @@ except ImportError:
     _executor_name_tag_key = "name"
 
 if AIRFLOW_V_3_0_PLUS:
+    from airflow.executors.workloads import BundleInfo, ExecuteTask, TaskInstance as WorkloadTaskInstance
+
     LOGICAL_DATE_KEY = "logical_date"
 else:
     LOGICAL_DATE_KEY = "execution_date"
+
+if AIRFLOW_V_3_3_PLUS:
+    from airflow.executors.workloads import ExecuteCallback
+    from airflow.executors.workloads.callback import CallbackDTO, CallbackFetchMethod
+    from airflow.models.callback import CallbackKey
+    from airflow.utils.state import CallbackState
+
+if AIRFLOW_V_3_4_PLUS:
+    from airflow.executors.workloads.base import WorkloadType
+
+CALLBACK_ID = "12345678-1234-5678-1234-567812345678"
+
+
+def test_collect_pod_failure_details_skips_containers_without_state():
+    pod = k8s.V1Pod(
+        status=k8s.V1PodStatus(
+            phase="Failed",
+            container_statuses=[
+                k8s.V1ContainerStatus(
+                    name="pending", image="image", image_id="id", ready=False, restart_count=0
+                ),
+                k8s.V1ContainerStatus(
+                    name="failed",
+                    image="image",
+                    image_id="id",
+                    ready=False,
+                    restart_count=0,
+                    state=k8s.V1ContainerState(terminated=k8s.V1ContainerStateTerminated(exit_code=42)),
+                ),
+            ],
+        )
+    )
+
+    details = collect_pod_failure_details(pod, logging.getLogger(__name__))
+
+    assert details is not None
+    assert details["container_name"] == "failed"
+    assert details["exit_code"] == 42
 
 
 class TestAirflowKubernetesScheduler:
@@ -640,12 +689,32 @@ class TestAirflowKubernetesScheduler:
         assert kube_executor.RUNNING_POD_LOG_LINES == 100
         assert kube_executor_2.RUNNING_POD_LOG_LINES == 200
 
+    @conf_vars({("kubernetes_executor", "running_pod_log_lines"): "500"})
+    def test_running_pod_log_lines_from_config(self):
+        kube_executor = KubernetesExecutor()
 
+        assert kube_executor.RUNNING_POD_LOG_LINES == 500
+        assert KubernetesExecutor.RUNNING_POD_LOG_LINES == 100
+
+    @pytest.mark.parametrize("invalid_value", ["0", "-1"])
+    def test_running_pod_log_lines_invalid_config(self, invalid_value):
+        with conf_vars({("kubernetes_executor", "running_pod_log_lines"): invalid_value}):
+            with pytest.raises(
+                ValueError, match="running_pod_log_lines configuration must be greater than 0"
+            ):
+                KubernetesExecutor()
+
+
+@pytest.mark.usefixtures("coordinate_key_contract")
 class TestKubernetesExecutor:
     """
     Tests if an ApiException from the Kube Client will cause the task to
     be rescheduled.
     """
+
+    @pytest.fixture
+    def coordinate_key_contract(self, monkeypatch):
+        monkeypatch.setattr(KubernetesExecutor, "supports_task_instance_uuid", False)
 
     def setup_method(self) -> None:
         self.kubernetes_executor = KubernetesExecutor()
@@ -671,7 +740,7 @@ class TestKubernetesExecutor:
         ("response", "task_publish_max_retries", "should_requeue", "task_expected_state", "retry_delay"),
         [
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=400),
+                HTTPResponse(body=b'{"message": "any message"}', status=400),
                 0,
                 False,
                 State.FAILED,
@@ -679,7 +748,7 @@ class TestKubernetesExecutor:
                 id="400 BadRequest",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=400),
+                HTTPResponse(body=b'{"message": "any message"}', status=400),
                 1,
                 False,
                 State.FAILED,
@@ -687,7 +756,7 @@ class TestKubernetesExecutor:
                 id="400 BadRequest (task_publish_max_retries=1)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=403),
+                HTTPResponse(body=b'{"message": "any message"}', status=403),
                 0,
                 False,
                 State.FAILED,
@@ -695,7 +764,7 @@ class TestKubernetesExecutor:
                 id="403 Forbidden (permission denied)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=403),
+                HTTPResponse(body=b'{"message": "any message"}', status=403),
                 1,
                 False,
                 State.FAILED,
@@ -704,9 +773,9 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "pods pod1 is forbidden: exceeded quota: '
-                    "resouece-quota, requested: pods=1, used: pods=10, "
-                    'limited: pods=10"}',
+                    body=b'{"message": "pods pod1 is forbidden: exceeded quota: '
+                    b"resouece-quota, requested: pods=1, used: pods=10, "
+                    b'limited: pods=10"}',
                     status=403,
                 ),
                 0,
@@ -717,9 +786,9 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "pods pod1 is forbidden: exceeded quota: '
-                    "resouece-quota, requested: pods=1, used: pods=10, "
-                    'limited: pods=10"}',
+                    body=b'{"message": "pods pod1 is forbidden: exceeded quota: '
+                    b"resouece-quota, requested: pods=1, used: pods=10, "
+                    b'limited: pods=10"}',
                     status=403,
                 ),
                 1,
@@ -730,9 +799,9 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "pods pod1 is forbidden: exceeded quota: '
-                    "resouece-quota, requested: pods=1, used: pods=10, "
-                    'limited: pods=10"}',
+                    body=b'{"message": "pods pod1 is forbidden: exceeded quota: '
+                    b"resouece-quota, requested: pods=1, used: pods=10, "
+                    b'limited: pods=10"}',
                     status=403,
                 ),
                 1,
@@ -742,7 +811,7 @@ class TestKubernetesExecutor:
                 id="403 Forbidden (exceeded quota) (task_publish_max_retries=1)  (retry failed)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=404),
+                HTTPResponse(body=b'{"message": "any message"}', status=404),
                 0,
                 False,
                 State.FAILED,
@@ -750,7 +819,7 @@ class TestKubernetesExecutor:
                 id="404 Not Found",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=404),
+                HTTPResponse(body=b'{"message": "any message"}', status=404),
                 1,
                 False,
                 State.FAILED,
@@ -758,7 +827,7 @@ class TestKubernetesExecutor:
                 id="404 Not Found (task_publish_max_retries=1)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=422),
+                HTTPResponse(body=b'{"message": "any message"}', status=422),
                 0,
                 False,
                 State.FAILED,
@@ -766,7 +835,7 @@ class TestKubernetesExecutor:
                 id="422 Unprocessable Entity",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=422),
+                HTTPResponse(body=b'{"message": "any message"}', status=422),
                 1,
                 False,
                 State.FAILED,
@@ -774,7 +843,7 @@ class TestKubernetesExecutor:
                 id="422 Unprocessable Entity (task_publish_max_retries=1)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=12345),
+                HTTPResponse(body=b'{"message": "any message"}', status=12345),
                 0,
                 False,
                 State.FAILED,
@@ -782,7 +851,7 @@ class TestKubernetesExecutor:
                 id="12345 fake-unhandled-reason",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=12345),
+                HTTPResponse(body=b'{"message": "any message"}', status=12345),
                 1,
                 False,
                 State.FAILED,
@@ -790,7 +859,7 @@ class TestKubernetesExecutor:
                 id="12345 fake-unhandled-reason (task_publish_max_retries=1) (retry succeeded)",
             ),
             pytest.param(
-                HTTPResponse(body='{"message": "any message"}', status=12345),
+                HTTPResponse(body=b'{"message": "any message"}', status=12345),
                 1,
                 False,
                 State.FAILED,
@@ -799,7 +868,7 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "the object has been modified; please apply your changes to the latest version and try again"}',
+                    body=b'{"message": "the object has been modified; please apply your changes to the latest version and try again"}',
                     status=409,
                 ),
                 1,
@@ -810,7 +879,7 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "too old resource version: 65442975 (65489651)"}',
+                    body=b'{"message": "too old resource version: 65442975 (65489651)"}',
                     status=410,
                 ),
                 1,
@@ -821,7 +890,7 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body="Too many requests, please try again later.",
+                    body=b"Too many requests, please try again later.",
                     status=429,
                     headers={"Retry-After": "3"},
                 ),
@@ -832,7 +901,7 @@ class TestKubernetesExecutor:
                 id="429 Too Many Requests (non-JSON body) (requeued after retry delay)",
             ),
             pytest.param(
-                HTTPResponse(body="", status=429),
+                HTTPResponse(body=b"", status=429),
                 0,
                 False,
                 State.FAILED,
@@ -841,7 +910,7 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "Internal error occurred: failed calling webhook \\"mutation.azure-workload-identity.io\\": failed to call webhook: Post \\"https://azure-wi-webhook-webhook-service.kube-system.svc:443/mutate-v1-pod?timeout=10s\\""}',
+                    body=b'{"message": "Internal error occurred: failed calling webhook \\"mutation.azure-workload-identity.io\\": failed to call webhook: Post \\"https://azure-wi-webhook-webhook-service.kube-system.svc:443/mutate-v1-pod?timeout=10s\\""}',
                     status=500,
                 ),
                 1,
@@ -852,7 +921,7 @@ class TestKubernetesExecutor:
             ),
             pytest.param(
                 HTTPResponse(
-                    body='{"message": "Internal error occurred: failed calling webhook"}',
+                    body=b'{"message": "Internal error occurred: failed calling webhook"}',
                     status=500,
                 ),
                 1,
@@ -860,6 +929,46 @@ class TestKubernetesExecutor:
                 State.FAILED,
                 None,
                 id="500 Internal Server Error (webhook failure) (retry failed)",
+            ),
+            pytest.param(
+                HTTPResponse(body=b'{"message": "Bad Gateway"}', status=502),
+                1,
+                True,
+                State.SUCCESS,
+                None,
+                id="502 Bad Gateway (transient, requeued, retry next loop)",
+            ),
+            pytest.param(
+                HTTPResponse(
+                    body=b'{"message": "apiserver is shutting down"}',
+                    status=503,
+                    headers={"Retry-After": "1"},
+                ),
+                1,
+                True,
+                State.SUCCESS,
+                1,
+                id="503 Service Unavailable (Retry-After honored, requeued after retry delay)",
+            ),
+            pytest.param(
+                HTTPResponse(body=b'{"message": "Gateway Timeout"}', status=504),
+                1,
+                True,
+                State.SUCCESS,
+                None,
+                id="504 Gateway Timeout (transient, requeued, retry next loop)",
+            ),
+            pytest.param(
+                HTTPResponse(
+                    body=b'{"message": "apiserver is shutting down"}',
+                    status=503,
+                    headers={"Retry-After": "1"},
+                ),
+                1,
+                True,
+                State.FAILED,
+                1,
+                id="503 Service Unavailable (retries exhausted, failed)",
             ),
         ],
     )
@@ -974,7 +1083,7 @@ class TestKubernetesExecutor:
         mock_kube_client.create_namespaced_pod = mock.MagicMock(  # type: ignore[attr-defined]
             side_effect=ApiException(
                 http_resp=HTTPResponse(
-                    body="Too many requests, please try again later.",
+                    body=b"Too many requests, please try again later.",
                     status=429,
                     headers={"Retry-After": "999999"},
                 ),
@@ -1028,6 +1137,51 @@ class TestKubernetesExecutor:
 
             finally:
                 kubernetes_executor.end()
+
+    @pytest.mark.db_test
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="workloads are used on Airflow 3+")
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_sync_drops_stale_execute_task_workload_before_pod_creation(
+        self,
+        mock_get_kube_client,
+        mock_kubernetes_job_watcher,
+        create_task_instance,
+        session,
+    ):
+        """A delayed Kubernetes workload should not create a pod after the DB task moved on."""
+        from airflow.executors.workloads import ExecuteTask
+
+        executor = self.kubernetes_executor
+        executor.start()
+        try:
+            ti = create_task_instance(state=TaskInstanceState.QUEUED)
+            ti.queued_by_job_id = executor.job_id
+            session.merge(ti)
+            session.commit()
+
+            workload = ExecuteTask.make(ti)
+            # Enqueue the pod-creation job directly: `BaseExecutor.queue_workload` only accepts
+            # `ExecuteTask` from Airflow 3.1, and the provider compat jobs also run this on 3.0.
+            executor.execute_async(key=ti.key, command=[workload], queue=ti.queue, executor_config={})
+            executor.running.add(ti.key)
+
+            ti.state = TaskInstanceState.SUCCESS
+            session.merge(ti)
+            session.commit()
+
+            assert executor.kube_scheduler is not None
+            executor.kube_scheduler.run_next = mock.Mock()
+
+            executor.sync()
+
+            executor.kube_scheduler.run_next.assert_not_called()
+            assert executor.task_queue is not None
+            assert executor.task_queue.empty()
+            assert ti.key not in executor.running
+            assert ti.key not in executor.event_buffer
+        finally:
+            executor.end()
 
     @pytest.mark.skipif(
         AirflowKubernetesScheduler is None, reason="kubernetes python package is not installed"
@@ -1110,11 +1264,482 @@ class TestKubernetesExecutor:
             finally:
                 kubernetes_executor.end()
 
+    @pytest.mark.skipif(
+        AirflowKubernetesScheduler is None, reason="kubernetes python package is not installed"
+    )
+    @pytest.mark.parametrize(
+        ("exc", "task_publish_max_retries", "should_requeue"),
+        [
+            pytest.param(ProtocolError("Connection aborted."), 1, True, id="connection reset (requeued)"),
+            pytest.param(
+                MaxRetryError(
+                    HTTPConnectionPool("localhost"), "/api/v1/namespaces/default/pods", Exception("refused")
+                ),
+                1,
+                True,
+                id="client connect retries exhausted (requeued)",
+            ),
+            pytest.param(
+                ProtocolError("Connection aborted."), 0, False, id="connection reset, retries off (failed)"
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_run_next_connection_error_requeue(
+        self,
+        mock_get_kube_client,
+        mock_kubernetes_job_watcher,
+        exc,
+        task_publish_max_retries,
+        should_requeue,
+        data_file,
+    ):
+        """A transient connection error on the sync client re-queues the task instead of failing it."""
+        template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
+
+        mock_kube_client = mock.patch("kubernetes.client.CoreV1Api", autospec=True)
+        mock_kube_client.create_namespaced_pod = mock.MagicMock(side_effect=exc)
+        mock_get_kube_client.return_value = mock_kube_client
+        mock_api_client = mock.MagicMock()
+        mock_api_client.sanitize_for_serialization.return_value = {}
+        mock_kube_client.api_client = mock_api_client
+
+        config = {("kubernetes_executor", "pod_template_file"): template_file}
+        with conf_vars(config):
+            kubernetes_executor = self.kubernetes_executor
+            kubernetes_executor.task_publish_max_retries = task_publish_max_retries
+            kubernetes_executor.start()
+            try:
+                task_instance_key = TaskInstanceKey("dag", "task", "run_id", 1)
+                kubernetes_executor.execute_async(
+                    key=task_instance_key,
+                    queue=None,
+                    command=["airflow", "tasks", "run", "true", "some_parameter"],
+                )
+                kubernetes_executor.sync()
+
+                assert mock_kube_client.create_namespaced_pod.call_count == 1
+                if should_requeue:
+                    assert not kubernetes_executor.task_queue.empty()
+                else:
+                    assert kubernetes_executor.task_queue.empty()
+                    assert kubernetes_executor.event_buffer[task_instance_key][0] == State.FAILED
+            finally:
+                kubernetes_executor.end()
+
+    @pytest.mark.skipif(
+        AirflowKubernetesScheduler is None, reason="kubernetes python package is not installed"
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_async_kube_client",
+        new_callable=mock.AsyncMock,
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_async_pod_creation_creates_all_pods(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher, mock_get_async_client, data_file
+    ):
+        """With async_pod_creation enabled, every dequeued pod is created via the async client."""
+        template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
+        mock_kube_client = mock.MagicMock()
+        mock_kube_client.api_client.sanitize_for_serialization.return_value = {}
+        mock_get_kube_client.return_value = mock_kube_client
+
+        mock_async_api = mock.MagicMock()
+        mock_async_api.create_namespaced_pod = mock.AsyncMock()
+        mock_async_api.api_client.close = mock.AsyncMock()
+        mock_get_async_client.return_value = mock_async_api
+
+        config = {
+            ("kubernetes_executor", "pod_template_file"): template_file,
+            ("kubernetes_executor", "async_pod_creation"): "True",
+            ("kubernetes_executor", "pod_creation_max_concurrency"): "0",
+            ("kubernetes_executor", "worker_pods_creation_batch_size"): "16",
+        }
+        with conf_vars(config):
+            executor = KubernetesExecutor()
+            executor.job_id = 5
+            executor._last_completed_pod_adoption = time.monotonic()
+            executor.start()
+            try:
+                for i in range(5):
+                    executor.execute_async(
+                        key=TaskInstanceKey("dag", f"task{i}", "run_id", 1),
+                        queue=None,
+                        command=["airflow", "tasks", "run", "true", "x"],
+                    )
+                executor.sync()
+                assert mock_async_api.create_namespaced_pod.await_count == 5
+                assert executor.task_queue.empty()
+                # max_concurrency=0 falls back to worker_pods_creation_batch_size
+                assert executor.kube_scheduler.pod_creation_max_concurrency == 16
+            finally:
+                executor.end()
+
+    @pytest.mark.skipif(
+        AirflowKubernetesScheduler is None, reason="kubernetes python package is not installed"
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_async_kube_client",
+        new_callable=mock.AsyncMock,
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_async_pod_creation_respects_concurrency_limit(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher, mock_get_async_client, data_file
+    ):
+        """The number of in-flight create calls never exceeds pod_creation_max_concurrency."""
+        import asyncio as _asyncio
+
+        template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
+        mock_kube_client = mock.MagicMock()
+        mock_kube_client.api_client.sanitize_for_serialization.return_value = {}
+        mock_get_kube_client.return_value = mock_kube_client
+
+        inflight = {"current": 0, "peak": 0}
+
+        async def _tracked_create(*args, **kwargs):
+            inflight["current"] += 1
+            inflight["peak"] = max(inflight["peak"], inflight["current"])
+            await _asyncio.sleep(0.02)
+            inflight["current"] -= 1
+
+        mock_async_api = mock.MagicMock()
+        mock_async_api.create_namespaced_pod = mock.AsyncMock(side_effect=_tracked_create)
+        mock_async_api.api_client.close = mock.AsyncMock()
+        mock_get_async_client.return_value = mock_async_api
+
+        config = {
+            ("kubernetes_executor", "pod_template_file"): template_file,
+            ("kubernetes_executor", "async_pod_creation"): "True",
+            ("kubernetes_executor", "pod_creation_max_concurrency"): "3",
+            ("kubernetes_executor", "worker_pods_creation_batch_size"): "16",
+        }
+        with conf_vars(config):
+            executor = KubernetesExecutor()
+            executor.job_id = 5
+            executor._last_completed_pod_adoption = time.monotonic()
+            executor.start()
+            try:
+                for i in range(9):
+                    executor.execute_async(
+                        key=TaskInstanceKey("dag", f"task{i}", "run_id", 1),
+                        queue=None,
+                        command=["airflow", "tasks", "run", "true", "x"],
+                    )
+                executor.sync()
+                assert mock_async_api.create_namespaced_pod.await_count == 9
+                assert inflight["peak"] <= 3
+            finally:
+                executor.end()
+
+    @pytest.mark.skipif(
+        AirflowKubernetesScheduler is None, reason="kubernetes python package is not installed"
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_async_kube_client",
+        new_callable=mock.AsyncMock,
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_async_pod_creation_requeues_on_exceeded_quota(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher, mock_get_async_client, data_file
+    ):
+        """An async-client quota error requeues the task via the shared pod-publish error handler."""
+        from kubernetes_asyncio.client.exceptions import ApiException as AsyncApiException
+
+        template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
+        mock_kube_client = mock.MagicMock()
+        mock_kube_client.api_client.sanitize_for_serialization.return_value = {}
+        mock_get_kube_client.return_value = mock_kube_client
+
+        quota_exc = AsyncApiException(status=403, reason="Forbidden")
+        quota_exc.body = '{"message": "pods \\"x\\" is forbidden: exceeded quota: my-quota"}'
+        quota_exc.headers = {}
+
+        mock_async_api = mock.MagicMock()
+        mock_async_api.create_namespaced_pod = mock.AsyncMock(side_effect=quota_exc)
+        mock_async_api.api_client.close = mock.AsyncMock()
+        mock_get_async_client.return_value = mock_async_api
+
+        config = {
+            ("kubernetes_executor", "pod_template_file"): template_file,
+            ("kubernetes_executor", "async_pod_creation"): "True",
+        }
+        with conf_vars(config):
+            executor = KubernetesExecutor()
+            executor.job_id = 5
+            executor._last_completed_pod_adoption = time.monotonic()
+            executor.task_publish_max_retries = 1
+            executor.start()
+            try:
+                executor.execute_async(
+                    key=TaskInstanceKey("dag", "task", "run_id", 1),
+                    queue=None,
+                    command=["airflow", "tasks", "run", "true", "x"],
+                )
+                executor.sync()
+                assert mock_async_api.create_namespaced_pod.await_count == 1
+                # Quota error is retryable -> task is requeued rather than failed.
+                assert not executor.task_queue.empty()
+            finally:
+                executor.end()
+
+    @pytest.mark.skipif(
+        AirflowKubernetesScheduler is None, reason="kubernetes python package is not installed"
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_async_kube_client",
+        new_callable=mock.AsyncMock,
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_async_pod_creation_rate_limit_sets_create_pods_after(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher, mock_get_async_client, data_file
+    ):
+        """A 429 from the async client sets create_pods_after so the next loop backs off."""
+        from kubernetes_asyncio.client.exceptions import ApiException as AsyncApiException
+
+        template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
+        mock_kube_client = mock.MagicMock()
+        mock_kube_client.api_client.sanitize_for_serialization.return_value = {}
+        mock_get_kube_client.return_value = mock_kube_client
+
+        rate_exc = AsyncApiException(status=429, reason="Too Many Requests")
+        rate_exc.body = '{"message": "slow down"}'
+        rate_exc.headers = {"Retry-After": "1"}
+
+        mock_async_api = mock.MagicMock()
+        mock_async_api.create_namespaced_pod = mock.AsyncMock(side_effect=rate_exc)
+        mock_async_api.api_client.close = mock.AsyncMock()
+        mock_get_async_client.return_value = mock_async_api
+
+        config = {
+            ("kubernetes_executor", "pod_template_file"): template_file,
+            ("kubernetes_executor", "async_pod_creation"): "True",
+        }
+        with conf_vars(config):
+            executor = KubernetesExecutor()
+            executor.job_id = 5
+            executor._last_completed_pod_adoption = time.monotonic()
+            executor.task_publish_max_retries = 1
+            executor.start()
+            try:
+                executor.execute_async(
+                    key=TaskInstanceKey("dag", "task", "run_id", 1),
+                    queue=None,
+                    command=["airflow", "tasks", "run", "true", "x"],
+                )
+                executor.sync()
+                assert executor.create_pods_after is not None
+                assert not executor.task_queue.empty()
+            finally:
+                executor.end()
+
+    @pytest.mark.skipif(
+        AirflowKubernetesScheduler is None, reason="kubernetes python package is not installed"
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_async_kube_client",
+        new_callable=mock.AsyncMock,
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_async_pod_creation_requeues_and_backs_off_on_503(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher, mock_get_async_client, data_file
+    ):
+        """A 503 + Retry-After from the async client (apiserver shutting down) requeues and backs off."""
+        from kubernetes_asyncio.client.exceptions import ApiException as AsyncApiException
+
+        template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
+        mock_kube_client = mock.MagicMock()
+        mock_kube_client.api_client.sanitize_for_serialization.return_value = {}
+        mock_get_kube_client.return_value = mock_kube_client
+
+        unavailable_exc = AsyncApiException(status=503, reason="Service Unavailable")
+        unavailable_exc.body = '{"message": "apiserver is shutting down"}'
+        unavailable_exc.headers = {"Retry-After": "1"}
+
+        mock_async_api = mock.MagicMock()
+        mock_async_api.create_namespaced_pod = mock.AsyncMock(side_effect=unavailable_exc)
+        mock_async_api.api_client.close = mock.AsyncMock()
+        mock_get_async_client.return_value = mock_async_api
+
+        config = {
+            ("kubernetes_executor", "pod_template_file"): template_file,
+            ("kubernetes_executor", "async_pod_creation"): "True",
+        }
+        with conf_vars(config):
+            executor = KubernetesExecutor()
+            executor.job_id = 5
+            executor._last_completed_pod_adoption = time.monotonic()
+            executor.task_publish_max_retries = 1
+            executor.start()
+            try:
+                executor.execute_async(
+                    key=TaskInstanceKey("dag", "task", "run_id", 1),
+                    queue=None,
+                    command=["airflow", "tasks", "run", "true", "x"],
+                )
+                executor.sync()
+                assert mock_async_api.create_namespaced_pod.await_count == 1
+                assert executor.create_pods_after is not None
+                assert not executor.task_queue.empty()
+            finally:
+                executor.end()
+
+    @pytest.mark.skipif(
+        AirflowKubernetesScheduler is None, reason="kubernetes python package is not installed"
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_async_kube_client",
+        new_callable=mock.AsyncMock,
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_async_pod_creation_requeues_on_connection_error(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher, mock_get_async_client, data_file
+    ):
+        """A connection error from the async (aiohttp) client requeues the task via the shared handler."""
+        template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
+        mock_kube_client = mock.MagicMock()
+        mock_kube_client.api_client.sanitize_for_serialization.return_value = {}
+        mock_get_kube_client.return_value = mock_kube_client
+
+        mock_async_api = mock.MagicMock()
+        mock_async_api.create_namespaced_pod = mock.AsyncMock(
+            side_effect=ClientConnectionError("Cannot connect to host")
+        )
+        mock_async_api.api_client.close = mock.AsyncMock()
+        mock_get_async_client.return_value = mock_async_api
+
+        config = {
+            ("kubernetes_executor", "pod_template_file"): template_file,
+            ("kubernetes_executor", "async_pod_creation"): "True",
+        }
+        with conf_vars(config):
+            executor = KubernetesExecutor()
+            executor.job_id = 5
+            executor._last_completed_pod_adoption = time.monotonic()
+            executor.task_publish_max_retries = 1
+            executor.start()
+            try:
+                executor.execute_async(
+                    key=TaskInstanceKey("dag", "task", "run_id", 1),
+                    queue=None,
+                    command=["airflow", "tasks", "run", "true", "x"],
+                )
+                executor.sync()
+                assert mock_async_api.create_namespaced_pod.await_count == 1
+                # Connection error is transient -> requeued (not failed).
+                assert not executor.task_queue.empty()
+            finally:
+                executor.end()
+
+    @pytest.mark.skipif(
+        AirflowKubernetesScheduler is None, reason="kubernetes python package is not installed"
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_concurrent_path_fails_errored_and_completes_successful(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher
+    ):
+        """A build/create failure for one job in a batch must not affect the others (isolation)."""
+        from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types import KubernetesJob
+
+        executor = self.kubernetes_executor
+        executor.kube_config.worker_pods_creation_batch_size = 16
+        executor.kube_scheduler = mock.MagicMock()
+        # start() is not called here, so the lazily-created task_queue (None until start) is
+        # supplied directly — this unit-tests _create_pods_concurrently's error isolation without
+        # spinning up the executor's Manager process.
+        executor.task_queue = Queue()
+        ok_key = TaskInstanceKey("dag", "ok", "run_id", 1)
+        bad_key = TaskInstanceKey("dag", "bad", "run_id", 1)
+        ok_job = KubernetesJob(ok_key, ["airflow", "tasks", "run"], {}, None)
+        bad_job = KubernetesJob(bad_key, ["airflow", "tasks", "run"], {}, None)
+        executor.task_queue.put(ok_job)
+        executor.task_queue.put(bad_job)
+        executor.kube_scheduler.run_next_batch.return_value = [
+            (ok_job, None),
+            (bad_job, PodReconciliationError("boom")),
+        ]
+
+        executor._create_pods_concurrently()
+
+        executor.kube_scheduler.run_next_batch.assert_called_once()
+        assert executor.task_queue.empty()
+        assert executor.event_buffer[bad_key][0] == State.FAILED
+        assert ok_key not in executor.event_buffer
+
+    @pytest.mark.db_test
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="ExecuteTask workloads require Airflow 3.0+")
+    @pytest.mark.skipif(
+        AirflowKubernetesScheduler is None, reason="kubernetes python package is not installed"
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_async_kube_client",
+        new_callable=mock.AsyncMock,
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_async_pod_creation_with_executetask_workload(
+        self,
+        mock_get_kube_client,
+        mock_kubernetes_job_watcher,
+        mock_get_async_client,
+        create_task_instance,
+        data_file,
+    ):
+        """The concurrent path builds and creates a pod from an AF3 ExecuteTask workload.
+
+        Real AF3 schedulers feed the executor ExecuteTask workloads (command == [workload]),
+        not the legacy ["airflow", "tasks", "run", ...] list. This exercises that branch of
+        the pod build through the concurrent creation path.
+        """
+        from airflow.executors import workloads
+        from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types import KubernetesJob
+
+        template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
+        mock_kube_client = mock.MagicMock()
+        mock_kube_client.api_client.sanitize_for_serialization.return_value = {}
+        mock_get_kube_client.return_value = mock_kube_client
+
+        mock_async_api = mock.MagicMock()
+        mock_async_api.create_namespaced_pod = mock.AsyncMock()
+        mock_async_api.api_client.close = mock.AsyncMock()
+        mock_get_async_client.return_value = mock_async_api
+
+        ti = create_task_instance(dag_id="wl_dag", task_id="wl_task", run_id="wl_run")
+        workload = workloads.ExecuteTask.make(ti)
+
+        config = {
+            ("kubernetes_executor", "pod_template_file"): template_file,
+            ("kubernetes_executor", "async_pod_creation"): "True",
+        }
+        with conf_vars(config):
+            executor = KubernetesExecutor()
+            executor.job_id = 5
+            executor._last_completed_pod_adoption = time.monotonic()
+            executor.start()
+            try:
+                job = KubernetesJob(ti.key, [workload], None, template_file)
+                results = executor.kube_scheduler.run_next_batch([job])
+                assert len(results) == 1
+                assert results[0][1] is None  # workload built + pod created, no error
+                mock_async_api.create_namespaced_pod.assert_awaited_once()
+            finally:
+                executor.end()
+
     @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubeConfig")
     @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor.sync")
-    @mock.patch("airflow.executors.base_executor.BaseExecutor.trigger_tasks")
+    @mock.patch(
+        "airflow.executors.base_executor.BaseExecutor."
+        + ("trigger_workloads" if AIRFLOW_V_3_4_PLUS else "trigger_tasks")
+    )
     @mock.patch(f"{stats_reference}.gauge")
-    def test_gauge_executor_metrics(self, mock_stats_gauge, mock_trigger_tasks, mock_sync, mock_kube_config):
+    def test_gauge_executor_metrics(self, mock_stats_gauge, mock_trigger, mock_sync, mock_kube_config):
         executor = self.kubernetes_executor
         executor.heartbeat()
         calls = [
@@ -1135,6 +1760,131 @@ class TestKubernetesExecutor:
             ),
         ]
         mock_stats_gauge.assert_has_calls(calls)
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3+")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor.execute_async",
+        autospec=True,
+    )
+    @pytest.mark.parametrize("native_uuid", [False, True])
+    def test_process_workloads(self, mock_execute_async, monkeypatch, native_uuid):
+        """Test that _process_workloads dequeues an ExecuteTask and hands it to execute_async."""
+        executor = self.kubernetes_executor
+        native_uuid = native_uuid and hasattr(executor, "get_task_key")
+        monkeypatch.setattr(KubernetesExecutor, "supports_task_instance_uuid", native_uuid)
+        workload = ExecuteTask(
+            ti=WorkloadTaskInstance(
+                id=uuid4(),
+                dag_version_id=uuid4(),
+                dag_id="dag",
+                task_id="task",
+                run_id="run_id",
+                try_number=1,
+                map_index=-1,
+                pool_slots=1,
+                priority_weight=1,
+                queue="default",
+            ),
+            dag_rel_path="dag.py",
+            bundle_info=BundleInfo(name="bundle"),
+            token="",
+            log_path=None,
+        )
+        key = executor.get_task_key(workload.ti) if native_uuid else workload.ti.key
+
+        if AIRFLOW_V_3_4_PLUS:
+            from airflow.executors.workloads.base import WorkloadType
+
+            task_queue = executor.executor_queues[WorkloadType.EXECUTE_TASK]
+        else:
+            task_queue = executor.queued_tasks
+        if AIRFLOW_V_3_1_PLUS:
+            executor.queue_workload(workload, session=None)
+        else:
+            executor.queue_command(workload.ti, [workload], workload.ti.priority_weight, workload.ti.queue)
+
+        executor._process_workloads([workload])
+
+        assert len(task_queue) == 0
+        assert key in executor.running
+        mock_execute_async.assert_called_once_with(
+            executor, key=key, command=[workload], queue="default", executor_config={}
+        )
+        executor.success(key)
+        assert key not in executor.running
+        assert executor.get_event_buffer() == {key: (TaskInstanceState.SUCCESS, None)}
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3+")
+    def test_process_workloads_invalid_executor_config_is_not_tracked_as_running(self):
+        """A task failed by execute_async must not stay in ``running``.
+
+        Otherwise ``has_task`` keeps returning True and the scheduler ignores the FAILED event,
+        leaving the task instance stuck in queued until ``task_queued_timeout``.
+        """
+        executor = self.kubernetes_executor
+        workload = ExecuteTask(
+            ti=WorkloadTaskInstance(
+                id=uuid4(),
+                dag_version_id=uuid4(),
+                dag_id="dag",
+                task_id="task",
+                run_id="run_id",
+                try_number=1,
+                map_index=-1,
+                pool_slots=1,
+                priority_weight=1,
+                queue="default",
+                executor_config={"KubernetesExecutor": {"config_file": "/some/path/kubeconfig.yaml"}},
+            ),
+            dag_rel_path="dag.py",
+            bundle_info=BundleInfo(name="bundle"),
+            token="",
+            log_path=None,
+        )
+        key = executor.get_task_key(workload.ti) if executor.supports_task_instance_uuid else workload.ti.key
+        if AIRFLOW_V_3_1_PLUS:
+            executor.queue_workload(workload, session=None)
+        else:
+            executor.queue_command(workload.ti, [workload], workload.ti.priority_weight, workload.ti.queue)
+
+        executor._process_workloads([workload])
+
+        assert key not in executor.running
+        assert executor.get_event_buffer() == {
+            key: (TaskInstanceState.FAILED, "Invalid executor_config passed")
+        }
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3+")
+    def test_queue_workload_queues_execute_task(self):
+        """queue_workload must queue an ExecuteTask on every supported Airflow 3 version.
+
+        On Airflow 3.0.x ``BaseExecutor.queue_workload`` raises unconditionally and the scheduler falls back
+        to ``queue_command`` for executors without their own override, which this executor cannot process.
+        """
+        from airflow.executors.workloads import ExecuteTask
+
+        executor = self.kubernetes_executor
+        key = TaskInstanceKey("dag", "task", "run_id", 1, -1)
+        workload = mock.Mock(spec=ExecuteTask)
+        workload.ti = mock.Mock()
+        workload.ti.key = key
+
+        if AIRFLOW_V_3_4_PLUS:
+            from airflow.executors.workloads.base import WorkloadType
+
+            workload.type = WorkloadType.EXECUTE_TASK
+            workload.key = key
+            task_queue = executor.executor_queues[WorkloadType.EXECUTE_TASK]
+        else:
+            task_queue = executor.queued_tasks
+
+        executor.queue_workload(workload, session=mock.MagicMock())
+
+        assert task_queue[key] is workload
+        if not AIRFLOW_V_3_1_PLUS:
+            from airflow.executors.base_executor import BaseExecutor
+
+            assert KubernetesExecutor.queue_workload is not BaseExecutor.queue_workload
 
     @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
@@ -1208,7 +1958,7 @@ class TestKubernetesExecutor:
                         api_version="v1",
                         kind="Pod",
                         metadata=k8s.V1ObjectMeta(
-                            name=mock.ANY,
+                            name=mock_run_pod_async.call_args.args[0].metadata.name,
                             namespace="default",
                             annotations={
                                 "dag_id": "dag",
@@ -1218,7 +1968,7 @@ class TestKubernetesExecutor:
                             },
                             labels={
                                 "airflow-worker": "5",
-                                "airflow_version": mock.ANY,
+                                "airflow_version": airflow_version.replace("+", "-"),
                                 "dag_id": "dag",
                                 "run_id": "run_id",
                                 "kubernetes_executor": "True",
@@ -1548,6 +2298,295 @@ class TestKubernetesExecutor:
             assert len(executor.event_buffer) == 0
             assert len(executor.running) == 0
             mock_delete_pod.assert_not_called()
+        finally:
+            executor.end()
+
+    @pytest.mark.parametrize(
+        ("state", "ti_state", "failure_details", "expected"),
+        [
+            pytest.param(
+                TaskInstanceState.FAILED,
+                TaskInstanceState.QUEUED,
+                None,
+                True,
+                id="failed-queued-no-details",
+            ),
+            pytest.param(
+                TaskInstanceState.FAILED,
+                TaskInstanceState.QUEUED,
+                {"container_reason": "ContainerStatusUnknown"},
+                True,
+                id="failed-queued-node-killed",
+            ),
+            pytest.param(
+                TaskInstanceState.FAILED,
+                TaskInstanceState.QUEUED,
+                {"container_reason": "ImagePullBackOff"},
+                True,
+                id="failed-queued-transient-image-pull",
+            ),
+            pytest.param(
+                TaskInstanceState.FAILED,
+                TaskInstanceState.QUEUED,
+                {"container_reason": "Error"},
+                False,
+                id="failed-queued-excluded-error-reason",
+            ),
+            pytest.param(
+                TaskInstanceState.FAILED,
+                TaskInstanceState.RUNNING,
+                {"container_reason": "ContainerStatusUnknown"},
+                False,
+                id="failed-but-task-was-running",
+            ),
+            pytest.param(
+                TaskInstanceState.SUCCESS,
+                TaskInstanceState.QUEUED,
+                None,
+                False,
+                id="not-a-failed-pod",
+            ),
+            pytest.param(
+                TaskInstanceState.FAILED,
+                None,
+                None,
+                False,
+                id="ti-state-missing",
+            ),
+        ],
+    )
+    def test_is_pre_execution_failure(self, state, ti_state, failure_details, expected):
+        assert (
+            KubernetesExecutor._is_pre_execution_failure(
+                state, ti_state, failure_details, frozenset({"Error"})
+            )
+            is expected
+        )
+
+    @pytest.mark.db_test
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_change_state_pre_execution_failure_requeues(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher, create_task_instance
+    ):
+        """A pod that fails while the TI is still queued is requeued without reporting a failure."""
+        executor = self.kubernetes_executor
+        executor.pod_launch_failure_max_retries = 1
+        executor.start()
+        try:
+            ti = create_task_instance(state=TaskInstanceState.QUEUED)
+            key = ti.key
+            job = KubernetesJob(key, ["airflow", "tasks", "run"], None, None)
+            executor.running = {key}
+            executor.pod_launch_attempts = {key: _PodLaunchAttempt(job=job)}
+            results = KubernetesResults(
+                key,
+                State.FAILED,
+                "pod_name",
+                "default",
+                "resource_version",
+                {"container_reason": "ContainerStatusUnknown", "exit_code": 137},
+            )
+            executor._change_state(results)
+
+            # Requeued (job re-put on the queue): the key stays in running, no
+            # failure is reported, and the attempt is recorded. These together
+            # are reached only via the requeue branch.
+            assert executor.pod_launch_attempts[key].attempts == 1
+            assert executor.pod_launch_attempts[key].requeued_for_pod == "pod_name"
+            assert key in executor.running
+            assert key not in executor.event_buffer
+        finally:
+            executor.end()
+
+    @pytest.mark.db_test
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_change_state_pre_execution_failure_exhausts_retries(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher, create_task_instance
+    ):
+        """Once the requeue budget is spent, the task is failed normally."""
+        executor = self.kubernetes_executor
+        executor.pod_launch_failure_max_retries = 1
+        executor.start()
+        try:
+            ti = create_task_instance(state=TaskInstanceState.QUEUED)
+            key = ti.key
+            job = KubernetesJob(key, ["airflow", "tasks", "run"], None, None)
+            executor.running = {key}
+            # Already requeued once (for a different pod); budget is now spent.
+            executor.pod_launch_attempts = {
+                key: _PodLaunchAttempt(job=job, attempts=1, requeued_for_pod="earlier_pod")
+            }
+            results = KubernetesResults(
+                key,
+                State.FAILED,
+                "pod_name",
+                "default",
+                "resource_version",
+                {"container_reason": "ContainerStatusUnknown"},
+            )
+            executor._change_state(results)
+
+            assert executor.event_buffer[key][0] == State.FAILED
+            assert key not in executor.running
+            assert key not in executor.pod_launch_attempts
+        finally:
+            executor.end()
+
+    @pytest.mark.db_test
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_change_state_pre_execution_failure_excluded_reason(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher, create_task_instance
+    ):
+        """An excluded container reason consumes a normal task retry instead of requeuing."""
+        executor = self.kubernetes_executor
+        executor.start()
+        try:
+            ti = create_task_instance(state=TaskInstanceState.QUEUED)
+            key = ti.key
+            executor.running = {key}
+            executor.pod_launch_attempts = {
+                key: _PodLaunchAttempt(job=KubernetesJob(key, ["airflow"], None, None))
+            }
+            results = KubernetesResults(
+                key,
+                State.FAILED,
+                "pod_name",
+                "default",
+                "resource_version",
+                {"container_reason": "Error", "exit_code": 1},
+            )
+            executor._change_state(results)
+
+            assert executor.event_buffer[key][0] == State.FAILED
+            assert key not in executor.running
+        finally:
+            executor.end()
+
+    @pytest.mark.db_test
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_change_state_pre_execution_failure_without_job_spec(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher, create_task_instance
+    ):
+        """Without a retained job spec the task cannot be requeued and is failed normally."""
+        executor = self.kubernetes_executor
+        executor.start()
+        try:
+            ti = create_task_instance(state=TaskInstanceState.QUEUED)
+            key = ti.key
+            executor.running = {key}
+            executor.pod_launch_attempts = {}
+            results = KubernetesResults(
+                key,
+                State.FAILED,
+                "pod_name",
+                "default",
+                "resource_version",
+                {"container_reason": "ContainerStatusUnknown"},
+            )
+            executor._change_state(results)
+
+            assert executor.event_buffer[key][0] == State.FAILED
+            assert key not in executor.running
+        finally:
+            executor.end()
+
+    @pytest.mark.db_test
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_change_state_pre_execution_failure_disabled_skips_lookup(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher, create_task_instance
+    ):
+        """With pod_launch_failure_retries=0 the task fails immediately and the TI-state lookup is skipped."""
+        executor = self.kubernetes_executor
+        executor.pod_launch_failure_max_retries = 0
+        executor.start()
+        try:
+            ti = create_task_instance(state=TaskInstanceState.QUEUED)
+            key = ti.key
+            executor.running = {key}
+            executor.pod_launch_attempts = {
+                key: _PodLaunchAttempt(job=KubernetesJob(key, ["airflow"], None, None))
+            }
+            results = KubernetesResults(
+                key,
+                State.FAILED,
+                "pod_name",
+                "default",
+                "resource_version",
+                {"container_reason": "ContainerStatusUnknown"},
+            )
+            with mock.patch.object(executor, "_get_task_instance_state") as mock_lookup:
+                executor._change_state(results)
+
+            mock_lookup.assert_not_called()
+            assert executor.event_buffer[key][0] == State.FAILED
+            assert key not in executor.running
+        finally:
+            executor.end()
+
+    @pytest.mark.db_test
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_change_state_pre_execution_failure_dedupes_repeated_events(
+        self, mock_get_kube_client, mock_kubernetes_job_watcher, create_task_instance
+    ):
+        """Repeated Failed events for one pod requeue once; a new pod requeues again."""
+        executor = self.kubernetes_executor
+        executor.pod_launch_failure_max_retries = 5
+        executor.start()
+        try:
+            ti = create_task_instance(state=TaskInstanceState.QUEUED)
+            key = ti.key
+            job = KubernetesJob(key, ["airflow", "tasks", "run"], None, None)
+            executor.running = {key}
+            executor.pod_launch_attempts = {key: _PodLaunchAttempt(job=job)}
+
+            def _failed(pod_name):
+                return KubernetesResults(
+                    key,
+                    State.FAILED,
+                    pod_name,
+                    "default",
+                    "rv",
+                    {"container_reason": "ContainerStatusUnknown"},
+                )
+
+            # Three Failed events for the same pod -> a single requeue.
+            executor._change_state(_failed("pod_a"))
+            executor._change_state(_failed("pod_a"))
+            executor._change_state(_failed("pod_a"))
+            assert executor.pod_launch_attempts[key].attempts == 1
+            assert executor.pod_launch_attempts[key].requeued_for_pod == "pod_a"
+
+            # A failure of the requeued (distinct) pod requeues again.
+            executor._change_state(_failed("pod_b"))
+            assert executor.pod_launch_attempts[key].attempts == 2
+            assert executor.pod_launch_attempts[key].requeued_for_pod == "pod_b"
+            assert key in executor.running
+            assert key not in executor.event_buffer
+        finally:
+            executor.end()
+
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_execute_async_retains_job_spec(self, mock_get_kube_client, mock_kubernetes_job_watcher):
+        """execute_async stashes the job spec so a pre-execution failure can be requeued."""
+        executor = self.kubernetes_executor
+        executor.start()
+        try:
+            key = TaskInstanceKey("dag", "task", "run_id", 1, -1)
+            executor.execute_async(
+                key=key,
+                queue=None,
+                command=["airflow", "tasks", "run", "true", "some_parameter"],
+                executor_config=None,
+            )
+            assert key in executor.pod_launch_attempts
+            assert executor.pod_launch_attempts[key].job.key == key
         finally:
             executor.end()
 
@@ -2193,62 +3232,6 @@ class TestKubernetesExecutor:
 
     @pytest.mark.db_test
     @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor.DynamicClient")
-    def test_cleanup_stuck_queued_tasks(self, mock_kube_dynamic_client, dag_maker, create_dummy_dag, session):
-        """
-        This verifies legacy behavior.  Remove when removing ``cleanup_stuck_queued_tasks``.
-
-        It's expected that method, ``cleanup_stuck_queued_tasks`` will patch the pod
-        such that it is ignored by watcher, delete the pod, remove from running set, and
-        fail the task.
-
-        """
-        mock_kube_client = mock.MagicMock()
-        mock_kube_dynamic_client.return_value = mock.MagicMock()
-        mock_pod_resource = mock.MagicMock()
-        mock_kube_dynamic_client.return_value.resources.get.return_value = mock_pod_resource
-        mock_kube_dynamic_client.return_value.get.return_value = k8s.V1PodList(
-            items=[
-                k8s.V1Pod(
-                    metadata=k8s.V1ObjectMeta(
-                        annotations={
-                            "dag_id": "test_cleanup_stuck_queued_tasks",
-                            "task_id": "bash",
-                            "run_id": "test",
-                            "try_number": 0,
-                        },
-                        labels={
-                            "role": "airflow-worker",
-                            "dag_id": "test_cleanup_stuck_queued_tasks",
-                            "task_id": "bash",
-                            "airflow-worker": 123,
-                            "run_id": "test",
-                            "try_number": 0,
-                        },
-                    ),
-                    status=k8s.V1PodStatus(phase="Pending"),
-                )
-            ]
-        )
-        create_dummy_dag(dag_id="test_cleanup_stuck_queued_tasks", task_id="bash", with_dagrun_type=None)
-        dag_run = dag_maker.create_dagrun()
-        ti = dag_run.task_instances[0]
-        ti.state = State.QUEUED
-        ti.queued_by_job_id = 123
-        session.flush()
-
-        executor = self.kubernetes_executor
-        executor.job_id = 123
-        executor.kube_client = mock_kube_client
-        executor.kube_scheduler = mock.MagicMock()
-        ti.refresh_from_db()
-        tis = [ti]
-        with pytest.warns(DeprecationWarning, match="cleanup_stuck_queued_tasks"):
-            executor.cleanup_stuck_queued_tasks(tis=tis)
-        executor.kube_scheduler.delete_pod.assert_called_once()
-        assert executor.running == set()
-
-    @pytest.mark.db_test
-    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor.DynamicClient")
     def test_revoke_task(self, mock_kube_dynamic_client, dag_maker, create_dummy_dag, session):
         """
         It's expected that ``revoke_tasks`` will patch the pod
@@ -2266,15 +3249,15 @@ class TestKubernetesExecutor:
                             "dag_id": "test_cleanup_stuck_queued_tasks",
                             "task_id": "bash",
                             "run_id": "test",
-                            "try_number": 0,
+                            "try_number": "0",
                         },
                         labels={
                             "role": "airflow-worker",
                             "dag_id": "test_cleanup_stuck_queued_tasks",
                             "task_id": "bash",
-                            "airflow-worker": 123,
+                            "airflow-worker": "123",
                             "run_id": "test",
-                            "try_number": 0,
+                            "try_number": "0",
                         },
                     ),
                     status=k8s.V1PodStatus(phase="Pending"),
@@ -2293,6 +3276,8 @@ class TestKubernetesExecutor:
         executor.kube_client = mock_kube_client
         executor.kube_scheduler = mock.MagicMock()
         ti.refresh_from_db()
+        if hasattr(executor, "_register_task"):
+            executor._register_task(ti)
         executor.running.add(ti.key)  # so we can verify it gets removed after revoke
         assert executor.has_task(task_instance=ti)
         executor.revoke_task(ti=ti)
@@ -2323,9 +3308,8 @@ class TestKubernetesExecutor:
 
         assert executor.kube_config.multi_namespace_mode_namespace_list == expected_value_in_kube_config
 
-    @pytest.mark.db_test
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
-    def test_get_task_log(self, mock_get_kube_client, create_task_instance_of_operator):
+    def test_get_streaming_task_log(self, mock_get_kube_client):
         """fetch task log from pod"""
         mock_kube_client = mock_get_kube_client.return_value
 
@@ -2333,25 +3317,71 @@ class TestKubernetesExecutor:
         mock_pod = mock.Mock()
         mock_pod.metadata.name = "x"
         mock_kube_client.list_namespaced_pod.return_value.items = [mock_pod]
-        ti = create_task_instance_of_operator(EmptyOperator, dag_id="test_k8s_log_dag", task_id="test_task")
+        ti = mock.MagicMock(
+            dag_id="test_k8s_log_dag",
+            task_id="test_task",
+            map_index=-1,
+            run_id="test_run",
+            queued_by_job_id=None,
+            hostname="",
+            executor_config={},
+        )
+
+        executor = KubernetesExecutor()
+        messages, log_streams = executor.get_streaming_task_log(ti=ti, try_number=1)
+
+        mock_kube_client.read_namespaced_pod_log.assert_called_once()
+        assert messages == [
+            "Attempting to fetch logs from pod through kube API",
+            "Found logs through kube API",
+        ]
+        assert list(log_streams[0]) == ["a_", "b_", "c_"]
+
+        mock_kube_client.reset_mock()
+        mock_kube_client.read_namespaced_pod_log.side_effect = Exception("error_fetching_pod_log")
+
+        messages, log_streams = executor.get_streaming_task_log(ti=ti, try_number=1)
+        assert log_streams == []
+        assert messages == [
+            "Attempting to fetch logs from pod through kube API",
+            "Reading from k8s pod logs failed: error_fetching_pod_log",
+        ]
+
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_get_task_log(self, mock_get_kube_client):
+        """Fetch legacy task log response from pod."""
+        mock_kube_client = mock_get_kube_client.return_value
+        mock_kube_client.read_namespaced_pod_log.return_value = [b"a_", b"b_", b"c_"]
+        mock_pod = mock.Mock()
+        mock_pod.metadata.name = "x"
+        mock_kube_client.list_namespaced_pod.return_value.items = [mock_pod]
+        ti = mock.MagicMock(
+            dag_id="test_k8s_log_dag",
+            task_id="test_task",
+            map_index=-1,
+            run_id="test_run",
+            queued_by_job_id=None,
+            hostname="",
+            executor_config={},
+        )
 
         executor = KubernetesExecutor()
         messages, logs = executor.get_task_log(ti=ti, try_number=1)
 
-        mock_kube_client.read_namespaced_pod_log.assert_called_once()
         assert messages == [
-            "Attempting to fetch logs from pod  through kube API",
+            "Attempting to fetch logs from pod through kube API",
             "Found logs through kube API",
         ]
-        assert logs[0] == "a_\nb_\nc_"
+        assert logs == ["a_\nb_\nc_"]
 
         mock_kube_client.reset_mock()
         mock_kube_client.read_namespaced_pod_log.side_effect = Exception("error_fetching_pod_log")
 
         messages, logs = executor.get_task_log(ti=ti, try_number=1)
+
         assert logs == [""]
         assert messages == [
-            "Attempting to fetch logs from pod  through kube API",
+            "Attempting to fetch logs from pod through kube API",
             "Reading from k8s pod logs failed: error_fetching_pod_log",
         ]
 
@@ -2371,8 +3401,7 @@ class TestKubernetesExecutor:
         """Reading a running task's logs must not spawn a ``multiprocessing.Manager``."""
         mock_kube_client = mock_get_kube_client.return_value
         mock_kube_client.read_namespaced_pod_log.return_value = [b"a_"]
-        mock_pod = mock.Mock(spec=k8s.V1Pod)
-        mock_pod.metadata.name = "x"
+        mock_pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="x"))
         mock_kube_client.list_namespaced_pod.return_value.items = [mock_pod]
         ti = create_task_instance_of_operator(EmptyOperator, dag_id="test_k8s_log_dag", task_id="test_task")
 
@@ -2488,7 +3517,6 @@ class TestKubernetesJobWatcher:
             "task_id": "task",
             "run_id": "run_id",
             "try_number": "1",
-            LOGICAL_DATE_KEY: None,
         }
         self.pod = k8s.V1Pod(
             metadata=k8s.V1ObjectMeta(
@@ -2500,6 +3528,7 @@ class TestKubernetesJobWatcher:
             ),
             status=k8s.V1PodStatus(phase="Pending"),
         )
+        self.core_annotations[LOGICAL_DATE_KEY] = None
         self.events = []
 
     def _run(self):
@@ -2859,7 +3888,7 @@ class TestKubernetesJobWatcher:
         self.watcher._run = mock_underscore_run
 
         with mock.patch(
-            "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.get_kube_client"
+            "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_kube_client"
         ):
             with pytest.raises(SystemError, match="sentinel"):
                 # self.watcher._run() is mocked and return "500" as last resource_version
@@ -3062,3 +4091,1324 @@ class TestKubernetesExecutorMultiTeam:
             assert namespace == "team-a-ns"
         finally:
             executor.end()
+
+
+class _ExecutorWithOwnClients(KubernetesExecutor):
+    client_factory = "my_company.build_client"
+    async_client_factory = "my_company.build_async_client"
+
+
+EXECUTOR_CLIENT_FACTORIES = pytest.mark.parametrize(
+    ("executor_class", "client_factory", "async_client_factory"),
+    [
+        pytest.param(KubernetesExecutor, None, None, id="kubernetes-executor"),
+        pytest.param(
+            _ExecutorWithOwnClients,
+            "my_company.build_client",
+            "my_company.build_async_client",
+            id="subclass-with-own-clients",
+        ),
+    ],
+)
+
+
+@pytest.mark.skipif(AirflowKubernetesScheduler is None, reason="kubernetes python package is not installed")
+class TestClientFactoryCallSites:
+    """
+    Pin the call sites that must go through the executor's client helpers.
+
+    If any of them calls ``get_kube_client`` directly instead, the factory silently stops applying
+    there while every other test stays green. Each site also has to pass its team and the
+    executor's own factory, or the client would be built for the wrong team or by the wrong
+    factory.
+    """
+
+    @EXECUTOR_CLIENT_FACTORIES
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client._get_executor_kube_client", autospec=True)
+    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.client")
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher",
+        autospec=True,
+    )
+    def test_start_uses_executor_client(
+        self,
+        mock_watcher,
+        mock_client,
+        mock_get_executor_kube_client,
+        executor_class,
+        client_factory,
+        async_client_factory,
+    ):
+        executor = executor_class()
+        executor.team_name = "team_a"
+        executor.job_id = 1
+        try:
+            executor.start()
+            assert executor.kube_scheduler.async_client_factory == async_client_factory
+        finally:
+            executor.end()
+
+        mock_get_executor_kube_client.assert_called_once_with(
+            team_name="team_a", executor_client_factory=client_factory
+        )
+        assert mock_watcher.call_args.kwargs["client_factory"] == client_factory
+
+    @EXECUTOR_CLIENT_FACTORIES
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client._get_executor_kube_client", autospec=True)
+    def test_get_streaming_task_log_uses_executor_client(
+        self, mock_get_executor_kube_client, executor_class, client_factory, async_client_factory
+    ):
+        ti = mock.MagicMock(
+            dag_id="dag",
+            task_id="task",
+            map_index=-1,
+            run_id="run",
+            queued_by_job_id=None,
+            hostname="",
+            executor_config={},
+        )
+        executor = executor_class()
+        executor.team_name = "team_a"
+
+        executor.get_streaming_task_log(ti=ti, try_number=1)
+
+        mock_get_executor_kube_client.assert_called_once_with(
+            team_name="team_a", executor_client_factory=client_factory
+        )
+
+    @mock.patch.object(KubernetesJobWatcher, "_run", side_effect=RuntimeError("stop"), autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_kube_client",
+        autospec=True,
+    )
+    def test_job_watcher_run_uses_executor_client(self, mock_get_executor_kube_client, mock_run):
+        watcher = KubernetesJobWatcher(
+            namespace="ns",
+            watcher_queue=mock.MagicMock(),
+            resource_version="0",
+            scheduler_job_id="1",
+            kube_config=mock.MagicMock(),
+            team_name="team_a",
+            client_factory="my_company.build_client",
+        )
+
+        with pytest.raises(RuntimeError, match="stop"):
+            watcher.run()
+
+        mock_get_executor_kube_client.assert_called_once_with(
+            team_name="team_a", executor_client_factory="my_company.build_client"
+        )
+
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher",
+        autospec=True,
+    )
+    def test_make_kube_watcher_passes_the_team_to_the_watcher(self, mock_watcher):
+        """The watcher runs in its own process, so it only learns its team and factory by being told."""
+        scheduler = mock.Mock(
+            team_name="team_a", scheduler_job_id="1", client_factory="my_company.build_client"
+        )
+
+        AirflowKubernetesScheduler._make_kube_watcher(scheduler, "ns")
+
+        assert mock_watcher.call_args.kwargs["team_name"] == "team_a"
+        assert mock_watcher.call_args.kwargs["client_factory"] == "my_company.build_client"
+
+    @pytest.mark.asyncio
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_async_kube_client",
+        autospec=True,
+    )
+    async def test_create_pods_async_uses_executor_client(self, mock_get_executor_async_kube_client):
+        scheduler = mock.Mock(
+            pod_creation_max_concurrency=1,
+            _async_pod_client=None,
+            team_name="team_a",
+            async_client_factory="my_company.build_async_client",
+        )
+        scheduler.kube_config.kube_client_request_args = {}
+
+        await AirflowKubernetesScheduler._create_pods_async(scheduler, [])
+
+        mock_get_executor_async_kube_client.assert_awaited_once_with(
+            team_name="team_a", executor_client_factory="my_company.build_async_client"
+        )
+
+
+@pytest.mark.skipif(AirflowKubernetesScheduler is None, reason="kubernetes python package is not installed")
+class TestAsyncClientFactoryValidation:
+    @pytest.mark.parametrize(
+        ("async_pod_creation", "async_client_factory", "expect_raise"),
+        [
+            pytest.param("True", "", True, id="async-without-async-factory"),
+            pytest.param("False", "", False, id="sync-only"),
+            pytest.param("True", "my_company.build_async_client", False, id="async-with-both-factories"),
+        ],
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client._get_executor_kube_client", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler",
+        autospec=True,
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.multiprocessing.Manager",
+        autospec=True,
+    )
+    def test_start_requires_async_client_factory(
+        self,
+        mock_manager,
+        mock_scheduler,
+        mock_get_executor_kube_client,
+        async_pod_creation,
+        async_client_factory,
+        expect_raise,
+    ):
+        config = {
+            ("kubernetes_executor", "async_pod_creation"): async_pod_creation,
+            ("kubernetes_executor", "client_factory"): "my_company.build_client",
+            ("kubernetes_executor", "async_client_factory"): async_client_factory,
+        }
+        with conf_vars(config):
+            executor = KubernetesExecutor()
+            executor.job_id = 1
+            if expect_raise:
+                with pytest.raises(AirflowConfigException, match="async_client_factory is required"):
+                    executor.start()
+                mock_get_executor_kube_client.assert_not_called()
+            else:
+                executor.start()
+                mock_get_executor_kube_client.assert_called_once()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Multi-team requires Airflow 3.2+")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client._get_executor_kube_client", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler",
+        autospec=True,
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.multiprocessing.Manager",
+        autospec=True,
+    )
+    def test_start_requires_async_client_factory_for_team(
+        self, mock_manager, mock_scheduler, mock_get_executor_kube_client, monkeypatch
+    ):
+        monkeypatch.setenv("AIRFLOW__TEAM_A___KUBERNETES_EXECUTOR__ASYNC_POD_CREATION", "True")
+        monkeypatch.setenv("AIRFLOW__TEAM_A___KUBERNETES_EXECUTOR__CLIENT_FACTORY", "my_company.build_client")
+
+        executor = KubernetesExecutor(team_name="team_a")
+        executor.job_id = 1
+        with pytest.raises(AirflowConfigException, match="async_client_factory is required"):
+            executor.start()
+        mock_get_executor_kube_client.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("async_client_factory", "expect_raise"),
+        [
+            pytest.param(None, True, id="subclass-without-async-factory"),
+            pytest.param("my_company.build_async_client", False, id="subclass-with-both-factories"),
+        ],
+    )
+    @conf_vars(
+        {
+            ("kubernetes_executor", "async_pod_creation"): "True",
+            ("kubernetes_executor", "client_factory"): "my_company.build_config_client",
+        }
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client._get_executor_kube_client", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler",
+        autospec=True,
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.multiprocessing.Manager",
+        autospec=True,
+    )
+    def test_start_checks_the_subclass_factories_not_the_config(
+        self, mock_manager, mock_scheduler, mock_get_executor_kube_client, async_client_factory, expect_raise
+    ):
+        """A subclass's own factories replace the config ones, so its pair is what has to be complete."""
+        executor_class = type(
+            "ExecutorWithOwnClients",
+            (KubernetesExecutor,),
+            {"client_factory": "my_company.build_client", "async_client_factory": async_client_factory},
+        )
+        executor = executor_class()
+        executor.job_id = 1
+        if expect_raise:
+            with pytest.raises(
+                AirflowConfigException, match="sets client_factory but not async_client_factory"
+            ):
+                executor.start()
+        else:
+            executor.start()
+            mock_get_executor_kube_client.assert_called_once()
+
+
+@pytest.fixture
+def kubernetes_scheduler_factory(mocker):
+    mocker.patch("multiprocessing.Manager", autospec=True)
+    mocker.patch.object(AirflowKubernetesScheduler, "_make_kube_watchers", autospec=True, return_value={})
+
+    def make_scheduler(*, supports_task_instance_uuid=None):
+        executor = KubernetesExecutor()
+        if supports_task_instance_uuid is None:
+            supports_task_instance_uuid = executor.supports_task_instance_uuid
+        return AirflowKubernetesScheduler(
+            kube_config=executor.kube_config,
+            result_queue=Queue(),
+            kube_client=mocker.create_autospec(CoreV1Api, instance=True),
+            scheduler_job_id="5",
+            supports_task_instance_uuid=supports_task_instance_uuid,
+        )
+
+    return make_scheduler
+
+
+@pytest.fixture
+def uuid_workload():
+    return ExecuteTask(
+        ti=WorkloadTaskInstance(
+            id=uuid4(),
+            dag_version_id=uuid4(),
+            dag_id="uuid_dag",
+            task_id="task",
+            run_id="run",
+            try_number=1,
+            map_index=-1,
+            pool_slots=1,
+            priority_weight=1,
+            queue="default",
+        ),
+        dag_rel_path="dag.py",
+        bundle_info=BundleInfo(name="bundle"),
+        token="",
+        log_path=None,
+    )
+
+
+@pytest.fixture
+def callback_workload():
+    return ExecuteCallback(
+        callback=CallbackDTO(
+            id=CALLBACK_ID,
+            fetch_method=CallbackFetchMethod.IMPORT_PATH,
+            data={"path": "my_dag.deadline_alert", "kwargs": {}},
+        ),
+        dag_rel_path="my_dag.py",
+        bundle_info=BundleInfo(name="default", version="1"),
+        token="test_token",
+        log_path=f"executor_callbacks/my_dag/run_id_1/{CALLBACK_ID}",
+    )
+
+
+if hasattr(BaseExecutor, "get_task_key"):
+    from airflow.executors.workloads.types import TaskInstanceUuid
+
+
+@pytest.mark.skipif(not hasattr(BaseExecutor, "get_task_key"), reason="Requires executor UUID support")
+class TestKubernetesExecutorUuid:
+    def test_submission_keeps_distinct_uuids_with_identical_coordinates(self, uuid_workload, mocker):
+        executor = KubernetesExecutor()
+        executor.task_queue = Queue()
+        executor.scheduler_job_id = "5"
+        mocker.patch.object(executor, "_coordinator_extra", autospec=True, return_value=None)
+        second = uuid_workload.model_copy(update={"ti": uuid_workload.ti.model_copy(update={"id": uuid4()})})
+        executor.queue_workload(uuid_workload, session=None)
+        executor.queue_workload(second, session=None)
+
+        executor._process_workloads([uuid_workload, second])
+
+        jobs = [executor.task_queue.get_nowait(), executor.task_queue.get_nowait()]
+        assert [job.key for job in jobs] == [
+            TaskInstanceUuid(uuid_workload.ti.id),
+            TaskInstanceUuid(second.ti.id),
+        ]
+        assert executor.running == {TaskInstanceUuid(uuid_workload.ti.id), TaskInstanceUuid(second.ti.id)}
+        assert executor.get_event_buffer() == {
+            TaskInstanceUuid(uuid_workload.ti.id): (State.QUEUED, "5"),
+            TaskInstanceUuid(second.ti.id): (State.QUEUED, "5"),
+        }
+
+    @pytest.mark.parametrize("state", [State.FAILED, None, ADOPTED])
+    def test_watcher_result_preserves_uuid_annotation(
+        self, uuid_workload, state, kubernetes_scheduler_factory
+    ):
+        scheduler = kubernetes_scheduler_factory()
+        annotations = {
+            "dag_id": "uuid_dag",
+            "task_id": "task",
+            "run_id": "run",
+            "try_number": "1",
+            "task_instance_id": str(uuid_workload.ti.id),
+        }
+
+        scheduler.process_watcher_task(KubernetesWatch("pod", "ns", state, annotations, "1", None))
+
+        result = scheduler.result_queue.get_nowait()
+        assert result.key == TaskInstanceUuid(uuid_workload.ti.id)
+        assert result.state == state
+
+    @pytest.mark.parametrize("annotated", [False, True])
+    def test_adoption_uses_pod_identity_and_patches_uuid(self, uuid_workload, mocker, annotated):
+        executor = KubernetesExecutor()
+        executor.scheduler_job_id = "5"
+        annotations = {
+            "dag_id": "uuid_dag",
+            "task_id": "task",
+            "run_id": "run",
+            "try_number": "1",
+        }
+        if annotated:
+            annotations["task_instance_id"] = str(uuid_workload.ti.id)
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="old-pod", namespace="ns", annotations=annotations),
+            spec=k8s.V1PodSpec(
+                containers=[
+                    k8s.V1Container(name="base", args=pod_generator.workload_to_command_args(uuid_workload))
+                ]
+            ),
+        )
+        kube_client = mocker.create_autospec(CoreV1Api)
+        kube_client.read_namespaced_pod.return_value = pod
+        candidates = {uuid_workload.ti.key: uuid_workload.ti}
+
+        metadata = k8s.V1Pod(metadata=pod.metadata)
+        executor.adopt_launched_task(kube_client, metadata, candidates)
+
+        if annotated:
+            kube_client.read_namespaced_pod.assert_not_called()
+        else:
+            kube_client.read_namespaced_pod.assert_called_once_with(name="old-pod", namespace="ns")
+        assert executor.running == {TaskInstanceUuid(uuid_workload.ti.id)}
+        assert candidates == {}
+        patch = kube_client.patch_namespaced_pod.call_args.kwargs["body"]
+        assert patch["metadata"]["annotations"]["task_instance_id"] == str(uuid_workload.ti.id)
+
+    @pytest.mark.parametrize("identity", ["valid", "missing", "malformed"])
+    def test_adoption_reads_identity_from_dynamic_list_item(self, uuid_workload, mocker, identity):
+        executor = KubernetesExecutor()
+        executor.scheduler_job_id = "5"
+        annotations = {"dag_id": "uuid_dag", "task_id": "task", "run_id": "run", "try_number": "1"}
+        if identity != "missing":
+            annotations["task_instance_id"] = str(uuid_workload.ti.id) if identity == "valid" else "invalid"
+        pod = ResourceInstance(
+            None,
+            {
+                "apiVersion": "v1",
+                "kind": "PodList",
+                "items": [{"metadata": {"name": "old-pod", "namespace": "ns", "annotations": annotations}}],
+            },
+        ).items[0]
+        kube_client = mocker.create_autospec(CoreV1Api, instance=True)
+        kube_client.read_namespaced_pod.return_value = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="old-pod", namespace="ns"),
+            spec=k8s.V1PodSpec(
+                containers=[
+                    k8s.V1Container(name="base", args=pod_generator.workload_to_command_args(uuid_workload))
+                ]
+            ),
+        )
+        candidates = {uuid_workload.ti.key: uuid_workload.ti}
+
+        executor.adopt_launched_task(kube_client, pod, candidates)
+
+        if identity == "missing":
+            kube_client.read_namespaced_pod.assert_called_once_with(name="old-pod", namespace="ns")
+        else:
+            kube_client.read_namespaced_pod.assert_not_called()
+        if identity == "malformed":
+            assert candidates == {uuid_workload.ti.key: uuid_workload.ti}
+            assert not executor.running
+            kube_client.patch_namespaced_pod.assert_not_called()
+        else:
+            assert candidates == {}
+            assert executor.running == {executor.get_task_key(uuid_workload.ti)}
+            kube_client.patch_namespaced_pod.assert_called_once()
+
+    @pytest.mark.parametrize("status", [429, 503])
+    def test_adoption_continues_after_candidate_pod_get_failure(self, uuid_workload, mocker, status):
+        executor = KubernetesExecutor()
+        executor.scheduler_job_id = "5"
+        executor.kube_client = mocker.create_autospec(CoreV1Api, instance=True)
+        first = uuid_workload.ti.model_copy(update={"queued_by_job_id": 4})
+        second = first.model_copy(update={"id": uuid4(), "task_id": "second"})
+        pods = ResourceInstance(
+            None,
+            {
+                "apiVersion": "v1",
+                "kind": "PodList",
+                "items": [
+                    {
+                        "metadata": {
+                            "name": ti.task_id,
+                            "namespace": "ns",
+                            "annotations": {
+                                "dag_id": ti.dag_id,
+                                "task_id": ti.task_id,
+                                "run_id": ti.run_id,
+                                "try_number": str(ti.try_number),
+                            },
+                        }
+                    }
+                    for ti in (first, second)
+                ],
+            },
+        ).items
+        executor.kube_client.read_namespaced_pod.side_effect = [
+            ApiException(status=status),
+            k8s.V1Pod(metadata=k8s.V1ObjectMeta(annotations={"task_instance_id": str(second.id)})),
+        ]
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=pods)
+        mocker.patch.object(executor, "_adopt_completed_pods", autospec=True)
+
+        not_adopted = executor.try_adopt_task_instances([first, second])
+
+        assert not_adopted == [first]
+        assert executor.running == {executor.get_task_key(second)}
+        assert executor.kube_client.read_namespaced_pod.call_args_list == [
+            mock.call(name="task", namespace="ns"),
+            mock.call(name="second", namespace="ns"),
+        ]
+        executor.kube_client.patch_namespaced_pod.assert_called_once_with(
+            name="second",
+            namespace="ns",
+            body={
+                "metadata": {
+                    "labels": {"airflow-worker": "5"},
+                    "annotations": {"task_instance_id": str(second.id)},
+                }
+            },
+        )
+
+    @pytest.mark.parametrize("status", [429, 503])
+    def test_revoke_continues_after_candidate_pod_get_failure(self, uuid_workload, mocker, status):
+        executor = KubernetesExecutor()
+        executor.kube_client = mocker.create_autospec(CoreV1Api, instance=True)
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        pods = ResourceInstance(
+            None,
+            {
+                "apiVersion": "v1",
+                "kind": "PodList",
+                "items": [
+                    {"metadata": {"name": name, "namespace": "ns", "annotations": {}}}
+                    for name in ("unavailable", "matching")
+                ],
+            },
+        ).items
+        executor.kube_client.read_namespaced_pod.side_effect = [
+            ApiException(status=status),
+            k8s.V1Pod(metadata=k8s.V1ObjectMeta(annotations={"task_instance_id": str(uuid_workload.ti.id)})),
+        ]
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=pods)
+
+        executor.revoke_task(ti=uuid_workload.ti)
+
+        assert executor.kube_client.read_namespaced_pod.call_args_list == [
+            mock.call(name="unavailable", namespace="ns"),
+            mock.call(name="matching", namespace="ns"),
+        ]
+        executor.kube_scheduler.patch_pod_revoked.assert_called_once_with(pod_name="matching", namespace="ns")
+        executor.kube_scheduler.delete_pod.assert_called_once_with(pod_name="matching", namespace="ns")
+
+    def test_adoption_does_not_bind_old_pod_to_successor(self, uuid_workload, mocker):
+        executor = KubernetesExecutor()
+        executor.scheduler_job_id = "5"
+        old_id = uuid_workload.ti.id
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="old-pod",
+                namespace="ns",
+                annotations={
+                    "dag_id": "uuid_dag",
+                    "task_id": "task",
+                    "run_id": "run",
+                    "try_number": "1",
+                    "task_instance_id": str(old_id),
+                },
+            ),
+        )
+        successor = uuid_workload.ti.model_copy(update={"id": uuid4()})
+        candidates = {successor.key: successor}
+        kube_client = mocker.create_autospec(CoreV1Api)
+        kube_client.read_namespaced_pod.return_value = pod
+
+        executor.adopt_launched_task(kube_client, pod, candidates)
+
+        assert candidates == {successor.key: successor}
+        assert not executor.running
+        kube_client.patch_namespaced_pod.assert_not_called()
+
+    def test_pod_request_carries_uuid_independently_of_coordinates(
+        self, uuid_workload, mocker, kubernetes_scheduler_factory
+    ):
+        scheduler = kubernetes_scheduler_factory()
+        assert scheduler.supports_task_instance_uuid is KubernetesExecutor.supports_task_instance_uuid
+        base = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="template", annotations={"task_instance_id": str(uuid4())}),
+            spec=k8s.V1PodSpec(containers=[k8s.V1Container(name="base", image="airflow")]),
+        )
+        mocker.patch(
+            "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.get_base_pod_from_template",
+            autospec=True,
+            return_value=base,
+        )
+
+        pod = scheduler._build_pod_request(
+            KubernetesJob(TaskInstanceUuid(uuid_workload.ti.id), [uuid_workload], None, None)
+        )
+
+        assert pod.metadata.annotations["task_instance_id"] == str(uuid_workload.ti.id)
+        assert pod.metadata.labels[TASK_INSTANCE_ID_LABEL] == str(uuid_workload.ti.id)
+        assert pod.metadata.annotations["dag_id"] == "uuid_dag"
+        assert pod.metadata.annotations["try_number"] == "1"
+
+    def test_stale_pod_result_does_not_remove_successor(self, uuid_workload, mocker):
+        executor = KubernetesExecutor()
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        successor_id = TaskInstanceUuid(uuid4())
+        executor.running.add(successor_id)
+
+        executor._change_state(
+            KubernetesResults(
+                TaskInstanceUuid(uuid_workload.ti.id), State.FAILED, "old-pod", "ns", "1", None
+            ),
+            session=mocker.create_autospec(Session, instance=True),
+        )
+
+        assert executor.running == {successor_id}
+        assert executor.event_buffer == {}
+
+    def test_state_lookup_queries_exact_uuid(self, uuid_workload, mocker):
+        executor = KubernetesExecutor()
+        session = mocker.create_autospec(Session, instance=True)
+        session.scalar.return_value = State.RESTARTING
+
+        state = executor._get_task_instance_state(TaskInstanceUuid(uuid_workload.ti.id), session=session)
+
+        statement = session.scalar.call_args.args[0]
+        assert statement.compile().params == {"id_1": uuid_workload.ti.id}
+        assert state == State.RESTARTING
+
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    def test_get_streaming_task_log_selects_pod_by_attempt_uuid_label(self, mock_get_kube_client):
+        ti_id = uuid4()
+        mock_kube_client = mock_get_kube_client.return_value
+        mock_kube_client.list_namespaced_pod.return_value.items = [
+            k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="current"))
+        ]
+        mock_kube_client.read_namespaced_pod_log.return_value = [b"a_"]
+        ti = mock.MagicMock(
+            id=ti_id,
+            try_number=2,
+            dag_id="test_k8s_log_dag",
+            task_id="test_task",
+            map_index=-1,
+            run_id="test_run",
+            queued_by_job_id=None,
+            hostname="",
+            executor_config={},
+        )
+
+        messages, _ = KubernetesExecutor().get_streaming_task_log(ti=ti, try_number=2)
+
+        assert messages[-1] == "Found logs through kube API"
+        label_selector = mock_kube_client.list_namespaced_pod.call_args.kwargs["label_selector"]
+        assert f"{TASK_INSTANCE_ID_LABEL}={ti_id}" in label_selector.split(",")
+        assert mock_kube_client.read_namespaced_pod_log.call_args.kwargs["name"] == "current"
+
+    def test_revoke_selects_uuid_among_pods_with_reused_coordinates(self, uuid_workload, mocker):
+        executor = KubernetesExecutor()
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        successor_id = TaskInstanceUuid(uuid4())
+        executor.running.update([TaskInstanceUuid(uuid_workload.ti.id), successor_id])
+        pods = [
+            k8s.V1Pod(
+                metadata=k8s.V1ObjectMeta(
+                    name=name,
+                    namespace="ns",
+                    annotations={"task_instance_id": str(task_id)},
+                )
+            )
+            for name, task_id in [("old", TaskInstanceUuid(uuid_workload.ti.id)), ("new", successor_id)]
+        ]
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=pods)
+
+        executor.revoke_task(ti=uuid_workload.ti)
+
+        assert executor.running == {successor_id}
+        executor.kube_scheduler.delete_pod.assert_called_once_with(pod_name="old", namespace="ns")
+
+    @pytest.mark.parametrize("identity", [None, "invalid"])
+    def test_adoption_rejects_pods_without_immutable_identity(self, uuid_workload, mocker, identity):
+        executor = KubernetesExecutor()
+        executor.scheduler_job_id = "5"
+        annotations = {"dag_id": "uuid_dag", "task_id": "task", "run_id": "run", "try_number": "1"}
+        if identity is not None:
+            annotations["task_instance_id"] = identity
+        pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="old", namespace="ns", annotations=annotations))
+        candidates = {uuid_workload.ti.key: uuid_workload.ti}
+        kube_client = mocker.create_autospec(CoreV1Api)
+        kube_client.read_namespaced_pod.return_value = pod
+
+        executor.adopt_launched_task(kube_client, pod, candidates)
+
+        assert candidates == {uuid_workload.ti.key: uuid_workload.ti}
+        assert not executor.running
+        kube_client.patch_namespaced_pod.assert_not_called()
+
+    @pytest.mark.parametrize("command_length", [0, 3, 4, 5])
+    @pytest.mark.parametrize("pod_state", ["Failed", "Succeeded"])
+    def test_watcher_recovers_pre_upgrade_uuid_from_pod_command(
+        self, uuid_workload, mocker, kubernetes_scheduler_factory, command_length, pod_state
+    ):
+        executor = KubernetesExecutor()
+        watcher = KubernetesJobWatcher("ns", Queue(), "0", "5", executor.kube_config, True)
+        command = pod_generator.workload_to_command_args(uuid_workload)
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="old",
+                namespace="ns",
+                resource_version="1",
+                labels={},
+                annotations={"dag_id": "uuid_dag", "task_id": "task", "run_id": "run", "try_number": "1"},
+            ),
+            spec=k8s.V1PodSpec(
+                containers=[
+                    k8s.V1Container(
+                        name="base", command=command[:command_length], args=command[command_length:]
+                    )
+                ]
+            ),
+            status=k8s.V1PodStatus(phase=pod_state),
+        )
+        mocker.patch.object(
+            watcher, "_pod_events", autospec=True, return_value=[{"type": "MODIFIED", "object": pod}]
+        )
+        scheduler = kubernetes_scheduler_factory()
+
+        watcher._run(mocker.create_autospec(CoreV1Api), "0", "5", executor.kube_config)
+        scheduler.process_watcher_task(watcher.watcher_queue.get_nowait())
+
+        assert scheduler.result_queue.get_nowait().key == TaskInstanceUuid(uuid_workload.ti.id)
+
+    @pytest.mark.parametrize("command_length", [0, 3, 4, 5])
+    @pytest.mark.parametrize("matching_identity", [False, True])
+    def test_adoption_recovers_and_persists_pre_upgrade_uuid(
+        self, uuid_workload, mocker, command_length, matching_identity
+    ):
+        executor = KubernetesExecutor()
+        executor.scheduler_job_id = "5"
+        client = mocker.create_autospec(CoreV1Api, instance=True)
+        workload = (
+            uuid_workload
+            if matching_identity
+            else uuid_workload.model_copy(update={"ti": uuid_workload.ti.model_copy(update={"id": uuid4()})})
+        )
+        command = pod_generator.workload_to_command_args(workload)
+        metadata = k8s.V1ObjectMeta(
+            name="old",
+            namespace="ns",
+            annotations={"dag_id": "uuid_dag", "task_id": "task", "run_id": "run", "try_number": "1"},
+        )
+        pod = k8s.V1Pod(metadata=metadata)
+        client.read_namespaced_pod.return_value = k8s.V1Pod(
+            metadata=metadata,
+            spec=k8s.V1PodSpec(
+                containers=[
+                    k8s.V1Container(
+                        name="base", command=command[:command_length], args=command[command_length:]
+                    )
+                ]
+            ),
+        )
+        candidates = {uuid_workload.ti.key: uuid_workload.ti}
+
+        executor.adopt_launched_task(client, pod, candidates)
+
+        client.read_namespaced_pod.assert_called_once_with(name="old", namespace="ns")
+        if matching_identity:
+            client.patch_namespaced_pod.assert_called_once_with(
+                name="old",
+                namespace="ns",
+                body={
+                    "metadata": {
+                        "labels": {"airflow-worker": "5"},
+                        "annotations": {"task_instance_id": str(uuid_workload.ti.id)},
+                    }
+                },
+            )
+            assert not candidates
+            assert executor.running == {TaskInstanceUuid(uuid_workload.ti.id)}
+        else:
+            client.patch_namespaced_pod.assert_not_called()
+            assert candidates == {uuid_workload.ti.key: uuid_workload.ti}
+            assert not executor.running
+
+    def test_watcher_ignores_uuid_annotation_in_coordinate_mode(
+        self, uuid_workload, kubernetes_scheduler_factory
+    ):
+        scheduler = kubernetes_scheduler_factory(supports_task_instance_uuid=False)
+        annotations = {
+            "dag_id": "uuid_dag",
+            "task_id": "task",
+            "run_id": "run",
+            "try_number": "1",
+            "task_instance_id": str(uuid_workload.ti.id),
+        }
+
+        scheduler.process_watcher_task(KubernetesWatch("pod", "ns", State.FAILED, annotations, "1", None))
+
+        assert scheduler.result_queue.get_nowait().key == uuid_workload.ti.key
+
+    def test_watcher_discards_malformed_uuid_annotation(self, kubernetes_scheduler_factory):
+        scheduler = kubernetes_scheduler_factory()
+        annotations = {
+            "dag_id": "uuid_dag",
+            "task_id": "task",
+            "run_id": "run",
+            "try_number": "1",
+            "task_instance_id": "invalid",
+        }
+
+        scheduler.process_watcher_task(KubernetesWatch("pod", "ns", State.FAILED, annotations, "1", None))
+
+        assert scheduler.result_queue.empty()
+
+    @pytest.mark.parametrize("pod_state", [None, State.FAILED, ADOPTED, State.RUNNING])
+    def test_current_uuid_result_leaves_other_attempt_running(self, uuid_workload, mocker, pod_state):
+        executor = KubernetesExecutor()
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        successor_id = TaskInstanceUuid(uuid4())
+        executor.running.update([TaskInstanceUuid(uuid_workload.ti.id), successor_id])
+        session = mocker.create_autospec(Session, instance=True)
+        session.scalar.return_value = State.SUCCESS
+
+        executor._change_state(
+            KubernetesResults(TaskInstanceUuid(uuid_workload.ti.id), pod_state, "pod", "ns", "1", None),
+            session=session,
+        )
+
+        assert successor_id in executor.running
+        if pod_state == ADOPTED:
+            assert executor.event_buffer == {}
+        else:
+            expected_state = State.SUCCESS if pod_state is None else pod_state
+            assert executor.event_buffer == {TaskInstanceUuid(uuid_workload.ti.id): (expected_state, None)}
+        assert (TaskInstanceUuid(uuid_workload.ti.id) in executor.running) == (pod_state == State.RUNNING)
+        if pod_state is not None:
+            session.scalar.assert_not_called()
+
+    def test_unidentified_coordinate_result_never_queries_current_task(self, uuid_workload, mocker):
+        executor = KubernetesExecutor()
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        executor.running.add(TaskInstanceUuid(uuid_workload.ti.id))
+        session = mocker.create_autospec(Session, instance=True)
+
+        executor._change_state(
+            KubernetesResults(uuid_workload.ti.key, None, "pod", "ns", "1", None),
+            session=session,
+        )
+
+        assert executor.running == {TaskInstanceUuid(uuid_workload.ti.id)}
+        assert executor.event_buffer == {}
+        session.scalar.assert_not_called()
+
+    @pytest.mark.parametrize("status", [404, 403, 500])
+    @pytest.mark.parametrize("operation", ["adopt", "revoke"])
+    def test_metadata_pod_get_failure_declines_only_that_pod(self, uuid_workload, mocker, status, operation):
+        executor = KubernetesExecutor()
+        executor.scheduler_job_id = "5"
+        executor.kube_client = mocker.create_autospec(CoreV1Api, instance=True)
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        executor.kube_client.read_namespaced_pod.side_effect = ApiException(status=status)
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="old",
+                namespace="ns",
+                annotations={"dag_id": "uuid_dag", "task_id": "task", "run_id": "run", "try_number": "1"},
+            )
+        )
+        candidates = {uuid_workload.ti.key: uuid_workload.ti}
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=[pod])
+
+        def act():
+            if operation == "adopt":
+                executor.adopt_launched_task(executor.kube_client, pod, candidates)
+            else:
+                executor.revoke_task(ti=uuid_workload.ti)
+
+        act()
+        assert candidates == {uuid_workload.ti.key: uuid_workload.ti}
+        executor.kube_client.patch_namespaced_pod.assert_not_called()
+        executor.kube_scheduler.delete_pod.assert_not_called()
+
+    @pytest.mark.parametrize("operation", ["adopt", "revoke"])
+    def test_metadata_pod_get_propagates_unexpected_failure(self, uuid_workload, mocker, operation):
+        executor = KubernetesExecutor()
+        executor.scheduler_job_id = "5"
+        executor.kube_client = mocker.create_autospec(CoreV1Api, instance=True)
+        executor.kube_client.read_namespaced_pod.side_effect = RuntimeError("unexpected failure")
+        pod = ResourceInstance(
+            None,
+            {
+                "apiVersion": "v1",
+                "kind": "PodList",
+                "items": [
+                    {
+                        "metadata": {
+                            "name": "old",
+                            "namespace": "ns",
+                            "annotations": {
+                                "dag_id": "uuid_dag",
+                                "task_id": "task",
+                                "run_id": "run",
+                                "try_number": "1",
+                            },
+                        }
+                    }
+                ],
+            },
+        ).items[0]
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=[pod])
+
+        def act():
+            if operation == "adopt":
+                executor.adopt_launched_task(
+                    executor.kube_client, pod, {uuid_workload.ti.key: uuid_workload.ti}
+                )
+            else:
+                executor.revoke_task(ti=uuid_workload.ti)
+
+        with pytest.raises(RuntimeError, match="unexpected failure"):
+            act()
+
+    def test_adoption_filters_coordinates_before_reading_full_pod(self, uuid_workload, mocker):
+        executor = KubernetesExecutor()
+        executor.scheduler_job_id = "5"
+        client = mocker.create_autospec(CoreV1Api, instance=True)
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="unrelated",
+                namespace="ns",
+                annotations={"dag_id": "other", "task_id": "task", "run_id": "run", "try_number": "1"},
+            )
+        )
+
+        executor.adopt_launched_task(client, pod, {uuid_workload.ti.key: uuid_workload.ti})
+
+        client.read_namespaced_pod.assert_not_called()
+        client.patch_namespaced_pod.assert_not_called()
+
+    @pytest.mark.parametrize("identity", ["invalid", "mismatch"])
+    def test_revoke_rejects_bad_annotation_without_reading_pod(self, uuid_workload, mocker, identity):
+        executor = KubernetesExecutor()
+        executor.kube_client = mocker.create_autospec(CoreV1Api, instance=True)
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="old",
+                namespace="ns",
+                annotations={"task_instance_id": str(uuid4()) if identity == "mismatch" else identity},
+            )
+        )
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=[pod])
+
+        executor.revoke_task(ti=uuid_workload.ti)
+
+        executor.kube_client.read_namespaced_pod.assert_not_called()
+        executor.kube_scheduler.delete_pod.assert_not_called()
+
+    def test_revoke_recovers_workload_identity_and_preserves_get_options(self, uuid_workload, mocker):
+        executor = KubernetesExecutor()
+        executor.kube_config.kube_client_request_args = {"_request_timeout": (3, 9)}
+        executor.kube_client = mocker.create_autospec(CoreV1Api, instance=True)
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        metadata = k8s.V1ObjectMeta(name="old", namespace="ns", annotations={})
+        executor.kube_client.read_namespaced_pod.return_value = k8s.V1Pod(
+            metadata=metadata,
+            spec=k8s.V1PodSpec(
+                containers=[
+                    k8s.V1Container(name="base", args=pod_generator.workload_to_command_args(uuid_workload))
+                ]
+            ),
+        )
+        mocker.patch.object(
+            executor, "_list_pods", autospec=True, return_value=[k8s.V1Pod(metadata=metadata)]
+        )
+
+        executor.revoke_task(ti=uuid_workload.ti)
+
+        executor.kube_client.read_namespaced_pod.assert_called_once_with(
+            name="old", namespace="ns", _request_timeout=(3, 9)
+        )
+        executor.kube_scheduler.patch_pod_revoked.assert_called_once_with(pod_name="old", namespace="ns")
+        executor.kube_scheduler.delete_pod.assert_called_once_with(pod_name="old", namespace="ns")
+
+    def test_list_pods_preserves_configured_request_options(self, mocker):
+        executor = KubernetesExecutor()
+        executor.kube_client = mocker.create_autospec(CoreV1Api, instance=True)
+        executor.kube_client.api_client = mocker.create_autospec(ApiClient, instance=True)
+        executor.kube_config.kube_client_request_args = {"_request_timeout": (3, 9)}
+        dynamic = mocker.patch(
+            "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.DynamicClient", autospec=True
+        ).return_value
+        dynamic.get.return_value.items = []
+
+        assert executor._list_pods({"label_selector": "airflow-worker=5"}) == []
+
+        assert dynamic.get.call_args.kwargs["_request_timeout"] == (3, 9)
+        assert dynamic.get.call_args.kwargs["label_selector"] == "airflow-worker=5"
+        assert "PartialObjectMetadataList" in dynamic.get.call_args.kwargs["header_params"]["Accept"]
+
+    def test_retrying_adoption_does_not_flush_already_running_uuid(self, uuid_workload, mocker):
+        executor = KubernetesExecutor()
+        ti = uuid_workload.ti.model_copy(update={"queued_by_job_id": 4})
+        executor.running.add(executor.get_task_key(ti))
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=[])
+        mocker.patch.object(executor, "_adopt_completed_pods", autospec=True)
+
+        assert executor.try_adopt_task_instances([ti]) == []
+
+    @pytest.mark.parametrize("annotated", [False, True])
+    def test_completed_pod_adoption_cleans_pod_without_task_event(self, uuid_workload, mocker, annotated):
+        executor = KubernetesExecutor()
+        executor.scheduler_job_id = "5"
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        executor.kube_config.delete_worker_pods = True
+        client = mocker.create_autospec(CoreV1Api, instance=True)
+        annotations = {"dag_id": "uuid_dag", "task_id": "task", "run_id": "run", "try_number": "1"}
+        if annotated:
+            annotations["task_instance_id"] = str(uuid_workload.ti.id)
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="done", namespace="ns", annotations=annotations, resource_version="1"
+            )
+        )
+        mocker.patch.object(executor, "_alive_other_scheduler_job_ids", autospec=True, return_value=set())
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=[pod])
+        session = mocker.create_autospec(Session, instance=True)
+
+        executor._adopt_completed_pods(client)
+        result = executor.completed[("ns", "done")]
+        executor._change_state(result, session=session)
+
+        assert result.key == (executor.get_task_key(uuid_workload.ti) if annotated else uuid_workload.ti.key)
+        executor.kube_scheduler.delete_pod.assert_called_once_with(pod_name="done", namespace="ns")
+        assert executor.event_buffer == {}
+        session.scalar.assert_not_called()
+        client.read_namespaced_pod.assert_not_called()
+
+    def test_revoke_task_discards_uuid_and_preserves_other_attempt(self, uuid_workload, mocker):
+        executor = KubernetesExecutor()
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        key = executor.get_task_key(uuid_workload.ti)
+        successor = TaskInstanceUuid(uuid4())
+        executor.running.update([key, successor])
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=[])
+
+        executor.revoke_task(ti=uuid_workload.ti)
+
+        assert executor.running == {successor}
+
+    @pytest.mark.parametrize("native", [False, True])
+    def test_executor_start_passes_selected_identity_mode_to_scheduler(self, mocker, monkeypatch, native):
+        monkeypatch.setattr(KubernetesExecutor, "supports_task_instance_uuid", native)
+        executor = KubernetesExecutor()
+        executor.job_id = 5
+        mocker.patch("multiprocessing.Manager", autospec=True)
+        mocker.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+        scheduler = mocker.patch(
+            "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler",
+            autospec=True,
+        )
+
+        executor.start()
+
+        assert scheduler.call_args.kwargs["supports_task_instance_uuid"] is native
+
+    @pytest.mark.parametrize("native", [False, True])
+    def test_scheduler_passes_selected_identity_mode_to_watcher(
+        self, mocker, native, kubernetes_scheduler_factory
+    ):
+        scheduler = kubernetes_scheduler_factory(supports_task_instance_uuid=native)
+        watcher = mocker.patch(
+            "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher",
+            autospec=True,
+        )
+
+        scheduler._make_kube_watcher("ns")
+
+        assert watcher.call_args.kwargs["supports_task_instance_uuid"] is native
+        watcher.return_value.start.assert_called_once_with()
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="ExecuteCallback requires Airflow 3.3+")
+class TestKubernetesExecutorCallbacks:
+    @pytest.fixture(autouse=True)
+    def _setup(self, mocker):
+        self.key = CallbackKey(id=CALLBACK_ID)
+        mocker.patch(
+            "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher",
+            autospec=True,
+        )
+        mocker.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+
+    @staticmethod
+    def _get_queued_callbacks(executor):
+        if AIRFLOW_V_3_4_PLUS:
+            return executor.executor_queues[WorkloadType.EXECUTE_CALLBACK]
+        return executor.queued_callbacks
+
+    @pytest.fixture
+    def executor(self, mocker):
+        executor = KubernetesExecutor()
+        executor.task_queue = Queue()
+        executor.scheduler_job_id = "5"
+        mocker.patch.object(executor, "_coordinator_extra", autospec=True, return_value=None)
+        return executor
+
+    @pytest.fixture
+    def started_executor(self):
+        executor = KubernetesExecutor()
+        executor.start()
+        yield executor
+        executor.end()
+
+    @pytest.fixture
+    def listed_callback_pod(self):
+        """A callback pod in the shape ``_list_pods`` returns: a dynamic-client item, not a ``V1Pod``."""
+        return ResourceInstance(
+            None,
+            {
+                "apiVersion": "v1",
+                "kind": "PodList",
+                "items": [
+                    {
+                        "metadata": {
+                            "name": "callback-pod",
+                            "namespace": "default",
+                            "annotations": {"callback_id": CALLBACK_ID},
+                            "resourceVersion": "42",
+                        }
+                    }
+                ],
+            },
+        ).items[0]
+
+    def test_supports_callbacks(self, executor):
+        assert executor.supports_callbacks is True
+
+    def test_process_workloads_submits_callback(self, executor, callback_workload):
+        executor.queue_workload(callback_workload, session=None)
+
+        assert self.key in self._get_queued_callbacks(executor)
+
+        executor._process_workloads([callback_workload])
+
+        job = executor.task_queue.get_nowait()
+        assert job.key == self.key
+        assert job.command == [callback_workload]
+        assert self.key not in self._get_queued_callbacks(executor)
+        assert self.key in executor.running
+        assert self.key not in executor.pod_launch_attempts
+        assert self.key not in executor.event_buffer
+
+    def test_process_workloads_submits_task_and_callback(self, executor, callback_workload, uuid_workload):
+        executor.queue_workload(uuid_workload, session=None)
+        executor.queue_workload(callback_workload, session=None)
+
+        executor._process_workloads([uuid_workload, callback_workload])
+
+        keys = [executor.task_queue.get_nowait().key for _ in range(2)]
+        task_key = executor.get_task_key(uuid_workload.ti) if executor.supports_task_instance_uuid else None
+
+        assert self.key in keys
+        assert len(keys) == 2
+        assert task_key is None or task_key in keys
+        assert task_key is None or task_key in executor.pod_launch_attempts
+
+    @pytest.mark.db_test
+    @pytest.mark.parametrize(
+        ("state", "expected", "pod_deleted"),
+        [
+            pytest.param(None, "success", True, id="pod-succeeded"),
+            pytest.param("success", "success", True, id="explicit-success"),
+            pytest.param("failed", "failed", False, id="failed"),
+        ],
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod",
+        autospec=True,
+    )
+    def test_change_state(self, mock_delete_pod, started_executor, state, expected, pod_deleted):
+        started_executor.running = {self.key}
+        results = KubernetesResults(
+            self.key, state and CallbackState(state), "pod_name", "default", "rv", None
+        )
+
+        started_executor._change_state(results)
+
+        assert started_executor.event_buffer[self.key][0] == CallbackState(expected)
+        assert self.key not in started_executor.running
+        assert mock_delete_pod.called is pod_deleted
+
+    @pytest.mark.db_test
+    def test_change_state_failed_callback_is_not_requeued(self, started_executor, mocker):
+        started_executor.pod_launch_failure_max_retries = -1
+        started_executor.running = {self.key}
+        details = {"container_reason": "ContainerCannotRun"}
+        results = KubernetesResults(self.key, CallbackState.FAILED, "pod_name", "default", "rv", details)
+
+        mock_put = mocker.patch.object(started_executor.task_queue, "put", autospec=True)
+        started_executor._change_state(results)
+
+        mock_put.assert_not_called()
+        assert started_executor.event_buffer[self.key][0] == CallbackState.FAILED
+
+    @pytest.mark.db_test
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.patch_pod_executor_done",
+        autospec=True,
+    )
+    def test_change_state_keeps_pod_when_not_deleting(self, mock_patch, started_executor):
+        started_executor.kube_config.delete_worker_pods = False
+        started_executor.running = {self.key}
+        results = KubernetesResults(self.key, CallbackState.SUCCESS, "pod_name", "default", "rv", None)
+
+        started_executor._change_state(results)
+
+        mock_patch.assert_called_once_with(mock.ANY, pod_name="pod_name", namespace="default")
+
+    def test_callback_pods_are_not_adopted(self, executor, listed_callback_pod, mocker):
+        kube_client = mocker.create_autospec(CoreV1Api, instance=True)
+
+        executor.adopt_launched_task(kube_client, listed_callback_pod, {})
+
+        kube_client.patch_namespaced_pod.assert_not_called()
+        assert not executor.running
+
+    @pytest.mark.db_test
+    def test_completed_callback_pods_are_reported_and_cleaned_up(self, executor, listed_callback_pod, mocker):
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=[listed_callback_pod])
+        mocker.patch.object(executor, "_alive_other_scheduler_job_ids", autospec=True, return_value=set())
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+
+        executor._adopt_completed_pods(mocker.create_autospec(CoreV1Api, instance=True))
+        result = executor.completed[("default", "callback-pod")]
+        executor._change_state(result)
+
+        assert result.key == self.key
+        assert executor.event_buffer[self.key][0] == CallbackState.SUCCESS
+        assert not executor.running
+        executor.kube_scheduler.delete_pod.assert_called_once_with(
+            pod_name="callback-pod", namespace="default"
+        )
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="ExecuteCallback requires Airflow 3.3+")
+class TestKubernetesCallbackPods:
+    @pytest.fixture
+    def key(self):
+        return CallbackKey(id=CALLBACK_ID)
+
+    @pytest.fixture
+    def kube_config(self):
+        # Attributes KubeConfig sets in __init__, with their defaults, are not on the class the spec reads.
+        return mock.MagicMock(
+            spec=KubeConfig, worker_pod_pending_fatal_container_state_reasons=[], kube_client_request_args={}
+        )
+
+    @pytest.mark.parametrize(
+        ("job_image", "config_image", "expected_image"),
+        [
+            pytest.param(None, None, "busybox", id="template-image"),
+            pytest.param(None, "configured-image", "configured-image", id="configured-image"),
+            pytest.param("coordinator-image", "configured-image", "coordinator-image", id="job-image"),
+        ],
+    )
+    def test_build_pod_request(
+        self,
+        kubernetes_scheduler_factory,
+        callback_workload,
+        key,
+        data_file,
+        job_image,
+        config_image,
+        expected_image,
+    ):
+        scheduler = kubernetes_scheduler_factory()
+        scheduler.kube_config.kube_image = config_image
+        template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
+        job = KubernetesJob(key, [callback_workload], None, template_file, job_image)
+
+        pod = scheduler._build_pod_request(job)
+
+        assert pod.metadata.annotations == {"callback_id": CALLBACK_ID}
+        assert pod.metadata.labels["airflow-workload-type"] == "callback"
+        assert pod.metadata.name.startswith("callback-")
+        assert pod.spec.containers[0].image == expected_image
+        assert pod.spec.containers[0].args == pod_generator.workload_to_command_args(callback_workload)
+
+    def test_process_watcher_task(self, kubernetes_scheduler_factory, key):
+        scheduler = kubernetes_scheduler_factory()
+        watch = KubernetesWatch("pod", "default", None, {"callback_id": CALLBACK_ID}, "1", None)
+
+        scheduler.process_watcher_task(watch)
+
+        result = scheduler.result_queue.get_nowait()
+        assert result.key == key
+        assert result.state is None
+
+    @pytest.mark.parametrize(
+        ("phase", "reason", "event_type", "deletion_timestamp"),
+        [
+            pytest.param("Failed", None, "MODIFIED", None, id="failed"),
+            pytest.param("Pending", "ProviderFailed", "MODIFIED", None, id="provider-failed"),
+            pytest.param("Running", None, "DELETED", datetime(2026, 1, 1), id="deleted-while-running"),
+        ],
+    )
+    def test_watcher_reports_failed_callback(
+        self, mocker, kube_config, phase, reason, event_type, deletion_timestamp
+    ):
+        watcher_queue = mocker.create_autospec(Queue, instance=True)
+        watcher = KubernetesJobWatcher("airflow", watcher_queue, "0", "123", kube_config)
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="callback-pod",
+                namespace="airflow",
+                annotations={"callback_id": CALLBACK_ID},
+                resource_version="1",
+                labels={},
+                deletion_timestamp=deletion_timestamp,
+            ),
+            status=k8s.V1PodStatus(phase=phase, reason=reason),
+        )
+        event = {"type": event_type, "object": pod, "raw_object": {}}
+
+        watcher.process_status("callback-pod", "airflow", phase, {"callback_id": CALLBACK_ID}, "1", event)
+
+        watch = watcher.watcher_queue.put.call_args.args[0]
+        assert watch.state == CallbackState.FAILED
+        assert watch.annotations == {"callback_id": CALLBACK_ID}
+
+    @pytest.mark.parametrize("phase", ["Succeeded", "Failed"])
+    def test_watcher_forwards_only_callback_annotations(self, mocker, kube_config, phase):
+        watcher = KubernetesJobWatcher("airflow", Queue(), "0", "123", kube_config)
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="callback-pod",
+                namespace="airflow",
+                annotations={"callback_id": CALLBACK_ID},
+                resource_version="1",
+                labels={},
+            ),
+            status=k8s.V1PodStatus(phase=phase),
+        )
+        mocker.patch.object(
+            watcher, "_pod_events", autospec=True, return_value=[{"type": "MODIFIED", "object": pod}]
+        )
+
+        watcher._run(mocker.create_autospec(CoreV1Api), "0", "123", watcher.kube_config)
+
+        assert watcher.watcher_queue.get_nowait().annotations == {"callback_id": CALLBACK_ID}

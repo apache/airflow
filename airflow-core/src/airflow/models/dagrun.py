@@ -22,7 +22,8 @@ import logging
 import os
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar, cast, overload
 from uuid import UUID
@@ -50,20 +51,32 @@ from sqlalchemy import (
     not_,
     or_,
     text,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.associationproxy import association_proxy
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.ext.mutable import MutableDict
-from sqlalchemy.orm import Mapped, declared_attr, joinedload, mapped_column, relationship, synonym, validates
+from sqlalchemy.orm import (
+    Mapped,
+    declared_attr,
+    joinedload,
+    mapped_column,
+    object_session,
+    relationship,
+    synonym,
+    validates,
+)
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.sql.expression import false, select
 from sqlalchemy.sql.functions import coalesce
 
 from airflow._shared.observability.metrics import stats
+from airflow._shared.observability.metrics.stats import build_dag_metric_tags
 from airflow._shared.observability.traces import (
+    DAGRUN_PARENT_TRACE_CONTEXT_KEY,
     TASK_SPAN_DETAIL_LEVEL_KEY,
     TRACE_SAMPLED_KEY,
     new_dagrun_trace_carrier,
@@ -77,12 +90,15 @@ from airflow.listeners.listener import get_listener_manager
 from airflow.models import Deadline, Log
 from airflow.models.backfill import Backfill
 from airflow.models.base import Base, StringID
-from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
-from airflow.models.taskinstance import TaskInstance as TI, clear_task_instances
-from airflow.models.taskinstancehistory import TaskInstanceHistory as TIH
+from airflow.models.dynamic_region import (
+    LOOP_DECISION_REASON_KEY,
+    SENTINEL_REGION_ID,
+    DynamicRegion,
+    public_region_filter,
+)
+from airflow.models.taskinstance import TaskInstance as TI, _add_and_prime_mapped_ti
 from airflow.models.tasklog import LogTemplate
-from airflow.models.taskmap import TaskMap
-from airflow.serialization.definitions.deadline import SerializedReferenceModels
+from airflow.sdk.definitions.context import CallbackMeta, CallbackSource  # noqa: SDK001
 from airflow.serialization.definitions.notset import NOTSET, ArgNotSet, is_arg_set
 from airflow.ti_deps.dep_context import DepContext
 from airflow.ti_deps.dependencies_states import SCHEDULEABLE_STATES
@@ -105,17 +121,21 @@ if TYPE_CHECKING:
     from typing import Literal, TypeAlias
 
     from pydantic import NonNegativeInt
-    from sqlalchemy.engine import ScalarResult
-    from sqlalchemy.orm import Session
-    from sqlalchemy.sql.elements import Case, ColumnElement
+    from sqlalchemy.engine import Row, ScalarResult
+    from sqlalchemy.orm import InstrumentedAttribute, Session
+    from sqlalchemy.sql.elements import ColumnElement
     from sqlalchemy.sql.selectable import Select
 
-    from airflow.api_fastapi.execution_api.datamodels.taskinstance import DagRun as DRDataModel
+    from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+        DagRun as DRDataModel,
+        TaskInstance as TIDataModel,
+    )
     from airflow.models.dag_version import DagVersion
-    from airflow.models.taskinstancekey import TaskInstanceKey
+    from airflow.models.task_coordinates import SchedulingTI
     from airflow.sdk import DAG as SDKDAG
     from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.serialization.definitions.mappedoperator import Operator
+    from airflow.serialization.definitions.taskgroup import SerializedLoopTaskGroup
     from airflow.timetables.base import Timetable
 
     CreatedTasks = TypeVar("CreatedTasks", Iterator["dict[str, Any]"], Iterator[TI])
@@ -130,14 +150,72 @@ log = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 
 
+class InvalidLoopDecision(ValueError):
+    """A gate cannot complete successfully with the available decision."""
+
+
+def validate_loop_decision(stop: bool | None, region_index: int, group: SerializedLoopTaskGroup) -> None:
+    """Raise :class:`InvalidLoopDecision` unless ``stop`` is valid for the gate of pass ``region_index``."""
+    at_limit = region_index >= group.max_iterations
+    if stop is None:
+        raise InvalidLoopDecision("Successful loop gate requires a decision")
+    if not stop and at_limit:
+        raise InvalidLoopDecision("Loop cannot continue beyond its iteration limit")
+    if not group.has_until and stop != at_limit:
+        raise InvalidLoopDecision("Fixed-count loop decision does not match its iteration limit")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class FinishedTI:
+    """
+    Immutable view of a task instance in a terminal state.
+
+    Keeps the dag_run rescan lightweight and fast: scheduling only reads these columns
+    off finished task instances, so a fully instrumented TaskInstance per row is
+    unnecessary. ``task`` is attached from the serialized dag rather than the row.
+
+    ``eq=False`` keeps identity equality and ``__hash__`` mirrors the key hash, the same as
+    a TaskInstance.
+
+    Anything needing a full TaskInstance must re-fetch it (see ``_ensure_type_task_instance``).
+    """
+
+    id: UUID
+    dag_id: str
+    run_id: str
+    task_id: str
+    region_id: UUID
+    region_index: int
+    dag_version_id: UUID | None
+    state: str | None
+    start_date: datetime | None
+    end_date: datetime | None
+    task: Operator | None = field(default=None, kw_only=True)
+
+    @property
+    def map_index(self) -> int:
+        """Mirror the ``TaskInstance.map_index`` synonym of ``region_index``."""
+        return self.region_index
+
+    def __hash__(self) -> int:
+        return hash((self.task_id, self.dag_id, self.run_id, self.region_index))
+
+
+# Get the necessary columns from the FinishedTI fields so that the class stays
+# the single source of truth. For any needed change, add or remove a field there.
+# Rows are unpacked into FinishedTI positionally, so the column fields must stay
+# first and in declaration order, with ``task`` last.
+FINISHED_TI_COLUMNS = tuple(getattr(TI, f.name) for f in fields(FinishedTI) if f.name != "task")
+
+
 class TISchedulingDecision(NamedTuple):
     """Type of return for DagRun.task_instance_scheduling_decisions."""
 
-    tis: list[TI]
+    tis: list[SchedulingTI]
     schedulable_tis: list[TI]
     changed_tis: bool
     unfinished_tis: list[TI]
-    finished_tis: list[TI]
+    finished_tis: list[SchedulingTI]
 
 
 def _default_run_after(ctx):
@@ -194,6 +272,39 @@ def trace_sampled_override(conf) -> bool | None:
     return None
 
 
+def parent_trace_context(conf) -> context.Context | None:
+    """
+    External parent trace context from the ``airflow/dagrun_parent_trace_context`` run conf key.
+
+    Lets a run be embedded in a trace owned by an external system (an upstream
+    orchestrator, event pipeline, CI job, another Airflow) instead of being a root
+    trace. The value is a W3C ``traceparent`` string, or a carrier dict carrying
+    ``traceparent`` (and optionally ``tracestate``); anything else -- including a
+    malformed traceparent -- is ignored so it can neither silently mis-parent the
+    run nor fail run creation. Returns an OpenTelemetry ``Context`` when a valid
+    parent is present, else None (root trace, the default).
+    """
+    if not conf:
+        return None
+    match conf.get(DAGRUN_PARENT_TRACE_CONTEXT_KEY):
+        case str() as traceparent:
+            carrier = {"traceparent": traceparent}
+        case {"traceparent": str()} as raw:
+            # Keep only str members: a non-str tracestate reaches TraceState.from_header
+            # unvalidated and raises TypeError, which would drop the otherwise-valid parent.
+            carrier = {k: raw[k] for k in ("traceparent", "tracestate") if isinstance(raw.get(k), str)}
+        case _:
+            return None
+    try:
+        ctx = TraceContextTextMapPropagator().extract(carrier)
+    except Exception:
+        # Never let a malformed conf value fail run creation; fall back to a root trace.
+        return None
+    if not trace.get_current_span(ctx).get_span_context().is_valid:
+        return None
+    return ctx
+
+
 class DagRun(Base, LoggingMixin):
     """
     Invocation instance of a DAG.
@@ -243,7 +354,7 @@ class DagRun(Base, LoggingMixin):
     # This is nullable because it's too costly to migrate dagruns created prior
     # to this column's addition (Airflow 3.2.0). If you want a reasonable
     # meaningful non-null value, use ``dr.created_at or dr.run_after``.
-    created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=True, default=timezone.utcnow)
+    created_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True, default=timezone.utcnow)
     updated_at: Mapped[datetime | None] = mapped_column(
         UtcDateTime, default=timezone.utcnow, onupdate=timezone.utcnow, nullable=True
     )
@@ -289,6 +400,7 @@ class DagRun(Base, LoggingMixin):
         UniqueConstraint("dag_id", "logical_date", name="dag_run_dag_id_logical_date_key"),
         Index("idx_dag_run_dag_id", dag_id),
         Index("idx_dag_run_run_after", run_after),
+        Index("idx_dag_run_dag_id_run_after", dag_id, run_after),
         Index("idx_dag_run_created_dag_version_id", created_dag_version_id),
         Index(
             "idx_dag_run_running_dags",
@@ -311,13 +423,13 @@ class DagRun(Base, LoggingMixin):
     task_instances = relationship(
         TI,
         back_populates="dag_run",
+        primaryjoin="and_(DagRun.dag_id == TaskInstance.dag_id, DagRun.run_id == TaskInstance.run_id, TaskInstance.working_set.is_(True))",
         cascade="save-update, merge, delete, delete-orphan",
+        passive_deletes=True,
     )
-    task_instances_histories = relationship(
-        TIH,
-        primaryjoin="and_(DagRun.dag_id == TaskInstanceHistory.dag_id, DagRun.run_id == TaskInstanceHistory.run_id)",
-        foreign_keys="TaskInstanceHistory.dag_id, TaskInstanceHistory.run_id",
-        order_by=TIH.dag_version_id,
+    historical_task_instances = relationship(
+        TI,
+        primaryjoin="and_(DagRun.dag_id == TaskInstance.dag_id, DagRun.run_id == TaskInstance.run_id, TaskInstance.working_set.is_(None))",
         viewonly=True,
     )
     dag_model = relationship(
@@ -351,6 +463,14 @@ class DagRun(Base, LoggingMixin):
     backfill_max_active_runs = association_proxy("backfill", "max_active_runs")
     max_active_runs = association_proxy("dag_model", "max_active_runs")
 
+    @property
+    def team_name(self) -> str | None:
+        """Name of the team owning this run's Dag, or ``None`` when it is not team-owned."""
+        # Gate before touching ``dag_model``: single-team deployments must not pay for the load.
+        if not airflow_conf.getboolean("core", "multi_team"):
+            return None
+        return self.dag_model.team_name if self.dag_model else None
+
     note = association_proxy("dag_run_note", "content", creator=_creator_note)
 
     DEFAULT_DAGRUNS_TO_EXAMINE = airflow_conf.getint(
@@ -359,10 +479,10 @@ class DagRun(Base, LoggingMixin):
         fallback=20,
     )
     _ti_dag_versions = association_proxy("task_instances", "dag_version")
-    _tih_dag_versions = association_proxy("task_instances_histories", "dag_version")
+    _historical_dag_versions = association_proxy("historical_task_instances", "dag_version")
 
     # Can be set by manual prefetch, such as attach_dag_versions_to_runs()
-    # as an alternative to traversing all TI/TIH ORM relationships. Maps version_id -> DagVersion.
+    # as an alternative to traversing all current and historical attempts. Maps version_id -> DagVersion.
     _prefetched_dag_version_ids: dict[UUID, DagVersion] | None = None
 
     def __init__(
@@ -425,6 +545,7 @@ class DagRun(Base, LoggingMixin):
             task_span_detail_level=self.conf.get(TASK_SPAN_DETAIL_LEVEL_KEY, None),
             attributes=dagrun_trace_attributes(self),  # these are for potential use by head sampler
             force_sampled=trace_sampled_override(self.conf),
+            parent_context=parent_trace_context(self.conf),
         )
 
         if not isinstance(partition_key, str | None):
@@ -477,22 +598,50 @@ class DagRun(Base, LoggingMixin):
             partition_date=self.partition_date,
         )
 
+    @classmethod
+    def fetch_dag_versions_for_runs(
+        cls, run_keys: Collection[tuple[str, str]], *, session: Session
+    ) -> dict[tuple[str, str], dict[UUID, DagVersion]]:
+        """Distinct DagVersions per (dag_id, run_id) across current and archived attempts, one query."""
+        from airflow.models.dag_version import DagVersion
+
+        if not run_keys:
+            return {}
+        # Distinct on the id only. DagVersion.version_data is JSON, which PostgreSQL cannot DISTINCT.
+        distinct_versions = (
+            select(TI.dag_id, TI.run_id, TI.dag_version_id)
+            .where(TI.dag_version_id.is_not(None), tuple_(TI.dag_id, TI.run_id).in_(list(run_keys)))
+            .distinct()
+            .subquery()
+        )
+        rows = session.execute(
+            select(distinct_versions.c.dag_id, distinct_versions.c.run_id, DagVersion)
+            .join(DagVersion, DagVersion.id == distinct_versions.c.dag_version_id)
+            .options(joinedload(DagVersion.bundle))
+            .execution_options(include_all_attempts=True)
+        ).all()
+        out: dict[tuple[str, str], dict[UUID, DagVersion]] = defaultdict(dict)
+        for dag_id, run_id, dv in rows:
+            out[(dag_id, run_id)][dv.id] = dv
+        return out
+
     @property
     def dag_versions(self) -> list[DagVersion]:
-        """Return the DAG versions associated with the TIs of this DagRun."""
-        # when the dag is in a versioned bundle, we keep the dag version fixed
-        if self.bundle_version:
-            return [self.created_dag_version] if self.created_dag_version is not None else []
-
+        """Return the Dag versions used by any attempt of this DagRun, current or archived."""
+        versions: Iterable[DagVersion | None]
         if self._prefetched_dag_version_ids is not None:
-            dag_version_objects = list(self._prefetched_dag_version_ids.values())
+            versions = self._prefetched_dag_version_ids.values()
+        elif (session := object_session(self)) is not None:
+            # One DISTINCT query; never loads task_instances / historical_task_instances.
+            versions = (
+                self.fetch_dag_versions_for_runs([(self.dag_id, self.run_id)], session=session)
+                .get((self.dag_id, self.run_id), {})
+                .values()
+            )
         else:
-            dag_version_objects = [
-                dv
-                for dv in dict.fromkeys(list(self._tih_dag_versions) + list(self._ti_dag_versions))
-                if dv is not None
-            ]
-        return sorted(dag_version_objects, key=lambda dv: dv.id)
+            # Transient run (e.g. built in memory in tests): use the in-memory relationships.
+            versions = dict.fromkeys(list(self._historical_dag_versions) + list(self._ti_dag_versions))
+        return sorted((dv for dv in versions if dv is not None), key=lambda dv: dv.id)
 
     @property
     def version_number(self) -> int | None:
@@ -510,7 +659,7 @@ class DagRun(Base, LoggingMixin):
 
     @duration.expression  # type: ignore[no-redef]
     @provide_session
-    def duration(cls, *, session: Session = NEW_SESSION) -> Case:
+    def duration(cls: type[DagRun], *, session: Session = NEW_SESSION) -> ColumnElement[Any]:
         dialect_name = get_dialect_name(session)
         if dialect_name == "mysql":
             return func.timestampdiff(text("SECOND"), cls.start_date, cls.end_date)
@@ -533,19 +682,41 @@ class DagRun(Base, LoggingMixin):
         select_stmt = (
             select(TI.dag_version_id)
             .where(TI.dag_id == self.dag_id, TI.dag_version_id == dag_version_id, TI.run_id == self.run_id)
-            .union(
-                select(TIH.dag_version_id).where(
-                    TIH.dag_id == self.dag_id, TIH.dag_version_id == dag_version_id, TIH.run_id == self.run_id
-                )
-            )
+            .limit(1)
+            .execution_options(include_all_attempts=True)
         )
         return session.scalar(select_stmt)
 
+    def dag_tags_for_stats(self) -> dict[str, str]:
+        """Convert dag tags to metric tags. Tags with ':' become key:value; others are standalone (empty value)."""
+        if not airflow_conf.getboolean("metrics", "dag_tags_in_metrics", fallback=False):
+            return {}
+        try:
+            # Lazy-loads dag_model.tags if not already loaded. The scheduler hot loop
+            # (get_running_dag_runs_to_examine) eager-loads these to avoid a per-DagRun query; other,
+            # low-frequency emission paths fall back to this lazy load. On a detached/expired DagRun
+            # the load raises — swallow it so metric tagging never breaks the caller.
+            if not self.dag_model or not self.dag_model.tags:
+                return {}
+            return build_dag_metric_tags(tag.name for tag in self.dag_model.tags)
+        except SQLAlchemyError:
+            return {}
+
     @property
     def stats_tags(self) -> dict[str, str]:
-        return prune_dict(
-            {"dag_id": self.dag_id, "run_type": self.run_type, "team_name": getattr(self, "_team_name", None)}
+        # prune_dict strips falsy values, so merge dag tags after it runs so standalone
+        # tags (empty value) are preserved for DogStatsD emission.
+        base = prune_dict(
+            {
+                "dag_id": self.dag_id,
+                # bare value so it serializes as e.g. "scheduled", not "dagruntype.scheduled"
+                "run_type": getattr(self.run_type, "value", self.run_type),
+                "team_name": getattr(self, "_team_name", None),
+            }
         )
+        dag_tags = self.dag_tags_for_stats()
+        # Built-in keys win on collision; dag tags fill in everything else.
+        return {**dag_tags, **base}
 
     def get_state(self):
         return self._state
@@ -641,6 +812,12 @@ class DagRun(Base, LoggingMixin):
         self.id = dr.id
         self.state = dr.state
 
+    def requeue(self, *, session: Session) -> None:
+        """Requeue the run, removing pending execution-start deadlines."""
+        if self.state != DagRunState.QUEUED:
+            Deadline.remove_pending_execution_started_deadlines(self.id, session=session)
+        self.state = DagRunState.QUEUED
+
     @classmethod
     @provide_session
     def active_runs_of_dags(
@@ -667,7 +844,9 @@ class DagRun(Base, LoggingMixin):
 
     @classmethod
     @retry_db_transaction
-    def get_running_dag_runs_to_examine(cls, session: Session) -> ScalarResult[DagRun]:
+    def get_running_dag_runs_to_examine(
+        cls, *, session: Session, eagerly_load_dag_tags: bool
+    ) -> ScalarResult[DagRun]:
         """
         Return the next DagRuns that the scheduler should attempt to schedule.
 
@@ -677,7 +856,6 @@ class DagRun(Base, LoggingMixin):
 
         :meta private:
         """
-        from airflow.models.backfill import BackfillDagRun
         from airflow.models.dag import DagModel
 
         query = (
@@ -685,18 +863,22 @@ class DagRun(Base, LoggingMixin):
             .with_hint(cls, "USE INDEX (idx_dag_run_running_dags)", dialect_name="mysql")
             .where(cls.state == DagRunState.RUNNING)
             .join(DagModel, DagModel.dag_id == cls.dag_id)
-            .join(BackfillDagRun, BackfillDagRun.dag_run_id == DagRun.id, isouter=True)
             .where(
                 DagModel.is_paused == false(),
                 DagModel.is_stale == false(),
             )
             .order_by(
-                nulls_first(cast("ColumnElement[Any]", BackfillDagRun.sort_ordinal), session=session),
                 nulls_first(cast("ColumnElement[Any]", cls.last_scheduling_decision), session=session),
                 cls.run_after,
             )
             .limit(cls.DEFAULT_DAGRUNS_TO_EXAMINE)
         )
+
+        # When dag tags are emitted as metric tags, eagerly load dag_model.tags so stats_tags does not
+        # fire a per-DagRun N+1 lazy load in the scheduler loop. The caller owns the feature decision;
+        # the scheduler passes its cached flag so the loop never reads conf.
+        if eagerly_load_dag_tags:
+            query = query.options(joinedload(cls.dag_model).selectinload(DagModel.tags))
 
         query = query.where(DagRun.run_after <= func.now())
 
@@ -875,6 +1057,30 @@ class DagRun(Base, LoggingMixin):
             return DagRunType(run_type).generate_run_id(suffix=run_after.isoformat())
         return DagRunType(run_type).generate_run_id(suffix=f"{run_after.isoformat()}_{get_random_string()}")
 
+    @overload
+    @staticmethod
+    def fetch_task_instances(
+        dag_id: str | None = ...,
+        run_id: str | None = ...,
+        task_ids: list[str] | None = ...,
+        state: TaskInstanceState | Iterable[TaskInstanceState | None] | None = ...,
+        *,
+        columns: None = None,
+        session: Session = ...,
+    ) -> list[TI]: ...
+
+    @overload
+    @staticmethod
+    def fetch_task_instances(
+        dag_id: str | None = ...,
+        run_id: str | None = ...,
+        task_ids: list[str] | None = ...,
+        state: TaskInstanceState | Iterable[TaskInstanceState | None] | None = ...,
+        *,
+        columns: Sequence[InstrumentedAttribute[Any]],
+        session: Session = ...,
+    ) -> Sequence[Row[Any]]: ...
+
     @staticmethod
     @provide_session
     def fetch_task_instances(
@@ -883,36 +1089,42 @@ class DagRun(Base, LoggingMixin):
         task_ids: list[str] | None = None,
         state: TaskInstanceState | Iterable[TaskInstanceState | None] | None = None,
         *,
+        columns: Sequence[InstrumentedAttribute[Any]] | None = None,
         session: Session = NEW_SESSION,
-    ) -> list[TI]:
-        """Return the task instances for this dag run."""
-        tis = (
-            select(TI)
-            .options(joinedload(TI.dag_run))
-            .where(
-                TI.dag_id == dag_id,
-                TI.run_id == run_id,
-            )
-            .order_by(TI.task_id, TI.map_index)
+    ) -> list[TI] | Sequence[Row[Any]]:
+        """
+        Return the task instances for this dag run.
+
+        If ``columns`` is provided then the result is plain rows with the
+        values of these columns, otherwise the result is ORM objects.
+        """
+        # The joined run comes back on every row. Its conf can be large, so it loads on first
+        # access instead of being decoded once per task instance.
+        stmt = (
+            (select(*columns) if columns else select(TI).options(joinedload(TI.dag_run).defer(DagRun.conf)))
+            .where(TI.dag_id == dag_id, TI.run_id == run_id)
+            .order_by(TI.task_id, TI.region_id, TI.region_index)
         )
 
         if state:
             if isinstance(state, str):
-                tis = tis.where(TI.state == state)
+                stmt = stmt.where(TI.state == state)
             else:
                 # this is required to deal with NULL values
                 if None in state:
                     if all(x is None for x in state):
-                        tis = tis.where(TI.state.is_(None))
+                        stmt = stmt.where(TI.state.is_(None))
                     else:
                         not_none_state = (s for s in state if s)
-                        tis = tis.where(or_(TI.state.in_(not_none_state), TI.state.is_(None)))
+                        stmt = stmt.where(or_(TI.state.in_(not_none_state), TI.state.is_(None)))
                 else:
-                    tis = tis.where(TI.state.in_(state))
+                    stmt = stmt.where(TI.state.in_(state))
 
         if task_ids is not None:
-            tis = tis.where(TI.task_id.in_(task_ids))
-        return list(session.scalars(tis).all())
+            stmt = stmt.where(TI.task_id.in_(task_ids))
+        if columns:
+            return session.execute(stmt).all()
+        return list(session.scalars(stmt).all())
 
     def _check_last_n_dagruns_failed(self, dag_id, max_consecutive_failed_dag_runs, session):
         """Check if last N dags failed."""
@@ -941,9 +1153,10 @@ class DagRun(Base, LoggingMixin):
             session.execute(
                 update(DagModel)
                 .where(or_(*filter_query))
-                .values(is_paused=True)
+                .values(is_paused=True, is_draining=False)
                 .execution_options(synchronize_session="fetch")
             )
+            stats.incr("dag.auto_paused", tags={"dag_id": self.dag_id})
             session.add(
                 Log(
                     event="paused",
@@ -983,12 +1196,14 @@ class DagRun(Base, LoggingMixin):
         task_id: str,
         *,
         map_index: int = -1,
+        region_id: UUID | None = None,
         session: Session = NEW_SESSION,
     ) -> TI | None:
         """
         Return the task instance specified by task_id for this dag run.
 
         :param task_id: the task id
+        :param region_id: the exact region; by default the task instance addressed by its public ``map_index``
         :param session: Sqlalchemy ORM Session
         """
         return DagRun.fetch_task_instance(
@@ -997,6 +1212,7 @@ class DagRun(Base, LoggingMixin):
             task_id=task_id,
             session=session,
             map_index=map_index,
+            region_id=region_id,
         )
 
     @staticmethod
@@ -1007,6 +1223,7 @@ class DagRun(Base, LoggingMixin):
         task_id: str,
         *,
         map_index: int = -1,
+        region_id: UUID | None = None,
         session: Session = NEW_SESSION,
     ) -> TI | None:
         """
@@ -1017,9 +1234,15 @@ class DagRun(Base, LoggingMixin):
         :param task_id: the task id
         :param session: Sqlalchemy ORM Session
         """
-        return session.scalars(
-            select(TI).filter_by(dag_id=dag_id, run_id=dag_run_id, task_id=task_id, map_index=map_index)
-        ).one_or_none()
+        query = select(TI).filter_by(
+            dag_id=dag_id, run_id=dag_run_id, task_id=task_id, region_index=map_index
+        )
+        query = query.where(
+            public_region_filter(TI, dag_ids=dag_id, run_ids=dag_run_id, task_ids=task_id)
+            if region_id is None
+            else TI.region_id == region_id
+        )
+        return session.scalars(query).one_or_none()
 
     def get_dag(self) -> SerializedDAG:
         """
@@ -1116,11 +1339,11 @@ class DagRun(Base, LoggingMixin):
         span_context = span.get_span_context()
 
         # Skip if the run was head-sampled out. Unlike the task spans, this guard is
-        # required (not just an optimization): the span below is forced to be a root span
-        # (context=context.Context()), so the configured sampler never sees the carrier's
-        # flag. A valid-but-unsampled carrier means head-sampled out; an invalid/empty
-        # carrier (legacy DagRun) recorded no decision, so it falls through and still
-        # emits — prior behavior we may want to reconsider.
+        # required (not just an optimization): the span below is started as a root span
+        # (or under an external parent) rather than under the carrier, so the configured
+        # sampler is not driven by the carrier's flag. A valid-but-unsampled carrier means
+        # head-sampled out; an invalid/empty carrier (legacy DagRun) recorded no decision,
+        # so it falls through and still emits — prior behavior we may want to reconsider.
         if span_context.is_valid and not span_context.trace_flags.sampled:
             return
 
@@ -1143,18 +1366,21 @@ class DagRun(Base, LoggingMixin):
             if self.partition_date:
                 attributes["airflow.dag_run.partition_date"] = self.partition_date.isoformat()
 
-            # TODO: make the empty parent context optional. Default should be to
-            #  nest the dag run span under the currently active parent span (by
-            #  omitting `context` here); only use the empty `context.Context()` to
-            #  force a root span when Airflow itself initiates the run (e.g. dag
-            #  triggered via API, scheduler, or backfill). Today this forces a
-            #  root span unconditionally.
-            #  Tracked at https://github.com/apache/airflow/issues/67210
+            # Root by default: an Airflow-initiated run owns its own trace, so we do not
+            # attach to whatever span is incidentally active in the scheduler. When the run
+            # opted into an external trace via airflow/dagrun_parent_trace_context, start under that
+            # parent so the run nests inside it. The carrier was already built riding the same
+            # external trace_id (both read the same conf), so the override_ids trace_id is a
+            # no-op here — only the span_id override takes effect and the parent link comes
+            # from parent_ctx. The emitted span's sampling then follows the external parent, so
+            # an unsampled external trace drops this dag_run span even when airflow/trace_sampled
+            # forced the head decision that the task/worker spans ride.
+            parent_ctx = parent_trace_context(self.conf)
             span = tracer.start_span(
                 name=f"dag_run.{self.dag_id}",
                 start_time=int((self.queued_at or self.start_date or timezone.utcnow()).timestamp() * 1e9),
                 attributes=attributes,
-                context=context.Context(),
+                context=parent_ctx or context.Context(),
             )
             status_code = StatusCode.OK if state == DagRunState.SUCCESS else StatusCode.ERROR
             span.set_status(status_code)
@@ -1245,9 +1471,10 @@ class DagRun(Base, LoggingMixin):
                 callback = self.produce_dag_callback(
                     dag=dag,
                     success=False,
-                    relevant_ti=ti_causing_failure,
+                    relevant_ti=self._ensure_type_task_instance(ti_causing_failure, session=session),
                     reason="task_failure",
                     execute=execute_callbacks,
+                    session=session,
                 )
 
             # Check if the max_consecutive_failed_dag_runs has been provided and not 0
@@ -1267,7 +1494,7 @@ class DagRun(Base, LoggingMixin):
             self.notify_dagrun_state_changed(msg="success")
 
             if dag.has_on_success_callback:
-                last_succeeded_ti: TI | None = max(
+                last_succeeded_ti: SchedulingTI | None = max(
                     (ti for ti in tis if ti.state == TaskInstanceState.SUCCESS),
                     key=lambda ti: ti.end_date or timezone.make_aware(datetime.min),
                     default=None,
@@ -1275,22 +1502,15 @@ class DagRun(Base, LoggingMixin):
                 callback = self.produce_dag_callback(
                     dag=dag,
                     success=True,
-                    relevant_ti=last_succeeded_ti,
+                    relevant_ti=self._ensure_type_task_instance(last_succeeded_ti, session=session),
                     reason="success",
                     execute=execute_callbacks,
+                    session=session,
                 )
 
             if dag.deadline:
                 # The dagrun has succeeded.  If there were any Deadlines for it which were not breached, they are no longer needed.
-                deadline_alerts = [
-                    DeadlineAlertModel.get_by_id(alert_id, session=session) for alert_id in dag.deadline
-                ]
-
-                if any(
-                    deadline_alert.reference_class in SerializedReferenceModels.TYPES.DAGRUN
-                    for deadline_alert in deadline_alerts
-                ):
-                    Deadline.prune_deadlines(session=session, conditions={DagRun.id: self.id})
+                Deadline.prune_deadlines(session=session, conditions={DagRun.id: self.id})
 
         # if *all tasks* are deadlocked, the run failed
         elif unfinished.should_schedule and not are_runnable_tasks:
@@ -1315,6 +1535,7 @@ class DagRun(Base, LoggingMixin):
                     relevant_ti=blocking_ti,
                     reason="all_tasks_deadlocked",
                     execute=execute_callbacks,
+                    session=session,
                 )
 
         # finally, if the leaves aren't done, the dag is still running
@@ -1326,7 +1547,8 @@ class DagRun(Base, LoggingMixin):
                 "DagRun Finished: dag_id=%s, logical_date=%s, run_id=%s, "
                 "run_start_date=%s, run_end_date=%s, run_duration=%s, "
                 "state=%s, run_type=%s, "
-                "data_interval_start=%s, data_interval_end=%s,"
+                "data_interval_start=%s, data_interval_end=%s, "
+                "partition_key=%s,"
             )
             self.log.info(
                 msg,
@@ -1344,6 +1566,7 @@ class DagRun(Base, LoggingMixin):
                 self.run_type,
                 self.data_interval_start,
                 self.data_interval_end,
+                self.partition_key,
             )
             session.flush()
             try:
@@ -1361,8 +1584,41 @@ class DagRun(Base, LoggingMixin):
 
     @provide_session
     def task_instance_scheduling_decisions(self, *, session: Session = NEW_SESSION) -> TISchedulingDecision:
-        tis = self.get_task_instances(session=session, state=State.task_states)
-        self.log.debug("number of tis tasks for %s: %s task(s)", self, len(tis))
+        # Fetch finished task instances as lightweight read-only rows and only the
+        # unfinished ones as full ORM objects. Scheduling only reads finished ones, so
+        # hydrating them is pure overhead.
+        #
+        # Check if there are any pending TI changes.
+        has_pending_ti_changes = any(
+            isinstance(obj, TI) and obj.dag_id == self.dag_id and obj.run_id == self.run_id
+            for obj in itertools.chain(session.new, session.dirty, session.deleted)
+        )
+        if has_pending_ti_changes:
+            # Flush here to avoid task instances ending up in the wrong list or in both,
+            # in case of a pending in-session state change.
+            # The airflow session maker sets autoflush=False (ref settings.configure_orm).
+            session.flush()
+        # Both queries restrict a partial Dag to the same subset, so no row outside it is
+        # mistaken for an orphan and marked REMOVED.
+        task_ids = DagRun._get_partial_task_ids(self.dag)
+        unfinished_tis = DagRun.fetch_task_instances(
+            dag_id=self.dag_id,
+            run_id=self.run_id,
+            task_ids=task_ids,
+            state=State.unfinished,
+            session=session,
+        )
+        finished_rows = DagRun.fetch_task_instances(
+            dag_id=self.dag_id,
+            run_id=self.run_id,
+            task_ids=task_ids,
+            state=State.finished,
+            columns=FINISHED_TI_COLUMNS,
+            session=session,
+        )
+        self.log.debug(
+            "number of tis tasks for %s: %s task(s)", self, len(unfinished_tis) + len(finished_rows)
+        )
 
         def _filter_tis_and_exclude_removed(dag: SerializedDAG, tis: list[TI]) -> Iterable[TI]:
             """Populate ``ti.task`` while excluding those missing one, marking them as REMOVED."""
@@ -1377,10 +1633,36 @@ class DagRun(Base, LoggingMixin):
                 else:
                     yield ti
 
-        tis = list(_filter_tis_and_exclude_removed(self.get_dag(), tis))
+        def _build_finished_tis(dag: SerializedDAG, rows) -> list[FinishedTI]:
+            """Attach the serialized task, dropping (and marking REMOVED) rows whose task is gone."""
+            finished: list[FinishedTI] = []
+            orphaned: set[str] = set()
+            for row in rows:
+                try:
+                    task = dag.get_task(row.task_id)
+                except TaskNotFound:
+                    if row.state != TaskInstanceState.REMOVED:
+                        orphaned.add(row.task_id)
+                    continue
+                finished.append(FinishedTI(*row, task=task))
+            if orphaned:
+                self.log.error("Failed to get task for finished tis %s. Marking them as removed.", orphaned)
+                session.execute(
+                    update(TI)
+                    .where(
+                        TI.dag_id == self.dag_id,
+                        TI.run_id == self.run_id,
+                        TI.task_id.in_(orphaned),
+                        TI.state != TaskInstanceState.REMOVED,
+                    )
+                    .values(state=TaskInstanceState.REMOVED)
+                )
+            return finished
 
-        unfinished_tis = [t for t in tis if t.state in State.unfinished]
-        finished_tis = [t for t in tis if t.state in State.finished]
+        dag = self.get_dag()
+        unfinished_tis = list(_filter_tis_and_exclude_removed(dag, unfinished_tis))
+        finished_tis: list[SchedulingTI] = list(_build_finished_tis(dag, finished_rows))
+
         if unfinished_tis:
             schedulable_tis = [ut for ut in unfinished_tis if ut.state in SCHEDULEABLE_STATES]
             self.log.debug("number of scheduleable tasks for %s: %s task(s)", self, len(schedulable_tis))
@@ -1401,6 +1683,7 @@ class DagRun(Base, LoggingMixin):
             schedulable_tis = []
             changed_tis = False
 
+        tis: list[SchedulingTI] = [*unfinished_tis, *finished_tis]
         return TISchedulingDecision(
             tis=tis,
             schedulable_tis=schedulable_tis,
@@ -1423,6 +1706,69 @@ class DagRun(Base, LoggingMixin):
         # we can't get all the state changes on SchedulerJob,
         # or LocalTaskJob, so we don't want to "falsely advertise" we notify about that
 
+    def _build_callback_last_ti(self, relevant_ti: TI, *, session: Session) -> TIDataModel | None:
+        """
+        Build a callback context's ``last_ti``, standing in a Dag version if the record has none.
+
+        ``session`` is required, not defaulted: ``settings.Session`` is a ``scoped_session``,
+        so acquiring one here would hand back the caller's own and then commit and close it.
+
+        Unlike ``_ensure_ti_has_dag_version_id`` in the scheduler, the stand-in is reported
+        but never written back: this path only describes a task instance to a callback, and
+        healing the row belongs to the paths that own it. The consequence is that a purge
+        which heals the row to the latest version first wins, and the run's own version is
+        then never reported here.
+        """
+        from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+            TaskInstance as TIDataModel,
+            task_instance_to_runtime,
+        )
+        from airflow.models.dag_version import DagVersion
+        from airflow.models.task_coordinates import TaskCoordinateResolver
+
+        coordinates = TaskCoordinateResolver.for_dag(self.dag, session)
+
+        if relevant_ti.dag_version_id is not None:
+            return task_instance_to_runtime(
+                relevant_ti, model=TIDataModel, map_index=coordinates.public_map_index(relevant_ti)
+            )
+
+        dag_version_id = self.created_dag_version_id
+        if dag_version_id is not None:
+            self.log.info(
+                "Task instance %s has no dag_version_id; reporting it under the run's version %s "
+                "in the Dag callback context.",
+                relevant_ti,
+                dag_version_id,
+            )
+        else:
+            latest_dag_version = DagVersion.get_latest_version(self.dag_id, session=session)
+            if latest_dag_version is None:
+                self.log.warning(
+                    "Task instance %s has no dag_version_id and Dag %s has no version to stand in; "
+                    "omitting last_ti from the Dag callback context.",
+                    relevant_ti,
+                    self.dag_id,
+                )
+                return None
+            dag_version_id = latest_dag_version.id
+            self.log.info(
+                "Task instance %s and its run both have no dag_version_id (pre-versioning records); "
+                "reporting it under the latest version %s in the Dag callback context.",
+                relevant_ti,
+                dag_version_id,
+            )
+        # The datamodel rejects a null version, so the stand-in has to be spliced in
+        # before validation rather than copied onto a validated model.
+        values = {
+            name: getattr(relevant_ti, name)
+            for name in TIDataModel.model_fields
+            if hasattr(relevant_ti, name)
+        }
+        values["dag_version_id"] = dag_version_id
+        values["map_index"] = coordinates.public_map_index(relevant_ti, dag_version_id=dag_version_id)
+        return TIDataModel.model_validate(values)
+
     def produce_dag_callback(
         self,
         dag: SerializedDAG,
@@ -1430,23 +1776,18 @@ class DagRun(Base, LoggingMixin):
         relevant_ti: TI | None = None,
         reason: str = "success",
         execute: bool = False,
+        *,
+        session: Session,
     ) -> DagCallbackRequest | None:
         """Create a callback request for the DAG, or execute the callbacks directly if instructed, and return None."""
-        # Historical task instances created before the dag_version table existed (migration
-        # 0047_3_0_0_add_dag_versioning) have dag_version_id=None. The TaskInstance datamodel used to
-        # build the callback context requires a non-null UUID, so passing such a TI as last_ti would
-        # raise a ValidationError and crash the scheduler. Drop last_ti in that case; the callback still
-        # fires with a minimal context (dag, run_id, reason).
-        if relevant_ti is not None and relevant_ti.dag_version_id is None:
-            self.log.warning(
-                "Task instance %s has no dag_version_id (pre-versioning record); "
-                "omitting last_ti from the dag callback context.",
-                relevant_ti,
-            )
-            relevant_ti = None
         if not execute:
             from airflow.models.dag_version import _resolve_version_data
 
+            last_ti = (
+                self._build_callback_last_ti(relevant_ti, session=session)
+                if relevant_ti is not None
+                else None
+            )
             # Only carry version_data for pinned runs so the callback initializes the bundle
             # against the same version the run used.
             version_data = _resolve_version_data(self.created_dag_version, self.bundle_version)
@@ -1459,7 +1800,7 @@ class DagRun(Base, LoggingMixin):
                 version_data=version_data,
                 context_from_server=DagRunContext(
                     dag_run=self,
-                    last_ti=relevant_ti,
+                    last_ti=last_ti,
                 ),
                 is_failure_callback=(not success),
                 msg=reason,
@@ -1469,22 +1810,25 @@ class DagRun(Base, LoggingMixin):
             success=success,
             relevant_ti=relevant_ti,
             reason=reason,
+            session=session,
         )
         return None
 
     def execute_dag_callbacks(
-        self, dag: SDKDAG, success: bool = True, relevant_ti: TI | None = None, reason: str = "success"
+        self,
+        dag: SDKDAG,
+        success: bool = True,
+        relevant_ti: TI | None = None,
+        reason: str = "success",
+        *,
+        session: Session,
     ):
         """Only needed for `dag.test` where `execute_callbacks=True` is passed to `update_state`."""
-        from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
-            TaskInstance as TIDataModel,
-            TIRunContext,
-        )
+        from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext
         from airflow.models.dag import DagModel
         from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 
-        if relevant_ti:
-            last_ti_model = TIDataModel.model_validate(relevant_ti, from_attributes=True)
+        if relevant_ti and (last_ti_model := self._build_callback_last_ti(relevant_ti, session=session)):
             task = dag.get_task(relevant_ti.task_id)
 
             runtime_ti = RuntimeTaskInstance.model_construct(
@@ -1507,6 +1851,7 @@ class DagRun(Base, LoggingMixin):
             }
 
         context["reason"] = reason
+        context["callback"] = CallbackMeta(source=CallbackSource.DAG)
 
         callbacks = dag.on_success_callback if success else dag.on_failure_callback
         if not callbacks:
@@ -1541,10 +1886,10 @@ class DagRun(Base, LoggingMixin):
     def _get_ready_tis(
         self,
         schedulable_tis: list[TI],
-        finished_tis: list[TI],
+        finished_tis: list[SchedulingTI],
         session: Session,
     ) -> tuple[list[TI], bool, bool]:
-        old_states: dict[TaskInstanceKey, Any] = {}
+        not_ready: list[tuple[TI, str | None]] = []
         ready_tis: list[TI] = []
         changed_tis = False
 
@@ -1564,10 +1909,7 @@ class DagRun(Base, LoggingMixin):
             """
             Try to expand the ti, if needed.
 
-            If the ti needs expansion, newly created task instances are
-            returned as well as the original ti.
-            The original ti is also modified in-place and assigned the
-            ``map_index`` of 0.
+            Expansion replaces the placeholder with newly created task instances.
 
             If the ti does not need expansion, either because the task is not
             mapped, or has already been expanded, *None* is returned.
@@ -1577,7 +1919,7 @@ class DagRun(Base, LoggingMixin):
             if TYPE_CHECKING:
                 assert ti.task
 
-            if ti.map_index >= 0:  # Already expanded, we're good.
+            if ti.region_index >= 0:  # Already expanded, we're good.
                 return None
 
             if is_mapped(ti.task):
@@ -1586,7 +1928,7 @@ class DagRun(Base, LoggingMixin):
                 # the db references.
                 ti.clear_db_references(session=session)
             try:
-                expanded_tis, _ = TaskMap.expand_mapped_task(ti.task, self.run_id, session=session)
+                expanded_tis, _ = ti.expand_mapped_task(session=session)
             except NotMapped:  # Not a mapped task, nothing needed.
                 return None
             if expanded_tis:
@@ -1595,14 +1937,24 @@ class DagRun(Base, LoggingMixin):
 
         # Check dependencies.
         expansion_happened = False
-        # Set of task ids for which was already done _revise_map_indexes_if_mapped
-        revised_map_index_task_ids: set[str] = set()
+        # (task id, region id) pairs for which _revise_map_indexes_if_mapped was already done
+        revised_expansion_keys: set[tuple[str, UUID]] = set()
+        now = timezone.utcnow()
         for schedulable in itertools.chain(schedulable_tis, additional_tis):
             if TYPE_CHECKING:
                 assert isinstance(schedulable.task, Operator)
             old_state = schedulable.state
+            if old_state == TaskInstanceState.UP_FOR_RETRY:
+                # Worker-reported retries arrive without one; storing it spares later passes the
+                # previous-attempt lookup.
+                if schedulable.retry_at is None:
+                    schedulable.retry_at = schedulable.next_retry_datetime()
+                # Not due yet, so no dependency of it can pass; _are_premature_tis still counts it
+                # as runnable when the run looks for a deadlock.
+                if schedulable.retry_at >= now:
+                    continue
             if not schedulable.are_dependencies_met(session=session, dep_context=dep_context):
-                old_states[schedulable.key] = old_state
+                not_ready.append((schedulable, old_state))
                 continue
             # If schedulable is not yet expanded, try doing it now. This is
             # called in two places: First and ideally in the mini scheduler at
@@ -1611,21 +1963,41 @@ class DagRun(Base, LoggingMixin):
             # expanded before executed. Also see _revise_map_indexes_if_mapped
             # docstring for additional information.
             new_tis = None
-            if schedulable.map_index < 0:
+            if schedulable.region_index < 0:
                 new_tis = _expand_mapped_task_if_needed(schedulable)
                 if new_tis is not None:
                     additional_tis.extend(new_tis)
                     expansion_happened = True
+                    # Expansion changes a mapped task's instance count, which invalidates the
+                    # trigger-rule upstream-count memo on this DepContext (a downstream evaluated
+                    # later in this same pass must see the post-expansion count).
+                    dep_context.invalidate_upstream_task_id_counts()
             if new_tis is None and schedulable.state in SCHEDULEABLE_STATES:
-                # It's enough to revise map index once per task id,
+                # It's enough to revise map index once per task and region,
                 # checking the map index for each mapped task significantly slows down scheduling
-                if schedulable.task.task_id not in revised_map_index_task_ids:
-                    ready_tis.extend(
-                        self._revise_map_indexes_if_mapped(
-                            schedulable.task, dag_version_id=schedulable.dag_version_id, session=session
-                        )
+                expansion_key = (schedulable.task.task_id, schedulable.region_id)
+                if expansion_key not in revised_expansion_keys:
+                    revised_tis, removed_indexes = self._revise_map_indexes_if_mapped(
+                        schedulable,
+                        session=session,
                     )
-                    revised_map_index_task_ids.add(schedulable.task.task_id)
+                    if removed_indexes:
+                        # Mirror the bulk UPDATE onto the frozen views, as the session does for ORM rows.
+                        for i, fti in enumerate(finished_tis):
+                            if (
+                                isinstance(fti, FinishedTI)
+                                and fti.task_id == schedulable.task_id
+                                and fti.region_id == schedulable.region_id
+                                and fti.region_index in removed_indexes
+                            ):
+                                finished_tis[i] = replace(fti, state=TaskInstanceState.REMOVED)
+                    ready_tis.extend(revised_tis)
+                    revised_expansion_keys.add(expansion_key)
+                    if revised_tis:
+                        # Revising a mapped task can add new instances, growing its instance count
+                        # the same way expansion does. Drop the upstream-count memo so a downstream
+                        # evaluated later in this pass recomputes it instead of reading a stale value.
+                        dep_context.invalidate_upstream_task_id_counts()
 
                 # _revise_map_indexes_if_mapped might mark the current task as REMOVED
                 # after calculating mapped task length, so we need to re-check
@@ -1633,18 +2005,31 @@ class DagRun(Base, LoggingMixin):
                 if schedulable.state in SCHEDULEABLE_STATES:
                     ready_tis.append(schedulable)
 
-        # Check if any ti changed state
-        tis_filter = TI.filter_for_tis(old_states)
-        if tis_filter is not None:
-            fresh_tis = session.scalars(select(TI).where(tis_filter)).all()
-            changed_tis = any(ti.state != old_states[ti.key] for ti in fresh_tis)
+        # The dependency checks change states through these objects (set_state merges and flushes), so a check
+        # that changes states with a bulk UPDATE must also update these objects.
+        changed_tis = any(ti.state != old_state for ti, old_state in not_ready)
 
         return ready_tis, changed_tis, expansion_happened
+
+    def _ensure_type_task_instance(self, ti: SchedulingTI | None, *, session: Session) -> TI | None:
+        """
+        Return ``ti`` as a full TaskInstance, re-fetching it by primary key when it is a view.
+
+        Full instances (and ``None``) pass through unchanged. Only the dag-callback path
+        needs the full row, and only when a dag_run reaches a terminal state, so the
+        re-fetch costs one query per finished dag_run rather than one per loop.
+
+        The lookup is by primary key: a public ``map_index`` lookup would miss a finished
+        instance that lives in an earlier loop iteration's region.
+        """
+        if ti is None or isinstance(ti, TI):
+            return ti
+        return session.get(TI, ti.id)
 
     def _are_premature_tis(
         self,
         unfinished_tis: Sequence[TI],
-        finished_tis: list[TI],
+        finished_tis: list[SchedulingTI],
         session: Session,
     ) -> tuple[bool, bool]:
         dep_context = DepContext(
@@ -1660,7 +2045,7 @@ class DagRun(Base, LoggingMixin):
             dep_context.have_changed_ti_states,
         )
 
-    def _emit_true_scheduling_delay_stats_for_finished_state(self, finished_tis: list[TI]) -> None:
+    def _emit_true_scheduling_delay_stats_for_finished_state(self, finished_tis: list[SchedulingTI]) -> None:
         """
         Emit the true scheduling delay stats.
 
@@ -1703,9 +2088,6 @@ class DagRun(Base, LoggingMixin):
             else:
                 true_delay = first_start_date - self.run_after
                 if true_delay.total_seconds() > 0:
-                    stats.timing(
-                        f"dagrun.{dag.dag_id}.first_task_scheduling_delay", true_delay, tags=self.stats_tags
-                    )
                     stats.timing("dagrun.first_task_scheduling_delay", true_delay, tags=self.stats_tags)
                 if self.queued_at is not None:
                     start_delay = first_start_date - self.queued_at
@@ -1731,6 +2113,95 @@ class DagRun(Base, LoggingMixin):
             tags={**self.stats_tags, "dag_id": self.dag_id},
         )
 
+    def reconcile_legacy_expansions(self, *, session: Session, dag_version_id: UUID | None = None) -> None:
+        """
+        Create the placeholder of a pre-region mapped expansion that a whole-task clear replaced.
+
+        Called where the replacement arises, once every pre-region row of the task has been archived.
+        """
+        from airflow.models.task_coordinates import TaskCoordinateResolver
+
+        pending = (
+            select(DynamicRegion)
+            .where(
+                DynamicRegion.dag_id == self.dag_id,
+                DynamicRegion.run_id == self.run_id,
+                DynamicRegion.parent_region_id.is_(None),
+                DynamicRegion.forked_from_region_id.is_(None),
+                ~select(TI.id)
+                .where(
+                    TI.working_set.is_(True),
+                    TI.dag_id == DynamicRegion.dag_id,
+                    TI.run_id == DynamicRegion.run_id,
+                    TI.region_id == DynamicRegion.id,
+                )
+                .exists(),
+                ~select(TI.id)
+                .where(
+                    TI.working_set.is_(True),
+                    TI.dag_id == DynamicRegion.dag_id,
+                    TI.run_id == DynamicRegion.run_id,
+                    TI.task_id == DynamicRegion.node_id,
+                    TI.region_id == SENTINEL_REGION_ID,
+                )
+                .exists(),
+                select(TI.id)
+                .where(
+                    TI.working_set.is_(None),
+                    TI.dag_id == DynamicRegion.dag_id,
+                    TI.run_id == DynamicRegion.run_id,
+                    TI.task_id == DynamicRegion.node_id,
+                    TI.region_id == SENTINEL_REGION_ID,
+                    TI.archived_reason == "superseded",
+                )
+                .exists(),
+            )
+            .execution_options(include_all_attempts=True)
+        )
+        regions = session.scalars(pending).all()
+        if not regions:
+            return
+        lock_dag_runs(session, [(self.dag_id, self.run_id)])
+        version_id = dag_version_id or self.created_dag_version_id
+        if version_id is None:
+            return
+        dag = TaskCoordinateResolver.for_dag(self.dag, session).get_dag(version_id)
+        if dag is None:
+            return
+        if self.dag is None:
+            self.dag = dag
+        live = list(
+            session.scalars(
+                select(TI)
+                .where(
+                    TI.working_set.is_(True),
+                    TI.dag_id == self.dag_id,
+                    TI.run_id == self.run_id,
+                    or_(
+                        TI.region_id.in_([region.id for region in regions]),
+                        and_(
+                            TI.region_id == SENTINEL_REGION_ID,
+                            TI.task_id.in_([region.node_id for region in regions]),
+                        ),
+                    ),
+                )
+                .execution_options(populate_existing=True)
+            ).all()
+        )
+        occupied_regions = {ti.region_id for ti in live}
+        archiving_tasks = {ti.task_id for ti in live if ti.region_id == SENTINEL_REGION_ID}
+        for region in regions:
+            if region.id in occupied_regions or region.node_id in archiving_tasks:
+                continue
+            if not dag.has_task(region.node_id):
+                continue
+            task = dag.get_task(region.node_id)
+            if not task.get_needs_expansion():
+                continue
+            ti = TI(task, run_id=self.run_id, dag_version_id=version_id, region_id=region.id)
+            _add_and_prime_mapped_ti(ti, task, self, session=session)
+        session.flush()
+
     @provide_session
     def verify_integrity(self, *, session: Session = NEW_SESSION, dag_version_id: UUID) -> None:
         """
@@ -1748,6 +2219,8 @@ class DagRun(Base, LoggingMixin):
         hook_is_noop: Literal[True, False] = getattr(task_instance_mutation_hook, "is_noop", False)
 
         dag = self.get_dag()
+        if dag.has_dynamic_nodes:
+            self.reconcile_legacy_expansions(session=session, dag_version_id=dag_version_id)
         task_ids = self._check_for_removed_or_restored_tasks(
             dag, task_instance_mutation_hook, session=session
         )
@@ -1769,12 +2242,108 @@ class DagRun(Base, LoggingMixin):
         )
 
         # Create the missing tasks, including mapped tasks
-        tis_to_create = self._create_tasks(
-            (task for task in dag.task_dict.values() if task_filter(task)),
-            task_creator,
-            session=session,
+        missing_tasks = [task for task in dag.task_dict.values() if task_filter(task)]
+        tis_to_create = list(
+            self._create_initial_tasks(
+                missing_tasks,
+                task_creator,
+                session=session,
+            )
         )
         self._create_task_instances(self.dag_id, tis_to_create, created_counts, hook_is_noop, session=session)
+        empty_literal_tasks = [
+            task.task_id
+            for task in missing_tasks
+            if not task.upstream_task_ids
+            and not task.depends_on_past
+            and not task.wait_for_downstream
+            and self._get_literal_expansion_count(task) == 0
+        ]
+        if empty_literal_tasks:
+            session.execute(
+                update(TI)
+                .where(
+                    TI.working_set.is_(True),
+                    TI.dag_id == self.dag_id,
+                    TI.run_id == self.run_id,
+                    TI.task_id.in_(empty_literal_tasks),
+                    TI.region_index == -1,
+                )
+                .values(state=TaskInstanceState.SKIPPED)
+                .execution_options(synchronize_session=False)
+            )
+
+    @staticmethod
+    def _get_literal_expansion_count(task: Operator) -> int | None:
+        """Return how many instances a task whose inputs are all literals expands to, else None."""
+        from airflow.models.expandinput import NotFullyPopulated
+
+        try:
+            return task.get_parse_time_mapped_ti_count()
+        except (NotMapped, NotFullyPopulated):
+            return None
+
+    def _return_unmapped_instance_to_sentinel(self, ti: TI, *, session: Session) -> bool:
+        """
+        Undo the placement of an unfinished instance whose task is no longer mapped.
+
+        A mapped task's placeholder lives in the task's own region. When a later Dag version stops mapping the
+        task, nothing else would move the placeholder back, and a plain task is looked up in the sentinel region.
+        When the task was already expanded, its lowest unfinished slot takes the sentinel slot as the plain
+        instance, provided no slot of that region has finished; the other slots are removed.
+        Returns whether the instance was marked removed.
+
+        A mapped task only turns plain mid-run when the run's definition is replaced: an unversioned bundle
+        was reparsed, or a clear re-pinned the run to the latest version. Runs pinned to a versioned bundle
+        never reach this.
+        """
+        if ti.region_id == SENTINEL_REGION_ID or (
+            ti.state is not None
+            and ti.state not in State.unfinished
+            and ti.state != TaskInstanceState.REMOVED
+        ):
+            return False
+        region = session.get(DynamicRegion, ti.region_id)
+        if region is None or region.node_id != ti.task_id or region.parent_region_id is not None:
+            return False
+        sentinel_slot_taken = session.scalar(
+            select(TI.id)
+            .where(
+                TI.dag_id == ti.dag_id,
+                TI.run_id == ti.run_id,
+                TI.task_id == ti.task_id,
+                TI.region_id == SENTINEL_REGION_ID,
+                TI.region_index == -1,
+                TI.working_set.is_(True),
+            )
+            .limit(1)
+        )
+        if sentinel_slot_taken is not None or (
+            ti.region_index >= 0 and not self._is_first_slot_of_untouched_region(ti, session=session)
+        ):
+            ti.state = TaskInstanceState.REMOVED
+            return True
+        ti.region_id = SENTINEL_REGION_ID
+        ti.region_index = -1
+        return False
+
+    @staticmethod
+    def _is_first_slot_of_untouched_region(ti: TI, *, session: Session) -> bool:
+        """Return whether ti is the lowest unfinished slot of a region none of whose slots has finished."""
+        if ti.state == TaskInstanceState.REMOVED:
+            return False
+        slots = session.execute(
+            select(TI.region_index, TI.state).where(
+                TI.dag_id == ti.dag_id,
+                TI.run_id == ti.run_id,
+                TI.task_id == ti.task_id,
+                TI.region_id == ti.region_id,
+                TI.working_set.is_(True),
+            )
+        ).all()
+        if any(state not in State.unfinished and state != TaskInstanceState.REMOVED for _, state in slots):
+            return False
+        return ti.region_index == min(index for index, state in slots if state in State.unfinished)
 
     def _check_for_removed_or_restored_tasks(
         self, dag: SerializedDAG, ti_mutation_hook, *, session: Session
@@ -1790,9 +2359,12 @@ class DagRun(Base, LoggingMixin):
 
         """
         from airflow.models.expandinput import NotFullyPopulated
+        from airflow.models.task_coordinates import TaskCoordinateResolver
         from airflow.serialization.definitions.mappedoperator import get_mapped_ti_count
 
         tis = self.get_task_instances(session=session)
+        expanded_task_ids = {ti.task_id for ti in tis if ti.region_index >= 0}
+        coordinates = TaskCoordinateResolver.for_dag(dag, session)
 
         # check for removed or restored tasks
         task_ids = set()
@@ -1801,15 +2373,6 @@ class DagRun(Base, LoggingMixin):
             task_ids.add(ti.task_id)
             try:
                 task = dag.get_task(ti.task_id)
-
-                should_restore_task = (task is not None) and ti.state == TaskInstanceState.REMOVED
-                if should_restore_task:
-                    self.log.info("Restoring task '%s' which was previously removed from DAG '%s'", ti, dag)
-                    stats.incr(
-                        "task_restored_to_dag",
-                        tags={**self.stats_tags, "dag_id": dag.dag_id},
-                    )
-                    ti.state = None
             except AirflowException:
                 if ti.state == TaskInstanceState.REMOVED:
                     pass  # ti has already been removed, just ignore it
@@ -1822,42 +2385,60 @@ class DagRun(Base, LoggingMixin):
                     ti.state = TaskInstanceState.REMOVED
                 continue
 
+            ti.task = task
             try:
                 num_mapped_tis = task.get_parse_time_mapped_ti_count()
             except NotMapped:
-                continue
+                if self._return_unmapped_instance_to_sentinel(ti, session=session):
+                    continue
             except NotFullyPopulated:
                 # What if it is _now_ dynamically mapped, but wasn't before?
                 try:
-                    total_length = get_mapped_ti_count(task, self.run_id, session=session)
+                    total_length = get_mapped_ti_count(
+                        task,
+                        self.run_id,
+                        session=session,
+                        producer_contexts=coordinates.producer_contexts(ti),
+                    )
                 except NotFullyPopulated:
-                    # Not all upstreams finished, so we can't tell what should be here. Remove everything.
-                    if ti.map_index >= 0:
+                    # Not all upstreams finished, so the count isn't known yet. Keep the expanded
+                    # instances and restore removed ones below; _revise_map_indexes_if_mapped trims
+                    # or extends them once the upstreams finish, but never restores a removed index.
+                    pass
+                else:
+                    # Upstreams finished, check there aren't any extras
+                    if ti.region_index >= total_length:
                         self.log.debug(
-                            "Removing the unmapped TI '%s' as the mapping can't be resolved yet", ti
+                            "Removing task '%s' as the map_index is longer than the resolved mapping list (%d)",
+                            ti,
+                            total_length,
                         )
                         ti.state = TaskInstanceState.REMOVED
-                    continue
-                # Upstreams finished, check there aren't any extras
-                if ti.map_index >= total_length:
-                    self.log.debug(
-                        "Removing task '%s' as the map_index is longer than the resolved mapping list (%d)",
-                        ti,
-                        total_length,
-                    )
-                    ti.state = TaskInstanceState.REMOVED
+                        continue
             else:
                 # Check if the number of mapped literals has changed, and we need to mark this TI as removed.
-                if ti.map_index >= num_mapped_tis:
+                if ti.region_index >= num_mapped_tis:
                     self.log.debug(
                         "Removing task '%s' as the map_index is longer than the literal mapping list (%s)",
                         ti,
                         num_mapped_tis,
                     )
                     ti.state = TaskInstanceState.REMOVED
-                elif ti.map_index < 0:
+                    continue
+                # A sole unmapped instance must remain available for scheduler expansion.
+                if ti.region_index < 0 and ti.task_id in expanded_task_ids:
                     self.log.debug("Removing the unmapped TI '%s' as the mapping can now be performed", ti)
                     ti.state = TaskInstanceState.REMOVED
+                    continue
+
+            if ti.state == TaskInstanceState.REMOVED:
+                self.log.info("Restoring task '%s' which was previously removed from DAG '%s'", ti, dag)
+                stats.incr(
+                    "task_restored_to_dag",
+                    tags={**self.stats_tags, "dag_id": dag.dag_id},
+                )
+                restored = ti.prepare_db_for_next_try(session) if ti.try_number > 0 else ti
+                restored.state = None
 
         return task_ids
 
@@ -1868,7 +2449,7 @@ class DagRun(Base, LoggingMixin):
         ti_mutation_hook: Callable,
         hook_is_noop: Literal[True],
         dag_version_id: UUID,
-    ) -> Callable[[Operator, Iterable[int]], Iterator[dict[str, Any]]]: ...
+    ) -> Callable[[Operator, Iterable[int], UUID], Iterator[dict[str, Any]]]: ...
 
     @overload
     def _get_task_creator(
@@ -1877,7 +2458,7 @@ class DagRun(Base, LoggingMixin):
         ti_mutation_hook: Callable,
         hook_is_noop: Literal[False],
         dag_version_id: UUID,
-    ) -> Callable[[Operator, Iterable[int]], Iterator[TI]]: ...
+    ) -> Callable[[Operator, Iterable[int], UUID], Iterator[TI]]: ...
 
     def _get_task_creator(
         self,
@@ -1885,7 +2466,7 @@ class DagRun(Base, LoggingMixin):
         ti_mutation_hook: Callable,
         hook_is_noop: Literal[True, False],
         dag_version_id: UUID,
-    ) -> Callable[[Operator, Iterable[int]], Iterator[dict[str, Any]] | Iterator[TI]]:
+    ) -> Callable[[Operator, Iterable[int], UUID], Iterator[dict[str, Any]] | Iterator[TI]]:
         """
         Get the task creator function.
 
@@ -1898,13 +2479,16 @@ class DagRun(Base, LoggingMixin):
         """
         if hook_is_noop:
 
-            def create_ti_mapping(task: Operator, indexes: Iterable[int]) -> Iterator[dict[str, Any]]:
+            def create_ti_mapping(
+                task: Operator, indexes: Iterable[int], region_id: UUID
+            ) -> Iterator[dict[str, Any]]:
                 created_counts[task.task_type] += 1
-                for map_index in indexes:
+                for region_index in indexes:
                     yield TI.insert_mapping(
                         self.run_id,
                         task,
-                        map_index=map_index,
+                        region_index=region_index,
+                        region_id=region_id,
                         dag_version_id=dag_version_id,
                         dag_run=self,
                     )
@@ -1913,9 +2497,15 @@ class DagRun(Base, LoggingMixin):
 
         else:
 
-            def create_ti(task: Operator, indexes: Iterable[int]) -> Iterator[TI]:
-                for map_index in indexes:
-                    ti = TI(task, run_id=self.run_id, map_index=map_index, dag_version_id=dag_version_id)
+            def create_ti(task: Operator, indexes: Iterable[int], region_id: UUID) -> Iterator[TI]:
+                for region_index in indexes:
+                    ti = TI(
+                        task,
+                        run_id=self.run_id,
+                        region_index=region_index,
+                        region_id=region_id,
+                        dag_version_id=dag_version_id,
+                    )
                     ti_mutation_hook(ti, dag_run=self)
                     if ti.operator:
                         created_counts[ti.operator] += 1
@@ -1924,45 +2514,182 @@ class DagRun(Base, LoggingMixin):
             creator = create_ti
         return creator
 
-    def _create_tasks(
+    def complete_loop_gate(
+        self,
+        gate: TI,
+        group: SerializedLoopTaskGroup,
+        state: TaskInstanceState,
+        *,
+        stop: bool | None,
+        reason: str | None,
+        session: Session,
+    ) -> None:
+        """
+        Apply a gate's decision and record its reason while the caller holds the DagRun and TI locks.
+
+        A gate whose loop already has a later pass changes nothing, and its reason is not recorded.
+        """
+        # A module-level import of airflow.models.xcom is circular when this module is imported first.
+        from airflow.models.xcom import XComModel
+        from airflow.settings import task_instance_mutation_hook
+
+        if gate.dag_version_id is None:
+            raise InvalidLoopDecision("Loop gate requires a pinned DAG version")
+        if gate.has_later_loop_pass(group, session=session):
+            return
+        if state == TaskInstanceState.SUCCESS:
+            validate_loop_decision(stop, gate.region_index, group)
+        if reason:
+            XComModel.set_for_attempt(
+                task_instance_id=gate.id,
+                key=LOOP_DECISION_REASON_KEY,
+                value=reason,
+                serialize=False,
+                session=session,
+            )
+        if state != TaskInstanceState.SUCCESS or stop:
+            return
+        created_counts: dict[str, int] = defaultdict(int)
+        hook_is_noop: Literal[True, False] = getattr(task_instance_mutation_hook, "is_noop", False)
+        creator = self._get_task_creator(
+            created_counts, task_instance_mutation_hook, hook_is_noop, gate.dag_version_id
+        )
+        tasks = list(
+            self._create_tasks(
+                group.iter_tasks(),
+                creator,
+                session=session,
+                parent_region=(gate.get_loop_successor_region_id(session=session), gate.region_index + 1),
+            )
+        )
+        self._create_task_instances(
+            self.dag_id, tasks, created_counts, hook_is_noop, session=session, propagate_errors=True
+        )
+
+    def _create_initial_tasks(
         self,
         tasks: Iterable[Operator],
-        task_creator: Callable[[Operator, Iterable[int]], CreatedTasks],
+        task_creator: Callable[[Operator, Iterable[int], UUID], CreatedTasks],
         *,
         session: Session,
     ) -> CreatedTasks:
+        from airflow.models.task_coordinates import enclosing_loop
+
+        ordinary_tasks = []
+        loop_tasks = defaultdict(list)
+        loops = {}
+        for task in tasks:
+            if loop := enclosing_loop(task):
+                loops[loop.group_id] = loop
+                loop_tasks[loop.group_id].append(task)
+            else:
+                ordinary_tasks.append(task)
+        yield from self._create_tasks(ordinary_tasks, task_creator, session=session, expand_literals=True)
+        regions = (
+            {
+                region.id: region
+                for region in session.scalars(
+                    select(DynamicRegion).where(
+                        DynamicRegion.dag_id == self.dag_id, DynamicRegion.run_id == self.run_id
+                    )
+                )
+            }
+            if loop_tasks
+            else {}
+        )
+        for group_id, members in loop_tasks.items():
+            coordinates = (
+                session.execute(
+                    select(TI.region_id, TI.region_index).where(
+                        TI.working_set.is_(True),
+                        TI.dag_id == self.dag_id,
+                        TI.run_id == self.run_id,
+                        TI.task_id == loops[group_id].gate_task_id,
+                    )
+                )
+                .tuples()
+                .all()
+            )
+            if not coordinates:
+                if session.scalar(
+                    select(DynamicRegion.id)
+                    .where(
+                        DynamicRegion.dag_id == self.dag_id,
+                        DynamicRegion.run_id == self.run_id,
+                        DynamicRegion.node_id == group_id,
+                    )
+                    .limit(1)
+                ):
+                    log.warning(
+                        "skipping loop that has regions but no live gate",
+                        dag_id=self.dag_id,
+                        run_id=self.run_id,
+                        loop=group_id,
+                    )
+                    continue
+                region = DynamicRegion.get_or_create(
+                    dag_id=self.dag_id, run_id=self.run_id, node_id=loops[group_id].node_id, session=session
+                )
+                # Iterations count from one; a mapped expansion's slots still count from zero.
+                coordinates = [(region.id, 1)]
+            for region_id, region_index in coordinates:
+                if DynamicRegion.is_coordinate_superseded(region_id, region_index, regions):
+                    continue
+                yield from self._create_tasks(
+                    members,
+                    task_creator,
+                    session=session,
+                    parent_region=(region_id, region_index),
+                    expand_literals=True,
+                )
+
+    def _create_tasks(
+        self,
+        tasks: Iterable[Operator],
+        task_creator: Callable[[Operator, Iterable[int], UUID], CreatedTasks],
+        *,
+        session: Session,
+        parent_region: tuple[UUID, int] | None = None,
+        expand_literals: bool = False,
+    ) -> CreatedTasks:
         """
-        Create missing tasks -- and expand any MappedOperator that _only_ have literals as input.
+        Create ordinary tasks and a region-owned placeholder for each mapped task.
 
         :param tasks: Tasks to create jobs for in the DAG run
         :param task_creator: Function to create task instances
+        :param expand_literals: Create the slots of a task whose inputs are all literals right away,
+            so its placeholder is never expanded one task at a time.
         """
-        from airflow.models.expandinput import NotFullyPopulated
-        from airflow.serialization.definitions.mappedoperator import get_mapped_ti_count
-
-        map_indexes: Iterable[int]
+        tasks = list(tasks)
+        regions = DynamicRegion.get_or_create_many(
+            dag_id=self.dag_id,
+            run_id=self.run_id,
+            node_ids=[task.task_id for task in tasks if task.get_needs_expansion()],
+            parent_region_id=parent_region[0] if parent_region else None,
+            parent_region_index=parent_region[1] if parent_region else None,
+            session=session,
+        )
         for task in tasks:
-            try:
-                count = get_mapped_ti_count(task, self.run_id, session=session)
-            except (NotMapped, NotFullyPopulated):
-                map_indexes = (-1,)
+            indexes: Iterable[int]
+            if task.task_id in regions:
+                region_id, indexes = regions[task.task_id].id, (-1,)
+                if expand_literals and (count := self._get_literal_expansion_count(task)):
+                    indexes = range(count)
+            elif parent_region:
+                region_id, indexes = parent_region[0], (parent_region[1],)
             else:
-                if count:
-                    map_indexes = range(count)
-                else:
-                    # Make sure to always create at least one ti; this will be
-                    # marked as REMOVED later at runtime.
-                    map_indexes = (-1,)
-            yield from task_creator(task, map_indexes)
+                region_id, indexes = SENTINEL_REGION_ID, (-1,)
+            yield from task_creator(task, indexes, region_id)
 
     def _create_task_instances(
         self,
         dag_id: str,
-        tasks: Iterator[dict[str, Any]] | Iterator[TI],
+        tasks: Iterable[dict[str, Any]] | Iterable[TI],
         created_counts: dict[str, int],
         hook_is_noop: bool,
         *,
         session: Session,
+        propagate_errors: bool = False,
     ) -> None:
         """
         Create the necessary task instances from the given tasks.
@@ -1992,6 +2719,8 @@ class DagRun(Base, LoggingMixin):
                 )
             session.flush()
         except (IntegrityError, StaleDataError) as exc:
+            if propagate_errors:
+                raise
             self.log.info(
                 "Hit %s while creating the TIs for %s- %s",
                 type(exc).__name__,
@@ -2006,8 +2735,11 @@ class DagRun(Base, LoggingMixin):
             session.rollback()
 
     def _revise_map_indexes_if_mapped(
-        self, task: Operator, *, dag_version_id: UUID | None, session: Session
-    ) -> Iterator[TI]:
+        self,
+        ti: TI,
+        *,
+        session: Session,
+    ) -> tuple[list[TI], set[int]]:
         """
         Check if task increased or reduced in length and handle appropriately.
 
@@ -2017,21 +2749,34 @@ class DagRun(Base, LoggingMixin):
         for more details.
         """
         from airflow.models.expandinput import NotFullyPopulated
+        from airflow.models.task_coordinates import TaskCoordinateResolver
         from airflow.serialization.definitions.mappedoperator import get_mapped_ti_count
-        from airflow.settings import task_instance_mutation_hook
 
+        task = ti.task
+        if task is None:
+            raise ValueError(f"Task definition is required to revise {ti}")
+        if not task.get_needs_expansion():
+            return [], set()
+        region_id = ti.region_id
+        dag_version_id = ti.dag_version_id
         try:
-            total_length = get_mapped_ti_count(task, self.run_id, session=session)
+            total_length = get_mapped_ti_count(
+                task,
+                self.run_id,
+                session=session,
+                producer_contexts=TaskCoordinateResolver.for_dag(self.dag, session).producer_contexts(ti),
+            )
         except NotMapped:
-            return  # Not a mapped task, don't need to do anything.
+            return [], set()  # Not a mapped task, don't need to do anything.
         except NotFullyPopulated:
-            return  # Upstreams not ready, don't need to revise this yet.
+            return [], set()  # Upstreams not ready, don't need to revise this yet.
 
         query = session.scalars(
-            select(TI.map_index).where(
+            select(TI.region_index).where(
                 TI.dag_id == self.dag_id,
                 TI.task_id == task.task_id,
                 TI.run_id == self.run_id,
+                TI.region_id == region_id,
             )
         )
         existing_indexes = set(query)
@@ -2044,22 +2789,43 @@ class DagRun(Base, LoggingMixin):
                     TI.dag_id == self.dag_id,
                     TI.task_id == task.task_id,
                     TI.run_id == self.run_id,
-                    TI.map_index.in_(removed_indexes),
+                    TI.region_index.in_(removed_indexes),
+                    TI.region_id == region_id,
                 )
                 .values(state=TaskInstanceState.REMOVED)
             )
             session.flush()
 
-        for index in range(total_length):
-            if index in existing_indexes:
-                continue
-            ti = TI(task, run_id=self.run_id, map_index=index, state=None, dag_version_id=dag_version_id)
+        missing_indexes = [index for index in range(total_length) if index not in existing_indexes]
+        if not missing_indexes:
+            return [], removed_indexes
+        last_tries = TI.get_last_try_numbers(
+            dag_id=self.dag_id,
+            task_id=task.task_id,
+            run_id=self.run_id,
+            map_indexes=missing_indexes,
+            region_id=region_id,
+            session=session,
+        )
+
+        new_tis: list[TI] = []
+        for index in missing_indexes:
+            ti = TI(
+                task,
+                run_id=self.run_id,
+                region_index=index,
+                region_id=region_id,
+                state=None,
+                dag_version_id=dag_version_id,
+            )
+            ti.try_number = last_tries.get(index, -1) + 1
+            ti.max_tries += ti.try_number
             self.log.debug("Expanding TIs upserted %s", ti)
-            task_instance_mutation_hook(ti, dag_run=self)
-            ti = session.merge(ti)
-            ti.refresh_from_task(task, dag_run=self)
+            _add_and_prime_mapped_ti(ti, task, self, session=session)
+            new_tis.append(ti)
+        if new_tis:
             session.flush()
-            yield ti
+        return new_tis, removed_indexes
 
     @classmethod
     @provide_session
@@ -2102,10 +2868,13 @@ class DagRun(Base, LoggingMixin):
         # tasks using EmptyOperator and without on_execute_callback / on_success_callback
         empty_ti_ids: list[UUID] = []
         schedulable_ti_ids: list[UUID] = []
-        reschedule_ti_ids: set[UUID] = set()
         debug_try_number_check = self.log.isEnabledFor(logging.DEBUG)
         expected_try_number_by_ti_id: dict[UUID, tuple[int, int, str | None]] = {}
         for ti in schedulable_tis:
+            if ti.state == TaskInstanceState.UP_FOR_RETRY:
+                if TYPE_CHECKING:
+                    assert ti.task
+                ti.refresh_from_task(ti.task, dag_run=self)
             if not ti.is_schedulable:
                 empty_ti_ids.append(ti.id)
             # The defer_task method will check "start_trigger_args" to see whether the operator
@@ -2115,13 +2884,9 @@ class DagRun(Base, LoggingMixin):
             # execute it to run in the worker.
             elif not ti.defer_task(session=session):
                 schedulable_ti_ids.append(ti.id)
-                if ti.state == TaskInstanceState.UP_FOR_RESCHEDULE:
-                    reschedule_ti_ids.add(ti.id)
                 if debug_try_number_check:
                     expected_try_number_by_ti_id[ti.id] = (
-                        ti.try_number
-                        if ti.state == TaskInstanceState.UP_FOR_RESCHEDULE
-                        else ti.try_number + 1,
+                        max(1, ti.try_number),
                         ti.try_number,
                         ti.state,
                     )
@@ -2135,17 +2900,8 @@ class DagRun(Base, LoggingMixin):
             TI.state.is_(None),
             TI.state.in_(non_null_schedulable_states),
         )
-        # Use TI.id (not TI.state) in the CASE to decide try_number. MySQL evaluates
-        # SET left-to-right, so referencing TI.state here would see the already-updated
-        # value if state is assigned first. TI.id is never modified in the SET clause.
-        next_try_number = (
-            case(
-                (TI.id.in_(reschedule_ti_ids), TI.try_number),
-                else_=TI.try_number + 1,
-            )
-            if reschedule_ti_ids
-            else TI.try_number + 1
-        )
+        # Allocate the first attempt; retries and clears allocate theirs when rotating the TI id.
+        next_try_number = case((TI.try_number == 0, 1), else_=TI.try_number)
         if schedulable_ti_ids:
             schedulable_ti_ids_chunks = chunks(
                 schedulable_ti_ids, max_tis_per_query or len(schedulable_ti_ids)
@@ -2158,6 +2914,10 @@ class DagRun(Base, LoggingMixin):
                         state=TaskInstanceState.SCHEDULED,
                         scheduled_dttm=timezone.utcnow(),
                         try_number=next_try_number,
+                        # Already archived with the finished try; the new one must not inherit it.
+                        retry_reason=None,
+                        retry_delay_override=None,
+                        retry_at=None,
                     )
                     .execution_options(synchronize_session=False)
                 )
@@ -2208,6 +2968,9 @@ class DagRun(Base, LoggingMixin):
                         end_date=timezone.utcnow(),
                         duration=0,
                         try_number=next_try_number,
+                        retry_reason=None,
+                        retry_delay_override=None,
+                        retry_at=None,
                     )
                     .execution_options(
                         synchronize_session=False,
@@ -2247,14 +3010,24 @@ class DagRun(Base, LoggingMixin):
         timetable: Timetable,
         start: datetime | None,
         end: datetime | None,
+        end_exclusive: bool = False,
     ) -> Select:
-        """Filter stmt to the inclusive interval [lower, upper] on partition_date."""
+        """
+        Filter stmt to a partition_date window bounded by *start* and *end*.
+
+        The lower bound is always inclusive. The upper bound is inclusive by default;
+        pass ``end_exclusive=True`` when *end* is the open edge of the window, as with
+        a date-only filter widened to the following local midnight.
+        """
         if start is not None:
             lower = timetable.localize_partition_datetime(start)
             stmt = stmt.where(DagRun.partition_date >= lower)
         if end is not None:
             upper = timetable.localize_partition_datetime(end)
-            stmt = stmt.where(DagRun.partition_date <= upper)
+            if end_exclusive:
+                stmt = stmt.where(DagRun.partition_date < upper)
+            else:
+                stmt = stmt.where(DagRun.partition_date <= upper)
         return stmt
 
 
@@ -2296,6 +3069,37 @@ class DagRunNote(Base):
 
 _TI_CHUNK_SIZE = 500
 
+_LOCKED_DAG_RUNS_KEY = "airflow.locked_dag_runs"
+
+
+def lock_dag_runs(session: Session, run_keys: Iterable[tuple[str, str]], *, refresh: bool = False) -> None:
+    """
+    Lock Dag runs ``FOR UPDATE`` in ``(dag_id, run_id)`` order.
+
+    Every path that changes task instances under their runs' locks takes the locks here, so paths over
+    overlapping runs acquire them in the same order and cannot deadlock each other. Runs this function
+    already locked in the current transaction are skipped, so nested callers along one path do not lock
+    them again. With ``refresh``, every requested run is locked and its loaded ``DagRun`` is reloaded.
+    """
+    keys = set(run_keys)
+    held_by, held = session.info.get(_LOCKED_DAG_RUNS_KEY, (None, frozenset()))
+    transaction = session.get_nested_transaction() or session.get_transaction()
+    if transaction is None or held_by is not transaction:
+        held = frozenset()
+    wanted = sorted(keys if refresh else keys - held)
+    if not wanted:
+        return
+    session.execute(
+        select(DagRun if refresh else DagRun.id)
+        .where(tuple_(DagRun.dag_id, DagRun.run_id).in_(wanted))
+        .order_by(DagRun.dag_id, DagRun.run_id)
+        .with_for_update()
+        .execution_options(populate_existing=refresh)
+    ).all()
+    # A savepoint's rollback releases the locks taken inside it, so they are recorded per savepoint.
+    transaction = session.get_nested_transaction() or session.get_transaction()
+    session.info[_LOCKED_DAG_RUNS_KEY] = (transaction, held | frozenset(wanted))
+
 
 def clear_partition_runs(
     *,
@@ -2328,6 +3132,8 @@ def clear_partition_runs(
 
     :meta private:
     """
+    from airflow.models.taskinstance import clear_task_instances_for_runs
+
     stmt = select(DagRun).where(DagRun.dag_id == dag_id)
     if run_id is not None:
         stmt = stmt.where(DagRun.run_id == run_id)
@@ -2348,33 +3154,49 @@ def clear_partition_runs(
         )
     stmt = stmt.order_by(DagRun.partition_date, DagRun.run_id)
 
+    if clear_tis and not dry_run:
+        lock_dag_runs(
+            session,
+            session.execute(
+                stmt.with_only_columns(DagRun.dag_id, DagRun.run_id)
+                .where(select(TI.id).where(TI.dag_id == DagRun.dag_id, TI.run_id == DagRun.run_id).exists())
+                .order_by(None)
+            ).tuples(),
+        )
+
     dag_runs_cleared = 0
     ti_buffer_run_ids: list[str] = []
-    ti_carry: list[TI] = []
     tis_cleared_total = 0
     dry_run_matched_ids: list[str] = []
 
-    def _flush_ti_buffer(*, drain: bool = False) -> int:
+    def _flush_ti_buffer() -> int:
+        if not ti_buffer_run_ids:
+            return 0
+        tis_by_run: dict[str, list[TI]] = defaultdict(list)
+        for ti in session.scalars(
+            select(TI).where(TI.dag_id == dag_id, TI.run_id.in_(ti_buffer_run_ids)).order_by(TI.run_id)
+        ):
+            tis_by_run[ti.run_id].append(ti)
+        ti_buffer_run_ids.clear()
         flushed = 0
-        if ti_buffer_run_ids:
-            chunk_tis = list(
-                session.scalars(
-                    select(TI).where(
-                        TI.dag_id == dag_id,
-                        TI.run_id.in_(ti_buffer_run_ids),
-                    )
-                )
+        batch: list[TI] = []
+
+        def clear_batch() -> None:
+            nonlocal flushed
+            clear_task_instances_for_runs(
+                list(batch),
+                session=session,
+                whole_task_keys={(ti.dag_id, ti.run_id, ti.task_id) for ti in batch},
             )
-            ti_buffer_run_ids.clear()
-            ti_carry.extend(chunk_tis)
-        while len(ti_carry) >= _TI_CHUNK_SIZE:
-            slice_tis = ti_carry[:_TI_CHUNK_SIZE]
-            del ti_carry[:_TI_CHUNK_SIZE]
-            clear_task_instances(slice_tis, session=session)
-            flushed += len(slice_tis)
-        if drain and ti_carry:
-            clear_task_instances(ti_carry, session=session)
-            flushed += len(ti_carry)
+            flushed += len(batch)
+            batch.clear()
+
+        for run_tis in tis_by_run.values():
+            batch.extend(run_tis)
+            if len(batch) >= _TI_CHUNK_SIZE:
+                clear_batch()
+        if batch:
+            clear_batch()
         return flushed
 
     for run in session.scalars(stmt).yield_per(100):
@@ -2397,7 +3219,7 @@ def clear_partition_runs(
                     tis_cleared_total += _flush_ti_buffer()
 
     if clear_tis and not dry_run:
-        tis_cleared_total += _flush_ti_buffer(drain=True)
+        tis_cleared_total += _flush_ti_buffer()
 
     if dry_run and clear_tis:
         if dry_run_matched_ids:
@@ -2434,24 +3256,28 @@ def get_or_create_dagrun(
     """
     Create a DAG run, replacing an existing instance if needed to prevent collisions.
 
-    This function is only meant to be used by :meth:`DAG.test` as a helper function.
+    This function is only meant to be used by :meth:`DAG.test` and ``airflow tasks test``
+    as a helper function.
 
     :param dag: DAG to be used to find run.
     :param conf: Configuration to pass to newly created run.
     :param start_date: Start date of new run.
-    :param logical_date: Logical date for finding an existing run.
+    :param logical_date: Logical date for finding an existing run to replace. ``None`` skips
+        the lookup, since NULL dates cannot violate the ``(dag_id, logical_date)`` unique key.
     :param run_id: Run ID for the new DAG run.
     :param triggered_by: the entity which triggers the dag_run
     :param triggering_user_name: the user name who triggers the dag_run
 
     :return: The newly created DAG run.
     """
-    dr = session.scalar(
-        select(DagRun).where(DagRun.dag_id == dag.dag_id, DagRun.logical_date == logical_date)
-    )
-    if dr:
-        session.delete(dr)
-        session.commit()
+    # ``== None`` compiles to ``IS NULL``, which would match an unrelated dateless run.
+    if logical_date is not None:
+        dr = session.scalar(
+            select(DagRun).where(DagRun.dag_id == dag.dag_id, DagRun.logical_date == logical_date)
+        )
+        if dr:
+            session.delete(dr)
+            session.flush()
     dr = dag.create_dagrun(
         run_id=run_id,
         logical_date=logical_date,
@@ -2462,7 +3288,7 @@ def get_or_create_dagrun(
         state=DagRunState.RUNNING,
         triggered_by=triggered_by,
         triggering_user_name=triggering_user_name,
-        start_date=start_date or logical_date,
+        start_date=start_date or timezone.utcnow(),
         session=session,
     )
     log.info("Created dag run.", dagrun=dr)

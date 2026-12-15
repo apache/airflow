@@ -18,18 +18,32 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import timedelta
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
+from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.toolsets.abstract import ToolsetTool
+from pydantic_core import SchemaValidator, core_schema
 
 from airflow.providers.common.ai.operators.agent import AgentOperator
-from airflow.providers.common.ai.toolsets.hook import HookToolset
+from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
 from airflow.providers.common.compat.sdk import ObjectStoragePath, dag, task
+from airflow.providers.http.hooks.http import HttpHook
+
+if TYPE_CHECKING:
+    from pydantic_ai import RunContext
 
 try:
     from airflow.providers.common.ai.toolsets.sql import SQLToolset
 except Exception:
     SQLToolset = None  # type: ignore[assignment,misc]
+
+try:
+    from pydantic_ai_harness import CodeMode
+except ImportError:
+    CodeMode = None  # type: ignore[assignment,misc]
 
 
 # [START howto_decorator_agent_structured_output_class]
@@ -65,9 +79,19 @@ if SQLToolset is not None:
                 "the schema and answer the question with data."
             ),
             toolsets=[
+                # ``allowed_tables`` scopes the agent's intent, but it is an
+                # application-level guardrail, not a security boundary. Point
+                # ``postgres_default`` at a least-privilege role whose SELECT grants
+                # are limited to these tables -- that is the boundary that holds even
+                # if the agent (which may be under prompt injection) reaches for data
+                # through a function the parser cannot see. See the "Security" section
+                # of the toolsets docs.
                 SQLToolset(
                     db_conn_id="postgres_default",
                     allowed_tables=["customers", "orders"],
+                    # Functions sqlglot cannot type are rejected while allowed_tables is
+                    # set; list any the agent legitimately needs (e.g. to shape output).
+                    allowed_functions=["json_build_object"],
                     max_rows=20,
                 )
             ],
@@ -79,35 +103,67 @@ if SQLToolset is not None:
 
 
 # ---------------------------------------------------------------------------
-# 2. Hook-based tools: wrap an existing hook for the agent
+# 2. Custom toolset against a GET-only endpoint (self-hosted models tutorial)
 # ---------------------------------------------------------------------------
 
 
-# [START howto_operator_agent_hook]
-@dag(tags=["example"])
-def example_agent_operator_hook():
-    from airflow.providers.http.hooks.http import HttpHook
+# [START howto_agent_self_hosted]
+class ListModelsToolset(AirflowToolset):
+    """List the models the server hosts: a fixed ``GET /v1/models`` on an HTTP connection."""
 
-    http_hook = HttpHook(http_conn_id="my_api")
+    agent_template_fields: Sequence[str] = ("http_conn_id",)
 
-    AgentOperator(
-        task_id="api_explorer",
-        prompt="What endpoints are available and what does /status return?",
-        llm_conn_id="pydanticai_default",
-        system_prompt="You are an API explorer. Use the tools to discover and call endpoints.",
-        toolsets=[
-            HookToolset(
-                http_hook,
-                allowed_methods=["run"],
-                tool_name_prefix="http_",
+    def __init__(self, http_conn_id: str = "my_api") -> None:
+        self.http_conn_id = http_conn_id
+
+    @property
+    def id(self) -> str:
+        return f"list-models-{self.http_conn_id}"
+
+    async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:
+        return {
+            "list_models": ToolsetTool(
+                toolset=self,
+                tool_def=ToolDefinition(
+                    name="list_models",
+                    description="List the models the server hosts.",
+                    parameters_json_schema={"type": "object", "properties": {}},
+                ),
+                max_retries=ctx.max_retries,
+                args_validator=SchemaValidator(core_schema.typed_dict_schema({})),
             )
-        ],
+        }
+
+    async def execute_tool(
+        self,
+        name: str,
+        tool_args: dict[str, Any],
+        *,
+        ctx: RunContext[Any],
+        tool: ToolsetTool[Any],
+    ) -> Any:
+        # The method and the endpoint are fixed here; the model chooses neither.
+        hook = HttpHook(method="GET", http_conn_id=self.http_conn_id)
+        # run_blocking runs one hook call at a time, so a stalled request would hold up every
+        # other blocking call in the worker; bound it with a timeout.
+        response = await self.run_blocking(hook.run, "v1/models", extra_options={"timeout": 30})
+        return response.json()
+
+
+@dag(tags=["example"])
+def example_agent_self_hosted():
+    AgentOperator(
+        task_id="list_models",
+        prompt="Which models are available?",
+        llm_conn_id="pydanticai_default",
+        system_prompt="You are an API assistant. Use the tools to answer questions.",
+        toolsets=[ListModelsToolset(http_conn_id="my_api")],
     )
 
 
-# [END howto_operator_agent_hook]
+# [END howto_agent_self_hosted]
 
-example_agent_operator_hook()
+example_agent_self_hosted()
 
 
 # ---------------------------------------------------------------------------
@@ -215,7 +271,6 @@ def example_agent_operator_hitl_review():
         enable_hitl_review=True,
         max_hitl_iterations=5,
         hitl_timeout=timedelta(minutes=30),
-        hitl_poll_interval=10.0,
     )
 
 
@@ -230,23 +285,24 @@ example_agent_operator_hitl_review()
 
 
 # [START howto_operator_agent_code_mode]
-@dag(tags=["example"])
-def example_agent_operator_code_mode():
-    AgentOperator(
-        task_id="code_mode_analyst",
-        prompt="For the top 3 customers by order count, what was each one's total spend?",
-        llm_conn_id="pydanticai_default",
-        system_prompt="You are a SQL analyst. Write Python that calls the tools to answer.",
-        toolsets=[SQLToolset(db_conn_id="postgres_default", allowed_tables=["customers", "orders"])],
-        # Requires the `code-mode` extra:
-        #   pip install "apache-airflow-providers-common-ai[code-mode]"
-        code_mode=True,
-    )
+if SQLToolset is not None and CodeMode is not None:
 
+    @dag(tags=["example"])
+    def example_agent_operator_code_mode():
+        AgentOperator(
+            task_id="code_mode_analyst",
+            prompt="For the top 3 customers by order count, what was each one's total spend?",
+            llm_conn_id="pydanticai_default",
+            system_prompt="You are a SQL analyst. Write Python that calls the tools to answer.",
+            toolsets=[SQLToolset(db_conn_id="postgres_default", allowed_tables=["customers", "orders"])],
+            # Requires the `code-mode` extra:
+            #   pip install "apache-airflow-providers-common-ai[code-mode]"
+            capabilities=[CodeMode(max_tool_calls=200)],
+        )
 
-# [END howto_operator_agent_code_mode]
+    # [END howto_operator_agent_code_mode]
 
-example_agent_operator_code_mode()
+    example_agent_operator_code_mode()
 
 
 # ---------------------------------------------------------------------------
@@ -301,3 +357,41 @@ def example_agent_session():
 # [END howto_agent_session]
 
 example_agent_session()
+
+
+# ---------------------------------------------------------------------------
+# 9. Dynamic system prompt: template system_prompt from an upstream task's XCom
+# ---------------------------------------------------------------------------
+
+
+# [START howto_agent_dynamic_system_prompt]
+@dag(tags=["example"])
+def example_agent_dynamic_system_prompt():
+    @task
+    def classify(ticket: str) -> dict:
+        category = "shipping" if "order" in ticket.lower() else "other"
+        return {"priority": "high", "category": category}
+
+    @task.agent(
+        llm_conn_id="pydanticai_default",
+        # system_prompt is a templated field -- Jinja renders it at task-run
+        # time, pulling the classification an upstream task already computed.
+        system_prompt=(
+            "You are handling a {{ ti.xcom_pull(task_ids='classify')['priority'] }}-priority "
+            "'{{ ti.xcom_pull(task_ids='classify')['category'] }}' ticket. "
+            "Draft a concise, friendly reply."
+        ),
+    )
+    def draft_reply(ticket: str, triage: dict) -> str:
+        # `triage` creates the task dependency; its content also flows into
+        # system_prompt via Jinja above. The returned string is the *prompt*
+        # sent to the agent -- the drafted reply is this task's XCom output.
+        return f"Draft a reply for: {ticket}"
+
+    ticket = "Where is my order? It still hasn't shipped."
+    draft_reply(ticket, classify(ticket))
+
+
+# [END howto_agent_dynamic_system_prompt]
+
+example_agent_dynamic_system_prompt()

@@ -119,7 +119,11 @@ function startairflow_if_requested() {
             AIRFLOW__DATABASE__LOAD_DEFAULT_CONNECTIONS=${LOAD_DEFAULT_CONNECTIONS} airflow db init
         fi
 
-        if airflow config get-value core auth_manager | grep -q "FabAuthManager"; then
+        local auth_manager="${AIRFLOW__CORE__AUTH_MANAGER:-}"
+        if [[ -z "${auth_manager}" ]]; then
+            auth_manager=$(airflow config get-value core auth_manager || true)
+        fi
+        if [[ "${auth_manager}" == *FabAuthManager* ]]; then
             airflow users create -u admin -p admin -f Thor -l Adminstra -r Admin -e admin@email.domain || true
 
             # Create all roles for testing if CREATE_ALL_ROLES is set
@@ -131,6 +135,8 @@ function startairflow_if_requested() {
                 airflow users create -u testadmin -p testadmin -f Test -l TestAdmin -r Admin -e testadmin@email.domain || true
                 echo "All test roles created successfully for FabAuthManager."
             fi
+        elif [[ "${auth_manager}" == *KeycloakAuthManager* ]]; then
+            echo "KeycloakAuthManager detected. Run 'airflow keycloak-auth-manager create-all --username admin --password admin' to create the permissions, then create users in the '${KEYCLOAK_AIRFLOW_REALM}' realm at http://localhost:${KEYCLOAK_HOST_PORT}/"
         else
             echo "SimpleAuthManager detected. All roles (admin, viewer, user, op) are always available via configuration in .dev/breeze/src/airflow_breeze/files/simple_auth_manager_passwords.json"
         fi
@@ -179,6 +185,11 @@ if [[ ${INTEGRATION_PINOT} == "true" ]]; then
     check_service "Pinot (Controller API)" "${CMD}" 50
     CMD="curl --max-time 1 -X GET 'http://pinot:8000/health' -H 'accept: text/plain' | grep OK"
     check_service "Pinot (Broker API)" "${CMD}" 50
+fi
+
+if [[ ${INTEGRATION_POLARIS} == "true" ]]; then
+    CMD="curl --max-time 1 -f http://polaris:8182/q/health"
+    check_service "Apache Polaris" "${CMD}" 50
 fi
 
 if [[ ${INTEGRATION_QDRANT} == "true" ]]; then

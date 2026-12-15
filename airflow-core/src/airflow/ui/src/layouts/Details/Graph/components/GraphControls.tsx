@@ -20,7 +20,15 @@ import { ControlButton, Controls, useReactFlow } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
 import { MdCenterFocusStrong } from "react-icons/md";
 
-export const GraphControls = ({ selectedNodeId }: { readonly selectedNodeId?: string }) => {
+import { DownloadButton } from "src/components/Graph/DownloadButton";
+
+export const GraphControls = ({
+  dagId,
+  selectedNodeId,
+}: {
+  readonly dagId: string;
+  readonly selectedNodeId?: string;
+}) => {
   const { t: translate } = useTranslation("components");
   const { fitView } = useReactFlow();
 
@@ -30,13 +38,14 @@ export const GraphControls = ({ selectedNodeId }: { readonly selectedNodeId?: st
         <ControlButton
           aria-label={translate("graph.zoomToTask")}
           onClick={() => {
-            void fitView({ duration: 500, nodes: [{ id: selectedNodeId }], padding: 0.5 });
+            void fitView({ duration: 500, nodes: [{ id: selectedNodeId }], padding: "16.7%" });
           }}
           title={translate("graph.zoomToTask")}
         >
           <MdCenterFocusStrong />
         </ControlButton>
       )}
+      <DownloadButton name={dagId} />
     </Controls>
   );
 };

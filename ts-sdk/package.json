@@ -1,12 +1,16 @@
 {
   "name": "@apache-airflow/ts-sdk",
-  "version": "0.1.0-alpha.0",
+  "version": "1.1.0",
   "packageManager": "pnpm@10.28.1",
   "description": "TypeScript Task SDK for Apache Airflow task handlers",
   "license": "Apache-2.0",
+  "author": "Apache Software Foundation",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "airflow-ts-pack": "./dist/cli/main.js"
+  },
   "homepage": "https://airflow.apache.org",
   "repository": {
     "type": "git",
@@ -16,14 +20,21 @@
   "bugs": {
     "url": "https://github.com/apache/airflow/issues"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
     },
     "./coordinator": {
       "types": "./dist/coordinator/index.d.ts",
-      "import": "./dist/coordinator/index.js"
+      "default": "./dist/coordinator/index.js"
+    },
+    "./hitl": {
+      "types": "./dist/hitl/index.d.ts",
+      "default": "./dist/hitl/index.js"
     }
   },
   "files": [
@@ -34,16 +45,18 @@
   ],
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "lint": "eslint src tests",
-    "lint:fix": "eslint src tests --fix",
-    "format:check": "prettier --check src tests",
-    "format": "prettier --write src tests",
+    "lint": "eslint api-docs scripts src tests",
+    "lint:fix": "eslint api-docs scripts src tests --fix",
+    "format:check": "prettier --check api-docs scripts src tests",
+    "format": "prettier --write api-docs scripts src tests",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "build": "pnpm run clean && tsc -p tsconfig.build.json",
+    "verify:package": "node scripts/verify-package.mjs",
     "prepack": "pnpm run build",
-    "generate:supervisor": "node scripts/generate-supervisor.mjs"
+    "generate:supervisor": "node scripts/generate-supervisor.mjs",
+    "generate:dag-schema": "node scripts/generate-dag-schema.mjs"
   },
   "keywords": [
     "airflow",
@@ -54,20 +67,30 @@
     "aip-108"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "dependencies": {
     "@msgpack/msgpack": "^3.1.2"
   },
+  "peerDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "peerDependenciesMeta": {
+    "esbuild": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^22.19.17",
+    "esbuild": "^0.28.2",
+    "@types/node": "^26.1.2",
     "eslint": "^10.4.0",
-    "json-schema-to-typescript": "^15.0.4",
+    "json-schema-to-typescript": "^16.0.0",
     "prettier": "^3.8.3",
     "tsx": "^4.21.0",
     "typescript": "^6.0.2",
     "typescript-eslint": "^8.60.0",
-    "vitest": "^4.1.7"
+    "vitest": "^5.0.1",
+    "yaml": "^2.9.1"
   }
 }

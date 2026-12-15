@@ -28,7 +28,8 @@ Authenticating to Kubernetes cluster
 
 There are different ways to connect to Kubernetes using Airflow.
 
-#. Use kube_config that reside in the default location on the machine(~/.kube/config) - just leave all fields empty
+#. Leave all fields empty: if Airflow runs inside a Kubernetes cluster, the configuration is taken from the
+   cluster, otherwise the kube_config that resides in the default location on the machine (~/.kube/config) is used
 #. Use in_cluster config, if Airflow runs inside Kubernetes cluster take the configuration from the cluster - mark:
    In cluster configuration
 #. Use kube_config from different location - insert the path into ``Kube config path``
@@ -70,6 +71,17 @@ Disable TCP keepalive
 Xcom sidecar image
   Define the ``image`` used by the ``PodDefaults.SIDECAR_CONTAINER`` (defaults to ``"alpine"``) to allow private
   repositories, as well as custom image overrides.
+
+Xcom sidecar resources (JSON format)
+  Define the resource ``requests``/``limits`` for the XCom sidecar container as a JSON object, e.g.
+  ``{"requests": {"cpu": "1m", "memory": "10Mi"}}``.
+
+Xcom sidecar security context (JSON format)
+  Define the ``securityContext`` for the XCom sidecar container as a JSON object, e.g.
+  ``{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "seccompProfile": {"type": "RuntimeDefault"}}``.
+  Useful when clusters enforce Pod Security Standards or admission policies (e.g. OPA/Gatekeeper) on the
+  injected sidecar. ``KubernetesPodOperator`` Dag authors can override this per task via the
+  ``xcom_sidecar_container_security_context`` argument.
 
 Example storing connection in env var using URI format:
 

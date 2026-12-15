@@ -16,26 +16,34 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Spinner, useToken } from "@chakra-ui/react";
-import { ReactFlow, Background, MiniMap, type Node as ReactFlowNode } from "@xyflow/react";
-import "@xyflow/react/dist/style.css";
 import { useEffect } from "react";
+
+import { Box, Spinner, useToken } from "@chakra-ui/react";
+import { Background, MiniMap, ReactFlow, type Node as ReactFlowNode } from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
 import { useParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
 import { useDagRunServiceGetDagRun, useStructureServiceStructureData } from "openapi/queries";
+
+import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
+import { findGroupAncestorIds } from "src/layouts/Details/Grid/utils";
+import { flattenGraphNodes } from "src/layouts/Details/Grid/utils.ts";
+
 import type { Direction } from "src/components/Graph/DirectionDropdown";
-import { DownloadButton } from "src/components/Graph/DownloadButton";
 import { edgeTypes, nodeTypes } from "src/components/Graph/graphTypes";
-import type { CustomNodeProps } from "src/components/Graph/reactflowUtils";
+import { getGatePathEdgeIdsForSelection, type CustomNodeProps } from "src/components/Graph/reactflowUtils";
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
-import { dependenciesKey, directionKey } from "src/constants/localStorage";
+
+import { SHOW_ALL_DEPENDENCIES_KEY, directionKey } from "src/constants/localStorage";
 import { useColorMode } from "src/context/colorMode";
 import { useGroups } from "src/context/groups";
+import { useClampMappedPages, useMappedExpansion } from "src/hooks/useMappedExpansion";
 import useSelectedVersion from "src/hooks/useSelectedVersion";
-import { flattenGraphNodes } from "src/layouts/Details/Grid/utils.ts";
+import { useDefaultGraphDirection } from "src/hooks/useUserSettings";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
+import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
 import { getReactFlowThemeStyle } from "src/theme";
 
 import { FitViewOnLayout } from "./components/FitViewOnLayout";
@@ -70,15 +78,15 @@ export const Graph = () => {
 
   const { allGroupIds, openGroupIds, setAllGroupIds } = useGroups();
 
-  const [dependencies] = useLocalStorage<"all" | "immediate" | "tasks">(dependenciesKey(dagId), "tasks");
-  const [direction] = useLocalStorage<Direction>(directionKey(dagId), "RIGHT");
+  const [showAllDependencies] = useLocalStorage<boolean>(SHOW_ALL_DEPENDENCIES_KEY, false);
+  const [defaultDirection] = useDefaultGraphDirection();
+  const [direction] = useLocalStorage<Direction>(directionKey(dagId), defaultDirection);
 
   const selectedColor = colorMode === "dark" ? selectedDarkColor : selectedLightColor;
   const { data: graphData = { edges: [], nodes: [] } } = useStructureServiceStructureData(
     {
       dagId,
       depth,
-      externalDependencies: dependencies === "immediate",
       includeDownstream,
       includeUpstream,
       root: hasActiveFilter && filterRoot !== undefined ? filterRoot : undefined,
@@ -100,28 +108,55 @@ export const Graph = () => {
   }, [allGroupIds, graphData.nodes, setAllGroupIds]);
 
   const { data: dagDependencies = { edges: [], nodes: [] } } = useDependencyGraph(`dag:${dagId}`, {
-    enabled: dependencies === "all",
+    enabled: showAllDependencies,
   });
 
-  const dagDepEdges = dependencies === "all" ? dagDependencies.edges : [];
-  const dagDepNodes = dependencies === "all" ? dagDependencies.nodes : [];
+  const dagDepEdges = showAllDependencies ? dagDependencies.edges : [];
+  const dagDepNodes = showAllDependencies ? dagDependencies.nodes : [];
 
   const layoutEdges = [...graphData.edges, ...dagDepEdges];
   const layoutNodes = dagDepNodes.length
     ? dagDepNodes.map((node) => (node.id === `dag:${dagId}` ? { ...node, children: graphData.nodes } : node))
     : graphData.nodes;
-  const layoutOpenGroupIds = [...openGroupIds, ...(dependencies === "all" ? [`dag:${dagId}`] : [])];
+  const layoutOpenGroupIds = [...openGroupIds, ...(showAllDependencies ? [`dag:${dagId}`] : [])];
+
+  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId }, undefined, {
+    enabled: Boolean(runId),
+  });
+
+  // A mapped task lists a page of its map indexes in its node, so the node is sized for the page.
+  const { expandedTaskIds, getPage } = useMappedExpansion();
+  // Only tasks whose groups are open have a node to list them in.
+  const shownTaskIds = expandedTaskIds.filter((id) =>
+    findGroupAncestorIds(graphData.nodes, id).every((ancestorId) => openGroupIds.includes(ancestorId)),
+  );
+  const mappedResults = useMappedTaskInstances({
+    dagId,
+    requests: runId
+      ? shownTaskIds.map((id) => ({ page: getPage(id), runId, runState: dagRun?.state, taskId: id }))
+      : [],
+  });
+
+  useClampMappedPages(mappedResults);
+  // One more row for the pager when the map indexes span more than one page. A task with no map
+  // indexes lists nothing, so its node keeps its usual size.
+  const mappedRowCounts = Object.fromEntries(
+    mappedResults
+      .filter((result) => result.data?.total_entries !== 0)
+      .map((result) => [
+        result.taskId,
+        (result.data?.task_instances.length ?? 0) +
+          ((result.data?.total_entries ?? 0) > MAPPED_PAGE_SIZE ? 1 : 0),
+      ]),
+  );
 
   const { data, isPending } = useGraphLayout({
     direction,
     edges: layoutEdges,
+    mappedRowCounts,
     nodes: layoutNodes,
     openGroupIds: layoutOpenGroupIds,
     versionNumber: selectedVersion,
-  });
-
-  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId }, undefined, {
-    enabled: Boolean(runId),
   });
 
   const { summariesByRunId } = useGridTiSummariesStream({
@@ -131,15 +166,21 @@ export const Graph = () => {
   });
   const gridTISummaries = runId ? summariesByRunId.get(runId) : undefined;
 
+  const isNodeSelected = (nodeId: string) =>
+    nodeId === taskId || nodeId === groupId || nodeId === `dag:${dagId}`;
+
   // Add task instances to the node data but without having to recalculate how the graph is laid out
   const nodesWithTI = data?.nodes.map((node) => {
-    const taskInstance = gridTISummaries?.task_instances.find((ti) => ti.task_id === node.id);
+    const taskInstance = gridTISummaries?.task_instances.find((instance) => instance.task_id === node.id);
 
     return {
       ...node,
       data: {
         ...node.data,
-        isSelected: node.id === taskId || node.id === groupId || node.id === `dag:${dagId}`,
+        isSelected: isNodeSelected(node.id),
+        mappedInstances: mappedResults.find((result) => result.taskId === node.id)?.data?.task_instances,
+        mappedTotal:
+          mappedResults.find((result) => result.taskId === node.id)?.data?.total_entries ?? undefined,
         taskInstance,
       },
     };
@@ -147,13 +188,25 @@ export const Graph = () => {
 
   const baseFilteredNodes = useGraphFilteredNodes(nodesWithTI, graphFilters);
 
-  const { edges, nodes } = useFilteredNodesAndEdges({
+  const { edges: filteredEdges, nodes } = useFilteredNodesAndEdges({
     baseFilteredNodes,
     dagId,
     groupId,
     layoutEdges: data?.edges ?? [],
     taskId,
   });
+
+  const gatePathEdgeIds = data
+    ? getGatePathEdgeIdsForSelection(data.nodes, data.edges, isNodeSelected)
+    : new Set<string>();
+  const edges =
+    gatePathEdgeIds.size > 0
+      ? filteredEdges.map((edge) =>
+          gatePathEdgeIds.has(edge.id)
+            ? { ...edge, data: { ...edge.data, rest: { ...edge.data?.rest, isSelected: true } } }
+            : edge,
+        )
+      : filteredEdges;
 
   const selectedNodeId = taskId ?? groupId;
 
@@ -171,15 +224,15 @@ export const Graph = () => {
           width="100%"
           zIndex={10}
         >
-          <Spinner color="blue.500" size="xl" />
+          <Spinner color="brand.solid" size="xl" />
         </Box>
       ) : undefined}
       <ReactFlow
-        colorMode={colorMode}
         defaultEdgeOptions={defaultEdgeOptions}
         edges={edges}
         edgesFocusable={false}
         edgeTypes={edgeTypes}
+        forceColorMode={colorMode}
         maxZoom={1.5}
         minZoom={0.01}
         nodes={nodes}
@@ -195,7 +248,7 @@ export const Graph = () => {
             fitView prop, which re-fires on every re-mount even when nodes are
             served from the React Query cache. */}
         <FitViewOnLayout layoutData={data} />
-        <GraphControls selectedNodeId={selectedNodeId} />
+        <GraphControls dagId={dagId} selectedNodeId={selectedNodeId} />
         {/* Hide the MiniMap for large graphs — it processes all nodes even when
             onlyRenderVisibleElements is set, adding meaningful paint cost with
             little benefit at 500+ nodes where the map is a near-solid blob. */}
@@ -217,7 +270,6 @@ export const Graph = () => {
             zoomable
           />
         ) : undefined}
-        <DownloadButton name={dagId} />
       </ReactFlow>
     </Box>
   );

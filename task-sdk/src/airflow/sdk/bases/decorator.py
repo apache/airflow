@@ -23,7 +23,18 @@ import textwrap
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import suppress
 from functools import cached_property, partial, update_wrapper
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, ParamSpec, Protocol, TypeVar, cast, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Generic,
+    Literal,
+    ParamSpec,
+    Protocol,
+    TypeVar,
+    cast,
+    overload,
+)
 
 import attr
 import typing_extensions
@@ -31,6 +42,7 @@ import typing_extensions
 from airflow.sdk import TriggerRule, timezone
 from airflow.sdk.bases.operator import (
     BASEOPERATOR_ARGS_EXPECTED_TYPES,
+    DEFAULT_POOL_NAME,
     BaseOperator,
     coerce_resources,
     coerce_timedelta,
@@ -41,14 +53,17 @@ from airflow.sdk.definitions._internal.contextmanager import DagContext, TaskGro
 from airflow.sdk.definitions._internal.decorators import remove_task_decorator
 from airflow.sdk.definitions._internal.expandinput import (
     EXPAND_INPUT_EMPTY,
+    DecoratedExpandInput,
     DictOfListsExpandInput,
     ListOfDictsExpandInput,
     is_mappable,
 )
+from airflow.sdk.definitions._internal.loop import LoopTaskGroup, check_dag_result_outside_loop
 from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.definitions.asset import Asset
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
 from airflow.sdk.definitions.mappedoperator import (
+    ITERATION_CONCURRENCY_REJECTED,
     MappedOperator,
     ensure_xcomarg_return_value,
     prevent_duplicates,
@@ -65,6 +80,14 @@ if TYPE_CHECKING:
     from airflow.sdk.definitions.dag import DAG
     from airflow.sdk.definitions.mappedoperator import ValidationSource
     from airflow.sdk.definitions.taskgroup import TaskGroup
+
+
+def _context_keys_for_task_group(task_group: TaskGroup | None) -> set[str]:
+    while task_group is not None:
+        if isinstance(task_group, LoopTaskGroup):
+            return KNOWN_CONTEXT_KEYS | {"loop"}
+        task_group = task_group.parent_group
+    return KNOWN_CONTEXT_KEYS
 
 
 class ExpandableFactory(Protocol):
@@ -96,10 +119,10 @@ class ExpandableFactory(Protocol):
         kwargs_left = kwargs.copy()
         for arg_name in self._mappable_function_argument_names:
             value = kwargs_left.pop(arg_name, NOTSET)
-            if func == "expand" and value is not NOTSET and not is_mappable(value):
+            if func in ("expand", "iterate") and value is not NOTSET and not is_mappable(value):
                 tname = type(value).__name__
                 raise ValueError(
-                    f"expand() got an unexpected type {tname!r} for keyword argument {arg_name!r}"
+                    f"{func}() got an unexpected type {tname!r} for keyword argument {arg_name!r}"
                 )
         if len(kwargs_left) == 1:
             raise TypeError(f"{func}() got an unexpected keyword argument {next(iter(kwargs_left))!r}")
@@ -141,7 +164,7 @@ def get_unique_task_id(
     def _find_id_suffixes(dag: DAG) -> Iterator[int]:
         prefix = re.split(r"__\d+$", tg_task_id)[0]
         for task_id in dag.task_ids:
-            match = re.match(rf"^{prefix}__(\d+)$", task_id)
+            match = re.match(rf"^{re.escape(prefix)}__(\d+)$", task_id)
             if match:
                 yield int(match.group(1))
         yield 0  # Default if there's no matching task ID.
@@ -253,6 +276,38 @@ def determine_kwargs(
     return KeywordParameters.determine(func, args, kwargs).unpacking()
 
 
+_TASK_DECORATOR_CALL_HINT = (
+    "This can happen when a @task-decorated function shadows another callable and the decorated task "
+    "object is called like a regular function. Rename the task function or call the original callable instead."
+)
+
+
+def _is_python_callable_already_executing(python_callable: Callable) -> bool:
+    target_code = getattr(python_callable, "__code__", None)
+    if target_code is None:
+        return False
+
+    frame = inspect.currentframe()
+    try:
+        while frame is not None:
+            if frame.f_code is target_code:
+                return True
+            frame = frame.f_back
+        return False
+    finally:
+        del frame
+
+
+def _should_add_task_decorator_call_hint(
+    err: TypeError, python_callable: Callable, op_args: Collection[Any]
+) -> bool:
+    return (
+        bool(op_args)
+        and "too many positional arguments" in str(err)
+        and _is_python_callable_already_executing(python_callable)
+    )
+
+
 class DecoratedOperator(BaseOperator):
     """
     Wraps a Python callable and captures args/kwargs when called for execution.
@@ -299,19 +354,24 @@ class DecoratedOperator(BaseOperator):
         # since values for those will be provided when the task is run. Since
         # we're not actually running the function, None is good enough here.
         signature = inspect.signature(python_callable)
+        task_group = kwargs.get("task_group") or TaskGroupContext.get_current(kwargs.get("dag"))
+        context_keys = _context_keys_for_task_group(task_group)
+        if "loop" in context_keys and (parameter := signature.parameters.get("loop")) is not None:
+            if parameter.kind != inspect.Parameter.KEYWORD_ONLY:
+                raise ValueError("The loop context parameter must be keyword-only")
 
         # Don't allow context argument defaults other than None to avoid ambiguities.
         faulty_parameters = [
             param.name
             for param in signature.parameters.values()
-            if param.name in KNOWN_CONTEXT_KEYS and param.default not in (None, inspect.Parameter.empty)
+            if param.name in context_keys and param.default not in (None, inspect.Parameter.empty)
         ]
         if faulty_parameters:
             message = f"Context key parameter {faulty_parameters[0]} can't have a default other than None"
             raise ValueError(message)
 
         parameters = [
-            param.replace(default=None) if param.name in KNOWN_CONTEXT_KEYS else param
+            param.replace(default=None) if param.name in context_keys else param
             for param in signature.parameters.values()
         ]
 
@@ -335,7 +395,7 @@ class DecoratedOperator(BaseOperator):
                     and param.default == inspect.Parameter.empty
                 ):
                     new_parameters.append(param.replace(default=None))
-                    if param.name not in KNOWN_CONTEXT_KEYS:
+                    if param.name not in context_keys:
                         injected_for_ordering.add(param.name)
                 else:
                     new_parameters.append(param)
@@ -365,10 +425,15 @@ class DecoratedOperator(BaseOperator):
         # check all the arguments we know are valid. Whether these are enough
         # can only be known at execution time, when unmapping happens, and this
         # is called without the _airflow_mapped_validation_only flag.
-        if kwargs.get("_airflow_mapped_validation_only"):
-            signature.bind_partial(*op_args, **op_kwargs)
-        else:
-            signature.bind(*op_args, **op_kwargs)
+        try:
+            if kwargs.get("_airflow_mapped_validation_only"):
+                signature.bind_partial(*op_args, **op_kwargs)
+            else:
+                signature.bind(*op_args, **op_kwargs)
+        except TypeError as err:
+            if _should_add_task_decorator_call_hint(err, python_callable, op_args):
+                raise TypeError(f"{err}. {_TASK_DECORATOR_CALL_HINT}") from err
+            raise
 
         # Params in injected_for_ordering are semantically required even though they received a
         # None default to satisfy Python's ordering constraint. Verify they are actually provided.
@@ -525,16 +590,21 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
         op.is_setup = self.is_setup
         op.is_teardown = self.is_teardown
         op.on_failure_fail_dagrun = on_failure_fail_dagrun
+        if self.returns_dag_result:
+            check_dag_result_outside_loop(op)
         op.returns_dag_result = self.returns_dag_result
         op_doc_attrs = [op.doc, op.doc_json, op.doc_md, op.doc_rst, op.doc_yaml]
         # Set the task's doc_md to the function's docstring if it exists and no other doc* args are set.
+        # cleandoc strips the leading indentation the docstring inherits from the nested function so it
+        # renders as Markdown rather than an indented code block.
         if self.function.__doc__ and not any(op_doc_attrs):
-            op.doc_md = self.function.__doc__
+            op.doc_md = inspect.cleandoc(self.function.__doc__)
         return XComArg(op)
 
     def _validate_arg_names(self, func: ValidationSource, kwargs: dict[str, Any]):
         # Ensure that context variables are not shadowed.
-        context_keys_being_mapped = KNOWN_CONTEXT_KEYS.intersection(kwargs)
+        task_group = self.kwargs.get("task_group") or TaskGroupContext.get_current(self.kwargs.get("dag"))
+        context_keys_being_mapped = _context_keys_for_task_group(task_group).intersection(kwargs)
         if len(context_keys_being_mapped) == 1:
             (name,) = context_keys_being_mapped
             raise ValueError(f"cannot call {func}() on task context variable {name!r}")
@@ -545,39 +615,62 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
         super()._validate_arg_names(func, kwargs)
 
     def expand(self, **map_kwargs: OperatorExpandArgument) -> XComArg:
-        if self.kwargs.get("trigger_rule") == TriggerRule.ALWAYS and any(
-            [isinstance(expanded, XComArg) for expanded in map_kwargs.values()]
-        ):
-            raise ValueError(
-                "Task-generated mapping within a task using 'expand' is not allowed with trigger rule 'always'."
-            )
-        if not map_kwargs:
-            raise TypeError("no arguments to expand against")
-        self._validate_arg_names("expand", map_kwargs)
-        prevent_duplicates(self.kwargs, map_kwargs, fail_reason="mapping already partial")
+        if self.kwargs.get("iteration_concurrency") is not None:
+            raise TypeError(ITERATION_CONCURRENCY_REJECTED)
+        self._validate_expand_arguments("expand", "mapping", map_kwargs)
         # Since the input is already checked at parse time, we can set strict
         # to False to skip the checks on execution.
+        return XComArg(operator=self._expand(DictOfListsExpandInput(map_kwargs), strict=False))
+
+    def expand_kwargs(self, kwargs: OperatorExpandKwargsArgument, *, strict: bool = True) -> XComArg:
+        if self.kwargs.get("iteration_concurrency") is not None:
+            raise TypeError(ITERATION_CONCURRENCY_REJECTED)
+        self._validate_expand_kwargs_argument("expand_kwargs", "mapping", kwargs)
+        return XComArg(operator=self._expand(ListOfDictsExpandInput(kwargs), strict=strict))
+
+    def _validate_expand_arguments(
+        self, name: Literal["expand", "iterate"], noun: str, map_kwargs: dict[str, Any]
+    ) -> None:
+        """
+        Check the keyword arguments of ``expand()`` or ``iterate()``, which take the same input.
+
+        ``name`` is the method the user called and ``noun`` what it does to the task ("mapping",
+        "iterating"), both for the error messages. A teardown task's trigger rule is set here too.
+        """
+        if self.kwargs.get("trigger_rule") == TriggerRule.ALWAYS and any(
+            isinstance(expanded, XComArg) for expanded in map_kwargs.values()
+        ):
+            raise ValueError(
+                f"Task-generated {noun} within a task using {name!r} is not allowed with trigger rule 'always'."
+            )
+        if not map_kwargs:
+            raise TypeError(f"no arguments to {name} against")
+        self._validate_arg_names(name, map_kwargs)
+        prevent_duplicates(self.kwargs, map_kwargs, fail_reason="mapping already partial")
         if self.is_teardown:
             if "trigger_rule" in self.kwargs:
                 raise ValueError("Trigger rule not configurable for teardown tasks.")
             self.kwargs.update(trigger_rule=TriggerRule.ALL_DONE_SETUP_SUCCESS)
-        return self._expand(DictOfListsExpandInput(map_kwargs), strict=False)
 
-    def expand_kwargs(self, kwargs: OperatorExpandKwargsArgument, *, strict: bool = True) -> XComArg:
+    def _validate_expand_kwargs_argument(
+        self,
+        name: Literal["expand_kwargs", "iterate_kwargs"],
+        noun: str,
+        kwargs: OperatorExpandKwargsArgument,
+    ) -> None:
+        """Check the argument of ``expand_kwargs()`` or ``iterate_kwargs()``: a list of dicts or an XComArg."""
         if (
             self.kwargs.get("trigger_rule") == TriggerRule.ALWAYS
             and not isinstance(kwargs, XComArg)
             and any(
-                [
-                    isinstance(v, XComArg)
-                    for kwarg in kwargs
-                    if not isinstance(kwarg, XComArg)
-                    for v in kwarg.values()
-                ]
+                isinstance(v, XComArg)
+                for kwarg in kwargs
+                if not isinstance(kwarg, XComArg)
+                for v in kwarg.values()
             )
         ):
             raise ValueError(
-                "Task-generated mapping within a task using 'expand_kwargs' is not allowed with trigger rule 'always'."
+                f"Task-generated {noun} within a task using {name!r} is not allowed with trigger rule 'always'."
             )
         if isinstance(kwargs, Sequence):
             for item in kwargs:
@@ -585,9 +678,14 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
                     raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
         elif not isinstance(kwargs, XComArg):
             raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
-        return self._expand(ListOfDictsExpandInput(kwargs), strict=strict)
 
-    def _expand(self, expand_input: ExpandInput, *, strict: bool) -> XComArg:
+    def _expand(
+        self,
+        expand_input: ExpandInput,
+        *,
+        strict: bool,
+        register_with_dag: bool = True,
+    ) -> DecoratedMappedOperator:
         ensure_xcomarg_return_value(expand_input.value)
 
         task_kwargs = self.kwargs.copy()
@@ -627,6 +725,8 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
             partial_kwargs["depends_on_past"] = True
         start_date = timezone.convert_to_utc(partial_kwargs.pop("start_date", None))
         end_date = timezone.convert_to_utc(partial_kwargs.pop("end_date", None))
+        if partial_kwargs.get("pool") is None:
+            partial_kwargs["pool"] = DEFAULT_POOL_NAME
         if "pool_slots" in partial_kwargs:
             if partial_kwargs["pool_slots"] < 1:
                 dag_str = ""
@@ -670,6 +770,7 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
             is_empty=False,
             is_sensor=self.operator_class._is_sensor,
             can_skip_downstream=self.operator_class._can_skip_downstream,
+            is_stub=self.operator_class.is_stub,
             task_module=self.operator_class.__module__,
             task_type=self.operator_class.__name__,
             operator_name=operator_name,
@@ -688,8 +789,38 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
             start_trigger_args=self.operator_class.start_trigger_args,
             start_from_trigger=self.operator_class.start_from_trigger,
             returns_dag_result=self.returns_dag_result,
+            register_with_dag=register_with_dag,
         )
-        return XComArg(operator=operator)
+        if self.returns_dag_result:
+            check_dag_result_outside_loop(operator)
+        return operator
+
+    def iterate(self, **map_kwargs: OperatorExpandArgument) -> XComArg:
+        """
+        Iterate the task over ``map_kwargs`` inside a single task instance.
+
+        The counterpart of :meth:`expand` for Iterable Tasks: the same inputs, but processed by one
+        :class:`~airflow.sdk.definitions.iterableoperator.IterableOperator` instead of one task
+        instance per item.
+        """
+        self._validate_expand_arguments("iterate", "iterating", map_kwargs)
+        return self._iterate(DictOfListsExpandInput(map_kwargs), strict=False)
+
+    def iterate_kwargs(self, kwargs: OperatorExpandKwargsArgument, *, strict: bool = True) -> XComArg:
+        """Iterate the task over a list of dicts or an XComArg; see :meth:`iterate`."""
+        self._validate_expand_kwargs_argument("iterate_kwargs", "iterating", kwargs)
+        return self._iterate(ListOfDictsExpandInput(kwargs), strict=strict)
+
+    def _iterate(self, expand_input: ExpandInput, *, strict: bool) -> XComArg:
+        # Imported here: iterableoperator imports the task runner, which imports this module.
+        from airflow.sdk.definitions.iterableoperator import IterableOperator
+
+        # The DecoratedMappedOperator only drives the iteration in memory: it is never registered
+        # with the DAG, the IterableOperator is the single real task.
+        operator = self._expand(expand_input, strict=strict, register_with_dag=False)
+        return XComArg(
+            operator=IterableOperator(operator=operator, expand_input=DecoratedExpandInput(expand_input))
+        )
 
     def partial(self, **kwargs: Any) -> _TaskDecorator[FParams, FReturn, OperatorSubclass]:
         self._validate_arg_names("partial", kwargs)
@@ -748,8 +879,8 @@ class Task(Protocol, Generic[FParams, FReturn]):
 
     An instance of this type inherits the call signature of the decorated
     function wrapped in it (not *exactly* since it actually returns an XComArg,
-    but there's no way to express that right now), and provides two additional
-    methods for task-mapping.
+    but there's no way to express that right now), and provides the methods for
+    task-mapping and task iteration.
 
     This type is implemented by ``_TaskDecorator`` at runtime.
     """
@@ -766,6 +897,10 @@ class Task(Protocol, Generic[FParams, FReturn]):
     def expand(self, **kwargs: OperatorExpandArgument) -> XComArg: ...
 
     def expand_kwargs(self, kwargs: OperatorExpandKwargsArgument, *, strict: bool = True) -> XComArg: ...
+
+    def iterate(self, **kwargs: OperatorExpandArgument) -> XComArg: ...
+
+    def iterate_kwargs(self, kwargs: OperatorExpandKwargsArgument, *, strict: bool = True) -> XComArg: ...
 
     def override(self, **kwargs: Any) -> Task[FParams, FReturn]: ...
 

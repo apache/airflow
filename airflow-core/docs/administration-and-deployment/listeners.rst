@@ -34,7 +34,7 @@ Lifecycle Events
 - ``on_starting``
 - ``before_stopping``
 
-Lifecycle events allow you to react to start and stop events for an Airflow ``Job``, like  ``SchedulerJob``.
+Lifecycle events allow you to react to start and stop events for an Airflow ``Job``, like ``SchedulerJob``.
 
 DagRun State Change Events
 --------------------------
@@ -91,6 +91,10 @@ of a :class:`~airflow.sdk.execution_time.task_runner.RuntimeTaskInstance` instan
 
 - ``on_task_instance_failed``
 
+This event also occurs for an attempt that will be retried. In that case ``task_instance.state`` is
+``UP_FOR_RETRY``; it is ``FAILED`` when the task instance will not be retried. A listener that should only
+react to final failures can check ``task_instance.state``.
+
 .. exampleinclude:: /../src/airflow/example_dags/plugins/event_listener.py
     :language: python
     :start-after: [START howto_listen_ti_failure_task]
@@ -103,12 +107,37 @@ of a :class:`~airflow.sdk.execution_time.task_runner.RuntimeTaskInstance` instan
     :start-after: [START howto_listen_ti_skipped_task]
     :end-before: [END howto_listen_ti_skipped_task]
 
+- ``on_task_instance_awaiting_input``
+
+This event occurs on the worker each time a task stops to wait for a person and goes to the
+``awaiting_input`` state: a Human-in-the-loop operator, ``request_input()`` in a Python task, or any other
+task that parks this way. A task that parks more than once produces one event per park. When the answer
+arrives the task runs again and ``on_task_instance_running`` occurs, so the two events bound the time
+the task spent waiting. If the answer arrives before the park is recorded, the task is scheduled again
+straight away and never shows as ``awaiting_input``, but the event still occurs.
+
+The listener receives the task instance. The request's subject, body and assigned users are not passed
+to it.
+
+The task process is stopped ``[core] task_success_overtime`` seconds (20 by default) after the task
+parks, as it is after a task succeeds. Everything the process still does after parking shares that time,
+so a listener has less than the full limit. A listener still running then is ended mid-call, with no
+exception raised in it, and a warning in the task log records it. That releases the worker slot. The task
+is not affected and resumes once it is answered. Give any call to another system a shorter timeout of its
+own.
+
+.. exampleinclude:: /../src/airflow/example_dags/plugins/event_listener.py
+    :language: python
+    :start-after: [START howto_listen_ti_awaiting_input_task]
+    :end-before: [END howto_listen_ti_awaiting_input_task]
+
 Asset Events
 --------------
 
 - ``on_asset_created``
 - ``on_asset_alias_created``
 - ``on_asset_changed``
+- ``on_asset_event_emitted``
 
 Asset events occur when Asset management operations are run.
 
@@ -119,7 +148,20 @@ Dag Import Error Events
 - ``on_new_dag_import_error``
 - ``on_existing_dag_import_error``
 
-Dag import error events occur when Dag processor finds import error in the Dag code and update the metadata database table.
+Dag import error events occur when Dag processor finds an import error in the Dag code and updates the metadata database table.
+
+``filename`` is the absolute path of the file on the Dag processor. When the Dag processor publishes its
+results through the Execution API, these events fire on the API server, which does not have the processor's
+bundles, so ``filename`` is the path relative to the bundle root instead. Both hooks also receive
+``bundle_name`` and ``relative_fileloc`` to identify the source consistently in either mode. Existing
+listeners that accept only ``filename`` and ``stacktrace`` continue to work; new listeners can accept
+the bundle identity arguments without relying on the form of ``filename``.
+
+``bundle_name`` and ``relative_fileloc`` were added in Airflow 3.5.0. Earlier versions raise
+``PluginValidationError`` while loading a listener whose hook accepts them, and then load no plugin
+listeners at all. Giving them default values does not help: pluggy never passes an argument that has
+a default, so the listener would never receive them. A listener that must also load on earlier versions
+should accept only ``filename`` and ``stacktrace``.
 
 
 |experimental|
@@ -206,4 +248,6 @@ List of changes in the listener interfaces since 2.8.0 when they were introduced
 |                 | ``on_task_instance_success``               | ``task_instance`` object is now an instance of ``RuntimeTaskInstance`` when on worker and ``TaskInstance`` when on API server |
 +-----------------+--------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------+
 | 3.2.0           | ``on_task_instance_skipped``               | New listener method added to the interface                                                                                    |
++-----------------+--------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------+
+| 3.5.0           | ``on_task_instance_awaiting_input``        | New listener method added to the interface                                                                                    |
 +-----------------+--------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------+

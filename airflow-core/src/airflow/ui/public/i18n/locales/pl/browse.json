@@ -8,8 +8,43 @@
     },
     "filters": {
       "eventType": "Typ zdarzenia"
+    }
+  },
+  "dagBundles": {
+    "active": "Aktywna",
+    "columns": {
+      "active": "Aktywna",
+      "importErrors": "Błędy importu",
+      "lastRefreshed": "Ostatnie odświeżenie",
+      "name": "Nazwa",
+      "version": "Wersja"
     },
-    "title": "Dziennik audytu"
+    "detail": {
+      "status": "Stan"
+    },
+    "files": {
+      "columns": {
+        "file": "Plik",
+        "lastParsed": "Ostatnia analiza",
+        "parseDuration": "Czas parsowania"
+      },
+      "importErrorForbidden": "Nie masz uprawnień do odczytu tego błędu importu.",
+      "importErrorGone": "Ten błąd importu nie jest już rejestrowany. Prawdopodobnie został naprawiony przez ponowne przetworzenie.",
+      "neverParsed": "Nigdy",
+      "parsedFile_few": "Przeanalizowane pliki",
+      "parsedFile_many": "Przeanalizowanych plików",
+      "parsedFile_one": "Przeanalizowany plik",
+      "parsedFile_other": "Przeanalizowane pliki",
+      "parsedFilesNote": "Wyświetlane są tylko pliki, które definiują Dag lub których import się nie powiódł.",
+      "showImportError_few": "Zobacz {{count, number}} błędy",
+      "showImportError_many": "Zobacz {{count, number}} błędów",
+      "showImportError_one": "Zobacz błąd",
+      "showImportError_other": "Zobacz {{count, number}} błędy"
+    },
+    "inactive": "Nieaktywna",
+    "neverRefreshed": "Nigdy",
+    "notRefreshedYet": "Jeszcze nieodświeżona",
+    "notVersioned": "Bez wersjonowania"
   },
   "deadlines": {
     "columns": {
@@ -20,7 +55,7 @@
     "deadline_few": "Terminy",
     "deadline_many": "Terminów",
     "deadline_one": "Termin",
-    "deadline_other": "Terminów",
+    "deadline_other": "Terminy",
     "filters": {
       "status": "Stan",
       "statusOptions": {
@@ -30,6 +65,48 @@
       }
     },
     "title": "Terminy"
+  },
+  "triggers": {
+    "columns": {
+      "dagsAffected": "Dagi, których dotyczy",
+      "failures": "Błędy",
+      "kind": "Rodzaj",
+      "lastError": "Ostatni błąd",
+      "lastEvent": "Ostatnie zdarzenie",
+      "status": "Stan",
+      "triggerer": "Wyzwalacz",
+      "usedBy": "Używany przez"
+    },
+    "detail": {
+      "firstFailedAt": "Czas pierwszego błędu",
+      "lastFailedAt": "Czas ostatniego błędu",
+      "noReadableScheduledDags": "Brak Dagów (lub brak dostępu)",
+      "scheduledDags": "Zaplanowane Dagi"
+    },
+    "filters": {
+      "triggererHostname": "Nazwa hosta wyzwalacza"
+    },
+    "forbidden": {
+      "description": "Powody uruchomienia są widoczne dla każdego, kto może zobaczyć to, dla czego działają: instancje zadań lub wykonania Daga albo obserwowany przez nie zasób. Nie masz dostępu do żadnego z nich.",
+      "title": "Brak powodów uruchomienia do wyświetlenia"
+    },
+    "kind": {
+      "asset_watcher": "Watcher zasobu",
+      "callback": "Wywołanie zwrotne",
+      "task": "Zadanie"
+    },
+    "notFound": {
+      "backToList": "Wróć do powodów uruchomienia",
+      "description": "Powody uruchomienia są usuwane, gdy zadziałają lub gdy zakończy się to, dla czego działają, więc ten najprawdopodobniej już się zakończył.",
+      "title": "Ten powód uruchomienia już nie istnieje"
+    },
+    "status": {
+      "failing": "Z błędami",
+      "orphaned": "Osierocony"
+    },
+    "statusHint": {
+      "orphaned": "Jego wyzwalacz został zatrzymany. Czeka, aż przejmie go inny wyzwalacz."
+    }
   },
   "xcom": {
     "add": {
@@ -42,6 +119,7 @@
     "columns": {
       "dag": "Dag",
       "key": "Klucz",
+      "timestamp": "Znacznik czasu",
       "value": "Wartość"
     },
     "delete": {
@@ -59,6 +137,10 @@
       "successTitle": "XCom zaktualizowany",
       "title": "Edytuj XCom"
     },
+    "entry_few": "Wpisy XCom",
+    "entry_many": "Wpisów XCom",
+    "entry_one": "Wpis XCom",
+    "entry_other": "Wpisy XCom",
     "key": "Klucz",
     "title": "XCom",
     "value": "Wartość"

@@ -28,6 +28,7 @@ DEVELOPER_COMMANDS: dict[str, str | list[str]] = {
         "cleanup",
         "generate-migration-file",
         "doctor",
+        "verify",
     ],
 }
 DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
@@ -132,6 +133,7 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--github-repository",
                 "--builder",
                 "--use-uv",
+                "--use-pinned-os-deps-images",
             ],
         },
         {
@@ -139,12 +141,6 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
             "options": [
                 "--mount-sources",
                 "--include-mypy-volume",
-            ],
-        },
-        {
-            "name": "Run experimental workers",
-            "options": [
-                "--worker-type",
             ],
         },
         {
@@ -262,12 +258,6 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
             ],
         },
         {
-            "name": "Run experimental workers",
-            "options": [
-                "--worker-type",
-            ],
-        },
-        {
             "name": "Installing packages after entering shell",
             "options": [
                 "--airflow-constraints-location",
@@ -298,7 +288,12 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
         },
     ],
     "breeze exec": [
-        {"name": "Drops in the interactive shell of active airflow container"},
+        {
+            "name": "Project selection",
+            "options": [
+                "--project-name",
+            ],
+        },
     ],
     "breeze run": [
         {
@@ -334,6 +329,7 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
             "name": "Other options",
             "options": [
                 "--forward-credentials",
+                "--include-mypy-volume",
                 "--skip-image-upgrade-check",
             ],
         },
@@ -344,21 +340,22 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
             "options": [
                 "--preserve-volumes",
                 "--cleanup-mypy-cache",
+                "--cleanup-pycache",
                 "--cleanup-build-cache",
             ],
         },
         {
             "name": "Project selection",
             "options": [
-                "--all-projects",
+                "--all-worktrees",
                 "--project-name",
             ],
         },
     ],
     "breeze build-docs": [
         {
-            "name": "Build scope (default is to build Python docs and spellcheck)",
-            "options": ["--docs-only", "--sdk-docs-only", "--spellcheck-only"],
+            "name": "Build scope (default is to build Python docs and check their spelling)",
+            "options": ["--sdk-docs-only"],
         },
         {
             "name": "Type of build",
@@ -389,6 +386,7 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--github-repository",
                 "--builder",
                 "--distributions-list",
+                "--sphinx-airflow-theme-path",
             ],
         },
     ],
@@ -407,6 +405,17 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--message",
                 "--github-repository",
                 "--builder",
+            ],
+        },
+    ],
+    "breeze verify": [
+        {
+            "name": "Verify flags",
+            "options": [
+                "--base-ref",
+                "--full",
+                "--json",
+                "--run",
             ],
         },
     ],

@@ -28,7 +28,7 @@ Dag Run Status
 
 A Dag Run status is determined when the execution of the Dag is finished.
 The execution of the Dag depends on its containing tasks and their dependencies.
-The status is assigned to the Dag Run when all of the tasks are in the one of the terminal states (i.e. if there is no possible transition to another state) like ``success``, ``failed`` or ``skipped``.
+The status is assigned to the Dag Run when all of the tasks are in one of the terminal states (i.e. if there is no possible transition to another state) like ``success``, ``failed`` or ``skipped``.
 The Dag Run is having the status assigned based on the so-called "leaf nodes" or simply "leaves". Leaf nodes are the tasks with no children.
 
 There are two possible terminal states for the Dag Run:
@@ -40,6 +40,10 @@ There are two possible terminal states for the Dag Run:
     Be careful if some of your tasks have defined some specific :ref:`trigger rule <concepts:trigger-rules>`.
     These can lead to some unexpected behavior, e.g. if you have a leaf task with trigger rule `"all_done"`, it will be executed regardless of the states of the rest of the tasks and if it will succeed, then the whole Dag Run will also be marked as ``success``, even if something failed in the middle.
 
+.. note::
+    Another exception is when :ref:`dagrun_timeout <troubleshooting-dag-run-timeout>` expires: the scheduler marks the Dag Run as ``failed`` and unfinished task instances as ``skipped``, regardless of whether they are mapped.
+    Therefore, a timed-out Dag Run can be ``failed`` even when every leaf task instance is ``success`` or ``skipped``.
+
 *Added in Airflow 2.7*
 
 Dags that have a currently running Dag run can be shown on the UI dashboard in the "Running" tab. Similarly, Dags whose latest Dag run is marked as failed can be found on the "Failed" tab.
@@ -50,24 +54,40 @@ Data Interval
 -------------
 
 Each Dag run in Airflow has an assigned "data interval" that represents the time
-range it operates in. For a Dag scheduled with ``@daily``, for example, each of
-its data interval would start each day at midnight (00:00) and end at midnight
-(24:00).
+range it operates in. How that interval is defined depends on the Dag's
+timetable.
 
-A Dag run is usually scheduled *after* its associated data interval has ended,
-to ensure the run is able to collect all the data within the time period. In
-other words, a run covering the data period of 2020-01-01 generally does not
-start to run until 2020-01-01 has ended, i.e. after 2020-01-02 00:00:00.
+In Airflow 3, a Dag scheduled with a bare cron string such as ``@daily`` uses
+:ref:`CronTriggerTimetable` by default (``[scheduler] create_cron_data_intervals``
+is ``False``). For that timetable, ``data_interval_start`` and
+``data_interval_end`` are the same — the trigger time (for ``@daily``, midnight
+each day). The run is created to execute *at* that time.
+
+If you need a contiguous full-day window instead — for example each run covering
+from midnight to the next midnight — use a data-interval timetable such as
+:ref:`CronDataIntervalTimetable`, or set ``[scheduler] create_cron_data_intervals``
+to ``True``. With that setup, a Dag run is usually scheduled *after* its
+associated data interval has ended, so a run covering 2020-01-01 generally does
+not start until after 2020-01-02 00:00:00.
+
+See :ref:`timetables comparison <Differences between "trigger" and "data interval" timetables>` for a
+side-by-side comparison, including how ``logical_date`` and ``run_id`` differ.
 
 All dates in Airflow are tied to the data interval concept in some way. The
 "logical date" (also called ``execution_date`` in Airflow versions prior to 2.2)
-of a Dag run, for example, denotes the start of the data interval, not when the
-Dag is actually executed.
+of a Dag run is defined by the timetable: for both timetable kinds it is
+``data_interval_start``. For the default (zero-width) trigger timetable that
+equals the trigger time. With a non-zero ``interval=`` on a trigger timetable
+it is ``trigger_time - interval``. For a data-interval timetable it is the
+start of the contiguous window, not when the Dag is actually executed.
 
-Similarly, since the ``start_date`` argument for the Dag and its tasks points to
-the same logical date, it marks the start of *the Dag's first data interval*, not
-when tasks in the Dag will start running. In other words, a Dag run will only be
-scheduled one interval after ``start_date``.
+Similarly, the ``start_date`` argument for the Dag and its tasks marks the
+earliest *trigger time* (``run_after``) the scheduler will create, not when
+tasks start running, and not necessarily the first logical date (see the
+non-zero ``interval=`` case above). A run is only created once the timetable
+reaches that bound. For a data-interval timetable, ``start_date`` is also the
+start of the first data interval, so that first run does not execute until the
+window closes, one schedule period after ``start_date``.
 
 .. tip::
 
@@ -104,10 +124,10 @@ Dag run fails.
 Catchup
 -------
 
-An Airflow Dag defined with a ``start_date``, possibly an ``end_date``, and a non-asset schedule, defines a series of intervals which the scheduler turns into individual Dag runs and executes.
-By default, Dag runs that have not been run since the last data interval are not created by the scheduler upon activation of a Dag ( Airflow config ``scheduler.catchup_by_default=False``). The scheduler creates a Dag run only for the latest interval.
+An Airflow Dag defined with a ``start_date``, possibly an ``end_date``, and a non-asset schedule, defines a series of scheduled run times which the scheduler turns into individual Dag runs and executes.
+By default, missed scheduled run times between ``start_date`` and "now" are not backfilled when a Dag is activated (Airflow config ``scheduler.catchup_by_default=False``). The timetable instead selects the most recently applicable scheduled run time (for a trigger timetable, typically the latest cron tick that is not after "now" and not before ``start_date``).
 
-If you set ``catchup=True`` in the Dag, the scheduler will kick off a Dag Run for any data interval that has not been run since the last data interval (or has been cleared). This concept is called Catchup.
+If you set ``catchup=True`` in the Dag, the scheduler will kick off a Dag Run for any scheduled run time that has not been run since the last run (or has been cleared). This concept is called Catchup.
 
 If your Dag is not written to handle its catchup (i.e., not limited to the interval, but instead to ``Now`` for instance.),
 then you will want to turn catchup off, which is the default setting or can be done explicitly by setting ``catchup=False`` in the Dag definition, if the default config has been changed for your Airflow environment.
@@ -116,7 +136,7 @@ then you will want to turn catchup off, which is the default setting or can be d
 
     """
     Code that goes along with the Airflow tutorial located at:
-    https://github.com/apache/airflow/blob/main/airflow/example_dags/tutorial.py
+    https://github.com/apache/airflow/blob/main/airflow-core/src/airflow/example_dags/tutorial.py
     """
 
     from airflow.sdk import DAG
@@ -138,20 +158,40 @@ then you will want to turn catchup off, which is the default setting or can be d
     )
 
 In the example above, if the Dag is picked up by the scheduler daemon on
-2016-01-02 at 6 AM, (or from the command line), a single Dag Run will be created
-with a data between 2016-01-01 and 2016-01-02, and the next one will be created
-just after midnight on the morning of 2016-01-03 with a data interval between
-2016-01-02 and 2016-01-03.
+2016-01-02 at 6 AM (or from the command line), with the Airflow 3 default of
+:ref:`CronTriggerTimetable` for ``@daily`` and ``catchup=False``, the scheduler
+does **not** create runs for every midnight since ``start_date``. Instead it
+creates a single Dag run for the most recent applicable tick — midnight on
+**2016-01-02** — with ``data_interval_start`` and ``data_interval_end`` both
+equal to that trigger time. Because that ``run_after`` is already in the past,
+the run can start immediately. The following tick (midnight on 2016-01-03) is
+only created once that schedule time is reached.
 
-Be aware that using a ``datetime.timedelta`` object as schedule can lead to a different behavior.
-In such a case, the single Dag Run created will cover data between 2016-01-01 06:00 and
-2016-01-02 06:00 (one schedule interval ending now). For a more detailed description of the
-differences between a cron and a delta based schedule, take a look at the
-:ref:`timetables comparison <Differences between the cron and delta data interval timetables>`
+If instead the Dag used a data-interval timetable (for example
+:ref:`CronDataIntervalTimetable`, or ``[scheduler] create_cron_data_intervals=True``),
+the scheduler would immediately create a run for the most recently completed
+interval (2016-01-01 through 2016-01-02), and the next run would cover
+2016-01-02 through 2016-01-03 after that interval ends.
 
-If the ``dag.catchup`` value had been ``True`` instead, the scheduler would have created a Dag Run
-for each completed interval between 2015-12-01 and 2016-01-02 (but not yet one for 2016-01-02,
-as that interval hasn't completed) and the scheduler will execute them sequentially.
+Be aware that using a ``datetime.timedelta`` object as ``schedule`` is not the
+same as a cron string, even though Airflow 3 also defaults timedelta schedules
+to a trigger timetable (:ref:`DeltaTriggerTimetable`, via
+``[scheduler] create_delta_data_intervals``). A delta has no wall-clock boundary
+to snap to, so with ``catchup=False`` the first run lands at pickup time
+(**2016-01-02 06:00** in this example), with ``data_interval_start`` and
+``data_interval_end`` both equal to that moment. If instead you enable the data-interval delta
+timetable (``create_delta_data_intervals=True``), the first run covers one
+schedule interval ending now (2016-01-01 06:00 through 2016-01-02 06:00). For a
+more detailed description of the differences, see
+:ref:`timetables comparison <Differences between "trigger" and "data interval" timetables>` and
+:ref:`cron vs delta data intervals <Differences between the cron and delta data interval timetables>`.
+
+If the ``dag.catchup`` value had been ``True`` instead, the scheduler would have
+created a Dag Run for each scheduled run time between ``start_date`` and "now"
+that had not yet run (or had been cleared).
+With the default trigger timetable that means every midnight from 2015-12-01
+through 2016-01-02 inclusive. With a data-interval timetable, the still-open
+interval that ends at the next midnight is not created yet.
 
 Catchup is also triggered when you turn off a Dag for a specified period and then re-enable it.
 
@@ -199,7 +239,7 @@ Re-run Tasks
 Some of the tasks can fail during the scheduled run. Once you have fixed
 the errors after going through the logs, you can re-run the tasks by clearing them for the
 scheduled date. Clearing a task instance creates a record of the task instance.
-The ``try_number`` of the current task instance is incremented, the ``max_tries`` set to ``0`` and the state set to ``None``, which causes the task to re-run.
+The ``try_number`` of the current task instance is incremented, ``max_tries`` is raised so that the task gets its full number of retries again, and the state is set to ``None``, which causes the task to re-run.
 
 An experimental feature in Airflow 3.1.0 allows you to clear the task instances and re-run with the latest bundle version.
 
@@ -214,8 +254,17 @@ There are multiple options you can select to re-run -
 * **Downstream** - The downstream tasks in the current Dag
 * **Recursive** - All the tasks in the child Dags and parent Dags
 * **Failed** - Only the failed tasks in the Dag's most recent run
+* **Keep task state and resume** - Preserve the task's ``task_state_store`` entries instead of
+  discarding them, so the next attempt resumes from a checkpoint or reconnects to an external job
+  instead of starting over. See :doc:`resumable-tasks` for details.
 
-You can also clear the task through CLI using the command:
+Clearing a task instance or a Dag run discards task state store entries by default, so the next
+attempt starts from the beginning instead of resuming a checkpoint or reconnecting to an external
+job. See :doc:`resumable-tasks` for when to keep it instead.
+
+You can also clear the task through CLI using ``airflowctl tasks clear``, or the deprecated
+``airflow tasks clear`` command below. Both discard task state the same way and accept
+``--keep-task-state`` to opt back in:
 
 .. code-block:: bash
 
@@ -296,6 +345,12 @@ Example of a parameterized Dag:
 
 
 **Note**: The parameters from ``dag_run.conf`` can only be used in a template field of an operator.
+
+.. note::
+
+   ``dag_run.conf`` is meant for small metadata, such as a path, a table name, or an identifier. The entire value is stored in
+   the metadata database and sent to every task worker process on startup. Avoid putting large payloads in it. Use a
+   reference instead, and have the task read the actual data from external storage.
 
 Wait for a Dag Run
 ------------------

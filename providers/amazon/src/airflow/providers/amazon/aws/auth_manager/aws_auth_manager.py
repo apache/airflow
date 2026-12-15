@@ -21,7 +21,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urljoin
+from urllib.parse import urlencode, urljoin
 
 from fastapi import FastAPI
 
@@ -89,7 +89,7 @@ class AwsAuthManager(BaseAuthManager[AwsAuthManagerUser]):
 
     def deserialize_user(self, token: dict[str, Any]) -> AwsAuthManagerUser:
         return AwsAuthManagerUser(
-            user_id=token.pop("sub"),
+            user_id=token["sub"],
             groups=token.get("groups", []),
             username=token.get("username"),
             email=token.get("email"),
@@ -236,7 +236,10 @@ class AwsAuthManager(BaseAuthManager[AwsAuthManagerUser]):
         *,
         access_view: AccessView,
         user: AwsAuthManagerUser,
+        team_name: str | None = None,
     ) -> bool:
+        # ``team_name`` is ignored: the VIEW entity is not team-scoped in the
+        # Verified Permissions schema.
         return self.avp_facade.is_authorized(
             method="GET",
             entity_type=AvpEntities.VIEW,
@@ -376,6 +379,36 @@ class AwsAuthManager(BaseAuthManager[AwsAuthManagerUser]):
         ]
         return self.avp_facade.batch_is_authorized(requests=facade_requests, user=user)
 
+    def filter_authorized_assets(
+        self,
+        *,
+        assets: Sequence[AssetDetails],
+        user: AwsAuthManagerUser,
+        method: ResourceMethod = "GET",
+    ) -> set[str]:
+        requests: dict[str, IsAuthorizedRequest] = {}
+        requests_list: list[IsAuthorizedRequest] = []
+        for details in assets:
+            if details.id is None:
+                continue
+            request: IsAuthorizedRequest = {
+                "method": method,
+                "entity_type": AvpEntities.ASSET,
+                "entity_id": details.id,
+            }
+            requests[details.id] = request
+            requests_list.append(request)
+
+        batch_is_authorized_results = self.avp_facade.get_batch_is_authorized_results(
+            requests=requests_list, user=user
+        )
+
+        return {
+            asset_id
+            for asset_id, request in requests.items()
+            if self._is_authorized_from_batch_response(batch_is_authorized_results, request, user)
+        }
+
     def filter_authorized_connections(
         self,
         *,
@@ -505,7 +538,10 @@ class AwsAuthManager(BaseAuthManager[AwsAuthManagerUser]):
         }
 
     def get_url_login(self, **kwargs) -> str:
-        return urljoin(self.apiserver_endpoint, f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login")
+        login_url = urljoin(self.apiserver_endpoint, f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login")
+        if next_url := kwargs.get("next_url"):
+            return f"{login_url}?{urlencode({'next': next_url})}"
+        return login_url
 
     @staticmethod
     def get_cli_commands() -> list[CLICommand]:

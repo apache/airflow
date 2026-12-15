@@ -17,10 +17,11 @@
  * under the License.
  */
 import { expect, type Locator, type Page } from "@playwright/test";
-import { HITLReviewModal } from "tests/e2e/components/HITLReviewModal";
-import { BasePage } from "tests/e2e/pages/BasePage";
 
 import type { UIAlert } from "openapi/requests/types.gen";
+
+import { HITLReviewModal } from "tests/e2e/components/HITLReviewModal";
+import { BasePage } from "tests/e2e/pages/BasePage";
 
 /**
  * Home/Dashboard Page Object
@@ -157,7 +158,6 @@ export class HomePage extends BasePage {
   /**
    * Get the count from a stats card
    */
-  // eslint-disable-next-line @typescript-eslint/class-methods-use-this
   private async getStatsCardCount(card: Locator): Promise<number> {
     await expect(card).toBeVisible();
     const badgeText = await card.locator("span").first().textContent();

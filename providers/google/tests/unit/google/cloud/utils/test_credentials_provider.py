@@ -28,6 +28,7 @@ from unittest.mock import ANY
 from uuid import uuid4
 
 import pytest
+from google.auth.credentials import Credentials
 from google.auth.environment_vars import CREDENTIALS
 from google.auth.exceptions import DefaultCredentialsError
 
@@ -183,7 +184,7 @@ class TestGetGcpCredentialsAndProjectId:
 
     @mock.patch("google.auth.default", return_value=("CREDENTIALS", "PROJECT_ID"))
     def test_get_credentials_and_project_id_with_default_auth(self, mock_auth_default, caplog):
-        with caplog.at_level(level=logging.INFO, logger=CRED_PROVIDER_LOGGER_NAME):
+        with caplog.at_level(level=logging.DEBUG, logger=CRED_PROVIDER_LOGGER_NAME):
             caplog.clear()
             result = get_credentials_and_project_id()
         mock_auth_default.assert_called_once_with(scopes=None)
@@ -456,6 +457,39 @@ class TestGetGcpCredentialsAndProjectId:
             )
 
     @mock.patch("google.auth.load_credentials_from_dict", return_value=("CREDENTIALS", "PROJECT_ID"))
+    def test_get_credentials_using_idp_passes_extra_params_to_token_supplier(
+        self, mock_load_credentials_from_dict
+    ):
+        get_credentials_and_project_id(
+            credential_config_file=CREDENTIAL_CONFIG_STRING_FILE,
+            idp_issuer_url=IDP_LINK,
+            client_id=CLIENT_ID,
+            client_secret=CLIENT_SECRET,
+            idp_extra_params_dict={"audience": "AUDIENCE"},
+        )
+        token_supplier = mock_load_credentials_from_dict.call_args.kwargs["info"]["subject_token_supplier"]
+        assert token_supplier.extra_params_kwargs == {"audience": "AUDIENCE"}
+
+    @pytest.mark.parametrize("field", ["grant_type", "client_id", "client_secret", "oidc_issuer_url"])
+    @mock.patch(
+        "airflow.providers.google.cloud.utils.credentials_provider.ClientCredentialsGrantFlowTokenSupplier",
+        autospec=True,
+    )
+    def test_get_credentials_using_identity_provider_rejects_reserved_extra_params(
+        self, mock_token_supplier, field
+    ):
+        with pytest.raises(ValueError, match=f"cannot set {field}"):
+            get_credentials_and_project_id(
+                credential_config_file=CREDENTIAL_CONFIG_STRING_FILE,
+                idp_issuer_url=IDP_LINK,
+                client_id=CLIENT_ID,
+                client_secret=CLIENT_SECRET,
+                idp_extra_params_dict={"audience": TEST_AUDIENCE, field: "other"},
+            )
+
+        mock_token_supplier.assert_not_called()
+
+    @mock.patch("google.auth.load_credentials_from_dict", return_value=("CREDENTIALS", "PROJECT_ID"))
     def test_get_credentials_using_idp_dict_config_file(self, mock_load_credentials_from_file, caplog):
         with caplog.at_level(level=logging.DEBUG, logger=CRED_PROVIDER_LOGGER_NAME):
             caplog.clear()
@@ -524,6 +558,33 @@ class TestGetGcpCredentialsAndProjectId:
 
         result = get_credentials_and_project_id()
         mock_auth_default.assert_called_once_with(scopes=None)
+        assert result == (mock_credentials, "")
+
+    @mock.patch("google.auth.load_credentials_from_dict", autospec=True)
+    def test_get_credentials_using_idp_no_project_id(self, mock_load_credentials_from_dict):
+        mock_credentials = mock.MagicMock()
+        mock_load_credentials_from_dict.return_value = (mock_credentials, None)
+
+        result = get_credentials_and_project_id(
+            credential_config_file=CREDENTIAL_CONFIG_STRING_FILE,
+            idp_issuer_url=IDP_LINK,
+            client_id=CLIENT_ID,
+            client_secret=CLIENT_SECRET,
+        )
+
+        mock_load_credentials_from_dict.assert_called_once()
+        assert result == (mock_credentials, "")
+
+    @mock.patch("google.auth.load_credentials_from_file", autospec=True)
+    def test_get_credentials_using_credential_config_file_no_project_id(
+        self, mock_load_credentials_from_file
+    ):
+        mock_credentials = mock.create_autospec(Credentials, instance=True)
+        mock_load_credentials_from_file.return_value = (mock_credentials, None)
+
+        result = get_credentials_and_project_id(credential_config_file='{"type": "external_account"}')
+
+        mock_load_credentials_from_file.assert_called_once()
         assert result == (mock_credentials, "")
 
 

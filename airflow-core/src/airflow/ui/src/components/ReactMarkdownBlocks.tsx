@@ -16,12 +16,14 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { useEffect, useId, useState, type ReactNode } from "react";
+
 import { Box, Flex, Spinner, Text } from "@chakra-ui/react";
 import { renderToString as renderKatexToString } from "katex";
-import { useEffect, useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
-import { LazyClipboard } from "src/components/ui";
+import { LazyClipboard } from "src/system-components";
+
 import { useColorMode } from "src/context/colorMode";
 import { renderMermaidDiagram } from "src/utils/renderMermaid";
 import { SyntaxHighlighter, type SyntaxTheme } from "src/utils/syntaxHighlighter";
@@ -133,6 +135,14 @@ const MarkdownPlainCodeBlock = ({
   );
 };
 
+const renderMath = (value: string) => {
+  try {
+    return renderKatexToString(value, { displayMode: true, throwOnError: true });
+  } catch {
+    return undefined;
+  }
+};
+
 const MarkdownMathBlock = ({ style, value }: { readonly style: SyntaxTheme; readonly value: string }) => {
   const { t: translate } = useTranslation("components");
 
@@ -140,32 +150,32 @@ const MarkdownMathBlock = ({ style, value }: { readonly style: SyntaxTheme; read
     void katexStyleLoader.load();
   }, []);
 
-  try {
-    const markup = renderKatexToString(value, { displayMode: true, throwOnError: true });
+  const markup = renderMath(value);
 
-    return (
-      <MarkdownBlockFrame
-        action={
-          <LazyClipboard
-            aria-label={translate("clipboard.copy")}
-            data-testid="markdown-copy-button"
-            getValue={() => value}
-            title={translate("clipboard.copy")}
-          />
-        }
-        label="math"
-      >
-        <Box data-testid="markdown-math-content" maxWidth="100%" minWidth={0} overflowX="auto" p={3}>
-          <Box
-            /* Trusting KaTeX to escape user content in the generated HTML */
-            dangerouslySetInnerHTML={{ __html: markup }}
-          />
-        </Box>
-      </MarkdownBlockFrame>
-    );
-  } catch {
+  if (markup === undefined) {
     return <MarkdownPlainCodeBlock language="math" style={style} value={value} />;
   }
+
+  return (
+    <MarkdownBlockFrame
+      action={
+        <LazyClipboard
+          aria-label={translate("clipboard.copy")}
+          data-testid="markdown-copy-button"
+          getValue={() => value}
+          title={translate("clipboard.copy")}
+        />
+      }
+      label="math"
+    >
+      <Box data-testid="markdown-math-content" maxWidth="100%" minWidth={0} overflowX="auto" p={3}>
+        <Box
+          /* oxlint-disable-next-line react/no-danger -- Trusting KaTeX to escape user content in the generated HTML */
+          dangerouslySetInnerHTML={{ __html: markup }}
+        />
+      </Box>
+    </MarkdownBlockFrame>
+  );
 };
 
 export const MarkdownMermaid = ({
@@ -250,7 +260,7 @@ export const MarkdownMermaid = ({
                 width: "100%",
               },
             }}
-            /* Trusting mermaid's strict-mode sanitizer */
+            /* oxlint-disable-next-line react/no-danger -- Trusting mermaid's strict-mode sanitizer */
             dangerouslySetInnerHTML={{ __html: svg }}
             data-testid="markdown-mermaid-diagram"
           />
@@ -273,9 +283,9 @@ export const MarkdownCodeBlock = ({
     return <MarkdownMathBlock style={style} value={value} />;
   }
 
-  if (language === "mermaid") {
-    return <MarkdownMermaid chart={value} fallbackStyle={style} />;
-  }
-
-  return <MarkdownPlainCodeBlock language={language} style={style} value={value} />;
+  return language === "mermaid" ? (
+    <MarkdownMermaid chart={value} fallbackStyle={style} />
+  ) : (
+    <MarkdownPlainCodeBlock language={language} style={style} value={value} />
+  );
 };

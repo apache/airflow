@@ -4,10 +4,11 @@
     "Connections": "חיבורים",
     "Plugins": "תוספים",
     "Pools": "מאגר משאבים",
-    "Providers": "חבילות עזר",
+    "Providers": "הרחבות",
     "Variables": "משתנים"
   },
   "allOperators": "כל האופרטורים",
+  "allTeams": "כל הצוותים",
   "appearance": {
     "appearance": "מראה",
     "darkMode": "מצב כהה",
@@ -26,11 +27,14 @@
   "backfill_one": "השלמה למפרע",
   "backfill_other": "השלמות למפרע",
   "backfill_two": "השלמות למפרע",
+  "breadcrumb": "ניווט",
   "browse": {
     "auditLog": "יומן מערכת",
+    "dagBundles": "חבילות Dag",
     "deadlines": "מועדים",
     "jobs": "עבודות",
     "requiredActions": "פעולות נדרשות",
+    "triggers": "מפעילים",
     "xcoms": "XComs"
   },
   "collapseAllExtra": "כווץ תוכן JSON",
@@ -42,7 +46,12 @@
   "dag_one": "Dag",
   "dag_other": "Dags",
   "dag_two": "Dags",
+  "dagBundle_one": "חבילת Dag",
+  "dagBundle_other": "חבילות Dag",
+  "dagBundle_two": "חבילות Dag",
   "dagDetails": {
+    "activeRuns": "הרצות פעילות",
+    "bundleVersion": "גרסת חבילה",
     "catchup": "השלמה אוטומטית",
     "dagRunTimeout": "זמן תפוגה להרצת Dag",
     "defaultArgs": "פרמטרי ברירת מחדל",
@@ -62,7 +71,8 @@
     "owner": "בעלים",
     "params": "פרמטרים",
     "schedule": "תזמון",
-    "tags": "תגיות"
+    "tags": "תגיות",
+    "team": "צוות"
   },
   "dagId": "מזהה Dag",
   "dagRun": {
@@ -77,6 +87,7 @@
     "expectedDuration": "משך זמן צפוי",
     "lastSchedulingDecision": "החלטת תזמון אחרונה",
     "mappedPartitionKey": "מפתח חלוקה ממופה",
+    "partitionDate": "תאריך חלוקה",
     "partitionKey": "מפתח חלוקה",
     "queuedAt": "זמן כניסה לתור",
     "runAfter": "ריצה לאחר",
@@ -89,9 +100,7 @@
   "dagRun_other": "הרצת Dags",
   "dagRun_two": "הרצת Dags",
   "dagRunId": "מזהה הרצת Dag",
-  "dagWarnings": "אזהרות/שגיאות Dag",
-  "defaultToGraphView": "תצוגת גרף כברירת מחדל",
-  "defaultToGridView": "תצוגת רשת כברירת מחדל",
+  "dagRunState": "מצב הרצת Dag",
   "delete": "מחק",
   "diff": "השוואה",
   "diffCompareWith": "השווה עם",
@@ -117,6 +126,7 @@
     "home": "דף הבית",
     "invalidUrl": "הדף לא נמצא. בדוק את הכתובת ונסה שוב.",
     "notFound": "הדף לא נמצא",
+    "reload": "טען מחדש את הדף",
     "title": "שגיאה"
   },
   "errors": {
@@ -125,6 +135,9 @@
       "title": "גישה נדחתה"
     }
   },
+  "event_one": "אירוע",
+  "event_other": "אירועים",
+  "event_two": "אירועים",
   "expand": {
     "collapse": "כווץ",
     "expand": "הרחב",
@@ -136,22 +149,49 @@
     "all": "הכל",
     "and": "וגם",
     "any": "כלשהו",
+    "hiddenAsset": "נכס מוסתר",
     "or": "או"
   },
   "filter": "מסנן",
   "filters": {
+    "addFilter": "הוסף מסנן",
+    "allIterations": "הכול",
+    "completedAt": "הסתיים בתאריך",
+    "date": "תאריך",
     "durationFrom": "משך זמן מ-",
     "durationTo": "משך זמן עד",
     "endTime": "זמן סיום",
+    "iteration": "איטרציה",
     "logicalDateFrom": "תאריך לוגי מ-",
     "logicalDateTo": "תאריך לוגי עד",
+    "loop": "לולאה",
+    "loopAllIterations": "{{loop}} – הכול",
+    "loopIteration": "{{loop}} {{index}}",
+    "loopPlaceholder": "בחר לולאה",
+    "maxActiveRunsFrom": "ממספר הרצות פעילות מרבי",
+    "maxActiveRunsTo": "עד מספר הרצות פעילות מרבי",
+    "removeFilter": "הסר מסנן",
     "runAfterFrom": "ריצה לאחר (מתאריך)",
     "runAfterTo": "ריצה לאחר (עד תאריך)",
     "searchAsset": "חפש נכס",
     "selectDateRange": "בחר טווח תאריכים",
-    "startTime": "זמן התחלה"
+    "selectDateTime": "בחר תאריך ושעה",
+    "startTime": "זמן התחלה",
+    "switchIteration": "החלף איטרציה",
+    "time": "שעה"
+  },
+  "fullscreen": {
+    "tooltip": "לחץ {{hotkey}} למסך מלא"
   },
   "generateToken": "צור אסימון",
+  "includedIn": "כלול ב",
+  "key": "מפתח",
+  "loading": "טוען…",
+  "logLevel": {
+    "hide": "הסתר רמות יומן",
+    "hotkey": "l",
+    "show": "הצג רמות יומן"
+  },
   "logicalDate": "תאריך לוגי",
   "logout": "התנתק",
   "logoutConfirmation": "האם אתה בטוח שברצונך להתנתק?",
@@ -166,34 +206,66 @@
     },
     "save": "שמור"
   },
+  "moreTabs": "עוד",
   "nav": {
     "admin": "ניהול",
     "assets": "נכסים",
     "browse": "עיון",
     "dags": "Dags",
+    "dashboard": "לוח מחוונים",
     "docs": "תיעוד",
     "home": "דף הבית",
     "legacyFabViews": "תצוגות מורשת",
     "plugins": "תוספים",
     "security": "אבטחה"
   },
+  "no": "לא",
   "noItemsFound": "לא נמצאו {{modelName}}",
   "note": {
     "add": "הוסף הערה",
     "dagRun": "הערת הרצת Dag",
+    "edit": "ערוך הערה",
     "label": "הערה",
     "placeholder": "הוסף הערה...",
-    "taskInstance": "הערת משימה"
+    "preview": "תצוגה מקדימה",
+    "taskInstance": "הערת משימה",
+    "write": "כתיבה"
   },
+  "overallStatus": "סטטוס כללי",
+  "pagination": {
+    "nextPage": "הדף הבא",
+    "previousPage": "הדף הקודם"
+  },
+  "partition_one": "מחיצה",
+  "partition_other": "מחיצות",
+  "partition_two": "מחיצות",
   "partitionedDagRun_one": "הרצת Dag מחולקת",
   "partitionedDagRun_other": "הרצות Dag מחולקות",
   "partitionedDagRun_two": "הרצות Dag מחולקות",
   "partitionedDagRunDetail": {
     "receivedAssetEvents": "אירועי נכס שהתקבלו"
   },
-  "pendingDagRun_one": "{{count}} הרצת Dag ממתינה",
-  "pendingDagRun_other": "{{count}} הרצות Dag ממתינות",
-  "pendingDagRun_two": "{{count}} הרצות Dag ממתינות",
+  "pause": "השהה",
+  "pendingDagRun_one": "{{count, number}} הרצת Dag ממתינה",
+  "pendingDagRun_other": "{{count, number}} הרצות Dag ממתינות",
+  "pendingDagRun_two": "{{count, number}} הרצות Dag ממתינות",
+  "presetFilters": {
+    "deleteTitle": "מחק מסנן מוגדר מראש",
+    "deleteWarning": "מסננים מוגדרים מראש נשמרים בדפדפן זה בלבד.",
+    "duplicate": "למסנן המוגדר מראש \"{{name}}\" כבר יש הגדרה זהה.",
+    "empty": "אין עדיין מסננים מוגדרים מראש",
+    "info": {
+      "default": "נעץ מסנן מוגדר מראש כברירת מחדל, והוא יוחל אוטומטית בכל כניסה לדף זה ללא מסננים פעילים.",
+      "save": "שמור את המסננים והמיון הנוכחיים כמסנן מוגדר מראש בעל שם, וחזור אליו בכל עת.",
+      "storage": "מסננים מוגדרים מראש נשמרים בדפדפן זה."
+    },
+    "namePlaceholder": "שם המסנן המוגדר מראש",
+    "nothingToSave": "אין מה לשמור. החל מסננים או מיון כדי לשמור מסנן מוגדר מראש.",
+    "save": "שמור",
+    "setDefault": "הגדר כברירת מחדל",
+    "title": "מסננים מוגדרים מראש",
+    "unsetDefault": "בטל ברירת מחדל"
+  },
   "reset": "אתחל",
   "runId": "מזהה ריצה",
   "runTypes": {
@@ -201,6 +273,7 @@
     "asset_triggered": "מופעל על-ידי נכס",
     "backfill": "השלמה למפרע",
     "manual": "הפעלה ידנית",
+    "operator_triggered": "מופעל על-ידי אופרטור",
     "scheduled": "מתוזמן"
   },
   "scroll": {
@@ -213,7 +286,8 @@
   "search": {
     "advanced": {
       "description": "חיפוש בכל מקום (תת-מחרוזת). איטי יותר בפריסות גדולות כי לא ניתן להשתמש באינדקס B-tree הרגיל. למידע נוסף, ראה תיעוד בנושא אינדקסי מטא-נתונים מותאמים אישית.",
-      "title": "חיפוש בכל מקום"
+      "title": "חיפוש בכל מקום",
+      "toggleLabel": "הפעל/כבה חיפוש בכל מקום"
     }
   },
   "security": {
@@ -225,8 +299,129 @@
   },
   "selectLanguage": "בחר שפה",
   "selected": "נבחר",
+  "settings": {
+    "clearing": {
+      "keepTaskState": {
+        "helper": "שמור כברירת מחדל רשומות במאגר מצבי המשימות בעת ניקוי מופעי משימה, במקום למחוק אותן.",
+        "label": "שמור את מצב המשימה בעת ניקוי"
+      },
+      "preventRunningTask": {
+        "helper": "דלג על משימות שפועלות כעת בעת ניקוי מופעי משימה.",
+        "label": "מנע ניקוי של משימות פועלות"
+      },
+      "runSelection": {
+        "helper": "אפשרויות שנבחרות כברירת מחדל בעת ניקוי הרצת Dag.",
+        "label": "בחירת ברירת מחדל לניקוי הרצה"
+      },
+      "taskSelection": {
+        "helper": "אפשרויות שנבחרות כברירת מחדל בעת ניקוי מופעי משימה.",
+        "label": "בחירת ברירת מחדל לניקוי משימה"
+      },
+      "title": "ניקוי"
+    },
+    "dagsList": {
+      "recentTasks": {
+        "helper": "הצג ברשימת ה-Dags את מצבי המשימות האחרונות של כל Dag. כבה אפשרות זו כדי לדלג על טעינת המצבים, דבר שעשוי לשפר ביצועים בפריסות עם Dags רבים.",
+        "label": "הצג משימות אחרונות"
+      },
+      "title": "רשימת Dags"
+    },
+    "description": "ההעדפות האלה נשמרות בדפדפן זה בלבד וחלות על היישום כולו.",
+    "general": {
+      "landingPage": {
+        "helper": "הדף שיוצג בעת פתיחת Airflow.",
+        "label": "דף נחיתה",
+        "options": {
+          "dags": "Dags",
+          "dashboard": "לוח מחוונים"
+        }
+      },
+      "title": "כללי"
+    },
+    "graph": {
+      "defaultDirection": {
+        "helper": "כיוון הפריסה של גרפי Dag ונכסים שלא הוגדרו בנפרד.",
+        "label": "כיוון ברירת המחדל של הגרף"
+      },
+      "taskGroupsExpanded": {
+        "helper": "הרחב קבוצות משימות ב-Dags שעבורם לא נשמרה בחירת קבוצה. בחירות קיימות יישמרו.",
+        "label": "הרחב קבוצות משימות כברירת מחדל"
+      },
+      "title": "גרף"
+    },
+    "marking": {
+      "taskSelection": {
+        "helper": "אפשרויות שנבחרות כברירת מחדל בעת סימון מצב של מופע משימה.",
+        "label": "בחירת ברירת מחדל לסימון"
+      },
+      "title": "סימון"
+    },
+    "search": {
+      "matchAnywhere": {
+        "helper": "$t(search.advanced.description) לבחירות בכל שורת חיפוש ולקישורים משותפים עדיין יש עדיפות.",
+        "label": "התאמה בכל מקום כברירת מחדל"
+      },
+      "title": "חיפוש"
+    },
+    "taskInstance": {
+      "defaultTab": {
+        "helper": "הכרטיסייה שתוצג ראשונה בעת פתיחת מופע משימה. קישורים לכרטיסייה מסוימת עדיין יפתחו אותה.",
+        "label": "כרטיסיית ברירת המחדל למופע משימה"
+      },
+      "title": "מופע משימה"
+    },
+    "title": "הגדרות"
+  },
+  "shortcuts": {
+    "categories": {
+      "code": "קוד",
+      "dagView": "תצוגת Dag",
+      "filters": "מסננים",
+      "global": "כללי",
+      "logs": "רישומים",
+      "navigation": "ניווט",
+      "runActions": "פעולות ריצה ומשימה",
+      "search": "חיפוש"
+    },
+    "descriptions": {
+      "clearRun": "נקה $t(dagRun_one)",
+      "clearTaskInstance": "נקה $t(taskInstance_one)",
+      "downloadLogs": "הורד רישומים",
+      "focusFilterSearch": "מיקוד בחיפוש מסננים",
+      "focusLogSearch": "חפש ברישומים",
+      "focusSearch": "מיקוד בחיפוש",
+      "markRunFailed": "סמן $t(dagRun_one) ככשלון",
+      "markRunSuccess": "סמן $t(dagRun_one) כהצלחה",
+      "markTaskFailed": "סמן $t(task_one) ככשלון",
+      "markTaskGroupFailed": "סמן $t(taskGroup_one) ככשלון",
+      "markTaskGroupSuccess": "סמן $t(taskGroup_one) כהצלחה",
+      "markTaskSuccess": "סמן $t(task_one) כהצלחה",
+      "navigateTasks": "נווט בין $t(task_other)",
+      "openGraphFilters": "פתח מסנני גרף",
+      "scrollBottom": "גלול לתחתית הדף",
+      "scrollTop": "גלול לראש הדף",
+      "searchDags": "חפש $t(dag_other)",
+      "selectGridCellRange": "בחר טווח של $t(taskInstance_other) או $t(taskGroup_other)",
+      "showHelp": "הצג $t(shortcuts.title)",
+      "toggleExpand": "הרחב או כווץ את כל הקבוצות",
+      "toggleFullscreen": "הפעל/כבה מסך מלא",
+      "toggleGraphGrid": "החלף בין תצוגת גרף לתצוגת רשת",
+      "toggleGridCellSelection": "הוסף או הסר $t(taskInstance_one) או $t(taskGroup_one) מהבחירה",
+      "toggleLogLevel": "הצג או הסתר רמות יומן",
+      "toggleSource": "הצג/הסתר מקור",
+      "toggleTaskGroup": "הרחב או כווץ $t(taskGroup_one)",
+      "toggleTimestamp": "הצג/הסתר חותמות זמן",
+      "toggleWrap": "הפעל/כבה גלישת טקסט"
+    },
+    "empty": "אין קיצורי מקלדת זמינים בדף זה.",
+    "title": "קיצורי מקלדת"
+  },
   "showDetailsPanel": "הצג לוח פרטים",
   "signedInAs": "מחובר כ",
+  "slot": "חריץ",
+  "slot_one": "חריץ",
+  "slot_other": "חריצים",
+  "slot_two": "חריצים",
   "source": {
     "hide": "הסתר מקור",
     "hotkey": "s",
@@ -244,6 +439,7 @@
     "no_status": "ללא סטטוס",
     "none": "ללא סטטוס",
     "open": "פנוי",
+    "pending": "בהמתנה",
     "planned": "בתכנון",
     "queued": "בתור",
     "removed": "הוסרו",
@@ -256,6 +452,10 @@
     "up_for_retry": "בהמתנה לניסיון חוזר",
     "upstream_failed": "משימות קודמות נכשלו"
   },
+  "switchDag": "החלף $t(dag_one)",
+  "switchDagRun": "החלף $t(dagRun_one)",
+  "switchMapIndex": "החלף $t(mapIndex)",
+  "switchTask": "החלף $t(task_one)",
   "table": {
     "completedAt": "הושלם בתאריך",
     "createdAt": "נוצר בתאריך",
@@ -266,19 +466,26 @@
     "filterReset_two": "אפס מסננים",
     "from": "מ-",
     "maxActiveRuns": "מספר הרצות פעילות מרבי",
+    "noResultsFound": "לא נמצאו תוצאות",
     "noTagsFound": "לא נמצאו תגיות",
+    "noTeamsFound": "לא נמצאו צוותים",
+    "ownerPlaceholder": "סנן לפי בעלים",
     "tagMode": {
       "all": "הכל",
       "any": "כלשהו"
     },
     "tagPlaceholder": "סנן לפי תגית",
-    "to": "עד"
+    "to": "עד",
+    "updatedAt": "עודכן בתאריך"
   },
   "task": {
+    "dependsOnPast": "תלוי בעבר",
     "documentation": "תיעוד משימה",
     "lastInstance": "משימה אחרונה",
     "operator": "אופרטור",
-    "triggerRule": "כלל הפעלה"
+    "retries": "ניסיונות חוזרים",
+    "triggerRule": "כלל הפעלה",
+    "waitForDownstream": "המתן למשימות במורד הזרם"
   },
   "task_one": "משימה",
   "task_other": "משימות",
@@ -291,10 +498,15 @@
   "taskGroup_two": "קבוצות משימות",
   "taskId": "מזהה משימה",
   "taskInstance": {
+    "additionalAttributes": "מאפייני מופע משימה נוספים",
     "dagVersion": "גרסת Dag",
     "executor": "Executor",
     "executorConfig": "הגדרות Executor",
     "hostname": "שם מארח",
+    "id": "מזהה",
+    "iteration": "איטרציה",
+    "loopDecision": "החלטה",
+    "loopIterations": "איטרציות שרצו",
     "maxTries": "מספר נסיונות מרבי",
     "pid": "מזהה תהליך",
     "pool": "מאגר משאבים",
@@ -303,12 +515,20 @@
     "queue": "תור",
     "queuedWhen": "זמן כניסה לתור",
     "renderedMapIndex": "אינדקס מיפוי מעובד",
+    "retryAt": "מועד ניסיון חוזר",
     "scheduledWhen": "מועד תזמון",
+    "stateReason": "סיבה למצב",
+    "stateReasonSummary": {
+      "failed": "נעצר בניסיון {{tryNumber}} מתוך {{totalTries}}",
+      "upForRetry": "ניסיון חוזר לאחר ניסיון {{tryNumber}} מתוך {{totalTries}}"
+    },
+    "trigger": "מפעיל",
     "triggerer": {
       "assigned": "מפעיל מוקצה",
       "class": "סוג מפעיל",
       "createdAt": "זמן יצירת מפעיל",
       "id": "מזהה מפעיל",
+      "job": "עבודת מפעיל",
       "latestHeartbeat": "אות חיים אחרון",
       "title": "פרטי מפעיל"
     },
@@ -317,10 +537,22 @@
   "taskInstance_one": "מופע משימה",
   "taskInstance_other": "מופעי משימות",
   "taskInstance_two": "מופעי משימות",
+  "teams": {
+    "more_one": "ועוד {{count, number}}",
+    "more_other": "ועוד {{count, number}}",
+    "more_two": "ועוד {{count, number}}",
+    "none": "ללא צוות",
+    "title": "צוותים"
+  },
   "timeRange": {
+    "anyTime": "בכל זמן",
+    "in": "בתוך",
+    "last7Days": "7 הימים האחרונים",
     "last12Hours": "12 השעות האחרונות",
     "last24Hours": "24 השעות האחרונות",
+    "last30Days": "30 הימים האחרונים",
     "lastHour": "השעה האחרונה",
+    "latestRun": "ההרצה האחרונה",
     "pastWeek": "השבוע האחרון"
   },
   "timestamp": {
@@ -339,21 +571,21 @@
     "bulkClear": {
       "error": "שגיאה בניקוי מרובה של {{resourceName}}",
       "success": {
-        "description": "נוקו בהצלחה {{count}} {{resourceName}}. מזהים: {{keys}}",
+        "description": "נוקו בהצלחה {{count, number}} {{resourceName}}. מזהים: {{keys}}",
         "title": "בקשת ניקוי מרובה של {{resourceName}} נשלחה"
       }
     },
     "bulkDelete": {
       "error": "שגיאה במחיקה מרובה של {{resourceName}}",
       "success": {
-        "description": "נמחקו בהצלחה {{count}} {{resourceName}}. מזהים: {{keys}}",
+        "description": "נמחקו בהצלחה {{count, number}} {{resourceName}}. מזהים: {{keys}}",
         "title": "בקשת מחיקה מרובה של {{resourceName}} נשלחה"
       }
     },
     "bulkUpdate": {
       "error": "שגיאה בעדכון מרובה של {{resourceName}}",
       "success": {
-        "description": "עודכנו בהצלחה {{count}} {{resourceName}}. מזהים: {{keys}}",
+        "description": "עודכנו בהצלחה {{count, number}} {{resourceName}}. מזהים: {{keys}}",
         "title": "בקשת עדכון מרובה של {{resourceName}} נשלחה"
       }
     },
@@ -374,7 +606,7 @@
     "import": {
       "error": "שגיאה בייבוא {{resourceName}}",
       "success": {
-        "description": "יובאו בהצלחה {{count}} {{resourceName}}",
+        "description": "יובאו בהצלחה {{count, number}} {{resourceName}}",
         "title": "בקשת ייבוא {{resourceName}} נשלחה"
       }
     },
@@ -399,17 +631,23 @@
     "tokenShownOnce": "אסימון זה יוצג פעם אחת בלבד. העתק אותו עכשיו."
   },
   "total": "סה״כ {{state}}",
+  "trigger_one": "מפעיל",
+  "trigger_other": "מפעילים",
+  "trigger_two": "מפעילים",
   "triggered": "הופעל",
   "tryNumber": "מספר ניסיון",
+  "unpause": "בטל השהיה",
   "user": "משתמש",
   "validation": {
     "mustBeAtLeast": "חייב להיות {{min}} לפחות.",
     "mustBeValidNumber": "חייב להיות מספר תקין."
   },
+  "value": "ערך",
   "wrap": {
     "hotkey": "w",
     "tooltip": "לחץ {{hotkey}} להפעלת/כיבוי גלישת טקסט",
     "unwrap": "בטל גלישת טקסט",
     "wrap": "הפעל גלישת טקסט"
-  }
+  },
+  "yes": "כן"
 }

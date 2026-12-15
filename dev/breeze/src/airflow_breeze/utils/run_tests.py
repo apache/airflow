@@ -26,6 +26,8 @@ from airflow_breeze.global_constants import (
     ALL_TEST_SUITES,
     ALL_TEST_TYPE,
     NONE_TEST_TYPE,
+    PROVIDER_TEST_SPLIT_OTHER_PART,
+    PROVIDER_TEST_SPLITS,
     GroupOfTests,
     SelectiveCoreTestType,
     all_helm_test_packages,
@@ -48,8 +50,6 @@ TASK_SDK_TESTS_TESTS_MODULE_PATH = TASK_SDK_INTEGRATION_TESTS_ROOT_PATH / "tests
 TASK_SDK_TESTS_REQUIREMENTS = TASK_SDK_INTEGRATION_TESTS_ROOT_PATH / "requirements.txt"
 
 AIRFLOW_E2E_TESTS_ROOT_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests"
-
-PROVIDERS_E2E_TESTS_ROOT_PATH = AIRFLOW_ROOT_PATH / "providers-e2e-tests"
 
 AIRFLOW_CTL_TESTS_ROOT_PATH = AIRFLOW_ROOT_PATH / "airflow-ctl-tests"
 
@@ -125,7 +125,6 @@ def run_docker_compose_tests(
     test_type: str = "docker-compose",
     skip_image_check: bool = False,
     test_mode: str = "basic",
-    provider: str = "",
 ) -> tuple[int, str]:
     if not skip_image_check:
         command_result = run_command(
@@ -168,9 +167,6 @@ def run_docker_compose_tests(
     elif test_type == "airflow-e2e-tests":
         test_path = Path("tests") / "airflow_e2e_tests" / f"{test_mode}_tests"
         cwd = AIRFLOW_E2E_TESTS_ROOT_PATH.as_posix()
-    elif test_type == "providers-e2e-tests":
-        test_path = Path("tests")
-        cwd = (PROVIDERS_E2E_TESTS_ROOT_PATH / provider).as_posix()
     elif test_type == "airflow-ctl-integration":
         test_path = Path("tests") / "airflowctl_tests"
         cwd = AIRFLOW_CTL_TESTS_ROOT_PATH.as_posix()
@@ -207,16 +203,18 @@ def run_docker_compose_tests(
 
 def file_name_from_test_type(test_type: str):
     test_type_no_brackets = test_type.lower().replace("[", "_").replace("]", "")
-    return re.sub("[,.]", "_", test_type_no_brackets)[:30]
+    # Also names the docker compose project, which allows only lowercase letters, digits, "-" and "_".
+    return re.sub("[^a-z0-9_-]", "_", test_type_no_brackets)[:30]
 
 
-def test_paths(test_type: str, backend: str) -> tuple[str, str, str]:
+def test_paths(test_type: str, backend: str) -> tuple[str, str, str, str]:
     file_friendly_test_type = file_name_from_test_type(test_type)
     random_suffix = os.urandom(4).hex()
     result_log_file = f"/files/test_result-{file_friendly_test_type}-{backend}.xml"
     warnings_file = f"/files/warnings-{file_friendly_test_type}-{backend}.txt"
     coverage_file = f"/files/coverage-{file_friendly_test_type}-{backend}-{random_suffix}.xml"
-    return result_log_file, warnings_file, coverage_file
+    stall_report_file = f"/files/test-stalls-{file_friendly_test_type}-{backend}.txt"
+    return result_log_file, warnings_file, coverage_file, stall_report_file
 
 
 def get_ignore_switches_for_provider(provider_folders: list[str]) -> list[str]:
@@ -247,6 +245,42 @@ def get_excluded_test_provider_folders(python_version: str) -> list[str]:
     return get_test_folders(excluded_folders)
 
 
+def get_selected_test_paths(
+    *,
+    test_group: GroupOfTests,
+    test_type: str,
+    skip_db_tests: bool = False,
+    parallel_test_types_list: list[str] | None = None,
+    integration: tuple | None = None,
+) -> list[str]:
+    """The test paths generate_args_for_pytest selects for the test type, without the pytest options.
+
+    Empty when test_type is "None": the user then provides explicit paths via extra_pytest_args.
+    """
+    if skip_db_tests and parallel_test_types_list:
+        initial_paths = convert_parallel_types_to_folders(
+            test_group=test_group,
+            parallel_test_types_list=parallel_test_types_list,
+        )
+    else:
+        initial_paths = convert_test_type_to_pytest_args(
+            test_group=test_group,
+            test_type=test_type,
+            integration=integration,
+        )
+    # Only the test folders: test suites such as "All-Postgres" add pytest options with values too
+    return [p for p in initial_paths if is_path_under_any(p, get_all_test_group_folders())]
+
+
+def get_all_test_group_folders() -> list[str]:
+    return [folder for group_folders in TEST_GROUP_TO_TEST_FOLDERS.values() for folder in group_folders]
+
+
+def is_path_under_any(path: str, folders: list[str]) -> bool:
+    path = path.rstrip("/")
+    return any(path == folder.rstrip("/") or path.startswith(f"{folder.rstrip('/')}/") for folder in folders)
+
+
 def are_all_test_paths_excluded(
     *,
     test_group: GroupOfTests,
@@ -265,24 +299,20 @@ def are_all_test_paths_excluded(
     Returns False when test_type is "None" (user provides explicit paths via extra_pytest_args)
     or when any test path remains after exclusions.
     """
-    if skip_db_tests and parallel_test_types_list:
-        initial_paths = convert_parallel_types_to_folders(
-            test_group=test_group,
-            parallel_test_types_list=parallel_test_types_list,
-        )
-    else:
-        initial_paths = convert_test_type_to_pytest_args(
-            test_group=test_group,
-            test_type=test_type,
-            integration=integration,
-        )
-    # Filter to only actual test directory paths (not pytest flags like -m, --include-quarantined)
-    test_dir_paths = [p for p in initial_paths if not p.startswith("-")]
+    test_dir_paths = get_selected_test_paths(
+        test_group=test_group,
+        test_type=test_type,
+        skip_db_tests=skip_db_tests,
+        parallel_test_types_list=parallel_test_types_list,
+        integration=integration,
+    )
     if not test_dir_paths:
         return False
-    excluded = set(get_excluded_test_provider_folders(python_version))
-    suspended = set(get_suspended_test_provider_folders())
-    return all(p in excluded | suspended for p in test_dir_paths)
+    excluded_or_suspended = [
+        *get_excluded_test_provider_folders(python_version),
+        *get_suspended_test_provider_folders(),
+    ]
+    return all(is_path_under_any(p, excluded_or_suspended) for p in test_dir_paths)
 
 
 TEST_TYPE_CORE_MAP_TO_PYTEST_ARGS: dict[str, list[str]] = {
@@ -388,7 +418,10 @@ def is_provider_selected_in_test_types(provider_id: str, test_types: list[str]) 
             if provider_id not in excluded:
                 return True
         elif test_type.startswith(PROVIDERS_LIST_PREFIX):
-            included = test_type[len(PROVIDERS_LIST_PREFIX) : -1].split(",")
+            included = [
+                included_id.partition(":")[0]
+                for included_id in test_type[len(PROVIDERS_LIST_PREFIX) : -1].split(",")
+            ]
             if provider_id in included:
                 return True
         else:
@@ -453,6 +486,8 @@ def convert_test_type_to_pytest_args(
                     )
                     providers_with_exclusions.remove(provider_test_to_exclude)
             return providers_with_exclusions
+        if test_type.startswith(PROVIDERS_LIST_PREFIX) and ":" in test_type:
+            return convert_provider_part_to_pytest_args(test_type[len(PROVIDERS_LIST_PREFIX) : -1])
         if test_type.startswith(PROVIDERS_LIST_PREFIX):
             provider_list = test_type[len(PROVIDERS_LIST_PREFIX) : -1].split(",")
             providers_to_test = []
@@ -463,7 +498,7 @@ def convert_test_type_to_pytest_args(
                     )
                     / "tests"
                 )
-                if provider_path.is_dir():
+                if (AIRFLOW_ROOT_PATH / provider_path).is_dir():
                     providers_to_test.append(provider_path.as_posix())
                 else:
                     console_print(
@@ -488,6 +523,22 @@ def convert_test_type_to_pytest_args(
     sys.exit(1)
 
 
+def convert_provider_part_to_pytest_args(provider_part: str) -> list[str]:
+    """Pytest args for one part of a split provider, given as ``<provider_id>:<part>``."""
+    provider_id, _, part = provider_part.partition(":")
+    parts = PROVIDER_TEST_SPLITS.get(provider_id, {})
+    tests_folder = f"providers/{provider_id.replace('.', '/')}/tests"
+    if part == PROVIDER_TEST_SPLIT_OTHER_PART and parts:
+        return [
+            tests_folder,
+            *(f"--ignore={tests_folder}/{path}" for paths in parts.values() for path in paths),
+        ]
+    if part not in parts:
+        console_print(f"[error]Unknown part {part!r} of the {provider_id!r} provider tests[/]")
+        sys.exit(1)
+    return [f"{tests_folder}/{path}" for path in parts[part]]
+
+
 def generate_args_for_pytest(
     *,
     test_group: GroupOfTests,
@@ -506,7 +557,7 @@ def generate_args_for_pytest(
     no_db_cleanup: bool,
     integration: tuple | None = None,
 ):
-    result_log_file, warnings_file, coverage_file = test_paths(test_type, backend)
+    result_log_file, warnings_file, coverage_file, stall_report_file = test_paths(test_type, backend)
     # Container-backed fixtures (e.g. the testcontainers MongoDB used by provider tests) pull their
     # image and boot the container in the *setup* phase of the first test that uses them. On slower
     # runners -- notably the GitHub-hosted ARM canary, where the image cache is cold -- that can exceed
@@ -566,6 +617,8 @@ def generate_args_for_pytest(
             args.append(f"--ignore-glob={group_folder}/*")
     if test_group not in IGNORE_WARNING_OUTPUT_FOR_TEST_GROUPS:
         args.append(f"--warning-output-path={warnings_file}")
+        # Only used when DIAGNOSE_TEST_STALLS=true turns the diagnosis on.
+        args.append(f"--diagnose-test-stalls-output={stall_report_file}")
         for group_folder in TEST_GROUP_TO_TEST_FOLDERS[GroupOfTests.HELM]:
             args.append(f"--ignore={group_folder}")
     if test_group not in IGNORE_DB_INIT_FOR_TEST_GROUPS:
@@ -624,6 +677,12 @@ def generate_args_for_pytest(
 
 
 def convert_parallel_types_to_folders(test_group: GroupOfTests, parallel_test_types_list: list[str]):
+    # All test types share one pytest here, where the --ignore of a "<provider>:other" part would also drop
+    # the provider's other parts, so a split provider runs as a whole: Providers[<provider>].
+    split_parts = [test_type for test_type in parallel_test_types_list if ":" in test_type]
+    if split_parts:
+        console_print(f"[error]Split provider test types cannot run in one pytest process: {split_parts}[/]")
+        sys.exit(1)
     args = []
     for _test_type in parallel_test_types_list:
         args.extend(
@@ -632,9 +691,6 @@ def convert_parallel_types_to_folders(test_group: GroupOfTests, parallel_test_ty
                 test_type=_test_type,
             )
         )
-    all_test_prefixes: list[str] = []
+    all_test_prefixes = get_all_test_group_folders()
     # leave only folders, strip --pytest-args that exclude some folders with `-` prefix
-    for group_folders in TEST_GROUP_TO_TEST_FOLDERS.values():
-        for group_folder in group_folders:
-            all_test_prefixes.append(group_folder)
     return [arg for arg in args if any(arg.startswith(prefix) for prefix in all_test_prefixes)]

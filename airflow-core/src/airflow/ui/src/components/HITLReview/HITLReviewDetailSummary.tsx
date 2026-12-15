@@ -16,14 +16,18 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Table, Text } from "@chakra-ui/react";
 import type { ReactNode } from "react";
+
+import { Table, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
 import type { HITLDetail } from "openapi/requests/types.gen.ts";
+
+import { RouterLink } from "src/system-components";
+
 import Time from "src/components/Time.tsx";
-import { RouterLink } from "src/components/ui/RouterLink.tsx";
-import { getRelativeTime } from "src/utils/datetimeUtils.ts";
+
+import { useDurationFormat } from "src/utils";
 import { getTaskInstanceLink } from "src/utils/links.ts";
 
 const HITLReviewRow = ({ label, value }: { readonly label: string; readonly value: ReactNode }) => (
@@ -41,20 +45,22 @@ export const HITLReviewDetailSummary = ({
   readonly onOpenTask: () => void;
 }) => {
   const { t: translate } = useTranslation(["hitl", "common"]);
-  const ti = detail.task_instance;
-  const mappedIndex = ti.rendered_map_index ?? (ti.map_index >= 0 ? ti.map_index : undefined);
+  const { formatRelative } = useDurationFormat();
+  const taskInstance = detail.task_instance;
+  const mappedIndex =
+    taskInstance.rendered_map_index ?? (taskInstance.map_index >= 0 ? taskInstance.map_index : undefined);
 
   return (
     <Table.Root>
       <Table.Body>
-        <HITLReviewRow label={translate("common:dagId")} value={ti.dag_id} />
-        <HITLReviewRow label={translate("common:dagRunId")} value={ti.dag_run_id} />
+        <HITLReviewRow label={translate("common:dagId")} value={taskInstance.dag_id} />
+        <HITLReviewRow label={translate("common:dagRunId")} value={taskInstance.dag_run_id} />
         <HITLReviewRow label={translate("common:mapIndex")} value={mappedIndex ?? "-"} />
         <HITLReviewRow
           label={translate("common:taskId")}
           value={
-            <RouterLink onClick={onOpenTask} to={`${getTaskInstanceLink(ti)}/required_actions`}>
-              {ti.task_id}
+            <RouterLink onClick={onOpenTask} to={getTaskInstanceLink(taskInstance, "required_actions")}>
+              {taskInstance.task_id}
             </RouterLink>
           }
         />
@@ -63,11 +69,11 @@ export const HITLReviewDetailSummary = ({
           value={
             <Text>
               <Time datetime={detail.created_at} />
-              {` (${getRelativeTime(detail.created_at)})`}
+              {` (${formatRelative(detail.created_at)})`}
             </Text>
           }
         />
-        <HITLReviewRow label={translate("common:tryNumber")} value={ti.try_number} />
+        <HITLReviewRow label={translate("common:tryNumber")} value={taskInstance.try_number} />
       </Table.Body>
     </Table.Root>
   );

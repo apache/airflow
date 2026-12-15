@@ -16,9 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
-import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import {
@@ -26,6 +27,9 @@ import {
   useGridServiceGetGridRunsKey,
   useTaskInstanceServiceGetTaskInstancesKey,
 } from "openapi/queries";
+import type { TaskInstanceState } from "openapi/requests";
+
+import { useAutoRefresh } from "src/utils";
 
 import { useGridTiSummariesStream } from "./useGridTISummaries";
 
@@ -58,7 +62,7 @@ const createMockResponse = (chunks: Array<string>) => {
 
 const createWrapper =
   (queryClient: QueryClient) =>
-  ({ children }: { readonly children: React.ReactNode }) => (
+  ({ children }: { readonly children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
 
@@ -75,6 +79,80 @@ describe("useGridTiSummariesStream", () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.useRealTimers();
+    focusManager.setFocused(undefined);
+    (useAutoRefresh as Mock).mockReturnValue(false);
+  });
+
+  it("refetches aggregate summaries when the Gantt date window changes", async () => {
+    const queryClient = new QueryClient();
+    const wrapper = createWrapper(queryClient);
+    const summary = {
+      dag_id: "dag_1",
+      run_id: "run_1",
+      task_instances: [
+        {
+          child_states: { success: 1 },
+          max_end_date: "2024-12-31T00:01:00Z",
+          min_start_date: "2024-12-31T00:00:00Z",
+          state: "success",
+          task_display_name: "group",
+          task_id: "group",
+        },
+      ],
+    };
+
+    mockFetch
+      .mockResolvedValueOnce(createMockResponse([`${JSON.stringify(summary)}\n`]))
+      .mockResolvedValueOnce(createMockResponse([`${JSON.stringify({ ...summary, task_instances: [] })}\n`]))
+      .mockResolvedValueOnce(createMockResponse([`${JSON.stringify(summary)}\n`]));
+
+    const { rerender, result } = renderHook<
+      ReturnType<typeof useGridTiSummariesStream>,
+      { endDateLte?: string; startDateGte?: string }
+    >(
+      ({ endDateLte, startDateGte }) =>
+        useGridTiSummariesStream({
+          dagId: "dag_1",
+          endDateLte,
+          runIds: ["run_1"],
+          startDateGte,
+        }),
+      {
+        initialProps: { endDateLte: "2024-12-31T23:59:00Z", startDateGte: "2024-12-31T00:00:00Z" },
+        wrapper,
+      },
+    );
+
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+
+    const firstUrl = new URL(mockFetch.mock.calls[0]?.[0] as string, "http://localhost");
+
+    expect(firstUrl.searchParams.get("start_date_gte")).toBe("2024-12-31T00:00:00Z");
+    expect(firstUrl.searchParams.get("end_date_lte")).toBe("2024-12-31T23:59:00Z");
+    expect(result.current.summariesByRunId.get("run_1")).toEqual(summary);
+
+    rerender({ startDateGte: "2025-01-01T00:00:00Z" });
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    const secondUrl = new URL(mockFetch.mock.calls[1]?.[0] as string, "http://localhost");
+
+    expect(secondUrl.searchParams.get("start_date_gte")).toBe("2025-01-01T00:00:00Z");
+    expect(result.current.summariesByRunId.get("run_1")?.task_instances).toEqual([]);
+
+    rerender({});
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+
+    const thirdUrl = new URL(mockFetch.mock.calls[2]?.[0] as string, "http://localhost");
+
+    expect(thirdUrl.searchParams.has("start_date_gte")).toBe(false);
+    expect(thirdUrl.searchParams.has("end_date_lte")).toBe(false);
+    expect(result.current.summariesByRunId.get("run_1")).toEqual(summary);
   });
 
   it("streams summaries correctly on mount", async () => {
@@ -256,5 +334,156 @@ describe("useGridTiSummariesStream", () => {
 
     // The state should NOT be updated with the aborted stream's value
     expect(result.current.summariesByRunId.get("run_1")).toBeUndefined();
+  });
+
+  it("re-streams one final time when runs finish before the next interval tick", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          gcTime: Infinity,
+          staleTime: Infinity,
+        },
+      },
+    });
+    const wrapper = createWrapper(queryClient);
+
+    vi.mocked(useAutoRefresh).mockReturnValue(3000);
+
+    const runningChunk = `${JSON.stringify({ run_id: "run_1", state: "running", task_id: "task_1" })}\n`;
+    const successChunk = `${JSON.stringify({ run_id: "run_1", state: "success", task_id: "task_1" })}\n`;
+
+    mockFetch
+      .mockResolvedValueOnce(createMockResponse([runningChunk]))
+      .mockResolvedValueOnce(createMockResponse([successChunk]));
+
+    const { rerender, result } = renderHook(
+      ({ states }: { states: Array<TaskInstanceState> }) =>
+        useGridTiSummariesStream({ dagId: "dag_1", runIds: ["run_1"], states }),
+      { initialProps: { states: ["running"] as Array<TaskInstanceState> }, wrapper },
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(result.current.summariesByRunId.get("run_1")).toEqual({
+      run_id: "run_1",
+      state: "running",
+      task_id: "task_1",
+    });
+
+    // The run reaches a terminal state before the 3s interval ever ticks
+    rerender({ states: ["success"] as Array<TaskInstanceState> });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(result.current.summariesByRunId.get("run_1")).toEqual({
+      run_id: "run_1",
+      state: "success",
+      task_id: "task_1",
+    });
+
+    // No interval remains armed once the runs are terminal
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not re-stream when runs are already terminal on mount", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          gcTime: Infinity,
+          staleTime: Infinity,
+        },
+      },
+    });
+    const wrapper = createWrapper(queryClient);
+
+    vi.mocked(useAutoRefresh).mockReturnValue(3000);
+
+    mockFetch.mockImplementation(() => Promise.resolve(createMockResponse([])));
+
+    renderHook(
+      () =>
+        useGridTiSummariesStream({
+          dagId: "dag_1",
+          runIds: ["run_1"],
+          states: ["success"] as Array<TaskInstanceState>,
+        }),
+      { wrapper },
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not re-stream on an interval when auto-refresh is turned off", async () => {
+    // `[api] auto_refresh_interval = 0` turns auto-refresh off, and useAutoRefresh then returns 0.
+    (useAutoRefresh as Mock).mockReturnValue(0);
+
+    const queryClient = new QueryClient();
+    const wrapper = createWrapper(queryClient);
+
+    renderHook(() => useGridTiSummariesStream({ dagId: "dag_1", runIds: ["run_1"], states: ["running"] }), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not re-stream on the interval while the tab is hidden, and resumes when visible", async () => {
+    const interval = 30_000;
+
+    (useAutoRefresh as Mock).mockReturnValue(interval);
+
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          gcTime: Infinity,
+          staleTime: Infinity,
+        },
+      },
+    });
+    const wrapper = createWrapper(queryClient);
+
+    // A pending run arms the interval effect.
+    renderHook(() => useGridTiSummariesStream({ dagId: "dag_1", runIds: ["run_1"], states: ["running"] }), {
+      wrapper,
+    });
+
+    // Flush the mount stream without advancing far enough to fire the interval.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(interval);
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      focusManager.setFocused(true);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(interval);
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 });

@@ -22,6 +22,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 
 import { useDagRunServiceGetDagRun, useDagVersionServiceGetDagVersions } from "openapi/queries";
 import type { DagVersionResponse } from "openapi/requests/types.gen";
+
 import { SearchParamsKeys } from "src/constants/searchParams";
 import useSelectedVersion from "src/hooks/useSelectedVersion";
 
@@ -51,10 +52,10 @@ export const DagVersionSelect = ({ showLabel = true }: { readonly showLabel?: bo
         )
       : allVersions;
 
-  const selectedVersion = versions.find((dv) => dv.version_number === selectedVersionNumber);
+  const selectedVersion = versions.find((version) => version.version_number === selectedVersionNumber);
 
   const versionOptions = createListCollection({
-    items: versions.map((dv) => ({ value: dv.version_number, version: dv })),
+    items: versions.map((version) => ({ value: version.version_number, version })),
   });
 
   const handleStateChange = ({ items }: SelectValueChangeDetails<VersionSelected>) => {

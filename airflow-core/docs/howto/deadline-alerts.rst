@@ -106,6 +106,12 @@ Airflow provides several built-in reference points that you can use with Deadlin
     after it was scheduled to start, regardless of when (or if) it actually began executing.
     Useful for ensuring scheduled Dags complete before their next scheduled run.
 
+``DeadlineReference.DAGRUN_EXECUTION_STARTED``
+    Measures time from when the Dag run enters the running state. Useful for
+    monitoring how long a Dag run takes to complete after starting, excluding
+    its initial time in the queue. Individual tasks may still be waiting to
+    execute after the Dag run starts.
+
 ``DeadlineReference.FIXED_DATETIME``
     Specifies a fixed point in time. Useful when Dags must complete by a specific time.
 
@@ -281,8 +287,8 @@ A **custom synchronous callback** might look like this:
 
     def custom_sync_callback(**kwargs):
         """Handle deadline violation with custom logic."""
-        context = kwargs.get("context", {})
-        print(f"Deadline exceeded for Dag {context.get('dag_run', {}).get('dag_id')}!")
+        context = kwargs["context"]
+        print(f"Deadline exceeded for Dag {context['dag_run'].dag_id}!")
         print(f"Context: {context}")
         print(f"Alert type: {kwargs.get('alert_type')}")
         # Additional custom handling here
@@ -331,8 +337,8 @@ A **custom asynchronous callback** might look like this:
 
     async def custom_async_callback(**kwargs):
         """Handle deadline violation with custom logic."""
-        context = kwargs.get("context", {})
-        print(f"Deadline exceeded for Dag {context.get('dag_run', {}).get('dag_id')}!")
+        context = kwargs["context"]
+        print(f"Deadline exceeded for Dag {context['dag_run'].dag_id}!")
         print(f"Context: {context}")
         print(f"Alert type: {kwargs.get('alert_type')}")
         # Additional custom handling here
@@ -362,15 +368,45 @@ A **custom asynchronous callback** might look like this:
     ):
         EmptyOperator(task_id="example_task")
 
+.. tip::
+    ``AsyncCallback`` accepts an optional ``queue`` parameter to assign the resulting trigger to a
+    specific :ref:`trigger queue <config:triggerer__queues_enabled>`. If not specified, the
+    callback trigger runs on any triggerer started without the ``--queues`` option. See
+    :ref:`Controlling Triggerer Host Assignment Per Trigger <deferring/triggerer_queue_assignment>`
+    for details.
+
+    .. code-block:: python
+
+        AsyncCallback(
+            my_callback,
+            kwargs={"msg": "deadline missed"},
+            queue="alerts",
+        )
+
 Templating and Context
 ^^^^^^^^^^^^^^^^^^^^^^
 
-Currently, a relatively simple version of the Airflow context is passed to callables and Airflow does not run
-:ref:`concepts:jinja-templating` on the kwargs. However, Notifiers already run templating with the
-provided context as part of their execution. This means that templating can be used when using a Notifier
-as long as the variables being templated are included in the simplified context. This currently includes the
-ID and the calculated deadline time of the Deadline Alert as well as the data included in the ``GET`` REST API
-response for Dag Run. Support for more comprehensive context and templating will be added in future versions.
+The context is built when the callback runs, from the Dag run as it is then. It is a task's context without the
+fields that need a task instance, such as ``ti``, ``task`` or ``prev_start_date_success``: ``dag_run``,
+``run_id``, ``logical_date``, ``ds``, ``ts``, ``data_interval_start``, ``params``, ``macros``, ``var``, ``conn``
+and the rest. It also has ``deadline`` (``{{ deadline.id }}``, ``{{ deadline.deadline_time | ds }}``, where
+``deadline_time`` is a datetime) and ``callback``, whose ``source`` is ``CallbackSource.DEADLINE``.
+
+The ``kwargs`` of function callbacks are rendered with :ref:`concepts:jinja-templating` the way a
+``PythonOperator`` renders ``op_kwargs``: every value, nested ones included, with the Dag's template environment.
+A value that fails to render is passed as is, and a warning is written to the callback log. The kwargs of
+callback classes are not rendered beforehand; Notifiers render their own template fields with the same context.
+A Notifier returned by a synchronous function callback is sent without rendering its fields again, since they
+already hold the rendered kwargs.
+
+Asynchronous callbacks run in the triggerer with the serialized Dag, which does not keep ``user_defined_macros``,
+``user_defined_filters``, ``template_undefined`` or ``jinja_environment_kwargs``, so their templates can't use
+them and always use ``StrictUndefined``. Synchronous callbacks parse the Dag file, as tasks do, and have all of
+them.
+
+Synchronous callbacks can also read XComs from tasks in the same Dag run through ``context["xcom_pull"]``,
+for example ``context["xcom_pull"]("extract")``, ``context["xcom_pull"]("extract", key="row_count")``, or
+``{{ xcom_pull("extract") }}`` in a templated kwarg.
 
 Deadline Calculation
 ^^^^^^^^^^^^^^^^^^^^
@@ -408,6 +444,20 @@ In this case, if a Dag is scheduled to run daily at midnight, the deadline would
 if the Dag hasn't completed by 1:00 AM. This is useful for ensuring that scheduled jobs complete
 within a certain timeframe after their intended start time.
 
+To alert if a Dag run has not completed within 30 minutes of starting:
+
+.. code-block:: python
+
+    DeadlineAlert(
+        reference=DeadlineReference.DAGRUN_EXECUTION_STARTED,
+        interval=timedelta(minutes=30),
+        callback=notify_team,
+    )
+
+If the Dag run is queued at 09:00 and starts running at 09:10, its deadline
+is 09:40. The deadline is created when the run starts, using its
+``start_date`` plus the configured interval.
+
 The flexibility of combining different references with positive or negative intervals allows
 you to create deadlines that suit a wide variety of operational requirements.
 
@@ -420,15 +470,29 @@ references for specific integrations like calendars or other data sources. To do
 a class that inherits from BaseDeadlineReference, add the ``@deadline_reference`` decorator, and
 implement an ``_evaluate_with()`` method.
 
+The decorator may be used with or without parentheses. Used bare, or with empty parentheses, the
+reference is evaluated when a new Dag run is created; pass a ``DeadlineReference.TYPES`` value to
+choose a different time.
 
-**Creating a Custom Reference**
+The class must also be registered as part of a :doc:`plugin </administration-and-deployment/plugins>`
+by adding it to the plugin's ``deadline_references`` list, the same way custom timetables are
+registered.  The decorator makes the reference available to your Dag file as
+``DeadlineReference.<ClassName>``; the plugin registration is what lets the scheduler resolve the
+class again when it deserializes the Dag.  A custom reference that is not registered in a plugin
+raises ``DeadlineReferenceNotRegistered`` at deserialization time.
+
+
+**Creating and Registering a Custom Reference**
+
+Place the reference classes and the plugin that registers them in your plugins folder (e.g.
+``$AIRFLOW_HOME/plugins/deadline_references.py``):
 
 .. code-block:: python
 
     from sqlalchemy.orm import Session
 
-    from airflow.sdk import DeadlineReference
-    from airflow.sdk.definitions.deadline import BaseDeadlineReference, deadline_reference
+    from airflow.plugins_manager import AirflowPlugin
+    from airflow.sdk import BaseDeadlineReference, DeadlineReference, deadline_reference
     from airflow.sdk.timezone import datetime
 
 
@@ -437,9 +501,9 @@ implement an ``_evaluate_with()`` method.
     class MyCustomDecoratedReference(BaseDeadlineReference):
         """A custom reference evaluated when Dag runs are created."""
 
-        def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
-            # Add your business logic here
-            return your_datetime
+        def _evaluate_with(self, *, session: Session, dagrun) -> datetime:
+            my_datetime = my_business_logic(dagrun.logical_date)
+            return my_datetime
 
 
     # You can specify when evaluate_with will be called by providing a DeadlineReference.TYPES value.
@@ -447,17 +511,26 @@ implement an ``_evaluate_with()`` method.
     class MyQueuedReference(BaseDeadlineReference):
         """A custom reference evaluated when Dag runs are queued."""
 
-        required_kwargs = {"custom_param"}
+        def _evaluate_with(self, *, session: Session, dagrun) -> datetime:
+            my_datetime = my_business_logic(dagrun.queued_at)
+            return my_datetime
 
-        def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
-            custom_value = kwargs["custom_param"]
-            # Use custom_value in your calculation
-            return your_datetime
+
+    # Register the classes so the scheduler can resolve them when it deserializes the Dag.
+    class MyDeadlineReferencePlugin(AirflowPlugin):
+        name = "my_deadline_reference_plugin"
+        deadline_references = [MyCustomDecoratedReference, MyQueuedReference]
+
+To evaluate a custom reference when a Dag run enters the running state, decorate
+it with ``@deadline_reference(DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED)``.
+The reference can use ``dagrun.start_date`` to calculate its timestamp and must
+also be listed in the plugin's ``deadline_references``.
 
 
 **Using a Custom Reference in a Dag**
 
-Once registered [see notes below], use your custom references in Dag definitions like any other reference:
+Once the classes are decorated and registered in a plugin, use them in Dag definitions like any
+other reference:
 
 .. code-block:: python
 
@@ -467,13 +540,46 @@ Once registered [see notes below], use your custom references in Dag definitions
     with DAG(
         dag_id="custom_reference_example",
         deadline=DeadlineAlert(
-            reference=DeadlineReference.MyCustomDecoratedReference(),
+            reference=DeadlineReference.MyCustomDecoratedReference,
             interval=timedelta(hours=2),
             callback=AsyncCallback(my_callback),
         ),
     ):
         # Your tasks here
         ...
+
+The ``DeadlineReference.<ClassName>`` shorthand hands you an instance constructed with no arguments,
+so a parameterized reference gets one carrying its defaults.  You can also import the class and
+instantiate it yourself.  This works for any custom reference, and it is the only way to pass values
+to a parameterized one:
+
+.. code-block:: python
+
+    from datetime import timedelta
+    from airflow.sdk import AsyncCallback, DAG, DeadlineAlert
+
+    from deadline_references import MyQueuedReference
+
+    with DAG(
+        dag_id="custom_reference_imported_directly",
+        deadline=DeadlineAlert(
+            reference=MyQueuedReference(),
+            interval=timedelta(hours=2),
+            callback=AsyncCallback(my_callback),
+        ),
+    ):
+        # Your tasks here
+        ...
+
+.. note::
+
+    The shorthand only goes by class name, so if two custom references in different modules share a
+    class name, neither of them gets it and a warning naming both classes is logged.  Any Dag that
+    uses the shorthand for that name will fail to import with an error such as
+    ``AttributeError: DeadlineReference.MyQueuedReference is claimed by more than one class``,
+    followed by the names of both classes.  To fix it, import the class you want directly, as shown
+    above.  Both references still work and the scheduler can resolve either one; only the shorthand
+    is unavailable.
 
 Multiple Deadline Alerts
 ^^^^^^^^^^^^^^^^^^^^^^^^
@@ -520,7 +626,14 @@ followed by a more urgent escalation if the Dag is still running.
 **Important Notes:**
 
 * **Timezone Awareness**: Always return timezone-aware datetime objects.
-* **Plugin Placement**: One convenient place for custom references is in the plugins directory.
+* **No-argument Construction**: Custom references are instantiated during registration, so they must be
+  constructible with no arguments. If your reference takes parameters, decorate it with ``@dataclass``
+  and give every field a default value.
+* **Plugin Registration**: Custom references must be listed in the ``deadline_references`` attribute
+  of an ``AirflowPlugin``, so the plugins directory is the natural home for them.
 * **API Server Restart**: Restart the Airflow API Server after adding or modifying custom references.
-* **Required Parameters**: Use ``required_kwargs`` to specify parameters your reference needs.
+* **Dag run context**: Add a ``dagrun`` parameter to ``_evaluate_with()`` to use the Dag run being evaluated.
+* **Required Parameters** *(deprecated)*: ``required_kwargs`` declares which parameters your reference
+  needs. It still works but is deprecated and will be removed in Airflow 4.0 — declare the keyword-only
+  parameters your ``_evaluate_with()`` needs instead.
 * **Database Access**: Use the ``session`` parameter for Airflow database queries if needed.

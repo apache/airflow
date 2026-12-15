@@ -19,11 +19,21 @@
 import type { DateRangeValue, FilterConfig, FilterValue } from "./types";
 
 export const isValidDateValue = (date?: string | null): boolean =>
-  date !== null && date !== undefined && String(date).trim() !== "";
+  date !== null && date !== undefined && date.trim() !== "";
 
 export const isValidFilterValue = (type: string, value: FilterValue): boolean => {
   if (value === null || value === undefined || value === "") {
     return false;
+  }
+
+  if (type === "boolean") {
+    return value === "true";
+  }
+
+  // Must precede the daterange branch: an empty array is neither null nor "", so without
+  // this an emptied multiselect would keep its pill and re-write its param.
+  if (Array.isArray(value)) {
+    return value.length > 0;
   }
 
   if (type === "daterange" && typeof value === "object") {
@@ -40,15 +50,20 @@ export const getDefaultFilterValue = (config: FilterConfig): FilterValue => {
     return config.defaultValue;
   }
 
+  // Activates the filter as soon as it is picked from the Add Filter menu.
+  if (config.type === "boolean") {
+    return "true";
+  }
+
   if (config.type === "daterange") {
     return { endDate: undefined, startDate: undefined };
   }
 
-  return "";
+  return config.type === "multiselect" ? [] : "";
 };
 
 export const parseFilterDate = (date?: string | null) =>
-  date !== null && date !== undefined && String(date).trim() !== "" ? date : undefined;
+  date !== null && date !== undefined && date.trim() !== "" ? date : undefined;
 
 export const isEmptyFilterValue = (value: FilterValue): boolean => {
   if (value === null || value === undefined) {
@@ -57,6 +72,10 @@ export const isEmptyFilterValue = (value: FilterValue): boolean => {
 
   if (typeof value === "string") {
     return value.trim() === "";
+  }
+
+  if (Array.isArray(value)) {
+    return value.length === 0;
   }
 
   if (typeof value === "object") {

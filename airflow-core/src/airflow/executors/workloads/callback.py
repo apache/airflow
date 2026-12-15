@@ -18,15 +18,15 @@
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
 from uuid import UUID
 
 import structlog
 from pydantic import BaseModel, Field, field_validator
 
-from airflow.executors.workloads.base import BaseDagBundleWorkload, BundleInfo
+from airflow.executors.workloads.base import BaseDagBundleWorkload, BundleInfo, WorkloadType
 from airflow.utils.state import CallbackState
 
 if TYPE_CHECKING:
@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 
-class CallbackFetchMethod(str, Enum):
+class CallbackFetchMethod(StrEnum):
     """Methods used to fetch callback at runtime."""
 
     # For future use once Dag Processor callbacks (on_success_callback/on_failure_callback) get moved to executors
@@ -45,6 +45,15 @@ class CallbackFetchMethod(str, Enum):
 
     # For deadline callbacks since they import callbacks through the import path
     IMPORT_PATH = "import_path"
+
+
+# Key in ``CallbackDTO.data`` naming how ``data["kwargs"]`` is encoded. Without it the kwargs are
+# passed to the callback as they are, as for callbacks stored before the key was introduced.
+CALLBACK_KWARGS_ENCODING_KEY = "kwargs_encoding"
+SERDE_KWARGS_ENCODING = "serde"
+# Key in ``CallbackDTO.data`` holding what a deadline callback's context is built from where it runs,
+# such as the run id and deadline time. They are unique per deadline, so they are left out of metric tags.
+DEADLINE_CONTEXT_KEY = "deadline_context"
 
 
 class CallbackDTO(BaseModel):
@@ -75,7 +84,9 @@ class ExecuteCallback(BaseDagBundleWorkload):
 
     callback: CallbackDTO
 
-    type: Literal["ExecuteCallback"] = Field(init=False, default="ExecuteCallback")
+    type: Literal[WorkloadType.EXECUTE_CALLBACK] = Field(init=False, default=WorkloadType.EXECUTE_CALLBACK)
+
+    token_scope: ClassVar[str] = "callback"
 
     @property
     def key(self) -> CallbackKey:

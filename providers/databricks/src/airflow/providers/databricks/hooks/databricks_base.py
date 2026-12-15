@@ -51,6 +51,7 @@ from tenacity import (
 )
 
 from airflow import __version__
+from airflow.providers.common.compat.connection import get_async_connection
 from airflow.providers.common.compat.module_loading import import_string
 from airflow.providers.common.compat.sdk import AirflowException, AirflowOptionalProviderFeatureException
 from airflow.providers.databricks.exceptions import DatabricksApiError
@@ -84,6 +85,11 @@ DEFAULT_K8S_SERVICE_ACCOUNT_TOKEN_PATH = "/var/run/secrets/kubernetes.io/service
 DEFAULT_K8S_NAMESPACE_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 K8S_CA_CERT_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 
+# AWS IAM OIDC token federation (STS Outbound Identity Federation)
+# https://docs.databricks.com/aws/en/dev-tools/auth/provider-aws-iam
+DEFAULT_AWS_JWT_AUDIENCE = "databricks"
+DEFAULT_AWS_WEB_IDENTITY_TOKEN_DURATION = 300
+
 # RFC 8693 token exchange data template
 TOKEN_EXCHANGE_DATA = {
     "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
@@ -114,8 +120,9 @@ class BaseDatabricksHook(BaseHook):
         will wait before timing-out.
     :param retry_limit: The number of times to retry the connection in case of
         service outages.
-    :param retry_delay: The number of seconds to wait between retries (it
-        might be a floating point number).
+    :param retry_delay: Minimum wait in seconds between retryable attempts when using the
+        default retry strategy. The wait uses exponential backoff (doubling after each
+        failure, capped at ``2 ** retry_limit`` seconds). May be a floating point number.
     :param retry_args: An optional dictionary with arguments passed to ``tenacity.Retrying`` class.
     :param caller: The name of the operator that is calling the hook.
     """
@@ -137,6 +144,10 @@ class BaseDatabricksHook(BaseHook):
         "service_principal_oauth",
         "federated_k8s",
         "federated_token_provider",
+        "federated_aws",
+        "aws_conn_id",
+        "aws_jwt_audience",
+        "aws_web_identity_token_duration",
         "k8s_token_path",
         "k8s_namespace_path",
         "k8s_projected_volume_token_path",
@@ -186,6 +197,12 @@ class BaseDatabricksHook(BaseHook):
 
     def get_conn(self) -> Connection:
         return self.databricks_conn
+
+    async def _a_cache_databricks_conn(self) -> None:
+        # The sync ``get_connection`` cannot run on the triggerer's event loop on Airflow 3.0, so fill
+        # the ``databricks_conn`` cache asynchronously and let the sync helpers read it from there.
+        if "databricks_conn" not in self.__dict__:
+            self.__dict__["databricks_conn"] = await get_async_connection(self.databricks_conn_id, hook=self)
 
     @cached_property
     def user_agent_header(self) -> dict[str, str]:
@@ -917,16 +934,23 @@ class BaseDatabricksHook(BaseHook):
         """
         Resolve the OIDC JWT to exchange for a Databricks token (RFC 8693 ``subject_token``).
 
-        Two subject-token sources are supported:
+        Three subject-token sources are supported:
 
         * ``federated_token_provider`` -- a dotted path to a ``Callable[[], str]`` that returns
           the JWT. The token is obtained in-process and never written to disk, so a control
           plane can vend a short-lived, per-workload identity token for the exchange. ``client_id``
           is optional here: supply it in the extra for a service principal federation policy, or
           omit it for an account-wide federation policy.
+        * AWS IAM (``federated_aws``) -- mint an AWS-signed OIDC JWT via AWS STS
+          ``GetWebIdentityToken``, configured entirely from the connection extra
+          (``aws_conn_id``/``aws_jwt_audience``/``aws_web_identity_token_duration``). ``client_id`` is
+          optional, as with a supplied provider.
         * Kubernetes service account (default) -- read from the pod. ``client_id`` is required
           because Kubernetes service account tokens cannot carry custom claims, so only
           service-principal-level federation is possible; it is validated before the token is read.
+
+        If more than one is configured, precedence is: supplied provider, then AWS, then Kubernetes
+        (matching the dispatch order in :meth:`_get_token`).
 
         :return: a ``(subject_token, client_id)`` tuple; ``client_id`` is ``None`` when the exchange
             should omit it (account-wide federation policy).
@@ -936,6 +960,8 @@ class BaseDatabricksHook(BaseHook):
             return self._resolve_supplied_subject_token(provider), self.databricks_conn.extra_dejson.get(
                 "client_id"
             )
+        if self._is_aws_federation():
+            return self._get_aws_subject_token(), self.databricks_conn.extra_dejson.get("client_id")
         client_id = self._get_required_client_id()
         return self._get_k8s_jwt_token(), client_id
 
@@ -948,8 +974,56 @@ class BaseDatabricksHook(BaseHook):
             loop = asyncio.get_running_loop()
             subject_token = await loop.run_in_executor(None, self._resolve_supplied_subject_token, provider)
             return subject_token, self.databricks_conn.extra_dejson.get("client_id")
+        if self._is_aws_federation():
+            loop = asyncio.get_running_loop()
+            subject_token = await loop.run_in_executor(None, self._get_aws_subject_token)
+            return subject_token, self.databricks_conn.extra_dejson.get("client_id")
         client_id = self._get_required_client_id()
         return await self._a_get_k8s_jwt_token(), client_id
+
+    def _is_aws_federation(self) -> bool:
+        """Return whether the connection is configured for AWS IAM OIDC token federation."""
+        return self.databricks_conn.login == "federated_aws" or self.databricks_conn.extra_dejson.get(
+            "federated_aws", False
+        )
+
+    def _get_aws_subject_token(self) -> str:
+        """
+        Mint an AWS-signed OIDC JWT for the exchange via AWS STS ``GetWebIdentityToken``.
+
+        Reads ``aws_conn_id``/``aws_jwt_audience``/``aws_web_identity_token_duration`` from the connection
+        extra. The minted JWT's ``sub`` claim is the caller's IAM role ARN, matching the Databricks
+        federation policy. See https://docs.databricks.com/aws/en/dev-tools/auth/provider-aws-iam.
+        """
+        try:
+            from airflow.providers.amazon.aws.hooks.sts import StsHook
+        except ImportError as e:
+            raise AirflowOptionalProviderFeatureException(
+                "The 'apache-airflow-providers-amazon' package (>=9.22.0) is required for AWS OIDC "
+                "token federation. Install it with: pip install 'apache-airflow-providers-amazon>=9.22.0'"
+            ) from e
+
+        extra = self.databricks_conn.extra_dejson
+        aws_conn_id = extra.get("aws_conn_id", "aws_default")
+        audience = extra.get("aws_jwt_audience", DEFAULT_AWS_JWT_AUDIENCE)
+        duration_seconds = int(
+            extra.get("aws_web_identity_token_duration", DEFAULT_AWS_WEB_IDENTITY_TOKEN_DURATION)
+        )
+
+        sts_client = StsHook(aws_conn_id=aws_conn_id).get_conn()
+        if not hasattr(sts_client, "get_web_identity_token"):
+            raise AirflowOptionalProviderFeatureException(
+                "The installed AWS SDK does not support 'sts:GetWebIdentityToken'. AWS IAM outbound "
+                "identity federation requires boto3>=1.41.0 / botocore>=1.41.0 "
+                "(apache-airflow-providers-amazon>=9.22.0)."
+            )
+
+        response = sts_client.get_web_identity_token(
+            Audience=[audience],
+            SigningAlgorithm="RS256",
+            DurationSeconds=duration_seconds,
+        )
+        return response["WebIdentityToken"]
 
     def _resolve_supplied_subject_token(self, provider: str) -> str:
         """
@@ -983,9 +1057,9 @@ class BaseDatabricksHook(BaseHook):
         """
         Get a Databricks OAuth token by exchanging a federated OIDC JWT.
 
-        Uses RFC 8693 token exchange to convert an OIDC subject token -- supplied either by a
-        ``federated_token_provider`` callable or by the pod's Kubernetes service account (see
-        :meth:`_get_federation_subject_token`) -- into a Databricks OAuth token.
+        Uses RFC 8693 token exchange to convert an OIDC subject token -- supplied by a
+        ``federated_token_provider`` callable, AWS STS (``federated_aws``), or the pod's Kubernetes
+        service account (see :meth:`_get_federation_subject_token`) -- into a Databricks OAuth token.
 
         :param resource: Databricks OIDC token exchange URL
         :return: Databricks OAuth access token
@@ -1167,6 +1241,9 @@ class BaseDatabricksHook(BaseHook):
         if self.databricks_conn.extra_dejson.get("federated_token_provider"):
             self.log.debug("Using OIDC token federation with a supplied token provider.")
             return self._get_federated_databricks_token(self._get_oidc_token_service_url())
+        if self._is_aws_federation():
+            self.log.debug("Using AWS IAM OIDC token federation.")
+            return self._get_federated_databricks_token(self._get_oidc_token_service_url())
         if self.databricks_conn.login == "federated_k8s" or self.databricks_conn.extra_dejson.get(
             "federated_k8s", False
         ):
@@ -1206,6 +1283,9 @@ class BaseDatabricksHook(BaseHook):
             return await self._a_get_sp_token(self._get_oidc_token_service_url())
         if self.databricks_conn.extra_dejson.get("federated_token_provider"):
             self.log.debug("Using OIDC token federation with a supplied token provider.")
+            return await self._a_get_federated_databricks_token(self._get_oidc_token_service_url())
+        if self._is_aws_federation():
+            self.log.debug("Using AWS IAM OIDC token federation.")
             return await self._a_get_federated_databricks_token(self._get_oidc_token_service_url())
         if self.databricks_conn.login == "federated_k8s" or self.databricks_conn.extra_dejson.get(
             "federated_k8s", False
@@ -1308,7 +1388,11 @@ class BaseDatabricksHook(BaseHook):
         except requests_exceptions.HTTPError as e:
             if wrap_http_errors:
                 msg = f"Response: {e.response.content.decode()}, Status Code: {e.response.status_code}"
-                raise DatabricksApiError(msg, http_status_code=e.response.status_code) from e
+                raise DatabricksApiError(
+                    msg,
+                    http_status_code=e.response.status_code,
+                    error_code=self._get_error_code(e) or None,
+                ) from e
             raise
 
     async def _a_do_api_call(self, endpoint_info: tuple[str, str], json: dict[str, Any] | None = None):
@@ -1320,6 +1404,7 @@ class BaseDatabricksHook(BaseHook):
         :return: If the api call returns a OK status code,
             this function returns the response in JSON. Otherwise, throw an AirflowException.
         """
+        await self._a_cache_databricks_conn()
         method, endpoint = endpoint_info
 
         full_endpoint = f"api/{endpoint}"

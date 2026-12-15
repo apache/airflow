@@ -19,16 +19,79 @@ from __future__ import annotations
 import logging
 import posixpath
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from importlib import metadata
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+import tenacity
+from botocore.exceptions import ClientError
 
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.utils.helpers import prune_dict
 from airflow.version import version
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from airflow.sdk.types import Logger
+
 log = logging.getLogger(__name__)
+
+# AWS rejects a call with ResourceInUseException while the target resource is still settling from a
+# prior operation (e.g. EKS finalizing a nodegroup removal before the cluster can be deleted, or a
+# freshly ACTIVE cluster still finishing an internal update when a Fargate profile is created).
+# Retry with exponential backoff (1s, 2s, 4s, ... capped at RESOURCE_IN_USE_RETRY_MAX_WAIT per wait)
+# until RESOURCE_IN_USE_RETRY_TIMEOUT elapses, then give up and re-raise. The window has to cover an
+# EKS cluster reporting "an update in progress" for over ten minutes after a Fargate profile became
+# ACTIVE, which is not observable through DescribeCluster (the cluster still reports ACTIVE).
+RESOURCE_IN_USE_RETRY_TIMEOUT = 900
+RESOURCE_IN_USE_RETRY_MAX_WAIT = 60
+
+
+def is_resource_in_use_error(exception: BaseException) -> bool:
+    """Return True if the exception is a transient AWS ``ResourceInUseException``."""
+    return (
+        isinstance(exception, ClientError)
+        and exception.response.get("Error", {}).get("Code") == "ResourceInUseException"
+    )
+
+
+def is_update_in_progress_error(exception: BaseException) -> bool:
+    """
+    Return True if the exception is a ``ResourceInUseException`` caused by an update in progress.
+
+    Create calls also raise ``ResourceInUseException`` when a resource with the same name already
+    exists, which no amount of retrying fixes. Matching the message keeps that case failing fast.
+    """
+    return (
+        isinstance(exception, ClientError)
+        and exception.response.get("Error", {}).get("Code") == "ResourceInUseException"
+        and "update in progress" in exception.response.get("Error", {}).get("Message", "").lower()
+    )
+
+
+def build_resource_in_use_retry_args(
+    logger: Logger | logging.Logger,
+    predicate: Callable[[BaseException], bool] = is_resource_in_use_error,
+) -> dict[str, Any]:
+    """
+    Build tenacity arguments for retrying a call on a transient ``ResourceInUseException``.
+
+    Shared by synchronous operators (``tenacity.Retrying``) and deferrable triggers
+    (``tenacity.AsyncRetrying``) so both back off identically. ``reraise=True`` keeps the
+    original error as the task failure once the retry timeout is exhausted. Accepts either an
+    Airflow structlog logger (``self.log``) or a stdlib ``logging.Logger`` (module-level helpers).
+    ``predicate`` decides which exceptions are retried; pass ``is_update_in_progress_error`` for
+    create calls, where ``ResourceInUseException`` can also mean the resource already exists.
+    """
+    return {
+        "retry": tenacity.retry_if_exception(predicate),
+        "wait": tenacity.wait_exponential(max=RESOURCE_IN_USE_RETRY_MAX_WAIT),
+        "stop": tenacity.stop_after_delay(RESOURCE_IN_USE_RETRY_TIMEOUT),
+        "before_sleep": tenacity.before_sleep_log(logger, logging.WARNING),
+        "reraise": True,
+    }
 
 
 def trim_none_values(obj: dict):
@@ -47,7 +110,7 @@ def datetime_to_epoch_ms(date_time: datetime) -> int:
 
 def datetime_to_epoch_utc_ms(date_time: datetime) -> int:
     """Convert a datetime object to an epoch integer (milliseconds) in UTC timezone."""
-    return int(date_time.replace(tzinfo=timezone.utc).timestamp() * 1_000)
+    return int(date_time.replace(tzinfo=UTC).timestamp() * 1_000)
 
 
 def datetime_to_epoch_us(date_time: datetime) -> int:

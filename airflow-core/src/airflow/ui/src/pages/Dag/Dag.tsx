@@ -16,24 +16,24 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { ReactFlowProvider } from "@xyflow/react";
 import { useEffect, useRef, useState } from "react";
+
 import { useTranslation } from "react-i18next";
-import { FiBarChart, FiCode, FiCalendar } from "react-icons/fi";
+import { FiBarChart, FiCode, FiCalendar, FiGitCommit } from "react-icons/fi";
 import { LuChartColumn } from "react-icons/lu";
 import { MdDetails, MdOutlineEventNote } from "react-icons/md";
 import { RiArrowGoBackFill } from "react-icons/ri";
 import { useParams } from "react-router-dom";
 
 import { useDagServiceGetDagDetails, useDagServiceGetLatestRunInfo } from "openapi/queries";
-import { ApiError } from "openapi/requests/core/ApiError";
+
+import { DetailsPanel } from "src/layouts/Details/DetailsPanel";
+
 import { TaskIcon } from "src/assets/TaskIcon";
 import { usePluginTabs } from "src/hooks/usePluginTabs";
-import { DetailsLayout } from "src/layouts/Details/DetailsLayout";
 import { useRefreshOnNewDagRuns } from "src/queries/useRefreshOnNewDagRuns";
-import { isStatePending, useAutoRefresh, useDocumentTitle } from "src/utils";
+import { isStatePending, useAutoRefresh, useDocumentTitle, useStickyError } from "src/utils";
 
-import { DagNotFound } from "./DagNotFound";
 import { Header } from "./Header";
 
 export const Dag = () => {
@@ -51,6 +51,7 @@ export const Dag = () => {
     { icon: <RiArrowGoBackFill />, label: translate("tabs.backfills"), value: "backfills" },
     { icon: <MdOutlineEventNote />, label: translate("tabs.auditLog"), value: "events" },
     { icon: <FiCode />, label: translate("tabs.code"), value: "code" },
+    { icon: <FiGitCommit />, label: translate("tabs.versions"), value: "versions" },
     { icon: <MdDetails />, label: translate("tabs.details"), value: "details" },
     ...externalTabs,
   ];
@@ -63,24 +64,18 @@ export const Dag = () => {
     previousLatestRunIdRef.current = "";
   }, [dagId]);
 
-  const {
-    data: dag,
-    error,
-    isLoading,
-  } = useDagServiceGetDagDetails(
+  const { data: dag } = useDagServiceGetDagDetails(
     {
       dagId,
     },
     undefined,
     {
-      refetchInterval: (query) => {
+      refetchInterval: (query) =>
         // Auto-refresh when there are active runs or pending runs
-        if (hasPendingRuns ?? (query.state.data && (query.state.data.active_runs_count ?? 0) > 0)) {
-          return refetchInterval;
-        }
-
-        return false;
-      },
+        query.state.data?.scheduling_state === "draining" ||
+        (hasPendingRuns ?? (query.state.data && (query.state.data.active_runs_count ?? 0) > 0))
+          ? refetchInterval
+          : false,
     },
   );
 
@@ -88,13 +83,13 @@ export const Dag = () => {
 
   // Ensures continuous refresh to detect new runs when there's no
   // pending state and new runs are initiated from other page
-  useRefreshOnNewDagRuns(dagId, hasPendingRuns, dag?.is_paused);
+  useRefreshOnNewDagRuns(
+    dagId,
+    hasPendingRuns,
+    dag?.is_paused === true || dag?.scheduling_state === "draining",
+  );
 
-  const {
-    data: latestRun,
-    error: runsError,
-    isLoading: isLoadingRuns,
-  } = useDagServiceGetLatestRunInfo(
+  const { data: latestRun, error: runsError } = useDagServiceGetLatestRunInfo(
     {
       dagId,
     },
@@ -121,6 +116,10 @@ export const Dag = () => {
     },
   );
 
+  // Read through useStickyError: the latest-run info polls, and a refetch of a lookup that never
+  // succeeded clears its error, so the raw error would flip the card's alert on every poll.
+  const shownRunsError = useStickyError(runsError, latestRun !== undefined, dagId);
+
   const displayTabs = tabs.filter((tab) => {
     if (dag?.timetable_summary === null && tab.value === "backfills") {
       return false;
@@ -129,16 +128,11 @@ export const Dag = () => {
     return true;
   });
 
-  // Handle 404 error when Dag is not found
-  if (error instanceof ApiError && error.status === 404) {
-    return <DagNotFound dagId={dagId} />;
-  }
-
   return (
-    <ReactFlowProvider>
-      <DetailsLayout error={error ?? runsError} isLoading={isLoading || isLoadingRuns} tabs={displayTabs}>
-        <Header dag={dag} latestRunInfo={latestRun ?? undefined} />
-      </DetailsLayout>
-    </ReactFlowProvider>
+    <DetailsPanel tabs={displayTabs}>
+      {/* The latest-run lookup is about a run, so its failure belongs on the card beside the run it
+        describes. The Dag's own failure is the chip's, which DagDetailsRoute feeds. */}
+      <Header dag={dag} error={shownRunsError} latestRunInfo={latestRun ?? undefined} />
+    </DetailsPanel>
   );
 };

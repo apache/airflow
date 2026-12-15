@@ -16,24 +16,24 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { useState } from "react";
+
 import { Badge, Button, HStack, Text, VStack } from "@chakra-ui/react";
 import dayjs from "dayjs";
-import duration from "dayjs/plugin/duration";
-import relativeTime from "dayjs/plugin/relativeTime";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FiAlertTriangle, FiCheck, FiClock } from "react-icons/fi";
 
 import { useDeadlinesServiceGetDagDeadlineAlerts, useDeadlinesServiceGetDeadlines } from "openapi/queries";
 import type { DeadlineAlertResponse } from "openapi/requests/types.gen";
+
+import { Tooltip } from "src/system-components";
+
 import Time from "src/components/Time";
-import { Tooltip } from "src/components/ui/Tooltip";
-import { renderDuration } from "src/utils/datetimeUtils";
+
+import { useDurationFormat } from "src/utils";
+import { translateCompletionRule } from "src/utils/deadlines";
 
 import { DeadlineStatusModal } from "./DeadlineStatusModal";
-
-dayjs.extend(duration);
-dayjs.extend(relativeTime);
 
 type DeadlineStatusProps = {
   readonly dagId: string;
@@ -43,6 +43,7 @@ type DeadlineStatusProps = {
 
 export const DeadlineStatus = ({ dagId, dagRunId, endDate }: DeadlineStatusProps) => {
   const { t: translate } = useTranslation("dag");
+  const { locale, renderDuration } = useDurationFormat();
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const { data: deadlineData, isLoading: isLoadingDeadlines } = useDeadlinesServiceGetDeadlines({
@@ -84,12 +85,7 @@ export const DeadlineStatus = ({ dagId, dagRunId, endDate }: DeadlineStatusProps
       <VStack alignItems="flex-start" gap={0.5}>
         {(alertData?.deadline_alerts ?? []).map((deadlineAlert) => (
           <Text fontSize="xs" key={deadlineAlert.id}>
-            {translate("deadlineAlerts.completionRule", {
-              interval: dayjs.duration(deadlineAlert.interval, "seconds").humanize(),
-              reference: translate(`deadlineAlerts.referenceType.${deadlineAlert.reference_type}`, {
-                defaultValue: deadlineAlert.reference_type,
-              }),
-            })}
+            {translateCompletionRule(translate, deadlineAlert, locale)}
           </Text>
         ))}
       </VStack>
@@ -149,20 +145,24 @@ export const DeadlineStatus = ({ dagId, dagRunId, endDate }: DeadlineStatusProps
   }
 
   // Single deadline — show inline with Expected / Actual dates and precise duration.
-  const [dl] = deadlines;
+  const [deadline] = deadlines;
 
-  if (dl === undefined) {
+  if (deadline === undefined) {
     return undefined;
   }
 
-  const alert = dl.alert_id !== undefined && dl.alert_id !== null ? alertMap.get(dl.alert_id) : undefined;
-  const deadlineTime = dayjs(dl.deadline_time);
+  const alert =
+    deadline.alert_id !== undefined && deadline.alert_id !== null
+      ? alertMap.get(deadline.alert_id)
+      : undefined;
+  const completionRule = translateCompletionRule(translate, alert, locale);
+  const deadlineTime = dayjs(deadline.deadline_time);
 
   let actualDurationLabel: string | undefined;
 
-  if (dl.missed && runEndDate !== undefined) {
+  if (deadline.missed && runEndDate !== undefined) {
     const diff = dayjs(runEndDate).diff(deadlineTime);
-    const dur = renderDuration(Math.abs(diff) / 1000, false);
+    const dur = renderDuration(Math.abs(diff) / 1000);
 
     if (dur !== undefined) {
       actualDurationLabel =
@@ -175,31 +175,26 @@ export const DeadlineStatus = ({ dagId, dagRunId, endDate }: DeadlineStatusProps
   return (
     <VStack alignItems="flex-start" gap={0.5}>
       <HStack gap={1}>
-        <Badge colorPalette={dl.missed ? "red" : "blue"} size="sm" variant="solid">
-          {dl.missed ? <FiAlertTriangle /> : <FiClock />}
-          {translate(dl.missed ? "deadlineStatus.missed" : "deadlineStatus.upcoming")}
+        <Badge colorPalette={deadline.missed ? "red" : "blue"} size="sm" variant="solid">
+          {deadline.missed ? <FiAlertTriangle /> : <FiClock />}
+          {translate(deadline.missed ? "deadlineStatus.missed" : "deadlineStatus.upcoming")}
         </Badge>
-        {Boolean(dl.alert_name) && (
+        {Boolean(deadline.alert_name) && (
           <Text color="fg.muted" fontSize="xs">
-            ({dl.alert_name})
+            ({deadline.alert_name})
           </Text>
         )}
       </HStack>
-      {alert === undefined ? undefined : (
+      {completionRule === undefined ? undefined : (
         <Text color="fg.muted" fontSize="xs">
-          {translate("deadlineAlerts.completionRule", {
-            interval: dayjs.duration(alert.interval, "seconds").humanize(),
-            reference: translate(`deadlineAlerts.referenceType.${alert.reference_type}`, {
-              defaultValue: alert.reference_type,
-            }),
-          })}
+          {completionRule}
         </Text>
       )}
       <HStack gap={1}>
         <Text color="fg.muted" fontSize="xs">
           {translate("deadlineStatus.expected")}:
         </Text>
-        <Time datetime={dl.deadline_time} fontSize="xs" />
+        <Time datetime={deadline.deadline_time} fontSize="xs" />
       </HStack>
       <HStack gap={1}>
         <Text color="fg.muted" fontSize="xs">

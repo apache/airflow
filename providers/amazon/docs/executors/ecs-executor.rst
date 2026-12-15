@@ -1,4 +1,4 @@
-.. Licensed to the Apache Software Foundation (ASF) under one
+ .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
     regarding copyright ownership.  The ASF licenses this file
@@ -111,6 +111,10 @@ Optional config options:
    fails to start (i.e. ECS API failures, container failures etc.)
 -  CHECK_HEALTH_ON_STARTUP - Whether or not to check the ECS Executor
    health on startup
+-  RUN_TASK_CONCURRENCY - The maximum number of ECS ``run_task`` calls
+   the ECS Executor makes in parallel, in background threads. Defaults
+   to 1: tasks are launched one at a time, and the scheduler loop waits
+   for each call.
 
 For a more detailed description of available options, including type
 hints and examples, see the ``config_templates`` folder in the Amazon
@@ -272,6 +276,23 @@ concurrently or the performance of the scheduler.
 -  `default_pool_task_slot_count <https://airflow.apache.org/docs/apache-airflow/stable/configurations-ref.html#default-pool-task-slot-count>`__
 -  `scheduler_health_check_threshold <https://airflow.apache.org/docs/apache-airflow/stable/configurations-ref.html#scheduler-health-check-threshold>`__
 
+Connection testing
+~~~~~~~~~~~~~~~~~~
+
+With Airflow 3.3 and later this executor can run
+`asynchronous connection tests <https://airflow.apache.org/docs/apache-airflow/stable/howto/connection.html#asynchronous-worker-dispatched-connection-testing>`__.
+Each test starts its own ECS task, so the result is only available after the task has been
+provisioned and its image pulled.
+
+The scheduler fails a connection test that no worker has picked up within
+``[connection_test] timeout`` plus a grace period of half that value (at least 30 seconds),
+which is 90 seconds with the default configuration. A test that is still waiting for its
+container at that point is reported as failed with the message ``Connection test was queued
+but never started before timeout``, even if the connection itself is fine.
+
+If you see that message, raise ``[connection_test] timeout`` so that the window covers your
+slowest start. The same option also bounds how long the test itself may run.
+
 .. _setup_guide:
 
 
@@ -330,14 +351,14 @@ Create Task Definition
 
 - ``AIRFLOW__DATABASE__SQL_ALCHEMY_CONN``, with the value being the PostgreSQL connection string in the following format using the values set during the `Database section <#create-the-rds-db-instance>`_ above:
 
-.. code-block:: bash
+.. include:: general.rst
+  :start-after: .. BEGIN SQL_ALCHEMY_CONN
+  :end-before: .. END SQL_ALCHEMY_CONN
 
-   postgresql+psycopg2://<username>:<password>@<endpoint>/<database_name>
 
+- ``AIRFLOW__AWS_ECS_EXECUTOR__SECURITY_GROUPS``, with the value being a comma separated list of security group IDs associated with the VPC used for the RDS instance.
 
-- ``AIRFLOW__ECS_EXECUTOR__SECURITY_GROUPS``, with the value being a comma separated list of security group IDs associated with the VPC used for the RDS instance.
-
-- ``AIRFLOW__ECS_EXECUTOR__SUBNETS``, with the value being a comma separated list of subnet IDs of the subnets associated with the RDS instance.
+- ``AIRFLOW__AWS_ECS_EXECUTOR__SUBNETS``, with the value being a comma separated list of subnet IDs of the subnets associated with the RDS instance.
 
 1. Add other configuration as necessary for Airflow generally (see `here <https://airflow.apache.org/docs/apache-airflow/stable/configurations-ref.html>`__), the ECS executor (see :ref:`here <config-options>`) or for remote logging (see :ref:`here <logging>`). Note that any configuration changes should be made across the entire Airflow environment to keep configuration consistent.
 
@@ -389,3 +410,7 @@ To configure Airflow to utilize the ECS Executor and leverage the resources we'v
 .. include:: general.rst
   :start-after: .. BEGIN INIT_DB
   :end-before: .. END INIT_DB
+
+.. include:: general.rst
+  :start-after: .. BEGIN TASK_INSTANCE_IDENTITY
+  :end-before: .. END TASK_INSTANCE_IDENTITY

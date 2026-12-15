@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = [
 #     "GitPython",
 #     "PyGithub",
@@ -218,7 +218,6 @@ def is_core_commit(files: list[str]) -> bool:
         "INSTALL",
         "README.md",
         "images/",
-        "codecov.yml",
         "kubernetes-tests/",
         ".github/",
         ".pre-commit-config.yaml",

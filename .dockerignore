@@ -40,6 +40,7 @@
 !airflow-ctl/
 !go-sdk/
 !java-sdk/
+!ts-sdk/
 
 # Add all "test" distributions
 !tests
@@ -51,7 +52,6 @@
 !airflow-ctl-tests
 !shared/
 !airflow-e2e-tests
-!providers-e2e-tests
 
 # Add scripts so that we can use them inside the container
 !scripts
@@ -153,6 +153,9 @@ airflow/www/node_modules
 # Exclude output files
 **/*.out
 **/hive_scratch_dir/
+
+# Base checkout of the performance harness (airflow-core/tests/integration/performance)
+dev/.perf-base
 
 # Exclude auto-generated Finder files on Mac OS
 **/.DS_Store

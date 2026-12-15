@@ -16,30 +16,40 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Flex } from "@chakra-ui/react";
 import { useRef } from "react";
 import type { RefObject } from "react";
+
+import { Box, Flex } from "@chakra-ui/react";
 import { useParams, useSearchParams } from "react-router-dom";
 
 import { useGanttServiceGetGanttData } from "openapi/queries";
 import type { DagRunState, DagRunType } from "openapi/requests/types.gen";
-import { useGroups } from "src/context/groups";
-import { useHover } from "src/context/hover";
-import { useTimezone } from "src/context/timezone";
-import { NavigationModes, useNavigation } from "src/hooks/navigation";
+
 import {
   GANTT_AXIS_HEIGHT_PX,
   GANTT_ROW_OFFSET_PX,
   GANTT_TOP_PADDING_PX,
 } from "src/layouts/Details/Grid/constants";
+import { useMappedRows } from "src/layouts/Details/Grid/useMappedRows";
 import { flattenNodes } from "src/layouts/Details/Grid/utils";
+
+import { TASK_STREAM_SEARCH_PARAMS } from "src/constants/persistentSearchParams";
+import { SearchParamsKeys } from "src/constants/searchParams";
+import { useGroups } from "src/context/groups";
+import { useTimezone } from "src/context/timezone";
+import { NavigationModes, useNavigation } from "src/hooks/navigation";
 import { useGridRuns } from "src/queries/useGridRuns";
 import { useGridStructure } from "src/queries/useGridStructure";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 import { GanttTimeline } from "./GanttTimeline";
-import { buildGanttRowSegments, computeGanttTimeRangeMs, transformGanttData } from "./utils";
+import {
+  buildGanttRowSegments,
+  computeGanttTimeRangeMs,
+  transformGanttData,
+  transformMappedGanttData,
+} from "./utils";
 
 const GANTT_STANDALONE_VIRTUALIZER_PADDING_START_PX = GANTT_TOP_PADDING_PX + GANTT_AXIS_HEIGHT_PX;
 
@@ -49,6 +59,7 @@ type Props = {
   readonly offset?: number;
   readonly runAfterGte?: string | undefined;
   readonly runAfterLte?: string | undefined;
+  readonly runIdPattern?: string | undefined;
   readonly runType?: DagRunType | undefined;
   readonly sharedScrollContainerRef?: RefObject<HTMLDivElement | null>;
   readonly triggeringUser?: string | undefined;
@@ -60,6 +71,7 @@ export const Gantt = ({
   offset,
   runAfterGte,
   runAfterLte,
+  runIdPattern,
   runType,
   sharedScrollContainerRef,
   triggeringUser,
@@ -73,23 +85,31 @@ export const Gantt = ({
   const [searchParams] = useSearchParams();
   const { openGroupIds, toggleGroupId } = useGroups();
   const { selectedTimezone } = useTimezone();
-  const { setHoveredTaskId } = useHover();
 
-  const filterRoot = searchParams.get("root") ?? undefined;
-  const includeUpstream = searchParams.get("upstream") === "true";
-  const includeDownstream = searchParams.get("downstream") === "true";
-  const depthParam = searchParams.get("depth");
+  const filterRoot = searchParams.get(TASK_STREAM_SEARCH_PARAMS.root) ?? undefined;
+  const includeUpstream = searchParams.get(TASK_STREAM_SEARCH_PARAMS.upstream) === "true";
+  const includeDownstream = searchParams.get(TASK_STREAM_SEARCH_PARAMS.downstream) === "true";
+  const depthParam = searchParams.get(TASK_STREAM_SEARCH_PARAMS.depth);
   const depth = depthParam !== null && depthParam !== "" ? parseInt(depthParam, 10) : undefined;
 
-  const { data: gridRuns, isLoading: runsLoading } = useGridRuns({
+  // Task-level time window, written by the Start/End Date pills in GridFilters.
+  const startDateGte = searchParams.get(SearchParamsKeys.START_DATE_GTE) ?? undefined;
+  const startDateLte = searchParams.get(SearchParamsKeys.START_DATE_LTE) ?? undefined;
+  const endDateGte = searchParams.get(SearchParamsKeys.END_DATE_GTE) ?? undefined;
+  const endDateLte = searchParams.get(SearchParamsKeys.END_DATE_LTE) ?? undefined;
+
+  // Match the Grid's query and discard its pagination lookahead row so the combined view polls once.
+  const { data: dataGridRuns, isLoading: runsLoading } = useGridRuns({
     dagRunState,
-    limit,
+    limit: limit + 1,
     offset,
     runAfterGte,
     runAfterLte,
+    runIdPattern,
     runType,
     triggeringUser,
   });
+  const gridRuns = dataGridRuns?.slice(0, limit);
   const { data: dagStructure, isLoading: structureLoading } = useGridStructure({
     dagRunState,
     depth,
@@ -97,6 +117,7 @@ export const Gantt = ({
     includeUpstream,
     limit,
     root: filterRoot,
+    runIdPattern,
     runType,
     triggeringUser,
   });
@@ -105,23 +126,54 @@ export const Gantt = ({
 
   const { summariesByRunId } = useGridTiSummariesStream({
     dagId,
+    endDateGte,
+    endDateLte,
     runIds: runId && selectedRun ? [runId] : [],
+    startDateGte,
+    startDateLte,
     states: selectedRun ? [selectedRun.state] : [],
   });
   const gridTiSummaries = summariesByRunId.get(runId);
   const summariesLoading = Boolean(runId && selectedRun && !summariesByRunId.has(runId));
 
+  const { flatNodes } = flattenNodes(dagStructure, openGroupIds);
+  const { rows } = useMappedRows({
+    dagId,
+    flatNodes,
+    runs: runId ? [{ run_id: runId, state: selectedRun?.state }] : [],
+  });
+
+  // Expanded mapped tasks come with every try of the map indexes listed, like an unmapped task.
+  const mappedRows = rows.filter((row) => row.mapParent !== undefined);
+  const mappedTaskIds = [...new Set(mappedRows.map((row) => row.mapParent ?? ""))];
+  const listedMapIndexes = mappedRows.map((row) => row.mapIndex ?? 0);
+
   const { data: ganttData, isLoading: ganttLoading } = useGanttServiceGetGanttData(
-    { dagId, runId },
+    {
+      dagId,
+      endDateGte,
+      endDateLte,
+      ...(mappedTaskIds.length > 0
+        ? {
+            mapIndexGte: Math.min(...listedMapIndexes),
+            mapIndexLte: Math.max(...listedMapIndexes),
+            mappedTaskIds,
+          }
+        : {}),
+      runId,
+      startDateGte,
+      startDateLte,
+    },
     undefined,
     {
       enabled: Boolean(dagId) && Boolean(runId) && Boolean(selectedRun),
+      placeholderData: (previous) => previous,
       refetchInterval: (query) =>
-        query.state.data?.task_instances.some((ti) => isStatePending(ti.state)) ? refetchInterval : false,
+        query.state.data?.task_instances.some((taskInstance) => isStatePending(taskInstance.state))
+          ? refetchInterval
+          : false,
     },
   );
-
-  const { flatNodes } = flattenNodes(dagStructure, openGroupIds);
 
   const { setMode } = useNavigation({
     onToggleGroup: toggleGroupId,
@@ -131,16 +183,19 @@ export const Gantt = ({
 
   const isLoading = runsLoading || structureLoading || summariesLoading || ganttLoading;
 
-  const allTries = ganttData?.task_instances ?? [];
+  const allTries = (ganttData?.task_instances ?? []).filter((instance) => instance.map_index === -1);
+  const mappedTries = (ganttData?.task_instances ?? []).filter((instance) => instance.map_index !== -1);
   const gridSummaries = gridTiSummaries?.task_instances ?? [];
 
   const ganttDataItems =
     isLoading || runId === "" ? [] : transformGanttData({ allTries, flatNodes, gridSummaries });
 
-  const rowSegments = buildGanttRowSegments(flatNodes, ganttDataItems);
+  const mappedDataItems = isLoading ? [] : transformMappedGanttData({ mappedRows, mappedTries });
+  const allDataItems = [...ganttDataItems, ...mappedDataItems];
+  const rowSegments = buildGanttRowSegments(rows, allDataItems);
 
   const { maxMs, minMs } = computeGanttTimeRangeMs({
-    ganttItems: ganttDataItems,
+    ganttItems: allDataItems,
     selectedRun,
     selectedTimezone,
   });
@@ -153,16 +208,11 @@ export const Gantt = ({
     return undefined;
   }
 
-  const handleStandaloneMouseLeave = () => {
-    setHoveredTaskId(undefined);
-  };
-
   const timeline =
     Boolean(selectedRun) && dagId ? (
       <GanttTimeline
         dagId={dagId}
-        flatNodes={flatNodes}
-        ganttDataItems={ganttDataItems}
+        flatNodes={rows}
         gridSummaries={gridSummaries}
         maxMs={maxMs}
         minMs={minMs}
@@ -184,15 +234,7 @@ export const Gantt = ({
 
   return (
     <Flex flex={1} flexDirection="column" maxW="100%" minH={0} minW={0} overflow="hidden">
-      <Box
-        flex={1}
-        minH={0}
-        minW={0}
-        onMouseLeave={handleStandaloneMouseLeave}
-        overflowX="hidden"
-        overflowY="auto"
-        ref={standaloneScrollRef}
-      >
+      <Box flex={1} minH={0} minW={0} overflowX="hidden" overflowY="auto" ref={standaloneScrollRef}>
         {timeline}
       </Box>
     </Flex>

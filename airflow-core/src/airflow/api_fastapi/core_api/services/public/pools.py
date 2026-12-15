@@ -24,7 +24,6 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from airflow.api_fastapi.common.db.common import SessionDep
 from airflow.api_fastapi.core_api.datamodels.common import (
     BulkActionNotOnExistence,
     BulkActionOnExistence,
@@ -43,27 +42,21 @@ from airflow.models.pool import Pool
 
 
 def update_orm_from_pydantic(
-    pool_name: str,
+    pool: Pool,
     patch_body: PoolBody | PoolPatchBody,
     update_mask: list[str] | None,
-    session: SessionDep,
 ) -> Pool:
     """
     Update an existing pool.
 
-    :param pool_name: The name of the existing Pool to be updated.
+    :param pool: The existing Pool ORM object to update.
     :param patch_body: Pydantic model containing the fields to update.
     :param update_mask: Specific fields to update. If None, all provided fields will be considered.
-    :param session: The database session dependency.
     :return: The updated Pool instance.
     :raises HTTPException: If attempting to update disallowed fields on ``default_pool``.
     """
     # Special restriction: default pool only allows limited fields to be patched
-    pool = session.scalar(select(Pool).where(Pool.pool == pool_name).limit(1))
-    if not pool:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND, detail=f"The Pool with name: `{pool_name}` was not found"
-        )
+    pool_name = pool.pool
     if pool_name == Pool.DEFAULT_POOL_NAME:
         if update_mask and all(mask.strip() in {"slots", "include_deferred"} for mask in update_mask):
             # Validate only slots/include_deferred
@@ -82,6 +75,8 @@ def update_orm_from_pydantic(
             )
     else:
         fields_to_update = patch_body.model_fields_set
+        if update_mask:
+            fields_to_update = fields_to_update.intersection(update_mask)
         try:
             # Dump with both input + output aliases handled
             body_dict = patch_body.model_dump(
@@ -92,6 +87,14 @@ def update_orm_from_pydantic(
             # Normalize keys for BasePool (expects "pool")
             if "name" in body_dict and "pool" not in body_dict:
                 body_dict["pool"] = body_dict.pop("name")
+
+            if update_mask:
+                # Unmasked fields keep their stored values, which BasePool would otherwise report as missing
+                body_dict = {
+                    "pool": pool.pool,
+                    "slots": pool.slots,
+                    "include_deferred": pool.include_deferred,
+                } | body_dict
 
             BasePool.model_validate(body_dict)
 
@@ -170,7 +173,9 @@ class BulkPoolService(BulkService[PoolBody]):
     def handle_bulk_update(self, action: BulkUpdateAction[PoolBody], results: BulkActionResponse) -> None:
         """Bulk Update pools."""
         to_update_pool_names = {pool.pool for pool in action.entities}
-        _, matched_pool_names, not_found_pool_names = self.categorize_pools(to_update_pool_names)
+        existing_pools_dict, matched_pool_names, not_found_pool_names = self.categorize_pools(
+            to_update_pool_names
+        )
         try:
             if action.action_on_non_existence == BulkActionNotOnExistence.FAIL and not_found_pool_names:
                 raise HTTPException(
@@ -185,7 +190,9 @@ class BulkPoolService(BulkService[PoolBody]):
                 if pool.pool not in update_pool_names:
                     continue
 
-                updated_pool = update_orm_from_pydantic(pool.pool, pool, action.update_mask, self.session)
+                updated_pool = update_orm_from_pydantic(
+                    existing_pools_dict[pool.pool], pool, action.update_mask
+                )
 
                 results.success.append(str(updated_pool.pool))  # use request field, always consistent
 
@@ -200,6 +207,11 @@ class BulkPoolService(BulkService[PoolBody]):
         )
 
         try:
+            if Pool.DEFAULT_POOL_NAME in to_delete_pool_names:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Default Pool can't be deleted",
+                )
             if action.action_on_non_existence == BulkActionNotOnExistence.FAIL and not_found_pool_names:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,

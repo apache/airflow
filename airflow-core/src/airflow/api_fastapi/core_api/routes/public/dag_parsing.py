@@ -16,24 +16,19 @@
 # under the License.
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import cast
 
-from fastapi import Depends, HTTPException, Request, status
-from itsdangerous import BadSignature, URLSafeSerializer
-from sqlalchemy import select
+from fastapi import Depends, Request, status
+from itsdangerous import URLSafeSerializer
+from sqlalchemy import update
+from sqlalchemy.engine import CursorResult
 
-from airflow.api_fastapi.auth.managers.models.resource_details import DagDetails
 from airflow.api_fastapi.common.db.common import SessionDep
 from airflow.api_fastapi.common.router import AirflowRouter
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
-from airflow.api_fastapi.core_api.security import requires_access_dag
+from airflow.api_fastapi.core_api.security import requires_access_dag_from_file_token
 from airflow.api_fastapi.logging.decorators import action_logging
-from airflow.models.dag import DagModel
 from airflow.models.dagbag import DagPriorityParsingRequest
-
-if TYPE_CHECKING:
-    from airflow.api_fastapi.auth.managers.models.batch_apis import IsAuthorizedDagRequest
 
 dag_parsing_router = AirflowRouter(tags=["DAG Parsing"], prefix="/parseDagFile/{file_token}")
 
@@ -42,34 +37,26 @@ dag_parsing_router = AirflowRouter(tags=["DAG Parsing"], prefix="/parseDagFile/{
     "",
     responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(requires_access_dag(method="PUT")), Depends(action_logging())],
+    dependencies=[Depends(requires_access_dag_from_file_token(method="PUT")), Depends(action_logging())],
 )
-def reparse_dag_file(
-    file_token: str,
-    session: SessionDep,
-    request: Request,
-) -> None:
+def reparse_dag_file(file_token: str, session: SessionDep, request: Request) -> None:
     """Request re-parsing a Dag file."""
-    secret_key = request.app.state.secret_key
-    auth_s = URLSafeSerializer(secret_key)
-    try:
-        payload = auth_s.loads(file_token)
-    except BadSignature:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
-
-    bundle_name = payload["bundle_name"]
-    relative_fileloc = payload["relative_fileloc"]
-
-    requests: Sequence[IsAuthorizedDagRequest] = [
-        {"method": "PUT", "details": DagDetails(id=dag_id)}
-        for dag_id in session.scalars(
-            select(DagModel.dag_id).where(
-                DagModel.bundle_name == bundle_name, DagModel.relative_fileloc == relative_fileloc
+    payload = URLSafeSerializer(request.app.state.secret_key).loads(file_token)
+    requeued = cast(
+        "CursorResult",
+        session.execute(
+            update(DagPriorityParsingRequest)
+            .where(
+                DagPriorityParsingRequest.id
+                == DagPriorityParsingRequest.compute_id(payload["bundle_name"], payload["relative_fileloc"]),
+                DagPriorityParsingRequest.processor_job_id.is_not(None),
             )
-        )
-    ]
-    if not requests:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
-
-    parsing_request = DagPriorityParsingRequest(bundle_name=bundle_name, relative_fileloc=relative_fileloc)
+            .values(processor_job_id=None, processor_claim_id=None)
+        ),
+    )
+    if requeued.rowcount:
+        return
+    parsing_request = DagPriorityParsingRequest(
+        bundle_name=payload["bundle_name"], relative_fileloc=payload["relative_fileloc"]
+    )
     session.add(parsing_request)

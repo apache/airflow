@@ -69,6 +69,9 @@ DEFAULT_ALLOWED_TYPES: tuple[type[exp.Expr], ...] = (
     exp.Except,
 )
 
+# Snowflake ``LIST``/``LS @stage``; sqlglot >= 30.22 only (older releases mis-parse it as exp.Alias).
+_LIST_STAGE: type[exp.Expr] | None = getattr(exp, "ListStage", None)
+
 # Read-only metadata statements that introspect the schema without touching data:
 # - Describe: DESCRIBE / DESC <table> (and EXPLAIN on some dialects)
 # - Show: SHOW TABLES / SHOW COLUMNS / SHOW DATABASES, etc.
@@ -87,7 +90,7 @@ READ_ONLY_METADATA_TYPES: tuple[type[exp.Expr], ...] = (
 # Note: exp.Command is sqlglot's fallback for any syntax it doesn't recognize.
 # Including it makes the denylist fail-closed (safer), but may block legitimate
 # vendor-specific SQL that sqlglot can't parse. Callers who need such syntax can
-# provide custom allowed_types to bypass the deep scan entirely.
+# add exp.Command to a custom allowed_types, which also turns the deep scan off.
 _DATA_MODIFYING_NODES: tuple[type[exp.Expr], ...] = (
     exp.Insert,
     exp.Update,
@@ -161,8 +164,12 @@ class TableScan(NamedTuple):
     #: Human-readable descriptions of constructs that cannot be checked against an
     #: allow-list and so must be rejected while one is active: table-valued functions
     #: (``dblink``), ``TABLE('name')`` row sources, ``SHOW``, dynamic SQL
-    #: (``EXEC``/``Command``), inline comments (a parser-vs-engine differential), and
-    #: the ``TABLE <name>`` shorthand. Empty when every construct is verifiable.
+    #: (``EXEC``/``Command``), inline comments (a parser-vs-engine differential), the
+    #: ``TABLE <name>`` shorthand, a quoted identifier (case-sensitive on the engine but
+    #: matched case-insensitively here), ``COPY`` (file/program I/O), and any function
+    #: sqlglot cannot type (``exp.Anonymous``) that is not in ``allowed_functions`` -- the
+    #: channel through which ``pg_read_file`` / ``query_to_xml`` / scalar ``dblink`` reach
+    #: data with no table node. Empty when every construct is verifiable.
     unverifiable_sources: list[str]
 
 
@@ -244,7 +251,9 @@ def _is_in_scope_cte(table: exp.Table) -> bool:
     return False
 
 
-def collect_table_references(statements: list[exp.Expr]) -> TableScan:
+def collect_table_references(
+    statements: list[exp.Expr], allowed_functions: frozenset[str] = frozenset()
+) -> TableScan:
     """
     Walk parsed statements and report every real table they reach, scope-correctly.
 
@@ -270,11 +279,27 @@ def collect_table_references(statements: list[exp.Expr]) -> TableScan:
       ``TABLE <name>`` shorthand (which sqlglot parses incorrectly, leaking the
       ``TABLE`` keyword as a column), a **quoted identifier** (case-sensitive on the engine but
       matched case-insensitively here, so ``"Orders"`` could otherwise reach a table
-      distinct from the allow-listed ``orders``), and **any inline comment** --
+      distinct from the allow-listed ``orders``), **any inline comment** --
       comments are where parser-vs-engine differentials hide (MySQL executable
-      ``/*! ... */``, ``--`` not followed by whitespace, ``#``).
+      ``/*! ... */``, ``--`` not followed by whitespace, ``#``) -- and **COPY**
+      (file/program I/O whose data channel is not a table).
+    - **Any function sqlglot does not recognize is rejected (fail-closed).** A function
+      whose argument is a file path or a SQL string -- ``pg_read_file`` (a file),
+      ``query_to_xml`` (SQL over another table), a scalar ``dblink`` (a remote database) --
+      reaches data with no ``exp.Table`` node for the walk to catch. Rather than enumerate
+      every such function (a denylist is unbounded, engine-specific, and fails *open* on
+      anything missed), this rejects every unrecognized function: sqlglot models these as
+      ``exp.Anonymous``, while ordinary builtins (``count``, ``lower``) parse to typed
+      ``exp.Func`` subclasses. Legitimate builtins sqlglot does not type
+      (``json_build_object``, ``jsonb_agg``, ``age``) and bespoke UDFs are also
+      ``exp.Anonymous``; pass their names in ``allowed_functions`` to permit them. This is
+      consistent with the module's allowlist philosophy -- an incomplete allow-list refuses
+      a query (recoverable), it never leaks.
 
     :param statements: Parsed sqlglot statements (from :func:`parse_sql`).
+    :param allowed_functions: Case-folded names of otherwise-unrecognized functions to
+        allow (e.g. ``{"json_build_object"}``). Empty by default, so every function
+        sqlglot cannot type is rejected while an allow-list is active.
     :return: A :class:`TableScan` of real table references and unverifiable constructs.
     """
     tables: list[tuple[str, str, str]] = []
@@ -288,6 +313,47 @@ def collect_table_references(statements: list[exp.Expr]) -> TableScan:
         # data through text the parser cannot inspect.
         if isinstance(stmt, (exp.Command, exp.Execute)):
             unverifiable.append(f"a {type(stmt).__name__.lower()} statement")
+            continue
+        # COPY moves data between a table and the server filesystem or a spawned program
+        # (``COPY t FROM/TO PROGRAM '...'``, ``COPY t FROM/TO '<file>'``). The table it
+        # names is real and allow-listed, but the data channel -- a file or a program --
+        # is not a table the allow-list can describe, and ``FROM PROGRAM`` is arbitrary
+        # command execution. Top-level COPY is already blocked in read-only mode by the
+        # statement-type allow-list; this also refuses it under ``allow_writes`` while an
+        # allow-list is active, where only this scan runs.
+        if isinstance(stmt, exp.Copy):
+            unverifiable.append("a COPY statement")
+            continue
+        # A bare aliased expression is never a valid top-level statement -- sqlglot only
+        # produces one by mis-parsing input it does not model. Snowflake ``LIST @stage`` /
+        # ``LS @stage`` (list a stage's files) parse this way, as ``Column AS Parameter``,
+        # before sqlglot 30.22, which models them as ``exp.ListStage`` instead.
+        # Read-only mode already rejects both via the statement-type allow-list; this also
+        # refuses them on the ``allow_writes`` path, where only this scan runs.
+        if isinstance(stmt, exp.Alias) or (_LIST_STAGE is not None and isinstance(stmt, _LIST_STAGE)):
+            unverifiable.append("a statement sqlglot could not parse as a query (e.g. Snowflake LIST @stage)")
+            continue
+        # A function whose string argument reaches a file, another table, or a program
+        # (``pg_read_file``, ``query_to_xml``, scalar ``dblink``, ...) carries no
+        # ``exp.Table`` node, so the table scan below cannot see it. sqlglot parses any
+        # function it cannot type as ``exp.Anonymous`` (typed builtins like ``count`` are
+        # ``exp.Func`` subclasses), so reject every ``exp.Anonymous`` not explicitly
+        # allow-listed rather than chase an unbounded denylist of dangerous names. A
+        # schema-qualified call (``pg_catalog.pg_read_file(...)``) parses as
+        # ``Dot(this=..., expression=Anonymous)`` with the bare name on the nested
+        # ``Anonymous``, so ``find_all`` still reaches it.
+        unknown = sorted(
+            {
+                name
+                for fn in stmt.find_all(exp.Anonymous)
+                if (name := fn.name.casefold()) not in allowed_functions
+            }
+        )
+        if unknown:
+            unverifiable.append(
+                f"function(s) the parser cannot verify against allowed_tables "
+                f"({', '.join(unknown)}); if these functions are trusted, permit them via allowed_functions"
+            )
             continue
 
         # A comment is a parser-vs-engine differential vector: sqlglot drops it, but the
@@ -367,7 +433,9 @@ def validate_sql(
     :param allowed_types: Tuple of sqlglot expression types to permit.
         Defaults to ``(Select, Union, Intersect, Except)``. When supplied, the
         caller takes full control of the allow-list and ``allow_read_only_metadata``
-        is ignored.
+        is ignored. The deep scan for data-modifying nodes still runs unless the
+        allow-list admits a write, directly (``exp.Insert``) or through a base class
+        (``exp.DML``).
     :param dialect: SQL dialect for parsing (``postgres``, ``mysql``, etc.).
     :param allow_multiple_statements: Whether to allow multiple semicolon-separated
         statements. Default ``False``.
@@ -379,18 +447,23 @@ def validate_sql(
     :raises SQLSafetyError: If the SQL is empty, contains disallowed statement types,
         or has multiple statements when not permitted.
     """
-    # A caller-supplied ``allowed_types`` is an explicit opt-out of the curated
-    # read-only defaults (and the data-modifying deep scan). Otherwise we use the
-    # read-only defaults, optionally widened with metadata statements, and keep
-    # the deep scan on.
     if allowed_types is None:
         types: tuple[type[exp.Expr], ...] = DEFAULT_ALLOWED_TYPES
         if allow_read_only_metadata:
             types = types + READ_ONLY_METADATA_TYPES
-        run_data_modifying_scan = True
     else:
         types = allowed_types
-        run_data_modifying_scan = types == DEFAULT_ALLOWED_TYPES
+    # Only an allow-list that admits a write opts out of the deep scan, whether it names
+    # the write type (``exp.Insert``) or a base of it (``exp.DML``). Comparing to
+    # DEFAULT_ALLOWED_TYPES would also switch it off for a narrower or reordered
+    # read-only list such as ``(exp.Select,)``, letting ``WITH d AS (DELETE ...)
+    # SELECT ...`` through. Scanning a list that admits writes would instead reject the
+    # writes it allows: MERGE nests Insert and Update, ALTER ... DROP COLUMN nests Drop.
+    run_data_modifying_scan = not any(
+        issubclass(allowed, node) or issubclass(node, allowed)
+        for allowed in types
+        for node in _DATA_MODIFYING_NODES
+    )
 
     parsed = parse_sql(sql, dialect=dialect, allow_multiple_statements=allow_multiple_statements)
 
@@ -402,9 +475,7 @@ def validate_sql(
             )
 
     # Deep scan: reject data-modifying nodes hidden inside otherwise-allowed statements
-    # (e.g. data-modifying CTEs, SELECT INTO, EXPLAIN <write>). Runs for the curated
-    # read-only allow-list — callers who provide custom allowed_types have explicitly
-    # opted into non-read-only operations.
+    # (e.g. data-modifying CTEs, SELECT INTO, EXPLAIN <write>).
     if run_data_modifying_scan:
         _check_for_data_modifying_nodes(parsed)
 

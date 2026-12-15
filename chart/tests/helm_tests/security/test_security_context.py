@@ -166,6 +166,7 @@ class TestSecurityContext:
                 "executor": "CeleryExecutor,KubernetesExecutor",
                 "cleanup": {"enabled": True},
                 "flower": {"enabled": True},
+                "otelCollector": {"tracesEnabled": True},
                 "pgbouncer": {"enabled": True},
             },
             show_only=[
@@ -176,6 +177,7 @@ class TestSecurityContext:
                 "templates/jobs/create-user-job.yaml",
                 "templates/jobs/migrate-database-job.yaml",
                 "templates/triggerer/triggerer-deployment.yaml",
+                "templates/otel-collector/otel-collector-deployment.yaml",
                 "templates/pgbouncer/pgbouncer-deployment.yaml",
                 "templates/statsd/statsd-deployment.yaml",
                 "templates/redis/redis-statefulset.yaml",
@@ -189,18 +191,19 @@ class TestSecurityContext:
             "spec.jobTemplate.spec.template.spec.securityContext", docs[0]
         )
 
-        for doc in docs[1:-3]:
+        for doc in docs[1:-4]:
             assert ctx_value_container == jmespath.search(
                 "spec.template.spec.containers[0].securityContext", doc
             )
             assert ctx_value_pod == jmespath.search("spec.template.spec.securityContext", doc)
 
-        # Global security context is not propagated to pgbouncer, redis and statsd, so we test default value
+        # Global security context is not propagated to otel collector, pgbouncer, redis and statsd,
+        # so we test default value
         default_ctx_value_container = {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}
         default_ctx_value_pod_pgbouncer = {"runAsUser": 65534}
         default_ctx_value_pod_statsd = {"runAsUser": 65534}
         default_ctx_value_pod_redis = {"runAsUser": 0}
-        for doc in docs[-3:]:
+        for doc in docs[-4:]:
             assert default_ctx_value_container == jmespath.search(
                 "spec.template.spec.containers[0].securityContext", doc
             )
@@ -227,6 +230,7 @@ class TestSecurityContext:
                 "apiServer": security_context,
                 "workers": {"celery": security_context},
                 "flower": {"enabled": True, **security_context},
+                "otelCollector": {"tracesEnabled": True, **security_context},
                 "statsd": security_context,
                 "createUserJob": security_context,
                 "migrateDatabaseJob": security_context,
@@ -241,6 +245,7 @@ class TestSecurityContext:
                 "templates/api-server/api-server-deployment.yaml",
                 "templates/dag-processor/dag-processor-deployment.yaml",
                 "templates/workers/worker-deployment.yaml",
+                "templates/otel-collector/otel-collector-deployment.yaml",
                 "templates/statsd/statsd-deployment.yaml",
                 "templates/jobs/create-user-job.yaml",
                 "templates/jobs/migrate-database-job.yaml",
@@ -294,7 +299,7 @@ class TestSecurityContext:
 
         assert ctx_value == jmespath.search("spec.template.spec.containers[1].securityContext", docs[0])
 
-    # Test securityContexts for worker-kerberos main container
+    # Test securityContexts for worker-kerberos native sidecar
     def test_worker_kerberos_container_security_context(self):
         docs = render_chart(
             values={
@@ -310,28 +315,9 @@ class TestSecurityContext:
             show_only=["templates/workers/worker-deployment.yaml"],
         )
 
-        assert jmespath.search("spec.template.spec.containers[2].securityContext", docs[0]) == {
-            "allowPrivilegeEscalation": False
-        }
-
-    def test_worker_kerberos_init_container_security_contexts(self):
-        docs = render_chart(
-            values={
-                "workers": {
-                    "celery": {
-                        "kerberosInitContainer": {
-                            "enabled": True,
-                            "securityContexts": {"container": {"runAsUser": 2000}},
-                        }
-                    }
-                }
-            },
-            show_only=["templates/workers/worker-deployment.yaml"],
-        )
-
         assert jmespath.search(
-            "spec.template.spec.initContainers[?name=='kerberos-init'] | [0].securityContext", docs[0]
-        ) == {"runAsUser": 2000}
+            "spec.template.spec.initContainers[?name=='worker-kerberos'] | [0].securityContext", docs[0]
+        ) == {"allowPrivilegeEscalation": False}
 
     def test_wait_for_migrations_init_container_setting(self):
         ctx_value = {"allowPrivilegeEscalation": False}
@@ -421,6 +407,240 @@ class TestSecurityContext:
 
         for doc in docs[1:]:
             assert ctx_value == jmespath.search("spec.template.spec.securityContext", doc)
+
+    def test_disable_defaults_pod_and_container(self):
+        docs = render_chart(
+            values={
+                "securityContexts": {"disableDefaults": True},
+                "flower": {"enabled": True},
+                "otelCollector": {"tracesEnabled": True},
+                "pgbouncer": {"enabled": True},
+                "statsd": {"enabled": True},
+            },
+            show_only=[
+                "templates/flower/flower-deployment.yaml",
+                "templates/scheduler/scheduler-deployment.yaml",
+                "templates/api-server/api-server-deployment.yaml",
+                "templates/dag-processor/dag-processor-deployment.yaml",
+                "templates/workers/worker-deployment.yaml",
+                "templates/jobs/create-user-job.yaml",
+                "templates/jobs/migrate-database-job.yaml",
+                "templates/triggerer/triggerer-deployment.yaml",
+                "templates/pgbouncer/pgbouncer-deployment.yaml",
+                "templates/statsd/statsd-deployment.yaml",
+                "templates/redis/redis-statefulset.yaml",
+                "templates/otel-collector/otel-collector-deployment.yaml",
+            ],
+        )
+
+        assert all(v is None for v in jmespath.search("[].spec.template.spec.securityContext", docs[:-1]))
+        assert jmespath.search("spec.template.spec.securityContext", docs[-1]) == {}
+        assert all(
+            v is None for v in jmespath.search("[].spec.template.spec.containers[0].securityContext", docs)
+        )
+
+    def test_disable_defaults_pod_and_container_cronjob(self):
+        docs = render_chart(
+            values={
+                "securityContexts": {"disableDefaults": True},
+                "executor": "CeleryExecutor,KubernetesExecutor",
+                "cleanup": {"enabled": True},
+            },
+            show_only=["templates/cleanup/cleanup-cronjob.yaml"],
+        )
+
+        assert jmespath.search("spec.jobTemplate.spec.template.spec.securityContext", docs[0]) is None
+        assert (
+            jmespath.search("spec.jobTemplate.spec.template.spec.containers[0].securityContext", docs[0])
+            is None
+        )
+
+    def test_disable_defaults_gitsync_containers(self):
+        docs = render_chart(
+            values={
+                "securityContexts": {"disableDefaults": True},
+                "dags": {"gitSync": {"enabled": True}},
+            },
+            show_only=[
+                "templates/workers/worker-deployment.yaml",
+                "templates/triggerer/triggerer-deployment.yaml",
+                "templates/dag-processor/dag-processor-deployment.yaml",
+            ],
+        )
+
+        for doc in docs:
+            assert (
+                jmespath.search(
+                    "spec.template.spec.initContainers[?name=='git-sync-init'].securityContext | [0]",
+                    doc,
+                )
+                is None
+            )
+            assert (
+                jmespath.search(
+                    "spec.template.spec.containers[?name=='git-sync'].securityContext | [0]",
+                    doc,
+                )
+                is None
+            )
+
+    def test_disable_defaults_volume_permissions_init_container_skipped(self):
+        """With no explicit uid/gid override, the volume-permissions init container is omitted entirely."""
+        docs = render_chart(
+            values={
+                "securityContexts": {"disableDefaults": True},
+                "workers": {
+                    "celery": {
+                        "persistence": {"enabled": True, "fixPermissions": True},
+                    }
+                },
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search("spec.template.spec.initContainers[?name=='volume-permissions']", docs[0]) == []
+        )
+
+    def test_disable_defaults_explicit_override_still_applied(self):
+        ctx_value = {"runAsUser": 7000}
+        docs = render_chart(
+            values={
+                "securityContexts": {"disableDefaults": True, "pod": ctx_value},
+                "workers": {
+                    "celery": {
+                        "persistence": {"enabled": True, "fixPermissions": True},
+                    }
+                },
+            },
+            show_only=[
+                "templates/scheduler/scheduler-deployment.yaml",
+                "templates/workers/worker-deployment.yaml",
+            ],
+        )
+
+        for doc in docs:
+            assert ctx_value == jmespath.search("spec.template.spec.securityContext", doc)
+
+        assert (
+            jmespath.search("spec.template.spec.initContainers[?name=='volume-permissions']", docs[1]) != []
+        )
+
+    @pytest.mark.parametrize(
+        ("component_values", "show_only", "security_context_path"),
+        [
+            (
+                {"scheduler": {"securityContexts": {"pod": {"runAsUser": 8000}}}},
+                "templates/scheduler/scheduler-deployment.yaml",
+                "spec.template.spec.securityContext",
+            ),
+            (
+                {"apiServer": {"securityContexts": {"pod": {"runAsUser": 8000}}}},
+                "templates/api-server/api-server-deployment.yaml",
+                "spec.template.spec.securityContext",
+            ),
+            (
+                {"dagProcessor": {"securityContexts": {"pod": {"runAsUser": 8000}}}},
+                "templates/dag-processor/dag-processor-deployment.yaml",
+                "spec.template.spec.securityContext",
+            ),
+            (
+                {"triggerer": {"securityContexts": {"pod": {"runAsUser": 8000}}}},
+                "templates/triggerer/triggerer-deployment.yaml",
+                "spec.template.spec.securityContext",
+            ),
+            (
+                {"workers": {"celery": {"securityContexts": {"pod": {"runAsUser": 8000}}}}},
+                "templates/workers/worker-deployment.yaml",
+                "spec.template.spec.securityContext",
+            ),
+            (
+                {"flower": {"enabled": True, "securityContexts": {"pod": {"runAsUser": 8000}}}},
+                "templates/flower/flower-deployment.yaml",
+                "spec.template.spec.securityContext",
+            ),
+            (
+                {"statsd": {"securityContexts": {"pod": {"runAsUser": 8000}}}},
+                "templates/statsd/statsd-deployment.yaml",
+                "spec.template.spec.securityContext",
+            ),
+            (
+                {"pgbouncer": {"enabled": True, "securityContexts": {"pod": {"runAsUser": 8000}}}},
+                "templates/pgbouncer/pgbouncer-deployment.yaml",
+                "spec.template.spec.securityContext",
+            ),
+            (
+                {"redis": {"securityContexts": {"pod": {"runAsUser": 8000}}}},
+                "templates/redis/redis-statefulset.yaml",
+                "spec.template.spec.securityContext",
+            ),
+            (
+                {"createUserJob": {"securityContexts": {"pod": {"runAsUser": 8000}}}},
+                "templates/jobs/create-user-job.yaml",
+                "spec.template.spec.securityContext",
+            ),
+            (
+                {"migrateDatabaseJob": {"securityContexts": {"pod": {"runAsUser": 8000}}}},
+                "templates/jobs/migrate-database-job.yaml",
+                "spec.template.spec.securityContext",
+            ),
+            (
+                {
+                    "executor": "CeleryExecutor,KubernetesExecutor",
+                    "cleanup": {"enabled": True, "securityContexts": {"pod": {"runAsUser": 8000}}},
+                },
+                "templates/cleanup/cleanup-cronjob.yaml",
+                "spec.jobTemplate.spec.template.spec.securityContext",
+            ),
+            (
+                {"databaseCleanup": {"enabled": True, "securityContexts": {"pod": {"runAsUser": 8000}}}},
+                "templates/database-cleanup/database-cleanup-cronjob.yaml",
+                "spec.jobTemplate.spec.template.spec.securityContext",
+            ),
+        ],
+        ids=[
+            "scheduler",
+            "apiServer",
+            "dagProcessor",
+            "triggerer",
+            "workers.celery",
+            "flower",
+            "statsd",
+            "pgbouncer",
+            "redis",
+            "createUserJob",
+            "migrateDatabaseJob",
+            "cleanup",
+            "databaseCleanup",
+        ],
+    )
+    def test_disable_defaults_component_level_override_still_applied(
+        self, component_values, show_only, security_context_path
+    ):
+        docs = render_chart(
+            values={"securityContexts": {"disableDefaults": True}, **component_values},
+            show_only=[show_only],
+        )
+
+        assert jmespath.search(security_context_path, docs[0]) == {"runAsUser": 8000}
+
+    def test_disable_defaults_workers_volume_permissions_init_container_still_added(self):
+        docs = render_chart(
+            values={
+                "securityContexts": {"disableDefaults": True},
+                "workers": {
+                    "celery": {
+                        "securityContexts": {"pod": {"runAsUser": 8000}},
+                        "persistence": {"enabled": True, "fixPermissions": True},
+                    }
+                },
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search("spec.template.spec.initContainers[?name=='volume-permissions']", docs[0]) != []
+        )
 
     def test_workers_overwrite_local(self):
         docs = render_chart(

@@ -18,66 +18,38 @@
  */
 import { Box, HStack, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
+import { FiAlertTriangle, FiClock } from "react-icons/fi";
 
-import { Tooltip } from "src/components/ui";
+import { Alert, Tooltip } from "src/system-components";
 
+import { RunTypeIcon } from "src/components/RunTypeIcon";
+
+import { LegendIcon } from "./LegendIcon";
 import { PLANNED_COLOR } from "./calendarUtils";
 import type { CalendarScale, CalendarColorMode } from "./types";
 
 type Props = {
+  readonly hasDeadlines?: boolean;
+  readonly plannedRunsCapped?: boolean;
   readonly scale: CalendarScale;
   readonly vertical?: boolean;
   readonly viewMode: CalendarColorMode;
 };
 
-type LegendColorType =
-  | Record<string, string>
-  | string
-  | { primary: Record<string, string> | string; secondary: Record<string, string> | string };
-
-const LegendIcon = ({ color, cursor }: { readonly color: LegendColorType; readonly cursor?: string }) => {
-  const isMixedState = typeof color === "object" && "primary" in color && "secondary" in color;
-
-  if (isMixedState) {
-    return (
-      <Box
-        borderRadius="2px"
-        boxShadow="sm"
-        cursor={cursor}
-        height="14px"
-        overflow="hidden"
-        position="relative"
-        width="14px"
-      >
-        <Box
-          bg={color.secondary}
-          clipPath="polygon(0 100%, 100% 100%, 0 0)"
-          height="100%"
-          position="absolute"
-          width="100%"
-        />
-        <Box
-          bg={color.primary}
-          clipPath="polygon(100% 0, 100% 100%, 0 0)"
-          height="100%"
-          position="absolute"
-          width="100%"
-        />
-      </Box>
-    );
-  }
-
-  return <Box bg={color} borderRadius="2px" boxShadow="sm" cursor={cursor} height="14px" width="14px" />;
-};
-
-export const CalendarLegend = ({ scale, vertical = false, viewMode }: Props) => {
-  const { t: translate } = useTranslation(["dag", "common"]);
+export const CalendarLegend = ({
+  hasDeadlines = false,
+  plannedRunsCapped = false,
+  scale,
+  vertical = false,
+  viewMode,
+}: Props) => {
+  const { t: translate } = useTranslation("dag");
 
   const legendTitle =
     viewMode === "failed" ? translate("overview.buttons.failedRun_other") : translate("calendar.totalRuns");
 
   return (
-    <Box>
+    <Box data-testid="calendar-legend">
       <Box mb={4}>
         <Text color="fg.muted" fontSize="sm" fontWeight="medium" mb={3} textAlign="center">
           {legendTitle}
@@ -172,8 +144,54 @@ export const CalendarLegend = ({ scale, vertical = false, viewMode }: Props) => 
               {translate("dag:calendar.legend.mixed")}
             </Text>
           </HStack>
+
+          <HStack gap={2}>
+            <Box fontSize="14px" lineHeight={1}>
+              <RunTypeIcon runType="backfill" />
+            </Box>
+            <Text color="fg.muted" fontSize="xs">
+              {translate("dag:calendar.backfill")}
+            </Text>
+          </HStack>
         </HStack>
       </Box>
+
+      {plannedRunsCapped ? (
+        <Alert
+          maxW="sm"
+          mt={4}
+          mx="auto"
+          size="sm"
+          status="info"
+          title={translate("calendar.plannedRunsCapped")}
+        />
+      ) : undefined}
+
+      {hasDeadlines ? (
+        <Box mt={4}>
+          <Text color="fg.muted" fontSize="sm" fontWeight="medium" mb={3} textAlign="center">
+            {translate("overview.deadlines.title")}
+          </Text>
+          <HStack gap={4} justify="center" wrap="wrap">
+            <HStack gap={2}>
+              <Box fontSize="sm" lineHeight={1}>
+                <FiClock />
+              </Box>
+              <Text color="fg.muted" fontSize="xs">
+                {translate("deadlineStatus.upcoming")}
+              </Text>
+            </HStack>
+            <HStack gap={2}>
+              <Box fontSize="sm" lineHeight={1}>
+                <FiAlertTriangle />
+              </Box>
+              <Text color="fg.muted" fontSize="xs">
+                {translate("deadlineStatus.missed")}
+              </Text>
+            </HStack>
+          </HStack>
+        </Box>
+      ) : undefined}
     </Box>
   );
 };

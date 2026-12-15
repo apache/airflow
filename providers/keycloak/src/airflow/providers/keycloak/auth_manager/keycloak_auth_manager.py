@@ -22,20 +22,27 @@ import logging
 import time
 import warnings
 from base64 import urlsafe_b64decode
+from collections.abc import Callable, Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any
-from urllib.parse import urljoin
+from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlencode, urljoin
 
 import requests
 from fastapi import FastAPI
+from jwt import InvalidTokenError
 from keycloak import KeycloakOpenID
-from keycloak.exceptions import KeycloakPostError
+from keycloak.exceptions import KeycloakError, KeycloakPostError
 from requests.adapters import HTTPAdapter
 from urllib3.util import Retry
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX
 from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
-from airflow.api_fastapi.auth.managers.models.resource_details import DagDetails
+from airflow.api_fastapi.auth.managers.models.resource_details import (
+    ConnectionDetails,
+    DagDetails,
+    PoolDetails,
+    VariableDetails,
+)
 from airflow.exceptions import AirflowProviderDeprecationWarning
 
 try:
@@ -44,10 +51,18 @@ except ImportError:
     from airflow.api_fastapi.auth.managers.base_auth_manager import ResourceMethod as ExtendedResourceMethod
 
 from airflow.api_fastapi.common.types import MenuItem
+
+try:
+    from airflow.api_fastapi.common.types import CliLoginMethods
+except ImportError:
+    # Airflow versions without CLI login discovery never call ``get_cli_login_methods``.
+    CliLoginMethods = None  # type: ignore[assignment,misc]
 from airflow.cli.cli_config import CLICommand
-from airflow.providers.common.compat.sdk import AirflowException, conf
+from airflow.providers.common.compat.sdk import conf
 from airflow.providers.keycloak.auth_manager.cache import single_flight
 from airflow.providers.keycloak.auth_manager.constants import (
+    CONF_CLI_AUTHORIZATION_CODE_ENABLED_KEY,
+    CONF_CLI_DEVICE_CODE_ENABLED_KEY,
     CONF_CLIENT_ID_KEY,
     CONF_CLIENT_SECRET_KEY,
     CONF_REALM_KEY,
@@ -55,30 +70,51 @@ from airflow.providers.keycloak.auth_manager.constants import (
     CONF_REQUESTS_RETRIES_KEY,
     CONF_SECTION_NAME,
     CONF_SERVER_URL_KEY,
+    CONF_TEAM_LEVEL_AUTHORIZATION_KEY,
+    DEVICE_CODE_GRANT_TYPE,
+)
+from airflow.providers.keycloak.auth_manager.exceptions import (
+    KeycloakAuthorizationRequestError,
+    KeycloakUnexpectedResponseError,
+    is_keycloak_outage,
 )
 from airflow.providers.keycloak.auth_manager.resources import KeycloakResource
 from airflow.providers.keycloak.auth_manager.user import KeycloakAuthManagerUser
+from airflow.providers.keycloak.version_compat import AIRFLOW_V_3_3_PLUS
 from airflow.utils.helpers import prune_dict
 
 if TYPE_CHECKING:
+    from starlette.middleware import _MiddlewareFactory
+
     from airflow.api_fastapi.auth.managers.base_auth_manager import ResourceMethod
+    from airflow.api_fastapi.auth.managers.models.batch_apis import (
+        IsAuthorizedConnectionRequest,
+        IsAuthorizedDagRequest,
+        IsAuthorizedPoolRequest,
+        IsAuthorizedVariableRequest,
+    )
     from airflow.api_fastapi.auth.managers.models.resource_details import (
         AccessView,
         AssetAliasDetails,
         AssetDetails,
         BackfillDetails,
         ConfigurationDetails,
-        ConnectionDetails,
         DagAccessEntity,
-        PoolDetails,
         TeamDetails,
-        VariableDetails,
     )
     from airflow.cli.cli_config import CLICommand
 
 log = logging.getLogger(__name__)
 
+# Keycloak policies can match the claims pushed with each authorization request by these names, so
+# do not rename them. They are documented in ``auth-manager/manage/permissions.rst``.
 RESOURCE_ID_ATTRIBUTE_NAME = "resource_id"
+DAG_ENTITY_ATTRIBUTE_NAME = "dag_entity"
+
+# ``AccessView`` values showing records beyond the Dags a caller can read. In multi-team mode they
+# are checked against ``AdminView``, which only ``SuperAdmin`` holds. Compared by value because
+# older Airflow versions lack some members.
+ADMIN_ACCESS_VIEW_NAMES = frozenset({"AUDIT_LOGS_ALL", "DAG_BUNDLES", "IMPORT_ERRORS_ALL", "REPARSE_ALL"})
 
 
 TEAM_SCOPED_RESOURCES = frozenset(
@@ -90,6 +126,14 @@ TEAM_SCOPED_RESOURCES = frozenset(
         KeycloakResource.VARIABLE,
     }
 )
+
+
+def is_cli_authorization_code_enabled() -> bool:
+    return conf.getboolean(CONF_SECTION_NAME, CONF_CLI_AUTHORIZATION_CODE_ENABLED_KEY, fallback=False)
+
+
+def is_cli_device_code_enabled() -> bool:
+    return conf.getboolean(CONF_SECTION_NAME, CONF_CLI_DEVICE_CODE_ENABLED_KEY, fallback=False)
 
 
 class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
@@ -130,13 +174,22 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
 
     def deserialize_user(self, token: dict[str, Any]) -> KeycloakAuthManagerUser:
         return KeycloakAuthManagerUser(
-            user_id=token.pop("user_id"),
-            name=token.pop("name"),
-            access_token=token.pop("access_token"),
-            refresh_token=token.pop("refresh_token"),
+            user_id=token["user_id"],
+            name=token["name"],
+            access_token=token.get("access_token", ""),
+            refresh_token=token.get("refresh_token"),
         )
 
     def serialize_user(self, user: KeycloakAuthManagerUser) -> dict[str, Any]:
+        if AIRFLOW_V_3_3_PLUS:
+            # Omit Keycloak JWTs from claims, they are stored in separate cookies.
+            # That keeps the browser session cookie under the 4096 byte limit. Tokens
+            # minted for API clients are never stored in a cookie and keep the JWTs in
+            # their claims instead -- see ``generate_api_jwt``.
+            return {
+                "user_id": user.get_id(),
+                "name": user.get_name(),
+            }
         return {
             "user_id": user.get_id(),
             "name": user.get_name(),
@@ -144,20 +197,83 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             "refresh_token": user.refresh_token,
         }
 
+    def generate_api_jwt(
+        self,
+        user: KeycloakAuthManagerUser,
+        *,
+        expiration_time_in_seconds: int = conf.getint("api_auth", "jwt_expiration_time"),
+    ) -> str:
+        """
+        Return a JWT for a client that authenticates with the ``Authorization`` header.
+
+        Such a client sends no cookies, so the Keycloak tokens have to travel in the
+        claims for the request to be authorized.
+
+        :param user: the user to generate the token for
+        :param expiration_time_in_seconds: expiration time in seconds of the token
+        """
+        return self._get_token_signer(expiration_time_in_seconds=expiration_time_in_seconds).generate(
+            {
+                # Build on serialize_user so an API token cannot silently miss a claim
+                # that the browser flow gained; only the Keycloak JWTs differ.
+                **self.serialize_user(user),
+                "access_token": user.access_token,
+                "refresh_token": user.refresh_token,
+            }
+        )
+
+    async def get_user_from_token(self, token: str, *, should_return_user: bool = False):
+        """
+        Get the user from the Airflow and Keycloak Tokens.
+
+        :param token: Airflow JWT
+        :param should_return_user: Flag to prevent JWTRefreshMiddleware from returning an incomplete KeycloakAuthManagerUser model.
+        """
+        user = cast("KeycloakAuthManagerUser", await super().get_user_from_token(token))
+        if should_return_user:
+            # For Airflow v3.3.0+ the access_token and refresh_token are
+            # added to the user from the request cookies by
+            # KeycloakJWTMiddleware.refresh_user().
+            return user
+        # For Airflow v3.2.0- The Keycloak JWTs are included as claims on the Airflow JWT.
+        # For Airflow v3.3.0+ A browser token does not carry them and can
+        # only be completed by KeycloakJWTMiddleware from the cookies.
+        # Return None rather than raise: the core JWTRefreshMiddleware
+        # resolves this token on every request without the cookies, and
+        # an exception there would end every browser session.
+        return user if user.access_token else None
+
     def get_url_login(self, **kwargs) -> str:
         base_url = conf.get("api", "base_url", fallback="/")
-        return urljoin(base_url, f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login")
+        login_url = urljoin(base_url, f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login")
+        if next_url := kwargs.get("next_url"):
+            return f"{login_url}?{urlencode({'next': next_url})}"
+        return login_url
 
     def get_url_logout(self) -> str | None:
         base_url = conf.get("api", "base_url", fallback="/")
         return urljoin(base_url, f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/logout")
 
-    def refresh_user(self, *, user: KeycloakAuthManagerUser) -> KeycloakAuthManagerUser | None:
+    def get_cli_login_methods(self) -> CliLoginMethods:
+        token_endpoint = f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/token/cli"
+        methods = CliLoginMethods(
+            grant_types_supported=["password", "refresh_token"], token_endpoint=token_endpoint
+        )
+        if is_cli_authorization_code_enabled():
+            methods.grant_types_supported.append("authorization_code")
+            methods.code_challenge_methods_supported = ["S256"]
+            methods.authorization_endpoint = f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login/cli"
+        if is_cli_device_code_enabled():
+            methods.grant_types_supported.append(DEVICE_CODE_GRANT_TYPE)
+            methods.device_authorization_endpoint = f"{token_endpoint}/device"
+        return methods
+
+    def refresh_user(self, *, user: KeycloakAuthManagerUser | None) -> KeycloakAuthManagerUser | None:
         # According to RFC6749 section 4.4.3, a refresh token should not be included when using
         # the Service accounts/client_credentials flow.
         # We check whether the user has a refresh token; if not, we assume it's a service account
         # and return None.
-        if not user.refresh_token:
+        if not user or not user.refresh_token:
             return None
 
         if self._token_expired(user.access_token):
@@ -235,7 +351,7 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             user=user,
             resource_id=dag_id,
             team_name=team_name,
-            attributes={"dag_entity": access_entity_str},
+            attributes={DAG_ENTITY_ATTRIBUTE_NAME: access_entity_str},
         )
 
     def is_authorized_backfill(
@@ -313,12 +429,22 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             team_name=team_name,
         )
 
-    def is_authorized_view(self, *, access_view: AccessView, user: KeycloakAuthManagerUser) -> bool:
+    def is_authorized_view(
+        self, *, access_view: AccessView, user: KeycloakAuthManagerUser, team_name: str | None = None
+    ) -> bool:
+        resource_type = KeycloakResource.VIEW
+        if access_view.value in ADMIN_ACCESS_VIEW_NAMES and conf.getboolean(
+            "core", "multi_team", fallback=False
+        ):
+            # Every team role can read ``VIEW`` in multi-team mode, so these views are checked
+            # against a separate resource that the CLI grants to ``SuperAdmin`` only.
+            resource_type = KeycloakResource.ADMIN_VIEW
         return self._is_authorized(
             method="GET",
-            resource_type=KeycloakResource.VIEW,
+            resource_type=resource_type,
             user=user,
             resource_id=access_view.value,
+            team_name=team_name,
         )
 
     def is_authorized_custom_view(
@@ -354,6 +480,21 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
 
         return app
 
+    def get_jwt_refresh_middleware(self) -> list[tuple[_MiddlewareFactory[Any], dict[str, Any]]]:
+        from airflow.api_fastapi.core_api.app import _STATIC_URL_PATH
+        from airflow.providers.keycloak.auth_manager.middleware import KeycloakJWTMiddleware
+
+        return [(KeycloakJWTMiddleware, {"skip_path_prefixes": (f"{_STATIC_URL_PATH}/",)})]
+
+    def get_fastapi_middlewares(self) -> list[tuple[_MiddlewareFactory, dict[str, Any]]]:
+        if not KeycloakAuthManager._middleware_handles_cookies():
+            from airflow.providers.keycloak.auth_manager.middleware import KeycloakJWTMiddleware
+
+            _STATIC_URL_PATH = "/static"
+
+            return [(KeycloakJWTMiddleware, {"skip_path_prefixes": (f"{_STATIC_URL_PATH}/",)})]
+        return []
+
     @staticmethod
     def get_cli_commands() -> list[CLICommand]:
         """Vends CLI commands to be included in Airflow CLI."""
@@ -362,12 +503,20 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
         return get_keycloak_cli_commands()
 
     @staticmethod
-    def get_keycloak_client(client_id: str | None = None, client_secret: str | None = None) -> KeycloakOpenID:
+    def get_keycloak_client(
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        *,
+        timeout: int | None = None,
+        max_retries: int | None = None,
+    ) -> KeycloakOpenID:
         """
         Get a KeycloakOpenID client instance.
 
         :param client_id: Optional client ID to override config. If provided, client_secret must also be provided.
         :param client_secret: Optional client secret to override config. If provided, client_id must also be provided.
+        :param timeout: Optional request timeout in seconds. Defaults to the python-keycloak default.
+        :param max_retries: Optional number of retries per request. Defaults to the python-keycloak default.
         """
         if (client_id is None) != (client_secret is None):
             raise ValueError(
@@ -380,13 +529,34 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
 
         realm = conf.get(CONF_SECTION_NAME, CONF_REALM_KEY)
         server_url = conf.get(CONF_SECTION_NAME, CONF_SERVER_URL_KEY)
+        connection_kwargs: dict[str, Any] = {}
+        if timeout is not None:
+            connection_kwargs["timeout"] = timeout
+        if max_retries is not None:
+            connection_kwargs["max_retries"] = max_retries
 
         return KeycloakOpenID(
             server_url=server_url,
             client_id=client_id,
             client_secret_key=client_secret,
             realm_name=realm,
+            **connection_kwargs,
         )
+
+    @staticmethod
+    def _end_keycloak_session(refresh_token: str) -> None:
+        # python-keycloak retries POST by default, which would multiply the timeout.
+        client = KeycloakAuthManager.get_keycloak_client(timeout=5, max_retries=0)
+        try:
+            client.logout(refresh_token)
+        except KeycloakError as e:
+            # A 400 invalid_grant is the normal answer when the Keycloak session already expired.
+            log.log(
+                logging.WARNING if is_keycloak_outage(e) else logging.DEBUG,
+                "Could not end the Keycloak session on logout (%s, response code %s)",
+                type(e).__name__,
+                e.response_code,
+            )
 
     def _is_authorized(
         self,
@@ -437,16 +607,24 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             return False
         if resp.status_code == 400:
             error = json.loads(resp.text)
-            if is_team_resource and error.get("error") == "invalid_resource":
+            # Keycloak's uma-ticket grant often returns 400 invalid_grant (not 401)
+            # when the nested access token used as bearer is expired or invalid.
+            if error.get("error") == "invalid_grant":
+                log.debug("Received invalid_grant from Keycloak: %s", resp.text)
+                return False
+            if (is_team_resource or resource_type == KeycloakResource.ADMIN_VIEW) and error.get(
+                "error"
+            ) == "invalid_resource":
                 # filter_authorized_dag_ids will return this error if team resources have not been added to the Keycloak Client.
+                # The same applies to the ``AdminView`` resource on a client provisioned by an older CLI.
                 log.warning(
                     "Keycloak authorization resource is missing; denying access. Response: %s", resp.text
                 )
                 return False
-            raise AirflowException(
+            raise KeycloakAuthorizationRequestError(
                 f"Request not recognized by Keycloak. {error.get('error')}. {error.get('error_description')}"
             )
-        raise AirflowException(f"Unexpected error: {resp.status_code} - {resp.text}")
+        raise KeycloakUnexpectedResponseError(f"Unexpected error: {resp.status_code} - {resp.text}")
 
     def filter_authorized_dag_ids(
         self,
@@ -456,34 +634,204 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
         method: ResourceMethod = "GET",
         team_name: str | None = None,
     ) -> set[str]:
-        cache_key = (user.get_id(), method, team_name, frozenset(dag_ids))
-
-        def query_keycloak() -> set[str]:
-            if not dag_ids:
-                return set()
-            # Cap workers at the HTTP connection pool size: each is_authorized_dag() call
-            # goes through the shared requests.Session, so extra threads would just block
-            # waiting for a free connection in urllib3's pool.
-            max_workers = min(
-                len(dag_ids), conf.getint(CONF_SECTION_NAME, CONF_REQUESTS_POOL_SIZE_KEY, fallback=10)
+        def is_authorized(dag_id: str) -> bool:
+            details_kwargs: dict[str, Any] = {"id": dag_id}
+            if team_name is not None:
+                details_kwargs["team_name"] = team_name
+            return self.is_authorized_dag(
+                method=method,
+                user=user,
+                details=DagDetails(**details_kwargs),
             )
 
-            def check(dag_id: str) -> tuple[str, bool]:
-                details_kwargs: dict[str, Any] = {"id": dag_id}
-                if team_name is not None:
-                    details_kwargs["team_name"] = team_name
-                return dag_id, self.is_authorized_dag(
-                    method=method,
-                    user=user,
-                    details=DagDetails(**details_kwargs),
-                )
+        return self._filter_authorized(
+            KeycloakResource.DAG, dag_ids, is_authorized, user=user, method=method, team_name=team_name
+        )
 
-            with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                results = executor.map(check, dag_ids)
+    def batch_is_authorized_connection(
+        self,
+        requests: Sequence[IsAuthorizedConnectionRequest],
+        *,
+        user: KeycloakAuthManagerUser,
+    ) -> bool:
+        if not requests:
+            return True
+        max_workers = min(
+            len(requests), conf.getint(CONF_SECTION_NAME, CONF_REQUESTS_POOL_SIZE_KEY, fallback=10)
+        )
 
-            return {dag_id for dag_id, authorized in results if authorized}
+        def check(request: IsAuthorizedConnectionRequest) -> bool:
+            return self.is_authorized_connection(
+                method=request["method"],
+                details=request.get("details"),
+                user=user,
+            )
 
-        return single_flight(cache_key, query_keycloak)
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            results = executor.map(check, requests)
+        return all(results)
+
+    def batch_is_authorized_dag(
+        self,
+        requests: Sequence[IsAuthorizedDagRequest],
+        *,
+        user: KeycloakAuthManagerUser,
+    ) -> bool:
+        if not requests:
+            return True
+        max_workers = min(
+            len(requests), conf.getint(CONF_SECTION_NAME, CONF_REQUESTS_POOL_SIZE_KEY, fallback=10)
+        )
+
+        def check(request: IsAuthorizedDagRequest) -> bool:
+            return self.is_authorized_dag(
+                method=request["method"],
+                access_entity=request.get("access_entity"),
+                details=request.get("details"),
+                user=user,
+            )
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            results = executor.map(check, requests)
+        return all(results)
+
+    def batch_is_authorized_pool(
+        self,
+        requests: Sequence[IsAuthorizedPoolRequest],
+        *,
+        user: KeycloakAuthManagerUser,
+    ) -> bool:
+        if not requests:
+            return True
+        max_workers = min(
+            len(requests), conf.getint(CONF_SECTION_NAME, CONF_REQUESTS_POOL_SIZE_KEY, fallback=10)
+        )
+
+        def check(request: IsAuthorizedPoolRequest) -> bool:
+            return self.is_authorized_pool(
+                method=request["method"],
+                details=request.get("details"),
+                user=user,
+            )
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            results = executor.map(check, requests)
+        return all(results)
+
+    def batch_is_authorized_variable(
+        self,
+        requests: Sequence[IsAuthorizedVariableRequest],
+        *,
+        user: KeycloakAuthManagerUser,
+    ) -> bool:
+        if not requests:
+            return True
+        max_workers = min(
+            len(requests), conf.getint(CONF_SECTION_NAME, CONF_REQUESTS_POOL_SIZE_KEY, fallback=10)
+        )
+
+        def check(request: IsAuthorizedVariableRequest) -> bool:
+            return self.is_authorized_variable(
+                method=request["method"],
+                details=request.get("details"),
+                user=user,
+            )
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            results = executor.map(check, requests)
+        return all(results)
+
+    def filter_authorized_assets(
+        self,
+        *,
+        assets: Sequence[AssetDetails],
+        user: KeycloakAuthManagerUser,
+        method: ResourceMethod = "GET",
+    ) -> set[str]:
+        candidates = {details.id: details for details in assets if details.id is not None}
+
+        def is_authorized(asset_id: str) -> bool:
+            return self.is_authorized_asset(method=method, user=user, details=candidates[asset_id])
+
+        return self._filter_authorized(
+            KeycloakResource.ASSET, candidates, is_authorized, user=user, method=method
+        )
+
+    def filter_authorized_connections(
+        self,
+        *,
+        conn_ids: set[str],
+        user: KeycloakAuthManagerUser,
+        method: ResourceMethod = "GET",
+        team_name: str | None = None,
+    ) -> set[str]:
+        def is_authorized(conn_id: str) -> bool:
+            details_kwargs: dict[str, Any] = {"conn_id": conn_id}
+            if team_name is not None:
+                details_kwargs["team_name"] = team_name
+            return self.is_authorized_connection(
+                method=method,
+                user=user,
+                details=ConnectionDetails(**details_kwargs),
+            )
+
+        return self._filter_authorized(
+            KeycloakResource.CONNECTION,
+            conn_ids,
+            is_authorized,
+            user=user,
+            method=method,
+            team_name=team_name,
+        )
+
+    def filter_authorized_pools(
+        self,
+        *,
+        pool_names: set[str],
+        user: KeycloakAuthManagerUser,
+        method: ResourceMethod = "GET",
+        team_name: str | None = None,
+    ) -> set[str]:
+        def is_authorized(pool_name: str) -> bool:
+            details_kwargs: dict[str, Any] = {"name": pool_name}
+            if team_name is not None:
+                details_kwargs["team_name"] = team_name
+            return self.is_authorized_pool(
+                method=method,
+                user=user,
+                details=PoolDetails(**details_kwargs),
+            )
+
+        return self._filter_authorized(
+            KeycloakResource.POOL, pool_names, is_authorized, user=user, method=method, team_name=team_name
+        )
+
+    def filter_authorized_variables(
+        self,
+        *,
+        variable_keys: set[str],
+        user: KeycloakAuthManagerUser,
+        method: ResourceMethod = "GET",
+        team_name: str | None = None,
+    ) -> set[str]:
+        def is_authorized(variable_key: str) -> bool:
+            details_kwargs: dict[str, Any] = {"key": variable_key}
+            if team_name is not None:
+                details_kwargs["team_name"] = team_name
+            return self.is_authorized_variable(
+                method=method,
+                user=user,
+                details=VariableDetails(**details_kwargs),
+            )
+
+        return self._filter_authorized(
+            KeycloakResource.VARIABLE,
+            variable_keys,
+            is_authorized,
+            user=user,
+            method=method,
+            team_name=team_name,
+        )
 
     def _is_batch_authorized(
         self,
@@ -511,10 +859,13 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             return set()
         if resp.status_code == 400:
             error = json.loads(resp.text)
-            raise AirflowException(
+            if error.get("error") == "invalid_grant":
+                log.debug("Received invalid_grant from Keycloak: %s", resp.text)
+                return set()
+            raise KeycloakAuthorizationRequestError(
                 f"Request not recognized by Keycloak. {error.get('error')}. {error.get('error_description')}"
             )
-        raise AirflowException(f"Unexpected error: {resp.status_code} - {resp.text}")
+        raise KeycloakUnexpectedResponseError(f"Unexpected error: {resp.status_code} - {resp.text}")
 
     def _get_teams(self) -> set[str]:
         realm = conf.get(CONF_SECTION_NAME, CONF_REALM_KEY)
@@ -534,6 +885,47 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
 
         return {r["name"][len(prefix) :] for r in resources_resp.json() if r["name"].startswith(prefix)}
 
+    def _filter_authorized(
+        self,
+        resource_type: KeycloakResource,
+        ids: Collection[str],
+        is_authorized: Callable[[str], bool],
+        *,
+        user: KeycloakAuthManagerUser,
+        method: ResourceMethod,
+        team_name: str | None = None,
+    ) -> set[str]:
+        """
+        Return the ids Keycloak authorizes, asking once per id or, with team-level authorization, once.
+
+        The auth manager sends the id of the resource as a claim, so that a policy can decide per
+        resource. When no policy of the realm reads that claim (``team_level_authorization``), Keycloak
+        answers the same for every Dag, connection, pool and variable of a team, and for every asset:
+        the answer for one id of the list then holds for all of them.
+        """
+
+        def query_keycloak() -> set[str]:
+            if not ids:
+                return set()
+            if conf.getboolean(CONF_SECTION_NAME, CONF_TEAM_LEVEL_AUTHORIZATION_KEY, fallback=False):
+                return set(ids) if is_authorized(min(ids)) else set()
+            # Cap workers at the HTTP connection pool size: each is_authorized call goes through
+            # the shared requests.Session, so extra threads would just block waiting for a free
+            # connection in urllib3's pool.
+            max_workers = min(
+                len(ids), conf.getint(CONF_SECTION_NAME, CONF_REQUESTS_POOL_SIZE_KEY, fallback=10)
+            )
+            candidates = list(ids)
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                results = executor.map(is_authorized, candidates)
+            return {
+                candidate for candidate, authorized in zip(candidates, results, strict=True) if authorized
+            }
+
+        # The cache is shared by all resource types, and a pool and a variable can have the same name.
+        cache_key = (resource_type, user.get_id(), method, team_name, frozenset(ids))
+        return single_flight(cache_key, query_keycloak)
+
     @staticmethod
     def _get_token_url(server_url, realm):
         # Normalize server_url to avoid double slashes (required for Keycloak 26.4+ strict path validation).
@@ -551,6 +943,7 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             "grant_type": "urn:ietf:params:oauth:grant-type:uma-ticket",
             "audience": client_id,
             "permission": permission,
+            "response_mode": "decision",
         }
         if attributes:
             # Per UMA spec, push claims using claim_token parameter with base64-encoded JSON
@@ -583,6 +976,29 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
         }
 
     @staticmethod
+    def _token_subject(token: str) -> str | None:
+        """
+        Return the ``sub`` claim of a JWT without verifying its signature.
+
+        :meta private:
+
+        The value is only ever compared against an identity the signed Airflow JWT has
+        already established, so it is never trusted on its own. A forged token is
+        rejected by Keycloak when it is presented; a genuine token belonging to somebody
+        else is exactly what this comparison exists to catch. A token that cannot be
+        parsed yields ``None``, which matches no user id.
+
+        :param token: the token
+        """
+        try:
+            payload_b64 = token.split(".")[1] + "=="
+            payload = json.loads(urlsafe_b64decode(payload_b64))
+            subject = payload["sub"]
+        except (IndexError, KeyError, TypeError, ValueError):
+            return None
+        return str(subject) if subject is not None else None
+
+    @staticmethod
     def _token_expired(token: str) -> bool:
         """
         Check whether a JWT token is expired.
@@ -595,3 +1011,25 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
         payload_bytes = urlsafe_b64decode(payload_b64)
         payload = json.loads(payload_bytes)
         return payload["exp"] < int(time.time())
+
+    @staticmethod
+    def _middleware_handles_cookies():
+        """Compatibility helper that checks if JWTRefreshMiddleware is overridden through ``BaseAuthManager.get_jwt_refresh_middleware``."""
+        return hasattr(BaseAuthManager, "get_jwt_refresh_middleware")
+
+    @staticmethod
+    def _attach_keycloak_tokens(user: KeycloakAuthManagerUser, access_token: str, refresh_token: str | None):
+        """Attach Keycloak tokens to a user model."""
+        # The Airflow JWT is signed and establishes who the caller is. The Keycloak
+        # tokens arrive in separate cookies that the signature does not cover, so
+        # pairing them unchecked would let a caller combine their own Airflow session
+        # with somebody else's Keycloak token: every authorization decision is then
+        # made for that subject, while the session identity, audit trail and logs
+        # continue to show this one.
+        if KeycloakAuthManager._token_subject(access_token) != user.get_id():
+            raise InvalidTokenError("Keycloak access token does not belong to this Airflow session")
+        if refresh_token and KeycloakAuthManager._token_subject(refresh_token) != user.get_id():
+            raise InvalidTokenError("Keycloak refresh token does not belong to this Airflow session")
+        user.access_token = access_token
+        user.refresh_token = refresh_token
+        return user

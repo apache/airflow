@@ -16,12 +16,12 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Panel, useReactFlow } from "@xyflow/react";
+import { ControlButton, useReactFlow } from "@xyflow/react";
 import { toPng } from "html-to-image";
 import { useTranslation } from "react-i18next";
 import { FiDownload } from "react-icons/fi";
 
-import { IconButton, toaster } from "src/components/ui";
+import { toaster } from "src/system-components";
 
 export const DownloadButton = ({ name }: { readonly name: string }) => {
   const { t: translate } = useTranslation("components");
@@ -30,7 +30,7 @@ export const DownloadButton = ({ name }: { readonly name: string }) => {
 
   const onClick = async () => {
     // Ensure the graph fits before taking screenshot
-    await fitView({ duration: 0, padding: 0.1 });
+    await fitView({ duration: 0, padding: "4.5%" });
 
     // Method obtained from https://reactflow.dev/examples/misc/download-image
     const container = document.querySelector(".react-flow__viewport");
@@ -64,15 +64,13 @@ export const DownloadButton = ({ name }: { readonly name: string }) => {
   };
 
   return (
-    <Panel position="bottom-right" style={{ transform: "translateY(-150px)" }}>
-      <IconButton
-        label={translate("graph.downloadImage")}
-        onClick={() => {
-          void onClick();
-        }}
-      >
-        <FiDownload />
-      </IconButton>
-    </Panel>
+    <ControlButton
+      onClick={() => {
+        void onClick();
+      }}
+      title={translate("graph.downloadImage")}
+    >
+      <FiDownload />
+    </ControlButton>
   );
 };

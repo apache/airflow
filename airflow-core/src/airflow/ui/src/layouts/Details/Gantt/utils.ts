@@ -21,10 +21,13 @@ import type { To } from "react-router-dom";
 
 import type { GridRunsResponse, LightGridTaskInstanceSummary, TaskInstanceState } from "openapi/requests";
 import type { GanttTaskInstance } from "openapi/requests/types.gen";
-import { SearchParamsKeys } from "src/constants/searchParams";
+
 import type { GridTask } from "src/layouts/Details/Grid/utils";
+
+import { SearchParamsKeys } from "src/constants/searchParams";
 import { isStatePending } from "src/utils";
-import { renderDuration } from "src/utils/datetimeUtils";
+import { getDurationTickStep, renderDuration } from "src/utils/datetimeUtils";
+import { stripExecutionParams } from "src/utils/executionParams";
 import { buildTaskInstanceUrl } from "src/utils/links";
 
 export type GanttDataItem = {
@@ -32,13 +35,20 @@ export type GanttDataItem = {
   end_when?: string | null;
   isGroup?: boolean | null;
   isMapped?: boolean | null;
+  loopIteration?: GanttTaskInstance["loop_iteration"];
+  mapIndex?: number;
   /** Source try times for tooltips (matches TaskInstance `*_when` fields). */
   queued_when?: string | null;
+  regionId?: string;
+  regionIndex?: number;
+  /** The row to draw in when it is not the task's own: a map index row under an expanded mapped task. */
+  rowId?: string;
   scheduled_when?: string | null;
   /** Actual task execution start_date — consistent across all segments of the same try. */
   start_when?: string | null;
   state?: TaskInstanceState | null;
   taskId: string;
+  taskInstanceId?: string;
   tryNumber?: number;
   /** [startMs, endMs] as Unix millisecond timestamps — pre-parsed to avoid repeated `new Date()` in render loops. */
   x: [number, number];
@@ -48,8 +58,8 @@ export type GanttDataItem = {
 type GanttSegmentLinkParams = {
   dagId: string;
   item: GanttDataItem;
-  /** Precomputed map from taskId → max try number; build once with `buildMaxTryByTaskId`. */
-  maxTryByTaskId: Map<string, number>;
+  /** Precomputed map from `getGanttTryKey` → max try number; build once with `buildMaxTryByKey`. */
+  maxTryByKey: Map<string, number>;
   /** `location.pathname` — hoisted out of the segment loop so it is read once per render. */
   pathname: string;
   runId: string;
@@ -87,11 +97,11 @@ export const transformGanttData = ({
   // Pre-index both lookups as Maps to keep the overall transform O(n+m).
   const triesByTask = new Map<string, Array<GanttTaskInstance>>();
 
-  for (const ti of allTries) {
-    const existing = triesByTask.get(ti.task_id) ?? [];
+  for (const taskInstance of allTries) {
+    const existing = triesByTask.get(taskInstance.task_id) ?? [];
 
-    existing.push(ti);
-    triesByTask.set(ti.task_id, existing);
+    existing.push(taskInstance);
+    triesByTask.set(taskInstance.task_id, existing);
   }
 
   const summaryByTaskId = gridSummariesToTaskIdMap(gridSummaries);
@@ -140,7 +150,12 @@ export const transformGanttData = ({
             const effectiveEndDate =
               endDate ?? (hasTaskRunning && startDate !== null ? new Date().toISOString() : null);
 
-            const tryWhenForTooltip = {
+            const tryMetadata = {
+              loopIteration: tryRow.loop_iteration,
+              mapIndex: tryRow.map_index,
+              regionId: tryRow.region_id,
+              regionIndex: tryRow.region_index,
+              taskInstanceId: tryRow.id,
               ...(scheduledMs === undefined ? {} : { scheduled_when: scheduledDttm }),
               ...(queuedMs === undefined ? {} : { queued_when: queuedDttm }),
               ...(startDate === null ? {} : { start_when: startDate }),
@@ -168,7 +183,7 @@ export const transformGanttData = ({
                   state: "scheduled",
                   taskId: tryRow.task_id,
                   tryNumber: tryRow.try_number,
-                  ...tryWhenForTooltip,
+                  ...tryMetadata,
                   x: [scheduledMs, scheduledEndMs],
                   y: tryRow.task_display_name,
                 });
@@ -185,7 +200,7 @@ export const transformGanttData = ({
                   state: "queued",
                   taskId: tryRow.task_id,
                   tryNumber: tryRow.try_number,
-                  ...tryWhenForTooltip,
+                  ...tryMetadata,
                   x: [queuedMs, queueEndMs],
                   y: tryRow.task_display_name,
                 });
@@ -202,7 +217,7 @@ export const transformGanttData = ({
                 state: tryRow.state,
                 taskId: tryRow.task_id,
                 tryNumber: tryRow.try_number,
-                ...tryWhenForTooltip,
+                ...tryMetadata,
                 x: [startMs, execEndMs],
                 y: tryRow.task_display_name,
               });
@@ -218,6 +233,24 @@ export const transformGanttData = ({
     .filter((item): item is GanttDataItem => item !== undefined);
 };
 
+/** Every try of each map index row, drawn the way an unmapped task's are, in the row of its map index. */
+export const transformMappedGanttData = ({
+  mappedRows,
+  mappedTries,
+}: {
+  mappedRows: Array<GridTask>;
+  mappedTries: Array<GanttTaskInstance>;
+}): Array<GanttDataItem> =>
+  mappedRows.flatMap((row) =>
+    transformGanttData({
+      allTries: mappedTries.filter(
+        (instance) => instance.task_id === row.mapParent && instance.map_index === row.mapIndex,
+      ),
+      flatNodes: [{ ...row, id: row.mapParent ?? row.id, is_mapped: false }],
+      gridSummaries: [],
+    }).map((item) => ({ ...item, isMapped: true, rowId: row.id })),
+  );
+
 /** One entry per flat node: segments to draw in that row (tries or aggregate). */
 export const buildGanttRowSegments = (
   flatNodes: Array<GridTask>,
@@ -226,10 +259,11 @@ export const buildGanttRowSegments = (
   const byTaskId = new Map<string, Array<GanttDataItem>>();
 
   for (const item of items) {
-    const list = byTaskId.get(item.taskId) ?? [];
+    const rowId = item.rowId ?? item.taskId;
+    const list = byTaskId.get(rowId) ?? [];
 
     list.push(item);
-    byTaskId.set(item.taskId, list);
+    byTaskId.set(rowId, list);
   }
 
   return flatNodes.map((node) => byTaskId.get(node.id) ?? []);
@@ -282,26 +316,46 @@ export const computeGanttTimeRangeMs = ({
   };
 };
 
+const getGanttTryKey = ({ mapIndex, regionId, regionIndex, taskId }: GanttDataItem) =>
+  `${taskId}:${regionId ?? ""}:${regionIndex ?? -1}:${mapIndex ?? -1}`;
+
 /**
- * Precompute the maximum try number for each task in O(n).
+ * Precompute the maximum try number for each task and region in O(n).
  * Pass the result to `getGanttSegmentTo` to avoid an O(n) scan per segment.
  */
-export const buildMaxTryByTaskId = (ganttItems: Array<GanttDataItem>): Map<string, number> => {
+export const buildMaxTryByKey = (ganttItems: Array<GanttDataItem>): Map<string, number> => {
   const map = new Map<string, number>();
 
   for (const item of ganttItems) {
-    const current = map.get(item.taskId) ?? 0;
+    const key = getGanttTryKey(item);
 
-    map.set(item.taskId, Math.max(current, item.tryNumber ?? 1));
+    map.set(key, Math.max(map.get(key) ?? 0, item.tryNumber ?? 1));
   }
 
   return map;
 };
 
+/**
+ * Whether a bar is the try the page shows: the one the URL names, else the newest. Pair it with
+ * the selected row; an unnamed try reads as the newest, as `getGanttSegmentTo` leaves it unnamed.
+ */
+export const isSelectedGanttTry = ({
+  item,
+  maxTryByKey,
+  selectedTryNumber,
+}: {
+  item: GanttDataItem;
+  maxTryByKey: Map<string, number>;
+  selectedTryNumber: string | null;
+}) =>
+  item.tryNumber !== undefined &&
+  item.tryNumber ===
+    (selectedTryNumber === null ? maxTryByKey.get(getGanttTryKey(item)) : Number(selectedTryNumber));
+
 export const getGanttSegmentTo = ({
   dagId,
   item,
-  maxTryByTaskId,
+  maxTryByKey,
   pathname,
   runId,
   searchParams: baseSearchParams,
@@ -317,19 +371,30 @@ export const getGanttSegmentTo = ({
     dagId,
     isGroup: Boolean(isGroup),
     isMapped: Boolean(isMapped),
+    mapIndex: item.mapIndex === undefined ? undefined : String(item.mapIndex),
     runId,
     taskId,
   });
 
-  // Clone the pre-parsed params so mutations don't leak across segments.
-  const searchParams = new URLSearchParams(baseSearchParams);
-  const maxTryForTask = maxTryByTaskId.get(taskId) ?? 1;
-  const isOlderTry = tryNumber !== undefined && tryNumber < maxTryForTask;
+  const searchParams = stripExecutionParams(baseSearchParams);
 
-  if (isOlderTry) {
-    searchParams.set(SearchParamsKeys.TRY_NUMBER, tryNumber.toString());
+  if (item.regionId !== undefined && item.regionIndex !== undefined) {
+    searchParams.set(SearchParamsKeys.REGION_ID, item.regionId);
+    searchParams.set(SearchParamsKeys.REGION_INDEX, item.regionIndex.toString());
+  }
+
+  // The coordinate addresses the row; the loop and pass are what the breadcrumb and the filter
+  // read, so a bar carries both and clicking one lands on the pass it was drawn for.
+  if (item.loopIteration !== null && item.loopIteration !== undefined) {
+    searchParams.set(SearchParamsKeys.LOOP_ID, item.loopIteration.loop_id);
+    searchParams.set(SearchParamsKeys.ITERATION, item.loopIteration.iteration.toString());
   } else {
-    searchParams.delete(SearchParamsKeys.TRY_NUMBER);
+    searchParams.delete(SearchParamsKeys.LOOP_ID);
+    searchParams.delete(SearchParamsKeys.ITERATION);
+  }
+
+  if (tryNumber !== undefined && tryNumber < (maxTryByKey.get(getGanttTryKey(item)) ?? 1)) {
+    searchParams.set(SearchParamsKeys.TRY_NUMBER, tryNumber.toString());
   }
 
   return {
@@ -350,36 +415,44 @@ export type GanttAxisTick = {
 };
 
 /** Elapsed time from the chart origin (`minMs`), formatted like grid duration labels (no wall-clock). */
-const formatElapsedMsForGanttAxis = (elapsedMs: number): string => {
+const formatElapsedMsForGanttAxis = (elapsedMs: number, locale?: string): string => {
   const seconds = Math.max(0, elapsedMs / 1000);
 
-  if (seconds <= 0.01) {
-    return "00:00:00";
-  }
-
-  return renderDuration(seconds, false) ?? "00:00:00";
+  return renderDuration(seconds, locale) ?? "0s";
 };
 
 export const buildGanttTimeAxisTicks = (
   minMs: number,
   maxMs: number,
-  tickCount: number = GANTT_TIME_AXIS_TICK_COUNT,
+  { locale, tickCount = GANTT_TIME_AXIS_TICK_COUNT }: { locale?: string; tickCount?: number } = {},
 ): Array<GanttAxisTick> => {
   const spanMs = Math.max(1, maxMs - minMs);
   const denominator = Math.max(1, tickCount - 1);
   const lastIndex = tickCount - 1;
   const ticks: Array<GanttAxisTick> = [];
+  // Snap to the units people count in, the way the Chart.js duration axes do. Evenly dividing the
+  // raw span reads fine at truncated whole seconds but not at this precision: a 7s span became
+  // "0s | 1.17s | 2.33s | 3.5s". The last tick keeps the true span so the axis still ends at it.
+  const stepMs = getDurationTickStep(spanMs / 1000, denominator) * 1000;
 
   for (let tickIndex = 0; tickIndex < tickCount; tickIndex += 1) {
-    const elapsedMs = (tickIndex / denominator) * spanMs;
+    // A snapped step overshoots a short span, so stop at the first tick that reaches it rather than
+    // clamping the remaining ones onto the span: identical ticks stack gridlines and labels on top
+    // of each other at the right edge.
+    const isLastTick = tickIndex === lastIndex || (tickIndex > 0 && tickIndex * stepMs >= spanMs);
+    const elapsedMs = tickCount > 1 && isLastTick ? spanMs : tickIndex * stepMs;
     const labelAlign: GanttAxisTickLabelAlign =
-      tickCount === 1 ? "left" : tickIndex === 0 ? "left" : tickIndex === lastIndex ? "right" : "center";
+      tickCount === 1 || tickIndex === 0 ? "left" : isLastTick ? "right" : "center";
 
     ticks.push({
-      label: formatElapsedMsForGanttAxis(elapsedMs),
+      label: formatElapsedMsForGanttAxis(elapsedMs, locale),
       labelAlign,
-      leftPct: (tickIndex / denominator) * 100,
+      leftPct: (elapsedMs / spanMs) * 100,
     });
+
+    if (isLastTick) {
+      break;
+    }
   }
 
   return ticks;

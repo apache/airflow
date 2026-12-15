@@ -19,7 +19,8 @@ from __future__ import annotations
 
 from unittest import mock
 
-from google.cloud.bigquery import Table
+import pytest
+from google.cloud.bigquery import CopyJob, Table
 
 from airflow.providers.common.compat.openlineage.facet import (
     ColumnLineageDatasetFacet,
@@ -31,6 +32,7 @@ from airflow.providers.common.compat.openlineage.facet import (
     SchemaDatasetFacet,
     SchemaDatasetFacetFields,
 )
+from airflow.providers.common.compat.sdk import Context
 from airflow.providers.google.cloud.transfers.bigquery_to_bigquery import BigQueryToBigQueryOperator
 
 BQ_HOOK_PATH = "airflow.providers.google.cloud.transfers.bigquery_to_bigquery.BigQueryHook"
@@ -105,7 +107,9 @@ class TestBigQueryToBigQueryOperator:
                 },
                 "labels": LABELS,
             },
+            job_id=mock_hook.return_value.generate_job_id.return_value,
             project_id=mock_hook.return_value.project_id,
+            nowait=True,
         )
 
     @mock.patch(BQ_HOOK_PATH)
@@ -146,7 +150,69 @@ class TestBigQueryToBigQueryOperator:
                 },
                 "labels": LABELS,
             },
+            job_id=mock_hook.return_value.generate_job_id.return_value,
             project_id=mock_hook.return_value.project_id,
+            nowait=True,
+        )
+
+    @mock.patch(BQ_HOOK_PATH)
+    def test_execute_generates_new_job_id_for_each_attempt(self, mock_hook):
+        operator = BigQueryToBigQueryOperator(
+            task_id=TASK_ID,
+            source_project_dataset_tables=SOURCE_PROJECT_DATASET_TABLE,
+            destination_project_dataset_table=DESTINATION_PROJECT_DATASET_TABLE,
+        )
+
+        mock_hook.return_value.split_tablename.side_effect = split_tablename_side_effect
+        operator.execute(context=mock.MagicMock())
+
+        assert mock_hook.return_value.generate_job_id.call_args.kwargs["force_rerun"] is True
+        assert operator.job_id == mock_hook.return_value.generate_job_id.return_value
+
+    @pytest.mark.parametrize("cancel_on_kill", [True, False])
+    @mock.patch(BQ_HOOK_PATH)
+    def test_on_kill(self, mock_hook, cancel_on_kill):
+        operator = BigQueryToBigQueryOperator(
+            task_id=TASK_ID,
+            source_project_dataset_tables=SOURCE_PROJECT_DATASET_TABLE,
+            destination_project_dataset_table=DESTINATION_PROJECT_DATASET_TABLE,
+            project_id=TEST_GCP_PROJECT_ID,
+            location="US",
+            cancel_on_kill=cancel_on_kill,
+        )
+
+        mock_hook.return_value.split_tablename.side_effect = split_tablename_side_effect
+        mock_hook.return_value.generate_job_id.return_value = "real_job_id"
+        mock_hook.return_value.insert_job.return_value.location = "US"
+        operator.execute(context=mock.MagicMock())
+
+        operator.on_kill()
+
+        if cancel_on_kill:
+            mock_hook.return_value.cancel_job.assert_called_once_with(
+                job_id="real_job_id", project_id=TEST_GCP_PROJECT_ID, location="US"
+            )
+        else:
+            mock_hook.return_value.cancel_job.assert_not_called()
+
+    @mock.patch(BQ_HOOK_PATH, autospec=True)
+    def test_on_kill_while_waiting_cancels_the_job_at_its_location(self, mock_hook):
+        operator = BigQueryToBigQueryOperator(
+            task_id=TASK_ID,
+            source_project_dataset_tables=SOURCE_PROJECT_DATASET_TABLE,
+            destination_project_dataset_table=DESTINATION_PROJECT_DATASET_TABLE,
+            project_id=TEST_GCP_PROJECT_ID,
+        )
+        mock_hook.return_value.split_tablename.side_effect = split_tablename_side_effect
+        mock_hook.return_value.generate_job_id.return_value = "real_job_id"
+        job = mock.MagicMock(spec=CopyJob, location="asia-northeast3")
+        job.result.side_effect = lambda *args, **kwargs: operator.on_kill()
+        mock_hook.return_value.insert_job.return_value = job
+
+        operator.execute(context=mock.MagicMock(spec=Context))
+
+        mock_hook.return_value.cancel_job.assert_called_once_with(
+            job_id="real_job_id", project_id=TEST_GCP_PROJECT_ID, location="asia-northeast3"
         )
 
     @mock.patch(BQ_HOOK_PATH)

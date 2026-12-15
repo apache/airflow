@@ -26,8 +26,6 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-import requests
-
 from airflow.providers.google.cloud.operators.gcs import GCSCreateBucketOperator, GCSDeleteBucketOperator
 from airflow.providers.google.cloud.transfers.local_to_gcs import LocalFilesystemToGCSOperator
 
@@ -36,70 +34,42 @@ try:
 except ImportError:
     # Airflow 2 path
     from airflow.decorators import task  # type: ignore[attr-defined,no-redef]
+
 try:
     from airflow.sdk import TriggerRule
 except ImportError:
     # Compatibility for Airflow < 3.1
     from airflow.utils.trigger_rule import TriggerRule  # type: ignore[no-redef,attr-defined]
+from google.cloud.aiplatform_v1 import EndpointServiceClient
 from google.genai.types import TuningDataset
 
 from airflow.models.dag import DAG
 from airflow.providers.google.cloud.operators.gen_ai import (
     GenAISupervisedFineTuningTrainOperator,
 )
-from airflow.providers.google.common.utils.get_secret import get_secret
 
-
-def _get_actual_model(key) -> str:
-    source_model: str | None = None
-    try:
-        response = requests.get("https://generativelanguage.googleapis.com/v1/models", {"key": key})
-        response.raise_for_status()
-        available_models = response.json()
-    except requests.exceptions.RequestException as e:
-        print(f"Error fetching models from API: {e}")
-        return ""
-    for model in available_models.get("models", []):
-        try:
-            model_name = model["name"].split("/")[-1]
-            splited_model_name = model_name.split("-")
-            if not source_model and "flash" in model_name:
-                source_model = model_name
-            elif (
-                source_model
-                and "flash" in model_name
-                and float(source_model.split("-")[1]) < float(splited_model_name[1])
-            ):
-                source_model = model_name
-            elif (
-                source_model
-                and "flash" in model_name
-                and (
-                    float(source_model.split("-")[1]) == float(splited_model_name[1])
-                    and int(splited_model_name[-1]) > int(source_model.split("-")[-1])
-                )
-            ):
-                source_model = model_name
-        except (ValueError, IndexError) as e:
-            print(f"Could not parse model name '{model.get('name')}'. Skipping. Error: {e}")
-            continue
-    if not source_model:
-        raise ValueError("Source model not found")
-    return source_model
-
+from system.google.cloud.gen_ai import llm_models
+from system.google.cloud.vertex_ai.helpers import undeploy_models_and_delete_endpoint
 
 PROJECT_ID = os.environ.get("SYSTEM_TESTS_GCP_PROJECT", "default")
 DAG_ID = "gen_ai_generative_model_tuning_dag"
 REGION = "us-central1"
-GEMINI_API_KEY = "api_key"
-SOURCE_MODEL = "{{ task_instance.xcom_pull('get_actual_model') }}"
+SOURCE_MODEL = llm_models.get_sft_enabled_gemini_model()
 TRAIN_DATASET = TuningDataset(
     gcs_uri="gs://cloud-samples-data/ai-platform/generative_ai/gemini-1_5/text/sft_train_data.jsonl",
 )
 TUNED_MODEL_DISPLAY_NAME = "my_tuned_gemini_model"
-TUNING_JOB_CONFIG = {"tuned_model_display_name": TUNED_MODEL_DISPLAY_NAME}
+TUNING_JOB_CONFIG = {
+    "tuned_model_display_name": TUNED_MODEL_DISPLAY_NAME,
+    "epoch_count": 1,
+    "export_last_checkpoint_only": True,
+}
 TUNED_VIDEO_MODEL_DISPLAY_NAME = "my_tuned_gemini_video_model"
-TUNING_JOB_VIDEO_MODEL_CONFIG = {"tuned_model_display_name": TUNED_VIDEO_MODEL_DISPLAY_NAME}
+TUNING_JOB_VIDEO_MODEL_CONFIG = {
+    "tuned_model_display_name": TUNED_VIDEO_MODEL_DISPLAY_NAME,
+    "epoch_count": 1,
+    "export_last_checkpoint_only": True,
+}
 
 BUCKET_NAME = f"bucket_tuning_dag_{PROJECT_ID}"
 FILE_NAME = "video_tuning_dataset.jsonl"
@@ -116,19 +86,6 @@ with DAG(
     tags=["example", "vertex_ai", "generative_model"],
     render_template_as_native_obj=True,
 ) as dag:
-
-    @task
-    def get_gemini_api_key():
-        return get_secret(GEMINI_API_KEY)
-
-    get_gemini_api_key_task = get_gemini_api_key()
-
-    @task
-    def get_actual_model(key):
-        return _get_actual_model(key)
-
-    get_actual_model_task = get_actual_model(get_gemini_api_key_task)
-
     create_bucket = GCSCreateBucketOperator(
         task_id="create_bucket",
         bucket_name=BUCKET_NAME,
@@ -166,16 +123,29 @@ with DAG(
     )
     # [END how_to_cloud_gen_ai_supervised_fine_tuning_train_operator_for_video]
 
+    @task(trigger_rule=TriggerRule.ALL_DONE)
+    def delete_tuned_model_endpoint(tuning_task_id: str, ti=None) -> None:
+        """Undeploy all models from the endpoint created by the tuning job and delete the endpoint."""
+        endpoint_name = ti.xcom_pull(task_ids=tuning_task_id, key="tuned_model_endpoint_name")
+        if not endpoint_name:
+            return
+        path = EndpointServiceClient.parse_endpoint_path(endpoint_name)
+        undeploy_models_and_delete_endpoint(
+            project_id=PROJECT_ID, region=path["location"], endpoint_id=path["endpoint"]
+        )
+
+    delete_sft_endpoint = delete_tuned_model_endpoint.override(task_id="delete_sft_endpoint")(
+        tuning_task_id=sft_train_task.task_id
+    )
+    delete_sft_video_endpoint = delete_tuned_model_endpoint.override(task_id="delete_sft_video_endpoint")(
+        tuning_task_id=sft_video_task.task_id
+    )
+
     delete_bucket.trigger_rule = TriggerRule.ALL_DONE
 
-    (
-        get_gemini_api_key_task
-        >> get_actual_model_task
-        >> create_bucket
-        >> upload_file
-        >> [sft_train_task, sft_video_task]
-        >> delete_bucket
-    )
+    (create_bucket >> upload_file >> [sft_train_task, sft_video_task] >> delete_bucket)
+    sft_train_task >> delete_sft_endpoint
+    sft_video_task >> delete_sft_video_endpoint
 
     from tests_common.test_utils.watcher import watcher
 

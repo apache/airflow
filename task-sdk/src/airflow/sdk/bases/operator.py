@@ -63,7 +63,11 @@ from airflow.sdk.definitions._internal.node import validate_key
 from airflow.sdk.definitions._internal.setup_teardown import SetupTeardownContext
 from airflow.sdk.definitions._internal.types import NOTSET, validate_instance_args
 from airflow.sdk.definitions.edges import EdgeModifier
-from airflow.sdk.definitions.mappedoperator import OperatorPartial, validate_mapping_kwargs
+from airflow.sdk.definitions.mappedoperator import (
+    ITERATION_CONCURRENCY_REJECTED,
+    OperatorPartial,
+    validate_mapping_kwargs,
+)
 from airflow.sdk.definitions.param import ParamsDict
 from airflow.sdk.exceptions import RemovedInAirflow4Warning
 
@@ -85,9 +89,9 @@ T = TypeVar("T", bound=FunctionType)
 
 if TYPE_CHECKING:
     from types import ClassMethodDescriptorType
+    from typing import Self
 
     import jinja2
-    from typing_extensions import Self
 
     from airflow.sdk.api.datamodels._generated import DagAttributeTypes
     from airflow.sdk.bases.operatorlink import BaseOperatorLink
@@ -202,23 +206,28 @@ def coerce_resources(resources: dict[str, Any] | None) -> Resources | None:
 
 @contextlib.contextmanager
 def event_loop() -> Generator[AbstractEventLoop]:
-    new_event_loop = False
-    loop = None
+    """
+    Own an event loop for the duration of the block, to drive coroutines from synchronous code.
+
+    Unlike ``asyncio.run()``, which creates a loop for one coroutine and closes it, the loop yielded here
+    outlives any number of ``run_until_complete()`` calls: tasks created on it in one call are still there
+    for the next, which is what code that pauses and resumes a loop between batches of work needs.
+
+    This is :class:`asyncio.Runner`: the loop is set as the current loop of the thread while the block runs
+    and unset afterwards, leftover tasks are cancelled, async generators and the default executor are shut
+    down and the loop is closed. Nothing goes through ``asyncio.get_event_loop()``, which since
+    Python 3.12 warns and since 3.14 raises when no loop is set. Entering the block from a running loop is
+    refused: a loop cannot drive another loop on the same thread.
+    """
     try:
-        try:
-            loop = asyncio.get_event_loop()
-            if loop.is_closed():
-                raise RuntimeError
-        except RuntimeError:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            new_event_loop = True
-        yield loop
-    finally:
-        if new_event_loop and loop is not None:
-            with contextlib.suppress(AttributeError):
-                loop.close()
-                asyncio.set_event_loop(None)
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("event_loop() cannot be used from a running event loop")
+
+    with asyncio.Runner() as runner:
+        yield runner.get_loop()
 
 
 class _PartialDescriptor:
@@ -270,6 +279,21 @@ OPERATOR_DEFAULTS: dict[str, Any] = {
 }
 
 
+def _get_operator_defaults(operator_class: type[BaseOperator]) -> dict[str, Any]:
+    """Get default values for an operator class's BaseOperator arguments."""
+    operator_defaults = OPERATOR_DEFAULTS.copy()
+    operator_classes = operator_class.mro()
+    for operator_base in reversed(operator_classes[: operator_classes.index(BaseOperator)]):
+        if (init := operator_base.__dict__.get("__init__")) is None:
+            continue
+        operator_defaults.update(
+            (name, parameter.default)
+            for name, parameter in inspect.signature(init).parameters.items()
+            if name in OPERATOR_DEFAULTS and parameter.default is not inspect.Parameter.empty
+        )
+    return operator_defaults
+
+
 # This is what handles the actual mapping.
 
 if TYPE_CHECKING:
@@ -305,6 +329,7 @@ if TYPE_CHECKING:
         map_index_template: str | None = ...,
         max_active_tis_per_dag: int | None = ...,
         max_active_tis_per_dagrun: int | None = ...,
+        iteration_concurrency: int | None = ...,
         on_execute_callback: None | TaskStateChangeCallback | list[TaskStateChangeCallback] = ...,
         on_failure_callback: None | TaskStateChangeCallback | list[TaskStateChangeCallback] = ...,
         on_success_callback: None | TaskStateChangeCallback | list[TaskStateChangeCallback] = ...,
@@ -372,7 +397,9 @@ else:
         )
 
         # Fill fields not provided by the user with default values.
-        partial_kwargs.update((k, v) for k, v in OPERATOR_DEFAULTS.items() if k not in partial_kwargs)
+        partial_kwargs.update(
+            (k, v) for k, v in _get_operator_defaults(operator_class).items() if k not in partial_kwargs
+        )
 
         # Post-process arguments. Should be kept in sync with _TaskDecorator.expand().
         if "task_concurrency" in kwargs:  # Reject deprecated option.
@@ -381,6 +408,10 @@ else:
             partial_kwargs["start_date"] = timezone.convert_to_utc(start_date)
         if end_date := partial_kwargs.get("end_date", None):
             partial_kwargs["end_date"] = timezone.convert_to_utc(end_date)
+        # The scheduler reads a mapped task's pool only from partial_kwargs, and the key being
+        # present is what makes expand(pool=...) fail as "unmappable".
+        if partial_kwargs.get("pool") is None:
+            partial_kwargs["pool"] = DEFAULT_POOL_NAME
         if partial_kwargs["pool_slots"] < 1:
             dag_str = ""
             if dag:
@@ -819,6 +850,11 @@ class BaseOperator(AbstractOperator, metaclass=BaseOperatorMeta):
         key in the returned dictionary result. If False and do_xcom_push is True, pushes a single XCom.
     :param task_group: The TaskGroup to which the task should belong. This is typically provided when not
         using a TaskGroup as a context manager.
+    :param iteration_concurrency: How many iterations run at once when the operator is iterated with
+        ``.iterate()`` or ``.iterate_kwargs()``; rejected everywhere else. Defaults to
+        ``os.cpu_count()``, the CPUs of the machine whatever CPU limit the worker's container has.
+        Only read when passed to the task itself (``.partial()`` or ``@task``); ``default_args`` do
+        not set it, as every task of the Dag that is not iterated would then reject it.
     :param doc: Add documentation or notes to your Task objects that is visible in
         Task Instance details View in the Webserver
     :param doc_md: Add documentation (in Markdown format) or notes to your Task objects
@@ -1098,6 +1134,11 @@ class BaseOperator(AbstractOperator, metaclass=BaseOperatorMeta):
 
         super().__init__()
         self.task_group = task_group
+        # See ITERATION_CONCURRENCY_REJECTED. It is deliberately not a parameter of this method:
+        # apply_defaults copies every parameter found in default_args into the call, which would
+        # reject it for every task that is not iterated in a Dag that sets it in its default_args.
+        if kwargs.pop("iteration_concurrency", None) is not None:
+            raise TypeError(ITERATION_CONCURRENCY_REJECTED)
 
         kwargs.pop("_airflow_mapped_validation_only", None)
         if kwargs:
@@ -1577,11 +1618,22 @@ class BaseOperator(AbstractOperator, metaclass=BaseOperatorMeta):
                     "has_on_retry_callback",
                     "has_on_skipped_callback",
                     "has_retry_policy",
+                    "returns_dag_result",
                 }
             )
             DagContext.pop()
 
         return cls.__serialized_fields
+
+    def deserialization_allowed_values(self) -> list[Any]:
+        """
+        Return the values of the fields named in ``deserialization_allowed_class_fields``.
+
+        The worker registers the model classes in them before a task runs, so the values this
+        operator pushes can be deserialized downstream. A field the operator never set reads as
+        ``None``, as on an operator rebuilt from a cache without ``__init__``.
+        """
+        return [getattr(self, field, None) for field in self.deserialization_allowed_class_fields]
 
     def prepare_for_execution(self) -> Self:
         """Lock task for execution to disable custom action in ``__setattr__`` and return a copy."""

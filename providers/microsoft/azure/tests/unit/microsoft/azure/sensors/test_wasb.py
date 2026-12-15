@@ -28,10 +28,9 @@ from airflow.models import Connection
 from airflow.models.dag import DAG
 from airflow.models.dagrun import DagRun
 from airflow.models.taskinstance import TaskInstance
-from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
+from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred, timezone
 from airflow.providers.microsoft.azure.sensors.wasb import WasbBlobSensor, WasbPrefixSensor
 from airflow.providers.microsoft.azure.triggers.wasb import WasbBlobSensorTrigger, WasbPrefixSensorTrigger
-from airflow.utils import timezone
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.taskinstance import create_task_instance
@@ -78,6 +77,13 @@ class TestWasbBlobSensor:
         )
         sensor.poke(None)
         mock_instance.check_for_blob.assert_called_once_with("container", "blob", timeout=2)
+
+    @pytest.mark.parametrize("public_read", [True, False])
+    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbHook", autospec=True)
+    def test_poke_passes_public_read_to_hook(self, mock_hook, public_read):
+        sensor = WasbBlobSensor(task_id="wasb_sensor", dag=self.dag, public_read=public_read, **self._config)
+        sensor.poke(None)
+        mock_hook.assert_called_once_with(wasb_conn_id="conn_id", public_read=public_read)
 
 
 class TestWasbBlobAsyncSensor:

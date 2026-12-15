@@ -43,7 +43,6 @@ prek hooks.
 
 We have integrated the `prek <https://github.com/j178/prek>`__ framework
 in our development workflow. It can be installed in various ways and does not even need ``pip`` or
-
 ``python`` to be installed. It is a drop-in replacement for the legacy ``pre-commit`` tool, but it is
 much faster and more feature-rich. It is written in Rust and it is designed to install environments in parallel,
 so it is much faster than the ``pre-commit`` tool.
@@ -155,12 +154,34 @@ And if you want to see the details of a particular hook, you can run:
 
 When you install auto-completion, you can also use the tab-completion to see the available hooks.
 
+License headers in RST files
+----------------------------
+
+Every ``*.rst`` file starts with the license header on line 1, with each non-empty line indented by one
+space. This is the shape the ``insert-license`` hook writes for a new file, and the
+``check-rst-license-header`` hook rewrites any other shape (a leading blank line, no indentation) into it and
+fails so that you can stage the change. ``scripts/ci/license-templates/LICENSE.rst`` holds the text without the
+indentation, which the hooks add. Files under ``newsfragments/`` carry no header.
+
+Two groups of files are excluded from the hook:
+
+- The ``cli-and-env-variables-ref.rst`` files of ``airflow-core`` and ``airflow-ctl`` start with a ``:tocdepth:``
+  field list, which only counts as document metadata while it is the first element.
+- The ``providers/*/README.rst`` files are generated and published as the PyPI description, where the indented
+  header renders as an empty block quote.
+
 Using prek
 ----------
 
 After installation, prek hooks are run automatically when you commit the
 code or push it to the repository (depending on stages configured for the hooks). Some of the
 hooks are configured to run on "manual" stage only and are not run automatically.
+
+The hooks of the root ``.pre-commit-config.yaml`` run one at a time, except for some slow checks
+that set ``priority: 1000``. Those checks run in parallel at the end. Before you set that priority
+on another hook, read the rules in ``scripts/ci/prek/AGENTS.md``. ``check-prek-parallel-hooks``
+fails when a hook sets a priority other than 1000, or sets 1000 but is not listed in
+``PARALLEL_HOOKS`` in ``scripts/ci/prek/check_prek_parallel_hooks.py``.
 
 By default when you run ``prek``, the ``pre-commit`` stage hooks are run.
 
@@ -235,9 +256,10 @@ To check other usage types of the pre-commit framework, see `Pre-commit website 
      - "- **Lint with ruff only:** `prek run ruff --from-ref <target_branch>`"
      - "- **Format with ruff only:** `prek run ruff-format --from-ref <target_branch>`"
      - "- **Run regular (fast) static checks:** `prek run --from-ref <target_branch> --stage pre-commit`"
-     - "- **Run manual (slower) checks:** `prek run --from-ref <target_branch> --stage manual`"
+     - "- **Run manual (slower) checks:** `prek run --from-ref <target_branch> --stage manual --skip compile-ui-assets-dev --skip view-skill-eval --skip run-skill-eval-codex` (the skipped hooks start long-running local servers or provision the opt-in Codex environment rather than run checks that complete)"
      - "- **Build docs:** `breeze build-docs`"
-     - "- **Determine which tests to run based on changed files:** `breeze selective-checks --commit-ref <commit_with_squashed_changes>`"
+     - "- **List the local verification for your changes:** `breeze verify` (add `--full` for everything CI runs for the default matrix cell except static checks, `--json` for machine-readable output). It uses the same selective-checks logic as CI."
+     - "- **Determine which tests to run based on changed files:** `breeze ci selective-check --commit-ref <commit_with_squashed_changes>`"
 .. AGENT-SKILL-END
 
 Disabling particular checks
@@ -357,7 +379,7 @@ To show unused mypy ignores, run:
   prek mypy-airflow-core --all-files
 
 For **providers**, mypy still runs via breeze (``breeze run mypy``) as a separate CI job and requires
-``breeze ci-image build --python 3.10`` to be built locally. Providers use a separate docker-volume
+``breeze ci-image build --python 3.11`` to be built locally. Providers use a separate docker-volume
 (called ``mypy-cache-volume``) that keeps the cache of last MyPy execution.
 
 To clear all mypy caches (the Docker volume used by providers, any legacy repo-root ``.mypy_cache``,

@@ -22,6 +22,7 @@ import { useTranslation } from "react-i18next";
 import { FiClock } from "react-icons/fi";
 
 import { ErrorAlert } from "src/components/ErrorAlert";
+
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { useAutoRefresh } from "src/utils";
 
@@ -69,8 +70,8 @@ export const DashboardDeadlines = ({ endDate, startDate }: DashboardDeadlinesPro
   });
 
   const hasNoDeadlines =
-    !Boolean(pendingError) &&
-    !Boolean(missedError) &&
+    !pendingError &&
+    !missedError &&
     !isPendingLoading &&
     !isMissedLoading &&
     (pendingData?.total_entries ?? 0) === 0 &&

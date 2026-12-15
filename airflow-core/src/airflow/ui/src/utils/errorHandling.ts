@@ -17,8 +17,10 @@
  * under the License.
  */
 import type { TFunction } from "i18next";
+import type { ApiError } from "openapi-gen/requests/core/ApiError";
+import type { HTTPExceptionResponse, HTTPValidationError } from "openapi-gen/requests/types.gen";
 
-import { toaster } from "src/components/ui";
+import { toaster } from "src/system-components";
 
 /**
  * Type guard to check if an error has a status property
@@ -42,6 +44,37 @@ export const getErrorStatus = (error: unknown): number | undefined => {
   const errorObj = error as ErrorWithStatus;
 
   return errorObj.status ?? errorObj.response?.status;
+};
+
+/**
+ * Whether a list inside a Dag detail level should account for this failure itself.
+ *
+ * A 404 on a list scoped to a run or a task means the level it belongs to is missing, and that
+ * level's header already says so — repeating it above the list's own empty state says nothing
+ * new. Any other failure is the list's own, and nothing else reports it.
+ */
+export const shouldListReportError = (error: unknown, isScopedToDagLevel: boolean): boolean =>
+  !(isScopedToDagLevel && getErrorStatus(error) === 404);
+
+type ApiErrorWithBody = {
+  body?: HTTPExceptionResponse | HTTPValidationError;
+} & Partial<ApiError>;
+
+/** The error's own detail, however the API phrased it: a string, validation entries, or a mapping. */
+export const getApiErrorDetail = (error: unknown): Array<string> | string | undefined => {
+  const details = (error as ApiErrorWithBody | undefined)?.body?.detail;
+
+  if (details === undefined) {
+    return undefined;
+  }
+
+  if (typeof details === "string") {
+    return details;
+  }
+
+  return Array.isArray(details)
+    ? details.map((detail) => `${detail.loc.join(".")} ${detail.msg}`)
+    : Object.keys(details).map((key) => `${key}: ${(details as Record<string, string>)[key]}`);
 };
 
 /**
@@ -80,7 +113,8 @@ export const createErrorToaster = (
   }
 
   const message = getErrorMessage(error);
-  const title = translate(options.titleKey, options.params);
+  const title =
+    options.params === undefined ? translate(options.titleKey) : translate(options.titleKey, options.params);
 
   toaster.create({
     description: message,

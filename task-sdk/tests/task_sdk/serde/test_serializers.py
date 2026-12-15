@@ -64,7 +64,7 @@ class CustomTZ(datetime.tzinfo):
 
 class NoNameTZ(datetime.tzinfo):
     def utcoffset(self, dt):
-        return datetime.timedelta(hours=2)
+        return None
 
 
 class FooBarModel(BaseModel):
@@ -107,16 +107,21 @@ class TestSerializers:
             pytest.param(DateTime(2022, 7, 10, tzinfo=tzutc()), id="datetime_tzutc"),
             pytest.param(DateTime(2022, 7, 10, tzinfo=ZoneInfo("Europe/Paris")), id="datetime_zoneinfo"),
             pytest.param(datetime.datetime.now(), id="datetime_now"),
+            pytest.param(
+                datetime.datetime(2022, 7, 10, tzinfo=datetime.timezone(datetime.timedelta(hours=2))),
+                id="datetime_stdlib_fixed_offset",
+            ),
         ],
     )
     def test_datetime(self, input_obj):
         """Test serialization and deserialization of various datetime-related objects."""
         serialized_obj = serialize(input_obj)
         deserialized_obj = deserialize(serialized_obj)
-        if isinstance(input_obj, (datetime.date, datetime.timedelta, Date)):
+        if isinstance(input_obj, datetime.datetime):
             assert input_obj == deserialized_obj
+            assert input_obj.utcoffset() == deserialized_obj.utcoffset()
         else:
-            assert input_obj.timestamp() == deserialized_obj.timestamp()
+            assert input_obj == deserialized_obj
 
     @pytest.mark.parametrize(
         ("tz_input", "expected_tz_name"),
@@ -152,7 +157,7 @@ class TestSerializers:
         serde must read that form back (used e.g. for trigger kwargs encoded via
         BaseSerialization) and reconstruct a UTC ``datetime`` with the same instant.
         """
-        moment = datetime.datetime(2026, 1, 15, 12, 30, tzinfo=datetime.timezone.utc)
+        moment = datetime.datetime(2026, 1, 15, 12, 30, tzinfo=datetime.UTC)
         legacy = {"__type": "datetime", "__var": moment.timestamp()}
 
         deserialized = deserialize(legacy)
@@ -165,8 +170,29 @@ class TestSerializers:
         assert nested["moment"].timestamp() == moment.timestamp()
 
     @pytest.mark.parametrize(
+        ("payload", "expected"),
+        [
+            pytest.param(2700, datetime.timedelta(minutes=45), id="int"),
+            pytest.param(2700.0, datetime.timedelta(minutes=45), id="float"),
+            pytest.param("2700", datetime.timedelta(minutes=45), id="str"),
+        ],
+    )
+    def test_deserialize_timedelta_numeric_payloads(self, payload, expected):
+        """Timedelta payloads may arrive as int (DeadlineAlert interval); see #72319."""
+        assert deserialize({CLASSNAME: "datetime.timedelta", VERSION: 2, DATA: payload}) == expected
+
+    @pytest.mark.parametrize(
         ("expr", "expected"),
-        [("1", "1"), ("52e4", "520000"), ("2e0", "2"), ("12e-2", "0.12"), ("12.34", "12.34")],
+        [
+            ("1", "1"),
+            ("52e4", "520000"),
+            ("2e0", "2"),
+            ("12e-2", "0.12"),
+            ("12.34", "12.34"),
+            ("3.14159265358979323846", "3.14159265358979323846"),
+            ("12345678901234567.89", "12345678901234567.89"),
+            ("0.1234567890123456789", "0.1234567890123456789"),
+        ],
     )
     def test_encode_decimal(self, expr, expected):
         assert deserialize(serialize(decimal.Decimal(expr))) == decimal.Decimal(expected)
@@ -281,6 +307,25 @@ class TestSerializers:
         d = deserialize(e)
         assert i.equals(d)
 
+    @pytest.mark.parametrize(
+        "classname",
+        ["pandas.DataFrame", "pandas.core.frame.DataFrame"],
+    )
+    def test_pandas_deserializes_regardless_of_writer_qualname(self, classname):
+        """
+        A DataFrame XCom must deserialize under either pandas major's registry qualname.
+
+        The installed pandas only ever produces its own qualname, so this forges the tag to
+        force the lookup through the other registry entry.
+        """
+        import pandas as pd
+
+        i = pd.DataFrame(data={"col1": [1, 2], "col2": [3, 4]})
+        e = serialize(i)
+        e[CLASSNAME] = classname
+        d = deserialize(e)
+        assert i.equals(d)
+
     def test_pandas_serializers(self):
         from airflow.sdk.serde.serializers.pandas import serialize
 
@@ -289,12 +334,18 @@ class TestSerializers:
     @pytest.mark.parametrize(
         ("klass", "version", "data", "msg"),
         [
-            (pd.DataFrame, 999, "", r"serialized 999 of pandas.core.frame.DataFrame > 1"),  # version too new
+            # pandas 3 qualifies the class as pandas.DataFrame, pandas 2 as pandas.core.frame.DataFrame
+            (
+                pd.DataFrame,
+                999,
+                "",
+                r"serialized 999 of pandas(\.core\.frame)?\.DataFrame > 1",
+            ),  # version too new
             (
                 pd.DataFrame,
                 1,
                 123,
-                r"serialized pandas.core.frame.DataFrame has wrong data type .*<class 'int'>",
+                r"serialized pandas(\.core\.frame)?\.DataFrame has wrong data type .*<class 'int'>",
             ),  # bad payload type
             (str, 1, "", r"do not know how to deserialize builtins.str"),  # bad class
         ],
@@ -388,14 +439,123 @@ class TestSerializers:
         with pytest.raises(TypeError, match=msg):
             deserialize(klass, version, payload)
 
-    def test_kubernetes_serializer(self, monkeypatch):
-        from airflow.providers.cncf.kubernetes.pod_generator import PodGenerator
+    @patch("kubernetes.client.ApiClient.sanitize_for_serialization", autospec=True, side_effect=Exception)
+    def test_kubernetes_serializer(self, _):
         from airflow.sdk.serde.serializers.kubernetes import serialize
 
         pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="foo"))
-        monkeypatch.setattr(PodGenerator, "serialize_pod", lambda o: (_ for _ in ()).throw(Exception("fail")))
         assert serialize(pod) == ("", "", 0, False)
         assert serialize(123) == ("", "", 0, False)
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            pytest.param(
+                {
+                    "metadata": {"name": "foo", "labels": {"a": "1", "enabled": "true"}},
+                    "spec": {
+                        "containers": [
+                            {
+                                "name": "foo",
+                                "imagePullPolicy": "Always",
+                                "resources": {"requests": {"cpu": "1"}},
+                                "tty": True,
+                            }
+                        ]
+                    },
+                },
+                id="camel-case",
+            ),
+            pytest.param(
+                {
+                    "metadata": {"name": "foo", "labels": {"a": 1, "enabled": True}},
+                    "spec": {
+                        "containers": [
+                            {
+                                "name": "foo",
+                                "imagePullPolicy": "Always",
+                                "resources": {"requests": {"cpu": 1}},
+                                "tty": "true",
+                            }
+                        ]
+                    },
+                },
+                id="legacy-values",
+            ),
+        ],
+    )
+    def test_kubernetes_deserialize(self, data):
+        from airflow.sdk.serde.serializers.kubernetes import deserialize
+
+        pod = deserialize(k8s.V1Pod, 1, data)
+
+        assert pod == k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="foo", labels={"a": "1", "enabled": "true"}),
+            spec=k8s.V1PodSpec(
+                containers=[
+                    k8s.V1Container(
+                        name="foo",
+                        image_pull_policy="Always",
+                        resources=k8s.V1ResourceRequirements(requests={"cpu": "1"}),
+                        tty=True,
+                    )
+                ]
+            ),
+        )
+
+    def test_kubernetes_deserialize_drops_removed_fields(self):
+        from airflow.sdk.serde.serializers.kubernetes import deserialize
+
+        # kubernetes 36 wrote "resources" here; kubernetes 37 replaced it with "mapping".
+        data = {
+            "status": {
+                "nodeAllocatableResourceClaimStatuses": [{"resourceClaimName": "x", "resources": ["cpu"]}]
+            }
+        }
+
+        pod = deserialize(k8s.V1Pod, 1, data)
+
+        assert pod == k8s.V1Pod(
+            status=k8s.V1PodStatus(
+                node_allocatable_resource_claim_statuses=[
+                    k8s.V1NodeAllocatableResourceClaimStatus(resource_claim_name="x")
+                ]
+            )
+        )
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            pytest.param(
+                {"spec": {"containers": [{"name": "foo"}], "hostNetwork": "yes"}}, id="not-coercible"
+            ),
+            pytest.param(
+                {"spec": {"containers": [{"name": "foo", "livenessProbe": {"httpGet": {"port": 8.5}}}]}},
+                id="union-field",
+            ),
+            pytest.param(None, id="no-data"),
+        ],
+    )
+    def test_kubernetes_deserialize_invalid_data(self, data):
+        from pydantic import ValidationError
+
+        from airflow.sdk.serde.serializers.kubernetes import deserialize
+
+        with pytest.raises(ValidationError):
+            deserialize(k8s.V1Pod, 1, data)
+
+    @pytest.mark.parametrize(
+        ("klass", "version", "msg"),
+        [
+            (k8s.V1Pod, 2, "serialized version 2 is newer than class version 1"),
+            (str, 1, r"do not know how to deserialize builtins\.str"),
+        ],
+    )
+    def test_kubernetes_deserialize_errors(self, klass, version, msg):
+        from airflow.sdk.serde.serializers.kubernetes import deserialize
+
+        with pytest.raises(TypeError, match=msg):
+            deserialize(klass, version, {})
 
     def test_pydantic(self):
         m = FooBarModel(banana=3.14, foo="hello")
@@ -587,6 +747,12 @@ class TestSerializers:
         from airflow.sdk.serde.serializers.timezone import serialize
 
         assert serialize(FixedTimezone(0)) == ("UTC", "pendulum.tz.timezone.FixedTimezone", 1, True)
+
+    def test_timezone_serialize_fixed_offset(self):
+        from airflow.sdk.serde.serializers.timezone import serialize
+
+        tz = datetime.timezone(datetime.timedelta(hours=-5))
+        assert serialize(tz) == (-18000, "pendulum.tz.timezone.FixedTimezone", 1, True)
 
     def test_timezone_serialize_no_name(self):
         from airflow.sdk.serde.serializers.timezone import serialize

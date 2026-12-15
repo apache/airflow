@@ -19,8 +19,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from contextlib import closing
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
+
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, HTTPClientError
 
 from airflow.providers.amazon.aws.hooks.rds import RdsHook
 from airflow.providers.amazon.aws.operators.base_aws import AwsBaseOperator
@@ -28,13 +32,15 @@ from airflow.providers.amazon.aws.triggers.rds import (
     RdsDbAvailableTrigger,
     RdsDbDeletedTrigger,
     RdsDbStoppedTrigger,
+    RdsIntegrationResyncedTrigger,
 )
 from airflow.providers.amazon.aws.utils import validate_execute_complete_event
+from airflow.providers.amazon.aws.utils.deferral import should_defer
 from airflow.providers.amazon.aws.utils.mixins import aws_template_fields
 from airflow.providers.amazon.aws.utils.rds import RdsDbType
 from airflow.providers.amazon.aws.utils.tags import format_tags
 from airflow.providers.amazon.aws.utils.waiter_with_logging import wait
-from airflow.providers.common.compat.sdk import AirflowException, conf
+from airflow.providers.common.compat.sdk import AirflowException, AirflowFailException, conf
 from airflow.utils.helpers import prune_dict
 
 if TYPE_CHECKING:
@@ -596,7 +602,9 @@ class RdsCreateDbInstanceOperator(RdsBaseOperator):
     :param waiter_delay: Time (in seconds) to wait between two consecutive calls to check DB instance state
     :param waiter_max_attempts: The maximum number of attempts to check DB instance state
     :param deferrable: If True, the operator will wait asynchronously for the DB instance to be created.
-        This implies waiting for completion. This mode requires aiobotocore module to be installed.
+        Deferring when ``wait_for_completion`` is False is deprecated; from the next major release
+        this has no effect when ``wait_for_completion`` is False.
+        This mode requires aiobotocore module to be installed.
         (default: False)
     :param region_name: AWS region_name. If not specified then the default boto3 behaviour is used.
     :param verify: Whether or not to verify SSL certificates. See:
@@ -628,7 +636,7 @@ class RdsCreateDbInstanceOperator(RdsBaseOperator):
         self.db_instance_class = db_instance_class
         self.engine = engine
         self.rds_kwargs = rds_kwargs or {}
-        self.wait_for_completion = False if deferrable else wait_for_completion
+        self.wait_for_completion = wait_for_completion
         self.deferrable = deferrable
         self.waiter_delay = waiter_delay
         self.waiter_max_attempts = waiter_max_attempts
@@ -642,13 +650,15 @@ class RdsCreateDbInstanceOperator(RdsBaseOperator):
             Engine=self.engine,
             **self.rds_kwargs,
         )
-        if self.deferrable:
+        if should_defer(deferrable=self.deferrable, wait_for_completion=self.wait_for_completion):
             self.defer(
                 trigger=RdsDbAvailableTrigger(
                     db_identifier=self.db_instance_identifier,
                     waiter_delay=self.waiter_delay,
                     waiter_max_attempts=self.waiter_max_attempts,
                     aws_conn_id=self.aws_conn_id,
+                    verify=self.verify,
+                    botocore_config=self.botocore_config,
                     region_name=self.region_name,
                     # ignoring type because create_db_instance is a dict
                     response=create_db_instance,  # type: ignore[arg-type]
@@ -658,7 +668,7 @@ class RdsCreateDbInstanceOperator(RdsBaseOperator):
                 timeout=timedelta(seconds=self.waiter_delay * self.waiter_max_attempts),
             )
 
-        if self.wait_for_completion:
+        elif self.wait_for_completion:
             waiter = self.hook.conn.get_waiter("db_instance_available")
             wait(
                 waiter=waiter,
@@ -695,7 +705,9 @@ class RdsDeleteDbInstanceOperator(RdsBaseOperator):
     :param waiter_delay: Time (in seconds) to wait between two consecutive calls to check DB instance state
     :param waiter_max_attempts: The maximum number of attempts to check DB instance state
     :param deferrable: If True, the operator will wait asynchronously for the DB instance to be created.
-        This implies waiting for completion. This mode requires aiobotocore module to be installed.
+        Deferring when ``wait_for_completion`` is False is deprecated; from the next major release
+        this has no effect when ``wait_for_completion`` is False.
+        This mode requires aiobotocore module to be installed.
         (default: False)
     :param region_name: AWS region_name. If not specified then the default boto3 behaviour is used.
     :param verify: Whether or not to verify SSL certificates. See:
@@ -720,7 +732,7 @@ class RdsDeleteDbInstanceOperator(RdsBaseOperator):
         super().__init__(**kwargs)
         self.db_instance_identifier = db_instance_identifier
         self.rds_kwargs = rds_kwargs or {}
-        self.wait_for_completion = False if deferrable else wait_for_completion
+        self.wait_for_completion = wait_for_completion
         self.deferrable = deferrable
         self.waiter_delay = waiter_delay
         self.waiter_max_attempts = waiter_max_attempts
@@ -732,13 +744,15 @@ class RdsDeleteDbInstanceOperator(RdsBaseOperator):
             DBInstanceIdentifier=self.db_instance_identifier,
             **self.rds_kwargs,
         )
-        if self.deferrable:
+        if should_defer(deferrable=self.deferrable, wait_for_completion=self.wait_for_completion):
             self.defer(
                 trigger=RdsDbDeletedTrigger(
                     db_identifier=self.db_instance_identifier,
                     waiter_delay=self.waiter_delay,
                     waiter_max_attempts=self.waiter_max_attempts,
                     aws_conn_id=self.aws_conn_id,
+                    verify=self.verify,
+                    botocore_config=self.botocore_config,
                     region_name=self.region_name,
                     # ignoring type because delete_db_instance is a dict
                     response=delete_db_instance,  # type: ignore[arg-type]
@@ -748,7 +762,7 @@ class RdsDeleteDbInstanceOperator(RdsBaseOperator):
                 timeout=timedelta(seconds=self.waiter_delay * self.waiter_max_attempts),
             )
 
-        if self.wait_for_completion:
+        elif self.wait_for_completion:
             waiter = self.hook.conn.get_waiter("db_instance_deleted")
             wait(
                 waiter=waiter,
@@ -784,7 +798,9 @@ class RdsStartDbOperator(RdsBaseOperator):
     :param waiter_delay: Time (in seconds) to wait between two consecutive calls to check DB instance state
     :param waiter_max_attempts: The maximum number of attempts to check DB instance state
     :param deferrable: If True, the operator will wait asynchronously for the DB instance to be created.
-        This implies waiting for completion. This mode requires aiobotocore module to be installed.
+        Deferring when ``wait_for_completion`` is False is deprecated; from the next major release
+        this has no effect when ``wait_for_completion`` is False.
+        This mode requires aiobotocore module to be installed.
     :param region_name: AWS region_name. If not specified then the default boto3 behaviour is used.
     :param verify: Whether or not to verify SSL certificates. See:
         https://boto3.amazonaws.com/v1/documentation/api/latest/reference/core/session.html
@@ -816,13 +832,15 @@ class RdsStartDbOperator(RdsBaseOperator):
     def execute(self, context: Context) -> str:
         self.db_type = RdsDbType(self.db_type)
         start_db_response: dict[str, Any] = self._start_db()
-        if self.deferrable:
+        if should_defer(deferrable=self.deferrable, wait_for_completion=self.wait_for_completion):
             self.defer(
                 trigger=RdsDbAvailableTrigger(
                     db_identifier=self.db_identifier,
                     waiter_delay=self.waiter_delay,
                     waiter_max_attempts=self.waiter_max_attempts,
                     aws_conn_id=self.aws_conn_id,
+                    verify=self.verify,
+                    botocore_config=self.botocore_config,
                     region_name=self.region_name,
                     response=start_db_response,
                     db_type=self.db_type,
@@ -886,7 +904,9 @@ class RdsStopDbOperator(RdsBaseOperator):
     :param waiter_delay: Time (in seconds) to wait between two consecutive calls to check DB instance state
     :param waiter_max_attempts: The maximum number of attempts to check DB instance state
     :param deferrable: If True, the operator will wait asynchronously for the DB instance to be created.
-        This implies waiting for completion. This mode requires aiobotocore module to be installed.
+        Deferring when ``wait_for_completion`` is False is deprecated; from the next major release
+        this has no effect when ``wait_for_completion`` is False.
+        This mode requires aiobotocore module to be installed.
     :param region_name: AWS region_name. If not specified then the default boto3 behaviour is used.
     :param verify: Whether or not to verify SSL certificates. See:
         https://boto3.amazonaws.com/v1/documentation/api/latest/reference/core/session.html
@@ -920,13 +940,15 @@ class RdsStopDbOperator(RdsBaseOperator):
     def execute(self, context: Context) -> str:
         self.db_type = RdsDbType(self.db_type)
         stop_db_response: dict[str, Any] = self._stop_db()
-        if self.deferrable:
+        if should_defer(deferrable=self.deferrable, wait_for_completion=self.wait_for_completion):
             self.defer(
                 trigger=RdsDbStoppedTrigger(
                     db_identifier=self.db_identifier,
                     waiter_delay=self.waiter_delay,
                     waiter_max_attempts=self.waiter_max_attempts,
                     aws_conn_id=self.aws_conn_id,
+                    verify=self.verify,
+                    botocore_config=self.botocore_config,
                     region_name=self.region_name,
                     response=stop_db_response,
                     db_type=self.db_type,
@@ -977,6 +999,139 @@ class RdsStopDbOperator(RdsBaseOperator):
         return response
 
 
+class RdsResyncIntegrationOperator(AwsBaseOperator[RdsHook]):
+    """
+    Resynchronize tables in an Aurora PostgreSQL integration with Amazon S3 Tables.
+
+    Returns the integration ARN. See :ref:`howto/operator:RdsResyncIntegrationOperator`.
+
+    :param integration_identifier: Identifier or ARN of the existing RDS integration (templated).
+    :param tables: Source table selectors (templated). Defaults to None.
+        A selector can match a table (``shop.public.sales``), schema (``database.schema.*``),
+        or database (``database.*.*``).
+        Supply 1 to 100 selectors or set ``full_resync=True``.
+    :param full_resync: Reload every table selected by the integration's data rules. Defaults to False.
+    :param wait_for_completion: Wait for the integration to return to ``active``. Defaults to True.
+    :param deferrable: Release the worker while waiting. Defaults to the ``[operators] default_deferrable``
+        configuration setting (False by default).
+    :param waiter_delay: Seconds between status checks, at least 0. Defaults to 30.
+    :param waiter_max_attempts: Maximum number of status checks, at least 1. Defaults to 120.
+    :param aws_conn_id: Airflow connection for AWS credentials. Defaults to ``aws_default``.
+        Set to None to use the boto3 credential chain.
+    :param region_name: AWS region. Defaults to None to use the connection or boto3 region.
+    :param verify: Whether to verify TLS certificates, or a CA bundle path. Defaults to None
+        to use the connection or boto3 setting.
+    :param botocore_config: Botocore client configuration dictionary. Defaults to None.
+        Unless retries are set on the operator or connection, the submission uses one SDK attempt.
+    """
+
+    aws_hook_class = RdsHook
+    ui_color = RdsBaseOperator.ui_color
+    ui_fgcolor = RdsBaseOperator.ui_fgcolor
+    template_fields: Sequence[str] = aws_template_fields("integration_identifier", "tables")
+
+    def __init__(
+        self,
+        *,
+        integration_identifier: str,
+        tables: list[str] | None = None,
+        full_resync: bool = False,
+        wait_for_completion: bool = True,
+        deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
+        waiter_delay: int = 30,
+        waiter_max_attempts: int = 120,
+        **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.integration_identifier = integration_identifier
+        self.tables = tables
+        self.full_resync = full_resync
+        self.wait_for_completion = wait_for_completion
+        self.deferrable = deferrable
+        self.waiter_delay = waiter_delay
+        self.waiter_max_attempts = waiter_max_attempts
+
+    def execute(self, context: Context) -> str:
+        if (self.full_resync and self.tables is not None) or (not self.full_resync and not self.tables):
+            raise ValueError("Specify either a nonempty tables list or full_resync=True.")
+        if self.wait_for_completion:
+            if self.waiter_delay < 0:
+                raise ValueError("waiter_delay must be at least 0.")
+            if self.waiter_max_attempts < 1:
+                raise ValueError("waiter_max_attempts must be at least 1.")
+        config = self.hook.config
+        if config.retries is None:
+            config = config.merge(Config(retries={"total_max_attempts": 1}))
+        with closing(self.hook.get_client_type(region_name=self.hook.region_name, config=config)) as client:
+            resync = getattr(client, "resync_integration", None)
+            if resync is None:
+                raise RuntimeError("Resynchronizing an RDS integration requires botocore >= 1.44.18.")
+            try:
+                if self.tables is not None:
+                    response = resync(IntegrationIdentifier=self.integration_identifier, Tables=self.tables)
+                else:
+                    response = resync(IntegrationIdentifier=self.integration_identifier, FullResync=True)
+            except HTTPClientError as error:
+                raise AirflowFailException(
+                    f"Could not read the resync response for {self.integration_identifier}. "
+                    "RDS may have accepted the request. Check the integration before requesting another resync."
+                ) from error
+        arn = response["IntegrationArn"]
+        if not self.wait_for_completion:
+            return arn
+        status = response.get("Status")
+        if status != "syncing":
+            raise AirflowFailException(
+                f"RDS accepted the resync for {arn} with status {status!r}. "
+                "Cannot confirm the reload started; check the integration before requesting another resync."
+            )
+        if self.deferrable:
+            self.defer(
+                trigger=RdsIntegrationResyncedTrigger(
+                    integration_arn=arn,
+                    waiter_delay=self.waiter_delay,
+                    waiter_max_attempts=self.waiter_max_attempts,
+                    aws_conn_id=self.aws_conn_id,
+                    region_name=self.region_name,
+                    verify=self.verify,
+                    botocore_config=self.botocore_config,
+                ),
+                method_name="execute_complete",
+                # Give the trigger time to emit its final event before the deferral expires.
+                timeout=timedelta(seconds=self.waiter_delay * self.waiter_max_attempts + 60),
+            )
+        else:
+            try:
+                self.hook.get_waiter("integration_resynced").wait(
+                    IntegrationIdentifier=arn,
+                    WaiterConfig={"Delay": self.waiter_delay, "MaxAttempts": self.waiter_max_attempts},
+                )
+            except BotoCoreError as error:
+                raise AirflowFailException(
+                    f"Error waiting for integration {arn} to finish resynchronizing"
+                ) from error
+        return arn
+
+    def resume_execution(self, next_method: str, next_kwargs: dict[str, Any] | None, context: Context):
+        try:
+            return super().resume_execution(next_method, next_kwargs, context)
+        except AirflowException as error:
+            if next_method != "__fail__":
+                raise
+            raise AirflowFailException(
+                f"Deferral failed after RDS accepted the resync for {self.integration_identifier}: {error}"
+            ) from error
+
+    def execute_complete(self, context: Context, event: dict[str, Any] | None = None) -> str:
+        result = validate_execute_complete_event(event)
+        if result["status"] != "success":
+            raise AirflowFailException(
+                f"Error waiting for integration {result['integration_arn']} to finish resynchronizing: "
+                f"{result['message']}"
+            )
+        return result["integration_arn"]
+
+
 __all__ = [
     "RdsCreateDbSnapshotOperator",
     "RdsCopyDbSnapshotOperator",
@@ -989,4 +1144,5 @@ __all__ = [
     "RdsDeleteDbInstanceOperator",
     "RdsStartDbOperator",
     "RdsStopDbOperator",
+    "RdsResyncIntegrationOperator",
 ]

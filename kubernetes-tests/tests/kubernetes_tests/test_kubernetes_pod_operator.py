@@ -40,8 +40,8 @@ from airflow.models.dagrun import DagRun
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import KubernetesHook
 from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
 from airflow.providers.cncf.kubernetes.utils.pod_manager import OnFinishAction, PodManager
+from airflow.sdk import timezone
 from airflow.sdk.definitions.context import Context
-from airflow.utils import timezone  # type: ignore[attr-defined]
 from airflow.utils.types import DagRunType
 from airflow.version import version as airflow_version
 from kubernetes_tests.test_base import BaseK8STest, StringContainingId
@@ -134,7 +134,6 @@ class TestKubernetesPodOperatorSystem:
                 },
             },
             "spec": {
-                "affinity": {},
                 "containers": [
                     {
                         "image": "ubuntu:24.04",
@@ -153,7 +152,6 @@ class TestKubernetesPodOperatorSystem:
                 "initContainers": [],
                 "nodeSelector": {},
                 "restartPolicy": "Never",
-                "securityContext": {},
                 "tolerations": [],
                 "volumes": [],
             },
@@ -410,7 +408,7 @@ class TestKubernetesPodOperatorSystem:
     def test_pod_resources(self):
         resources = k8s.V1ResourceRequirements(
             requests={"memory": "64Mi", "cpu": "250m", "ephemeral-storage": "1Gi"},
-            limits={"memory": "64Mi", "cpu": 0.25, "nvidia.com/gpu": None, "ephemeral-storage": "2Gi"},
+            limits={"memory": "64Mi", "cpu": "0.25", "ephemeral-storage": "2Gi"},
         )
         k = KubernetesPodOperator(
             namespace="default",
@@ -428,7 +426,7 @@ class TestKubernetesPodOperatorSystem:
         actual_pod = self.api_client.sanitize_for_serialization(k.pod)
         self.expected_pod["spec"]["containers"][0]["resources"] = {
             "requests": {"memory": "64Mi", "cpu": "250m", "ephemeral-storage": "1Gi"},
-            "limits": {"memory": "64Mi", "cpu": 0.25, "nvidia.com/gpu": None, "ephemeral-storage": "2Gi"},
+            "limits": {"memory": "64Mi", "cpu": "0.25", "ephemeral-storage": "2Gi"},
         }
         assert self.expected_pod == actual_pod
 
@@ -964,6 +962,7 @@ class TestKubernetesPodOperatorSystem:
         hook_mock.return_value.is_in_cluster = False
         hook_mock.return_value.get_xcom_sidecar_container_image.return_value = None
         hook_mock.return_value.get_xcom_sidecar_container_resources.return_value = None
+        hook_mock.return_value.get_xcom_sidecar_container_security_context.return_value = None
         hook_mock.return_value.get_connection.return_value = Connection(conn_id="kubernetes_default")
         extract_xcom_mock.return_value = "{}"
         k = KubernetesPodOperator(
@@ -1021,7 +1020,6 @@ class TestKubernetesPodOperatorSystem:
                 "namespace": "mem-example",
             },
             "spec": {
-                "affinity": {},
                 "containers": [
                     {
                         "args": ["--vm", "1", "--vm-bytes", "150M", "--vm-hang", "1"],
@@ -1037,7 +1035,7 @@ class TestKubernetesPodOperatorSystem:
                     },
                     {
                         "command": ["sh", "-c", 'trap "exit 0" INT; while true; do sleep 1; done;'],
-                        "image": "alpine:3.24.1",
+                        "image": "alpine:3.25.0",
                         "name": "airflow-xcom-sidecar",
                         "resources": {
                             "requests": {"cpu": "1m", "memory": "10Mi"},
@@ -1050,7 +1048,6 @@ class TestKubernetesPodOperatorSystem:
                 "initContainers": [],
                 "nodeSelector": {},
                 "restartPolicy": "Never",
-                "securityContext": {},
                 "tolerations": [],
                 "volumes": [{"emptyDir": {}, "name": "xcom"}],
             },
@@ -1112,7 +1109,7 @@ class TestKubernetesPodOperatorSystem:
         # Name is now in template fields, and it's final value requires context
         # so we need to execute for name validation
         context = create_context(k)
-        with pytest.raises(AirflowException):
+        with pytest.raises((ValueError, AirflowException), match="has to be"):
             k.execute(context)
 
     def test_on_kill(self):

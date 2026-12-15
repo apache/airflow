@@ -16,14 +16,17 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { createListCollection, type SelectValueChangeDetails, Select } from "@chakra-ui/react";
 import { forwardRef } from "react";
+
+import { createListCollection, type SelectValueChangeDetails, Select } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams } from "react-router-dom";
 
 import type { GridRunsResponse } from "openapi/requests/types.gen";
+
 import { StateBadge } from "src/components/StateBadge";
 import Time from "src/components/Time";
+
 import { useGridRuns } from "src/queries/useGridRuns.ts";
 
 type DagRunSelected = {
@@ -43,9 +46,9 @@ export const DagRunSelect = forwardRef<HTMLDivElement, DagRunSelectProps>(({ lim
   const { data: gridRuns, isLoading } = useGridRuns({ limit });
 
   const runOptions = createListCollection({
-    items: (gridRuns ?? []).map((dr: GridRunsResponse) => ({
-      run: dr,
-      value: dr.run_id,
+    items: (gridRuns ?? []).map((dagRun: GridRunsResponse) => ({
+      run: dagRun,
+      value: dagRun.run_id,
     })),
   });
 
@@ -59,7 +62,7 @@ export const DagRunSelect = forwardRef<HTMLDivElement, DagRunSelectProps>(({ lim
     );
   };
 
-  const selectedRun = (gridRuns ?? []).find((dr) => dr.run_id === runId);
+  const selectedRun = (gridRuns ?? []).find((dagRun) => dagRun.run_id === runId);
 
   return (
     <Select.Root

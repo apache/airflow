@@ -10,10 +10,11 @@
 .airflowignore
 .babelrc
 .coverage
-.codecov.yml
 .codespellignorelines
 .eslintignore
 .eslintrc
+.oxfmtrc.json
+.oxlintrc.json
 .prettierignore
 .prettierrc
 .rat-excludes
@@ -45,7 +46,6 @@ venv
 clients/*
 files/*
 dags/*
-providers-e2e-tests/openlineage/dags/dag_doc.md
 generated/*
 .gitmodules
 prod_image_installed_providers.txt
@@ -138,7 +138,7 @@ tests/*
 scripts/*
 images/*
 dev/*
-.*\.iml
+**/*.iml
 out/*
 airflow-build-dockerfile*
 
@@ -159,6 +159,7 @@ PKG-INFO
 
 # checksum files
 .*\.md5sum
+last-eval-hash.txt
 
 # Openapi files
 .openapi-generator-ignore
@@ -211,10 +212,13 @@ www-hash.txt
 **/.gitattributes
 **/.rat-excludes
 **/.gitignore
+**/.oxfmtrc.json
+**/.oxlintrc.json
 **/.prettierignore
 **/.prettierrc
 **/.airflowignore
 **/.airflowignore_glob
+**/airflowignore_all
 
 
 # Vendor includes
@@ -327,6 +331,9 @@ www-hash.txt
 
 # Vendored-in code
 /src/airflow/providers/google/_vendor/*
+
+# TypeScript bundle golden fixture: its bytes are digest-pinned, so no license header can be added
+/ts-sdk/tests/cli/fixtures/bundle-v1.min.mjs
 
 # Java SDK build outputs
 /java-sdk/bin/*

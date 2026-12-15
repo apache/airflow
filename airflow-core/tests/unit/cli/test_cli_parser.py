@@ -27,7 +27,7 @@ import subprocess
 import sys
 import timeit
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from importlib import reload
 from io import StringIO
 from pathlib import Path
@@ -37,7 +37,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from airflow.cli import cli_config, cli_parser
-from airflow.cli.cli_config import ActionCommand, core_commands, lazy_load_command
+from airflow.cli.cli_config import (
+    ActionCommand,
+    Arg,
+    CLICommand,
+    GroupCommand,
+    core_commands,
+    lazy_load_command,
+)
 from airflow.cli.utils import CliConflictError
 from airflow.configuration import AIRFLOW_HOME
 from airflow.executors import executor_loader
@@ -46,100 +53,184 @@ from tests_common.test_utils.config import conf_vars
 
 pytestmark = pytest.mark.db_test
 
-# Can not be `--snake_case` or contain uppercase letter
-ILLEGAL_LONG_OPTION_PATTERN = re.compile("^--[a-z]+_[a-z]+|^--.*[A-Z].*")
-# Only can be `-[a-z]` or `-[A-Z]`
-LEGAL_SHORT_OPTION_PATTERN = re.compile("^-[a-zA-Z]$")
+LEGAL_LONG_OPTION_PATTERN = re.compile(r"^--[a-z0-9]+(-[a-z0-9]+)*$")
+LEGAL_SHORT_OPTION_PATTERN = re.compile(r"^-[a-zA-Z]$")
+LEGAL_POSITIONAL_ARG_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
+LEGAL_COMMAND_NAME_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
-cli_args = {k: v for k, v in cli_parser.__dict__.items() if k.startswith("ARG_")}
+
+def _iter_command_groups(
+    group_name: str,
+    commands: Iterable[CLICommand],
+) -> Iterable[tuple[str, list[CLICommand]]]:
+    command_list = list(commands)
+    yield group_name, command_list
+    for command in command_list:
+        if isinstance(command, GroupCommand):
+            yield from _iter_command_groups(f"{group_name} > {command.name}", command.subcommands)
+
+
+def _get_command_groups() -> list[tuple[str, list[CLICommand]]]:
+    top_level_sources: list[tuple[str, Iterable[CLICommand]]] = [
+        ("airflow_commands", cli_parser.airflow_commands),
+        ("dag_cli_commands", cli_config.dag_cli_commands),
+    ]
+    for name, value in vars(cli_config).items():
+        if (
+            name.endswith("_COMMANDS")
+            and isinstance(value, (list, tuple))
+            and all(isinstance(item, (ActionCommand, GroupCommand)) for item in value)
+        ):
+            top_level_sources.append((f"cli_config.{name}", value))
+    return [
+        group
+        for source_name, commands in top_level_sources
+        for group in _iter_command_groups(source_name, commands)
+    ]
+
+
+def _get_cli_args() -> list[tuple[str, Arg]]:
+    args_by_id: dict[int, tuple[str, Arg]] = {}
+    for name, value in vars(cli_config).items():
+        if isinstance(value, Arg):
+            args_by_id[id(value)] = (f"cli_config.{name}", value)
+
+    for group_name, commands in _get_command_groups():
+        for command in commands:
+            if isinstance(command, ActionCommand):
+                for arg in command.args:
+                    args_by_id.setdefault(id(arg), (f"{group_name} > {command.name}", arg))
+    return list(args_by_id.values())
+
+
+def _assert_valid_flag(source: str, flag: str, *, allow_positional: bool) -> None:
+    if flag.startswith("--"):
+        assert LEGAL_LONG_OPTION_PATTERN.match(flag) is not None, (
+            f"{source}: long flag {flag!r} must use kebab-case"
+        )
+    elif flag.startswith("-"):
+        assert LEGAL_SHORT_OPTION_PATTERN.match(flag) is not None, (
+            f"{source}: short flag {flag!r} must be a single letter"
+        )
+    else:
+        assert allow_positional, f"{source}: multi-flag Arg cannot contain positional {flag!r}"
+        assert LEGAL_POSITIONAL_ARG_PATTERN.match(flag) is not None, (
+            f"{source}: positional arg {flag!r} must be a lowercase identifier"
+        )
+
+
+@pytest.fixture
+def restore_cli_parser():
+    yield
+    reload(cli_parser)
 
 
 class TestCli:
+    def test_arg_flags_are_non_empty_tuples(self):
+        """Test that every Arg defines flags as a non-empty tuple with distinct values."""
+        cli_args = _get_cli_args()
+        assert cli_args
+        for source, arg in cli_args:
+            assert isinstance(arg.flags, tuple), (
+                f"{source}: Arg flags must be a tuple, got {type(arg.flags).__name__} ({arg.flags!r})"
+            )
+            assert arg.flags, f"{source}: Arg flags tuple must not be empty"
+            assert len(arg.flags) == len(set(arg.flags)), (
+                f"{source}: Arg defines duplicate flags {arg.flags!r}"
+            )
+
     def test_arg_option_long_only(self):
-        """
-        Test if the name of cli.args long option valid
-        """
-        optional_long = [
-            arg for arg in cli_args.values() if len(arg.flags) == 1 and arg.flags[0].startswith("-")
+        """Test that single-flag CLI Arg names follow long, short, or positional conventions."""
+        cli_args = _get_cli_args()
+        assert cli_args
+        single_flag_args = [
+            (source, arg) for source, arg in cli_args if isinstance(arg.flags, tuple) and len(arg.flags) == 1
         ]
-        for arg in optional_long:
-            assert ILLEGAL_LONG_OPTION_PATTERN.match(arg.flags[0]) is None, f"{arg.flags[0]} is not match"
+        assert single_flag_args
+        for source, arg in single_flag_args:
+            _assert_valid_flag(source, arg.flags[0], allow_positional=True)
 
     def test_arg_option_mix_short_long(self):
-        """
-        Test if the name of cli.args mix option (-s, --long) valid
-        """
-        optional_mix = [
-            arg for arg in cli_args.values() if len(arg.flags) == 2 and arg.flags[0].startswith("-")
+        """Test that multi-flag CLI Arg names use valid short and long options."""
+        cli_args = _get_cli_args()
+        assert cli_args
+        multi_flag_args = [
+            (source, arg) for source, arg in cli_args if isinstance(arg.flags, tuple) and len(arg.flags) >= 2
         ]
-        for arg in optional_mix:
-            assert LEGAL_SHORT_OPTION_PATTERN.match(arg.flags[0]) is not None, f"{arg.flags[0]} is not match"
-            assert ILLEGAL_LONG_OPTION_PATTERN.match(arg.flags[1]) is None, f"{arg.flags[1]} is not match"
+        assert multi_flag_args
+        for source, arg in multi_flag_args:
+            if len(arg.flags) == 2 and not arg.flags[0].startswith("--"):
+                assert arg.flags[1].startswith("--"), (
+                    f"{source}: second flag {arg.flags[1]!r} must be a long flag"
+                )
+            for flag in arg.flags:
+                _assert_valid_flag(source, flag, allow_positional=False)
+
+    def test_arg_help_text(self):
+        """Test that every Arg defines a non-empty help string."""
+        cli_args = _get_cli_args()
+        assert cli_args
+        for source, arg in cli_args:
+            help_text = arg.kwargs.get("help")
+            assert isinstance(help_text, str), (
+                f"{source}: Arg {arg.flags!r} must define help as a string, got {help_text!r}"
+            )
+            assert help_text.strip(), f"{source}: Arg {arg.flags!r} help text must not be empty"
+
+    def test_subcommand_name_and_help(self):
+        """Test that every command and group uses a kebab-case name and defines non-empty help."""
+        command_groups = _get_command_groups()
+        assert command_groups
+        for group_name, commands in command_groups:
+            for command in commands:
+                assert LEGAL_COMMAND_NAME_PATTERN.match(command.name) is not None, (
+                    f"{group_name}: command name {command.name!r} must use kebab-case"
+                )
+                assert isinstance(command.help, str), (
+                    f"{group_name} > {command.name}: command help must be a string, got {command.help!r}"
+                )
+                assert command.help.strip(), f"{group_name} > {command.name}: command help must not be empty"
 
     def test_subcommand_conflict(self):
-        """
-        Test if each of cli.*_COMMANDS without conflict subcommand
-        """
-        subcommand = {
-            var: cli_parser.__dict__.get(var)
-            for var in cli_parser.__dict__
-            if var.isupper() and var.startswith("COMMANDS")
-        }
-        for group_name, sub in subcommand.items():
-            name = [command.name.lower() for command in sub]
-            assert len(name) == len(set(name)), f"Command group {group_name} have conflict subcommand"
+        """Test that no command group contains duplicate subcommand names."""
+        command_groups = _get_command_groups()
+        assert command_groups
+        for group_name, commands in command_groups:
+            duplicates = [
+                name
+                for name, count in Counter(command.name.lower() for command in commands).items()
+                if count > 1
+            ]
+            assert not duplicates, f"Command group {group_name} has duplicate subcommands: {duplicates}"
 
     def test_subcommand_arg_name_conflict(self):
-        """
-        Test if each of cli.*_COMMANDS.arg name without conflict
-        """
-        subcommand = {
-            var: cli_parser.__dict__.get(var)
-            for var in cli_parser.__dict__
-            if var.isupper() and var.startswith("COMMANDS")
-        }
-        for group, command in subcommand.items():
-            for com in command:
-                conflict_arg = [arg for arg, count in Counter(com.args).items() if count > 1]
-                assert conflict_arg == [], (
-                    f"Command group {group} function {com.name} have conflict args name {conflict_arg}"
-                )
+        """Test that no command repeats the same Arg definition."""
+        command_groups = _get_command_groups()
+        assert command_groups
+        for group_name, commands in command_groups:
+            for command in commands:
+                if isinstance(command, ActionCommand):
+                    duplicates = [arg.flags for arg, count in Counter(command.args).items() if count > 1]
+                    assert not duplicates, (
+                        f"Command {group_name} > {command.name} has duplicate Arg definitions: {duplicates}"
+                    )
 
     def test_subcommand_arg_flag_conflict(self):
-        """
-        Test if each of cli.*_COMMANDS.arg flags without conflict
-        """
-        subcommand = {
-            key: val
-            for key, val in cli_parser.__dict__.items()
-            if key.isupper() and key.startswith("COMMANDS")
-        }
-        for group, command in subcommand.items():
-            for com in command:
-                position = [
-                    a.flags[0] for a in com.args if (len(a.flags) == 1 and not a.flags[0].startswith("-"))
-                ]
-                conflict_position = [arg for arg, count in Counter(position).items() if count > 1]
-                assert conflict_position == [], (
-                    f"Command group {group} function {com.name} have conflict "
-                    f"position flags {conflict_position}"
-                )
-
-                long_option = [
-                    a.flags[0] for a in com.args if (len(a.flags) == 1 and a.flags[0].startswith("-"))
-                ] + [a.flags[1] for a in com.args if len(a.flags) == 2]
-                conflict_long_option = [arg for arg, count in Counter(long_option).items() if count > 1]
-                assert conflict_long_option == [], (
-                    f"Command group {group} function {com.name} have conflict "
-                    f"long option flags {conflict_long_option}"
-                )
-
-                short_option = [a.flags[0] for a in com.args if len(a.flags) == 2]
-                conflict_short_option = [arg for arg, count in Counter(short_option).items() if count > 1]
-                assert conflict_short_option == [], (
-                    f"Command group {group} function {com.name} have conflict "
-                    f"short option flags {conflict_short_option}"
-                )
+        """Test that no command defines conflicting positional, short, or long flags."""
+        command_groups = _get_command_groups()
+        assert command_groups
+        for group_name, commands in command_groups:
+            for command in commands:
+                if isinstance(command, ActionCommand):
+                    flags = [
+                        flag
+                        for arg in command.args
+                        for flag in (arg.flags if isinstance(arg.flags, (tuple, list)) else (arg.flags,))
+                    ]
+                    duplicates = [flag for flag, count in Counter(flags).items() if count > 1]
+                    assert not duplicates, (
+                        f"Command {group_name} > {command.name} has duplicate flags: {duplicates}"
+                    )
 
     @staticmethod
     def mock_duplicate_command():
@@ -158,6 +249,7 @@ class TestCli:
             ),
         ]
 
+    @pytest.mark.usefixtures("restore_cli_parser")
     @patch(
         "airflow.providers_manager.ProvidersManager.cli_command_functions",
         new_callable=mock.PropertyMock,
@@ -173,10 +265,14 @@ class TestCli:
         )
         core_commands.append(test_command)
 
-        with pytest.raises(CliConflictError, match="test_command"):
-            # force re-evaluation of cli commands (done in top level code)
-            reload(cli_parser)
+        try:
+            with pytest.raises(CliConflictError, match="test_command"):
+                # force re-evaluation of cli commands (done in top level code)
+                reload(cli_parser)
+        finally:
+            core_commands.remove(test_command)
 
+    @pytest.mark.usefixtures("restore_cli_parser")
     @pytest.mark.parametrize(
         "module_pattern",
         ["airflow.auth.managers", "airflow.executors.executor_loader"],
@@ -245,6 +341,7 @@ class TestCli:
             ),
         ],
     )
+    @pytest.mark.usefixtures("restore_cli_parser")
     @patch("airflow.executors.executor_loader.ExecutorLoader.import_executor_cls")
     @patch(
         "airflow.executors.executor_loader.ExecutorLoader.get_executor_names",
@@ -369,6 +466,7 @@ class TestCli:
             ),
         ],
     )
+    @pytest.mark.usefixtures("restore_cli_parser")
     @patch(
         "airflow.providers_manager.ProvidersManager.cli_command_functions",
         new_callable=mock.PropertyMock,
@@ -444,6 +542,27 @@ class TestCli:
         args = parser.parse_args([])
         assert args.test == 0
 
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            # None, not a bool: the parser must not bake ``[scheduler] only_idle`` in at import time.
+            ([], None),
+            (["--only-idle"], True),
+            (["--no-only-idle"], False),
+        ],
+    )
+    def test_only_idle_flag_is_tri_state(self, argv, expected):
+        args = cli_parser.get_parser().parse_args(["scheduler", *argv])
+        assert args.only_idle is expected
+
+    def test_only_idle_help_survives_rich_markup_rendering(self):
+        """The help formatter renders Rich markup, which silently swallows ``[section]`` text."""
+        stdout = StringIO()
+        with contextlib.redirect_stdout(stdout), pytest.raises(SystemExit):
+            cli_parser.get_parser().parse_args(["scheduler", "--help"])
+
+        assert "scheduler.only_idle" in stdout.getvalue()
+
     def test_commands_and_command_group_sections(self):
         parser = cli_parser.get_parser()
 
@@ -480,6 +599,19 @@ class TestCli:
             with pytest.raises(SystemExit):
                 parser.parse_args([*cmd_args, "--help"])
 
+    def test_backfill_reprocess_behavior_help_uses_user_facing_names(self):
+        parser = cli_parser.get_parser()
+
+        with contextlib.redirect_stdout(StringIO()) as stdout, pytest.raises(SystemExit):
+            parser.parse_args(["backfill", "create", "--help"])
+
+        normalized_help = " ".join(stdout.getvalue().split())
+        assert "--reprocess-behavior {none,failed,completed}" in normalized_help
+        assert (
+            "'none' (Missing Runs), 'failed' (Missing and Errored Runs), or 'completed' (All Runs)"
+            in normalized_help
+        )
+
     def test_dag_cli_should_display_help(self):
         parser = cli_parser.get_parser(dag_parser=True)
 
@@ -496,6 +628,26 @@ class TestCli:
             with pytest.raises(SystemExit):
                 parser.parse_args([*cmd_args, "--help"])
 
+    @pytest.mark.parametrize(
+        ("selected_names", "source_commands"),
+        [
+            pytest.param(cli_config.DAG_CLI_DAGS_SUBCOMMANDS, cli_config.DAGS_COMMANDS, id="dags"),
+            pytest.param(cli_config.DAG_CLI_TASKS_SUBCOMMANDS, cli_config.TASKS_COMMANDS, id="tasks"),
+        ],
+    )
+    def test_dag_cli_subcommands_all_exist(self, selected_names, source_commands):
+        """A name that no longer exists is silently dropped, so guard against stale entries."""
+        assert set(selected_names) <= {command.name for command in source_commands}
+
+    def test_dag_cli_parser_keeps_args_when_rebuilt(self):
+        """``_remove_dag_id_opt`` must not hand argparse a one-shot generator."""
+        cli_parser.get_parser.cache_clear()
+        first = vars(cli_parser.get_parser(dag_parser=True).parse_args(["dags", "pause"]))
+        cli_parser.get_parser.cache_clear()
+        second = vars(cli_parser.get_parser(dag_parser=True).parse_args(["dags", "pause"]))
+        assert "treat_dag_id_as_regex" in first
+        assert first.keys() == second.keys()
+
     def test_positive_int(self):
         assert cli_config.positive_int(allow_zero=True)("1") == 1
         assert cli_config.positive_int(allow_zero=True)("0") == 0
@@ -504,6 +656,32 @@ class TestCli:
             cli_config.positive_int(allow_zero=False)("0")
         with pytest.raises(argparse.ArgumentTypeError):
             cli_config.positive_int(allow_zero=True)("-1")
+
+    def test_writable_text_file_dash_returns_stdout(self):
+        assert cli_config.writable_text_file("-") is sys.stdout
+
+    def test_writable_text_file_opens_path_as_utf8(self, tmp_path):
+        path = tmp_path / "out.json"
+        with cli_config.writable_text_file(str(path)) as file:
+            assert file.encoding == "UTF-8"
+            file.write("héllo")
+        assert path.read_text(encoding="utf-8") == "héllo"
+
+    @pytest.mark.parametrize("name", ["missing/out.json", ""], ids=["missing-parent", "directory"])
+    def test_writable_text_file_rejects_unopenable_path(self, tmp_path, name):
+        with pytest.raises(argparse.ArgumentTypeError, match="can't open"):
+            cli_config.writable_text_file(str(tmp_path / name))
+
+    @pytest.mark.parametrize(
+        "arg",
+        [
+            pytest.param(cli_config.ARG_VAR_EXPORT, id="variables-export"),
+            pytest.param(cli_config.ARG_CONN_EXPORT, id="connections-export"),
+        ],
+    )
+    def test_export_file_args_avoid_deprecated_file_type(self, arg):
+        # argparse.FileType warns when constructed on Python 3.14+, so every CLI command printed it.
+        assert arg.kwargs["type"] is cli_config.writable_text_file
 
     def test_variables_import_help_message_consistency(self):
         """
@@ -529,6 +707,18 @@ class TestCli:
             f"Help message: '{ARG_VAR_IMPORT.kwargs['help']}'\n"
             f"Please update ARG_VAR_IMPORT help message in cli_config.py to include: {', '.join([f'.{fmt}' for fmt in sorted(missing_in_help)])}"
         )
+
+    @pytest.mark.parametrize(
+        "arg",
+        [
+            pytest.param(cli_config.ARG_DAG_LIST_COLUMNS, id="dags-list"),
+            pytest.param(cli_config.ARG_ASSET_LIST_COLUMNS, id="assets-list"),
+        ],
+    )
+    def test_list_columns_help_matches_default(self, arg):
+        default_columns = list(arg.kwargs["default"])
+
+        assert f"(default: {default_columns})" in arg.kwargs["help"]
 
     @pytest.mark.parametrize(
         ("executor", "expected_args"),
@@ -587,6 +777,30 @@ class TestCli:
         assert (
             "airflow db export-archived command error: argument --export-format: invalid choice" in error_msg
         )
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            pytest.param(["pools", "set", "foo", "1", "test", "--output", "json"], id="set"),
+            pytest.param(["pools", "delete", "foo", "--output", "json"], id="delete"),
+        ],
+    )
+    def test_pools_set_and_delete_reject_output_flag(self, argv):
+        with contextlib.redirect_stderr(StringIO()) as stderr:
+            parser = cli_parser.get_parser()
+            with pytest.raises(SystemExit) as e:
+                parser.parse_args(argv)
+        assert e.value.code == 2
+        assert "unrecognized arguments: --output json" in stderr.getvalue()
+
+    @pytest.mark.parametrize("bad_value", ["abc", "-1"])
+    def test_dags_list_jobs_rejects_invalid_limit(self, bad_value):
+        with contextlib.redirect_stderr(StringIO()) as stderr:
+            parser = cli_parser.get_parser()
+            with pytest.raises(SystemExit) as e:
+                parser.parse_args(["dags", "list-jobs", "--limit", bad_value])
+        assert e.value.code == 2
+        assert f"argument --limit: invalid positive int value: '{bad_value}'" in stderr.getvalue()
 
     @pytest.mark.parametrize(
         "action_cmd",

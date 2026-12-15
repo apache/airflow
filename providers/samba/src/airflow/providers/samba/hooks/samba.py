@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import smbclient
 
-from airflow.providers.common.compat.sdk import BaseHook
+from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, BaseHook
 
 if TYPE_CHECKING:
     import smbprotocol.connection
@@ -43,6 +43,8 @@ class SambaHook(BaseHook):
         the connection is used in its place.
     :param share_type:
         An optional share type name. If this is unset then it will assume a posix share type.
+    :param auth_protocol:
+        An optional authentication protocol. If this is unset then it defaults to negotiate.
     """
 
     conn_name_attr = "samba_conn_id"
@@ -50,22 +52,59 @@ class SambaHook(BaseHook):
     conn_type = "samba"
     hook_name = "Samba"
 
+    VALID_AUTH_PROTOCOLS = {"negotiate", "ntlm", "kerberos"}
+
+    @classmethod
+    def resolve_auth_protocol(cls, extra: dict[str, Any], auth_protocol: str | None = None) -> str:
+        """
+        Resolve the authentication protocol from an explicit value or the connection extras.
+
+        :param extra: The connection extras, read for ``auth_protocol`` and the legacy ``auth`` key.
+        :param auth_protocol: An explicit protocol, which wins over the extras.
+        """
+        legacy_auth = extra.get("auth")
+        legacy_auth_protocol = (
+            legacy_auth
+            if isinstance(legacy_auth, str) and legacy_auth in cls.VALID_AUTH_PROTOCOLS
+            else "negotiate"
+        )
+        resolved = auth_protocol or extra.get("auth_protocol", legacy_auth_protocol)
+        if resolved not in cls.VALID_AUTH_PROTOCOLS:
+            raise ValueError(
+                f"Invalid auth_protocol '{resolved}'. Must be one of {sorted(cls.VALID_AUTH_PROTOCOLS)}."
+            )
+        if resolved == "kerberos":
+            try:
+                import krb5  # noqa: F401
+            except ImportError:
+                raise AirflowOptionalProviderFeatureException(
+                    "Kerberos authentication requires the 'krb5' package. "
+                    "Install it with: pip install 'apache-airflow-providers-samba[kerberos]'"
+                )
+        return resolved
+
     def __init__(
         self,
         samba_conn_id: str = default_conn_name,
         share: str | None = None,
         share_type: Literal["posix", "windows"] | None = None,
+        auth_protocol: Literal["negotiate", "ntlm", "kerberos"] | None = None,
     ) -> None:
         super().__init__()
         conn = self.get_connection(samba_conn_id)
+        extra = conn.extra_dejson
 
-        if not conn.login:
+        self._auth_protocol: str = self.resolve_auth_protocol(extra, auth_protocol)
+
+        uses_kerberos = self._auth_protocol == "kerberos"
+
+        if not conn.login and not uses_kerberos:
             self.log.info("Login not provided")
 
-        if not conn.password:
+        if not conn.password and not uses_kerberos:
             self.log.info("Password not provided")
 
-        self._share_type = share_type or conn.extra_dejson.get("share_type", "posix")
+        self._share_type = share_type or extra.get("share_type", "posix")
         if self._share_type not in {"posix", "windows"}:
             self._share_type = "posix"
             self.log.warning(
@@ -77,11 +116,12 @@ class SambaHook(BaseHook):
         self._host = conn.host
         self._share = share or conn.schema
         self._connection_cache = connection_cache
-        self._conn_kwargs = {
+        self._conn_kwargs: dict[str, Any] = {
             "username": conn.login,
             "password": conn.password,
             "port": conn.port or 445,
             "connection_cache": connection_cache,
+            "auth_protocol": self._auth_protocol,
         }
 
     def __enter__(self):
@@ -325,12 +365,22 @@ class SambaHook(BaseHook):
     def get_connection_form_widgets(cls) -> dict[str, Any]:
         """Return connection widgets to add to connection form."""
         from flask_babel import lazy_gettext
-        from wtforms import StringField
+        from wtforms import SelectField, StringField
 
         return {
             "share_type": StringField(
                 label=lazy_gettext("Share Type"),
                 description="The share OS type (`posix` or `windows`). Used to determine the formatting of file and folder paths.",
                 default="posix",
-            )
+            ),
+            "auth_protocol": SelectField(
+                label=lazy_gettext("Auth Protocol"),
+                description=(
+                    "Authentication protocol: `negotiate` (auto-select, default), "
+                    "`ntlm`, or `kerberos`. When using `kerberos`, the system's "
+                    "Kerberos ticket cache is used and username/password are optional."
+                ),
+                choices=["negotiate", "ntlm", "kerberos"],
+                default="negotiate",
+            ),
         }
