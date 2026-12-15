@@ -32,6 +32,12 @@ Changelog
     policy and notification channel operations instead of Application Default Credentials. Deployments
     that relied on the previous identity must grant the required permissions to the connection identity.
 
+.. warning::
+    ``GCSToBigQueryOperator`` no longer adds an implicit ``timePartitioning`` of type ``DAY`` when
+    ``destination_project_dataset_table`` contains a partition decorator (``$``). Loads into existing
+    partitioned tables are unaffected. Jobs that create a new partitioned table from a ``$`` destination
+    must pass ``time_partitioning`` (including ``type``) explicitly.
+
 23.1.0
 ......
 

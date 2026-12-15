@@ -319,9 +319,9 @@ class TestGCSToBigQueryOperator:
         [
             pytest.param({}, {}, id="decorator-only"),
             pytest.param(
-                {"time_partitioning": {"type": "HOUR", "field": "event_ts"}},
-                {"timePartitioning": {"type": "HOUR", "field": "event_ts"}},
-                id="explicit-time-partitioning",
+                {"time_partitioning": {"expirationMs": 1000}},
+                {"timePartitioning": {"expirationMs": 1000}},
+                id="time-partitioning-without-type",
             ),
             pytest.param(
                 {"range_partitioning": {"field": "id", "range": {"start": 0, "end": 1000, "interval": 10}}},
