@@ -226,6 +226,33 @@ class TestADFPipelineRunStatusSensorTrigger:
         ]
         mock_refresh_conn.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.refresh_conn", autospec=True)
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
+    async def test_adf_pipeline_run_status_sensors_trigger_fails_when_refresh_does_not_help(
+        self, mock_data_factory, mock_refresh_conn
+    ):
+        """A second ServiceRequestError right after a refresh fails instead of refreshing forever."""
+        mock_data_factory.side_effect = [
+            "InProgress",
+            ServiceRequestError("Token expired"),
+            ServiceRequestError("Still expired"),
+        ]
+        trigger = ADFPipelineRunStatusSensorTrigger(
+            run_id=RUN_ID,
+            azure_data_factory_conn_id=AZURE_DATA_FACTORY_CONN_ID,
+            resource_group_name=RESOURCE_GROUP_NAME,
+            factory_name=DATAFACTORY_NAME,
+            poke_interval=0,
+        )
+
+        events = [event async for event in trigger.run()]
+
+        assert events == [TriggerEvent({"status": "error", "message": "Still expired"})]
+        mock_refresh_conn.assert_awaited_once()
+
 
 class TestAzureDataFactoryTrigger:
     TRIGGER = AzureDataFactoryTrigger(
