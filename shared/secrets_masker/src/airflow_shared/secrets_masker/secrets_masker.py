@@ -116,6 +116,21 @@ def should_hide_value_for_key(name):
     return _secrets_masker().should_hide_value_for_key(name)
 
 
+def should_mask_input_for_key(name: str) -> bool:
+    """
+    Return if a value typed under this name must be masked in an input field.
+
+    This is deliberately stricter than :func:`should_hide_value_for_key`, which decides what to
+    redact in logs: over-masking a log line is harmless, but masking an input hides the characters
+    the user is typing from the user. The substring rule there is right for redaction and wrong
+    here, since ``token_limit`` and ``max_tokens`` are not secrets. So the same sensitive names are
+    matched on token boundaries instead: the name, or its last ``__``-separated segment, has to end
+    with a sensitive name at a ``_``/``.`` boundary. ``api_token`` and
+    ``extra__google_cloud_platform__keyfile_dict`` match; ``token_limit`` does not.
+    """
+    return _secrets_masker().should_mask_input_for_key(name)
+
+
 def mask_secret(secret: JsonValue, name: str | None = None) -> None:
     """
     Mask a secret from appearing in the logs.
@@ -623,6 +638,33 @@ class SecretsMasker(logging.Filter):
             # Check both forms so fields configured without separators (e.g. ``mysensitivekey``)
             # keep matching camelCase keys such as ``mySensitiveKey``.
             return any(s in normalized or s in split for s in self.sensitive_variables_fields)
+        return False
+
+    def should_mask_input_for_key(self, name):
+        """
+        Return if a value typed under this name has to be masked in an input field.
+
+        Same sensitive names as :meth:`should_hide_value_for_key`, but matched on token boundaries
+        instead of as substrings. Redacting too much in a log line costs nothing; hiding too much in
+        an input hides the characters from the person typing them, and ``token_limit`` or
+        ``max_tokens`` are not secrets. See :func:`should_mask_input_for_key`.
+        """
+        if not isinstance(name, str) or not self.hide_sensitive_var_conn_fields:
+            return False
+        name = name.strip()
+        if not name:
+            return False
+        normalized = _NON_WORD_RE.sub("_", name.lower())
+        split = _CAMEL_ACRONYM_RE.sub(r"\1_\2", _CAMEL_LOWER_UPPER_RE.sub(r"\1_\2", name))
+        split = _NON_WORD_RE.sub("_", split.lower())
+        names = set(self.sensitive_variables_fields) | DEFAULT_SENSITIVE_FIELDS
+        for form in (normalized, split):
+            # ``extra__google_cloud_platform__keyfile_dict`` is stored under ``keyfile_dict``.
+            candidate = form.rsplit("__", 1)[-1]
+            if candidate in DEFAULT_SENSITIVE_FIELD_NAMES or candidate in names:
+                return True
+            if any(candidate.endswith("_" + sensitive) for sensitive in names if sensitive):
+                return True
         return False
 
     def add_mask(self, secret: JsonValue, name: str | None = None):

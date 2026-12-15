@@ -17,7 +17,7 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import i18n from "src/i18n/config";
@@ -39,6 +39,12 @@ vi.mock("src/queries/useConnectionTypeMeta", () => ({
 
 vi.mock("src/queries/useConfig.tsx", () => ({
   useConfig: () => false,
+}));
+
+vi.mock("src/components/JsonEditor", () => ({
+  JsonEditor: ({ editable, value }: { readonly editable?: boolean; readonly value?: string }) => (
+    <textarea data-testid="extra-json" readOnly={!editable} value={value ?? ""} />
+  ),
 }));
 
 const pydanticAiMeta: ConnectionMetaEntry = {
@@ -91,6 +97,24 @@ const renderForm = () => (
 describe("ConnectionForm", () => {
   beforeEach(() => {
     i18n.addResourceBundle("en", "admin", adminLocale, true, true);
+  });
+
+  it("masks sensitive extra values in the actual Connection form JSON editor", async () => {
+    mockUseConnectionTypeMeta.mockReturnValue(loadedMeta);
+    render(
+      <ConnectionForm
+        error={undefined}
+        initialConnection={{ ...pydanticAiConnection, extra: JSON.stringify({ api_token: "s3cret-value" }) }}
+        isEditMode
+        isPending={false}
+        mutateConnection={vi.fn()}
+      />,
+      { wrapper: Wrapper },
+    );
+    fireEvent.click(screen.getByText(adminLocale.connections.form.extraFieldsJson));
+    await waitFor(() => expect(screen.getByTestId<HTMLTextAreaElement>("extra-json").value).toContain("***"));
+    expect(screen.getByTestId<HTMLTextAreaElement>("extra-json").readOnly).toBe(true);
+    expect(screen.getByTestId<HTMLTextAreaElement>("extra-json").value).not.toContain("s3cret-value");
   });
 
   it("titles the provider fields section after the connection type", () => {

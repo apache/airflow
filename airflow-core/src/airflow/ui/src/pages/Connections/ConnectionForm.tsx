@@ -26,9 +26,11 @@ import { FiSave } from "react-icons/fi";
 
 import { Accordion } from "src/system-components";
 
+import { SensitiveExtraJson } from "src/pages/Connections/SensitiveExtraJson";
+
 import { ErrorAlert } from "src/components/ErrorAlert";
 import { FlexibleForm } from "src/components/FlexibleForm";
-import { JsonEditor } from "src/components/JsonEditor";
+import { SensitiveFieldsProvider } from "src/components/FlexibleForm/SensitiveFieldsContext";
 import { TeamSelector } from "src/components/TeamSelector.tsx";
 
 import { useConfig } from "src/queries/useConfig.tsx";
@@ -216,43 +218,47 @@ const ConnectionForm = ({
               <Heading size="lg">{translate("connections.form.standardFields")}</Heading>
               <StandardFields control={control} standardFields={standardFields} />
             </Stack>
-            <FlexibleForm
-              flexibleFormDefaultSection={connectionTypeFieldsSection}
-              initialParamsDict={paramsDic}
-              setError={setFormErrors}
-              subHeader={isEditMode ? translate("connections.form.helperTextForRedactedFields") : undefined}
-            />
-            <Accordion.Root collapsible overflow="visible" size="lg" variant="enclosed">
-              <Accordion.Item key="extraJson" value="extraJson">
-                <Accordion.ItemTrigger cursor="button">
-                  {translate("connections.form.extraFieldsJson")}
-                </Accordion.ItemTrigger>
-                <Accordion.ItemContent>
-                  <Controller
-                    control={control}
-                    name="extra"
-                    render={({ field }) => (
-                      <Field.Root invalid={Boolean(errors.conf)}>
-                        <JsonEditor
-                          onBlur={() => {
-                            field.onChange(validateAndPrettifyJson(field.value));
-                            field.onBlur();
-                          }}
-                          onChange={field.onChange}
-                          value={field.value}
-                        />
-                        {Boolean(errors.conf) ? <Field.ErrorText>{errors.conf}</Field.ErrorText> : undefined}
-                        {isEditMode ? (
-                          <Field.HelperText>
-                            {translate("connections.form.helperTextForRedactedFields")}
-                          </Field.HelperText>
-                        ) : undefined}
-                      </Field.Root>
-                    )}
-                  />
-                </Accordion.ItemContent>
-              </Accordion.Item>
-            </Accordion.Root>
+            <SensitiveFieldsProvider>
+              <FlexibleForm
+                flexibleFormDefaultSection={connectionTypeFieldsSection}
+                initialParamsDict={paramsDic}
+                setError={setFormErrors}
+                subHeader={isEditMode ? translate("connections.form.helperTextForRedactedFields") : undefined}
+              />
+              <Accordion.Root collapsible overflow="visible" size="lg" variant="enclosed">
+                <Accordion.Item key="extraJson" value="extraJson">
+                  <Accordion.ItemTrigger cursor="button">
+                    {translate("connections.form.extraFieldsJson")}
+                  </Accordion.ItemTrigger>
+                  <Accordion.ItemContent>
+                    <Controller
+                      control={control}
+                      name="extra"
+                      render={({ field }) => (
+                        <Field.Root invalid={Boolean(errors.conf)}>
+                          <SensitiveExtraJson
+                            onBlur={() => {
+                              field.onChange(validateAndPrettifyJson(field.value));
+                              field.onBlur();
+                            }}
+                            onChange={field.onChange}
+                            value={field.value}
+                          />
+                          {Boolean(errors.conf) ? (
+                            <Field.ErrorText>{errors.conf}</Field.ErrorText>
+                          ) : undefined}
+                          {isEditMode ? (
+                            <Field.HelperText>
+                              {translate("connections.form.helperTextForRedactedFields")}
+                            </Field.HelperText>
+                          ) : undefined}
+                        </Field.Root>
+                      )}
+                    />
+                  </Accordion.ItemContent>
+                </Accordion.Item>
+              </Accordion.Root>
+            </SensitiveFieldsProvider>
           </Stack>
         ) : undefined}
 
