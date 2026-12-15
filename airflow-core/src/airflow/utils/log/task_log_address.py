@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Collection, Mapping
 from functools import cache
 from pathlib import PurePosixPath
@@ -135,8 +136,28 @@ def render_task_log_filename(ti, try_number: int, *, context: TaskLogContext) ->
         )
     if context.log_position and not consumes_position:
         path = PurePosixPath(filename)
-        return str(path.parent / context.log_position / path.name)
-    return filename
+        filename = str(path.parent / context.log_position / path.name)
+    return _fit_log_filename_components(filename)
+
+
+def _fit_log_filename_components(filename: str) -> str:
+    """Keep every path component within the common 255-byte filesystem limit."""
+    max_component_bytes = 255
+    components = filename.split("/")
+    for index, component in enumerate(components):
+        encoded = component.encode("utf-8")
+        if len(encoded) <= max_component_bytes or component in {"", ".", ".."}:
+            continue
+        digest = hashlib.sha256(encoded).hexdigest()
+        extension = PurePosixPath(component).suffix
+        if len(f"~{digest}{extension}".encode()) > max_component_bytes:
+            extension = ""
+        suffix = f"~{digest}{extension}"
+        stem = component[: -len(extension)] if extension else component
+        prefix_limit = max_component_bytes - len(suffix.encode("utf-8"))
+        prefix = stem.encode("utf-8")[:prefix_limit].decode("utf-8", errors="ignore")
+        components[index] = f"{prefix}{suffix}"
+    return "/".join(components)
 
 
 def _load_node_kinds(

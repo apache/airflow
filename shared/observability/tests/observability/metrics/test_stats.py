@@ -34,6 +34,7 @@ from airflow_shared.observability.exceptions import InvalidStatsNameException
 from airflow_shared.observability.metrics import datadog_logger, statsd_logger
 from airflow_shared.observability.metrics.base_stats_logger import StatsLogger
 from airflow_shared.observability.metrics.datadog_logger import SafeDogStatsdLogger
+from airflow_shared.observability.metrics.protocols import Timer
 from airflow_shared.observability.metrics.stats import build_dag_metric_tags
 from airflow_shared.observability.metrics.statsd_logger import SafeStatsdLogger
 from airflow_shared.observability.metrics.validators import (
@@ -784,6 +785,17 @@ class TestLegacyExport:
         assert mock_backend.timer.call_count == 2
         mock_backend.timer.assert_any_call("operator_failures_EmptyOperator")
         mock_backend.timer.assert_any_call("operator_failures", tags={"operator_name": "EmptyOperator"})
+
+    def test_timer_continues_when_long_legacy_name_is_rejected(self, mock_backend):
+        regular_timer = Timer()
+        mock_backend.timer.side_effect = lambda name, **kwargs: None if len(name) > 250 else regular_timer
+
+        with airflow_shared.observability.metrics.stats.timer(
+            "dagrun.dependency-check", tags={"dag_id": "d" * 227}
+        ):
+            pass
+
+        assert regular_timer.duration is not None
 
 
 class TestCustomStatsName:
