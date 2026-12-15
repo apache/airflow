@@ -388,6 +388,18 @@ class PostgresHook(DbApiHook):
         send_sql_hook_lineage(context=self, sql=sql, sql_parameters=parameters)
         return result
 
+    def can_copy_to(self, destination: DbApiHook) -> bool:
+        """Return whether PostgreSQL streaming COPY is supported."""
+        if not USE_PSYCOPG3 or not isinstance(destination, PostgresHook):
+            return False
+
+        for hook in (self, destination):
+            extra = hook.connection.extra_dejson
+            if extra.get("redshift") or extra.get("redshift-serverless"):
+                return False
+
+        return True
+
     def copy_to(
         self,
         destination: PostgresHook,
@@ -429,6 +441,11 @@ class PostgresHook(DbApiHook):
 
         if not isinstance(destination, PostgresHook):
             raise TypeError("destination must be a PostgresHook")
+
+        if not self.can_copy_to(destination):
+            raise AirflowOptionalProviderFeatureException(
+                "PostgreSQL streaming COPY is not supported for Redshift connections."
+            )
 
         query = self.strip_sql_string(sql).strip()
         if not query:
@@ -484,16 +501,24 @@ class PostgresHook(DbApiHook):
                     for chunk in reader:
                         writer.write(chunk)
 
-                send_sql_hook_lineage(
-                    context=self,
-                    sql=source_copy_sql.as_string(),
-                    cur=source_cursor,
-                )
-                send_sql_hook_lineage(
-                    context=destination,
-                    sql=destination_copy_sql.as_string(),
-                    cur=destination_cursor,
-                )
+                rows_read = source_cursor.rowcount
+                rows_written = destination_cursor.rowcount
+
+        send_sql_hook_lineage(
+            context=self,
+            sql=source_copy_sql.as_string(),
+            row_count=rows_read,
+        )
+        send_sql_hook_lineage(
+            context=destination,
+            sql=destination_copy_sql.as_string(),
+            row_count=rows_written,
+        )
+        self.log.info(
+            "PostgreSQL streaming COPY completed: %s rows written to %s",
+            rows_written,
+            table,
+        )
 
     def copy_expert(self, sql: str, filename: str) -> None:
         """

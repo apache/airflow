@@ -1397,6 +1397,9 @@ def streaming_setup(monkeypatch):
     if not postgres_module.USE_PSYCOPG3:
         pytest.skip("psycopg 3 and SQLAlchemy 2.x required")
 
+    monkeypatch.setenv("AIRFLOW_CONN_SOURCE", "postgresql://localhost/source")
+    monkeypatch.setenv("AIRFLOW_CONN_DESTINATION", "postgresql://localhost/destination")
+
     source = PostgresHook(postgres_conn_id="source")
     destination = PostgresHook(postgres_conn_id="destination")
 
@@ -1554,6 +1557,15 @@ class TestPostgresHookCopyTo:
 
         reader.__iter__.return_value = iter([b"1\n"])
 
+        source_conn.cursor.return_value.rowcount = 1
+        destination_conn.cursor.return_value.rowcount = 1
+
+        def assert_committed(**kwargs):
+            source_conn.__exit__.assert_called_once_with(None, None, None)
+            destination_conn.__exit__.assert_called_once_with(None, None, None)
+
+        lineage.side_effect = assert_committed
+
         source.copy_to(
             destination,
             "SELECT id FROM events",
@@ -1567,12 +1579,12 @@ class TestPostgresHookCopyTo:
             call(
                 context=source,
                 sql="COPY (\nSELECT id FROM events\n) TO STDOUT WITH (ENCODING 'UTF8')",
-                cur=source_conn.cursor.return_value,
+                row_count=1,
             ),
             call(
                 context=destination,
                 sql='COPY "public"."events" ("id") FROM STDIN WITH (ENCODING \'UTF8\')',
-                cur=destination_conn.cursor.return_value,
+                row_count=1,
             ),
         ]
 
@@ -1592,6 +1604,32 @@ class TestPostgresHookCopyTo:
             source.copy_to(destination, "SELECT 1", "public.events")
 
         lineage.assert_not_called()
+
+    @pytest.mark.parametrize("failed_side", ["source", "destination"])
+    def test_copy_to_does_not_report_success_on_commit_failure(
+        self, streaming_setup, mocker, caplog, failed_side
+    ):
+        source, destination, source_conn, destination_conn, reader, _ = streaming_setup
+
+        lineage = mocker.patch.object(
+            postgres_module,
+            "send_sql_hook_lineage",
+            autospec=True,
+        )
+
+        reader.__iter__.return_value = iter([b"1\\n"])
+        source_conn.cursor.return_value.rowcount = 1
+        destination_conn.cursor.return_value.rowcount = 1
+
+        failed_conn = source_conn if failed_side == "source" else destination_conn
+        failed_conn.__exit__.side_effect = RuntimeError("Commit failed")
+
+        with caplog.at_level("INFO"):
+            with pytest.raises(RuntimeError, match="Commit failed"):
+                source.copy_to(destination, "SELECT 1", "public.events")
+
+        lineage.assert_not_called()
+        assert "PostgreSQL streaming COPY completed" not in caplog.text
 
     def test_copy_to_normalizes_both_sessions(self, streaming_setup, mocker):
         source, destination, source_conn, destination_conn, reader, _ = streaming_setup
@@ -1628,6 +1666,45 @@ class TestPostgresHookCopyTo:
 
         with pytest.raises(TypeError, match="PostgresHook"):
             source.copy_to(object(), "SELECT 1", "public.events")
+
+    def test_can_copy_to_supports_postgres(self, streaming_setup):
+        source, destination, *_ = streaming_setup
+
+        assert source.can_copy_to(destination)
+        source.get_conn.assert_not_called()
+        destination.get_conn.assert_not_called()
+
+    def test_can_copy_to_rejects_non_postgres(self, streaming_setup):
+        source, _, *_ = streaming_setup
+
+        assert not source.can_copy_to(object())
+        source.get_conn.assert_not_called()
+
+    def test_can_copy_to_requires_psycopg3(self, streaming_setup, monkeypatch):
+        source, destination, *_ = streaming_setup
+        monkeypatch.setattr(postgres_module, "USE_PSYCOPG3", False)
+
+        assert not source.can_copy_to(destination)
+        source.get_conn.assert_not_called()
+        destination.get_conn.assert_not_called()
+
+    @pytest.mark.parametrize("extra_key", ["redshift", "redshift-serverless"])
+    @pytest.mark.parametrize("side", ["source", "destination"])
+    def test_copy_to_rejects_redshift(self, streaming_setup, monkeypatch, extra_key, side):
+        source, destination, *_ = streaming_setup
+
+        monkeypatch.setenv(
+            f"AIRFLOW_CONN_{side.upper()}",
+            f"postgresql://localhost/database?{extra_key}=true",
+        )
+
+        assert not source.can_copy_to(destination)
+
+        with pytest.raises(AirflowOptionalProviderFeatureException, match="Redshift"):
+            source.copy_to(destination, "SELECT 1", "public.events")
+
+        source.get_conn.assert_not_called()
+        destination.get_conn.assert_not_called()
 
     def test_copy_to_finalizes_source_before_destination(self, streaming_setup):
         source, destination, source_conn, destination_conn, reader, _ = streaming_setup
