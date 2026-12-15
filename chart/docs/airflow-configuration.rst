@@ -63,4 +63,3 @@ Set the required ``fieldPath`` and, optionally, ``apiVersion``:
              apiVersion: v1
 
 These component environment settings do not support ``valueFrom.resourceFieldRef``.
-They do not change the global ``env`` setting or enable OpenLineage worker-identity collection automatically.
