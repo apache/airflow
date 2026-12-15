@@ -7520,7 +7520,9 @@ class TestUsedByOfTriggersCreatedWithoutIt:
     def test_encrypt_plaintext_kwargs_uses_core_update_when_session_provided(self, mocker):
         trigger = mocker.Mock(spec=Trigger, id=42, encrypted_kwargs='{"foo": "bar"}')
         session = mocker.Mock(spec=Session)
-        mocker.patch.object(Trigger, "_encrypt_serialized_kwargs", autospec=True, return_value="gAAAAA_encrypted")
+        mocker.patch.object(
+            Trigger, "_encrypt_serialized_kwargs", autospec=True, return_value="gAAAAA_encrypted"
+        )
 
         TriggerRunnerSupervisor._encrypt_plaintext_kwargs(trigger, session=session)
 
