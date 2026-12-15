@@ -67,9 +67,8 @@ is added only where that language's library gives users something the Python pro
    SDK hook that reads the same Airflow connection.
 
 2. **A native package has no language segment. A wrapper or binding names the language that implements the
-   provider.** A provider implemented in a Lang SDK gets the ID `<lang>.<name>`, as the `ts.localfile`,
-   `go.localfile` and `java.localfile` proofs of concept do. For an `amazon` provider implemented in Go, and the
-   Python `common.ai` provider (ADR-0025):
+   provider.** A provider implemented in a Lang SDK gets the ID `<lang>.<name>`. For an `amazon` provider implemented
+   in Go, and the Python `common.ai` provider (ADR-0025):
 
    | Implemented in | Python | TypeScript | Go | Java |
    |---|---|---|---|---|
