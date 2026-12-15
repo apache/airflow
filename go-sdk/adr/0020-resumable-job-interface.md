@@ -29,7 +29,7 @@ Proposed.
 
 A resumable job stores its external ID in the task state store, so a retry reconnects to the job instead of submitting
 a new one. The contract and the per-try decision are in
-[`airflow-core/adr/lang-sdk/0029`](../../airflow-core/adr/lang-sdk/0029-resumable-jobs-across-lang-sdks.md). This
+[`airflow-core/adr/lang-sdk/0030`](../../airflow-core/adr/lang-sdk/0030-resumable-jobs-across-lang-sdks.md). This
 ADR records the Go spelling.
 
 ## Decision
@@ -73,6 +73,25 @@ func newDag() *airflow.DagRef {
     dag.Task(runSpark)
     return dag
 }
+```
+
+An operator calls it from `Execute` (Go ADR 18):
+
+```go
+type SparkSubmitArgs struct {
+    Name airflow.Templated[string] `airflow:"name,required"`
+}
+
+type sparkSubmit struct{}
+
+func (sparkSubmit) Execute(actx airflow.Context, args SparkSubmitArgs) (any, error) {
+    job := sparkJob{spec: AppSpec{Name: args.Name.Value()}}
+    return airflow.ExecuteResumable(actx, job, airflow.ExternalIDKey("spark_app_id"))
+}
+
+var SparkSubmitOperator = provider.Define(provider.Meta{
+    Module: "airflow.providers.go.apache.spark.operators.spark", ClassName: "SparkSubmitOperator",
+}, func() airflow.Operator[SparkSubmitArgs, any] { return sparkSubmit{} })
 ```
 
 ## Signature

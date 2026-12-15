@@ -27,7 +27,7 @@ Proposed.
 
 A resumable job stores its external ID in the task state store, so a retry reconnects to the job instead of submitting
 a new one. The contract and the per-try decision are in
-[`airflow-core/adr/lang-sdk/0029`](../../airflow-core/adr/lang-sdk/0029-resumable-jobs-across-lang-sdks.md). This
+[`airflow-core/adr/lang-sdk/0030`](../../airflow-core/adr/lang-sdk/0030-resumable-jobs-across-lang-sdks.md). This
 ADR records the TypeScript spelling.
 
 ## Decision
@@ -54,6 +54,18 @@ const sparkJob: ResumableJob<string, void> = {
 };
 
 dag.task("run_spark", () => executeResumable(sparkJob, { externalIdKey: "spark_app_id" }));
+```
+
+An operator calls it from `execute` (TS ADR-0012):
+
+```ts
+import { BaseOperator, executeResumable } from "@apache-airflow/ts-sdk";
+
+export class SparkSubmit extends BaseOperator<void, void> {
+  execute(): Promise<void> {
+    return executeResumable(sparkJob, { externalIdKey: "spark_app_id" });
+  }
+}
 ```
 
 ## Signature
