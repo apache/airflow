@@ -48,7 +48,11 @@ def test_suite_schema_requires_every_property(schema_file):
 
 def test_plan_runs_groups_cases_by_their_exclude_list(make_suite):
     case = suites.Case
-    cases = [case({"description": "a"}), case({"description": "b"}, ("x",)), case({"description": "c"})]
+    cases = [
+        case({"description": "a"}, 1),
+        case({"description": "b"}, 2, ("x",)),
+        case({"description": "c"}, 3),
+    ]
 
     runs = suites.plan_runs(make_suite(cases=cases), [])
 
@@ -72,8 +76,10 @@ def test_load_cases_keeps_the_engine_keys_out_of_the_promptfoo_test(source_repo)
     (case,) = suites.load_cases("agents-md", directory, source_repo.sha)
 
     assert case.exclude_files == ("docs/answer.json",)
+    assert case.number == 1
     assert case.test == {
         "description": "case",
+        "metadata": {"skill_eval_case": 1},
         "vars": {"request": "{% raw %}Translate {{count, number}}{% endraw %}"},
         "assert": [{"type": "contains", "value": "{% raw %}{{count}}{% endraw %}"}],
     }
@@ -97,6 +103,21 @@ def test_load_cases_keeps_the_engine_keys_out_of_the_promptfoo_test(source_repo)
             CASE + "  exclude_files: ['**/SKILL.md']\n",
             r"matches guidance \(\.agents/skills/demo/SKILL\.md",
             id="guidance",
+        ),
+        pytest.param(
+            CASE + "  assert:\n    - type: skill-used\n      value: demo\n",
+            "remove the skill-used check",
+            id="skill-used",
+        ),
+        pytest.param(
+            CASE + "  assert:\n    - type: not-skill-used\n      value: demo\n",
+            "remove the not-skill-used check",
+            id="not-skill-used",
+        ),
+        pytest.param(
+            CASE + "  metadata:\n    skill_eval_case: 7\n",
+            "metadata.skill_eval_case is set by the harness",
+            id="reserved-metadata-key",
         ),
     ],
 )

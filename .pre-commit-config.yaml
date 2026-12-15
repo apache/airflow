@@ -1552,7 +1552,7 @@ repos:
           PYTHONPYCACHEPREFIX: .build/pycache
         # --no-frozen: prek sets UV_FROZEN=1, and the script has no lockfile for it to honour;
         # uv resolves the same PyYAML either way, minus a warning on every run.
-        entry: uv run --no-frozen dev/skill-evals/eval.py
+        entry: uv run --no-frozen dev/skill-evals/eval.py --update-hash
         language: node
         language_version: '22.22.0'
         additional_dependencies: ['promptfoo@0.121.17', '@anthropic-ai/claude-agent-sdk@0.3.332']
@@ -1574,7 +1574,7 @@ repos:
         # bundles its own @openai/codex-sdk, but that build ships a binary whose
         # Developer ID certificate Apple has revoked — macOS kills it on exec —
         # so a notarized version has to be installed explicitly.
-        entry: env AGENT_RUNTIME=codex uv run --no-frozen dev/skill-evals/eval.py
+        entry: env AGENT_RUNTIME=codex uv run --no-frozen dev/skill-evals/eval.py --update-hash
         language: node
         language_version: '22.22.0'
         additional_dependencies:

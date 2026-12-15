@@ -44,28 +44,47 @@ def test_read_options(environ, expected):
 
     assert {key: getattr(options, key) for key in expected} == expected
     assert options.promptfoo_args == ["--filter-first-n", "1"]
+    assert options.update_hash is False
+
+
+def test_read_options_update_hash_comes_from_the_hook_entry():
+    options = skill_eval.read_options(["--update-hash"], {})
+
+    assert options.update_hash is True
+    assert options.promptfoo_args == []
 
 
 @pytest.mark.parametrize(
-    ("environ", "match"),
+    ("argv", "environ", "match"),
     [
-        pytest.param({"AGENT_RUNTIME": "unknown"}, "claude, codex", id="runtime"),
-        pytest.param({"EVAL_REPEAT": "0"}, "positive integer", id="repeat-zero"),
-        pytest.param({"EVAL_REPEAT": "two"}, "positive integer", id="repeat-text"),
-        pytest.param({"SKILL_NAME": "demo"}, "Use SUITE=<name>", id="old-selector"),
+        pytest.param([], {"AGENT_RUNTIME": "unknown"}, "claude, codex", id="runtime"),
+        pytest.param([], {"EVAL_REPEAT": "0"}, "positive integer", id="repeat-zero"),
+        pytest.param([], {"EVAL_REPEAT": "two"}, "positive integer", id="repeat-text"),
+        pytest.param([], {"SKILL_NAME": "demo"}, "Use SUITE=<name>", id="old-selector"),
+        pytest.param(["--full"], {}, "use EVAL_FULL=1", id="old-full-flag"),
+        pytest.param(
+            ["--update-hash", "--filter-first-n", "1"],
+            {},
+            "takes no promptfoo options; got --filter-first-n 1",
+            id="options-on-a-recorded-run",
+        ),
     ],
 )
-def test_read_options_rejects_unusable_values(environ, match):
+def test_read_options_rejects_unusable_values(argv, environ, match):
     with pytest.raises(EvalSetupError, match=match):
-        skill_eval.read_options([], environ)
+        skill_eval.read_options(argv, environ)
 
 
 @pytest.fixture
 def fake_promptfoo(monkeypatch, source_repo):
-    """Replace promptfoo with a stub that records its configs and writes results; git still runs."""
+    """Replace promptfoo with a stub that records its configs and writes results; git still runs.
+
+    ``outcome.second_run`` shapes the second run's results: a number of answers, or
+    "error" for one session that never answered.
+    """
     real_run = subprocess.run
     calls = []
-    outcome = SimpleNamespace(returncode=0, error=None, during_run=None)
+    outcome = SimpleNamespace(returncode=0, second_run=1, during_run=None)
 
     def run(cmd, **kwargs):
         if cmd[0] != "promptfoo":
@@ -74,16 +93,26 @@ def fake_promptfoo(monkeypatch, source_repo):
         calls.append(SimpleNamespace(command=cmd, config=config))
         if outcome.during_run:
             outcome.during_run()
-        result = {"response": {"error": outcome.error}} if outcome.error else {"response": {"output": "{}"}}
-        Path(cmd[cmd.index("--output") + 1]).write_text(json.dumps({"results": {"results": [result]}}))
-        return SimpleNamespace(returncode=outcome.returncode)
+        answer = {
+            "provider": {"label": config["providers"][0]["label"]},
+            "testCase": config["tests"][0],
+            "success": True,
+            "response": {"output": "{}"},
+        }
+        shape = outcome.second_run if len(calls) == 2 else 1
+        if shape == "error":
+            results = [{**answer, "success": False, "response": {"error": "rate limited"}}]
+        else:
+            results = [answer] * shape
+        Path(cmd[cmd.index("--output") + 1]).write_text(json.dumps({"results": {"results": results}}))
+        return SimpleNamespace(returncode=outcome.returncode if len(calls) == 2 else 0)
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(repo, "RESULTS_DIR", source_repo.path / "files" / "skill-evals")
     return SimpleNamespace(calls=calls, outcome=outcome)
 
 
-def run_demo_suite(source_repo, start_runtime, tmp_path, promptfoo_args=()):
+def run_demo_suite(source_repo, start_runtime, tmp_path, argv=("--update-hash",)):
     case = source_repo.case
     source_repo.write_cases(
         case + case.replace("case", "hidden") + "  exclude_files: [docs/answer.json]\n", "demo"
@@ -94,7 +123,7 @@ def run_demo_suite(source_repo, start_runtime, tmp_path, promptfoo_args=()):
     returncode = skill_eval.run_suite(
         suite,
         runs,
-        options=skill_eval.read_options(list(promptfoo_args), {}),
+        options=skill_eval.read_options(list(argv), {}),
         runtime=start_runtime("claude"),
         model=None,
         eval_folder=workspaces.EvalFolder(tmp_path / "eval", source_repo.sha),
@@ -104,7 +133,7 @@ def run_demo_suite(source_repo, start_runtime, tmp_path, promptfoo_args=()):
 
 
 def test_run_suite_runs_each_exclude_group_and_records_the_hash(
-    source_repo, start_runtime, fake_promptfoo, tmp_path
+    source_repo, start_runtime, fake_promptfoo, tmp_path, capsys
 ):
     # An edit made while the agents work was not run, so the hash from before it is recorded.
     skill = source_repo.path / ".agents/skills/demo/SKILL.md"
@@ -122,35 +151,61 @@ def test_run_suite_runs_each_exclude_group_and_records_the_hash(
     )
     assert (first / "docs/answer.json").exists()
     assert not (second / "docs/answer.json").exists()
-    assert fake_promptfoo.calls[0].config["defaultTest"]["assert"] == [
-        {"type": "skill-used", "value": "demo"}
-    ]
+    assert "assert" not in fake_promptfoo.calls[0].config["defaultTest"]
     assert (suite.directory / "last-eval-hash.txt").read_text().endswith(f"\n{suite.content_hash}\n")
+    out = capsys.readouterr().out
+    assert "  Plan: 2 cases x 1 columns (main) x 1 repeats = 2 agent sessions, in 2 promptfoo runs\n" in out
+    assert "RESULTS (runs that passed / runs)" in out
 
 
 @pytest.mark.parametrize(
-    ("returncode", "error", "args"),
+    ("returncode", "results", "argv", "message"),
     [
-        pytest.param(1, None, (), id="promptfoo-failed"),
-        pytest.param(0, "rate limited", (), id="provider-error"),
-        pytest.param(0, None, ("--filter-first-n", "1"), id="subset"),
+        pytest.param(1, 1, ("--update-hash",), "promptfoo exited with code 1", id="promptfoo-failed"),
+        pytest.param(0, "error", ("--update-hash",), "1 of 2 planned answers arrived", id="provider-error"),
+        pytest.param(0, 0, ("--update-hash",), "1 of 2 planned answers arrived", id="missing-answer"),
+        pytest.param(0, 2, ("--update-hash",), "3 of 2 planned answers arrived", id="extra-answer"),
+        pytest.param(0, 1, (), None, id="trial-run"),
     ],
 )
 def test_run_suite_records_no_hash_for_an_incomplete_run(
-    source_repo, start_runtime, fake_promptfoo, tmp_path, returncode, error, args
+    source_repo, start_runtime, fake_promptfoo, tmp_path, capsys, returncode, results, argv, message
 ):
     fake_promptfoo.outcome.returncode = returncode
-    fake_promptfoo.outcome.error = error
+    # Only the second run is affected, so the first one answers in full.
+    fake_promptfoo.outcome.second_run = results
 
-    suite, _ = run_demo_suite(source_repo, start_runtime, tmp_path, args)
+    suite, _ = run_demo_suite(source_repo, start_runtime, tmp_path, argv)
 
     assert not (suite.directory / "last-eval-hash.txt").exists()
+    out = capsys.readouterr().out
+    assert "Recorded eval run" not in out
+    if message:
+        assert message in out
 
 
-def test_run_eval_refuses_a_full_run_of_a_skill_suite(monkeypatch, source_repo):
-    monkeypatch.setattr(sys, "argv", ["eval.py"])
+def test_run_eval_asks_a_full_run_of_a_skill_suite_without_the_skill_in_the_baseline(
+    monkeypatch, source_repo, fake_promptfoo, tmp_path, capsys
+):
+    for name in ("AGENT_RUNTIME", "MODEL", "EVAL_REPEAT", "SKILL_NAME", "SKILL_EVAL_CLAUDE_TOKEN_FILE"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("EVAL_FULL", "1")
     monkeypatch.setenv("SUITE", "demo")
+    monkeypatch.setattr(sys, "argv", ["eval.py"])
+    monkeypatch.setattr(repo, "BUILD_DIR", tmp_path / "build")
+    monkeypatch.setattr(skill_eval, "PROMPTFOO_STATE_DIR", source_repo.path / ".build/promptfoo")
+    (tmp_path / "node_modules").mkdir()
+    monkeypatch.setattr(skill_eval, "find_sdk_modules", lambda runtime: tmp_path / "node_modules")
+    has_skill = {}
 
-    with pytest.raises(EvalSetupError, match=r"EVAL_FULL cannot run skill suites \(demo\)"):
-        skill_eval.run_eval()
+    def record_workspaces():
+        for provider in fake_promptfoo.calls[-1].config["providers"]:
+            workspace = Path(provider["config"]["working_dir"])
+            has_skill[provider["label"]] = (workspace / ".agents/skills/demo/SKILL.md").exists()
+
+    fake_promptfoo.outcome.during_run = record_workspaces
+
+    assert skill_eval.main() == 0
+
+    assert has_skill == {"main": True, "baseline": False}
+    assert "Trial run: the hash will not be updated." in capsys.readouterr().out.splitlines()
