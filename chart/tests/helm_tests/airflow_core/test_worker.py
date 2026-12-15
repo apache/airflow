@@ -347,9 +347,13 @@ class TestWorker:
             show_only=["templates/workers/worker-deployment.yaml"],
         )
 
-        rendered_env = jmespath.search("spec.template.spec.containers[0].env", docs[0])
-        for variable in env:
-            assert variable in rendered_env
+        assert (
+            jmespath.search(
+                "spec.template.spec.containers[0].env[?name == 'POD_NAME' || name == 'POD_NAMESPACE']",
+                docs[0],
+            )
+            == env
+        )
 
     def test_should_add_worker_pod_field_refs_with_api_version(self):
         env = [
@@ -368,9 +372,13 @@ class TestWorker:
             show_only=["templates/workers/worker-deployment.yaml"],
         )
 
-        rendered_env = jmespath.search("spec.template.spec.containers[0].env", docs[0])
-        for variable in env:
-            assert variable in rendered_env
+        assert (
+            jmespath.search(
+                "spec.template.spec.containers[0].env[?name == 'POD_NAME' || name == 'POD_NAMESPACE']",
+                docs[0],
+            )
+            == env
+        )
 
     def test_should_add_extraEnvs_to_wait_for_migration_container(self):
         docs = render_chart(

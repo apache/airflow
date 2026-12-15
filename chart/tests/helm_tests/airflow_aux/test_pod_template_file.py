@@ -1269,9 +1269,13 @@ class TestPodTemplateFile:
             chart_dir=self.temp_chart_dir,
         )
 
-        rendered_env = jmespath.search("spec.containers[0].env", docs[0])
-        for variable in env:
-            assert variable in rendered_env
+        assert (
+            jmespath.search(
+                "spec.containers[0].env[?name == 'POD_NAME' || name == 'POD_NAMESPACE']",
+                docs[0],
+            )
+            == env
+        )
 
     def test_should_add_worker_pod_field_refs_with_api_version(self):
         env = [
@@ -1291,9 +1295,13 @@ class TestPodTemplateFile:
             chart_dir=self.temp_chart_dir,
         )
 
-        rendered_env = jmespath.search("spec.containers[0].env", docs[0])
-        for variable in env:
-            assert variable in rendered_env
+        assert (
+            jmespath.search(
+                "spec.containers[0].env[?name == 'POD_NAME' || name == 'POD_NAMESPACE']",
+                docs[0],
+            )
+            == env
+        )
 
     def test_should_set_dumb_init_setsid_for_warm_shutdown(self):
         """Pod-termination signals must reach only the supervisor so a running task can warm-shut-down."""
