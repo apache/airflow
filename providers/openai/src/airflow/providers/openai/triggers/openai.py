@@ -97,67 +97,72 @@ class OpenAIBatchTrigger(BaseTrigger):
         start_monotonic = time.monotonic()
         hook = OpenAIHook(conn_id=self.conn_id)
         try:
-            while (batch := hook.get_batch(self.batch_id)) and BatchStatus.is_in_progress(batch.status):
-                elapsed = time.monotonic() - start_monotonic
-                if elapsed >= timeout:
+            async with await hook.aget_conn() as client:
+                while (batch := await client.batches.retrieve(self.batch_id)) and BatchStatus.is_in_progress(
+                    batch.status
+                ):
+                    elapsed = time.monotonic() - start_monotonic
+                    if elapsed >= timeout:
+                        yield TriggerEvent(
+                            {
+                                "status": "error",
+                                "termination_reason": TerminationReason.TIMEOUT,
+                                "message": (
+                                    f"Batch {self.batch_id} has not reached a terminal status after "
+                                    f"{elapsed:.0f} seconds."
+                                ),
+                                "batch_id": self.batch_id,
+                            }
+                        )
+                        return
+                    await asyncio.sleep(self.poll_interval)
+                if batch.status == BatchStatus.COMPLETED:
+                    yield TriggerEvent(
+                        {
+                            "status": "success",
+                            "termination_reason": TerminationReason.COMPLETED,
+                            "message": f"Batch {self.batch_id} has completed successfully.",
+                            "batch_id": self.batch_id,
+                        }
+                    )
+                elif batch.status in {BatchStatus.CANCELLED, BatchStatus.CANCELLING}:
+                    yield TriggerEvent(
+                        {
+                            "status": "cancelled",
+                            "termination_reason": TerminationReason.CANCELLED,
+                            "message": f"Batch {self.batch_id} has been cancelled.",
+                            "batch_id": self.batch_id,
+                        }
+                    )
+                elif batch.status == BatchStatus.FAILED:
                     yield TriggerEvent(
                         {
                             "status": "error",
-                            "termination_reason": TerminationReason.TIMEOUT,
+                            "termination_reason": TerminationReason.FAILED,
+                            "message": f"Batch failed:\n{self.batch_id}",
+                            "batch_id": self.batch_id,
+                        }
+                    )
+                elif batch.status == BatchStatus.EXPIRED:
+                    yield TriggerEvent(
+                        {
+                            "status": "error",
+                            "termination_reason": TerminationReason.EXPIRED,
                             "message": (
-                                f"Batch {self.batch_id} has not reached a terminal status after "
-                                f"{elapsed:.0f} seconds."
+                                f"Batch couldn't be completed within its completion window:\n{self.batch_id}"
                             ),
                             "batch_id": self.batch_id,
                         }
                     )
-                    return
-                await asyncio.sleep(self.poll_interval)
-            if batch.status == BatchStatus.COMPLETED:
-                yield TriggerEvent(
-                    {
-                        "status": "success",
-                        "termination_reason": TerminationReason.COMPLETED,
-                        "message": f"Batch {self.batch_id} has completed successfully.",
-                        "batch_id": self.batch_id,
-                    }
-                )
-            elif batch.status in {BatchStatus.CANCELLED, BatchStatus.CANCELLING}:
-                yield TriggerEvent(
-                    {
-                        "status": "cancelled",
-                        "termination_reason": TerminationReason.CANCELLED,
-                        "message": f"Batch {self.batch_id} has been cancelled.",
-                        "batch_id": self.batch_id,
-                    }
-                )
-            elif batch.status == BatchStatus.FAILED:
-                yield TriggerEvent(
-                    {
-                        "status": "error",
-                        "termination_reason": TerminationReason.FAILED,
-                        "message": f"Batch failed:\n{self.batch_id}",
-                        "batch_id": self.batch_id,
-                    }
-                )
-            elif batch.status == BatchStatus.EXPIRED:
-                yield TriggerEvent(
-                    {
-                        "status": "error",
-                        "termination_reason": TerminationReason.EXPIRED,
-                        "message": f"Batch couldn't be completed within its completion window:\n{self.batch_id}",
-                        "batch_id": self.batch_id,
-                    }
-                )
-            else:
-                yield TriggerEvent(
-                    {
-                        "status": "error",
-                        "termination_reason": TerminationReason.UNEXPECTED_STATUS,
-                        "message": f"Batch {self.batch_id} has failed.",
-                        "batch_id": self.batch_id,
-                    }
-                )
+                else:
+                    yield TriggerEvent(
+                        {
+                            "status": "error",
+                            "termination_reason": TerminationReason.UNEXPECTED_STATUS,
+                            "message": f"Batch {self.batch_id} has failed.",
+                            "batch_id": self.batch_id,
+                        }
+                    )
         except Exception as e:
             yield TriggerEvent(
                 {

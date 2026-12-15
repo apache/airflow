@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from unittest.mock import call, patch
 
 import pytest
@@ -214,3 +216,73 @@ async def test_run_propagates_cancelled_error():
         with pytest.raises(asyncio.CancelledError):
             async for _ in trigger.run():
                 pass
+
+
+@pytest.mark.asyncio
+async def test_get_status_runs_in_worker_thread():
+    """Verify TeradataHook.run is offloaded off the asyncio event loop thread."""
+    event_loop_thread = threading.get_ident()
+    observed_threads: list[int] = []
+
+    def fake_run(self, *args, **kwargs):
+        observed_threads.append(threading.get_ident())
+        return [Constants.CC_RESUME_DB_STATUS]
+
+    with patch.object(TeradataHook, "run", fake_run):
+        trigger = TeradataComputeClusterSyncTrigger(
+            teradata_conn_id="test_conn_id",
+            compute_profile_name="test_profile",
+            operation_type=Constants.CC_RESUME_OPR,
+            poll_interval=1,
+        )
+        status = await trigger.get_status()
+
+    assert status == Constants.CC_RESUME_DB_STATUS
+    assert observed_threads
+    assert all(tid != event_loop_thread for tid in observed_threads)
+
+
+@pytest.mark.asyncio
+async def test_teradata_trigger_does_not_block_event_loop():
+    """Ensure a slow synchronous Teradata query does not stall concurrent triggerer coroutines."""
+
+    def slow_blocking_run(self, *args, **kwargs):
+        time.sleep(0.5)
+        return [Constants.CC_RESUME_DB_STATUS]
+
+    gaps: list[float] = []
+
+    async def sentinel():
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.05)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    with patch.object(TeradataHook, "run", slow_blocking_run):
+        sentinel_task = asyncio.create_task(sentinel())
+        await asyncio.sleep(0.1)
+
+        trigger = TeradataComputeClusterSyncTrigger(
+            teradata_conn_id="test_conn_id",
+            compute_profile_name="test_profile",
+            operation_type=Constants.CC_RESUME_OPR,
+            poll_interval=0.05,
+        )
+        events = [event async for event in trigger.run()]
+
+        sentinel_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sentinel_task
+
+    assert events == [
+        TriggerEvent(
+            {
+                "status": "success",
+                "message": Constants.CC_OPR_SUCCESS_STATUS_MSG % ("test_profile", Constants.CC_RESUME_OPR),
+            }
+        )
+    ]
+    assert gaps
+    assert max(gaps) < 0.25

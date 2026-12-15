@@ -117,6 +117,19 @@ class TestOpenAIBatchTrigger:
                 end_time=self.LEGACY_END_TIME,
             )
 
+    @staticmethod
+    def _patch_async_client(mock_aget_conn, retrieve_return=None, retrieve_side_effect=None):
+        """Configure ``OpenAIHook.aget_conn`` to return an async context manager mock client."""
+        mock_client = mock.MagicMock()
+        mock_client.batches.retrieve = mock.AsyncMock(
+            return_value=retrieve_return,
+            side_effect=retrieve_side_effect,
+        )
+        mock_client.__aenter__ = mock.AsyncMock(return_value=mock_client)
+        mock_client.__aexit__ = mock.AsyncMock(return_value=None)
+        mock_aget_conn.return_value = mock_client
+        return mock_client
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("mock_batch_status", "mock_status", "mock_termination_reason", "mock_message"),
@@ -138,12 +151,14 @@ class TestOpenAIBatchTrigger:
             ),
         ],
     )
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.aget_conn", new_callable=mock.AsyncMock)
     async def test_openai_batch_for_terminal_status(
-        self, mock_batch, mock_batch_status, mock_status, mock_termination_reason, mock_message
+        self, mock_aget_conn, mock_batch_status, mock_status, mock_termination_reason, mock_message
     ):
         """Assert that run trigger messages in case of job finished"""
-        mock_batch.return_value = self.mock_get_batch(mock_batch_status)
+        mock_client = self._patch_async_client(
+            mock_aget_conn, retrieve_return=self.mock_get_batch(mock_batch_status)
+        )
         trigger = OpenAIBatchTrigger(
             conn_id=self.CONN_ID,
             batch_id=self.BATCH_ID,
@@ -159,6 +174,7 @@ class TestOpenAIBatchTrigger:
         task = asyncio.create_task(trigger.run().__anext__())
         await asyncio.sleep(0.5)
         assert TriggerEvent(expected_result) == task.result()
+        mock_client.batches.retrieve.assert_awaited_once_with(self.BATCH_ID)
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
@@ -170,9 +186,9 @@ class TestOpenAIBatchTrigger:
             (str(BatchStatus.VALIDATING)),
         ],
     )
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.aget_conn", new_callable=mock.AsyncMock)
     @mock.patch("airflow.providers.openai.triggers.openai.time.monotonic")
-    async def test_openai_batch_for_timeout(self, mock_monotonic, mock_batch, mock_batch_status):
+    async def test_openai_batch_for_timeout(self, mock_monotonic, mock_aget_conn, mock_batch_status):
         """Trigger reports a timeout error once the monotonic elapsed time exceeds ``timeout``.
 
         ``time.monotonic`` is patched with an ever-increasing counter rather than a
@@ -183,7 +199,7 @@ class TestOpenAIBatchTrigger:
         which exceeds the 10s timeout.
         """
         mock_monotonic.side_effect = itertools.count(start=0.0, step=100.0).__next__
-        mock_batch.return_value = self.mock_get_batch(mock_batch_status)
+        self._patch_async_client(mock_aget_conn, retrieve_return=self.mock_get_batch(mock_batch_status))
         trigger = OpenAIBatchTrigger(
             conn_id=self.CONN_ID,
             batch_id=self.BATCH_ID,
@@ -199,10 +215,10 @@ class TestOpenAIBatchTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.aget_conn", new_callable=mock.AsyncMock)
     @mock.patch("airflow.providers.openai.triggers.openai.time.monotonic")
     @mock.patch("airflow.providers.openai.triggers.openai.time.time")
-    async def test_timeout_uses_monotonic_not_wall_clock(self, mock_wall, mock_monotonic, mock_batch):
+    async def test_timeout_uses_monotonic_not_wall_clock(self, mock_wall, mock_monotonic, mock_aget_conn):
         """Regression: the polling timeout is decided by the monotonic clock only.
 
         The pre-fix trigger compared ``self.end_time`` against ``time.time()`` inside
@@ -213,7 +229,9 @@ class TestOpenAIBatchTrigger:
         event-loop reason as ``test_openai_batch_for_timeout``.
         """
         mock_monotonic.side_effect = itertools.count(start=0.0, step=100.0).__next__
-        mock_batch.return_value = self.mock_get_batch(str(BatchStatus.IN_PROGRESS))
+        self._patch_async_client(
+            mock_aget_conn, retrieve_return=self.mock_get_batch(str(BatchStatus.IN_PROGRESS))
+        )
         trigger = OpenAIBatchTrigger(
             conn_id=self.CONN_ID,
             batch_id=self.BATCH_ID,
@@ -228,10 +246,12 @@ class TestOpenAIBatchTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
-    async def test_openai_batch_yields_single_terminal_event(self, mock_batch):
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.aget_conn", new_callable=mock.AsyncMock)
+    async def test_openai_batch_yields_single_terminal_event(self, mock_aget_conn):
         """A terminal batch must produce exactly one event, not a success followed by an error."""
-        mock_batch.return_value = self.mock_get_batch(str(BatchStatus.COMPLETED))
+        mock_client = self._patch_async_client(
+            mock_aget_conn, retrieve_return=self.mock_get_batch(str(BatchStatus.COMPLETED))
+        )
         trigger = OpenAIBatchTrigger(
             conn_id=self.CONN_ID,
             batch_id=self.BATCH_ID,
@@ -249,12 +269,13 @@ class TestOpenAIBatchTrigger:
                 }
             )
         ]
+        mock_client.__aexit__.assert_awaited_once()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
-    async def test_openai_batch_for_unexpected_error(self, mock_batch):
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.aget_conn", new_callable=mock.AsyncMock)
+    async def test_openai_batch_for_unexpected_error(self, mock_aget_conn):
         """Assert that run trigger messages in case of unexpected error"""
-        mock_batch.return_value = 1.0  # FORCE FAILURE TO TEST EXCEPTION
+        self._patch_async_client(mock_aget_conn, retrieve_return=1.0)  # FORCE FAILURE TO TEST EXCEPTION
         trigger = OpenAIBatchTrigger(
             conn_id=self.CONN_ID,
             batch_id=self.BATCH_ID,
@@ -273,11 +294,12 @@ class TestOpenAIBatchTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
-    async def test_openai_batch_for_unexpected_status(self, mock_batch):
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.aget_conn", new_callable=mock.AsyncMock)
+    async def test_openai_batch_for_unexpected_status(self, mock_aget_conn):
         """A batch status outside the known terminal set falls into the `unexpected_status` branch."""
-        mock_batch.return_value = self.mock_get_batch("validating")
-        mock_batch.return_value.status = "some_future_status"
+        bad_batch = self.mock_get_batch("validating")
+        bad_batch.status = "some_future_status"
+        self._patch_async_client(mock_aget_conn, retrieve_return=bad_batch)
         trigger = OpenAIBatchTrigger(
             conn_id=self.CONN_ID,
             batch_id=self.BATCH_ID,
@@ -294,3 +316,46 @@ class TestOpenAIBatchTrigger:
         await asyncio.sleep(0.1)
         assert TriggerEvent(expected_result) == task.result()
         asyncio.get_event_loop().stop()
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
+    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.aget_conn", new_callable=mock.AsyncMock)
+    async def test_openai_batch_does_not_block_event_loop(self, mock_aget_conn, mock_sync_get_batch):
+        """Ensure slow OpenAI batch status retrieval does not stall concurrent triggerer coroutines."""
+        mock_sync_get_batch.side_effect = AssertionError("Synchronous get_batch must not be called")
+
+        async def slow_retrieve(batch_id: str) -> Batch:
+            await asyncio.sleep(0.5)
+            return self.mock_get_batch(str(BatchStatus.COMPLETED))
+
+        self._patch_async_client(mock_aget_conn, retrieve_side_effect=slow_retrieve)
+
+        gaps: list[float] = []
+
+        async def sentinel():
+            last = time.monotonic()
+            while True:
+                await asyncio.sleep(0.05)
+                now = time.monotonic()
+                gaps.append(now - last)
+                last = now
+
+        sentinel_task = asyncio.create_task(sentinel())
+        await asyncio.sleep(0.1)
+
+        trigger = OpenAIBatchTrigger(
+            conn_id=self.CONN_ID,
+            batch_id=self.BATCH_ID,
+            poll_interval=0.05,
+            timeout=self.TIMEOUT,
+        )
+        events = [event async for event in trigger.run()]
+
+        sentinel_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sentinel_task
+
+        assert len(events) == 1
+        assert events[0].payload["status"] == "success"
+        assert gaps
+        assert max(gaps) < 0.25
