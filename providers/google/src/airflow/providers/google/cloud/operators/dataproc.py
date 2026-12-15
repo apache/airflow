@@ -2664,10 +2664,10 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
         return self._batch.state.name
 
     def is_job_active(self, status: str) -> bool:
-        return status in (Batch.State.PENDING.name, Batch.State.RUNNING.name)
+        return status in ("PENDING", "RUNNING")
 
     def is_job_succeeded(self, status: str) -> bool:
-        return status == Batch.State.SUCCEEDED.name
+        return status == "SUCCEEDED"
 
     def poll_until_complete(self, external_id: Any, context: Context) -> None:
         batch_id = external_id
