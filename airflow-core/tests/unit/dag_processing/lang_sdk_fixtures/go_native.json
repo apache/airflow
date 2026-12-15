@@ -2684,6 +2684,251 @@
       "timezone": "UTC"
     }
   },
+  "conformance_retry_policy": {
+    "__version": 3,
+    "dag": {
+      "allowed_run_types": null,
+      "dag_dependencies": [],
+      "dag_id": "conformance_retry_policy",
+      "deadline": null,
+      "edge_info": {},
+      "fileloc": "/bundles/app/etl",
+      "params": [],
+      "relative_fileloc": "etl",
+      "task_group": {
+        "_group_id": null,
+        "children": {
+          "with_policy": [
+            "operator",
+            "with_policy"
+          ],
+          "without_policy": [
+            "operator",
+            "without_policy"
+          ]
+        },
+        "downstream_group_ids": [],
+        "downstream_task_ids": [],
+        "group_display_name": "",
+        "prefix_group_id": true,
+        "tooltip": "",
+        "ui_color": "CornflowerBlue",
+        "ui_fgcolor": "#000",
+        "upstream_group_ids": [],
+        "upstream_task_ids": []
+      },
+      "tasks": [
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "downstream_task_ids": [
+              "without_policy"
+            ],
+            "is_stub": true,
+            "language": "go",
+            "retries": 2,
+            "task_id": "with_policy",
+            "task_type": "GoOperator",
+            "template_fields": []
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_arg_bindings": [
+              {
+                "kind": "xcom",
+                "name": "arg0",
+                "task_id": "with_policy"
+              }
+            ],
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "is_stub": true,
+            "language": "go",
+            "task_id": "without_policy",
+            "task_type": "GoOperator",
+            "template_fields": []
+          }
+        }
+      ],
+      "timetable": {
+        "__type": "airflow.timetables.simple.OnceTimetable",
+        "__var": {}
+      },
+      "timezone": "UTC"
+    }
+  },
+  "conformance_retry_policy_dag_level": {
+    "__version": 3,
+    "dag": {
+      "allowed_run_types": null,
+      "dag_dependencies": [],
+      "dag_id": "conformance_retry_policy_dag_level",
+      "deadline": null,
+      "edge_info": {},
+      "fileloc": "/bundles/app/etl",
+      "params": [],
+      "relative_fileloc": "etl",
+      "task_group": {
+        "_group_id": null,
+        "children": {
+          "inherits": [
+            "operator",
+            "inherits"
+          ],
+          "opts_out": [
+            "operator",
+            "opts_out"
+          ]
+        },
+        "downstream_group_ids": [],
+        "downstream_task_ids": [],
+        "group_display_name": "",
+        "prefix_group_id": true,
+        "tooltip": "",
+        "ui_color": "CornflowerBlue",
+        "ui_fgcolor": "#000",
+        "upstream_group_ids": [],
+        "upstream_task_ids": []
+      },
+      "tasks": [
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "downstream_task_ids": [
+              "opts_out"
+            ],
+            "is_stub": true,
+            "language": "go",
+            "task_id": "inherits",
+            "task_type": "GoOperator",
+            "template_fields": []
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_arg_bindings": [
+              {
+                "kind": "xcom",
+                "name": "arg0",
+                "task_id": "inherits"
+              }
+            ],
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "is_stub": true,
+            "language": "go",
+            "task_id": "opts_out",
+            "task_type": "GoOperator",
+            "template_fields": []
+          }
+        }
+      ],
+      "timetable": {
+        "__type": "airflow.timetables.simple.NullTimetable",
+        "__var": {}
+      },
+      "timezone": "UTC"
+    }
+  },
+  "conformance_retry_policy_loop_gate": {
+    "__version": 3,
+    "dag": {
+      "allowed_run_types": null,
+      "dag_dependencies": [],
+      "dag_id": "conformance_retry_policy_loop_gate",
+      "deadline": null,
+      "edge_info": {},
+      "fileloc": "/bundles/app/etl",
+      "params": [],
+      "relative_fileloc": "etl",
+      "task_group": {
+        "_group_id": null,
+        "children": {
+          "refine": [
+            "taskgroup",
+            {
+              "_group_id": "refine",
+              "children": {
+                "refine.accurate_enough": [
+                  "operator",
+                  "refine.accurate_enough"
+                ],
+                "refine.improve": [
+                  "operator",
+                  "refine.improve"
+                ]
+              },
+              "downstream_group_ids": [],
+              "downstream_task_ids": [],
+              "group_display_name": "",
+              "loop": {
+                "gate_task_id": "refine.accurate_enough",
+                "has_until": true,
+                "max_iterations": 3,
+                "terminal_task_id": "refine.improve"
+              },
+              "prefix_group_id": true,
+              "tooltip": "",
+              "ui_color": "CornflowerBlue",
+              "ui_fgcolor": "#000",
+              "upstream_group_ids": [],
+              "upstream_task_ids": []
+            }
+          ]
+        },
+        "downstream_group_ids": [],
+        "downstream_task_ids": [],
+        "group_display_name": "",
+        "prefix_group_id": true,
+        "tooltip": "",
+        "ui_color": "CornflowerBlue",
+        "ui_fgcolor": "#000",
+        "upstream_group_ids": [],
+        "upstream_task_ids": []
+      },
+      "tasks": [
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "downstream_task_ids": [
+              "refine.accurate_enough"
+            ],
+            "is_stub": true,
+            "language": "go",
+            "task_id": "refine.improve",
+            "task_type": "GoOperator",
+            "template_fields": []
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "is_stub": true,
+            "language": "go",
+            "task_id": "refine.accurate_enough",
+            "task_type": "LoopGateOperator",
+            "template_fields": []
+          }
+        }
+      ],
+      "timetable": {
+        "__type": "airflow.timetables.simple.NullTimetable",
+        "__var": {}
+      },
+      "timezone": "UTC"
+    }
+  },
   "conformance_setup_teardown": {
     "__version": 3,
     "dag": {

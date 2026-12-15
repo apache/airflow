@@ -79,11 +79,18 @@ FEATURES = frozenset(
         "setup_teardown",
         "derived_gate_names",
         "params",
+        "retry_policy",
     }
 )
 
-# Name the file a Dag was declared in: Python's own Dag file, or the SDK's bundle.
-DAG_KEYS_NOT_COMPARED = frozenset({"fileloc", "relative_fileloc", "_processor_dags_folder"})
+DAG_KEYS_NOT_COMPARED = frozenset(
+    {
+        # Name the file a Dag was declared in: Python's own Dag file, or the SDK's bundle.
+        "fileloc",
+        "relative_fileloc",
+        "_processor_dags_folder",
+    }
+)
 
 # Core finds a loop's gate by this task type, whatever language runs it (ADR-0017 decision 2).
 LOOP_GATE_TASK_TYPE = "LoopGateOperator"
@@ -97,10 +104,8 @@ TASK_KEYS_NOT_COMPARED = frozenset(
         "_task_module",
         # The SDK's marker for a task in its language, which Python has no equivalent for.
         "language",
-        # Python bookkeeping for mapped tasks and retry policies, neither of which a language SDK's
-        # Dag can declare.
+        # Python bookkeeping for mapped tasks, which a language SDK's Dag cannot declare.
         "_needs_expansion",
-        "has_retry_policy",
         # The stub contract every language SDK task carries, which the Python operator built here
         # has no counterpart for. Loading the SDK's output through Airflow checks them.
         "is_stub",
@@ -172,10 +177,18 @@ def run(command: list[str], env: dict[str, str] | None = None) -> None:
         raise SystemExit(f"`{' '.join(command)}` failed")
 
 
+# Fields the Dag schema gives no default, so that Python writes ``has_retry_policy`` on every task, but
+# that an SDK may leave out at this value: it writes the flag only on a task that has a policy.
+SDK_TASK_DEFAULTS: dict[str, Any] = {"has_retry_policy": False}
+
+
 def get_task_defaults() -> dict[str, Any]:
-    """Map each task field the Dag schema gives a default to that default."""
+    """Map each task field the Dag schema gives a default to that default, plus SDK_TASK_DEFAULTS."""
     fields = json.loads(SCHEMA.read_text())["definitions"]["operator"]["properties"]
-    return {key: field["default"] for key, field in fields.items() if field.get("default") is not None}
+    schema_defaults = {
+        key: field["default"] for key, field in fields.items() if field.get("default") is not None
+    }
+    return {**schema_defaults, **SDK_TASK_DEFAULTS}
 
 
 def normalize_numbers(value: Any) -> Any:
@@ -243,8 +256,25 @@ def compare_fields(
     return problems
 
 
+def without_dag_retry_policy_flag(dag: dict[str, Any]) -> dict[str, Any]:
+    """
+    Drop the ``has_retry_policy`` flag Python writes in ``default_args`` for a Dag-level retry policy.
+
+    An SDK writes the flag on each task that has the policy instead, which compare_dag checks.
+    """
+    default_args = dag.get("default_args")
+    if not isinstance(default_args, dict) or "has_retry_policy" not in default_args.get("__var", {}):
+        return dag
+    rest = {key: value for key, value in default_args["__var"].items() if key != "has_retry_policy"}
+    if rest:
+        return {**dag, "default_args": {**default_args, "__var": rest}}
+    return {key: value for key, value in dag.items() if key != "default_args"}
+
+
 def compare_dag(python: dict[str, Any], sdk: dict[str, Any], defaults: dict[str, Any]) -> list[str]:
-    problems = compare_fields(python, sdk, DAG_KEYS_NOT_COMPARED | {"tasks"}, {})
+    problems = compare_fields(
+        without_dag_retry_policy_flag(python), sdk, DAG_KEYS_NOT_COMPARED | {"tasks"}, {}
+    )
     python_ids = [task["__var"]["task_id"] for task in python["tasks"]]
     sdk_ids = [task["__var"]["task_id"] for task in sdk["tasks"]]
     if sdk_ids != python_ids:
