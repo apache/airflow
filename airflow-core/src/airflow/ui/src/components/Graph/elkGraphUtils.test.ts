@@ -385,17 +385,24 @@ describe("generateElkGraph — asset watchers", () => {
 });
 
 describe("generateElkGraph — layout options", () => {
-  it("keeps ELK's default node placement so nodes are not squeezed toward one line", () => {
-    const root = generateElkGraph({
-      direction: "RIGHT",
-      edges: [buildEdge("t1", "t2")],
-      font: "12px sans-serif",
-      nodes: [buildNode({ id: "t1", label: "t1" }), buildNode({ id: "t2", label: "t2" })],
-      openGroupIds: [],
-    });
+  it.each(["RIGHT", "LEFT", "DOWN", "UP"] as const)(
+    "balances node placement for direction %s",
+    (direction) => {
+      const root = generateElkGraph({
+        direction,
+        edges: [buildEdge("t1", "t2")],
+        font: "12px sans-serif",
+        nodes: [buildNode({ id: "t1", label: "t1" }), buildNode({ id: "t2", label: "t2" })],
+        openGroupIds: [],
+      });
 
-    expect(root.layoutOptions).not.toHaveProperty("elk.layered.nodePlacement.strategy");
-  });
+      expect(root.layoutOptions).toMatchObject({
+        "elk.direction": direction,
+        "elk.layered.nodePlacement.bk.fixedAlignment": "BALANCED",
+        "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
+      });
+    },
+  );
 });
 
 describe("generateElkGraph — expanded mapped task", () => {
