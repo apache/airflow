@@ -43,10 +43,12 @@ loop. This ADR records the Java spelling on both surfaces of [ADR-0002](0002-nat
 4. **`BaseSensor<R>` is `BaseSensorOperator`.** It implements `Operator<R>` from Java ADR-0012. Its `execute` is
    the poke loop and is final, so the author writes only `poke`. On the interface surface, a class extends
    `BaseSensor` and overrides `settings()` to change a default.
-5. **`dag.sensor(id, Class)` and `bundle.registerSensor(dagId, taskId, Class)` add an interface-style sensor**, as
-   `dag.task` and `bundle.register` add a `Task`. A sensor is not a `Task`, because the two `execute` methods differ
-   only in their return type (Java ADR-0012). The runtime runs the sensor as an operator, so the poke value becomes
-   `return_value`.
+5. **`dag.task(id, Class)` and `bundle.register(dagId, taskId, Class)` also take an interface-style sensor.** A
+   sensor is not a `Task`, because the two `execute` methods differ only in their return type (Java ADR-0012). Java
+   cannot add an overload for it either, because `Class<? extends Task>` and `Class<? extends BaseSensor<?>>` have the
+   same erasure. So both methods, and `TaskGroupRef.task`, take a `Class<? extends TaskDefinition>`, a new marker
+   interface that `Task` extends and `BaseSensor` implements. The runtime runs the sensor as an operator, so the poke
+   value becomes `return_value`.
 6. **A provider sensor is a `@ProviderOperator` class that extends `BaseSensor`.** The spec generator marks it a
    sensor and writes its Dag-side binding, as for any provider operator.
 7. **Settings are Python's sensor arguments.** Durations are ISO-8601 strings in the annotations, as `retryDelay`
@@ -58,7 +60,7 @@ loop. This ADR records the Java spelling on both surfaces of [ADR-0002](0002-nat
 package org.apache.airflow.sdk.provider;
 
 /** BaseSensorOperator: an Operator whose execute runs the poke loop. */
-public abstract class BaseSensor<R> implements Operator<R> {
+public abstract class BaseSensor<R> implements Operator<R>, TaskDefinition {
   /** What the author writes in place of execute. */
   public abstract PokeResult<R> poke(Context context, Client client) throws Exception;
 
@@ -74,14 +76,21 @@ public abstract class BaseSensor<R> implements Operator<R> {
 ```java
 package org.apache.airflow.sdk;
 
+/** A class that dag.task and bundle.register take: a Task or a BaseSensor. */
+public interface TaskDefinition {}
+
+/** Existing; now extends TaskDefinition. */
+public interface Task extends TaskDefinition {
+  void execute(Context context, Client client) throws Exception;
+}
+
+/** Widened from Class<? extends Task>; TaskGroupRef.task changes the same way. */
 public final class DagDef {
-  /** Adds an interface-style sensor, as task(id, Class) adds a Task. */
-  public <R> TaskRef<R> sensor(String id, Class<? extends BaseSensor<R>> definition);
+  public <T> TaskRef<T> task(String id, Class<? extends TaskDefinition> definition);
 }
 
 public final class Bundle {
-  /** Registers a stub sensor, as register(dagId, taskId, Class) registers a Task. */
-  public Bundle registerSensor(String dagId, String taskId, Class<? extends BaseSensor<?>> definition);
+  public Bundle register(String dagId, String taskId, Class<? extends TaskDefinition> definition);
 }
 ```
 
@@ -213,12 +222,12 @@ public class InterfaceReports {
 
   public static DagDef build() {
     var dag = new DagDef("reports").config("schedule", "@daily");
-    dag.sensor("wait_for_report_file", WaitForReport.class).config("retries", 1);
+    dag.task("wait_for_report_file", WaitForReport.class).config("retries", 1);
     return dag;
   }
 
   public static void registerHandlers(Bundle bundle) {
-    bundle.registerSensor("reports", "wait_for_report_file", WaitForReport.class);
+    bundle.register("reports", "wait_for_report_file", WaitForReport.class);
   }
 }
 ```
