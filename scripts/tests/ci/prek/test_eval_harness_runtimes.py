@@ -23,54 +23,6 @@ from eval_harness.exceptions import EvalSetupError
 RUNTIME_NAMES = ["claude", "codex"]
 
 
-@pytest.mark.parametrize(
-    ("configured", "expected"),
-    [
-        pytest.param(None, "claude", id="default"),
-        pytest.param("Claude", "claude", id="case-insensitive"),
-        pytest.param("codex", "codex", id="codex"),
-    ],
-)
-def test_get_runtime(monkeypatch, configured, expected):
-    if configured is None:
-        monkeypatch.delenv("AGENT_RUNTIME", raising=False)
-    else:
-        monkeypatch.setenv("AGENT_RUNTIME", configured)
-
-    assert runtimes.get_runtime() == expected
-
-
-def test_get_runtime_rejects_unknown_runtime(monkeypatch):
-    monkeypatch.setenv("AGENT_RUNTIME", "unknown")
-
-    with pytest.raises(EvalSetupError, match="claude, codex"):
-        runtimes.get_runtime()
-
-
-def test_output_schema_requires_every_property():
-    schema = runtimes.OUTPUT_FORMAT["schema"]
-
-    assert set(schema["required"]) == set(schema["properties"])
-
-
-@pytest.fixture
-def start_runtime(monkeypatch, tmp_path):
-    """Start runtimes with their throwaway folders under tmp_path, stopping them afterwards."""
-    monkeypatch.setattr(repo, "BUILD_DIR", tmp_path / "build")
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "user-codex"))
-    started = []
-
-    def start(name):
-        runtime = runtimes.RUNTIMES[name]()
-        started.append(runtime)
-        runtime.start(tmp_path / "node_modules")
-        return runtime
-
-    yield start
-    for runtime in started:
-        runtime.stop()
-
-
 @pytest.mark.parametrize("name", RUNTIME_NAMES)
 def test_runtime_folder_lives_under_build_until_stop(start_runtime, name):
     runtime = start_runtime(name)
@@ -83,17 +35,19 @@ def test_runtime_folder_lives_under_build_until_stop(start_runtime, name):
 
 
 @pytest.mark.parametrize("name", RUNTIME_NAMES)
-def test_runtime_refuses_providers_before_start(tmp_path, name):
+def test_runtime_refuses_providers_before_start(tmp_path, name, make_suite):
     runtime = runtimes.RUNTIMES[name]()
 
     with pytest.raises(RuntimeError, match="start must run before providers are built"):
-        runtime.build_provider("main", tmp_path, None)
+        runtime.build_provider("main", tmp_path, make_suite(), None)
 
 
-def test_codex_provider_replaces_both_homes(start_runtime, tmp_path):
+def test_codex_provider_replaces_both_homes(start_runtime, tmp_path, make_suite):
     runtime = start_runtime("codex")
 
-    provider = runtime.build_provider("working", tmp_path / "workspace", "gpt-test", "demo")
+    suite = make_suite("demo", skill="demo")
+
+    provider = runtime.build_provider("working", tmp_path / "workspace", suite, "gpt-test")
 
     assert provider == {
         "id": "openai:codex-sdk",
@@ -105,7 +59,7 @@ def test_codex_provider_replaces_both_homes(start_runtime, tmp_path):
             "enable_streaming": True,
             "model": "gpt-test",
             "network_access_enabled": False,
-            "output_schema": runtimes.OUTPUT_FORMAT["schema"],
+            "output_schema": suite.output_schema,
             "skip_git_repo_check": True,
             "web_search_mode": "disabled",
             "working_dir": str(tmp_path / "workspace"),
@@ -116,8 +70,10 @@ def test_codex_provider_replaces_both_homes(start_runtime, tmp_path):
     assert (runtime.root / "codex-home" / "config.toml").is_file()
 
 
-def test_codex_provider_uses_runtime_default_model(start_runtime, tmp_path):
-    config = start_runtime("codex").build_provider("main", tmp_path / "workspace", None)["config"]
+def test_codex_provider_uses_runtime_default_model(start_runtime, tmp_path, make_suite):
+    config = start_runtime("codex").build_provider("main", tmp_path / "workspace", make_suite(), None)[
+        "config"
+    ]
 
     assert "model" not in config
     assert "enable_streaming" not in config
@@ -156,9 +112,13 @@ def test_prepare_codex_home_limits_reads_to_the_workspace(tmp_path):
     assert filesystem[str(tmp_path / "node_modules" / "@openai")] == "read"
 
 
-@pytest.mark.parametrize(("skill_name", "skills"), [(None, None), ("demo", ["demo"])])
-def test_claude_provider_reads_only_inside_the_workspace(start_runtime, tmp_path, skill_name, skills):
-    config = start_runtime("claude").build_provider("main", tmp_path, None, skill_name)["config"]
+@pytest.mark.parametrize("skill", [None, "demo"], ids=["agents-md", "skill"])
+def test_claude_provider_reads_only_inside_the_workspace_and_offers_every_skill(
+    start_runtime, tmp_path, skill, make_suite
+):
+    suite = make_suite(skill=skill)
+
+    config = start_runtime("claude").build_provider("main", tmp_path, suite, None)["config"]
 
     assert config["custom_allowed_tools"] == []
     assert {"Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"} <= set(
@@ -166,15 +126,18 @@ def test_claude_provider_reads_only_inside_the_workspace(start_runtime, tmp_path
     )
     assert config["setting_sources"] == ["project"]
     assert config["working_dir"] == str(tmp_path)
-    assert config.get("skills") == skills
+    assert "skills" not in config
+    assert config["output_format"] == {"type": "json_schema", "schema": suite.output_schema}
 
 
-def test_claude_provider_replaces_the_config_folder_and_keeps_the_login(monkeypatch, start_runtime, tmp_path):
+def test_claude_provider_replaces_the_config_folder_and_keeps_the_login(
+    monkeypatch, start_runtime, tmp_path, make_suite
+):
     monkeypatch.delenv("CLAUDE_SECURESTORAGE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "user-claude"))
     runtime = start_runtime("claude")
 
-    config = runtime.build_provider("main", tmp_path / "workspace", None)["config"]
+    config = runtime.build_provider("main", tmp_path / "workspace", make_suite(), None)["config"]
 
     config_dir = runtime.root / "claude-config"
     assert list(config_dir.iterdir()) == []
@@ -223,12 +186,14 @@ def test_read_claude_token_env(monkeypatch, tmp_path, runtime, token_file_conten
     assert runtimes.read_claude_token_env(runtime) == expected
 
 
-@pytest.mark.parametrize("token_file_content", [None, "  \n"], ids=["missing", "empty"])
-def test_read_claude_token_env_rejects_unusable_file(monkeypatch, tmp_path, token_file_content):
+@pytest.mark.parametrize(
+    ("token_file_content", "match"), [(None, "cannot read"), ("  \n", "is empty")], ids=["missing", "empty"]
+)
+def test_read_claude_token_env_rejects_unusable_file(monkeypatch, tmp_path, token_file_content, match):
     token_file = tmp_path / "token"
     if token_file_content is not None:
         token_file.write_text(token_file_content)
     monkeypatch.setenv("SKILL_EVAL_CLAUDE_TOKEN_FILE", str(token_file))
 
-    with pytest.raises(EvalSetupError, match="SKILL_EVAL_CLAUDE_TOKEN_FILE"):
+    with pytest.raises(EvalSetupError, match=match):
         runtimes.read_claude_token_env("claude")

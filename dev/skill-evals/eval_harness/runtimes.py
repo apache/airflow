@@ -14,7 +14,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""The agent runtimes the eval can use, and the promptfoo provider each one gets."""
+"""The agent runtimes, Claude and Codex: the promptfoo provider each one gets, apart from the user's setup."""
 
 from __future__ import annotations
 
@@ -25,31 +25,18 @@ import tempfile
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from eval_harness import repo
 from eval_harness.exceptions import EvalSetupError
 
-# Codex prefix-truncates project docs past project_doc_max_bytes, and the 32,768-byte
-# default is already smaller than AGENTS.md — guidance appended at the end would be
-# invisible to every arm while the eval still recorded a hash as proof it ran.
-CODEX_PROJECT_DOC_MAX_BYTES = 1_048_576
+if TYPE_CHECKING:
+    from eval_harness.suites import Suite
 
-OUTPUT_FORMAT = {
-    "type": "json_schema",
-    "schema": {
-        "type": "object",
-        "required": ["should_create", "type", "rationale"],
-        "additionalProperties": False,
-        "properties": {
-            "should_create": {"type": "boolean"},
-            "type": {
-                "type": "string",
-                "enum": ["bugfix", "feature", "improvement", "doc", "misc", "significant"],
-            },
-            "rationale": {"type": "string"},
-        },
-    },
-}
+# Codex prefix-truncates project docs past project_doc_max_bytes, and the 32,768-byte
+# default is already smaller than AGENTS.md. Rules at the end would then reach no
+# workspace, while the eval still recorded a hash for the run.
+CODEX_PROJECT_DOC_MAX_BYTES = 1_048_576
 
 
 class Runtime(ABC):
@@ -90,14 +77,7 @@ class Runtime(ABC):
     def prepare_config(self, root: Path, sdk_modules: Path) -> None: ...
 
     @abstractmethod
-    def build_provider(
-        self,
-        label: str,
-        working_dir: Path,
-        model: str | None,
-        skill_name: str | None = None,
-        output_format: dict = OUTPUT_FORMAT,
-    ) -> dict: ...
+    def build_provider(self, label: str, workspace: Path, suite: Suite, model: str | None) -> dict: ...
 
 
 class ClaudeRuntime(Runtime):
@@ -111,18 +91,13 @@ class ClaudeRuntime(Runtime):
     def prepare_config(self, root: Path, sdk_modules: Path) -> None:
         (root / "claude-config").mkdir()
 
-    def build_provider(
-        self,
-        label: str,
-        working_dir: Path,
-        model: str | None,
-        skill_name: str | None = None,
-        output_format: dict = OUTPUT_FORMAT,
-    ) -> dict:
+    def build_provider(self, label: str, workspace: Path, suite: Suite, model: str | None) -> dict:
         config: dict = {
             "apiKeyRequired": False,
-            "working_dir": str(working_dir),
+            "working_dir": str(workspace),
             # The workspace's own AGENTS.md, skills and .claude/ settings, never the user's.
+            # Every skill of the version is offered, so a case also shows whether the agent
+            # picks the right one.
             "setting_sources": ["project"],
             # Without an explicit list promptfoo allows Read/Grep/Glob/LS on any path, so the
             # agent could read the real checkout, other workspaces or past eval transcripts.
@@ -143,12 +118,10 @@ class ClaudeRuntime(Runtime):
                 "CLAUDE_SECURESTORAGE_CONFIG_DIR": find_claude_login_dir(os.environ),
                 "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
             },
-            "output_format": output_format,
+            "output_format": {"type": "json_schema", "schema": suite.output_schema},
         }
         if model:
             config["model"] = model
-        if skill_name:
-            config["skills"] = [skill_name]
         return {"id": "anthropic:claude-agent-sdk", "label": label, "config": config}
 
 
@@ -166,14 +139,7 @@ class CodexRuntime(Runtime):
         # Claude does not, and keeps HOME: its login location is derived from HOME.
         (root / "home").mkdir()
 
-    def build_provider(
-        self,
-        label: str,
-        working_dir: Path,
-        model: str | None,
-        skill_name: str | None = None,
-        output_format: dict = OUTPUT_FORMAT,
-    ) -> dict:
+    def build_provider(self, label: str, workspace: Path, suite: Suite, model: str | None) -> dict:
         root = self.get_root()
         config: dict = {
             "approval_policy": "never",
@@ -182,36 +148,23 @@ class CodexRuntime(Runtime):
             # are replaced and the user's real ones are never read.
             "cli_env": {"CODEX_HOME": str(root / "codex-home"), "HOME": str(root / "home")},
             "network_access_enabled": False,
-            "output_schema": output_format["schema"],
+            "output_schema": suite.output_schema,
             # No sandbox_mode: the permission profile from prepare_codex_home decides what
             # Codex may read, and the legacy read-only sandbox lets it read the whole disk.
             # Workspaces have no .git, so that history can't give answers away.
             "skip_git_repo_check": True,
             "web_search_mode": "disabled",
-            "working_dir": str(working_dir),
+            "working_dir": str(workspace),
         }
         if model:
             config["model"] = model
         # promptfoo detects Codex skill loads only from streamed events.
-        if skill_name:
+        if suite.skill:
             config["enable_streaming"] = True
-        return {
-            "id": "openai:codex-sdk",
-            "label": label,
-            "config": config,
-            "transform": "JSON.parse(output)",
-        }
+        return {"id": "openai:codex-sdk", "label": label, "config": config, "transform": "JSON.parse(output)"}
 
 
 RUNTIMES: dict[str, type[Runtime]] = {"claude": ClaudeRuntime, "codex": CodexRuntime}
-
-
-def get_runtime() -> str:
-    runtime = os.environ.get("AGENT_RUNTIME", "claude").lower()
-    if runtime not in RUNTIMES:
-        choices = ", ".join(RUNTIMES)
-        raise EvalSetupError(f"AGENT_RUNTIME must be one of: {choices}; got {runtime!r}")
-    return runtime
 
 
 def find_claude_login_dir(environ: Mapping[str, str]) -> str:
@@ -261,7 +214,8 @@ def read_claude_token_env(runtime: str) -> dict[str, str]:
     """Return CLAUDE_CODE_OAUTH_TOKEN read from SKILL_EVAL_CLAUDE_TOKEN_FILE, if set.
 
     The token goes only into the promptfoo subprocess environment, so it does
-    not have to be exported for the whole (agent) session.
+    not have to be exported for the whole (agent) session. Raises EvalSetupError for a
+    file that can't be read or is empty.
     """
     token_file = os.environ.get("SKILL_EVAL_CLAUDE_TOKEN_FILE")
     if runtime != "claude" or not token_file:

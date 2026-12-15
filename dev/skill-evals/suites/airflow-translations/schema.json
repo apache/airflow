@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "required": ["translations"],
+  "additionalProperties": false,
+  "properties": {
+    "translations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "key": {"type": "string"},
+          "value": {"type": "string"}
+        }
+      }
+    }
+  }
+}

@@ -16,11 +16,15 @@
 # under the License.
 """The skill-eval harness that ``dev/skill-evals/eval.py`` runs.
 
-- ``repo``: where the repository is, and running commands in it.
+- ``repo``: where the repository is, and running git and other commands in it.
+- ``subjects``: where the suites live and what each one tests, its subject.
+- ``hashing``: the hash that marks a suite due a rerun, recorded by ``eval.py`` and
+  checked by ``check_eval_hash.py``.
+- ``guidance``: what agents read for instructions, and the versions of it a case is asked with.
+- ``suites``: reading and checking the suites, choosing which run, and planning their runs.
 - ``runtimes``: the agent runtimes and the promptfoo provider each one gets.
-- ``promptfoo``: the pinned promptfoo, the agent SDKs next to it, and its report.
+- ``promptfoo``: the pinned promptfoo, the agent SDKs next to it, its config and results.
 - ``workspaces``: the folders the agents work in.
-- ``hashing``: the hashes of the eval inputs, recorded by ``eval.py`` and checked by ``check_eval_hash.py``.
 - ``report``: the text the eval prints.
 
 The modules print nothing themselves. A problem that stops the eval raises

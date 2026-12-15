@@ -85,14 +85,14 @@ def test_find_sdk_modules_resolves_the_hook_installed_copy(promptfoo_layout, nam
 def test_find_sdk_modules_ignores_the_copy_bundled_with_promptfoo(promptfoo_layout, name):
     promptfoo_layout.install(promptfoo_layout.bundled, name)
 
-    with pytest.raises(EvalSetupError, match="not found"):
+    with pytest.raises(EvalSetupError, match="Run the eval via"):
         promptfoo.find_sdk_modules(runtimes.RUNTIMES[name]())
 
 
 def test_find_sdk_modules_requires_the_selected_runtimes_sdk(promptfoo_layout):
     promptfoo_layout.install(promptfoo_layout.install_root, "claude")
 
-    with pytest.raises(EvalSetupError, match="codex-sdk not found"):
+    with pytest.raises(EvalSetupError, match="run-skill-eval-codex"):
         promptfoo.find_sdk_modules(runtimes.CodexRuntime())
 
 
@@ -109,3 +109,12 @@ def test_find_sdk_modules_runs_version_check_with_repo_local_config(monkeypatch,
     promptfoo.find_sdk_modules(runtimes.ClaudeRuntime())
 
     assert calls[0]["env"]["PROMPTFOO_CONFIG_DIR"] == str(promptfoo.PROMPTFOO_STATE_DIR)
+
+
+@pytest.mark.parametrize(
+    ("returncodes", "expected"),
+    [([0, 0], 0), ([0, 100], 100), ([100, 1], 1), ([2, 100], 2)],
+    ids=["passed", "assertions-failed", "error-after-failures", "first-error"],
+)
+def test_combine_returncodes(returncodes, expected):
+    assert promptfoo.combine_returncodes(returncodes) == expected

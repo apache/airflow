@@ -17,42 +17,8 @@
 from __future__ import annotations
 
 import subprocess
-from types import SimpleNamespace
 
-import pytest
-from eval_harness import repo, workspaces
-
-
-@pytest.fixture
-def source_repo(monkeypatch, tmp_path):
-    """A repo with the eval's own files, guidance at several levels and an export-ignored folder."""
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    repo_path = tmp_path / "repo"
-
-    def git(*args):
-        return subprocess.run(
-            ["git", "-C", str(repo_path), *args], check=True, capture_output=True, text=True
-        ).stdout.strip()
-
-    files = {
-        "AGENTS.md": "main guidance\n",
-        "providers/AGENTS.md": "provider guidance\n",
-        ".agents/skills/demo/SKILL.md": "main skill\n",
-        ".agents/skills/other/SKILL.md": "other skill\n",
-        "dev/skill-evals/cases/newsfragment.yaml": "expected answers\n",
-        "dev/other.py": "kept\n",
-        "docs/rules.md": "full rules\n",
-        ".gitattributes": "docs export-ignore\n",
-    }
-    for name, content in files.items():
-        (repo_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo_path / name).write_text(content)
-    git("init", "--quiet")
-    git("add", "-A")
-    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "init")
-    monkeypatch.setattr(repo, "REPO_ROOT", repo_path)
-    return SimpleNamespace(path=repo_path, sha=git("rev-parse", "HEAD"))
+from eval_harness import guidance, workspaces
 
 
 def test_export_tree_leaves_out_excluded_files_and_git_history(source_repo, tmp_path):
@@ -61,7 +27,13 @@ def test_export_tree_leaves_out_excluded_files_and_git_history(source_repo, tmp_
     excluded = workspaces.export_tree(source_repo.sha, tmp_path / "base", ["/dev/skill-evals/", "/AGENTS.md"])
 
     base = tmp_path / "base"
-    assert excluded == ["AGENTS.md", "dev/skill-evals/cases/newsfragment.yaml"]
+    assert excluded == [
+        "AGENTS.md",
+        "dev/skill-evals/suites/agents-md/cases.yaml",
+        "dev/skill-evals/suites/agents-md/schema.json",
+        "dev/skill-evals/suites/demo/cases.yaml",
+        "dev/skill-evals/suites/demo/schema.json",
+    ]
     assert not (base / "AGENTS.md").exists()
     assert not (base / "dev" / "skill-evals").exists()
     assert (base / "providers" / "AGENTS.md").read_text() == "provider guidance\n"
@@ -73,7 +45,7 @@ def test_export_tree_leaves_out_excluded_files_and_git_history(source_repo, tmp_
 
 
 def test_export_tree_ignores_the_checkouts_own_changes_to_excluded_files(source_repo, tmp_path):
-    cases = source_repo.path / "dev" / "skill-evals" / "cases" / "newsfragment.yaml"
+    cases = source_repo.suites / "agents-md" / "cases.yaml"
     cases.write_text("answers changed on a branch\n")
     subprocess.run(
         ["git", "-C", str(source_repo.path), "-c", "user.name=t", "-c", "user.email=t@example.com"]
@@ -84,7 +56,7 @@ def test_export_tree_ignores_the_checkouts_own_changes_to_excluded_files(source_
 
     excluded = workspaces.export_tree(source_repo.sha, tmp_path / "base", ["/dev/skill-evals/"])
 
-    assert excluded == ["dev/skill-evals/cases/newsfragment.yaml"]
+    assert "dev/skill-evals/suites/agents-md/cases.yaml" in excluded
     assert not (tmp_path / "base" / "dev" / "skill-evals").exists()
     assert cases.read_text() == "answers still being edited\n"
 
@@ -103,48 +75,34 @@ def test_export_tree_works_with_a_read_only_git_dir(source_repo, tmp_path):
     assert (tmp_path / "base" / "AGENTS.md").read_text() == "main guidance\n"
 
 
-@pytest.mark.parametrize(
-    ("skill_name", "skill_files"),
-    [
-        pytest.param(None, {"demo", "other"}, id="agents-md"),
-        pytest.param("demo", {"other"}, id="skill"),
-    ],
-)
-def test_prepare_base_leaves_out_the_eval_and_what_each_arm_writes(
-    source_repo, tmp_path, skill_name, skill_files
-):
-    base = workspaces.prepare_base(source_repo.sha, tmp_path / "base", skill_name)
+def test_eval_folder_base_leaves_out_guidance_the_eval_and_the_case_files(source_repo, tmp_path):
+    folder = workspaces.EvalFolder(tmp_path / "eval", source_repo.sha)
+    (tmp_path / "eval").mkdir()
 
-    assert not (base / "dev" / "skill-evals").exists()
+    base = folder.get_base(("/docs/answer.json",))
+
+    assert sorted(str(p.relative_to(base)) for p in base.rglob("*") if not p.is_dir()) == [
+        ".gitattributes",
+        ".gitignore",
+        "dev/other.py",
+        "docs/rules.md",
+    ]
+    assert folder.get_base(("/docs/answer.json",)) == base
+    assert folder.get_base(()) != base
+    assert (folder.get_base(()) / "docs" / "answer.json").exists()
+
+
+def test_create_workspace_writes_the_guidance_as_new_files_and_links_the_rest(source_repo, tmp_path):
+    (tmp_path / "eval").mkdir()
+    base = workspaces.EvalFolder(tmp_path / "eval", source_repo.sha).get_base(())
+    main_guidance = guidance.read_guidance(source_repo.sha)
+
+    workspace = workspaces.create_workspace(tmp_path / "eval" / "main", base, main_guidance)
+
+    assert (workspace / "AGENTS.md").read_text() == "main guidance\n"
+    assert (workspace / "providers" / "AGENTS.md").read_text() == "provider guidance\n"
+    assert (workspace / ".claude/skills/demo/SKILL.md").read_text() == "main skill\n"
+    assert (workspace / ".claude/skills/demo").is_symlink()
+    assert (workspace / ".agents/skills/demo/run.sh").stat().st_mode & 0o111
     assert not (base / "AGENTS.md").exists()
-    assert (base / "providers" / "AGENTS.md").exists()
-    assert {p.parent.name for p in (base / ".agents" / "skills").glob("*/SKILL.md")} == skill_files
-
-
-def test_create_arm_writes_the_guidance_as_new_files_and_links_the_rest(source_repo, tmp_path):
-    base = workspaces.prepare_base(source_repo.sha, tmp_path / "base", "demo")
-    work_dir = tmp_path / "work"
-    work_dir.mkdir()
-    agents_file = tmp_path / "working-agents.md"
-    agents_file.write_text("working guidance\n")
-    skill_file = tmp_path / "working-skill.md"
-    skill_file.write_text("working skill\n")
-
-    arm = workspaces.create_arm(work_dir, "working", base, agents_file, "demo", skill_file)
-
-    assert (arm / "AGENTS.md").read_text() == "working guidance\n"
-    assert (arm / ".agents" / "skills" / "demo" / "SKILL.md").read_text() == "working skill\n"
-    assert not (base / "AGENTS.md").exists()
-    assert not (base / ".agents" / "skills" / "demo" / "SKILL.md").exists()
-    assert (arm / "dev" / "other.py").stat().st_ino == (base / "dev" / "other.py").stat().st_ino
-
-
-def test_create_arm_baseline_has_no_root_guidance(source_repo, tmp_path):
-    base = workspaces.prepare_base(source_repo.sha, tmp_path / "base")
-    work_dir = tmp_path / "work"
-    work_dir.mkdir()
-
-    arm = workspaces.create_arm(work_dir, "baseline", base, None)
-
-    assert not (arm / "AGENTS.md").exists()
-    assert not (arm / "dev" / "skill-evals").exists()
+    assert (workspace / "dev" / "other.py").stat().st_ino == (base / "dev" / "other.py").stat().st_ino

@@ -16,25 +16,37 @@
 # specific language governing permissions and limitations
 # under the License.
 # /// script
-# requires-python = ">=3.9"
+# requires-python = ">=3.10"
+# dependencies = [
+#     "pyyaml>=6.0.3",
+# ]
 # ///
-"""Airflow skill-eval harness.
+"""Evals for AGENTS.md and agent skills.
 
-Test whether AGENTS.md guidance affects agent decisions by comparing
-arms with and without the guidance. Each arm is a workspace: a copy of
-the repository's files at the base branch, with one version of the
-guidance, so the agent sees actual source files. The agent works in it
-apart from the user's own agent setup and from anything that holds the
-expected answers (the eval cases, git history, earlier runs).
+Coding agents follow AGENTS.md and agent skills when they work on Airflow, so a
+change to these files changes what every contributor's agent does. This script
+tests them like code. Each suite under ``suites/`` holds cases, usually taken from
+PR reviews, with the answer a reviewer expects. Every case is a real agent session
+in a workspace: a copy of the repository's files on ``main`` with one version of
+the guidance.
+
+Run it after you change AGENTS.md or a skill that a suite tests. It asks each case
+with the guidance on ``main`` and with your changed guidance, and with no guidance
+at all when ``EVAL_FULL=1``. README.md explains how to run it and how to read the
+results.
+
+Terms used here and in ``eval_harness``:
+
+- guidance: what agents read for instructions: every AGENTS.md, the skills and the
+  skill links (see ``eval_harness.guidance``).
+- version: one complete set of guidance (``main``, ``working`` or ``baseline``),
+  given to one workspace.
+- subject: the files a suite tests, named by the suite's folder (see
+  ``eval_harness.subjects``).
 
 Usage:
     prek run run-skill-eval --hook-stage manual --all-files
     prek run run-skill-eval-codex --hook-stage manual --all-files
-
-Env knobs: AGENT_RUNTIME (set by the Codex hook), MODEL, SKILL_NAME, EVAL_REPEAT,
-EVAL_FULL (baseline arm), SKILL_EVAL_CLAUDE_TOKEN_FILE (Claude token for the eval only).
-Promptfoo flags like --filter* are argv-only — wire them as fixed entry
-args on a hook variant when needed.
 
 Authentication: Claude Code session (claude /login), ANTHROPIC_API_KEY,
 or a Codex CLI session (codex login), depending on the selected runtime.
@@ -48,219 +60,197 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
-from eval_harness import repo
+from eval_harness import repo, subjects
 from eval_harness.exceptions import EvalSetupError
-from eval_harness.hashing import compute_guidance_hash, compute_skill_hash, write_recorded_hash
+from eval_harness.guidance import find_ignored_skill_entries, list_versions
+from eval_harness.hashing import HASH_FILE_NAME, write_recorded_hash
 from eval_harness.promptfoo import (
     PROMPTFOO_STATE_DIR,
     PROMPTFOO_VERSION,
     build_promptfoo_command,
+    build_promptfoo_config,
+    combine_returncodes,
     count_provider_errors,
     find_sdk_modules,
 )
-from eval_harness.repo import git_show_file, resolve_base_branch, run
-from eval_harness.report import format_hash_status, format_results_location, format_run_header
-from eval_harness.runtimes import OUTPUT_FORMAT, RUNTIMES, get_runtime, read_claude_token_env
-from eval_harness.workspaces import create_arm, prepare_base
+from eval_harness.repo import resolve_base_commit
+from eval_harness.report import (
+    format_hash_status,
+    format_run_line,
+    format_selection,
+    format_suite_header,
+    format_view_command,
+)
+from eval_harness.runtimes import RUNTIMES, Runtime, read_claude_token_env
+from eval_harness.suites import Run, Suite, load_suite, plan_runs, select_suites
+from eval_harness.workspaces import EvalFolder, create_workspace, slugify
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-AGENTS_SRC = repo.REPO_ROOT / "AGENTS.md"
-CASES_DIR = SCRIPT_DIR / "cases"
-HASH_FILE = SCRIPT_DIR / "last-eval-hash.txt"
+
+@dataclass(frozen=True)
+class Options:
+    """How to run the eval. ``prek run`` cannot forward arguments, so most come from the environment."""
+
+    runtime: str
+    model: str | None
+    suite: str | None
+    full: bool
+    repeat: int
+    promptfoo_args: list[str]
 
 
-# One suite per skill: cases/*.yaml, the output-schema.json its answers follow, and
-# the last-eval-hash.txt a SKILL_NAME run records.
-SKILL_EVALS_DIR = SCRIPT_DIR / "skills"
-RESULTS_FILE = repo.REPO_ROOT / "files" / "skill-evals" / "results.json"
+def read_options(argv: list[str], environ: Mapping[str, str]) -> Options:
+    """Read and check every option; raise EvalSetupError for an unusable value.
+
+    There is no filter option on purpose: a lingering export must not be able to
+    change which cases a recorded hash claims were run.
+    """
+    if environ.get("SKILL_NAME"):
+        raise EvalSetupError(
+            "SKILL_NAME is gone because a suite's folder names what it tests. Use SUITE=<name>."
+        )
+    runtime = environ.get("AGENT_RUNTIME", "claude").lower()
+    if runtime not in RUNTIMES:
+        raise EvalSetupError(f"AGENT_RUNTIME must be one of: {', '.join(RUNTIMES)}; got {runtime!r}")
+    repeat = environ.get("EVAL_REPEAT", "1")
+    if not repeat.isdigit() or int(repeat) < 1:
+        raise EvalSetupError(f"EVAL_REPEAT must be a positive integer, got {repeat!r}")
+    return Options(
+        runtime=runtime,
+        model=environ.get("MODEL") or None,
+        suite=environ.get("SUITE") or None,
+        full=environ.get("EVAL_FULL", "").lower() in ("1", "true"),
+        repeat=int(repeat),
+        promptfoo_args=list(argv),
+    )
+
+
+def run_suite(
+    suite: Suite,
+    runs: list[Run],
+    *,
+    options: Options,
+    runtime: Runtime,
+    model: str | None,
+    eval_folder: EvalFolder,
+    env: dict[str, str],
+) -> int:
+    """Run the planned promptfoo invocations of ``suite`` and record its hash if the run was complete."""
+    results_dir = repo.RESULTS_DIR / suite.name
+    results_dir.mkdir(parents=True, exist_ok=True)
+    for stale in results_dir.glob("run-*.json"):
+        stale.unlink()
+    promptfoo_args = [
+        *options.promptfoo_args,
+        *(["--repeat", str(options.repeat)] if options.repeat > 1 else []),
+    ]
+
+    print(format_suite_header(suite, runtime.name, model))
+    returncodes = []
+    errors = 0
+    for index, run_plan in enumerate(runs, start=1):
+        print(format_run_line(index, len(runs), run_plan), flush=True)
+        prefix = f"{slugify(suite.name)}-{index}"
+        base = eval_folder.get_base(run_plan.exclude_files)
+        providers = [
+            runtime.build_provider(
+                version.label,
+                create_workspace(
+                    eval_folder.root / f"{prefix}-{slugify(version.label)}", base, version.guidance
+                ),
+                suite,
+                model,
+            )
+            for version in run_plan.versions
+        ]
+        config_path = eval_folder.root / f"{prefix}-promptfooconfig.json"
+        config_path.write_text(json.dumps(build_promptfoo_config(run_plan, providers, suite), indent=2))
+        results_file = results_dir / f"run-{index}.json"
+        result = subprocess.run(
+            build_promptfoo_command(config_path, results_file, promptfoo_args), check=False, env=env
+        )
+        returncodes.append(result.returncode)
+        errors += count_provider_errors(results_file)
+
+    print()
+    print(f"Results: {results_dir.relative_to(repo.REPO_ROOT)}/")
+    # 0 = all passed, 100 = some assertions failed: both mean the eval completed. A run
+    # of a subset of cases (--filter*) or with provider errors is not recorded.
+    partial = any(arg.startswith("--filter") for arg in options.promptfoo_args)
+    hash_file = suite.directory / HASH_FILE_NAME
+    recorded = all(code in (0, 100) for code in returncodes) and not partial and not errors
+    if recorded:
+        write_recorded_hash(suite.content_hash, hash_file)
+    hash_status = format_hash_status(
+        recorded_in=hash_file.relative_to(repo.REPO_ROOT) if recorded else None,
+        partial_run=partial,
+        provider_errors=errors,
+    )
+    if hash_status:
+        print(hash_status)
+    return combine_returncodes(returncodes)
 
 
 def run_eval() -> int:
-    runtime = RUNTIMES[get_runtime()]()
-    sdk_modules = find_sdk_modules(runtime)
-
-    model = os.environ.get("MODEL") or runtime.default_model
-    skill_name = os.environ.get("SKILL_NAME")
-    skill_src = None
-    if skill_name:
-        skill_src = repo.REPO_ROOT / ".agents" / "skills" / skill_name / "SKILL.md"
-        if not skill_src.is_file():
-            raise EvalSetupError(f"{skill_src} not found")
-
-    # A skill with its own suite runs only that suite's cases, against its own output
-    # schema, and records its own hash. Without one, SKILL_NAME runs the AGENTS.md cases.
-    skill_suite = SKILL_EVALS_DIR / skill_name if skill_name else None
-    if skill_suite is not None and not (skill_suite / "cases").is_dir():
-        skill_suite = None
-    output_format = OUTPUT_FORMAT
-    cases_glob = f"{CASES_DIR}/*.yaml"
-    hash_file = HASH_FILE
-    if skill_suite is not None:
-        schema_file = skill_suite / "output-schema.json"
-        if not schema_file.is_file():
-            raise EvalSetupError(f"{schema_file} not found — every skill suite needs one")
-        output_format = {"type": "json_schema", "schema": json.loads(schema_file.read_text())}
-        cases_glob = f"{skill_suite}/cases/*.yaml"
-        hash_file = skill_suite / "last-eval-hash.txt"
-
-    # Parse flags — argv (hook entry args) plus single-value env knobs,
-    # since `prek run` can't forward arguments. No filter knob on purpose:
-    # a lingering export must not be able to change what the proof claims.
-    full_mode = "--full" in sys.argv or os.environ.get("EVAL_FULL", "").lower() in ("1", "true")
-    promptfoo_args = [a for a in sys.argv[1:] if a != "--full"]
-    repeat = os.environ.get("EVAL_REPEAT")
-    if repeat:
-        if not repeat.isdigit() or int(repeat) < 1:
-            raise EvalSetupError(f"EVAL_REPEAT must be a positive integer, got {repeat!r}")
-        promptfoo_args += ["--repeat", repeat]
-
-    if full_mode and skill_name:
+    options = read_options(sys.argv[1:], os.environ)
+    branch, base_sha = resolve_base_commit()
+    if branch != "main":
+        print(f"Warning: 'main' not found, using current branch '{branch}' as base")
+    suites_dir = subjects.SUITES_DIR
+    suite_dirs, others = select_suites(suites_dir, options.suite)
+    suites = [load_suite(d, suites_dir, base_sha) for d in suite_dirs]
+    print(format_selection([s.name for s in suites], others, options.suite))
+    if not suites:
+        return 0
+    if options.full and (skill_suites := [s.name for s in suites if s.skill]):
         raise EvalSetupError(
-            "EVAL_FULL/--full cannot be combined with SKILL_NAME — the baseline"
-            " arm has no skill, so the 'skill-used' assertion would always fail on it."
+            f"EVAL_FULL cannot run skill suites ({', '.join(skill_suites)}): the baseline has no"
+            " skill, so the skill-used check would always fail there. Pick an agents-md suite with SUITE=."
+        )
+    # Every suite is planned, and so reads its guidance, before any agent is called.
+    plans = [(suite, plan_runs(suite, list_versions(suite, base_sha, options.full))) for suite in suites]
+    runtime = RUNTIMES[options.runtime]()
+    sdk_modules = find_sdk_modules(runtime)
+    env = {
+        **os.environ,
+        "PROMPTFOO_CONFIG_DIR": str(PROMPTFOO_STATE_DIR),
+        **read_claude_token_env(runtime.name),
+    }
+    if ignored := find_ignored_skill_entries():
+        print(
+            f"Warning: no working version gets {', '.join(ignored)}: .gitignore ignores them, so a commit"
+            " would leave them out too. The check-agent-skills hook says what to add to .gitignore."
         )
 
-    base_branch = resolve_base_branch()
-    if base_branch != "main":
-        print(f"Warning: 'main' not found, using current branch '{base_branch}' as base")
-
-    # Hash before building arms so edits made mid-run aren't recorded as tested.
-    if skill_suite is not None and skill_src is not None:
-        guidance_hash = compute_skill_hash(skill_src, skill_suite)
-    else:
-        guidance_hash = compute_guidance_hash(AGENTS_SRC, CASES_DIR)
-
-    # Temp dir for config and arms. In the system temp folder, never inside the checkout:
-    # Claude loads AGENTS.md from an arm's parent folders, so an arm under the checkout
-    # would also see the checkout's AGENTS.md.
-    work_dir = Path(tempfile.mkdtemp())
-
+    model = options.model or runtime.default_model
+    PROMPTFOO_STATE_DIR.mkdir(parents=True, exist_ok=True)
+    # In the system temp folder, never inside the checkout: Claude loads AGENTS.md from a
+    # workspace's parent folders, so a workspace under the checkout would see its AGENTS.md.
+    eval_folder = EvalFolder(Path(tempfile.mkdtemp()), base_sha)
     try:
-        # promptfoo resolves the selected agent SDK from the config directory
-        (work_dir / "node_modules").symlink_to(sdk_modules)
+        # promptfoo resolves the selected agent SDK from the config directory.
+        (eval_folder.root / "node_modules").symlink_to(sdk_modules)
         runtime.start(sdk_modules)
-
-        # Extract main-branch AGENTS.md
-        main_agents = work_dir / "main-agents.md"
-        if not git_show_file(base_branch, "AGENTS.md", main_agents):
-            shutil.copy2(AGENTS_SRC, main_agents)
-            print(f"Warning: AGENTS.md not found on {base_branch} — main arm uses working tree copy")
-
-        main_skill = None
-        if skill_name and skill_src:
-            main_skill = work_dir / "main-skill.md"
-            skill_git_path = f".agents/skills/{skill_name}/SKILL.md"
-            if not git_show_file(base_branch, skill_git_path, main_skill):
-                shutil.copy2(skill_src, main_skill)
-                print(f"Warning: SKILL.md not found on {base_branch} — main arm uses working tree copy")
-
-        # Detect changes to decide which arms to build
-        agents_changed = run(["diff", "-q", str(main_agents), str(AGENTS_SRC)]).returncode != 0
-        skill_changed = False
-        if skill_name and main_skill and skill_src:
-            skill_changed = run(["diff", "-q", str(main_skill), str(skill_src)]).returncode != 0
-        need_working = agents_changed or skill_changed
-
-        print("Assembling arms ...")
-        base_sha = run(
-            ["git", "-C", str(repo.REPO_ROOT), "rev-parse", "--verify", base_branch]
-        ).stdout.strip()
-        base_dir = prepare_base(base_sha, work_dir / "base", skill_name)
-
-        arm_main = create_arm(work_dir, "main", base_dir, main_agents, skill_name, main_skill)
-
-        arm_working = None
-        if need_working:
-            arm_working = create_arm(work_dir, "working", base_dir, AGENTS_SRC, skill_name, skill_src)
-        else:
-            print("  AGENTS.md unchanged — skipping working arm")
-
-        arm_baseline = None
-        if full_mode:
-            arm_baseline = create_arm(work_dir, "baseline", base_dir, None)
-
-        # Generate config (JSON — valid promptfoo config, keeps the script stdlib-only)
-        def provider(label: str, arm: Path, selected_skill: str | None = None) -> dict:
-            return runtime.build_provider(label, arm, model, selected_skill, output_format=output_format)
-
-        providers = [provider("main", arm_main, skill_name)]
-        if arm_working:
-            providers.append(provider("working", arm_working, skill_name))
-        if full_mode and arm_baseline:
-            providers.append(provider("baseline", arm_baseline))
-
-        default_test: dict = {"options": {"disableVarExpansion": True}}
-        if skill_name:
-            default_test["assert"] = [{"type": "skill-used", "value": skill_name}]
-
-        config = {
-            "prompts": ["{{request}}"],
-            "providers": providers,
-            "defaultTest": default_test,
-            "tests": f"file://{cases_glob}",
-        }
-        config_path = work_dir / "promptfooconfig.json"
-        config_path.write_text(json.dumps(config, indent=2))
-
-        print(
-            format_run_header(
-                arm_count=len(providers),
-                skill_name=skill_name,
-                runtime=runtime.name,
-                model=model,
-                base_branch=base_branch,
-                agents_changed=agents_changed,
-                skill_changed=skill_changed,
+        print(f"Comparing with {branch} ({base_sha[:10]})")
+        returncodes = [
+            run_suite(
+                suite, runs, options=options, runtime=runtime, model=model, eval_folder=eval_folder, env=env
             )
-        )
-        print()
-
-        # Run promptfoo — state under .build, per-run report under files/
-        PROMPTFOO_STATE_DIR.mkdir(parents=True, exist_ok=True)
-        RESULTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run(
-            build_promptfoo_command(config_path, RESULTS_FILE, promptfoo_args),
-            check=False,
-            env={
-                **os.environ,
-                "PROMPTFOO_CONFIG_DIR": str(PROMPTFOO_STATE_DIR),
-                **read_claude_token_env(runtime.name),
-            },
-        )
-
-        # 0 = all passed, 100 = some assertions failed — both mean the eval
-        # completed and the results were seen, which is what the hash proves.
-        # Don't record partial runs (--filter* covers a subset of cases) or
-        # runs with provider errors (nothing was actually evaluated).
-        partial_run = any(arg.startswith("--filter") for arg in promptfoo_args)
-        provider_errors = count_provider_errors(RESULTS_FILE)
-        recorded = result.returncode in (0, 100) and not partial_run and not provider_errors
-        if recorded:
-            write_recorded_hash(guidance_hash, hash_file, skill_name if skill_suite is not None else None)
-        hash_status = format_hash_status(
-            recorded_in=hash_file.relative_to(repo.REPO_ROOT) if recorded else None,
-            partial_run=partial_run,
-            provider_errors=provider_errors,
-        )
-        if hash_status:
-            print()
-            print(hash_status)
-
-        print()
-        print(
-            format_results_location(
-                results_file=RESULTS_FILE.relative_to(repo.REPO_ROOT),
-                state_dir=PROMPTFOO_STATE_DIR.relative_to(repo.REPO_ROOT),
-                promptfoo_version=PROMPTFOO_VERSION,
-            )
-        )
-        return result.returncode
-
+            for suite, runs in plans
+        ]
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        shutil.rmtree(eval_folder.root, ignore_errors=True)
         runtime.stop()
+
+    print(
+        format_view_command(
+            state_dir=PROMPTFOO_STATE_DIR.relative_to(repo.REPO_ROOT), promptfoo_version=PROMPTFOO_VERSION
+        )
+    )
+    return combine_returncodes(returncodes)
 
 
 def report_error(message: str) -> int:

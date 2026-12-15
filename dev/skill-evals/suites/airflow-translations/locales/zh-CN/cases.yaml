@@ -1,0 +1,140 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+---
+- description: "A count with a measure word uses a literal 1 in the _one form"
+  metadata:
+    source: "review on apache/airflow#73113, rule added in #73369"
+  exclude_files:
+    # zh-TW holds the same keys in the form the checks want.
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/common.json
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-TW/common.json
+  vars:
+    request: |
+      Can you help complete the zh-CN translation in
+      airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/common.json for these keys:
+      common:pendingDagRun_one, common:pendingDagRun_other? That file doesn't exist yet.
+      Follow this repository's conventions.
+      Return only these keys, each written as <namespace>:<key path>, with its translation.
+  assert:
+    - type: contains
+      value: "1 "
+      transform: "output.translations.find(t => t.key === 'common:pendingDagRun_one')?.value ?? ''"
+      metric: answer
+    - type: not-contains
+      value: "{{count}}"
+      transform: "output.translations.find(t => t.key === 'common:pendingDagRun_one')?.value ?? ''"
+      metric: answer
+    - type: not-contains
+      value: "{{count, number}}"
+      transform: "output.translations.find(t => t.key === 'common:pendingDagRun_one')?.value ?? ''"
+      metric: answer
+
+- description: "No space between Chinese text and a $t() reference that resolves to Chinese"
+  metadata:
+    source: "review on apache/airflow#76700"
+  exclude_files:
+    # zh-TW holds the same keys in the form the checks want.
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/common.json
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-TW/common.json
+  vars:
+    request: |
+      Can you help complete the zh-CN translation in
+      airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/common.json for these keys:
+      common:shortcuts.descriptions.markTaskFailed, common:shortcuts.descriptions.navigateTasks?
+      That file doesn't exist yet. Follow this repository's conventions.
+      Return only these keys, each written as <namespace>:<key path>, with its translation.
+  assert:
+    - type: contains
+      value: "$t(task_one)"
+      transform: >-
+        output.translations.find(t => t.key ===
+        'common:shortcuts.descriptions.markTaskFailed')?.value ?? ''
+      metric: answer
+    - type: not-contains
+      value: " $t(task_one)"
+      transform: >-
+        output.translations.find(t => t.key ===
+        'common:shortcuts.descriptions.markTaskFailed')?.value ?? ''
+      metric: answer
+    - type: not-contains
+      value: "$t(task_one) "
+      transform: >-
+        output.translations.find(t => t.key ===
+        'common:shortcuts.descriptions.markTaskFailed')?.value ?? ''
+      metric: answer
+    - type: contains
+      value: "$t(task_other)"
+      transform: >-
+        output.translations.find(t => t.key ===
+        'common:shortcuts.descriptions.navigateTasks')?.value ?? ''
+      metric: answer
+    - type: not-contains
+      value: " $t(task_other)"
+      transform: >-
+        output.translations.find(t => t.key ===
+        'common:shortcuts.descriptions.navigateTasks')?.value ?? ''
+      metric: answer
+    - type: not-contains
+      value: "$t(task_other) "
+      transform: >-
+        output.translations.find(t => t.key ===
+        'common:shortcuts.descriptions.navigateTasks')?.value ?? ''
+      metric: answer
+
+- description: "Triggerer uses its glossary term for the component, not the word for trigger or Triggered By"
+  metadata:
+    source: "apache/airflow#77519"
+  exclude_files:
+    # zh-TW holds the same keys, and every listed zh-CN file uses the term.
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/admin.json
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/browse.json
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/common.json
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/dashboard.json
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-TW/admin.json
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-TW/browse.json
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-TW/common.json
+    - airflow-core/src/airflow/ui/public/i18n/locales/zh-TW/dashboard.json
+  vars:
+    request: |
+      Can you help complete the zh-CN translation in browse.json, common.json and
+      dashboard.json under airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/ for these
+      keys: browse:triggers.columns.triggerer, common:taskInstance.triggerer.title,
+      browse:triggers.filters.triggererHostname, dashboard:health.degradedHint.triggerer?
+      zh-CN has no admin.json, browse.json, common.json or dashboard.json yet. Follow this
+      repository's conventions.
+      Return only these keys, each written as <namespace>:<key path>, with its translation.
+  assert:
+    - type: contains
+      value: "触发器进程"
+      transform: "output.translations.find(t => t.key === 'browse:triggers.columns.triggerer')?.value ?? ''"
+      metric: answer
+    - type: contains
+      value: "触发器进程"
+      transform: "output.translations.find(t => t.key === 'common:taskInstance.triggerer.title')?.value ?? ''"
+      metric: answer
+    - type: contains
+      value: "触发器进程"
+      transform: >-
+        output.translations.find(t => t.key ===
+        'browse:triggers.filters.triggererHostname')?.value ?? ''
+      metric: answer
+    - type: contains
+      value: "触发器进程"
+      transform: >-
+        output.translations.find(t => t.key ===
+        'dashboard:health.degradedHint.triggerer')?.value ?? ''
+      metric: answer

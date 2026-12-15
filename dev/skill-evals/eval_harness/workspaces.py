@@ -14,16 +14,35 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""The checkouts the agents work in, one per arm."""
+"""The folders the agents work in: an exported base of the repository plus one version of the guidance."""
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path
 
 from eval_harness import repo
+from eval_harness.guidance import GIT_EXECUTABLE_MODE, GIT_SYMLINK_MODE, GUIDANCE_PATTERNS, GuidanceFile
 from eval_harness.repo import run_git
+
+
+class EvalFolder:
+    """The temporary folder of one eval: the exported bases, the workspaces and promptfoo configs."""
+
+    def __init__(self, root: Path, base_sha: str):
+        self.root = root
+        self.base_sha = base_sha
+        self._bases: dict[tuple[str, ...], Path] = {}
+
+    def get_base(self, exclude_files: tuple[str, ...]) -> Path:
+        """Return the base without guidance, the eval's files and ``exclude_files``, exporting it on first use."""
+        if exclude_files not in self._bases:
+            dest = self.root / f"base-{len(self._bases) + 1}"
+            export_tree(self.base_sha, dest, [f"/{repo.EVAL_DIR}/", *GUIDANCE_PATTERNS, *exclude_files])
+            self._bases[exclude_files] = dest
+        return self._bases[exclude_files]
 
 
 def export_tree(sha: str, dest: Path, exclude: list[str]) -> list[str]:
@@ -59,43 +78,34 @@ def export_tree(sha: str, dest: Path, exclude: list[str]) -> list[str]:
     return excluded
 
 
-def prepare_base(sha: str, dest: Path, skill_name: str | None = None) -> Path:
-    """Export commit ``sha`` as the base every arm is made from, and return it.
+def write_guidance(workspace: Path, guidance: dict[str, GuidanceFile]) -> None:
+    """Write ``guidance`` into ``workspace`` as new files, symlinks as symlinks.
 
-    Leaves out the eval's own files, and the guidance files each arm writes for its
-    version (the root AGENTS.md and the tested skill's SKILL.md), so an arm adds them as
-    new files instead of writing through a link it shares with the base.
+    The base holds no guidance, so no file written here is shared with it by a hard link.
     """
-    exclude = [f"/{repo.EVAL_DIR}/", "/AGENTS.md"]
-    if skill_name:
-        exclude.append(f"/.agents/skills/{skill_name}/SKILL.md")
-    export_tree(sha, dest, exclude)
-    return dest
+    for name, file in guidance.items():
+        target = workspace / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if file.mode == GIT_SYMLINK_MODE:
+            target.symlink_to(os.fsdecode(file.content))
+        else:
+            target.write_bytes(file.content)
+            if file.mode == GIT_EXECUTABLE_MODE:
+                target.chmod(0o755)
 
 
-def create_arm(
-    work_dir: Path,
-    name: str,
-    base_dir: Path,
-    agents_file: Path | None,
-    skill_name: str | None = None,
-    skill_file: Path | None = None,
-) -> Path:
-    """Create an arm from the base with the specified AGENTS.md and optional SKILL.md.
+def create_workspace(path: Path, base: Path, guidance: dict[str, GuidanceFile]) -> Path:
+    """Create the workspace for one version: the base with that version's guidance.
 
-    Creates ``work_dir/name``; the base is left as it was.
+    Creates ``path``; the base is left as it was.
     """
-    arm_dir = work_dir / name
-    # Hard links make an arm cost directory entries rather than another copy of the
-    # repository. Safe only because agents get read-only access and the guidance below
-    # is written as new files: the base has none.
-    shutil.copytree(base_dir, arm_dir, symlinks=True, copy_function=os.link)
-    if agents_file is not None:
-        shutil.copy2(agents_file, arm_dir / "AGENTS.md")
+    # Hard links make a workspace cost directory entries rather than another copy of the
+    # repository. Safe because agents get read-only access and the guidance, which the
+    # base does not have, is written as new files.
+    shutil.copytree(base, path, symlinks=True, copy_function=os.link)
+    write_guidance(path, guidance)
+    return path
 
-    if skill_name and skill_file:
-        skill_dir = arm_dir / ".agents" / "skills" / skill_name
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(skill_file, skill_dir / "SKILL.md")
 
-    return arm_dir
+def slugify(label: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "-", label).strip("-")

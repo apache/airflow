@@ -16,12 +16,16 @@
 # under the License.
 from __future__ import annotations
 
+import json
+import subprocess
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 from ci.prek import lang_sdk_compat_matrix as matrix
+from eval_harness import repo, runtimes, subjects, suites
 
 
 @pytest.fixture
@@ -131,25 +135,128 @@ def capabilities_doc_without_dag_definition(capabilities_doc, capabilities_entry
     return _doc
 
 
-@pytest.fixture
-def guidance(tmp_path):
-    """A tmp AGENTS.md and cases dir mirroring the eval input layout."""
-    agents_file = tmp_path / "AGENTS.md"
-    agents_file.write_text("golden rule\n")
-    cases_dir = tmp_path / "cases"
-    cases_dir.mkdir()
-    (cases_dir / "newsfragment.yaml").write_text("- description: case\n")
-    return agents_file, cases_dir
+# Shared by the skill-eval tests (test_eval*.py, test_check_eval_hash.py).
+EVAL_SCHEMA = {"type": "object", "required": ["answer"], "properties": {"answer": {"type": "string"}}}
+EVAL_CASE = "- description: case\n  vars:\n    request: do it\n"
+EVAL_SKILL = ".agents/skills/demo"
 
 
 @pytest.fixture
-def skill(tmp_path):
-    """A tmp skill and its eval suite, laid out like .agents/skills and dev/skill-evals/skills."""
-    skill_file = tmp_path / "agent-skills" / "draft-text" / "SKILL.md"
-    skill_file.parent.mkdir(parents=True)
-    skill_file.write_text("draft rules\n")
-    suite_dir = tmp_path / "skill-suites" / "draft-text"
-    (suite_dir / "cases").mkdir(parents=True)
-    (suite_dir / "cases" / "titles.yaml").write_text("- description: title case\n")
-    (suite_dir / "output-schema.json").write_text('{"type": "object"}\n')
-    return skill_file, suite_dir
+def make_suite():
+    """Return a factory for a ``Suite`` with defaults, for code that only reads its fields."""
+
+    def make(name="agents-md", skill=None, cases=(), directory=Path("/suites/agents-md")):
+        return suites.Suite(
+            name=name,
+            directory=directory,
+            subject=["AGENTS.md"] if skill is None else [f".agents/skills/{skill}"],
+            skill=skill,
+            output_schema=EVAL_SCHEMA,
+            cases=list(cases),
+            content_hash="hash",
+        )
+
+    return make
+
+
+@pytest.fixture
+def start_runtime(monkeypatch, tmp_path):
+    """Start runtimes with their throwaway folders under tmp_path, stopping them afterwards."""
+    monkeypatch.setattr(repo, "BUILD_DIR", tmp_path / "build")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "user-codex"))
+    started = []
+
+    def start(name):
+        runtime = runtimes.RUNTIMES[name]()
+        started.append(runtime)
+        runtime.start(tmp_path / "node_modules")
+        return runtime
+
+    yield start
+    for runtime in started:
+        runtime.stop()
+
+
+@pytest.fixture
+def source_repo(monkeypatch, tmp_path):
+    """A repo with guidance at several levels, skill links, two suites and an export-ignored folder."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    root = tmp_path / "repo"
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    files = {
+        "AGENTS.md": "main guidance\n",
+        "providers/AGENTS.md": "provider guidance\n",
+        ".agents/skills/demo/SKILL.md": "main skill\n",
+        ".agents/skills/demo/run.sh": "#!/bin/sh\n",
+        ".agents/skills/other/SKILL.md": "other skill\n",
+        "dev/skill-evals/suites/agents-md/cases.yaml": EVAL_CASE,
+        "dev/skill-evals/suites/agents-md/schema.json": json.dumps(EVAL_SCHEMA),
+        "dev/skill-evals/suites/demo/cases.yaml": EVAL_CASE,
+        "dev/skill-evals/suites/demo/schema.json": json.dumps(EVAL_SCHEMA),
+        "dev/other.py": "kept\n",
+        "docs/rules.md": "full rules\n",
+        "docs/answer.json": '{"answer": "42"}\n',
+        ".gitattributes": "docs export-ignore\n",
+        ".gitignore": "*.tmp\n",
+    }
+    for name, content in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(content)
+    (root / ".agents/skills/demo/run.sh").chmod(0o755)
+    for folder in (".claude/skills", ".github/skills"):
+        (root / folder).mkdir(parents=True)
+        (root / folder / "demo").symlink_to("../../.agents/skills/demo")
+    git("init", "--quiet")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "init")
+    monkeypatch.setattr(repo, "REPO_ROOT", root)
+    suites_dir = root / "dev/skill-evals/suites"
+    monkeypatch.setattr(subjects, "SUITES_DIR", suites_dir)
+
+    def write_cases(text, suite="agents-md"):
+        (suites_dir / suite / "cases.yaml").write_text(text)
+        return suites_dir / suite
+
+    return SimpleNamespace(
+        path=root, sha=git("rev-parse", "HEAD"), suites=suites_dir, case=EVAL_CASE, write_cases=write_cases
+    )
+
+
+@pytest.fixture
+def suites_repo(tmp_path):
+    """A git repo with AGENTS.md, dev/AGENTS.md, a skill ``demo`` with two locale guides, and a suite for each.
+
+    Suites: ``agents-md``, ``dev/agents-md``, and ``demo/locales/xx`` and
+    ``demo/locales/yy`` in the group ``demo``, whose ``schema.json`` both share.
+    """
+    root = tmp_path / "repo"
+    (root / EVAL_SKILL / "locales").mkdir(parents=True)
+    (root / "AGENTS.md").write_text("golden rule\n")
+    (root / "dev").mkdir()
+    (root / "dev" / "AGENTS.md").write_text("dev rules\n")
+    (root / EVAL_SKILL / "SKILL.md").write_text("skill body\n")
+    for locale in ("xx", "yy"):
+        (root / EVAL_SKILL / "locales" / f"{locale}.md").write_text(f"{locale} rules\n")
+    suites = root / "suites"
+    for name in ("agents-md", "dev/agents-md", "demo/locales/xx", "demo/locales/yy"):
+        suite = suites / name
+        suite.mkdir(parents=True)
+        (suite / "cases.yaml").write_text("- description: case\n")
+    (suites / "demo" / "schema.json").write_text('{"type": "object", "required": []}\n')
+    (root / ".claude" / "skills").mkdir(parents=True)
+    (root / ".claude" / "skills" / "demo").symlink_to("../../.agents/skills/demo")
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    return SimpleNamespace(
+        root=root,
+        suites=suites,
+        agents_md=suites / "agents-md",
+        dev=suites / "dev/agents-md",
+        xx=suites / "demo/locales/xx",
+    )
