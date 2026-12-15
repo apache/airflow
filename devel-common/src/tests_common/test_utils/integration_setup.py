@@ -502,13 +502,20 @@ def create_queued_dag_runs(
     dag_run_count: int,
     run_conf: dict[str, Any],
     unpause: bool = True,
+    logical_date_base: datetime.datetime | None = None,
 ) -> list[tuple[str, str]]:
     """
     Create ``dag_run_count`` queued manual runs of every Dag in ``dags`` through the ORM.
 
     Unpauses each Dag; with ``unpause=False`` it keeps the paused state it was created with.
+
+    :param logical_date_base: The runs' logical dates are a second apart after it, now by default. The
+        scheduler does not examine a run whose logical date is in the future, nor move it back in its
+        examination order, so hundreds of runs with logical dates from now hold the examination for minutes:
+        give a past date for those.
     """
-    base = timezone.utcnow()
+    now = timezone.utcnow()
+    base = logical_date_base or now
     runs: list[tuple[str, str]] = []
     with create_session() as session:
         for dag_id, dag in sorted(dags.items()):
@@ -522,7 +529,7 @@ def create_queued_dag_runs(
                     logical_date=base + datetime.timedelta(seconds=run_index),
                     data_interval=None,
                     # Same for all, so every run is eligible at once.
-                    run_after=base,
+                    run_after=now,
                     conf=run_conf,
                     run_type=DagRunType.MANUAL,
                     triggered_by=DagRunTriggeredByType.CLI,
