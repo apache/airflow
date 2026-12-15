@@ -240,8 +240,9 @@ func (suite *ConnectionTestSuite) TestGetURI_TableDriven() {
 			}
 			suite.Equal(tt.expected.RawQuery, got.RawQuery, "raw query")
 
-			_, err := url.Parse(got.String())
-			suite.NoError(err, "rendered URI should parse again")
+			parsed, err := url.Parse(got.String())
+			suite.Require().NoError(err, "rendered URI should parse again")
+			suite.Equal(tt.expected.String(), parsed.String(), "round trip")
 		})
 	}
 }
