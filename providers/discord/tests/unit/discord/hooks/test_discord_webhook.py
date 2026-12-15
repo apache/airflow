@@ -303,3 +303,18 @@ def test_webhook_endpoint_conn_field_is_password():
         info for info in get_provider_info()["connection-types"] if info["connection-type"] == "discord"
     )
     assert conn_type_info["conn-fields"]["webhook_endpoint"]["schema"]["format"] == "password"
+
+
+@pytest.mark.parametrize(
+    ("airflow_v_3_0_plus", "expected_field_class"),
+    [(True, "PasswordField"), (False, "StringField")],
+    ids=["airflow-3", "airflow-2"],
+)
+def test_webhook_endpoint_form_field(monkeypatch, airflow_v_3_0_plus, expected_field_class):
+    monkeypatch.setattr(
+        "airflow.providers.discord.hooks.discord_webhook.AIRFLOW_V_3_0_PLUS", airflow_v_3_0_plus
+    )
+
+    widgets = DiscordWebhookHook.get_connection_form_widgets()
+
+    assert widgets["webhook_endpoint"].field_class.__name__ == expected_field_class

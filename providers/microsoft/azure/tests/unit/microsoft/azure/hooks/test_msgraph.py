@@ -1593,3 +1593,18 @@ def test_certificate_data_conn_field_is_password():
         info for info in get_provider_info()["connection-types"] if info["connection-type"] == "msgraph"
     )
     assert conn_type_info["conn-fields"]["certificate_data"]["schema"]["format"] == "password"
+
+
+@pytest.mark.parametrize(
+    ("airflow_v_3_0_plus", "expected_field_class"),
+    [(True, "PasswordField"), (False, "StringField")],
+    ids=["airflow-3", "airflow-2"],
+)
+def test_certificate_data_form_field(monkeypatch, airflow_v_3_0_plus, expected_field_class):
+    monkeypatch.setattr(
+        "airflow.providers.microsoft.azure.hooks.msgraph.AIRFLOW_V_3_0_PLUS", airflow_v_3_0_plus
+    )
+
+    widgets = KiotaRequestAdapterHook.get_connection_form_widgets()
+
+    assert widgets["certificate_data"].field_class.__name__ == expected_field_class

@@ -71,6 +71,7 @@ from airflow.exceptions import AirflowBadRequest, AirflowConfigException, Airflo
 from airflow.providers.common.compat.connection import get_async_connection, get_async_extra_dejson
 from airflow.providers.common.compat.sdk import AirflowException, AirflowNotFoundException, BaseHook, redact
 from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
+from airflow.providers.microsoft.azure.version_compat import AIRFLOW_V_3_0_PLUS
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine, Iterable
@@ -310,8 +311,11 @@ class KiotaRequestAdapterHook(BaseHook):
             ),
             "authority": StringField(lazy_gettext("Authority"), widget=BS3TextFieldWidget()),
             "certificate_path": StringField(lazy_gettext("Certificate path"), widget=BS3TextFieldWidget()),
-            "certificate_data": PasswordField(
-                lazy_gettext("Certificate data"), widget=BS3PasswordFieldWidget()
+            # The Airflow 2 edit form drops a password extra that is saved without being retyped.
+            "certificate_data": (
+                PasswordField(lazy_gettext("Certificate data"), widget=BS3PasswordFieldWidget())
+                if AIRFLOW_V_3_0_PLUS
+                else StringField(lazy_gettext("Certificate data"), widget=BS3TextFieldWidget())
             ),
             "scopes": StringField(
                 lazy_gettext("Scopes"),
