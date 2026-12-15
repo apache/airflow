@@ -1152,10 +1152,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     )
                     break
                 self.heartbeat()
-                if self.events:
-                    self.handle_events()
-                else:
-                    self.handle_failed_triggers()
+                self.handle_events()
+                self.handle_failed_triggers()
             redeliveries = self._events_for_redelivery + sum(e.persist_seq is not None for e in self.events)
             if redeliveries:
                 log.info("Leaving shared-stream events for redelivery", count=redeliveries)
