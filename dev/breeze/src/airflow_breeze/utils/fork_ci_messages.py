@@ -160,6 +160,10 @@ class Marker:
     gate_checked: bool = False
     # Whether the head commit changes CI-defining files against the base; None when not listed.
     changes_ci: bool | None = None
+    # The first ``MAX_LISTED_CI_FILES`` of those files and how many more there are, kept so that later
+    # runs show them without listing the files again; None when not listed.
+    ci_files: tuple[str, ...] | None = None
+    ci_files_more: int = 0
 
 
 def render_marker(marker: Marker) -> str:
@@ -181,7 +185,14 @@ def render_marker(marker: Marker) -> str:
         data["gate_checked"] = True
     if marker.changes_ci is not None:
         data["changes_ci"] = marker.changes_ci
-    return f"{MARKER_PREFIX}{json.dumps(data, sort_keys=True)} -->"
+    if marker.ci_files is not None:
+        data["ci_files"] = list(marker.ci_files)
+    if marker.ci_files_more:
+        data["ci_files_more"] = marker.ci_files_more
+    # File names are the contributor's: `-->` or `--!>` in one would end the HTML comment. JSON has
+    # `>` only inside strings, where the escape decodes back to it.
+    payload = json.dumps(data, sort_keys=True).replace(">", "\\u003e")
+    return f"{MARKER_PREFIX}{payload} -->"
 
 
 def parse_marker(body: str) -> Marker | None:
@@ -193,6 +204,8 @@ def parse_marker(body: str) -> Marker | None:
         data = json.loads(match.group("payload"))
         # A marker written before the base was checked carries only "behind"; its base is checked again.
         base = data.get("base")
+        ci_files = data.get("ci_files")
+        ci_files_more = data.get("ci_files_more")
         return Marker(
             state=data["state"],
             sha=data["sha"],
@@ -209,6 +222,12 @@ def parse_marker(body: str) -> Marker | None:
             failed_run=data.get("failed_run"),
             gate_checked=data.get("gate_checked") is True,
             changes_ci=data["changes_ci"] if isinstance(data.get("changes_ci"), bool) else None,
+            ci_files=tuple(ci_files)
+            if isinstance(ci_files, list) and all(isinstance(path, str) for path in ci_files)
+            else None,
+            ci_files_more=ci_files_more
+            if isinstance(ci_files_more, int) and not isinstance(ci_files_more, bool) and ci_files_more > 0
+            else 0,
         )
     except (json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
         raise ValueError(f"Malformed fork CI marker: {match.group(0)!r}") from e
@@ -649,6 +668,11 @@ def state_comment(
             parts.append(f"To re-run only the failed jobs, for a flaky test:\n\n{rerun}")
     parts.append(f"**Maintainers:** {turn.maintainers.format(**fields)}")
     more = [turn.more.format(**fields)] if turn.more else []
+    if case.state == "needs_project_ci" and marker.ci_files:
+        more.append(
+            "The CI files this pull request changes:\n\n"
+            + build_ci_file_list(marker.ci_files, more=marker.ci_files_more)
+        )
     if base is not None:
         more.append(tested_base_text(base, base_ref=base_ref))
     if run_url:
@@ -732,7 +756,6 @@ def tamper_close_comment(*, run_url: str) -> str:
     )
 
 
-CI_CHANGE_MARKER = "<!-- workflow-approval: ci-change -->"
 # A long list of contributor-chosen paths would bury the explanation.
 MAX_LISTED_CI_FILES = 10
 
@@ -743,26 +766,13 @@ def _sanitize_path(path: str) -> str:
     return "".join(char if char.isprintable() and char != "`" else "?" for char in path)
 
 
-def build_ci_file_list(ci_files: list[str]) -> str:
+def build_ci_file_list(ci_files: Sequence[str], *, more: int = 0) -> str:
+    """:param more: files left out of ``ci_files`` before, counted with those left out here."""
     listed = [f"- `{_sanitize_path(path)}`" for path in ci_files[:MAX_LISTED_CI_FILES]]
-    if len(ci_files) > MAX_LISTED_CI_FILES:
-        listed.append(f"- and {len(ci_files) - MAX_LISTED_CI_FILES} more")
+    more += max(len(ci_files) - MAX_LISTED_CI_FILES, 0)
+    if more:
+        listed.append(f"- and {more} more")
     return "\n".join(listed)
-
-
-def ci_change_approval_comment(*, ci_files: list[str]) -> str:
-    return (
-        f"{CI_CHANGE_MARKER}\n\n"
-        f"**{Owner.MAINTAINERS.value}: review the CI change before approving its workflow runs**\n\n"
-        "CI for this pull request runs in your fork, and the workflow runs it starts in apache/airflow are "
-        "approved automatically while they only run the fork CI gate. This pull request changes files that "
-        "define what CI runs:\n\n"
-        + build_ci_file_list(ci_files)
-        + "\n\nSuch a change can make project CI run on the project's runners, so its workflow runs in "
-        "apache/airflow wait for a maintainer to review the change and approve them. CI in your fork "
-        "cannot verify this change, so a maintainer moves this pull request to project CI with the "
-        "`use project ci` label after reviewing it. " + WHY_FORK_CI + FOOTER
-    )
 
 
 CI_MODIFICATION_MARKER = "<!-- workflow-approval: ci-modification -->"
