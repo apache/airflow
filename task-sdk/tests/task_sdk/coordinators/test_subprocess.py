@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import pathlib
 import signal
@@ -29,7 +30,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal, cast
 from unittest.mock import ANY, MagicMock, call, create_autospec, patch
 
@@ -45,6 +46,7 @@ from uuid6 import uuid7
 
 from airflow.dag_processing.bundles.base import BaseDagBundle, BundleVersion
 from airflow.dag_processing.bundles.manager import DagBundlesManager
+from airflow.executors.workloads.task import TaskInstanceDTO
 from airflow.sdk._shared.secrets_masker import mask_secret, reset_secrets_masker
 from airflow.sdk.api.client import Client, ServerResponseError, TaskInstanceOperations
 from airflow.sdk.api.datamodels._generated import (
@@ -59,6 +61,7 @@ from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
 from airflow.sdk.coordinators._sidecar.comms import (
+    CUT_SHORT_ERROR,
     SidecarCall,
     SidecarCallDone,
     SidecarCallError,
@@ -66,6 +69,7 @@ from airflow.sdk.coordinators._sidecar.comms import (
 )
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs
+from airflow.sdk.coordinators._sidecar.jobs.retry_policy import RetryPolicyError, SidecarEvaluateRetryPolicy
 from airflow.sdk.coordinators._sidecar.jobs.xcom import LoadXCom, PurgeXCom, XComBackendError
 from airflow.sdk.coordinators._sidecar.process import answer_call, read_reply
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
@@ -82,15 +86,26 @@ from airflow.sdk.coordinators._subprocess import (
     _start_server,
     log,
 )
+from airflow.sdk.definitions.retry_policy import (
+    ExceptionRetryPolicy,
+    RetryAction,
+    RetryDecision,
+    RetryPolicy,
+    RetryRule,
+)
 from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.comms import (
     ArgBindingsFailed,
     ArgBindingsResult,
     DeleteXCom,
+    EvaluateRetryPolicy,
     GetXCom,
     GetXComSequenceItem,
     GetXComSequenceSlice,
+    LangSdkError,
+    PythonRetryPolicyRef,
     ResolveArgBindings,
+    RetryDecisionResult,
     RetryTask,
     SetTaskStateStore,
     SetXCom,
@@ -998,6 +1013,8 @@ class TestPopenActivitySubprocessStart:
                     "AIRFLOW__STATE_STORE__DEFAULT_RETENTION_DAYS": "30",
                     "AIRFLOW__OPERATORS__DEFAULT_DEFERRABLE": "False",
                     "AIRFLOW__TRIGGERER__QUEUES_ENABLED": "False",
+                    "AIRFLOW__CORE__DEFAULT_TASK_RETRIES": "0",
+                    "AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY": "300",
                 },
                 id="defaults",
             ),
@@ -1007,12 +1024,16 @@ class TestPopenActivitySubprocessStart:
                     ("operators", "default_deferrable"): "true",
                     ("triggerer", "queues_enabled"): "1",
                     ("state_store", "default_retention_days"): "7",
+                    ("core", "default_task_retries"): "3",
+                    ("core", "default_task_retry_delay"): "45",
                 },
                 {
                     "AIRFLOW__API__BASE_URL": "https://airflow.example.com/sub/",
                     "AIRFLOW__OPERATORS__DEFAULT_DEFERRABLE": "True",
                     "AIRFLOW__TRIGGERER__QUEUES_ENABLED": "True",
                     "AIRFLOW__STATE_STORE__DEFAULT_RETENTION_DAYS": "7",
+                    "AIRFLOW__CORE__DEFAULT_TASK_RETRIES": "3",
+                    "AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY": "45",
                 },
                 id="set",
             ),
@@ -3415,6 +3436,629 @@ class TestPopenActivitySubprocessMappedArguments:
         assert sidecar.calls == []
         body = _sent_body(proc)
         assert (body["type"], body["outcome"]) == ("ArgBindingsFailed", "fail_without_retry")
+
+
+def slow_down_policy() -> RetryPolicy:
+    return ExceptionRetryPolicy(
+        rules=[
+            RetryRule(
+                exception=Exception,
+                action=RetryAction.RETRY,
+                retry_delay=timedelta(seconds=2),
+                reason="slow down",
+            )
+        ]
+    )
+
+
+class _SleepyRetryPolicy(RetryPolicy):
+    def evaluate(self, exception, try_number, max_tries, context=None):
+        time.sleep(30)
+        return RetryDecision.default()
+
+
+class _DeafRetryPolicy(RetryPolicy):
+    """Ignores the alarm that stops a call at its timeout, so that only the client's kill can stop it."""
+
+    def evaluate(self, exception, try_number, max_tries, context=None):
+        signal.signal(signal.SIGALRM, signal.SIG_IGN)
+        time.sleep(30)
+        return RetryDecision.default()
+
+
+@attrs.define
+class _FallbackSidecar(_DeferredXComBackend):
+    """Holds each call until the test answers it, and answers a cancelled call with its fallback."""
+
+    def cancel(self, call, error):
+        for waiting in self.calls:
+            if waiting[0] is call:
+                self.calls.remove(waiting)
+                waiting[1](call.get_fallback(error) or SidecarCallFailed(error=error))
+                return
+
+
+def _service_until_answered(
+    proc: _PopenActivitySubprocess, client: SidecarClient, seconds: float = 15
+) -> None:
+    """Run the Python sidecar, as the task's request loop does, until the supervisor has answered the runtime."""
+    answered = cast("MagicMock", proc.stdin).sendall
+    deadline = time.monotonic() + seconds
+    while not answered.called and time.monotonic() < deadline:
+        if (sidecar := client._current) is not None:
+            sidecar.service(0.1)
+        client.check_deadlines()
+        proc._cut_short_retry_call_if_needed()
+    assert answered.called, "The supervisor did not answer the runtime"
+
+
+class TestPopenActivitySubprocessRetryPolicy:
+    """The supervisor has the Python sidecar evaluate the Python retry policy that a runtime's Dag names."""
+
+    _REF = PythonRetryPolicyRef(path="my_dags.policies.slow_down", kwargs={"limit": 3})
+    _ERROR = LangSdkError(
+        language="typescript",
+        error_types=["RateLimitError", "HttpError", "Error"],
+        message="429 from the model",
+        stack="RateLimitError: 429\n    at run (task.ts:3)",
+    )
+
+    @pytest.fixture
+    def make_proc(self, make_ti_context):
+        procs: list[_PopenActivitySubprocess] = []
+
+        def make(
+            sidecar: Any = None, *, started: bool = True, max_tries: int = 2, **ti_context_fields: Any
+        ) -> tuple[_PopenActivitySubprocess, Any, TIRunContext]:
+            ti = _make_ti()
+            process = MagicMock(spec=ProcessTracker)
+            process.pid = 12345
+            proc = _PopenActivitySubprocess(
+                id=ti.id,
+                pid=12345,
+                process=process,
+                process_log=structlog.get_logger(logger_name="task"),
+                stdin=MagicMock(spec=socket.socket),
+                client=MagicMock(spec=Client),
+                comm_server=MagicMock(spec=socket.socket),
+                logs_server=MagicMock(spec=socket.socket),
+                is_dag_definition=True,
+            )
+            proc.ti = ti  # type: ignore[assignment]
+            proc._open_sockets[proc.stdin] = "requests"
+            if sidecar is None:
+                sidecar = _InProcessXComBackend(BaseXCom)
+            proc._sidecar_client = sidecar  # type: ignore[assignment]
+            ti_context = make_ti_context(dag_id=ti.dag_id, run_id=ti.run_id, max_tries=max_tries).model_copy(
+                update=ti_context_fields
+            )
+            if started:
+                proc._prepare_ti_context(ti, ti_context)
+            procs.append(proc)
+            return proc, sidecar, ti_context
+
+        yield make
+        for proc in procs:
+            proc.selector.close()
+
+    def _request(self, proc: _PopenActivitySubprocess, req_id: int = 7, **fields: Any) -> None:
+        proc._handle_request(EvaluateRetryPolicy(error=self._ERROR, ref=self._REF, **fields), log, req_id)
+
+    def test_asks_the_sidecar_to_evaluate_the_policy_on_the_error(self, make_proc):
+        reply = RetryDecisionResult(action=RetryAction.RETRY, retry_delay_seconds=2.0, reason="slow down")
+        proc, sidecar, ti_context = make_proc(_ScriptedSidecar(reply), max_tries=2)
+
+        self._request(proc)
+
+        assert _sent_body(proc) == {
+            "type": "RetryDecisionResult",
+            "action": "retry",
+            "retry_delay_seconds": 2.0,
+            "reason": "slow down",
+            "max_reschedules": None,
+            "reschedule_timeout_seconds": None,
+        }
+        [call] = sidecar.calls
+        assert isinstance(call, SidecarEvaluateRetryPolicy)
+        assert (call.error, call.ref) == (self._ERROR, self._REF)
+        assert (call.max_tries, call.ti, call.dag_run) == (2, proc.ti, ti_context.dag_run)
+        assert call.timeout_seconds == 60.0
+
+    @pytest.mark.parametrize(
+        ("resumed_from", "expected"),
+        [
+            pytest.param(None, datetime(2026, 1, 2, 3, 0, tzinfo=UTC), id="first-start"),
+            pytest.param(
+                datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC), id="resumed-task"
+            ),
+        ],
+    )
+    def test_the_policy_gets_the_start_of_the_task_not_the_time_of_the_failure(
+        self, make_proc, time_machine, resumed_from, expected
+    ):
+        time_machine.move_to(datetime(2026, 1, 2, 3, 0, tzinfo=UTC), tick=False)
+        proc, sidecar, _ = make_proc(
+            _ScriptedSidecar(RetryDecisionResult(action=RetryAction.DEFAULT)), start_date=resumed_from
+        )
+        time_machine.move_to(datetime(2026, 1, 2, 5, 0, tzinfo=UTC), tick=False)
+
+        self._request(proc)
+
+        assert sidecar.calls[0].start_date == expected
+
+    @pytest.mark.parametrize("multi_team", [True, False, None])
+    def test_the_policy_is_told_whether_the_deployment_has_teams(self, make_proc, multi_team):
+        proc, sidecar, _ = make_proc(
+            _ScriptedSidecar(RetryDecisionResult(action=RetryAction.DEFAULT)), multi_team=multi_team
+        )
+
+        self._request(proc)
+
+        assert sidecar.calls[0].multi_team is bool(multi_team)
+
+    def test_takes_the_task_instance_of_the_executors_workload(self, make_proc):
+        proc, sidecar, _ = make_proc(_ScriptedSidecar(RetryDecisionResult(action=RetryAction.DEFAULT)))
+        ti = cast("TaskInstance", proc.ti)
+        proc.ti = TaskInstanceDTO(**ti.model_dump(), pool_slots=1, priority_weight=1)  # type: ignore[assignment]
+
+        self._request(proc)
+
+        [call] = sidecar.calls
+        assert type(call.ti) is TaskInstance
+        assert call.ti == ti
+
+    def test_evaluates_a_real_policy_in_the_sidecar(self, make_proc):
+        proc, _, _ = make_proc()
+        ref = PythonRetryPolicyRef(path=f"{__name__}.slow_down_policy")
+
+        proc._handle_request(EvaluateRetryPolicy(error=self._ERROR, ref=ref), log, 7)
+
+        body = _sent_body(proc)
+        assert (body["action"], body["retry_delay_seconds"], body["reason"]) == ("retry", 2.0, "slow down")
+
+    @pytest.mark.parametrize(
+        ("config", "expected"),
+        [
+            pytest.param({("sdk", "retry_policy_timeout"): "7"}, 7.0, id="set"),
+            pytest.param({}, 60.0, id="default"),
+        ],
+    )
+    def test_the_sidecar_gets_the_timeout_from_the_config(self, make_proc, config, expected):
+        proc, sidecar, _ = make_proc(_ScriptedSidecar(RetryDecisionResult(action=RetryAction.DEFAULT)))
+
+        with conf_vars(config):
+            self._request(proc)
+
+        assert sidecar.calls[0].timeout_seconds == expected
+
+    @pytest.mark.parametrize("timeout", ["0", "-1", "nan", "inf"])
+    def test_a_timeout_that_is_not_valid_answers_an_error(self, make_proc, timeout):
+        proc, sidecar, _ = make_proc(_ScriptedSidecar(RetryDecisionResult(action=RetryAction.DEFAULT)))
+
+        with conf_vars({("sdk", "retry_policy_timeout"): timeout}):
+            self._request(proc)
+
+        error = _sent_error(proc)
+        assert error["error"] == ErrorType.GENERIC_ERROR.value
+        assert error["detail"]["message"] == (
+            f"[sdk] retry_policy_timeout must be a positive number of seconds, not {float(timeout)}"
+        )
+        assert sidecar.calls == []
+
+    @pytest.mark.enable_redact
+    def test_masks_the_error_before_the_sidecar_sees_it(self, make_proc):
+        mask_secret("hunter2")
+        proc, sidecar, _ = make_proc(_ScriptedSidecar(RetryDecisionResult(action=RetryAction.DEFAULT)))
+        error = LangSdkError(
+            language="go",
+            error_types=["*errors.errorString"],
+            message="login hunter2 refused",
+            stack="at login(hunter2)",
+        )
+
+        proc._handle_request(EvaluateRetryPolicy(error=error, ref=self._REF), log, 7)
+
+        [call] = sidecar.calls
+        assert call.error == LangSdkError(
+            language="go",
+            error_types=["*errors.errorString"],
+            message="login *** refused",
+            stack="at login(***)",
+        )
+
+    @pytest.mark.enable_redact
+    def test_masks_the_reason_of_the_decision(self, make_proc):
+        mask_secret("hunter2")
+        reply = RetryDecisionResult(action=RetryAction.FAIL, reason="login hunter2 refused")
+        proc, _, _ = make_proc(_ScriptedSidecar(reply))
+
+        self._request(proc)
+
+        assert _sent_body(proc)["reason"] == "login *** refused"
+
+    def test_a_decision_without_a_reason_is_sent_as_it_is(self, make_proc):
+        proc, _, _ = make_proc(_ScriptedSidecar(RetryDecisionResult(action=RetryAction.FAIL)))
+
+        self._request(proc)
+
+        assert _sent_body(proc)["reason"] is None
+
+    def test_a_sidecar_that_fails_answers_an_error(self, make_proc):
+        proc, _, _ = make_proc(_ScriptedSidecar(SidecarCallFailed(error="ZeroDivisionError: boom")))
+
+        self._request(proc)
+
+        error = _sent_error(proc)
+        assert error["error"] == ErrorType.GENERIC_ERROR.value
+        assert error["detail"]["exception_type"] == RetryPolicyError.__name__
+        assert error["detail"]["message"] == "ZeroDivisionError: boom"
+        assert proc._retry_call is None
+
+    def test_refuses_a_request_before_the_task_has_started(self, make_proc):
+        proc, sidecar, _ = make_proc(started=False)
+
+        self._request(proc)
+
+        error = _sent_error(proc)
+        assert error["error"] == ErrorType.GENERIC_ERROR.value
+        assert error["detail"]["message"] == (
+            "The task has not started, so its retry policy cannot be evaluated"
+        )
+        assert sidecar.calls == []
+
+    def test_only_a_language_sdk_supervisor_takes_the_request(self):
+        assert EvaluateRetryPolicy in _PopenActivitySubprocess._request_handlers
+        assert EvaluateRetryPolicy not in ActivitySubprocess._request_handlers
+
+    @patch(
+        "airflow.sdk.coordinators._sidecar.process.task_process_uses_exec", autospec=True, return_value=False
+    )
+    def test_a_policy_that_runs_past_its_timeout_answers_default_and_the_sidecar_serves_on(
+        self, _, make_proc
+    ):
+        proc, _, _ = make_proc()
+        client = proc._sidecar_client = _create_sidecar_client(proc)
+        sleepy = PythonRetryPolicyRef(path=f"{__name__}._SleepyRetryPolicy")
+        try:
+            with conf_vars({("sdk", "retry_policy_timeout"): "0.5"}):
+                proc._handle_request(EvaluateRetryPolicy(error=self._ERROR, ref=sleepy), log, 7)
+            _service_until_answered(proc, client)
+            timed_out = _sent_body(proc)
+
+            cast("MagicMock", proc.stdin).sendall.reset_mock()
+            fast = PythonRetryPolicyRef(path=f"{__name__}.slow_down_policy")
+            proc._handle_request(EvaluateRetryPolicy(error=self._ERROR, ref=fast), log, 8)
+            _service_until_answered(proc, client)
+            decided = _sent_body(proc)
+        finally:
+            client.close()
+
+        assert (timed_out["action"], timed_out["reason"]) == ("default", "retry policy timed out")
+        assert (decided["action"], decided["reason"]) == ("retry", "slow down")
+
+    @patch(
+        "airflow.sdk.coordinators._sidecar.process.task_process_uses_exec", autospec=True, return_value=False
+    )
+    def test_a_policy_that_gets_the_sidecar_stuck_answers_default_and_a_new_sidecar_serves_on(
+        self, _, make_proc, monkeypatch
+    ):
+        monkeypatch.setattr("airflow.sdk.coordinators._sidecar.client._TIMEOUT_MARGIN", 0.2)
+        proc, _, _ = make_proc()
+        client = proc._sidecar_client = _create_sidecar_client(proc)
+        deaf = PythonRetryPolicyRef(path=f"{__name__}._DeafRetryPolicy")
+        try:
+            with conf_vars({("sdk", "retry_policy_timeout"): "0.5"}):
+                proc._handle_request(EvaluateRetryPolicy(error=self._ERROR, ref=deaf), log, 7)
+            first_sidecar = client._current
+            _service_until_answered(proc, client)
+            stuck = _sent_body(proc)
+
+            cast("MagicMock", proc.stdin).sendall.reset_mock()
+            fast = PythonRetryPolicyRef(path=f"{__name__}.slow_down_policy")
+            proc._handle_request(EvaluateRetryPolicy(error=self._ERROR, ref=fast), log, 8)
+            _service_until_answered(proc, client)
+            decided = _sent_body(proc)
+            second_sidecar = client._current
+        finally:
+            client.close()
+
+        assert (stuck["action"], stuck["reason"]) == ("default", "retry policy timed out")
+        assert decided["action"] == "retry"
+        assert second_sidecar is not first_sidecar
+
+    @patch(
+        "airflow.sdk.coordinators._sidecar.process.task_process_uses_exec", autospec=True, return_value=False
+    )
+    def test_a_real_policy_that_execution_timeout_cuts_short_answers_default(self, _, make_proc):
+        proc, _, _ = make_proc()
+        client = proc._sidecar_client = _create_sidecar_client(proc)
+        sleepy = PythonRetryPolicyRef(path=f"{__name__}._SleepyRetryPolicy")
+        try:
+            with conf_vars({("sdk", "retry_policy_timeout"): "30"}):
+                proc._handle_request(EvaluateRetryPolicy(error=self._ERROR, ref=sleepy), log, 7)
+            proc._execution_timeout_enforce_at = time.monotonic() + 2.0
+            _service_until_answered(proc, client)
+        finally:
+            client.close()
+
+        body = _sent_body(proc)
+        assert (body["action"], body["reason"]) == ("default", "retry policy cut short by execution_timeout")
+
+
+# This script acts as a language SDK runtime whose task fails: it has the supervisor evaluate the policy named in
+# its first argument, then reports the retry that the decision asks for.
+_RUNTIME_WITH_A_RETRY_POLICY = """
+import socket
+import sys
+
+import msgspec
+
+def connect(flag):
+    host, _, port = next(arg for arg in sys.argv if arg.startswith(flag)).split("=", 1)[1].rpartition(":")
+    return socket.create_connection((host, int(port)))
+
+comm = connect("--comm=")
+logs = connect("--logs=")
+comm.settimeout(30)
+
+def receive():
+    size = int.from_bytes(comm.recv(4, socket.MSG_WAITALL), "big")
+    return msgspec.msgpack.decode(comm.recv(size, socket.MSG_WAITALL))
+
+def send(req_id, body):
+    frame = msgspec.msgpack.encode([req_id, body])
+    comm.sendall(len(frame).to_bytes(4, "big") + frame)
+
+receive()
+error = {"language": "go", "error_types": ["*net.OpError"], "message": "refused"}
+send(1, {"type": "EvaluateRetryPolicy", "error": error, "ref": {"path": sys.argv[1]}})
+decision = receive()[1]
+send(2, {
+    "type": "RetryTask",
+    "state": "up_for_retry",
+    "end_date": "2026-01-02T03:04:05Z",
+    "retry_delay_seconds": decision["retry_delay_seconds"],
+    "retry_reason": decision["reason"],
+})
+receive()
+"""
+
+
+@pytest.mark.enable_redact
+@patch("airflow.sdk.coordinators._sidecar.process.task_process_uses_exec", autospec=True, return_value=False)
+def test_a_runtime_retries_as_its_python_retry_policy_decides(_, make_ti_context_dict):
+    ti = _make_ti()
+    reports: list[dict[str, Any]] = []
+
+    def handle_request(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/run"):
+            return httpx2.Response(200, json={**make_ti_context_dict(), "should_retry": True})
+        if request.url.path.endswith("/state"):
+            reports.append(json.loads(request.content))
+        return httpx2.Response(204)
+
+    reset_secrets_masker()
+    try:
+        proc = _PopenActivitySubprocess.start(
+            what=ti,
+            dag_rel_path="bundle",
+            bundle_info=FAKE_BUNDLE,
+            client=make_client(transport=httpx2.MockTransport(handle_request)),
+            command=[sys.executable, "-c", _RUNTIME_WITH_A_RETRY_POLICY, f"{__name__}.slow_down_policy"],
+            subprocess_logs_to_stdout=False,
+        )
+        exit_code = proc.wait()
+    finally:
+        reset_secrets_masker()
+
+    assert exit_code == 0
+    [report] = reports
+    assert (report["state"], report["retry_delay_seconds"]) == ("up_for_retry", 2.0)
+    assert report["retry_reason"] == "slow down"
+
+
+class TestPopenActivitySubprocessRetryPolicyCap:
+    """``execution_timeout`` caps a retry policy call, so that the runtime can still send its final state."""
+
+    _CLEANUP = 60.0
+
+    @pytest.fixture
+    def now(self):
+        with (
+            patch("airflow.sdk.coordinators._subprocess.time", autospec=True) as clock,
+            patch("airflow.sdk.execution_time.supervisor.time", new=clock),
+        ):
+            clock.monotonic.return_value = 1000.0
+            yield clock.monotonic
+
+    @pytest.fixture
+    def make_proc(self, make_ti_context):
+        procs: list[_PopenActivitySubprocess] = []
+
+        def make(**caps: float) -> tuple[_PopenActivitySubprocess, _FallbackSidecar]:
+            ti = _make_ti()
+            process = MagicMock(spec=ProcessTracker)
+            process.pid = 12345
+            proc = _PopenActivitySubprocess(
+                id=ti.id,
+                pid=12345,
+                process=process,
+                process_log=structlog.get_logger(logger_name="task"),
+                stdin=MagicMock(spec=socket.socket),
+                client=MagicMock(spec=Client),
+                comm_server=MagicMock(spec=socket.socket),
+                logs_server=MagicMock(spec=socket.socket),
+                is_dag_definition=True,
+            )
+            proc.ti = ti  # type: ignore[assignment]
+            proc._open_sockets[proc.stdin] = "requests"
+            sidecar = _FallbackSidecar(BaseXCom)
+            proc._sidecar_client = sidecar  # type: ignore[assignment]
+            proc._prepare_ti_context(ti, make_ti_context(dag_id=ti.dag_id, run_id=ti.run_id, max_tries=2))
+            for name, value in caps.items():
+                setattr(proc, name, value)
+            proc._handle_request(
+                EvaluateRetryPolicy(
+                    error=LangSdkError(
+                        language="java", error_types=["java.io.IOException"], message="x", stack=None
+                    ),
+                    ref=PythonRetryPolicyRef(path="my_dags.policies.slow_down"),
+                ),
+                log,
+                7,
+            )
+            procs.append(proc)
+            return proc, sidecar
+
+        yield make
+        for proc in procs:
+            proc.selector.close()
+
+    @staticmethod
+    def _service(proc: _PopenActivitySubprocess) -> None:
+        with patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None):
+            proc._service_subprocess(max_wait_time=0.1)
+
+    @staticmethod
+    def _answer(proc: _PopenActivitySubprocess) -> tuple[Any, Any]:
+        body = _sent_body(proc)
+        return body["action"], body["reason"]
+
+    @pytest.mark.parametrize("cap", ["_execution_timeout_enforce_at", "_execution_timeout_sigkill_at"])
+    @pytest.mark.parametrize("due_in", [3.0, -1.0], ids=["at-the-cap", "past-the-cap"])
+    def test_a_request_with_no_time_left_does_not_reach_the_sidecar(self, now, make_proc, cap, due_in):
+        proc, sidecar = make_proc(**{cap: now() + due_in})
+
+        assert self._answer(proc) == ("default", "retry policy cut short by execution_timeout")
+        assert sidecar.calls == []
+        assert proc._retry_call is None
+
+    def test_a_request_with_time_left_after_the_sigterm_reaches_the_sidecar(self, now, make_proc):
+        proc, sidecar = make_proc(_execution_timeout_sigkill_at=now() + 3.1)
+
+        assert len(sidecar.calls) == 1
+
+    def test_cuts_a_pending_call_short_before_the_supervisor_stops_the_task(self, now, make_proc):
+        proc, sidecar = make_proc()
+        proc._execution_timeout_enforce_at = now() + 10.0
+
+        self._service(proc)
+        assert len(sidecar.calls) == 1
+        assert 6.9 < proc._retry_cap_due_in() <= 7.0
+
+        now.return_value += 7.0
+        self._service(proc)
+
+        assert self._answer(proc) == ("default", "retry policy cut short by execution_timeout")
+        assert sidecar.calls == []
+        assert proc._retry_call is None
+
+    def test_cuts_a_pending_call_short_before_sigkill_after_the_sigterm(self, now, make_proc):
+        """The kill of ``execution_timeout`` services the task while it waits, so the task is already stopping."""
+        proc, sidecar = make_proc()
+        proc._execution_timeout_enforce_at = None
+        proc._execution_timeout_sigkill_at = now() + self._CLEANUP
+        proc._task_stopping = True
+        client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+
+        now.return_value += self._CLEANUP - 3.5
+        self._service(proc)
+        client.cancel.assert_not_called()
+
+        now.return_value += 0.5
+        self._service(proc)
+
+        client.cancel.assert_called_once_with(ANY, CUT_SHORT_ERROR)
+        client.check_deadlines.assert_not_called()
+
+    def test_leaves_a_call_alone_without_execution_timeout(self, now, make_proc):
+        proc, sidecar = make_proc()
+        proc._execution_timeout_enforce_at = None
+
+        now.return_value += 1_000_000
+        self._service(proc)
+
+        assert proc._retry_cap_due_in() == math.inf
+        assert len(sidecar.calls) == 1
+
+    def test_a_call_has_no_cap_once_the_server_has_terminated_the_task(self, now, make_proc):
+        proc, sidecar = make_proc()
+        proc._execution_timeout_enforce_at = now() + 1.0
+        proc._terminal_state = SERVER_TERMINATED
+
+        now.return_value += 100
+        self._service(proc)
+
+        assert proc._retry_cap_due_in() == math.inf
+        assert len(sidecar.calls) == 1
+
+    def test_a_kill_that_execution_timeout_did_not_start_has_no_cap(self, now, make_proc):
+        """Such a kill, like a stop by the server or an interrupt, leaves the runtime its own time."""
+        proc, sidecar = make_proc()
+        proc._execution_timeout_enforce_at = None
+        proc._task_stopping = True
+
+        now.return_value += 100
+        self._service(proc)
+
+        assert proc._retry_cap_due_in() == math.inf
+        assert len(sidecar.calls) == 1
+
+    def test_a_call_that_the_sidecar_answered_is_not_cut_short(self, now, make_proc):
+        proc, sidecar = make_proc()
+        proc._execution_timeout_enforce_at = now() + 10.0
+        sidecar.answer_next()
+        assert proc._retry_call is None
+        cast("MagicMock", proc.stdin).sendall.reset_mock()
+
+        now.return_value += 100
+        self._service(proc)
+
+        cast("MagicMock", proc.stdin).sendall.assert_not_called()
+
+    def test_a_call_that_failed_is_not_cut_short_afterwards(self, now, make_proc):
+        proc, sidecar = make_proc()
+        proc._execution_timeout_enforce_at = now() + 10.0
+        sidecar.fail_all("The Python sidecar exited")
+        assert proc._retry_call is None
+        cast("MagicMock", proc.stdin).sendall.reset_mock()
+
+        now.return_value += 100
+        self._service(proc)
+
+        cast("MagicMock", proc.stdin).sendall.assert_not_called()
+
+    def test_a_cut_that_fails_does_not_stop_the_task_loop(self, now, make_proc, captured_logs):
+        proc, _ = make_proc()
+        proc._execution_timeout_enforce_at = now() + 1.0
+        client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+        client.cancel.side_effect = PermissionError("not allowed")
+
+        self._service(proc)
+
+        assert any(entry["event"] == "Failed to cut the retry policy short" for entry in captured_logs)
+        # The call is dropped, so the failure is not repeated on every pass.
+        assert proc._retry_call is None
+
+    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
+    def test_wakes_in_time_to_cut_the_call_short(self, mock_service, now, make_proc):
+        proc, _ = make_proc()
+        proc._execution_timeout_enforce_at = now() + 13.0
+
+        proc._service_subprocess(max_wait_time=60.0)
+        proc._service_subprocess(max_wait_time=5.0)
+
+        assert [round(call.args[1], 1) for call in mock_service.call_args_list] == [10.0, 5.0]
+
+    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
+    def test_waits_as_asked_when_no_call_is_pending(self, mock_service, now, make_proc):
+        proc, sidecar = make_proc()
+        proc._execution_timeout_enforce_at = now() + 13.0
+        sidecar.answer_next()
+
+        proc._service_subprocess(max_wait_time=60.0)
+
+        assert mock_service.call_args.args[1] == 60.0
 
 
 class TestResolveArtifactBundle:

@@ -1784,10 +1784,12 @@ class TestWatchedSubprocess:
         monotonic.return_value += 34
         proc._handle_execution_timeout_if_needed()
         mock_kill.assert_not_called()
+        assert proc._execution_timeout_sigkill_at is None
 
         monotonic.return_value += 1
         proc._handle_execution_timeout_if_needed()
         mock_kill.assert_called_once_with(signal.SIGTERM, force=True, escalation_delay=5.0)
+        assert proc._execution_timeout_sigkill_at == monotonic.return_value + 5.0
         proc.process_log.error.assert_called_once_with(
             "Task did not stop before execution_timeout elapsed; terminating process",
             timeout_seconds=30.0,

@@ -59,6 +59,7 @@ from airflow.sdk.definitions.retry_policy import (
     RetryRule,
 )
 from airflow.sdk.exceptions import LangSdkTaskError
+from airflow.sdk.execution_time import context as execution_context
 from airflow.sdk.execution_time.comms import (
     ConnectionResult,
     GetConnection,
@@ -139,6 +140,16 @@ class _ReadsSupervisorData(RetryPolicy):
         return RetryDecision.retry(reason=f"{limit} {conn.host}")
 
 
+class _RecordsTeam(RetryPolicy):
+    def __init__(self) -> None:
+        self.built_for = execution_context._current_team_name
+
+    def evaluate(self, exception, try_number, max_tries, context=None):
+        return RetryDecision.fail(
+            reason=f"built for {self.built_for}, evaluated for {execution_context._current_team_name}"
+        )
+
+
 def scripted_factory(**kwargs: Any) -> RetryPolicy:
     _BUILT.append("factory")
     return _ScriptedPolicy(**kwargs)
@@ -194,6 +205,13 @@ def restore_sigalrm():
     previous = signal.getsignal(signal.SIGALRM)
     yield
     signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.fixture
+def restore_team_name():
+    previous = execution_context._current_team_name
+    yield
+    execution_context.set_current_team_name(previous)
 
 
 def _ctx() -> SidecarContext:
@@ -398,6 +416,23 @@ class TestTheContext:
 
         assert key not in _SEEN[0]["context"]
 
+    def test_the_team_of_the_run_is_set_before_the_policy_is_built(self, make_ti_context, restore_team_name):
+        call = _call(make_ti_context, _path("_RecordsTeam"))
+        call.dag_run.team_name = "team_a"
+
+        assert evaluate(call, _ctx()).reason == "built for team_a, evaluated for team_a"
+
+    @pytest.mark.parametrize("multi_team", [True, False])
+    def test_the_macros_follow_the_team_of_the_run(self, make_ti_context, restore_team_name, multi_team):
+        call = _call(make_ti_context, _path("_ScriptedPolicy"))
+        call.dag_run.team_name = "team_a"
+        call.multi_team = multi_team
+
+        evaluate(call, _ctx())
+
+        macros = _SEEN[0]["context"]["macros"]
+        assert (macros._team_name, macros._multi_team) == ("team_a", multi_team)
+
     def test_a_variable_and_a_connection_are_read_through_the_supervisor(
         self, make_ti_context, mock_supervisor_comms
     ):
@@ -590,11 +625,6 @@ class TestTimeout:
         call = _call(make_ti_context, _path("_ScriptedPolicy"), timeout_seconds=7.5)
 
         assert call.get_timeout() == 7.5
-
-    @pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan")])
-    def test_a_timeout_that_is_not_a_positive_number_is_refused(self, make_ti_context, timeout):
-        with pytest.raises(ValueError, match="timeout_seconds"):
-            _call(make_ti_context, _path("_ScriptedPolicy"), timeout_seconds=timeout)
 
 
 class TestFallback:

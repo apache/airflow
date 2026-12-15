@@ -28,7 +28,9 @@ if TYPE_CHECKING:
     from airflow.sdk.definitions.context import Context
 
 
-def build_task_context(ti: TaskInstance, dag_run: DagRun, *, max_tries: int, start_date: datetime) -> Context:
+def build_task_context(
+    ti: TaskInstance, dag_run: DagRun, *, max_tries: int, start_date: datetime, multi_team: bool = False
+) -> Context:
     """
     Build the template context of a task instance that has no Python task.
 
@@ -46,7 +48,7 @@ def build_task_context(ti: TaskInstance, dag_run: DagRun, *, max_tries: int, sta
         start_date=start_date,
         state=None,
     )
-    context = build_dag_run_context(dag_run)
+    context = build_dag_run_context(dag_run, multi_team=multi_team)
     context["ti"] = runtime_ti  # type: ignore[typeddict-item]
     context["task_instance"] = runtime_ti  # type: ignore[typeddict-item]
     return context

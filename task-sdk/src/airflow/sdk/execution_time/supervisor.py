@@ -1718,6 +1718,8 @@ class ActivitySubprocess(WatchedSubprocess):
     _execution_timeout_seconds: float | None = attrs.field(default=None, init=False)
     _execution_timeout_enforce_at: float | None = attrs.field(default=None, init=False)
     """Monotonic time at which the supervisor stops a task that has not reported a terminal state."""
+    _execution_timeout_sigkill_at: float | None = attrs.field(default=None, init=False)
+    """Monotonic time at which the kill that ``execution_timeout`` started escalates to SIGKILL."""
 
     decoder: ClassVar[TypeAdapter[ToSupervisor]] = TypeAdapter(ToSupervisor)
 
@@ -2089,6 +2091,7 @@ class ActivitySubprocess(WatchedSubprocess):
         if self._execution_timeout_due_in() > 0:
             return
         self._execution_timeout_enforce_at = None
+        self._execution_timeout_sigkill_at = time.monotonic() + KILLED_TASK_CLEANUP_TIME
         self.process_log.error(
             "Task did not stop before execution_timeout elapsed; terminating process",
             timeout_seconds=self._execution_timeout_seconds,

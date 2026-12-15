@@ -60,7 +60,7 @@ class SidecarEvaluateRetryPolicy(SidecarCall[RetryDecisionResult]):
     Evaluate the Python retry policy ``ref`` on ``error``, the failure of try ``ti.try_number`` of a task.
 
     The supervisor masks ``error`` before it sends this. ``timeout_seconds`` is how long the sidecar lets the
-    evaluation run.
+    evaluation run. The other fields are what the policy's context is built from.
     """
 
     type: Literal["SidecarEvaluateRetryPolicy"] = "SidecarEvaluateRetryPolicy"
@@ -69,8 +69,9 @@ class SidecarEvaluateRetryPolicy(SidecarCall[RetryDecisionResult]):
     max_tries: int
     ti: TaskInstance
     dag_run: DagRun = Field(repr=False)
+    multi_team: bool = False
     start_date: AwareDatetime
-    timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
+    timeout_seconds: float
     error_type = RetryPolicyError
 
     @field_validator("ti", mode="before")
@@ -102,14 +103,23 @@ router = SidecarRouter()
 def evaluate(call: SidecarEvaluateRetryPolicy, ctx: SidecarContext) -> RetryDecisionResult:
     from airflow.sdk._shared.secrets_masker import redact
     from airflow.sdk.coordinators._sidecar.task_context import build_task_context
+    from airflow.sdk.execution_time.context import set_current_team_name
 
+    # Set before the policy is built, since its constructor may read a Connection or Variable of the team.
+    set_current_team_name(call.dag_run.team_name)
     policy = _get_policy(ctx, call.ref)
     exception = LangSdkTaskError(
         call.error.message, language=call.error.language, error_types=call.error.error_types
     )
     if call.error.stack:
         exception.add_note(call.error.stack)
-    context = build_task_context(call.ti, call.dag_run, max_tries=call.max_tries, start_date=call.start_date)
+    context = build_task_context(
+        call.ti,
+        call.dag_run,
+        max_tries=call.max_tries,
+        start_date=call.start_date,
+        multi_team=call.multi_team,
+    )
     decision = policy.evaluate(
         exception=exception, try_number=call.ti.try_number, max_tries=call.max_tries, context=context
     )

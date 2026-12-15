@@ -2301,6 +2301,18 @@ sdk:
       type: string
       example: '{"dags-folder": "java-native"}'
       default: ~
+    retry_policy_timeout:
+      description: |
+        Seconds that one Python retry policy of a language SDK task may run in the Python sidecar. A policy
+        that runs longer gets the ``default`` decision, and the task's standard retry logic applies.
+
+        Set it above the policy's own ``timeout`` times the number of model calls the policy can make, or the
+        policy always gets ``default``. A runtime that stops a task at ``execution_timeout`` can evaluate the
+        policy only until ``killed_task_cleanup_time`` has passed, less a few seconds, so set it below that.
+      version_added: 3.5.0
+      type: float
+      example: ~
+      default: "60.0"
 api_auth:
   description: Settings relating to authentication on the Airflow APIs
   options:
