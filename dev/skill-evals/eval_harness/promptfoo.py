@@ -14,11 +14,10 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""promptfoo, which asks the agents the cases: its pinned version, config, command and results."""
+"""promptfoo, which asks the agents the cases: its pinned version, config, command and exit codes."""
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 from pathlib import Path
@@ -26,11 +25,12 @@ from typing import TYPE_CHECKING
 
 from eval_harness import repo
 from eval_harness.exceptions import EvalSetupError
+from eval_harness.hashing import build_eval_command
 from eval_harness.repo import run
 
 if TYPE_CHECKING:
     from eval_harness.runtimes import Runtime
-    from eval_harness.suites import Run, Suite
+    from eval_harness.suites import Run
 
 PROMPTFOO_VERSION = "0.121.17"
 # Every case gives the agent its task in the ``request`` variable.
@@ -75,18 +75,15 @@ def find_sdk_modules(runtime: Runtime) -> Path:
                 return install_root
     raise EvalSetupError(
         f"promptfoo {PROMPTFOO_VERSION} with {runtime.sdk_package} not found. Run the eval via:\n"
-        f"  prek run {runtime.hook} --hook-stage manual --all-files"
+        f"  {build_eval_command(runtime.hook)}"
     )
 
 
-def build_promptfoo_config(run_plan: Run, providers: list[dict], suite: Suite) -> dict:
-    default_test: dict = {"options": {"disableVarExpansion": True}}
-    if suite.skill:
-        default_test["assert"] = [{"type": "skill-used", "value": suite.skill}]
+def build_promptfoo_config(run_plan: Run, providers: list[dict]) -> dict:
     return {
         "prompts": [PROMPT],
         "providers": providers,
-        "defaultTest": default_test,
+        "defaultTest": {"options": {"disableVarExpansion": True}},
         "tests": [case.test for case in run_plan.cases],
     }
 
@@ -96,15 +93,6 @@ def build_promptfoo_command(config_path: Path, results_file: Path, args: list[st
     # --no-cache: an answer must come from this run's agent, never from promptfoo's
     # response cache of an earlier run.
     return ["promptfoo", "eval", "-c", str(config_path), "--output", str(results_file), "--no-cache", *args]
-
-
-def count_provider_errors(results_file: Path) -> int:
-    """Count results whose provider call errored (as opposed to failing an assertion)."""
-    try:
-        results = json.loads(results_file.read_text())["results"]["results"]
-    except (OSError, KeyError, ValueError):
-        return 0
-    return sum(1 for r in results if (r.get("response") or {}).get("error"))
 
 
 def combine_returncodes(returncodes: list[int]) -> int:

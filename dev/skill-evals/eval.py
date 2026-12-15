@@ -40,7 +40,7 @@ Terms used here and in ``eval_harness``:
 - guidance: what agents read for instructions: every AGENTS.md, the skills and the
   skill links (see ``eval_harness.guidance``).
 - version: one complete set of guidance (``main``, ``working`` or ``baseline``),
-  given to one workspace.
+  given to one workspace; each version is a column of the report.
 - subject: the files a suite tests, named by the suite's folder (see
   ``eval_harness.subjects``).
 
@@ -74,20 +74,27 @@ from eval_harness.promptfoo import (
     build_promptfoo_command,
     build_promptfoo_config,
     combine_returncodes,
-    count_provider_errors,
     find_sdk_modules,
 )
 from eval_harness.repo import resolve_base_commit
 from eval_harness.report import (
+    RunOutcome,
     format_hash_status,
+    format_report,
     format_run_line,
     format_selection,
     format_suite_header,
+    format_trial_run,
     format_view_command,
+    list_reported_files,
+    read_sessions,
 )
 from eval_harness.runtimes import RUNTIMES, Runtime, read_claude_token_env
-from eval_harness.suites import Run, Suite, load_suite, plan_runs, select_suites
+from eval_harness.suites import Run, Suite, count_planned_answers, load_suite, plan_runs, select_suites
 from eval_harness.workspaces import EvalFolder, create_workspace, slugify
+
+# Only the hook entries pass it, so a run started any other way is a trial that records nothing.
+UPDATE_HASH_FLAG = "--update-hash"
 
 
 @dataclass(frozen=True)
@@ -99,6 +106,8 @@ class Options:
     suite: str | None
     full: bool
     repeat: int
+    # Record the hash of each suite whose run completes; only the hook entries set it.
+    update_hash: bool
     promptfoo_args: list[str]
 
 
@@ -118,13 +127,23 @@ def read_options(argv: list[str], environ: Mapping[str, str]) -> Options:
     repeat = environ.get("EVAL_REPEAT", "1")
     if not repeat.isdigit() or int(repeat) < 1:
         raise EvalSetupError(f"EVAL_REPEAT must be a positive integer, got {repeat!r}")
+    if "--full" in argv:
+        raise EvalSetupError("--full is gone; use EVAL_FULL=1.")
+    promptfoo_args = [arg for arg in argv if arg != UPDATE_HASH_FLAG]
+    update_hash = UPDATE_HASH_FLAG in argv
+    if update_hash and promptfoo_args:
+        raise EvalSetupError(
+            f"{UPDATE_HASH_FLAG} records a run of whole suites, so it takes no promptfoo options;"
+            f" got {' '.join(promptfoo_args)}. Run without {UPDATE_HASH_FLAG} for a trial run."
+        )
     return Options(
         runtime=runtime,
         model=environ.get("MODEL") or None,
         suite=environ.get("SUITE") or None,
         full=environ.get("EVAL_FULL", "").lower() in ("1", "true"),
         repeat=int(repeat),
-        promptfoo_args=list(argv),
+        update_hash=update_hash,
+        promptfoo_args=promptfoo_args,
     )
 
 
@@ -138,7 +157,8 @@ def run_suite(
     eval_folder: EvalFolder,
     env: dict[str, str],
 ) -> int:
-    """Run the planned promptfoo invocations of ``suite`` and record its hash if the run was complete."""
+    """Run the planned promptfoo invocations of ``suite`` and print its report; with --update-hash, record its hash."""
+    reported_files = list_reported_files(suite)
     results_dir = repo.RESULTS_DIR / suite.name
     results_dir.mkdir(parents=True, exist_ok=True)
     for stale in results_dir.glob("run-*.json"):
@@ -148,9 +168,8 @@ def run_suite(
         *(["--repeat", str(options.repeat)] if options.repeat > 1 else []),
     ]
 
-    print(format_suite_header(suite, runtime.name, model))
-    returncodes = []
-    errors = 0
+    print(format_suite_header(suite, runtime.name, model, runs, options.repeat), flush=True)
+    outcomes = []
     for index, run_plan in enumerate(runs, start=1):
         print(format_run_line(index, len(runs), run_plan), flush=True)
         prefix = f"{slugify(suite.name)}-{index}"
@@ -167,31 +186,42 @@ def run_suite(
             for version in run_plan.versions
         ]
         config_path = eval_folder.root / f"{prefix}-promptfooconfig.json"
-        config_path.write_text(json.dumps(build_promptfoo_config(run_plan, providers, suite), indent=2))
+        config_path.write_text(json.dumps(build_promptfoo_config(run_plan, providers), indent=2))
         results_file = results_dir / f"run-{index}.json"
         result = subprocess.run(
             build_promptfoo_command(config_path, results_file, promptfoo_args), check=False, env=env
         )
-        returncodes.append(result.returncode)
-        errors += count_provider_errors(results_file)
+        outcomes.append(RunOutcome(run_plan, result.returncode, read_sessions(results_file, reported_files)))
 
     print()
+    print(format_report(outcomes, suite, reported_files, options.repeat))
     print(f"Results: {results_dir.relative_to(repo.REPO_ROOT)}/")
-    # 0 = all passed, 100 = some assertions failed: both mean the eval completed. A run
-    # of a subset of cases (--filter*) or with provider errors is not recorded.
-    partial = any(arg.startswith("--filter") for arg in options.promptfoo_args)
+    if options.update_hash:
+        print(record_hash_if_complete(suite, outcomes, options.repeat))
+    return combine_returncodes([outcome.returncode for outcome in outcomes])
+
+
+def record_hash_if_complete(suite: Suite, outcomes: list[RunOutcome], repeat: int) -> str:
+    """Record the suite's hash only if every planned case got an answer from every version; say which.
+
+    Right and wrong answers both count: the hash marks that the suite was run on this
+    content, not that it passed. A run with fewer or more answers than planned (such
+    as after provider errors) or one where promptfoo itself failed records nothing.
+    """
+    planned = count_planned_answers([outcome.run for outcome in outcomes], repeat)
+    answered = sum(1 for outcome in outcomes for session in outcome.sessions if not session.error)
+    # promptfoo exits 100 when checks failed, which still completes the run.
+    failed = [outcome.returncode for outcome in outcomes if outcome.returncode not in (0, 100)]
     hash_file = suite.directory / HASH_FILE_NAME
-    recorded = all(code in (0, 100) for code in returncodes) and not partial and not errors
+    recorded = not failed and answered == planned
     if recorded:
         write_recorded_hash(suite.content_hash, hash_file)
-    hash_status = format_hash_status(
+    return format_hash_status(
         recorded_in=hash_file.relative_to(repo.REPO_ROOT) if recorded else None,
-        partial_run=partial,
-        provider_errors=errors,
+        failed_code=failed[0] if failed else None,
+        answered=answered,
+        planned=planned,
     )
-    if hash_status:
-        print(hash_status)
-    return combine_returncodes(returncodes)
 
 
 def run_eval() -> int:
@@ -202,14 +232,11 @@ def run_eval() -> int:
     suites_dir = subjects.SUITES_DIR
     suite_dirs, others = select_suites(suites_dir, options.suite)
     suites = [load_suite(d, suites_dir, base_sha) for d in suite_dirs]
-    print(format_selection([s.name for s in suites], others, options.suite))
+    if not options.update_hash:
+        print(format_trial_run(options.promptfoo_args))
+    print(format_selection([s.name for s in suites], others, options.suite, RUNTIMES[options.runtime].hook))
     if not suites:
         return 0
-    if options.full and (skill_suites := [s.name for s in suites if s.skill]):
-        raise EvalSetupError(
-            f"EVAL_FULL cannot run skill suites ({', '.join(skill_suites)}): the baseline has no"
-            " skill, so the skill-used check would always fail there. Pick an agents-md suite with SUITE=."
-        )
     # Every suite is planned, and so reads its guidance, before any agent is called.
     plans = [(suite, plan_runs(suite, list_versions(suite, base_sha, options.full))) for suite in suites]
     runtime = RUNTIMES[options.runtime]()

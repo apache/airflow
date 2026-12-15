@@ -19,7 +19,7 @@ from __future__ import annotations
 import pytest
 from check_eval_hash import main
 from eval_harness import hashing, repo, subjects
-from eval_harness.hashing import HASH_FILE_NAME, compute_suite_hash, eval_command, write_recorded_hash
+from eval_harness.hashing import HASH_FILE_NAME, build_eval_command, compute_suite_hash, write_recorded_hash
 from eval_harness.subjects import find_suite_dirs
 
 SKILL = ".agents/skills/demo"
@@ -59,8 +59,8 @@ def test_main_fails_and_names_the_stale_suite(suites_repo, capsys, record_stale_
 
     err = capsys.readouterr().err
     assert "changed without a rerun: demo/locales/xx\n" in err
-    assert f"Run:  {eval_command()}\n" in err
-    assert eval_command() == "prek run run-skill-eval --hook-stage manual --all-files"
+    assert f"Run:  {build_eval_command()}\n" in err
+    assert build_eval_command() == "prek run run-skill-eval --hook-stage manual --all-files"
     assert "SKIP=check-eval-hash" in err
 
 
