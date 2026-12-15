@@ -271,17 +271,8 @@ def _get_count_by_matched_states(
         states); otherwise only if it has task instances and all of them are in ``states``. Map indexes
         left ``removed`` by a rerun with fewer items are ignored then, unless ``states`` has ``removed``.
     """
-    count = 0
-    for task_states in run_id_task_state_map.values():
-        if any_instance:
-            matched = any(state in states for state in task_states.values())
-        else:
-            current = [
-                state
-                for state in task_states.values()
-                if state != TaskInstanceState.REMOVED or state in states
-            ]
-            # A run with no task instances yet, such as {"r": {}}, is not counted.
-            matched = bool(current) and all(state in states for state in current)
-        count += int(matched)
-    return count
+    # A group is the same question as a single task holding all of the group's task instances.
+    states_by_run: StatesByRunAndTask = {
+        run_id: {"group": list(task_states.values())} for run_id, task_states in run_id_task_state_map.items()
+    }
+    return _count_runs_by_task_states(states_by_run, ["group"], states, any_instance=any_instance)

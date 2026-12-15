@@ -269,7 +269,12 @@ class TestWorkflowTrigger:
         self, mock_get_task_states, mock_sleep, task_ids, polls, expected_status
     ):
         # Each poll reads the task states once, for the failed, skipped and allowed checks.
-        mock_get_task_states.side_effect = [{self.RUN_ID: poll} for poll in polls]
+        mock_get_task_states.side_effect = [
+            *({self.RUN_ID: poll} for poll in polls),
+            # Fail fast instead of hanging if the trigger polls again: a StopIteration from an exhausted
+            # side_effect cannot be set on the future of sync_to_async, so the await would never return.
+            AssertionError("polled again after the last expected poll"),
+        ]
 
         trigger = WorkflowTrigger(
             external_dag_id=self.DAG_ID,
@@ -352,7 +357,12 @@ class TestWorkflowTrigger:
         self, mock_get_task_states, mock_sleep, polls, expected_status
     ):
         # Each poll reads the task states once, for the failed, skipped and allowed checks.
-        mock_get_task_states.side_effect = [{self.RUN_ID: poll} for poll in polls]
+        mock_get_task_states.side_effect = [
+            *({self.RUN_ID: poll} for poll in polls),
+            # Fail fast instead of hanging if the trigger polls again: a StopIteration from an exhausted
+            # side_effect cannot be set on the future of sync_to_async, so the await would never return.
+            AssertionError("polled again after the last expected poll"),
+        ]
 
         trigger = WorkflowTrigger(
             external_dag_id=self.DAG_ID,

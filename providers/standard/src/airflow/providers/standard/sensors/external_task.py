@@ -177,7 +177,9 @@ class ExternalTaskSensor(BaseSensorOperator):
         indexes are in ``allowed_states`` (``removed`` ones are ignored), and one map index in
         ``failed_states`` or ``skipped_states`` fails or skips the sensor.
     :param external_task_group_id: The task_group_id that contains the task you want to
-        wait for. (templated)
+        wait for. (templated) On Airflow 3 the sensor fails or skips as soon as any task instance of
+        the group is in ``failed_states`` or ``skipped_states``, and succeeds when all of them are in
+        ``allowed_states``; map indexes left ``removed`` by a rerun with fewer items are ignored.
     :param allowed_states: Iterable of allowed states, default is ``['success']``
     :param skipped_states: Iterable of states to make this task mark as skipped, default is ``None``
     :param failed_states: Iterable of failed or dis-allowed states, default is ``None``
