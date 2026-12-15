@@ -53,6 +53,7 @@ import itertools
 import os
 import threading
 import traceback
+import weakref
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -254,6 +255,33 @@ class _RequestWorker:
         return self._executor
 
 
+# Keyed by id(): attrs compares decoders by value, which leaves them unhashable.
+_live_decoders: weakref.WeakValueDictionary[int, CommsDecoder] = weakref.WeakValueDictionary()
+_decoders_held_for_fork: list[CommsDecoder] = []
+
+
+def _hold_decoders_for_fork() -> None:
+    # A request in flight would never complete in the child: the thread making it does not survive
+    # the fork, and both processes would read its response from the one socket they share.
+    for decoder in list(_live_decoders.values()):
+        decoder._thread_lock.acquire()
+        _decoders_held_for_fork.append(decoder)
+
+
+def _release_decoders_after_fork() -> None:
+    # The forking thread owns the locks in both processes, so each can release its own copy.
+    while _decoders_held_for_fork:
+        _decoders_held_for_fork.pop()._thread_lock.release()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=_hold_decoders_for_fork,
+        after_in_parent=_release_decoders_after_fork,
+        after_in_child=_release_decoders_after_fork,
+    )
+
+
 @attrs.define()
 class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     """Handle communication between the task in this process and the supervisor parent process."""
@@ -285,6 +313,9 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     _is_exchanging: bool = attrs.field(default=False, repr=False, init=False)
     _pending_request_ids: set[int] = attrs.field(factory=set, repr=False, init=False)
     _received_api_error: bool = attrs.field(default=False, repr=False, init=False)
+
+    def __attrs_post_init__(self) -> None:
+        _live_decoders[id(self)] = self
 
     @property
     def has_pending_requests(self) -> bool:

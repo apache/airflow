@@ -811,6 +811,54 @@ class TestCommsDecoder:
 
         assert os.waitpid(pid, 0)[1] == 0
 
+    @pytest.mark.execution_timeout(20)
+    @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+    def test_fork_during_an_asend_leaves_both_processes_able_to_call(self, socket_pair):
+        """
+        The thread making the request does not exist in the child, so it can never release the
+        channel there, and a child calling before the response is read would share its bytes.
+        """
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        first_read, forking = threading.Event(), threading.Event()
+
+        def supervise():
+            first = _read_request(w)
+            first_read.set()
+            forking.wait(timeout=5)
+            _respond(w, first)
+            self._serve(w, 3)
+
+        threading.Thread(target=supervise, daemon=True).start()
+        # Hooks run last registered first, so the response is only sent once the fork has begun.
+        os.register_at_fork(before=forking.set)
+
+        loop = asyncio.new_event_loop()
+        try:
+            in_flight = loop.create_task(decoder.asend(GetVariable(key="in_flight")))
+            assert loop.run_until_complete(asyncio.to_thread(first_read.wait, 5))
+
+            pid = os.fork()
+            if pid == 0:
+                # In the child: exit without running pytest's teardown, 0 only when nothing was in
+                # flight at the fork and both calls were answered.
+                status = 1
+                try:
+                    signal.alarm(5)
+                    was_in_flight = decoder.has_pending_requests
+                    sent = decoder.send(GetVariable(key="child_send"))
+                    asent = asyncio.run(decoder.asend(GetVariable(key="child_asend")))
+                    if not was_in_flight and (sent.key, asent.key) == ("child_send", "child_asend"):
+                        status = 0
+                finally:
+                    os._exit(status)
+
+            assert os.waitpid(pid, 0)[1] == 0
+            assert loop.run_until_complete(asyncio.wait_for(in_flight, timeout=5)).key == "in_flight"
+            assert decoder.send(GetVariable(key="parent")).key == "parent"
+        finally:
+            loop.close()
+
     def test_send_from_the_paused_loop_waits_for_an_asend_in_flight(self, socket_pair):
         """
         The same between two run_until_complete() calls, on the loop's own thread: the asend()
