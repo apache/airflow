@@ -107,7 +107,7 @@ class TestTokenService:
         assert user.refresh_token is None
 
     @pytest.mark.parametrize(
-        ("error", "oauth_error"),
+        ("error", "oauth_error", "log_level"),
         [
             pytest.param(
                 KeycloakAuthenticationError(
@@ -116,6 +116,7 @@ class TestTokenService:
                     response_body=b'{"error":"invalid_grant","error_description":"Invalid user credentials"}',
                 ),
                 "invalid_grant",
+                "warning",
                 id="wrong-password",
             ),
             pytest.param(
@@ -125,6 +126,7 @@ class TestTokenService:
                     response_body=b'{"error":"invalid_grant","error_description":"Account disabled"}',
                 ),
                 "invalid_grant",
+                "warning",
                 id="account-disabled",
             ),
             pytest.param(
@@ -137,7 +139,29 @@ class TestTokenService:
                     ),
                 ),
                 "unauthorized_client",
+                "error",
                 id="wrong-client-secret",
+            ),
+            pytest.param(
+                KeycloakAuthenticationError(
+                    "Unauthorized",
+                    response_code=401,
+                    response_body=(
+                        b'{"error":"invalid_client",'
+                        b'"error_description":"Invalid client or Invalid client credentials"}'
+                    ),
+                ),
+                "invalid_client",
+                "error",
+                id="unknown-client-id",
+            ),
+            pytest.param(
+                KeycloakPostError(
+                    "Not found", response_code=404, response_body=b'{"error":"Realm does not exist"}'
+                ),
+                "Realm does not exist",
+                "error",
+                id="wrong-realm",
             ),
         ],
     )
@@ -146,7 +170,7 @@ class TestTokenService:
         "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
         autospec=True,
     )
-    def test_create_token_rejected(self, mock_get_keycloak_client, mock_log, error, oauth_error):
+    def test_create_token_rejected(self, mock_get_keycloak_client, mock_log, error, oauth_error, log_level):
         mock_get_keycloak_client.return_value = Mock(spec=KeycloakOpenID)
         mock_get_keycloak_client.return_value.token.side_effect = error
 
@@ -155,7 +179,7 @@ class TestTokenService:
 
         assert exc_info.value.status_code == 403
         assert exc_info.value.detail == "Invalid credentials"
-        mock_log.warning.assert_called_once_with(
+        getattr(mock_log, log_level).assert_called_once_with(
             "Keycloak rejected the request (%s, response code %s, error %s)",
             type(error).__name__,
             error.response_code,
@@ -769,14 +793,15 @@ class TestCliTokenService:
         assert exc_info.value.status_code == expected_status
 
     @pytest.mark.parametrize(
-        ("response_body", "expected_oauth_error"),
+        ("response_body", "expected_oauth_error", "log_level"),
         [
             pytest.param(
                 b'{"error": "unauthorized_client", "error_description": "Invalid client secret"}',
                 "unauthorized_client",
+                "error",
                 id="oauth-error",
             ),
-            pytest.param(b"<html>Bad request</html>", None, id="not-json"),
+            pytest.param(b"<html>Bad request</html>", None, "warning", id="not-json"),
         ],
     )
     @conf_vars({("keycloak_auth_manager", "cli_authorization_code_enabled"): "True"})
@@ -786,7 +811,7 @@ class TestCliTokenService:
         autospec=True,
     )
     def test_create_token_from_authorization_code_rejected_logs_keycloak_error(
-        self, mock_get_keycloak_client, mock_log, response_body, expected_oauth_error
+        self, mock_get_keycloak_client, mock_log, response_body, expected_oauth_error, log_level
     ):
         mock_get_keycloak_client.return_value = Mock(spec=KeycloakOpenID)
         mock_get_keycloak_client.return_value.token.side_effect = KeycloakPostError(
@@ -800,7 +825,7 @@ class TestCliTokenService:
 
         assert exc_info.value.status_code == 403
         assert exc_info.value.detail == "Invalid authorization code"
-        mock_log.warning.assert_called_once_with(
+        getattr(mock_log, log_level).assert_called_once_with(
             "Keycloak rejected the request (%s, response code %s, error %s)",
             "KeycloakPostError",
             401,
