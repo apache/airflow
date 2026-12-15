@@ -30,6 +30,7 @@ from uuid import uuid4
 import pendulum
 import pytest
 import sqlalchemy as sa
+import time_machine
 from sqlalchemy import (
     Column,
     Integer,
@@ -839,6 +840,47 @@ class TestDBCleanup:
             (mixed_dag_id, "started_0"),
             (mixed_dag_id, "queued_1"),
         }
+
+    def test_run_cleanup_deletes_run_failed_while_queued_and_keeps_requeued_run(self):
+        created = pendulum.DateTime(2022, 1, 1, tzinfo=pendulum.timezone("UTC"))
+        bundle_name = f"testing-{uuid4()}"
+        dag_id = f"test-dag-{uuid4()}"
+
+        with create_session() as session:
+            session.add(DagBundleModel(name=bundle_name))
+            session.flush()
+            session.add(DagModel(dag_id=dag_id, bundle_name=bundle_name))
+            with time_machine.travel(created, tick=False):
+                failed, requeued = (
+                    DagRun(
+                        dag_id,
+                        run_id=run_id,
+                        run_type=DagRunType.MANUAL,
+                        state=DagRunState.QUEUED,
+                        run_after=created,
+                    )
+                    for run_id in ("failed_while_queued", "requeued")
+                )
+                session.add_all([failed, requeued])
+                session.flush()
+                # Unlike _add_dag_runs, the dates come from DagRun.set_state.
+                failed.state = DagRunState.FAILED
+                for state in (DagRunState.RUNNING, DagRunState.SUCCESS, DagRunState.QUEUED):
+                    requeued.state = state
+            session.commit()
+
+            run_cleanup(
+                clean_before_timestamp=created.add(years=1),
+                table_names=["dag_run"],
+                confirm=False,
+                skip_archive=True,
+                session=session,
+                error_on_cleanup_failure=True,
+            )
+
+            remaining = set(session.scalars(select(DagRun.run_id).where(DagRun.dag_id == dag_id)))
+
+        assert remaining == {"requeued"}
 
     @pytest.mark.parametrize(
         "batch_size",
