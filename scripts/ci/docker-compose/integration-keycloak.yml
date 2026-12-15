@@ -46,6 +46,13 @@ services:
     ports:
       - "${KEYCLOAK_HOST_PORT}:${KEYCLOAK_HOST_PORT}"
     restart: always
+    healthcheck:
+      test: ["CMD", "bash", "-c", "test -f /tmp/airflow-setup-done"]
+      interval: 10s
+      timeout: 5s
+      start_period: 120s
+      start_interval: 2s
+      retries: 30
     depends_on:
       postgres:
         condition: service_healthy
@@ -69,4 +76,5 @@ services:
 
   airflow:
     depends_on:
-      - keycloak
+      keycloak:
+        condition: service_healthy

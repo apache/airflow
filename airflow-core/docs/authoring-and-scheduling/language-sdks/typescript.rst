@@ -602,10 +602,14 @@ Two functions give it what it needs while it runs:
      - Returns
    * - ``getContext()``
      - The task's context (a ``TaskContext``): ``dagId``, ``taskId`` (including any task group prefix),
-       ``runId``, ``tryNumber``, ``mapIndex`` (``-1`` for an unmapped task), ``conf`` (the Dag run's
-       conf, ``{}`` when the run has none), and ``signal``, an ``AbortSignal`` that fires when Airflow stops the task.
+       ``runId``, ``tryNumber``, ``mapIndex`` (``-1`` for an unmapped task), ``dagRun``, and ``signal``,
+       an ``AbortSignal`` that fires when Airflow stops the task or its ``executionTimeout`` passes.
+       ``dagRun`` (a ``DagRun``) holds the Dag run's ``dagId``, ``runId``, ``logicalDate``, ``dataIntervalStart`` and
+       ``dataIntervalEnd`` (each a ``Date``, ``null`` when the run has none), ``runAfter`` (a ``Date``, set even when the
+       run has no logical date), ``runType`` (such as ``"scheduled"`` or ``"manual"``), and ``conf``
+       (``{}`` when the run has none).
        Pass ``signal`` to ``fetch()``, timers, or any other API that accepts one, so the task can stop cleanly.
-       ``getContext<T>()`` types ``conf`` as ``T``, as ``getXCom<T>`` does for an XCom value.
+       ``getContext<T>()`` types ``dagRun.conf`` as ``T``, as ``getXCom<T>`` does for an XCom value.
    * - ``getClient()``
      - A ``TaskClient`` for Airflow Variables, Connections, XComs and the task state store.
 
@@ -617,6 +621,14 @@ A value the handler returns becomes the task's ``return_value`` XCom, as with Py
 downstream task receives. A handler that returns nothing (``undefined``) pushes nothing; returning ``null``
 stores a null XCom. An uncaught exception or a rejected promise fails the task, and retries it if the task has
 retries.
+
+When a task's ``executionTimeout`` passes, ``signal`` is aborted with a ``TaskTimeoutError`` as its ``reason``. The
+handler then has until Airflow sends SIGTERM,
+:ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>` after the timeout, to finish. When it
+finishes, or at the SIGTERM, the task fails with the timeout, even if the handler returned a value, and retries if it
+has retries. The process then exits, so any work still running stops with it. A handler that never yields to the
+event loop, such as one stuck in a synchronous loop, cannot see the signal or the SIGTERM; Airflow kills its process
+``[core] killed_task_cleanup_time`` after the SIGTERM.
 
 The ``TaskClient``
 ~~~~~~~~~~~~~~~~~~
@@ -709,8 +721,9 @@ value. ``get`` returns ``null`` only to mean "key not found."
 Two behaviors to note:
 
 * ``[workers] state_store_backend`` is not used from TypeScript tasks, so values are always stored inline
-  through the Execution API. A key written by a Python task through a custom worker-side backend reads back
-  from TypeScript as that backend's reference marker string, not the original value.
+  through the Execution API. A key a Python task's custom worker-side backend offloaded reads back from
+  TypeScript as that backend's reference marker string, not the original value; a value the backend kept
+  in the database reads back as-is.
 * ``[state_store] clear_on_success`` removes all of a task instance's state store keys when the task
   succeeds, the same as for Python tasks.
 

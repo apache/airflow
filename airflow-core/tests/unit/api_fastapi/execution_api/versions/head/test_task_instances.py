@@ -4027,6 +4027,63 @@ class TestTIUpdateState:
                 assert t[0].queue is None
             assert (t[0].dag_id, t[0].used_by_ref) == (ti.dag_id, {"ti_id": str(ti.id)})
 
+    @pytest.mark.parametrize(
+        ("task_queue", "serialized", "ti_queue", "payload_queue", "expected_trigger_queue"),
+        [
+            pytest.param(
+                "dag_file_q", True, "policy_q", "dag_file_q", "policy_q", id="dag-file-queue-swapped"
+            ),
+            pytest.param(None, True, "policy_q", "default", "policy_q", id="default-queue-swapped"),
+            pytest.param(
+                "dag_file_q", True, "policy_q", "worker_q", "worker_q", id="worker-chosen-queue-kept"
+            ),
+            pytest.param(
+                "dag_file_q", False, "policy_q", "dag_file_q", "dag_file_q", id="no-serialized-task"
+            ),
+            pytest.param("dag_file_q", True, "policy_q", None, None, id="trigger-does-not-inherit"),
+            pytest.param(
+                "dag_file_q", True, None, "dag_file_q", "dag_file_q", id="task-instance-queue-unset"
+            ),
+        ],
+    )
+    def test_ti_update_state_to_deferred_trigger_queue(
+        self,
+        client,
+        session,
+        create_task_instance,
+        task_queue,
+        serialized,
+        ti_queue,
+        payload_queue,
+        expected_trigger_queue,
+    ):
+        """Only the Dag file's queue, which older Task SDKs send, is swapped for the task instance's."""
+        task_kwargs = {"queue": task_queue} if task_queue else {}
+        ti = create_task_instance(
+            task=EmptyOperator(task_id="test_ti_update_state_to_deferred_trigger_queue", **task_kwargs),
+            state=State.RUNNING,
+            session=session,
+        )
+        ti.queue = ti_queue
+        if not serialized:
+            ti.dag_version_id = None
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={
+                "state": "deferred",
+                "trigger_kwargs": {"key": "value"},
+                "queue": payload_queue,
+                "classpath": "my-classpath",
+                "next_method": "execute_callback",
+            },
+        )
+
+        assert response.status_code == 204
+        session.expire_all()
+        assert session.scalars(select(Trigger)).one().queue == expected_trigger_queue
+
     def test_ti_update_state_to_deferred_rejects_string_trigger_kwargs(
         self, client, session, create_task_instance
     ):

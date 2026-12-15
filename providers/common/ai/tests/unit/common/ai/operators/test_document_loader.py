@@ -19,12 +19,16 @@ from __future__ import annotations
 import io
 import json
 import logging
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
-from airflow.providers.common.compat.sdk import DAG
+from airflow.providers.common.ai.operators.document_loader import (
+    DocumentLoaderOperator,
+    _format_page_numbers,
+)
+from airflow.providers.common.compat.sdk import DAG, AirflowFailException
 
 
 class TestDocumentLoaderInit:
@@ -384,21 +388,78 @@ class TestPdfParser:
 
         assert isinstance(call_arg, _io.BytesIO)
 
-    def test_pdf_skips_empty_pages(self, tmp_path):
-        mock_page = MagicMock()
-        mock_page.extract_text.return_value = "   "
-        mock_reader = MagicMock()
-        mock_reader.pages = [mock_page]
-
-        f = tmp_path / "empty.pdf"
+    @staticmethod
+    def _load_pages(tmp_path, page_texts, **kwargs):
+        """Load a PDF whose pages have the given text; return the file and each document's text and metadata."""
+        pages = [MagicMock(spec=["extract_text"], **{"extract_text.return_value": t}) for t in page_texts]
+        f = tmp_path / "scanned.pdf"
         f.write_bytes(b"fake pdf")
+        reader = MagicMock(spec=["pages"], pages=pages)
+        with patch.dict("sys.modules", {"pypdf": _make_mock_pypdf_module(reader)}):
+            result = DocumentLoaderOperator(task_id="test", source_path=str(f), **kwargs).execute(context={})
+        return f, [
+            (d["text"], {k: v for k, v in d["metadata"].items() if k not in ("file_name", "file_path")})
+            for d in result
+        ]
 
-        mock_pypdf = _make_mock_pypdf_module(mock_reader)
-        with patch.dict("sys.modules", {"pypdf": mock_pypdf}):
-            op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-            result = op.execute(context=MagicMock())
+    @pytest.mark.parametrize(
+        ("on_empty_page", "expected", "outcome"),
+        [
+            pytest.param("skip", [("Page one", {"page_number": 1, "has_text": True})], "skipped", id="skip"),
+            pytest.param(
+                "keep",
+                [
+                    ("Page one", {"page_number": 1, "has_text": True}),
+                    ("", {"page_number": 2, "has_text": False}),
+                ],
+                "kept with has_text=False",
+                id="keep",
+            ),
+        ],
+    )
+    def test_pdf_page_without_text(self, tmp_path, caplog, on_empty_page, expected, outcome):
+        f, result = self._load_pages(tmp_path, ["Page one", "   "], on_empty_page=on_empty_page)
 
-        assert len(result) == 0
+        assert result == expected
+        assert (
+            f"{f}: no text layer on 1 of 2 pages (page 2), for example scanned pages; {outcome}."
+        ) in caplog.messages
+
+    def test_pdf_page_without_text_fails_without_retry(self, tmp_path, caplog):
+        with pytest.raises(AirflowFailException) as exc_info:
+            self._load_pages(tmp_path, ["Page one", "   "], on_empty_page="fail")
+
+        assert str(exc_info.value) == (
+            f"{tmp_path / 'scanned.pdf'}: no text layer on 1 of 2 pages (page 2), for example scanned "
+            "pages. Set on_empty_page='keep' to pass them on for OCR."
+        )
+        assert caplog.messages == []
+
+    def test_pdf_has_text_in_metadata_fields_does_not_override(self, tmp_path):
+        _, result = self._load_pages(
+            tmp_path, ["Page one", ""], on_empty_page="keep", metadata_fields={"has_text": "yes"}
+        )
+
+        assert [metadata["has_text"] for _, metadata in result] == [True, False]
+
+    @pytest.mark.parametrize(
+        ("pages", "expected"),
+        [
+            pytest.param([2], "page 2", id="one-page"),
+            pytest.param([2, 3], "pages 2-3", id="one-range"),
+            pytest.param(list(range(1, 501)), "pages 1-500", id="fully-scanned"),
+            pytest.param([2, 4, 5, 6, 9, 10, 20], "pages 2, 4-6, 9-10, 20", id="ranges-and-pages"),
+            pytest.param([1, 3, 5, 7, 9], "pages 1, 3, 5, 7, 9", id="five-ranges-all-shown"),
+            pytest.param([1, 3, 5, 7, 9, 11], "pages 1, 3, 5, 7, 9, ...", id="six-ranges-capped"),
+        ],
+    )
+    def test_format_page_numbers(self, pages, expected):
+        assert _format_page_numbers(pages) == expected
+
+    def test_invalid_on_empty_page(self):
+        kwargs: dict[str, Any] = {"on_empty_page": "ocr"}
+        with pytest.raises(ValueError, match="on_empty_page must be"):
+            DocumentLoaderOperator(task_id="test", source_path="/x.pdf", **kwargs)
 
     def test_pdf_missing_raises_optional_feature_exception(self, tmp_path):
         from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException

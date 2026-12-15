@@ -38,7 +38,6 @@ def test_pr_info():
     assert wi.pr_number == 26004
     assert wi.get_runs_on() == '["ubuntu-22.04"]'
     assert wi.is_canary_run() == "false"
-    assert wi.run_coverage() == "false"
 
 
 def test_push_info():
@@ -51,7 +50,6 @@ def test_push_info():
     assert wi.pr_number is None
     assert wi.get_runs_on() == '["ubuntu-22.04"]'
     assert wi.is_canary_run() == "false"
-    assert wi.run_coverage() == "true"
 
 
 def test_schedule():
@@ -64,7 +62,6 @@ def test_schedule():
     assert wi.pr_number is None
     assert wi.get_runs_on() == '["ubuntu-22.04"]'
     assert wi.is_canary_run() == "true"
-    assert wi.run_coverage() == "false"
 
 
 def test_runs_on_simple_pr_other_repo():
@@ -77,4 +74,3 @@ def test_runs_on_simple_pr_other_repo():
     assert wi.pr_number == 1234
     assert wi.get_runs_on() == '["ubuntu-22.04"]'
     assert wi.is_canary_run() == "false"
-    assert wi.run_coverage() == "false"

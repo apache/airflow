@@ -62,8 +62,23 @@ Install the ``pdf`` extra to parse PDF files via
 
     pip install "apache-airflow-providers-common-ai[pdf]"
 
-Each page with extractable text becomes a separate document. Empty pages are
-skipped. ``page_number`` is included in the document metadata.
+Each page with extractable text becomes a separate document, with ``page_number``
+and ``has_text: True`` in its metadata. ``on_empty_page`` decides what happens to a
+page with no text layer, such as a scanned page:
+
+- ``"skip"`` (default) leaves it out and lists it in a warning.
+- ``"keep"`` returns it with empty ``text`` and ``has_text: False``, so a later task
+  can OCR it, and lists it in a warning.
+- ``"fail"`` fails the task without retrying, since a retry reads the same pages.
+
+A page kept with ``"keep"`` has no text to embed. Before the output goes into
+``LlamaIndexEmbeddingOperator``, OCR those pages or filter them out. Otherwise each
+one becomes a chunk whose only content is its metadata, and it takes a ``top_k``
+slot at retrieval. To filter them out:
+
+.. code-block:: python
+
+    [d for d in docs if d["metadata"].get("has_text", True)]
 
 DOCX parsing
 ------------
@@ -281,8 +296,8 @@ Metadata precedence
 -------------------
 
 Auto-extracted metadata keys -- ``file_name``, ``file_path``, ``row_index``,
-``item_index``, ``page_number`` -- take precedence over keys with the same
-name in ``metadata_fields``. ``metadata_fields`` fills gaps; it never
+``item_index``, ``page_number``, ``has_text`` -- take precedence over keys with
+the same name in ``metadata_fields``. ``metadata_fields`` fills gaps; it never
 overwrites the auto-extracted shape.
 
 Do not put ``truncated`` in ``metadata_fields``. A DOCX document only gets it
@@ -336,3 +351,7 @@ Parameters
        every other key on the same item lands in ``metadata``. When unset,
        dicts are flattened to ``"k: v, k: v"`` so the embedding sees content
        tokens rather than JSON syntax.
+   * - ``on_empty_page``
+     - What to do with a PDF page that has no text layer: ``"skip"``
+       (default), ``"keep"`` (empty ``text``, ``has_text: False``) or
+       ``"fail"`` (fails the task without retrying). See `PDF parsing`_.

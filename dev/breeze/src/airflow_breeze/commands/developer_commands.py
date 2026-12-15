@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
 import os
 import platform
 import re
@@ -141,6 +142,7 @@ from airflow_breeze.utils.path_utils import (
     get_main_git_dir_for_worktree,
 )
 from airflow_breeze.utils.platforms import get_normalized_platform
+from airflow_breeze.utils.reproduce_ci import SKIP_LOCAL_REPRODUCTION
 from airflow_breeze.utils.run_utils import (
     assert_prek_installed,
     run_command,
@@ -1223,35 +1225,33 @@ def down(
         run_command(["docker", "volume", "rm", "--force", PYCACHE_VOLUME_NAME])
 
 
-@main.command(name="exec", help="Joins the interactive shell of running airflow container.")
+@main.command(name="exec", help="Opens a shell in the running airflow container, or runs a command in it.")
+@option_project_name
 @option_verbose
 @option_dry_run
 @click.argument("exec_args", nargs=-1, type=click.UNPROCESSED)
-def exec(exec_args: tuple):
-    perform_environment_checks()
-    container_running = find_airflow_container()
-    if container_running:
-        cmd_to_run = [
-            "docker",
-            "exec",
-            "-it",
-            container_running,
-            "/opt/airflow/scripts/docker/entrypoint_exec.sh",
-        ]
-        if exec_args:
-            cmd_to_run.extend(exec_args)
-        process = run_command(
-            cmd_to_run,
-            check=False,
-            no_output_dump_on_exception=False,
-            text=True,
-        )
-        if not process:
+@click.pass_context
+def exec(ctx: click.Context, exec_args: tuple, project_name: str):
+    ctx.meta[SKIP_LOCAL_REPRODUCTION] = True
+    docker_exec_flag = "-it" if sys.stdin.isatty() and sys.stdout.isatty() else "-i"
+    with contextlib.redirect_stdout(sys.stderr):
+        perform_environment_checks()
+        container_id = find_airflow_container(project_name)
+        if not container_id:
+            console_print(f"[error]No airflow container is running in the {project_name} compose project[/]")
             sys.exit(1)
-        sys.exit(process.returncode)
-    else:
-        console_print("[error]No airflow containers are running[/]")
-        sys.exit(1)
+        process = run_command(
+            [
+                "docker",
+                "exec",
+                docker_exec_flag,
+                container_id,
+                "/opt/airflow/scripts/docker/entrypoint_exec.sh",
+                *exec_args,
+            ],
+            check=False,
+        )
+    sys.exit(process.returncode)
 
 
 def stop_exec_on_error(returncode: int):
@@ -1259,10 +1259,8 @@ def stop_exec_on_error(returncode: int):
     sys.exit(returncode)
 
 
-def find_airflow_container() -> str | None:
-    shell_params = ShellParams()
-    check_docker_resources(shell_params.airflow_image_name)
-    shell_params.print_badge_info()
+def find_airflow_container(project_name: str) -> str | None:
+    shell_params = ShellParams(project_name=project_name)
     cmd = [
         "docker",
         "compose",
@@ -1270,6 +1268,7 @@ def find_airflow_container() -> str | None:
         shell_params.project_name,
         "ps",
         "--all",
+        "--quiet",
         "--filter",
         "status=running",
         "airflow",
@@ -1286,16 +1285,8 @@ def find_airflow_container() -> str | None:
         stop_exec_on_error(docker_compose_ps_command.returncode)
         return None
 
-    output = docker_compose_ps_command.stdout
-    container_info = output.strip().splitlines()
-    if container_info:
-        container_running = container_info[-1].split(" ")[0]
-        if container_running.startswith("-"):
-            # On docker-compose v1 we get '--------' as output here
-            stop_exec_on_error(docker_compose_ps_command.returncode)
-        return container_running
-    stop_exec_on_error(1)
-    return None
+    container_ids = docker_compose_ps_command.stdout.split()
+    return container_ids[-1] if container_ids else None
 
 
 @main.command(

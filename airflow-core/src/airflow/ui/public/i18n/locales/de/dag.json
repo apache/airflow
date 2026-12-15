@@ -112,14 +112,14 @@
     "debug": "DEBUG",
     "durable": {
       "detail": {
-        "already_succeeded": "Der Job ist bereits beendet, ein neuer Lauf war notwendig.",
+        "already_succeeded": "Der erste Job war bereits erfolgreich, es wurde kein neuer Job erstellt.",
         "reconnected": "Vermieden eine zweite Kopie zu starten von dem ~{{duration}} Job.",
-        "reconnectedFailed": "Auf den Job gewaret statt eine Kopie zu starten, aber ist fehlgeschlagen.",
-        "reconnectedNoDuration": "Nutzte den bestehenden Job statt einen Weiteren zu starten.",
-        "reconnectedRunning": "Warte auf dem laufenden Job statt ihn erneut zu starten.",
-        "resumed": "Fehlgeschlagene Teile neu gestartet statt den ganzen Job neu zu starten.",
-        "resumedFailed": "Fehlgeschlagene Teile des Job neu gestartet, wieder fehlgeschlagen.",
-        "resumedRunning": "Nur fehlgeschlagene Teile des Job neu starten statt ihn neu zu starten."
+        "reconnectedFailed": "Auf den Job gewartet statt eine Kopie zu starten, aber der Job ist fehlgeschlagen.",
+        "reconnectedNoDuration": "Nutzte den bestehenden Job statt einen zusätzlichen Job zu starten.",
+        "reconnectedRunning": "Wartet auf den laufenden Job statt ihn erneut zu starten.",
+        "resumed": "Fehlgeschlagene Teile des Jobs wurden neu gestartet anstatt den ganzen Job neu zu starten.",
+        "resumedFailed": "Fehlgeschlagene Teile des Jobs wurden neu gestartet und sind wieder fehlgeschlagen.",
+        "resumedRunning": "Nur fehlgeschlagene Teile des Jobs wurden neu gestartet anstatt den ganzen Job neu zu starten."
       },
       "job": {
         "id": "Job ID: {{id}}",
@@ -127,9 +127,9 @@
         "submittedAt": "Gestartet:"
       },
       "title": {
-        "already_succeeded": "Nutzt ergebnis von bereits beendetem Job",
-        "reconnected": "Wiederverbinden zumm bestehendem Job",
-        "resumed": "Fortgesetzer fehlgeschlagener Job"
+        "already_succeeded": "Nutzt das Ergebnis von dem bereits beendeten Job",
+        "reconnected": "Wieder mit dem bestehenden Job verbunden",
+        "resumed": "Fortgesetzter fehlgeschlagener Job"
       }
     },
     "error": "ERROR",
@@ -143,6 +143,10 @@
       "previousMatch": "Voriger Treffer"
     },
     "settings": "Protokoll-Ansicht",
+    "trigger": {
+      "forbidden": "Sie haben keine Berechtigung, die Logs dieses Triggers zu lesen. Dafür benötigen Sie Zugriff auf die Logs des zugehörigen Tasks, Callbacks oder Dags.",
+      "openOwnerLog": "Vollständige Logs öffnen"
+    },
     "tryNotStarted": "Dieser Versuch ist nicht gestartet.",
     "viewFailedTry": "Logs ansehen für fehlgeschlagenen Versuch {{tryNumber}}",
     "viewInExternal": "Protokoll in {{name}} (Versuch {{attempt}}) ansehen",
