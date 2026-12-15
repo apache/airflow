@@ -27,6 +27,7 @@
   - [Usage](#usage)
   - [Cleanup](#cleanup)
   - [Suites and cases](#suites-and-cases)
+  - [Reading the results](#reading-the-results)
   - [How it works](#how-it-works)
   - [What the agent can see](#what-the-agent-can-see)
   - [Eval-run hash gate](#eval-run-hash-gate)
@@ -129,11 +130,12 @@ raises that cap so the whole file reaches the model — otherwise guidance
 appended at the end would be invisible to every workspace and the eval would
 compare identical prefixes.
 
-For a skill suite, both runtimes verify skill usage with promptfoo's
-`skill-used` assertion. Every skill is offered, so a case also shows
-whether the agent picks the right one. The Codex SDK does not expose a first-class skill-use
-event, so promptfoo infers usage from successful reads of the skill's
-`SKILL.md` file.
+Both runtimes report which skills the agent loaded, and the results
+show them for every case. Every skill is offered, so a case also shows
+whether the agent picks the right one. The Codex SDK does not expose a
+first-class skill-use event, so promptfoo infers usage from successful
+reads of a skill's `SKILL.md` file, which it sees only in streamed
+events: the harness streams every Codex run.
 
 ```bash
 # Default: Claude Agent SDK
@@ -163,8 +165,7 @@ SUITE=all prek run run-skill-eval --hook-stage manual --all-files
 EVAL_REPEAT=3 prek run run-skill-eval --hook-stage manual --all-files
 
 # Add a baseline version (without what the suite tests) to measure raw
-# model capability. AGENTS.md suites only: a skill suite's baseline has
-# no skill, so its skill-used assertion would always fail.
+# model capability. A skill suite's baseline has no skill at all:
 SUITE=agents-md EVAL_FULL=1 prek run run-skill-eval --hook-stage manual --all-files
 
 # Use a cheaper model for fast iteration:
@@ -174,12 +175,14 @@ MODEL=claude-haiku-4-5-20251001 prek run run-skill-eval --hook-stage manual --al
 prek run view-skill-eval --hook-stage manual --all-files
 ```
 
-Other promptfoo flags (such as `--filter*`) are argv-only —
-`prek run` can't forward arguments, so wire them as fixed entry args
-on a hook variant if a preset is needed.
+Only the hooks record hashes: their entries pass `--update-hash`, which
+takes no promptfoo options. For a trial run with promptfoo options, such
+as `--filter-pattern`, start the script yourself with the hooks'
+promptfoo on your `PATH`; it says first that it won't update the hash:
 
-A run with `--filter*` flags covers only a subset of cases, so it does
-not update the hash file.
+```bash
+uv run --no-frozen dev/skill-evals/eval.py --filter-pattern "zh-CN"
+```
 
 Each run also writes JSON reports to `files/skill-evals/<suite>/`
 (per the `files/` output convention), one per promptfoo run — handy for
@@ -268,11 +271,58 @@ Before any agent is called, the harness refuses:
 - an `exclude_files` pattern that matches no file on `main`, checked
   pattern by pattern, so a typo can't hide behind a pattern that matches;
 - an `exclude_files` pattern that matches guidance: the versions compare
-  the guidance, so a case can't leave it out.
+  the guidance, so a case can't leave it out;
+- a `skill-used` or `not-skill-used` check: the results record which
+  skills loaded for every case, and loading is not graded;
+- `metadata.skill_eval_case`, which the harness sets to number the case.
 
 `{{...}}` in a request or a check value is kept as written, so i18n
 placeholders such as `{{count, number}}` reach the agent and the checks
 unchanged.
+
+## Reading the results
+
+Each suite ends with a report. Its columns are the versions, and every
+cell counts runs, one agent session each:
+
+```text
+RESULTS (runs that passed / runs)                          main     working
+   1  A count with a measure word uses a literal 1 in the…   0/3         3/3
+   2  A count in the _other form uses the number format…     3/3  2/2 +1 err
+      pass^1                                                0.50        1.00
+      pass^3                                                0.50           -
+      pass@3                                                0.50           -
+      metric answer                                          3/6         5/5
+
+SKILLS LOADED (runs that loaded the skill / runs)          main     working
+   1  airflow-translations  (tested)                          1/3         3/3
+   2  airflow-translations  (tested)                          3/3         2/2
+      airflow-pr-draft-summary                                1/3         0/2
+
+FILES READ (runs that read the file / runs)                main     working
+   1  .agents/skills/airflow-translations/locales/zh-CN.md    0/3         3/3
+   2  .agents/skills/airflow-translations/locales/zh-CN.md    1/3         2/2
+```
+
+- **RESULTS** is the only graded section: a run passes when every check
+  of its case passes. `+N err` counts sessions that never answered, such
+  as at a usage limit; they are not wrong answers.
+- **pass^k** is the chance that k runs of a case all pass, and
+  **pass@k** that at least one of them does, averaged over the cases
+  (`-` when a case has fewer than k answers). With `EVAL_REPEAT=1` only
+  pass^1 shows. Above, case 2 has only two answers in `working`, so its
+  pass^3 and pass@3 show `-`. **metric** rows count the runs whose checks
+  with that `metric:` all passed.
+- **SKILLS LOADED** lists, per case, the tested skill first (shown even
+  at 0) and any other skill loaded in some run. `n/a` means the column
+  has no such skill, as in `baseline`.
+- **FILES READ** lists, per case, the files the suite tests other than
+  the root `AGENTS.md` and `SKILL.md`, which load on their own. A nested
+  `AGENTS.md` also counts when the agent read a file in its folder,
+  because Claude Code then loads it.
+
+The two recorded sections are not graded: they help explain a result,
+such as a failing case whose skill never loaded.
 
 ## How it works
 
@@ -290,8 +340,10 @@ unchanged.
    `anthropic:claude-agent-sdk` provider; Codex uses its `openai:codex-sdk`
    provider. Both request schema-constrained structured output.
 4. Runs each case against all versions in parallel.
-5. Reports pass/fail diff. Workspaces and the agents' throwaway config
-   folders are deleted on exit.
+5. Reports the results per case and version (see
+   [Reading the results](#reading-the-results)), and records the
+   suite's hash if the run was complete. Workspaces and the agents'
+   throwaway config folders are deleted on exit.
 
 `eval.py` reads the options and runs the suites. The parts it runs are
 in `eval_harness/`, one module per concern, listed in its
@@ -349,7 +401,9 @@ the updated hash files together with your change.
   raise.
 - The pinned promptfoo and agent SDK versions are not hashed: after
   bumping them, run `SUITE=all` and commit the hashes.
-- A run with `--filter*` flags or a provider error records no hash.
+- A hash is recorded only from the hooks, and only when every planned
+  session answered: cases × versions × repeats. A provider error, such as
+  a usage limit, or a promptfoo failure records nothing.
 - WIP commits: `SKIP=check-eval-hash git commit ...` — CI stays red
   until the eval is re-run.
 - Can't run the eval (no Claude subscription or API key)? Ask a

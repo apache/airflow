@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 from eval_harness import guidance, suites
 
@@ -136,3 +138,34 @@ def test_list_versions_baseline_drops_what_the_suite_tests(source_repo, suite, r
 
     assert baseline.label == "baseline"
     assert set(main.guidance) - set(baseline.guidance) == removed
+
+
+def test_list_versions_baseline_of_part_of_a_skill_drops_the_whole_skill(source_repo):
+    root = source_repo.path
+    (root / ".agents/skills/demo/locales").mkdir()
+    for locale in ("xx", "yy"):
+        (root / f".agents/skills/demo/locales/{locale}.md").write_text(f"{locale} rules\n")
+    suite_dir = source_repo.suites / "demo/locales/xx"
+    suite_dir.mkdir(parents=True)
+    (suite_dir / "cases.yaml").write_text(source_repo.case)
+    for args in (
+        ["add", "-A"],
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "xx"],
+    ):
+        subprocess.run(["git", "-C", str(root), *args], check=True)
+    sha = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    main, baseline = guidance.list_versions(
+        suites.load_suite(suite_dir, source_repo.suites, sha), sha, full=True
+    )
+
+    assert set(main.guidance) - set(baseline.guidance) == {
+        ".agents/skills/demo/SKILL.md",
+        ".agents/skills/demo/run.sh",
+        ".agents/skills/demo/locales/xx.md",
+        ".agents/skills/demo/locales/yy.md",
+        ".claude/skills/demo",
+        ".github/skills/demo",
+    }

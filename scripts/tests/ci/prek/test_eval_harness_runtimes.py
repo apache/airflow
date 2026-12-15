@@ -70,13 +70,13 @@ def test_codex_provider_replaces_both_homes(start_runtime, tmp_path, make_suite)
     assert (runtime.root / "codex-home" / "config.toml").is_file()
 
 
-def test_codex_provider_uses_runtime_default_model(start_runtime, tmp_path, make_suite):
+def test_codex_provider_streams_for_an_agents_md_suite_too(start_runtime, tmp_path, make_suite):
     config = start_runtime("codex").build_provider("main", tmp_path / "workspace", make_suite(), None)[
         "config"
     ]
 
     assert "model" not in config
-    assert "enable_streaming" not in config
+    assert config["enable_streaming"] is True
 
 
 @pytest.mark.parametrize("logged_in", [True, False], ids=["login", "no-login"])

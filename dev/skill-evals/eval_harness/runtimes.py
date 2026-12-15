@@ -158,9 +158,9 @@ class CodexRuntime(Runtime):
         }
         if model:
             config["model"] = model
-        # promptfoo detects Codex skill loads only from streamed events.
-        if suite.skill:
-            config["enable_streaming"] = True
+        # promptfoo detects Codex skill loads only from streamed events, and an agents-md
+        # case can load a skill too.
+        config["enable_streaming"] = True
         return {"id": "openai:codex-sdk", "label": label, "config": config, "transform": "JSON.parse(output)"}
 
 

@@ -44,6 +44,10 @@ from eval_harness.subjects import (
 SCHEMA_FILE_NAME = "schema.json"
 # Keys the engine reads from a case; everything else is passed to promptfoo unchanged.
 ENGINE_CASE_KEYS = ("exclude_files",)
+# The engine numbers each case in its test metadata; every result carries the number back.
+CASE_NUMBER_KEY = "skill_eval_case"
+# Which skills loaded is recorded for every case, not graded, so cases may not check it.
+SKILL_LOAD_CHECKS = ("skill-used", "not-skill-used")
 
 
 @dataclass(frozen=True)
@@ -51,6 +55,8 @@ class Case:
     """One case of ``cases.yaml``: the promptfoo test plus the keys the engine reads."""
 
     test: dict
+    # The case's position in cases.yaml, which numbers its rows in the results.
+    number: int
     # .gitignore patterns for the files that hold the case's answer; left out of its workspaces.
     exclude_files: tuple[str, ...] = ()
 
@@ -154,13 +160,23 @@ def load_cases(suite_name: str, directory: Path, base_sha: str) -> list[Case]:
         request = (test.get("vars") or {}).get("request")
         if not isinstance(request, str) or not request.strip():
             raise EvalSetupError(f"{where} needs vars.request, the task the agent is given")
+        for check in test.get("assert") or []:
+            if isinstance(check, dict) and check.get("type") in SKILL_LOAD_CHECKS:
+                raise EvalSetupError(
+                    f"{where}: remove the {check['type']} check. The results record which skills"
+                    " loaded for every case, and loading is not graded."
+                )
+        if CASE_NUMBER_KEY in (test.get("metadata") or {}):
+            raise EvalSetupError(f"{where}: metadata.{CASE_NUMBER_KEY} is set by the harness")
         exclude_files = test.get("exclude_files") or []
         if not isinstance(exclude_files, list) or not all(
             isinstance(pattern, str) and pattern.strip() for pattern in exclude_files
         ):
             raise EvalSetupError(f"{where}: exclude_files must be a list of .gitignore patterns")
         check_exclude_patterns(exclude_files, base_sha, where)
-        cases.append(Case(test=build_promptfoo_test(test), exclude_files=tuple(exclude_files)))
+        cases.append(
+            Case(test=build_promptfoo_test(test, number), number=number, exclude_files=tuple(exclude_files))
+        )
     return cases
 
 
@@ -202,9 +218,18 @@ def plan_runs(suite: Suite, versions: list[Version]) -> list[Run]:
     return [Run(versions, cases, exclude_files) for exclude_files, cases in groups.items()]
 
 
-def build_promptfoo_test(test: dict) -> dict:
-    """Return the case as promptfoo reads it: without the engine's keys, its text kept literal."""
+def count_planned_answers(runs: list[Run], repeat: int) -> int:
+    """Count the answers a complete run gets: every case, from every version, ``repeat`` times."""
+    return sum(len(run.cases) * len(run.versions) * repeat for run in runs)
+
+
+def build_promptfoo_test(test: dict, number: int) -> dict:
+    """Return the case as promptfoo reads it: without the engine's keys, its text kept literal.
+
+    Its metadata gets the case's ``number``, which every result of the case carries back.
+    """
     promptfoo_test = {key: value for key, value in test.items() if key not in ENGINE_CASE_KEYS}
+    promptfoo_test["metadata"] = {**(test.get("metadata") or {}), CASE_NUMBER_KEY: number}
     if promptfoo_test.get("vars"):
         promptfoo_test["vars"] = {
             name: protect_from_templating(value) for name, value in promptfoo_test["vars"].items()

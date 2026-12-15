@@ -31,7 +31,7 @@ import sys
 
 from eval_harness import hashing, repo, subjects
 from eval_harness.exceptions import EvalSetupError
-from eval_harness.hashing import eval_command, is_suite_stale
+from eval_harness.hashing import build_eval_command, is_suite_stale
 from eval_harness.subjects import find_suite_dirs, get_suite_name
 
 
@@ -53,7 +53,7 @@ def main() -> int:
         f"Skill-eval suite(s) changed without a rerun: {names}\n"
         "(what they test, their cases or the eval's RUN_VERSION differ from <suite>/last-eval-hash.txt).\n"
         "\n"
-        f"  Run:  {eval_command()}\n"
+        f"  Run:  {build_eval_command()}\n"
         "        (it runs exactly the suites listed above)\n"
         "        then commit the updated dev/skill-evals/suites/<suite>/last-eval-hash.txt\n"
         "\n"
