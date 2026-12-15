@@ -330,21 +330,21 @@ class TestAzureDataLakeStorageV2Hook:
         assert self.find_policy(conn, ProxyPolicy) is not None
         assert self.find_policy(conn, ProxyPolicy).proxies["https"] == "https://proxy:80"
 
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system")
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system", autospec=True)
     def test_load_bytes(self, mock_get_file_system):
         mock_get_file_system.return_value = mock.create_autospec(FileSystemClient, instance=True)
         hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
 
         hook.load_bytes(self.file_system_name, "dir/file.jsonl", b"data", overwrite=True)
 
-        mock_get_file_system.assert_called_once_with(self.file_system_name)
+        mock_get_file_system.assert_called_once_with(hook, self.file_system_name)
         file_system = mock_get_file_system.return_value
         file_system.get_file_client.assert_called_once_with("dir/file.jsonl")
         file_client = file_system.get_file_client.return_value
         file_client.upload_data.assert_called_once_with(b"data", overwrite=True)
         file_client.create_file.assert_not_called()
 
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system")
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system", autospec=True)
     def test_load_bytes_creates_the_file_when_it_is_absent(self, mock_get_file_system):
         file_client = mock.create_autospec(DataLakeFileClient, instance=True)
         file_client.create_file.return_value = {"etag": '"created"'}
@@ -359,7 +359,7 @@ class TestAzureDataLakeStorageV2Hook:
             b"data", overwrite=False, etag='"created"', match_condition=MatchConditions.IfNotModified
         )
 
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system")
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system", autospec=True)
     def test_load_bytes_leaves_an_existing_file_as_it_is(self, mock_get_file_system):
         file_client = mock.create_autospec(DataLakeFileClient, instance=True)
         file_client.create_file.side_effect = ResourceExistsError("The specified path already exists.")
@@ -372,7 +372,7 @@ class TestAzureDataLakeStorageV2Hook:
 
         file_client.upload_data.assert_not_called()
 
-    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system")
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system", autospec=True)
     def test_load_bytes_replaces_a_file_with_no_bytes(self, mock_get_file_system):
         file_client = mock.create_autospec(DataLakeFileClient, instance=True)
         mock_get_file_system.return_value = mock.create_autospec(FileSystemClient, instance=True)
@@ -425,7 +425,9 @@ class TestAzureDataLakeStorageV2Hook:
             mock.patch(f"{MODULE}.AsyncDataLakeServiceClient", new=client_cls),
             mock.patch(f"{MODULE}.AsyncClientSecretCredential", new=credential_cls),
             mock.patch(
-                f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn", side_effect=AssertionError("sync client")
+                f"{MODULE}.AzureDataLakeStorageV2Hook.get_conn",
+                autospec=True,
+                side_effect=AssertionError("sync client"),
             ),
         ):
             hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
