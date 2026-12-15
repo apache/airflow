@@ -2105,6 +2105,28 @@ class TestGetAssetEndpoint(TestAssets):
             "last_asset_event": {"id": None, "timestamp": None},
         }
 
+    @pytest.mark.enable_redact
+    def test_should_return_extra_values_of_non_sensitive_keys_as_written(self, test_client, session):
+        session.add(
+            AssetModel(
+                id=1,
+                name="asset1",
+                uri="s3://bucket/key/1",
+                extra={"note": "hunter2", "nested": [{"note": "hunter2"}]},
+            )
+        )
+        session.commit()
+        masker = _secrets_masker()
+        patterns, replacer = set(masker.patterns), masker.replacer
+        mask_secret("hunter2")
+        try:
+            response = test_client.get("/assets/1")
+        finally:
+            masker.patterns, masker.replacer = patterns, replacer
+
+        assert response.status_code == 200
+        assert response.json()["extra"] == {"note": "hunter2", "nested": [{"note": "hunter2"}]}
+
 
 class TestGetAssetAliasEndpoint(TestAssetAliases):
     @provide_session

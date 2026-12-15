@@ -640,10 +640,9 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   suites, enabling them forces `PROD Image building`.
 * `Language SDK XCom backend E2E tests` (the `lang_sdk_xcom_object_storage` mode of the deployed-stack
   tests, which runs the configured `[core] xcom_backend` for TypeScript, Go and Java task XComs, exposed
-  as the `run-lang-sdk-xcom-e2e-tests` output) run when the coordinator-side backend
-  (`task-sdk/src/airflow/sdk/coordinators/_xcom_backend.py`), the Python sidecar that runs it
-  (`task-sdk/src/airflow/sdk/coordinators/_sidecar.py` and `_sidecar_comms.py`), the supervisor code that
-  calls the sidecar (`task-sdk/src/airflow/sdk/coordinators/_subprocess.py`), the base XCom class
+  as the `run-lang-sdk-xcom-e2e-tests` output) run when the Python sidecar package that runs the backend
+  (`task-sdk/src/airflow/sdk/coordinators/_sidecar/`, including its XCom backend job), the supervisor code
+  that calls the sidecar (`task-sdk/src/airflow/sdk/coordinators/_subprocess.py`), the base XCom class
   (`task-sdk/src/airflow/sdk/bases/xcom.py`), the object storage backend
   (`providers/common/io/src/airflow/providers/common/io/xcom/`), or the mode's compose override and suite
   (`airflow-e2e-tests/docker/lang-sdk-xcom-object-storage.yml`,
@@ -806,6 +805,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | ci-image-build                                          | Whether CI image build is needed                                                                        | true                                     |      |
 | core-test-types-list-as-strings-in-json                 | Which test types should be run for unit tests for core (2 slices; 1 on RunsOn)                          | API Always Providers                     | *    |
 | debug-resources                                         | Whether resources usage should be printed during parallel job execution ("true"/ "false")               | false                                    |      |
+| diagnose-test-stalls                                    | Whether unit tests report stalled tests, slow garbage collections and leaks ("true"/ "false")         | false                                    |      |
 | default-branch                                          | Which branch is default for the build ("main" for main branch, "v2-4-test" for 2.4 line etc.)           | main                                     |      |
 | default-constraints-branch                              | Which branch is default for the build ("constraints-main" for main branch, "constraints-2-4" etc.)      | constraints-main                         |      |
 | default-helm-version                                    | Which Helm version to use as default                                                                    | v3.9.4                                   |      |
@@ -1058,6 +1058,7 @@ This table summarizes the labels you can use on PRs to control the selective che
 | canary                           | is-canary-run                    | If set, the PR run from apache/airflow repo behaves as `canary` run.                      |
 | debug ci resources               | debug-ci-resources               | If set, then debugging resources is enabled during parallel tests and you can see them.   |
 | default versions only            | all-versions, *-versions-*       | If set, the number of Python and Kubernetes, DB versions are limited to the default ones. |
+| diagnose test stalls             | diagnose-test-stalls             | If set, unit tests dump the threads of stalled tests, time garbage collections and report what each test module leaves in memory, uploaded as `test-stalls-*` artifacts. |
 | disable image cache              | docker-cache, use-pinned-os-deps-images | If set, the image cache is disabled and the OS dependencies are installed from scratch when building the image. |
 | force pip                        | force-pip                        | If set, the image build uses pip instead of uv.                                           |
 | full tests needed                | full-tests-needed                | If set, complete set of tests are run                                                     |
