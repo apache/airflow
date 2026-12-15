@@ -571,8 +571,9 @@ def example_sandbox_spec_env_template():
             SandboxToolset(
                 SbxSandboxBackend(host_network_policy="deny-all"),
                 spec=SandboxSpec(
-                    # Values are Jinja templates, rendered on the worker. Keys and the
-                    # other fields are used as written.
+                    # Values with ``{{`` are Jinja templates, rendered on the worker; a
+                    # template that renders to None, such as a connection without a
+                    # password, fails the task. Keys and the other fields are used as written.
                     env={
                         "API_TOKEN": "{{ conn.my_api.password }}",
                         "PREFIX": "{{ params.prefix }}",

@@ -180,6 +180,29 @@ def _refuse_owner(spec: SandboxSpec) -> None:
         )
 
 
+_JINJA_MARKERS = ("{{", "{%", "{#")
+
+
+def has_jinja_markers(value: object) -> bool:
+    """Whether ``value`` is a string Jinja would treat as a template; any other string is a literal."""
+    return isinstance(value, str) and any(marker in value for marker in _JINJA_MARKERS)
+
+
+class _RenderedNone(Exception):
+    """An env template produced ``None``; ``render_env`` turns it into an error that names the key."""
+
+
+def refuse_none_output(value: Any) -> Any:
+    """
+    Jinja ``finalize`` for env templates: refuse a ``None`` an expression produces.
+
+    Default rendering would turn it into the text ``"None"``, which looks like any other string.
+    """
+    if value is None:
+        raise _RenderedNone
+    return value
+
+
 def _check_env_values(env: Mapping[Any, Any] | None) -> None:
     """Refuse an ``env`` that does not map strings to strings, naming the keys and never the values."""
     bad = [
@@ -287,10 +310,12 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
     :param backend: Backend that provisions and drives the sandbox.
     :param spec: What to provision the sandbox with -- environment variables and
         network policy. Defaults to no environment and no egress.
-        When run by an ``AgentOperator``, the values of ``spec.env`` are Jinja
-        templates rendered at run time on the toolset's copy, the same way as
-        ``attach_to`` and ``exports``, so a secret can be read from a connection
-        on the worker (``{{ conn.my_api.password }}``) instead of at parse time.
+        When run by an ``AgentOperator``, a value of ``spec.env`` that contains
+        ``{{``, ``{%`` or ``{#`` is a Jinja template rendered at run time on the
+        toolset's copy, the same way as ``attach_to`` and ``exports``, so a secret
+        can be read from a connection on the worker (``{{ conn.my_api.password }}``)
+        instead of at parse time. Any other value is passed as written, also when
+        the Dag renders natively. A template that renders to ``None`` fails the task.
         Keys and the other fields are not rendered.
         Pass a callable instead to decide any field, not only environment values, from
         per-run data such as ``params``: ``AgentOperator`` calls it once per render with
@@ -342,9 +367,10 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         "attach_to",
         "_exports",
         "_export_conn_id",
-        "_spec_env",
         "_spec_factory",
     )
+    # ``_spec_env`` is not listed: AgentOperator renders it through ``render_env``, which
+    # leaves the values that are not templates alone.
 
     def __init__(
         self,
@@ -497,6 +523,38 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
             export_conn_id=self._export_conn_id,
             max_export_bytes=self._max_export_bytes,
         )
+
+    @property
+    def has_templated_spec(self) -> bool:
+        """Whether the spec needs AgentOperator to render it: a callable, or an env value with Jinja markers."""
+        return self._spec_mode_callable or any(has_jinja_markers(value) for value in self._spec_env.values())
+
+    def render_env(self, render_value: Callable[[str], Any]) -> None:
+        """
+        Replace each ``env`` value that carries Jinja markers with ``render_value(value)``, as a string.
+
+        AgentOperator calls this on its copy. A value without markers is passed through as written:
+        rendering it would change ``"8080"`` into a number and ``""`` into ``None`` under native
+        rendering, and fail on text such as ``{{`` that is not a template. A result that is not a
+        string is converted when it is a plain number or bool; ``None`` is refused, naming the key
+        and never a value, since an env value is often a credential.
+        """
+        rendered: dict[str, str] = {}
+        for key, value in self._spec_env.items():
+            if not has_jinja_markers(value):
+                rendered[key] = value
+                continue
+            try:
+                result = render_value(value)
+            except _RenderedNone:
+                result = None
+            if result is None:
+                raise SandboxTerminalError(
+                    f"SandboxSpec.env[{key!r}] is a template that rendered to None, for example "
+                    "a connection without a password. Check the template or the value it reads."
+                )
+            rendered[key] = str(result) if isinstance(result, (int, float)) else result
+        self._spec_env = rendered
 
     @property
     def _effective_spec(self) -> SandboxSpec:

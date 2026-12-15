@@ -516,6 +516,69 @@ class TestAgentOperatorToolsetTemplating:
             "{{ params.customer }}_KEY": "v",
         }
 
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize("literal", ["8080", "", "True", "${HOME}/bin"])
+    def test_sandbox_spec_env_literals_are_passed_through_unrendered(self, native, literal):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": literal}, block_network=False))
+        op = AgentOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="llm",
+            toolsets=[toolset],
+            render_template_as_native_obj=native,
+        )
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": literal}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    def test_sandbox_spec_env_template_rendering_a_number_is_passed_as_a_string(self, native):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"PORT": "{{ params.port }}"}, block_network=False)
+        )
+        op = AgentOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="llm",
+            toolsets=[toolset],
+            render_template_as_native_obj=native,
+        )
+
+        op.render_template_fields({"params": {"port": 8080}})
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"PORT": "8080"}
+
+    @pytest.mark.parametrize(
+        ("native", "template"),
+        [
+            pytest.param(False, "{{ params.password }}", id="default-whole-value"),
+            pytest.param(False, "Bearer {{ params.password }}", id="default-inside-text"),
+            pytest.param(True, "{{ params.password }}", id="native-whole-value"),
+            pytest.param(True, "{% if false %}x{% endif %}", id="native-nothing-rendered"),
+        ],
+    )
+    def test_sandbox_spec_env_template_rendering_none_is_refused_naming_only_the_key(self, native, template):
+        secret = "hunter2-not-a-real-secret"
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"API_TOKEN": template, "OTHER": "{{ params.other }}"}, block_network=False),
+        )
+        op = AgentOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="llm",
+            toolsets=[toolset],
+            render_template_as_native_obj=native,
+        )
+
+        with pytest.raises(SandboxTerminalError, match="API_TOKEN") as exc_info:
+            op.render_template_fields({"params": {"password": None, "other": secret}})
+
+        assert secret not in str(exc_info.value)
+
     def test_sandbox_callable_spec_is_called_with_the_context_on_a_copy(self):
         calls = []
 
