@@ -408,8 +408,8 @@ class TestGoogleCloudStorageToSambaOperator:
         assert resolved == os.path.join(DESTINATION_SMB, "dir/file.txt")
 
     @pytest.mark.parametrize("keep_directory_structure", [True, False])
-    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.GCSHook")
-    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.SambaHook")
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.GCSHook", autospec=True)
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.SambaHook", autospec=True)
     def test_execute_wildcard_rejects_backslash_parent_segments(
         self, samba_hook_mock, gcs_hook_mock, keep_directory_structure
     ):
@@ -447,8 +447,8 @@ class TestGoogleCloudStorageToSambaOperator:
         )
         assert operator._resolve_destination_path(source_object) == "media/incoming/dir/file.txt"
 
-    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.GCSHook")
-    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.SambaHook")
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.GCSHook", autospec=True)
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.SambaHook", autospec=True)
     def test_execute_wildcard_with_backslash_in_prefix_flattens_relative_to_prefix(
         self, samba_hook_mock, gcs_hook_mock
     ):
@@ -503,8 +503,8 @@ class TestGoogleCloudStorageToSambaOperator:
         with pytest.raises(ValueError, match="outside the configured"):
             operator._resolve_destination_path(source_object)
 
-    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.GCSHook")
-    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.SambaHook")
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.GCSHook", autospec=True)
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.SambaHook", autospec=True)
     def test_execute_wildcard_with_backslash_before_wildcard_keeps_nested_paths(
         self, samba_hook_mock, gcs_hook_mock
     ):
