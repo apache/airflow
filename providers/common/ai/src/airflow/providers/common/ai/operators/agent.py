@@ -89,7 +89,7 @@ from airflow.providers.common.ai.observability import (
 )
 from airflow.providers.common.ai.skills import AgentSkills
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
-from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
+from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, refuse_none_output
 from airflow.providers.common.ai.utils.logging import (
     MODEL_NAME_XCOM_KEY,
     format_usage_for_xcom,
@@ -1124,6 +1124,11 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 return toolset
             rendered = copy.copy(toolset)
             self._do_render_template_fields(rendered, fields, context, jinja_env, seen_oids)
+            if isinstance(rendered, SandboxToolset):
+                env_jinja_env = jinja_env.overlay(finalize=refuse_none_output)
+                rendered.render_env(
+                    lambda value: self.render_template(value, context, env_jinja_env, seen_oids)
+                )
             # The rendered connection is recorded nowhere else, so this line is the audit trail
             # of which connection this task instance's agent was given.
             if rendered.id != toolset.id:

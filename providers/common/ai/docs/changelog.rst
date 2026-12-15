@@ -55,6 +55,15 @@ Changelog
   ``U&`` escapes differently from the parser. Without a ``dialect``, the SQL is also read
   as MySQL and PostgreSQL would read it.
 
+.. warning::
+  ``SandboxToolset`` **renders** ``SandboxSpec.env`` **values that contain Jinja markers**
+
+  In 1.3.0 an ``env`` value reached the sandbox as written. Under ``AgentOperator`` a value
+  that contains ``{{``, ``{%`` or ``{#`` is now a Jinja template, rendered when the task runs. A
+  literal that has to keep one of them is written ``{% raw %}...{% endraw %}``. A value without
+  these markers is unchanged, also when the Dag renders templates natively. A template that
+  renders to ``None``, such as the password of a connection that has none, fails the task.
+
 1.3.0
 .....
 

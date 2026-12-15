@@ -251,9 +251,12 @@ If the model only needs to query a system, not hold its key, use a
 :class:`~airflow.providers.common.ai.toolsets.hook.HookToolset`. They run the hook in
 the task and return only the result.
 
-The values in ``SandboxSpec.env`` are Jinja templates that ``AgentOperator`` renders
-when the task runs, on the worker, the same way it renders ``attach_to``. A secret from
-a connection or a parameter is read then, not when the Dag file is parsed. This is for a
+A value in ``SandboxSpec.env`` that contains ``{{``, ``{%`` or ``{#`` is a Jinja template
+that ``AgentOperator`` renders when the task runs, on the worker, the same way it renders
+``attach_to``. A secret from a connection or a parameter is read then, not when the Dag
+file is parsed. Any other value is passed to the sandbox as written, so ``"8080"`` and
+``""`` stay as they are even when the Dag renders templates natively
+(``render_template_as_native_obj=True``). This is for a
 sandbox the toolset provisions itself, so it works with every backend, including those
 that cannot be attached to; an attached toolset takes no spec. In this example, on
 ``sbx``, the sandbox reaches only the API's hostname. ``sbx`` writes ``env`` to a file
@@ -267,7 +270,17 @@ this one job:
 
 These templates apply to a ``SandboxSpec`` passed directly. Only the values are
 rendered. Keys and the other ``SandboxSpec`` fields are used as written, and the
-rendered values are not stored with the task's rendered fields. Where you can, use the
+rendered values are not stored with the task's rendered fields. A literal value that
+has to contain one of the three markers is written with ``{% raw %}...{% endraw %}``.
+
+What a template may render to, in both rendering modes: a string is used as it is, and a
+number or bool (which native rendering can produce) is converted with ``str()``. A
+template that renders to ``None``, such as the password of a connection that has none,
+fails the task before the sandbox is created, with an error that names the ``env`` key and
+no value. Under native rendering Jinja also reads a value that looks like a Python literal
+as that literal before the conversion, so a value such as ``"1_0"`` reaches the sandbox as
+``"10"``; keep a secret whose text could be read that way out of a template, or render
+without ``render_template_as_native_obj``. Where you can, use the
 secret in a task to fetch the data, write the data into the sandbox, and give the
 sandbox no secret at all.
 
@@ -356,9 +369,10 @@ How it behaves:
   toolset inside a capability that is itself built by a function. Only ``AgentOperator``
   calls it: used anywhere else, the run fails with an error saying so.
 
-Whichever way you pass the spec, ``env`` keys and values must be strings; convert them
-with ``str()`` yourself. A value a template or a function leaves as ``None``, such as the
-password of a connection that has none, counts too. ``SandboxToolset`` refuses anything
+Whichever way you pass the spec, ``env`` keys and values must be strings. The result of a
+template is converted as described above; a function has to return strings itself, so
+convert them with ``str()``. A value a function leaves as ``None``, such as the password
+of a connection that has none, counts too. ``SandboxToolset`` refuses anything
 else before creating the sandbox, with an error naming the keys and never the values.
 An empty string is passed through as it is. In a task that creates the sandbox itself,
 Modal makes the same refusal:

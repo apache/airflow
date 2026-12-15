@@ -53,7 +53,7 @@ from airflow.providers.common.ai.sandbox.base import (
 )
 from airflow.providers.common.ai.tools import ToolCallError
 from airflow.providers.common.ai.toolsets import sandbox as sandbox_module
-from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory
+from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory, has_jinja_markers
 from airflow.providers.common.compat.sdk import DAG, ObjectStoragePath, TaskGroup
 
 from unit.common.ai.sandbox.fake_tags import InMemoryTagStore
@@ -1108,6 +1108,22 @@ class TestExports:
 
 
 _SECRET = "hunter2-not-a-real-secret"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param("{{ params.k }}", True, id="expression"),
+        pytest.param("{% if x %}a{% endif %}", True, id="statement"),
+        pytest.param("{# note #}", True, id="comment"),
+        pytest.param("8080", False, id="number-text"),
+        pytest.param("", False, id="empty"),
+        pytest.param("${HOME}/bin", False, id="shell-expansion"),
+        pytest.param(8080, False, id="not-a-string"),
+    ],
+)
+def test_has_jinja_markers(value, expected):
+    assert has_jinja_markers(value) is expected
 
 
 class TestSpecEnv:
