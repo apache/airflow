@@ -329,13 +329,18 @@
       "title": "General"
     },
     "graph": {
-      "centerLayers": {
-        "helper": "Align the centers of successive layers in Dag and asset graphs. This can make wide branches easier to follow.",
-        "label": "Center graph layers"
-      },
       "defaultDirection": {
         "helper": "Layout direction for Dag and asset graphs you haven't set individually.",
         "label": "Default graph direction"
+      },
+      "placement": {
+        "helper": "Choose how Dag and asset graphs place tasks within each layer. Balanced aligns branches while leaving room for edges. Simple centers each layer and may place edges closer together.",
+        "label": "Node placement",
+        "options": {
+          "balanced": "Balanced",
+          "default": "Default",
+          "simple": "Simple"
+        }
       },
       "taskGroupsExpanded": {
         "helper": "Expand task groups in Dags where you haven't saved a group selection. Existing selections are kept.",

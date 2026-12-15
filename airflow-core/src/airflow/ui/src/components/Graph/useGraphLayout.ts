@@ -22,7 +22,7 @@ import ElkConstructor, { type ELK } from "elkjs/lib/elk-api.js";
 
 import type { NodeResponse, StructureDataResponse } from "openapi/requests/types.gen";
 
-import { useCenterGraphLayers } from "src/hooks/useUserSettings";
+import { useGraphPlacement } from "src/hooks/useUserSettings";
 
 import type { Direction } from "./DirectionDropdown";
 import { generateElkGraph } from "./elkGraphUtils";
@@ -74,7 +74,7 @@ export const useGraphLayout = ({
   openGroupIds = [],
   versionNumber,
 }: LayoutProps) => {
-  const [centerLayers] = useCenterGraphLayers();
+  const [graphPlacement] = useGraphPlacement();
 
   return useQuery({
     queryFn: async () => {
@@ -82,10 +82,10 @@ export const useGraphLayout = ({
 
       // 1. Format graph data to pass for elk to process
       const graph = generateElkGraph({
-        centerLayers,
         direction,
         edges,
         font,
+        graphPlacement,
         mappedRowCounts,
         nodes,
         openGroupIds,
@@ -125,7 +125,7 @@ export const useGraphLayout = ({
       edges,
       direction,
       mappedRowCounts,
-      centerLayers,
+      graphPlacement,
     ],
   });
 };

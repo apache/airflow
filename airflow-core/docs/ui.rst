@@ -216,8 +216,9 @@ This view is helpful when:
 Each node represents a task. Edges show the dependencies between them. You can click any task to view its metadata and
 recent run history.
 
-If successive layers drift across the screen, enable **Center graph layers** under **Settings** → **Graph**.
-This preference applies to Dag and asset graphs in this browser. Turn it off to restore the default layout.
+To adjust how nodes line up in Dag and asset graphs, go to **Settings** → **Graph** → **Node placement**.
+**Default** uses ELK's automatic placement. Try **Balanced** if successive branches drift across the screen.
+**Simple** centers each layer and can bring edges closer together. Your browser remembers the choice.
 
 Use the dropdown at the top to switch between Dag runs and see how task states changed across executions.
 

@@ -385,17 +385,24 @@ describe("generateElkGraph — asset watchers", () => {
 });
 
 describe("generateElkGraph — layout options", () => {
-  it("uses SIMPLE placement when centering graph layers", () => {
-    const root = generateElkGraph({
-      centerLayers: true,
-      direction: "RIGHT",
-      edges: [buildEdge("t1", "t2")],
-      font: "12px sans-serif",
-      nodes: [buildNode({ id: "t1", label: "t1" }), buildNode({ id: "t2", label: "t2" })],
-    });
+  it.each([
+    { alignment: undefined, graphPlacement: "simple", strategy: "SIMPLE" },
+    { alignment: "BALANCED", graphPlacement: "balanced", strategy: "BRANDES_KOEPF" },
+  ] as const)(
+    "uses $graphPlacement placement for the root graph",
+    ({ alignment, graphPlacement, strategy }) => {
+      const root = generateElkGraph({
+        direction: "RIGHT",
+        edges: [buildEdge("t1", "t2")],
+        font: "12px sans-serif",
+        graphPlacement,
+        nodes: [buildNode({ id: "t1", label: "t1" }), buildNode({ id: "t2", label: "t2" })],
+      });
 
-    expect(root.layoutOptions?.["elk.layered.nodePlacement.strategy"]).toBe("SIMPLE");
-  });
+      expect(root.layoutOptions?.["elk.layered.nodePlacement.strategy"]).toBe(strategy);
+      expect(root.layoutOptions?.["elk.layered.nodePlacement.bk.fixedAlignment"]).toBe(alignment);
+    },
+  );
 
   it("keeps ELK's default node placement so nodes are not squeezed toward one line", () => {
     const root = generateElkGraph({

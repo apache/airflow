@@ -23,7 +23,7 @@ import { initReactI18next } from "react-i18next";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
-  CENTER_GRAPH_LAYERS_KEY,
+  GRAPH_PLACEMENT_KEY,
   CLEAR_KEEP_TASK_STATE_KEY,
   CLEAR_PREVENT_RUNNING_TASK_KEY,
   DAGS_LIST_SHOW_RECENT_TASKS_KEY,
@@ -69,8 +69,12 @@ beforeAll(async () => {
               title: "General",
             },
             graph: {
-              centerLayers: { helper: "helper", label: "Center graph layers" },
               defaultDirection: { helper: "helper", label: "Default graph direction" },
+              placement: {
+                helper: "helper",
+                label: "Node placement",
+                options: { balanced: "Balanced", default: "Default", simple: "Simple" },
+              },
               taskGroupsExpanded: { helper: "helper", label: "Expand task groups by default" },
               title: "Graph",
             },
@@ -177,17 +181,20 @@ describe("Settings page", () => {
   });
 });
 
-describe("task group setting", () => {
-  it("centers graph layers only when enabled and remembers the choice", async () => {
+describe("graph settings", () => {
+  it("defaults to automatic placement and remembers the selected layout", async () => {
     const { unmount } = render(<Settings />, { wrapper: BaseWrapper });
-    const checkbox = screen.getByRole("checkbox", { name: "Center graph layers" });
 
-    expect(checkbox).not.toBeChecked();
-    fireEvent.click(checkbox);
-    await waitFor(() => expect(localStorage.getItem(CENTER_GRAPH_LAYERS_KEY)).toBe("true"));
+    await waitFor(() => expect(localStorage.getItem(GRAPH_PLACEMENT_KEY)).toBe(JSON.stringify("default")));
+    fireEvent.click(screen.getByRole("button", { name: "Balanced" }));
+    await waitFor(() => expect(localStorage.getItem(GRAPH_PLACEMENT_KEY)).toBe(JSON.stringify("balanced")));
     unmount();
     render(<Settings />, { wrapper: BaseWrapper });
-    expect(screen.getByRole("checkbox", { name: "Center graph layers" })).toBeChecked();
+    expect(localStorage.getItem(GRAPH_PLACEMENT_KEY)).toBe(JSON.stringify("balanced"));
+    fireEvent.click(screen.getByRole("button", { name: "Simple" }));
+    await waitFor(() => expect(localStorage.getItem(GRAPH_PLACEMENT_KEY)).toBe(JSON.stringify("simple")));
+    fireEvent.click(screen.getByRole("button", { name: "Default" }));
+    await waitFor(() => expect(localStorage.getItem(GRAPH_PLACEMENT_KEY)).toBe(JSON.stringify("default")));
   });
 
   it("defaults to collapsed and persists the expanded preference", async () => {

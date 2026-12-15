@@ -27,7 +27,7 @@ import type { Direction } from "src/components/Graph/DirectionDropdown";
 
 import type { DefaultTaskInstanceTab } from "src/constants/tab";
 import {
-  useCenterGraphLayers,
+  useGraphPlacement,
   useClearKeepTaskStateDefault,
   useClearPreventRunningTaskDefault,
   useClearRunDefaultOptions,
@@ -174,7 +174,7 @@ export const Settings = () => {
 
   useDocumentTitle(translate("settings.title"));
 
-  const [centerLayers, setCenterLayers] = useCenterGraphLayers();
+  const [graphPlacement, setGraphPlacement] = useGraphPlacement();
   const [graphDirection, setGraphDirection] = useDefaultGraphDirection();
   const [taskGroupsExpanded, setTaskGroupsExpanded] = useDefaultTaskGroupsExpanded();
   const [clearRunOptions, setClearRunOptions] = useClearRunDefaultOptions();
@@ -290,16 +290,20 @@ export const Settings = () => {
             testId="default-graph-direction"
             value={graphDirection}
           />
-          <SettingRow
-            control={
-              <Switch
-                aria-label={translate("settings.graph.centerLayers.label")}
-                checked={centerLayers}
-                onCheckedChange={(event) => setCenterLayers(event.checked)}
-              />
-            }
-            helper={translate("settings.graph.centerLayers.helper")}
-            label={translate("settings.graph.centerLayers.label")}
+          <ToggleSetting
+            defaultValues={[graphPlacement]}
+            helper={translate("settings.graph.placement.helper")}
+            label={translate("settings.graph.placement.label")}
+            onChange={([value]) => {
+              if (value === "default" || value === "balanced" || value === "simple") {
+                setGraphPlacement(value);
+              }
+            }}
+            options={[
+              { label: translate("settings.graph.placement.options.default"), value: "default" },
+              { label: translate("settings.graph.placement.options.balanced"), value: "balanced" },
+              { label: translate("settings.graph.placement.options.simple"), value: "simple" },
+            ]}
           />
         </Section>
         <Section title={translate("settings.clearing.title")}>

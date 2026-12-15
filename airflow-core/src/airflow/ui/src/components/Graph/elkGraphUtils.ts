@@ -59,11 +59,13 @@ export type FormattedNode = {
 } & ElkShape &
   NodeResponse;
 
+export type GraphPlacement = "balanced" | "default" | "simple";
+
 export type GenerateElkProps = {
-  centerLayers?: boolean;
   direction: Direction;
   edges: Array<EdgeResponse>;
   font: string;
+  graphPlacement?: GraphPlacement;
   /** Map indexes listed in each expanded mapped task's node, which grows to hold them. */
   mappedRowCounts?: Record<string, number>;
   nodes: Array<NodeResponse>;
@@ -295,10 +297,10 @@ const getNestedChildIds = (children: Array<NodeResponse>): Array<string> => {
 // ---------------------------------------------------------------------------
 
 export const generateElkGraph = ({
-  centerLayers = false,
   direction,
   edges: unformattedEdges,
   font,
+  graphPlacement = "default",
   mappedRowCounts,
   nodes,
   openGroupIds,
@@ -442,7 +444,13 @@ export const generateElkGraph = ({
     layoutOptions: {
       "elk.core.options.EdgeLabelPlacement": "CENTER",
       "elk.direction": direction,
-      ...(centerLayers ? { "elk.layered.nodePlacement.strategy": "SIMPLE" } : {}),
+      ...(graphPlacement === "simple" ? { "elk.layered.nodePlacement.strategy": "SIMPLE" } : {}),
+      ...(graphPlacement === "balanced"
+        ? {
+            "elk.layered.nodePlacement.bk.fixedAlignment": "BALANCED",
+            "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
+          }
+        : {}),
       // Crossing minimisation thoroughness (default 7) controls how many random
       // sweeps are attempted. Drop to 3 for large graphs where the extra passes
       // rarely pay off and add noticeable layout latency.
