@@ -340,6 +340,22 @@ metrics:
     legacy_name: "-"
     name_variables: []
 
+  - name: "scheduler.downstream.scheduled"
+    description: "Number of task instances the scheduler moved to the ``scheduled`` state right after the
+    executor reported the success of their upstream tasks, instead of at the next examination of their
+    Dag run."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "scheduler.downstream.failed"
+    description: "Number of times the scheduler failed to schedule the downstream tasks of successes
+    reported by an executor; the examination of their Dag runs schedules them instead. Metric with
+    exception_class tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
   - name: "ti.start"
     description: "Number of started task in a given Dag. Similar to {job_name}_start but for task.
     Metric with dag_id and task_id tagging."

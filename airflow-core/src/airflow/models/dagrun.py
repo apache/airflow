@@ -305,6 +305,33 @@ def parent_trace_context(conf) -> context.Context | None:
     return ctx
 
 
+def build_next_try_number() -> ColumnElement[int]:
+    """
+    Return the try number of a task instance that is scheduled, for an ``UPDATE`` of ``TaskInstance``.
+
+    :meta private:
+    """
+    # Allocate the first attempt; retries and clears allocate theirs when rotating the TI id.
+    return case((TI.try_number == 0, 1), else_=TI.try_number)
+
+
+def build_scheduled_ti_values() -> dict[str, Any]:
+    """
+    Return the values of an ``UPDATE`` of ``TaskInstance`` rows that moves them to SCHEDULED.
+
+    :meta private:
+    """
+    return {
+        "state": TaskInstanceState.SCHEDULED,
+        "scheduled_dttm": timezone.utcnow(),
+        "try_number": build_next_try_number(),
+        # Already archived with the finished try; the new one must not inherit it.
+        "retry_reason": None,
+        "retry_delay_override": None,
+        "retry_at": None,
+    }
+
+
 class DagRun(Base, LoggingMixin):
     """
     Invocation instance of a DAG.
@@ -842,6 +869,23 @@ class DagRun(Base, LoggingMixin):
             query = query.where(cls.run_type != DagRunType.BACKFILL_JOB)
         return {dag_id: count for dag_id, count in session.execute(query)}
 
+    @staticmethod
+    def build_examinable_run_filters() -> tuple[ColumnElement[bool], ...]:
+        """
+        Return the conditions for the scheduler to examine a Dag run, on a query joined to its ``DagModel``.
+
+        :meta private:
+        """
+        # Not at the top: models/dag.py imports DagRun from this module.
+        from airflow.models.dag import DagModel
+
+        return (
+            DagRun.state == DagRunState.RUNNING,
+            DagModel.is_paused == false(),
+            DagModel.is_stale == false(),
+            DagRun.run_after <= func.now(),
+        )
+
     @classmethod
     @retry_db_transaction
     def get_running_dag_runs_to_examine(
@@ -861,12 +905,8 @@ class DagRun(Base, LoggingMixin):
         query = (
             select(cls)
             .with_hint(cls, "USE INDEX (idx_dag_run_running_dags)", dialect_name="mysql")
-            .where(cls.state == DagRunState.RUNNING)
             .join(DagModel, DagModel.dag_id == cls.dag_id)
-            .where(
-                DagModel.is_paused == false(),
-                DagModel.is_stale == false(),
-            )
+            .where(*cls.build_examinable_run_filters())
             .order_by(
                 nulls_first(cast("ColumnElement[Any]", cls.last_scheduling_decision), session=session),
                 cls.run_after,
@@ -879,8 +919,6 @@ class DagRun(Base, LoggingMixin):
         # the scheduler passes its cached flag so the loop never reads conf.
         if eagerly_load_dag_tags:
             query = query.options(joinedload(cls.dag_model).selectinload(DagModel.tags))
-
-        query = query.where(DagRun.run_after <= func.now())
 
         result = session.scalars(with_row_locks(query, of=cls, session=session, skip_locked=True)).unique()
         return result
@@ -2900,8 +2938,7 @@ class DagRun(Base, LoggingMixin):
             TI.state.is_(None),
             TI.state.in_(non_null_schedulable_states),
         )
-        # Allocate the first attempt; retries and clears allocate theirs when rotating the TI id.
-        next_try_number = case((TI.try_number == 0, 1), else_=TI.try_number)
+        next_try_number = build_next_try_number()
         if schedulable_ti_ids:
             schedulable_ti_ids_chunks = chunks(
                 schedulable_ti_ids, max_tis_per_query or len(schedulable_ti_ids)
@@ -2910,15 +2947,7 @@ class DagRun(Base, LoggingMixin):
                 result = session.execute(
                     update(TI)
                     .where(TI.id.in_(id_chunk), schedulable_state_clause)
-                    .values(
-                        state=TaskInstanceState.SCHEDULED,
-                        scheduled_dttm=timezone.utcnow(),
-                        try_number=next_try_number,
-                        # Already archived with the finished try; the new one must not inherit it.
-                        retry_reason=None,
-                        retry_delay_override=None,
-                        retry_at=None,
-                    )
+                    .values(**build_scheduled_ti_values())
                     .execution_options(synchronize_session=False)
                 )
                 count += getattr(result, "rowcount", 0)
