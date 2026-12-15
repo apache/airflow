@@ -37,6 +37,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowSkipException,
     BaseOperatorLink,
+    ResumableJobMixin,
     XCom,
     conf,
     timezone,
@@ -59,9 +60,11 @@ except ImportError:
 
 XCOM_LOGICAL_DATE_ISO = "trigger_logical_date_iso"
 XCOM_RUN_ID = "trigger_run_id"
+_DAG_RUN_NOT_FOUND = "not_found"
 
 
 if TYPE_CHECKING:
+    from pydantic import JsonValue
     from sqlalchemy.orm.session import Session
 
     from airflow.providers.common.compat.sdk import Context, TaskInstanceKey
@@ -76,6 +79,10 @@ class DagIsPaused(AirflowException):
 
     def __str__(self) -> str:
         return f"Dag {self.dag_id} is paused"
+
+
+class _TriggeredDagRunFailed(AirflowException):
+    """Raise when the triggered Dag run ends in one of the failed states."""
 
 
 class TriggerDagRunLink(BaseOperatorLink):
@@ -121,7 +128,7 @@ class TriggerDagRunLink(BaseOperatorLink):
         return build_airflow_url_with_query(query)
 
 
-class TriggerDagRunOperator(BaseOperator):
+class TriggerDagRunOperator(ResumableJobMixin, BaseOperator):
     """
     Triggers a DAG run for a specified DAG ID.
 
@@ -160,6 +167,11 @@ class TriggerDagRunOperator(BaseOperator):
         and existing OpenLineage-related settings in the conf will not be overwritten. The injection process
         is safeguarded against exceptions - if any error occurs during metadata injection, it is gracefully
         handled and the conf remains unchanged - so it's safe to use. Default is ``True``
+    :param durable: If True (default), store the triggered run ID in the task state store so that a
+        retry reconnects to that Dag run instead of triggering a new one. A retry whose stored run is
+        still running waits on it, and one whose run reached an allowed state succeeds. With
+        ``wait_for_completion=True``, a retry whose run reached a failed state triggers a new run.
+        Clearing the task discards the stored ID. Requires Airflow 3.3+.
     """
 
     template_fields: Sequence[str] = (
@@ -178,6 +190,7 @@ class TriggerDagRunOperator(BaseOperator):
         "note": None,
     }
     template_fields_renderers = {"conf": "py"}
+    external_id_key = XCOM_RUN_ID
     ui_color = "#ffefeb"
     operator_extra_links = [TriggerDagRunLink()]
 
@@ -199,8 +212,11 @@ class TriggerDagRunOperator(BaseOperator):
         note: str | None = None,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         openlineage_inject_parent_info: bool = True,
+        durable: bool | None = None,
         **kwargs,
     ) -> None:
+        if durable is not None:
+            kwargs["durable"] = durable
         super().__init__(**kwargs)
         self.trigger_dag_id = trigger_dag_id
         self.trigger_run_id = trigger_run_id
@@ -290,6 +306,8 @@ class TriggerDagRunOperator(BaseOperator):
                     raise AirflowException(f"Dag {self.trigger_dag_id} is paused")
 
         if AIRFLOW_V_3_0_PLUS:
+            if self._reconnect_to_stored_dag_run(context):
+                return
             self._trigger_dag_af_3(
                 context=context,
                 run_id=self.trigger_run_id,
@@ -300,6 +318,75 @@ class TriggerDagRunOperator(BaseOperator):
             self._trigger_dag_af_2(
                 context=context, run_id=self.trigger_run_id, parsed_logical_date=parsed_logical_date
             )
+
+    def _reconnect_to_stored_dag_run(self, context: Context) -> bool:
+        """
+        Reconnect to the Dag run an earlier try triggered.
+
+        Return True when that run settles the task. Otherwise store the run ID about to be triggered,
+        before it is triggered, and return False. If an earlier try stored an ID but died before the
+        run existed, trigger that same ID.
+        """
+        decision = self.get_resume_decision(context)
+        stored_run_id = decision.external_id if isinstance(decision.external_id, str) else None
+        if stored_run_id and decision.action in ("reconnect", "already_succeeded"):
+            self.trigger_run_id = stored_run_id
+            context["ti"].xcom_push(key=XCOM_RUN_ID, value=stored_run_id)
+            self._push_dag_run_link(context, stored_run_id)
+            if decision.action == "reconnect":
+                self.poll_until_complete(stored_run_id, context)
+            return True
+        if stored_run_id and not self._dag_run_exists(stored_run_id, context):
+            self.log.info("Dag run %s was stored but never created, triggering it now", stored_run_id)
+            self.trigger_run_id = stored_run_id
+        self.persist_job_id(context, self.trigger_run_id)
+        return False
+
+    def submit_job(self, context: Context) -> JsonValue:
+        raise NotImplementedError("TriggerDagRunOperator triggers through DagRunTriggerException")
+
+    def get_job_status(self, external_id: JsonValue, context: Context) -> str:
+        run_id = cast("str", external_id)
+        if not self._dag_run_exists(run_id, context):
+            return _DAG_RUN_NOT_FOUND
+        return context["ti"].get_dagrun_state(dag_id=self.trigger_dag_id, run_id=run_id)
+
+    def _dag_run_exists(self, run_id: str, context: Context) -> bool:
+        return bool(context["ti"].get_dr_count(dag_id=self.trigger_dag_id, run_ids=[run_id]))
+
+    def is_job_active(self, status: str) -> bool:
+        finished = (_DAG_RUN_NOT_FOUND, *self.allowed_states, *self.failed_states)
+        return self.wait_for_completion and status not in finished
+
+    def is_job_succeeded(self, status: str) -> bool:
+        if status == _DAG_RUN_NOT_FOUND:
+            return False
+        return status in self.allowed_states or not self.wait_for_completion
+
+    def poll_until_complete(self, external_id: JsonValue, context: Context) -> None:
+        run_id = cast("str", external_id)
+        if self.deferrable:
+            self.defer(
+                trigger=DagStateTrigger(
+                    dag_id=self.trigger_dag_id,
+                    states=self.allowed_states + self.failed_states,
+                    execution_dates=None,
+                    run_ids=[run_id],
+                    poll_interval=self.poke_interval,
+                ),
+                method_name="execute_complete",
+            )
+        while True:
+            time.sleep(self.poke_interval)
+            state = context["ti"].get_dagrun_state(dag_id=self.trigger_dag_id, run_id=run_id)
+            if state in self.failed_states:
+                raise _TriggeredDagRunFailed(f"{self.trigger_dag_id} failed with failed state {state}")
+            if state in self.allowed_states:
+                self.log.info("%s finished with allowed state %s", self.trigger_dag_id, state)
+                return
+
+    def get_job_result(self, external_id: JsonValue, context: Context) -> None:
+        return None
 
     def _trigger_dag_af_3(self, context, run_id, parsed_logical_date, parsed_run_after=None):
         from airflow.providers.common.compat.sdk import DagRunTriggerException
@@ -325,6 +412,10 @@ class TriggerDagRunOperator(BaseOperator):
         if parsed_run_after and "run_after" in parameters:
             kwargs_accepted["run_after"] = parsed_run_after
 
+        self._push_dag_run_link(context, run_id)
+        raise DagRunTriggerException(**kwargs_accepted)
+
+    def _push_dag_run_link(self, context, run_id):
         if isinstance(context, Mapping):
             from airflow.utils import helpers
 
@@ -341,8 +432,6 @@ class TriggerDagRunOperator(BaseOperator):
                 self.log.debug(
                     "Skipping TriggerDagRunLink XCom push due to mock or incomplete context: %s", e
                 )
-
-        raise DagRunTriggerException(**kwargs_accepted)
 
     def _trigger_dag_af_2(self, context, run_id, parsed_logical_date):
         try:

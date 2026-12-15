@@ -7867,6 +7867,7 @@ class TestTriggerDagRunOperator:
             trigger_dag_id="test_dag",
             trigger_run_id="test_run_id",
             skip_when_already_exists=skip_when_already_exists,
+            durable=False,
         )
         ti = create_runtime_ti(dag_id="test_handle_trigger_dag_run_conflict", run_id="test_run", task=task)
 
@@ -8037,6 +8038,7 @@ class TestTriggerDagRunOperator:
             wait_for_completion=True,
             allowed_states=allowed_states,
             failed_states=failed_states,
+            durable=False,
         )
         ti = create_runtime_ti(
             dag_id="test_handle_trigger_dag_run_wait_for_completion", run_id="test_run", task=task
