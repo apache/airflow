@@ -17,13 +17,16 @@
 # under the License.
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Sequence
+from contextlib import closing
 from typing import Any, NamedTuple
 from unittest import mock
 from unittest.mock import MagicMock
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.dialects import mysql, postgresql, sqlite
 
 from airflow.models import Connection
 from airflow.providers.common.compat.openlineage.facet import (
@@ -166,6 +169,95 @@ def test_exec_success(sql, return_last, split_statement, hook_results, hook_desc
     )
 
 
+SQLALCHEMY_STATEMENT: sa.Select = (
+    sa.select(sa.column("id"))
+    .select_from(sa.table("t"))
+    .where(sa.column("day") == sa.bindparam("day"), sa.column("id") > 0)
+)
+
+
+@pytest.mark.parametrize(
+    ("dialect", "expected_where", "expected_parameters"),
+    [
+        pytest.param(
+            postgresql.psycopg2.dialect(),
+            "WHERE day = %(day)s AND id > %(id_1)s",
+            {"day": "2024-01-02", "id_1": 0},
+            id="pyformat",
+        ),
+        pytest.param(sqlite.dialect(), "WHERE day = ? AND id > ?", ["2024-01-02", 0], id="qmark"),
+        pytest.param(mysql.pymysql.dialect(), "WHERE day = %s AND id > %s", ["2024-01-02", 0], id="format"),
+    ],
+)
+@pytest.mark.parametrize("split_statements", [True, False, None])
+@pytest.mark.parametrize("return_last", [True, False])
+@mock.patch.object(SQLExecuteQueryOperator, "get_db_hook", autospec=True)
+def test_exec_compiles_sqlalchemy_statement_for_hook_dialect(
+    mock_get_db_hook, return_last, split_statements, dialect, expected_where, expected_parameters
+):
+    hook = mock.Mock(spec=DbApiHook)
+    hook.get_sqlalchemy_engine.return_value.dialect = dialect
+    hook.run.return_value = [Row(id="2", value="value2")]
+    hook.descriptions = [[("id",), ("value",)]]
+    mock_get_db_hook.return_value = hook
+    op = SQLExecuteQueryOperator(
+        task_id=TASK_ID,
+        sql=SQLALCHEMY_STATEMENT,
+        parameters={"day": "2024-01-02"},
+        do_xcom_push=True,
+        return_last=return_last,
+        split_statements=split_statements,
+    )
+
+    result = op.execute(context={})
+
+    # hook.run receives plain SQL text, so hooks that override run() and only handle strings work too
+    hook.run.assert_called_once()
+    kwargs = hook.run.call_args.kwargs
+    assert kwargs["sql"].splitlines()[-1] == expected_where
+    assert kwargs["parameters"] == expected_parameters
+    assert kwargs["split_statements"] is False
+    assert result == [Row(id="2", value="value2")]
+
+
+@mock.patch.object(SQLExecuteQueryOperator, "get_db_hook", autospec=True)
+def test_exec_rejects_positional_parameters_for_sqlalchemy_statement(mock_get_db_hook):
+    mock_get_db_hook.return_value = mock.Mock(spec=DbApiHook)
+    op = SQLExecuteQueryOperator(task_id=TASK_ID, sql=SQLALCHEMY_STATEMENT, parameters=["2024-01-02"])
+
+    with pytest.raises(TypeError, match="must be a mapping of bind parameter names"):
+        op.execute(context={})
+
+    mock_get_db_hook.return_value.run.assert_not_called()
+
+
+def test_exec_runs_sqlalchemy_statement_on_sqlite(tmp_path):
+    db_path = tmp_path / "statement.db"
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("CREATE TABLE t (id INTEGER, day TEXT)")
+        conn.execute("INSERT INTO t VALUES (1, '2024-01-01'), (2, '2024-01-02')")
+        conn.commit()
+
+    class SqliteFileHook(DbApiHook):
+        conn_name_attr = "conn_id"
+
+        def get_conn(self):
+            return sqlite3.connect(db_path)
+
+        def get_uri(self):
+            return f"sqlite:///{db_path}"
+
+    class SQLExecuteQueryOperatorForTest(SQLExecuteQueryOperator):
+        def get_db_hook(self):
+            return SqliteFileHook()
+
+    op = SQLExecuteQueryOperatorForTest(
+        task_id=TASK_ID, sql=SQLALCHEMY_STATEMENT, parameters={"day": "2024-01-02"}, do_xcom_push=True
+    )
+
+    assert op.execute(context={}) == [(2,)]
+
+
 @pytest.mark.parametrize(
     ("sql", "return_last", "split_statement", "hook_results", "hook_descriptions", "expected_results"),
     [
@@ -195,15 +287,6 @@ def test_exec_success(sql, return_last, split_statement, hook_results, hook_desc
             [[("id",), ("value",)]],
             ([("id",), ("value",)], [Row(id="1", value="value1"), Row(id="2", value="value2")]),
             id="Scalar: Single SQL statements, no return_last (doesn't matter), no split statement",
-        ),
-        pytest.param(
-            sa.select(sa.column("id"), sa.column("value")).select_from(sa.table("dummy")),
-            False,
-            False,
-            [Row(id="1", value="value1"), Row(id="2", value="value2")],
-            [[("id",), ("value",)]],
-            ([("id",), ("value",)], [Row(id="1", value="value1"), Row(id="2", value="value2")]),
-            id="Scalar: SQLAlchemy statement, no return_last (doesn't matter), no split statement",
         ),
         pytest.param(
             "select * from dummy",

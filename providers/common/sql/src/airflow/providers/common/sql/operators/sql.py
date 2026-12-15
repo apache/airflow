@@ -39,9 +39,12 @@ from airflow.providers.common.sql.hooks.handlers import fetch_all_handler, retur
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.utils.helpers import merge_dicts
 
-if TYPE_CHECKING:
+try:
     from sqlalchemy.sql.expression import Executable
+except ImportError:
+    Executable = None  # type: ignore[assignment,misc]
 
+if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
     from airflow.providers.openlineage.extractors import OperatorLineage
 
@@ -51,6 +54,22 @@ def _convert_to_float_if_possible(s: str) -> float | str:
         return float(s)
     except (ValueError, TypeError):
         return s
+
+
+def _compile_sqlalchemy_statement(
+    statement: Executable, parameters: Mapping | Iterable | None, hook: DbApiHook
+) -> tuple[str, list | dict]:
+    """Compile a SQLAlchemy statement and its parameters for the SQLAlchemy dialect of ``hook``."""
+    if parameters is not None and not isinstance(parameters, Mapping):
+        raise TypeError(
+            "Parameters for a SQLAlchemy statement must be a mapping of bind parameter names to values, "
+            f"got {type(parameters).__name__}"
+        )
+    compiled = statement.compile(dialect=hook.get_sqlalchemy_engine().dialect)  # type: ignore[attr-defined]
+    params = compiled.construct_params(parameters)
+    if compiled.positional:
+        return str(compiled), [params[name] for name in compiled.positiontup]
+    return str(compiled), params
 
 
 def _parse_boolean(val: str) -> str | bool:
@@ -580,14 +599,22 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
     def execute(self, context):
         self.log.info("Executing: %s", self.sql)
         hook = self.get_db_hook()
-        if self.split_statements is not None:
-            extra_kwargs = {"split_statements": self.split_statements}
+        sql = self.sql
+        parameters = self.parameters
+        split_statements = self.split_statements
+        if Executable is not None and isinstance(sql, Executable):
+            # Compiled here rather than in DbApiHook.run, because several hooks override run()
+            # and only handle strings. The compiled text is one statement and must not be split.
+            sql, parameters = _compile_sqlalchemy_statement(sql, parameters, hook)
+            split_statements = False
+        if split_statements is not None:
+            extra_kwargs = {"split_statements": split_statements}
         else:
             extra_kwargs = {}
         output = hook.run(
-            sql=self.sql,
+            sql=sql,
             autocommit=self.autocommit,
-            parameters=self.parameters,
+            parameters=parameters,
             handler=self.handler
             if self._should_run_output_processing() or self.requires_result_fetch
             else None,
@@ -596,7 +623,7 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
         )
         if not self._should_run_output_processing():
             return None
-        if return_single_query_results(self.sql, self.return_last, self.split_statements):
+        if return_single_query_results(sql, self.return_last, split_statements):
             # For simplicity, we pass always list as input to _process_output, regardless if
             # single query results are going to be returned, and we return the first element
             # of the list in this case from the (always) list returned by _process_output
