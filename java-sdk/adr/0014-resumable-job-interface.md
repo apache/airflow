@@ -95,18 +95,19 @@ public class SparkInterfaceDag {
 An operator calls it from `execute` (Java ADR-0012):
 
 ```java
+import org.apache.airflow.sdk.Client;
+import org.apache.airflow.sdk.Context;
 import org.apache.airflow.sdk.ResumableJobs;
 import org.apache.airflow.sdk.ResumableOptions;
 import org.apache.airflow.sdk.provider.Operator;
-import org.apache.airflow.sdk.provider.OperatorContext;
 import org.apache.airflow.sdk.provider.ProviderOperator;
 
 @ProviderOperator(module = "airflow.providers.java.apache.spark.operators.spark")
 public class SparkSubmitOperator implements Operator<Void> {
   @Override
-  public Void execute(OperatorContext context) throws Exception {
+  public Void execute(Context context, Client client) throws Exception {
     var options = ResumableOptions.builder().externalIdKey("spark_app_id").build();
-    return ResumableJobs.execute(context.context, context.client, new SparkJob(), options);
+    return ResumableJobs.execute(context, client, new SparkJob(), options);
   }
 }
 ```
