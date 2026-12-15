@@ -22,7 +22,11 @@ import boto3
 import botocore
 import pytest
 
-from airflow.providers.amazon.aws.hooks.glue import GlueDataQualityHook, GlueJobHook
+from airflow.providers.amazon.aws.hooks.glue import (
+    JOB_RUN_FAILURE_STATES,
+    GlueDataQualityHook,
+    GlueJobHook,
+)
 from airflow.providers.amazon.aws.sensors.glue import (
     GlueDataQualityRuleRecommendationRunSensor,
     GlueDataQualityRuleSetEvaluationRunSensor,
@@ -127,7 +131,7 @@ class TestGlueJobCompleteWaiter(TestGlueJobCompleteCustomWaiterBase):
 
         GlueJobHook().get_waiter(self.WAITER_NAME).wait(JobName="example", RunId="run_id")
 
-    @pytest.mark.parametrize("state", ["STOPPED", "FAILED", "ERROR", "TIMEOUT", "EXPIRED"])
+    @pytest.mark.parametrize("state", JOB_RUN_FAILURE_STATES)
     def test_glue_job_run_failure(self, state, mock_get_job):
         mock_get_job.return_value = {"JobRun": {"JobRunState": state}}
 

@@ -20,7 +20,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from airflow.providers.amazon.aws.hooks.glue import GlueDataQualityHook, GlueJobHook
+from airflow.providers.amazon.aws.hooks.glue import (
+    JOB_RUN_FAILURE_STATES,
+    JOB_RUN_SUCCESS_STATES,
+    GlueDataQualityHook,
+    GlueJobHook,
+)
 from airflow.providers.amazon.aws.sensors.base_aws import AwsBaseSensor
 from airflow.providers.amazon.aws.triggers.glue import (
     GlueDataQualityRuleRecommendationRunCompleteTrigger,
@@ -66,8 +71,8 @@ class GlueJobSensor(AwsBaseSensor[GlueJobHook]):
         https://botocore.amazonaws.com/v1/documentation/api/latest/reference/config.html
     """
 
-    SUCCESS_STATES = ("SUCCEEDED",)
-    FAILURE_STATES = ("FAILED", "STOPPED", "TIMEOUT", "ERROR", "EXPIRED")
+    SUCCESS_STATES = JOB_RUN_SUCCESS_STATES
+    FAILURE_STATES = JOB_RUN_FAILURE_STATES
 
     aws_hook_class = GlueJobHook
     template_fields: Sequence[str] = aws_template_fields("job_name", "run_id")
