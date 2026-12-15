@@ -55,8 +55,8 @@ straight back in on the next run. When pulling it via a template, pass
 fresh session instead of trying to parse the string ``"None"``.
 
 With ``enable_hitl_review``, the operator pushes the transcript once the reviewer
-approves. It ends with the approved output and includes each feedback turn and the
-answer to it, so the next run resumes from what the reviewer saw. A review that ends
+approves. It includes the approved output as its last answer, and each feedback turn
+and the answer to it, so the next run resumes from what the reviewer saw. A review that ends
 without an approval pushes nothing.
 
 Message format, and limiting session size

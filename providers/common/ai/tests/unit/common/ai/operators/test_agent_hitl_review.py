@@ -204,6 +204,43 @@ def test_approval_pushes_the_reviewed_transcript_after_the_seeded_history(park, 
 
 
 @parks
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param({}, id="unseeded"),
+        pytest.param({"message_history": [], "emit_message_history": False}, id="seeded"),
+    ],
+)
+def test_approval_pushes_no_transcript_when_emit_message_history_is_off(park, ctx, kwargs):
+    first = park(lambda: _operator(**kwargs).execute(ctx))
+
+    _operator(**kwargs).resume_hitl_review(ctx, **first.kwargs, event=APPROVE)
+
+    assert "message_history" not in ctx["task_instance"].xcoms
+
+
+@parks
+@pytest.mark.parametrize(
+    ("event", "max_hitl_iterations", "error"),
+    [
+        pytest.param(REJECT, 5, HITLRejectException, id="reject"),
+        pytest.param({"error": "timed out", "error_type": "timeout"}, 5, HITLTimeoutError, id="timeout"),
+        pytest.param(REQUEST_CHANGES, 1, HITLMaxIterationsError, id="max-iterations"),
+    ],
+)
+def test_a_review_ending_unapproved_pushes_no_transcript(park, ctx, event, max_hitl_iterations, error):
+    def operator() -> AgentOperator:
+        return _operator(emit_message_history=True, max_hitl_iterations=max_hitl_iterations)
+
+    first = park(lambda: operator().execute(ctx))
+
+    with pytest.raises(error):
+        operator().resume_hitl_review(ctx, **first.kwargs, event=event)
+
+    assert "message_history" not in ctx["task_instance"].xcoms
+
+
+@parks
 def test_usage_limits_cover_every_round_across_parks(park, ctx):
     def spent_requests() -> int | None:
         if ctx["task_state_store"].get(USAGE_BUDGET_KEY) is None:

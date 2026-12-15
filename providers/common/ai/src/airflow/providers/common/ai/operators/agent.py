@@ -2234,19 +2234,20 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         # So the approved answer is the last answer the agent returned.
         if state is None:
             result = self._convert_output_for_xcom(self._output_under_review)
-            messages = self._messages_under_review
+        elif "result" in (saved := json.loads(state)):
+            result = saved["result"]
         else:
-            saved = json.loads(state)
-            if "result" in saved:
-                result = saved["result"]
-            else:
-                result = self._convert_output_for_xcom(
-                    rehydrate_pydantic_output(
-                        self.output_type, saved["output_json"], serialize_output=False, is_edited=False
-                    )
+            result = self._convert_output_for_xcom(
+                rehydrate_pydantic_output(
+                    self.output_type, saved["output_json"], serialize_output=False, is_edited=False
                 )
-            messages = ModelMessagesTypeAdapter.validate_python(saved["messages"])
+            )
         if self.emit_message_history:
+            messages = (
+                self._messages_under_review
+                if state is None
+                else ModelMessagesTypeAdapter.validate_python(saved["messages"])
+            )
             self._emit_message_history(context, messages)
         self._end_review(context)
         return result
