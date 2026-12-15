@@ -21,7 +21,7 @@ import functools
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from cadwyn_core import VersionBundle
+    from cadwyn_core import VersionBundle, VersionChange
 
 
 @functools.cache
@@ -57,6 +57,7 @@ def get_bundle() -> VersionBundle:
         AddParamsToSupervisorTIRunContext,
         AddRegionToGetXCom,
         AddReturnsDagResultToSupervisorTIRunContext,
+        AddTaskAssetsToSupervisorTIRunContext,
         AddXComBackendErrorType,
         MakeSupervisorVariableValueNonNullable,
     )
@@ -76,6 +77,7 @@ def get_bundle() -> VersionBundle:
             AddMappedStubArgBindingsToSupervisorTIRunContext,
             AddParamsToSupervisorTIRunContext,
             AddReturnsDagResultToSupervisorTIRunContext,
+            AddTaskAssetsToSupervisorTIRunContext,
         ),
         Version("2026-12-01", RemoveStringTriggerKwargsFromDeferTask),
         Version(
@@ -90,6 +92,13 @@ def get_bundle() -> VersionBundle:
         ),
         Version("2026-06-16"),
     )
+
+
+def has_change(schema_version: str, change: type[VersionChange]) -> bool:
+    """Whether a runtime on supervisor schema *schema_version* reads what *change* adds."""
+    added_in = next(version.value for version in get_bundle().versions if change in version.changes)
+    # Versions are YYYY-MM-DD dates, so they order as strings.
+    return schema_version >= added_in
 
 
 def __getattr__(name: str) -> Any:

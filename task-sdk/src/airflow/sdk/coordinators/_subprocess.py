@@ -682,7 +682,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         Also fills in the worker's default ``execution_timeout`` when the task sets none, and resolves
         ``ti_context.params``: the Dag run conf goes on top when ``[core] dag_run_conf_overrides_params``
         is on for this worker, then each param is validated. An invalid param or schema fails this try
-        before anything is cleared or started. A runtime on a schema older than ``params`` skips this.
+        before anything is cleared or started. A runtime on a schema older than ``params`` skips this,
+        and one on a schema older than ``task_assets`` gets a warning if the task has outlets.
 
         When ``ti_context.needs_mapped_length`` is set, the supervisor measures the task's return value
         itself and clears the flag, so the runtime never sees it.
@@ -704,6 +705,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 self.process_log.error("Invalid params; not running the task", error=reason)
                 self._fail_before_start(ti_context, reason)
                 return None
+        self._warn_of_unsent_asset_events(ti_context)
         # ti_context.execution_timeout is what the API server read from the serialized Dag. A task that
         # sets none gets the worker's default, as a Python task does when the worker parses its Dag.
         # A zero means no timeout, so it does not fall back.
@@ -776,6 +778,31 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             return None
         self._stored_ti_context = ti_context
         return prepared
+
+    def _warn_of_unsent_asset_events(self, ti_context: TIRunContext) -> None:
+        """
+        Log that a task with outlets succeeds without its asset events, when its runtime is too old.
+
+        A runtime on a schema from before ``task_assets`` never learns the outlets, so it reports none. Only
+        rebuilding the bundle helps, so the task runs as it did before the field was sent.
+        """
+        if (version := self._subprocess_schema_version) is None:
+            return
+        if ti_context.task_assets is None or not (outlets := ti_context.task_assets.outlets):
+            return
+        from airflow.sdk.execution_time.schema.versions import has_change
+        from airflow.sdk.execution_time.schema.versions.v2027_02_28 import (
+            AddTaskAssetsToSupervisorTIRunContext,
+        )
+
+        if has_change(version, AddTaskAssetsToSupervisorTIRunContext):
+            return
+        self.process_log.warning(
+            "The asset events of this task are not sent, because its bundle was built with an SDK that does "
+            "not know its outlets. Rebuild the bundle with a newer SDK",
+            outlets=[outlet.name or outlet.uri for outlet in outlets],
+            schema_version=version,
+        )
 
     def _serialize_response(self, msg: BaseModel | ErrorResponse, **dump_opts) -> dict[str, Any]:
         data = super()._serialize_response(msg, **dump_opts)

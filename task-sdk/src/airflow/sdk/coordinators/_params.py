@@ -91,12 +91,10 @@ def runtime_receives_params(schema_version: str | None) -> bool:
     """
     if schema_version is None:
         return True
-    from airflow.sdk.execution_time.schema.versions import get_bundle
+    from airflow.sdk.execution_time.schema.versions import has_change
     from airflow.sdk.execution_time.schema.versions.v2027_02_28 import AddParamsToSupervisorTIRunContext
 
-    added_in = next(v.value for v in get_bundle().versions if AddParamsToSupervisorTIRunContext in v.changes)
-    # Versions are YYYY-MM-DD dates, so they order as strings.
-    return schema_version >= added_in
+    return has_change(schema_version, AddParamsToSupervisorTIRunContext)
 
 
 def resolve_task_params(
