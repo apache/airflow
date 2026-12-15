@@ -665,10 +665,11 @@ class DatalabConvertOperator(_DatalabDocumentOperator):
         left out and ``content_omitted`` is ``True``. ``0`` never pushes content.
     :param datalab_conn_id: :ref:`Datalab connection id <howto/connection:datalab>`.
     :param poll_interval: Seconds between checks while the request runs.
-    :param wait_timeout: How long to wait for the request, in seconds. On a worker it sets the
-        number of status checks (``wait_timeout / poll_interval``), so time spent in the requests
-        themselves comes on top; set ``execution_timeout`` for a hard limit. When deferred, the
-        trigger stops waiting once it has passed.
+    :param wait_timeout: How long to wait between status checks, in seconds, in total. The time the
+        checks take comes on top, and a request that the last check finds finished is used. On a
+        worker it is rounded up to a multiple of ``poll_interval``. Set ``execution_timeout`` for a
+        hard limit. When deferred, it runs from when the task defers, and the time the checks take
+        counts against it.
     :param deferrable: Wait in the triggerer instead of on a worker. The worker fetches the result
         once the request finishes. Defaults to the ``[operators] default_deferrable`` option.
     """
@@ -761,9 +762,9 @@ class DatalabRunPipelineOperator(_DatalabJobOperator):
     :param output_path: Where to write the result of the pipeline's last step as JSON.
     :param datalab_conn_id: :ref:`Datalab connection id <howto/connection:datalab>`.
     :param poll_interval: Seconds between checks while the execution runs.
-    :param wait_timeout: How long to wait for the execution, in seconds. On a worker it sets the
-        number of status checks (``wait_timeout / poll_interval``); when deferred, the trigger
-        stops waiting once it has passed.
+    :param wait_timeout: How long to wait between status checks, in seconds, in total. The time the
+        checks take comes on top, and an execution that the last check finds finished is used. When
+        deferred, it runs from when the task defers, and the time the checks take counts against it.
     :param deferrable: Wait in the triggerer instead of on a worker. Defaults to the
         ``[operators] default_deferrable`` option.
     """
