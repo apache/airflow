@@ -1283,7 +1283,7 @@ def test_sigquit_handler_writes_to_fd_without_reentering_buffered_writer():
         def writable(self) -> bool:
             return True
 
-        def write(self, b: bytes | bytearray) -> int:
+        def write(self, b) -> int:
             nonlocal entered_raw_write
             entered_raw_write = True
             cli.sigquit_handler(signal.SIGQUIT, None)
