@@ -83,7 +83,7 @@ class TestCopyFromExternalStageToSnowflake:
         handler = mock_hook.return_value.run.mock_calls[0].kwargs.get("handler")
         assert isinstance(handler, Callable)
 
-    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook")
+    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook", autospec=True)
     def test_execute_escapes_backslashes_in_file_names(self, mock_hook):
         CopyFromExternalStageToSnowflakeOperator(
             table="table",
