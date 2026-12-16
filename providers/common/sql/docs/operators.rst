@@ -223,7 +223,8 @@ directly from Python data structures or an XCom. Parameters of the operator are:
 - ``columns`` (optional) - list of columns to use for the insert when passing a list of dictionaries.
 - ``ignored_columns`` (optional) - list of columns to ignore for the insert, if no columns are specified,
   columns will be dynamically resolved from the metadata.
-- ``rows`` - rows to insert, a list of tuples.
+- ``rows`` - rows to insert, a list of tuples or a list of dictionaries. The values of a dictionary are matched with
+  the columns by key: keys which aren't one of the columns are left out, and a column without a key fails the task.
 - ``rows_processor`` (optional) - a function applied to the rows before inserting them.
 - ``preoperator`` (optional) - SQL statement or list of statements to execute before inserting data (templated).
 - ``postoperator`` (optional) - SQL statement or list of statements to execute after inserting data (templated).

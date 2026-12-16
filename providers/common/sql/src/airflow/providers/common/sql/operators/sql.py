@@ -1828,8 +1828,8 @@ class SQLInsertRowsOperator(BaseSQLOperator):
     :param ignore_columns: (optional) specify a list of columns being ignored for the insert.  If no columns
         where specified, the columns will be resolved dynamically from the metadata.
     :param rows: the rows to insert into the table. Rows can be a list of tuples or a list of dictionaries.
-        When a list of dictionaries is provided, the column names are inferred from the dictionary keys and
-        will be matched with the column names, ignored columns will be filtered out.
+        The values of a dictionary are matched with the column names by key: keys which aren't one of the
+        columns are left out, and a column without a key fails the task.
     :param rows_processor: (optional) A callable applied once per batch of rows before insertion.
         It receives the full list of rows and the task context, and must return a list of rows compatible with
         the underlying hook.
@@ -1912,14 +1912,30 @@ class SQLInsertRowsOperator(BaseSQLOperator):
             return [column for column in self.columns if column not in self.ignored_columns]
         return self.columns
 
+    @staticmethod
+    def _order_values_by_column(row: Any, column_names: list[str]) -> Any:
+        """Return the values of a dictionary in the order of the columns, any other row is returned as is."""
+        if not isinstance(row, Mapping):
+            return row
+        if missing := [column for column in column_names if column not in row]:
+            raise ValueError(
+                f"Row has no key for column(s) {missing}, its keys are {list(row)}. "
+                "Use columns or ignored_columns to choose the columns to insert."
+            )
+        return tuple(row[column] for column in column_names)
+
     def _insert_rows(self, rows: Any | Iterable[Any], context: Context):
         if self._rows_processor:
             rows = self._rows_processor(rows, **context)
 
+        column_names = self.column_names
+        ordered_rows = (self._order_values_by_column(row, column_names) for row in rows)
+
         self.get_db_hook().insert_rows(
             table=self.table_name_with_schema,
-            rows=rows,
-            target_fields=self.column_names,
+            # Only a collection which is already in memory is passed as a list, the others stay lazy.
+            rows=list(ordered_rows) if isinstance(rows, (list, tuple)) else ordered_rows,
+            target_fields=column_names,
             **self.insert_args,
         )
 

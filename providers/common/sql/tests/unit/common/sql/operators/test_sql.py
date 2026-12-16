@@ -20,6 +20,8 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import inspect
+import sqlite3
+from contextlib import closing
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -3086,6 +3088,126 @@ class TestSQLInsertRowsOperator:
         )
         _, kwargs = mock_hook.insert_rows.call_args
         assert kwargs["target_fields"] == ["index", "name"]
+
+    @staticmethod
+    def _insert_into_sqlite(tmp_path, **kwargs):
+        """Insert the rows into a real table, which a mocked hook can't tell from inserting the keys."""
+        database = tmp_path / "test.db"
+
+        class SqliteDbApiHook(DbApiHook):
+            conn_name_attr = "test_conn_id"
+            placeholder = "?"
+
+            @classmethod
+            def get_connection(cls, conn_id):
+                return Connection(conn_id=conn_id, conn_type="sqlite")
+
+            def get_conn(self):
+                return sqlite3.connect(database)
+
+        with closing(sqlite3.connect(database)) as conn:
+            conn.execute("CREATE TABLE actors (name TEXT, firstname TEXT, age INTEGER)")
+            conn.commit()
+
+        with mock.patch.object(
+            SQLInsertRowsOperator, "get_db_hook", autospec=True, return_value=SqliteDbApiHook()
+        ):
+            SQLInsertRowsOperator(
+                task_id="test_task", conn_id="default_conn", table_name="actors", **kwargs
+            ).execute({})
+
+        with closing(sqlite3.connect(database)) as conn:
+            return conn.execute("SELECT name, firstname, age FROM actors").fetchall()
+
+    @pytest.mark.parametrize("executemany", [False, True])
+    @pytest.mark.parametrize(
+        ("rows", "kwargs"),
+        [
+            pytest.param(
+                [
+                    {"name": "Li", "firstname": "Jet", "age": 61},
+                    {"age": 57, "firstname": "Jason", "name": "Statham"},
+                ],
+                {},
+                id="keys-in-different-order",
+            ),
+            pytest.param(
+                [
+                    {"name": "Li", "firstname": "Jet", "age": 61, "country": "China"},
+                    {"name": "Statham", "firstname": "Jason", "age": 57},
+                ],
+                {},
+                id="key-which-is-not-a-column",
+            ),
+            pytest.param(
+                [("Li", "Jet", 61), {"age": 57, "firstname": "Jason", "name": "Statham"}],
+                {},
+                id="tuple-and-dictionary",
+            ),
+            pytest.param(
+                [("Li", "Jet", 61), ("Statham", "Jason", 57)],
+                {
+                    "rows_processor": lambda rows, **context: [
+                        dict(zip(("name", "firstname", "age"), row)) for row in rows
+                    ]
+                },
+                id="dictionaries-from-rows-processor",
+            ),
+        ],
+    )
+    def test_dictionaries_are_inserted_by_column(self, tmp_path, rows, kwargs, executemany):
+        assert self._insert_into_sqlite(
+            tmp_path,
+            columns=["name", "firstname", "age"],
+            rows=rows,
+            insert_args={"executemany": executemany},
+            **kwargs,
+        ) == [("Li", "Jet", 61), ("Statham", "Jason", 57)]
+
+    def test_ignored_column_needs_no_key(self, tmp_path):
+        assert self._insert_into_sqlite(
+            tmp_path,
+            columns=["name", "firstname", "age"],
+            ignored_columns=["firstname"],
+            rows=[{"name": "Li", "age": 61}, {"name": "Statham", "firstname": "Jason", "age": 57}],
+        ) == [("Li", None, 61), ("Statham", None, 57)]
+
+    def test_none_value_is_inserted_as_null(self, tmp_path):
+        assert self._insert_into_sqlite(
+            tmp_path,
+            columns=["name", "firstname", "age"],
+            rows=[{"name": "Li", "firstname": None, "age": 61}],
+        ) == [("Li", None, 61)]
+
+    def test_column_without_a_key_fails(self, tmp_path):
+        with pytest.raises(ValueError, match=r"no key for column\(s\) \['firstname'\]"):
+            self._insert_into_sqlite(
+                tmp_path,
+                columns=["name", "firstname", "age"],
+                rows=[{"name": "Li", "age": 61}],
+            )
+
+    @mock.patch.object(SQLInsertRowsOperator, "get_db_hook", autospec=True)
+    def test_iterator_of_rows_stays_lazy(self, mock_get_db_hook):
+        consumed = []
+
+        def generate_rows():
+            for index in range(3):
+                consumed.append(index)
+                yield {"name": f"name_{index}", "index": index}
+
+        SQLInsertRowsOperator(
+            task_id="test_task",
+            conn_id="default_conn",
+            table_name="actors",
+            columns=["index", "name"],
+            rows=generate_rows(),
+        ).execute({})
+
+        rows = mock_get_db_hook.return_value.insert_rows.call_args.kwargs["rows"]
+        assert consumed == []
+        assert next(rows) == (0, "name_0")
+        assert consumed == [0]
 
 
 class TestSQLBulkLoadOperator:
