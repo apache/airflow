@@ -23,11 +23,13 @@ from unittest import mock
 import pytest
 from jsonschema import FormatChecker
 
-from airflow.sdk import DAG
-from airflow.sdk.definitions.param import Param, ParamsDict
+from airflow.sdk import DAG, task
+from airflow.sdk.definitions.param import Param, ParamsDict, process_params
 from airflow.sdk.exceptions import ParamValidationError, RemovedInAirflow4Warning
 from airflow.serialization.definitions.param import SerializedParam
 from airflow.serialization.serialized_objects import BaseSerialization
+
+from tests_common.test_utils.config import conf_vars
 
 
 class TestParam:
@@ -426,3 +428,69 @@ class TestDagParam:
         context = {"params": dag.params}
 
         assert first.resolve(context) == second.resolve(context) == "second"
+
+
+@conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+@pytest.mark.parametrize(
+    ("run_confs", "expected"),
+    [
+        ([{"value": 2}, None], [2, 1]),
+        ([{"value": 2}, {"value": 3}, None], [2, 3, 1]),
+        ([{"value": 2}, {}, {"unrelated": 9}, None], [2, 1, 1, 1]),
+    ],
+)
+def test_process_params_does_not_mutate_defaults(run_confs, expected):
+    with DAG("param_defaults", schedule=None, params={"value": Param(1, type="integer")}) as dag:
+
+        @task
+        def consume():
+            pass
+
+        operator = consume().operator
+
+    actual = [process_params(dag, operator, conf, suppress_exception=False)["value"] for conf in run_confs]
+
+    assert actual == expected
+    assert dag.params["value"] == 1
+    assert operator.params["value"] == 1
+
+
+@conf_vars({("core", "dag_run_conf_overrides_params"): "True"})
+def test_process_params_preserves_task_schema_and_precedence():
+    with DAG("param_precedence", schedule=None, params={"value": Param(1, type="integer")}) as dag:
+
+        @task(params={"value": Param(10, description="Task default", type="integer", maximum=20)})
+        def consume():
+            pass
+
+        operator = consume().operator
+
+    assert process_params(dag, operator, {"value": 2}, suppress_exception=False)["value"] == 2
+    assert process_params(dag, operator, None, suppress_exception=False)["value"] == 10
+    assert dag.params["value"] == 1
+    assert operator.params["value"] == 10
+    assert operator.params.get_param("value").description == "Task default"
+    with pytest.raises(ParamValidationError):
+        process_params(dag, operator, {"value": 21}, suppress_exception=False)
+    assert process_params(dag, operator, {"value": 21}, suppress_exception=True)["value"] == 10
+    assert operator.params["value"] == 10
+
+
+def test_process_params_respects_disabled_run_conf_override():
+    with DAG(
+        "param_override_disabled",
+        schedule=None,
+        params={"value": Param(1, type="integer")},
+    ) as dag:
+
+        @task
+        def consume():
+            pass
+
+        operator = consume().operator
+
+    with conf_vars({("core", "dag_run_conf_overrides_params"): "True"}):
+        assert process_params(dag, operator, {"value": 2}, suppress_exception=False)["value"] == 2
+    with conf_vars({("core", "dag_run_conf_overrides_params"): "False"}):
+        assert process_params(dag, operator, {"value": 3}, suppress_exception=False)["value"] == 1
+    assert operator.params["value"] == 1
