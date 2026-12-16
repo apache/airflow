@@ -759,8 +759,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # positives on slow/cold-start hosts where startup can exceed the threshold.
     _last_runner_comms: float = attrs.field(init=False, default=math.inf)
     _next_maintenance: float = attrs.field(init=False, default=-math.inf)
-    _shutdown_drain_timeout: int = attrs.field(
-        init=False, factory=lambda: conf.getint("triggerer", "shutdown_drain_timeout")
+    _shutdown_drain_timeout: float = attrs.field(
+        init=False, factory=lambda: conf.getfloat("triggerer", "shutdown_drain_timeout")
     )
     _shutdown_deadline: float = attrs.field(init=False, default=math.inf)
     _events_for_redelivery: int = attrs.field(init=False, default=0)

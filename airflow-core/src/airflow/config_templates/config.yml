@@ -3213,7 +3213,7 @@ triggerer:
         deployment's shutdown grace period. The deadline cannot interrupt a database call
         already in progress.
       version_added: 3.5.0
-      type: integer
+      type: float
       example: ~
       default: "5"
     blocked_main_thread_warning_threshold:

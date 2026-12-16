@@ -6870,7 +6870,7 @@ def test_zero_timeout_skips_drain_on_runner_exit(supervisor_builder, mocker, tri
     assert list(supervisor.failed_triggers) == [(1, None)]
 
 
-@conf_vars({("triggerer", "shutdown_drain_timeout"): "2"})
+@conf_vars({("triggerer", "shutdown_drain_timeout"): "2.5"})
 def test_shutdown_deadline_is_shared_across_queues(
     supervisor_builder, mocker, triggerer_clock, cap_structlog
 ):
@@ -6881,7 +6881,7 @@ def test_shutdown_deadline_is_shared_across_queues(
     supervisor.failed_triggers.append((3, None))
 
     def finish_at_deadline(*args, **kwargs):
-        triggerer_clock.return_value = 2.0
+        triggerer_clock.return_value = 2.5
 
     mocker.patch.object(
         TriggerRunnerSupervisor, "on_trigger_event", autospec=True, side_effect=finish_at_deadline
@@ -6889,7 +6889,7 @@ def test_shutdown_deadline_is_shared_across_queues(
     failure = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_failure", autospec=True)
     mocker.patch.object(TriggerRunnerSupervisor, "heartbeat", autospec=True)
     supervisor.request_stop()
-    triggerer_clock.return_value = 2.0 - TRIGGER_BATCH_BUDGET_SECONDS / 2
+    triggerer_clock.return_value = 2.5 - TRIGGER_BATCH_BUDGET_SECONDS / 2
     supervisor.run()
 
     failure.assert_not_called()
