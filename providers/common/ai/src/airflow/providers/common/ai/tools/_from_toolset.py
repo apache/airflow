@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import inspect
 import logging
 import math
 import threading
@@ -39,6 +40,7 @@ from pydantic import ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelRetry, ToolFailed
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.toolsets.abstract import AbstractToolset
 from pydantic_ai.toolsets.approval_required import ApprovalRequiredToolset
 from pydantic_ai.toolsets.filtered import FilteredToolset
 from pydantic_ai.toolsets.prefixed import PrefixedToolset
@@ -52,7 +54,7 @@ from airflow.providers.common.ai.utils.coroutines import run_coroutine_sync
 if TYPE_CHECKING:
     from collections.abc import AsyncIterable, Awaitable, Callable
 
-    from pydantic_ai.toolsets.abstract import AbstractToolset, ToolsetTool
+    from pydantic_ai.toolsets.abstract import ToolsetTool
 
 log = logging.getLogger(__name__)
 
@@ -160,12 +162,26 @@ def _build_inert_context(deps: Any = None) -> RunContext[Any]:
 
 # The wrappers that only choose which tools the model is offered, and under what name.
 _NAMING_WRAPPERS = (FilteredToolset, PrefixedToolset, RenamedToolset)
+# What pydantic-ai asks approval with when given no function: the default of .approval_required()
+# and the default of the class, each of which approves no call unasked.
+_EVERY_CALL_NEEDS_APPROVAL = (
+    inspect.signature(AbstractToolset.approval_required).parameters["approval_required_func"].default,
+    inspect.signature(ApprovalRequiredToolset).parameters["approval_required_func"].default,
+)
 
 
-def _is_naming_wrapper(
+def _is_carried_wrapper(
     toolset: object,
-) -> TypeGuard[FilteredToolset[Any] | PrefixedToolset[Any] | RenamedToolset[Any]]:
+) -> TypeGuard[
+    ApprovalRequiredToolset[Any] | FilteredToolset[Any] | PrefixedToolset[Any] | RenamedToolset[Any]
+]:
     # Exact types: the tools reached around a wrapper skip its call_tool, which a subclass may override.
+    if isinstance(toolset, ApprovalRequiredToolset):
+        # A function decides for each call from pydantic-ai's run context, which no other run has.
+        return (
+            type(toolset) is ApprovalRequiredToolset
+            and toolset.approval_required_func in _EVERY_CALL_NEEDS_APPROVAL
+        )
     return type(toolset) in _NAMING_WRAPPERS
 
 
@@ -175,14 +191,16 @@ def resolve_airflow_tools(source: object) -> list[AirflowTool]:
 
     A source with an ``airflow_tools()`` method is asked for them. A toolset wrapped with
     ``.filtered()``, ``.prefixed()`` or ``.renamed()``, nested in any order, gives the innermost
-    toolset's own ``airflow_tools()``, so they behave as they do without the wrappers. The
+    toolset's own ``airflow_tools()``, so they behave as they do without the wrappers. With
+    ``.approval_required()`` among the wrappers, given no function, every tool needs approval. The
     wrappers' own ``get_tools`` decides which of them the model is offered and under what name,
     given the same inert ``RunContext`` :func:`airflow_tools_from_toolset` passes. A ``.filtered()``
     function therefore runs once, when the adapter is built, rather than before every model turn
     as in a pydantic-ai run.
 
-    :raises TypeError: when ``source`` is any other wrapper, such as ``.approval_required()``,
-        or there is no ``airflow_tools()`` method under its wrappers.
+    :raises TypeError: when ``source`` is any other wrapper, such as ``.prepared()`` or
+        ``.approval_required()`` given a function, or there is no ``airflow_tools()`` method
+        under its wrappers.
     :raises ValueError: when a ``.renamed()`` map sends an offered name to a name the toolset does
         not have, such as a map written backwards.
     """
@@ -191,12 +209,15 @@ def resolve_airflow_tools(source: object) -> list[AirflowTool]:
     own = getattr(source, "airflow_tools", None)
     if callable(own):
         return list(own())
-    if not _is_naming_wrapper(source):
+    if not _is_carried_wrapper(source):
         raise TypeError(_describe_unsupported_toolset(source))
     renames: list[PrefixedToolset[Any] | RenamedToolset[Any]] = []
+    needs_approval = False
     inner: AbstractToolset[Any] = source
-    while _is_naming_wrapper(inner):
-        if not isinstance(inner, FilteredToolset):
+    while _is_carried_wrapper(inner):
+        if isinstance(inner, ApprovalRequiredToolset):
+            needs_approval = True
+        elif not isinstance(inner, FilteredToolset):
             renames.append(inner)
         inner = inner.wrapped
     provide = getattr(inner, "airflow_tools", None)
@@ -219,18 +240,17 @@ def resolve_airflow_tools(source: object) -> list[AirflowTool]:
                 f"{type(inner).__name__} does not have. .renamed() maps each new name to the "
                 "toolset's own name, as in .renamed({'run_sql': 'query'})."
             )
-        tools.append(replace(by_name[original], name=name))
+        tool = by_name[original]
+        tools.append(replace(tool, name=name, needs_approval=needs_approval))
     return tools
 
 
 def _describe_unsupported_toolset(toolset: object) -> str:
-    if isinstance(toolset, ApprovalRequiredToolset):
+    if type(toolset) is ApprovalRequiredToolset:
         return (
-            "AirflowTools cannot carry ApprovalRequiredToolset (.approval_required()) to another "
-            "framework's agent: only a Pydantic AI run pauses for the approval it asks for. Pass the "
-            "toolset without it and use the framework's own tool approval, such as needs_approval "
-            "in the OpenAI Agents SDK, whose guide says how it behaves in a task, or run the agent "
-            "with AgentOperator."
+            "AirflowTools cannot carry .approval_required() given a function to another framework's "
+            "agent: the function reads a Pydantic AI run context. Choose the tools with .filtered() "
+            "and call .approval_required() with no function, or run the agent with AgentOperator."
         )
 
     kind = type(toolset).__name__
