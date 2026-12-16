@@ -20,6 +20,7 @@ import contextlib
 import importlib
 import logging
 import os
+import platform
 from io import StringIO
 from unittest import mock
 
@@ -109,6 +110,68 @@ class TestPiiAnonymizer:
         mock_getuser.return_value = username
         mock_expanduser.return_value = home
         assert after == info_command.PiiAnonymizer().process_url(before)
+
+
+@mock.patch("airflow.cli.commands.info_command.os.path.expanduser", autospec=True, return_value="/home/ava")
+@mock.patch("airflow.cli.commands.info_command.getuser", autospec=True, return_value="ava")
+class TestPiiAnonymizerHostname:
+    @pytest.mark.parametrize(
+        ("hostname", "before", "after"),
+        [
+            pytest.param("ava-mac", "/srv/ava-mac/plugins", "/srv/${HOSTNAME}/plugins", id="path"),
+            pytest.param(
+                "ava-mac",
+                "uname_result(system='Darwin', node='ava-mac', release='25.6.0')",
+                "uname_result(system='Darwin', node='${HOSTNAME}', release='25.6.0')",
+                id="uname-line",
+            ),
+            pytest.param("", "/srv/box/plugins", "/srv/box/plugins", id="no-hostname"),
+        ],
+    )
+    def test_should_remove_hostname_from_path(self, _getuser, _expanduser, hostname, before, after):
+        with mock.patch("airflow.cli.commands.info_command.socket.gethostname", return_value=hostname):
+            assert info_command.PiiAnonymizer().process_path(before) == after
+
+    @pytest.mark.parametrize(
+        ("hostname", "before", "after"),
+        [
+            pytest.param(
+                "db-host",
+                "postgresql+psycopg2://postgres:airflow@db-host:5432/airflow",
+                "postgresql+psycopg2://p...s:PASSWORD@${HOSTNAME}:5432/airflow",
+                id="host-with-port",
+            ),
+            pytest.param(
+                "DB-Host",
+                "mysql://db-host/airflow",
+                "mysql://${HOSTNAME}/airflow",
+                id="case-insensitive",
+            ),
+            # Only the host is compared: a machine named "postgres" must not turn the
+            # scheme into "${HOSTNAME}ql+psycopg2://".
+            pytest.param(
+                "postgres",
+                "postgresql+psycopg2://postgres:airflow@postgres/airflow",
+                "postgresql+psycopg2://p...s:PASSWORD@${HOSTNAME}/airflow",
+                id="scheme-untouched",
+            ),
+            pytest.param(
+                "db-host",
+                "postgresql+psycopg2://postgres@db-host.internal/airflow",
+                "postgresql+psycopg2://p...s@db-host.internal/airflow",
+                id="other-host-untouched",
+            ),
+        ],
+    )
+    def test_should_remove_hostname_from_url(self, _getuser, _expanduser, hostname, before, after):
+        with mock.patch("airflow.cli.commands.info_command.socket.gethostname", return_value=hostname):
+            assert info_command.PiiAnonymizer().process_url(before) == after
+
+    def test_longer_name_is_replaced_first(self, _getuser, _expanduser):
+        # The username "ava" is part of the hostname "ava-mac": replacing the username first
+        # would leave "${USER}-mac" behind.
+        with mock.patch("airflow.cli.commands.info_command.socket.gethostname", return_value="ava-mac"):
+            assert info_command.PiiAnonymizer().process_path("/srv/ava-mac") == "/srv/${HOSTNAME}"
 
 
 class TestAirflowInfo:
@@ -206,6 +269,31 @@ class TestAirflowInfo:
         output = stdout.getvalue()
         assert airflow_version in output
         assert "postgresql+psycopg2://p...s:PASSWORD@postgres/airflow" in output
+
+    @pytest.mark.db_test
+    @conf_vars(
+        {
+            (
+                "database",
+                "sql_alchemy_conn",
+            ): "postgresql+psycopg2://postgres:airflow@kyhost-7f3a:5432/airflow",
+            ("core", "plugins_folder"): "/srv/kyhost-7f3a/plugins",
+        }
+    )
+    def test_show_info_anonymize_hides_hostname(self, stdout_capture):
+        hostname = "kyhost-7f3a"
+        uname = platform.uname()._replace(node=hostname)
+        with (
+            mock.patch("airflow.cli.commands.info_command.socket.gethostname", return_value=hostname),
+            mock.patch("airflow.cli.commands.info_command.platform.uname", autospec=True, return_value=uname),
+            stdout_capture as stdout,
+        ):
+            info_command.show_info(self.parser.parse_args(["info", "--anonymize"]))
+
+        output = stdout.getvalue()
+        assert hostname not in output
+        assert "node='${HOSTNAME}'" in output
+        assert "@${HOSTNAME}:5432/airflow" in output
 
     def test_file_io_flag_is_rejected(self):
         # --file-io uploaded the report to file.io, which stopped accepting anonymous

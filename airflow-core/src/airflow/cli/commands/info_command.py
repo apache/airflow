@@ -22,6 +22,7 @@ import locale
 import logging
 import os
 import platform
+import socket
 import subprocess
 import sys
 from enum import Enum
@@ -68,7 +69,13 @@ class PiiAnonymizer(Anonymizer):
     def __init__(self):
         home_path = os.path.expanduser("~")
         username = getuser()
-        self._path_replacements = {home_path: "${HOME}", username: "${USER}"}
+        self._hostname = socket.gethostname()
+        replacements = {home_path: "${HOME}", username: "${USER}", self._hostname: "${HOSTNAME}"}
+        # Longest first, so a username that contains the hostname (or the other way around)
+        # is replaced whole rather than leaving part of it behind.
+        self._path_replacements = {
+            src: replacements[src] for src in sorted(filter(None, replacements), key=len, reverse=True)
+        }
 
     def process_path(self, value) -> str:
         if not value:
@@ -105,6 +112,7 @@ class PiiAnonymizer(Anonymizer):
 
             # anonymize
             username = self.process_username(username) if username else None
+            host = self._process_url_host(host, url_parts)
             password = "PASSWORD" if password else None
 
             # pack
@@ -126,6 +134,16 @@ class PiiAnonymizer(Anonymizer):
             return f"{scheme}{sep}{self.process_path(rest)}"
 
         return urlunsplit((url_parts.scheme, netloc, url_parts.path, url_parts.query, url_parts.fragment))
+
+    def _process_url_host(self, host: str, url_parts) -> str:
+        """Mask the URL host when it is this machine; the port is kept and other hosts are left alone."""
+        if not self._hostname or (url_parts.hostname or "").lower() != self._hostname.lower():
+            return host
+        try:
+            port = url_parts.port
+        except ValueError:
+            port = None
+        return "${HOSTNAME}" if port is None else f"${{HOSTNAME}}:{port}"
 
 
 class OperatingSystem(Enum):
@@ -264,7 +282,7 @@ class AirflowInfo:
         return [
             ("OS", operating_system.value),
             ("architecture", arch.value),
-            ("uname", str(uname)),
+            ("uname", self.anonymizer.process_path(str(uname))),
             ("locale", str(_locale)),
             ("python_version", python_version),
             ("python_location", python_location),
