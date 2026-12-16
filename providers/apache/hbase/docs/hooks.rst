@@ -65,6 +65,9 @@ pool; idle connections may remain open until normal process shutdown. Pool
 settings are taken when the pool is first created and remain in effect for the
 life of that pool.
 
+Thrift ``TIOError`` and ``TIllegalArgument`` exceptions during operations are raised as ``RuntimeError``;
+the original exception is available as ``__cause__``
+
 **Code example**
 
 .. code-block:: python

@@ -29,6 +29,7 @@ from typing import Any
 
 from airflow.providers.apache.hbase.client import HBaseThrift2Client
 from airflow.providers.apache.hbase.connection_config import create_connection_config
+from airflow.providers.apache.hbase.hbase_thrift2_generated.ttypes import TIllegalArgument, TIOError
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +171,8 @@ class Thrift2ConnectionPool:
                 with suppress(Exception):
                     client.close()
                 self._semaphore.release()
+            if isinstance(e, (TIOError, TIllegalArgument)):
+                raise RuntimeError(f"HBase Thrift error: {e}") from e
             raise
         if client:
             self._pool.put(client)
