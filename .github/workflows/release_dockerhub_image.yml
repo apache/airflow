@@ -153,6 +153,9 @@ jobs:
       matrix:
         python: ${{ fromJSON(needs.build-info.outputs.pythonVersions) }}
     uses: ./.github/workflows/release_single_dockerhub_image.yml
+    # A called workflow only sees the secrets its caller passes; the dockerhub-release environment of
+    # its jobs then supplies the values. Without it, the Docker Hub credentials are empty there.
+    secrets: inherit  # zizmor: ignore[secrets-inherit]
     permissions:
       contents: read
       id-token: write
