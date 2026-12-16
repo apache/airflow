@@ -16,12 +16,13 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 from airflow.models import Connection
 from airflow.providers.cohere.hooks.cohere import (
     CohereHook,
 )
+from airflow.providers.common.compat.sdk import BaseHook
 
 
 class TestCohereHook:
@@ -37,9 +38,14 @@ class TestCohereHook:
             patch.object(
                 CohereHook,
                 "get_connection",
-                return_value=Connection(conn_type="cohere", password=api_key, host=base_url),
+                new=staticmethod(
+                    create_autospec(
+                        BaseHook.get_connection,
+                        return_value=Connection(conn_type="cohere", password=api_key, host=base_url),
+                    )
+                ),
             ),
-            patch("cohere.ClientV2") as client,
+            patch("cohere.ClientV2", autospec=True) as client,
         ):
             hook = CohereHook(timeout=timeout)
             _ = hook.get_conn()
