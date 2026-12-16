@@ -44,6 +44,13 @@ on:  # yamllint disable-line rule:truthy
         description: "Arm64 runner labels as a JSON list"
         type: string
         required: true
+    # Declared so the jobs can read them; the values come from their dockerhub-release environment,
+    # so the caller may pass them empty.
+    secrets:
+      DOCKERHUB_USER:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
 permissions:
   contents: read
 env:
