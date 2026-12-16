@@ -105,6 +105,8 @@ The coordinator only starts the SDK runtime subprocess; the supervisor handles e
 - Each SDK keeps Python's spelling as far as its argument binding allows: core's names, `partial`,
   `expand`, `expand_kwargs`, `map`, `zip`, `concat` and `fillvalue`, in its language's own casing.
   Where an SDK cannot, the substitute is the same in every SDK that needs it, never one per language.
+  TypeScript's `padding`, from [`ts-sdk/adr/0004`](../../../ts-sdk/adr/0004-task-mapping-authoring-interface.md)
+  decision 7, predates this list and is its one exception; it is still written as `fillvalue` on the wire.
 - `expand` takes the arguments that vary per instance; `partial` takes the arguments that stay the same at every instance.
   An SDK that binds arguments by position cannot split them by keyword, so it marks each expanded
   argument in place with `expand`, and every unmarked argument is a `partial` one. Since the marker
