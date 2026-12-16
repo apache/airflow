@@ -120,6 +120,10 @@ checklist.
      - Calls one fixed HTTP ``GET`` endpoint of an HTTP connection, with only the query
        parameters you declare.
      - ``http``
+   * - :doc:`LlamaIndexRetrievalToolset <toolsets/llamaindex_retrieval>`
+     - Searches a LlamaIndex vector store or persisted index for the passages the agent
+       asks for.
+     - ``llamaindex``
    * - :doc:`MCPToolset <toolsets/mcp>`
      - Gives the agent the tools of an MCP server.
      - ``mcp``

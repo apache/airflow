@@ -35,6 +35,10 @@ produces embedding vectors. :doc:`operators/llamaindex_retrieval` pulls the clos
 out for a question, ready to drop into an :doc:`LLMOperator <operators/llm>` prompt. Each step
 is a task, so indexing can run on a schedule while querying runs on demand.
 
+When the query cannot be written in advance, give the index to an agent instead:
+:doc:`toolsets/llamaindex_retrieval` lets an ``AgentOperator`` search it as often as the
+question needs.
+
 The LlamaIndex operators read their embedding and language models from a ``llamaindex``
 connection. :doc:`hooks/llamaindex` returns those LlamaIndex objects for use in a plain
 ``@task`` when the operators do not fit.
