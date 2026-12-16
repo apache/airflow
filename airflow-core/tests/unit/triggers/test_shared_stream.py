@@ -210,6 +210,32 @@ async def test_poll_failure_propagates_to_subscribers_and_evicts_group():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raised",
+    [
+        pytest.param(SystemExit(3), id="system-exit"),
+        pytest.param(KeyboardInterrupt(), id="keyboard-interrupt"),
+    ],
+)
+async def test_poll_base_exception_propagates_to_subscribers_and_evicts_group(raised):
+    async def _open_shared_stream(cls, kwargs):
+        raise raised
+        yield  # pragma: no cover
+
+    cls = _make_trigger_class(classmethod(_open_shared_stream))
+    trigger = cls()
+    manager = SharedStreamManager()
+    key = trigger.shared_stream_key()
+    try:
+        stream = manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+        with pytest.raises(type(raised)):
+            await asyncio.wait_for(_collect(trigger.filter_shared_stream(stream), n=1), timeout=1.0)
+        assert key not in manager._groups
+    finally:
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
 async def test_subscribe_rejects_none_key():
     cls = _make_trigger_class(_events_then_block([]))
     trigger = cls()
@@ -802,6 +828,7 @@ class _BackgroundCollector:
         # The exception (e.g. an injected AckTimeout) that ended the stream,
         # if any; the consuming task records it here instead of propagating.
         self.error: BaseException | None = None
+        self.error_event = asyncio.Event()
 
     async def wait_for(self, n: int, *, timeout: float = 1.0) -> list:
         """Wait until ``n`` items have been collected and return them."""
@@ -814,6 +841,12 @@ class _BackgroundCollector:
             )
             await asyncio.sleep(0)
         return self.items[:n]
+
+    async def wait_for_error(self, *, timeout: float = 1.0) -> BaseException:
+        """Wait until the stream raises and return the recorded exception."""
+        await asyncio.wait_for(self.error_event.wait(), timeout=timeout)
+        assert self.error is not None
+        return self.error
 
 
 @asynccontextmanager
@@ -835,6 +868,8 @@ async def _consume_in_background(stream):
             raise
         except BaseException as exc:
             collector.error = exc
+        finally:
+            collector.error_event.set()
 
     task = asyncio.create_task(consume())
     try:
@@ -1658,6 +1693,56 @@ async def test_producer_advance_exception_terminates_group():
             # The poll group must be evicted — the advance exception terminates the group.
             await asyncio.sleep(0.05)
             assert key not in manager._groups, "group must be evicted after producer.advance exception"
+    finally:
+        await manager.stop_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raised",
+    [
+        pytest.param(SystemExit(3), id="system-exit"),
+        pytest.param(KeyboardInterrupt(), id="keyboard-interrupt"),
+    ],
+)
+async def test_producer_advance_base_exception_terminates_group(raised):
+    """SystemExit/KeyboardInterrupt from producer.advance() fail the group, not the runner."""
+
+    class _RaisingAdvanceProducer(SharedStreamProducer):
+        async def open_stream(self):
+            yield ({"msg": "event-1"}, "payload-1")
+            await asyncio.Event().wait()
+
+        async def advance(self, batch):
+            raise raised
+
+    class _RaisingAdvanceTrigger(_ProgrammableSharedStreamTrigger):
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return _RaisingAdvanceProducer()
+
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                yield TriggerEvent(raw)
+
+    t1 = _RaisingAdvanceTrigger()
+    key = t1.shared_stream_key()
+    manager = SharedStreamManager()
+
+    try:
+        s1 = manager.subscribe(trigger_id=1, trigger=t1, key=key)
+        group = manager._groups[key]
+        group.log = MagicMock()
+
+        async with _consume_in_background(t1.filter_shared_stream(s1)) as collector:
+            events = await collector.wait_for(1)
+            assert len(events) == 1
+
+            error = await collector.wait_for_error()
+            assert group.log.error.called
+            assert "terminating shared-stream group" in group.log.error.call_args[0][0]
+            assert isinstance(error, type(raised))
+            assert key not in manager._groups
     finally:
         await manager.stop_all()
 
@@ -2590,6 +2675,58 @@ async def test_aclose_called_once_on_terminal_path():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raised",
+    [
+        pytest.param(SystemExit(3), id="system-exit"),
+        pytest.param(KeyboardInterrupt(), id="keyboard-interrupt"),
+    ],
+)
+async def test_producer_aclose_base_exception_is_logged_not_propagated(raised):
+    """producer.aclose() raising SystemExit/KeyboardInterrupt is logged, not raised from the poll."""
+
+    class _AcloseRaisingProducer(SharedStreamProducer):
+        async def open_stream(self):
+            raise RuntimeError("open boom")
+            yield  # pragma: no cover
+
+        async def advance(self, batch):  # pragma: no cover
+            pass
+
+        async def aclose(self):
+            raise raised
+
+    class _AcloseRaisingTrigger(_ProgrammableSharedStreamTrigger):
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return _AcloseRaisingProducer()
+
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:  # pragma: no cover
+                yield TriggerEvent(raw)
+
+    t1 = _AcloseRaisingTrigger()
+    key = t1.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        stream = manager.subscribe(trigger_id=1, trigger=t1, key=key)
+        group = manager._groups[key]
+        poll_task = group._poll_task
+        assert poll_task is not None
+        group.log = MagicMock()
+
+        with pytest.raises(RuntimeError, match="open boom"):
+            await asyncio.wait_for(_collect(t1.filter_shared_stream(stream), n=1), timeout=1.0)
+
+        await asyncio.wait_for(poll_task, timeout=1.0)
+        assert key not in manager._groups
+        assert group.log.warning.called
+        assert group.log.warning.call_args[0][0] == "Producer aclose failed"
+    finally:
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
 async def test_pump_terminates_group_after_advance_raises():
     """An advance that raises terminates the group; no subsequent advance is attempted."""
     attempted: list = []
@@ -2748,6 +2885,50 @@ async def test_producer_factory_failure_is_terminal():
 
     assert key not in manager._groups
     await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raised",
+    [
+        pytest.param(SystemExit(3), id="system-exit"),
+        pytest.param(KeyboardInterrupt(), id="keyboard-interrupt"),
+    ],
+)
+@pytest.mark.parametrize("source", ["factory", "open_stream"])
+async def test_ack_producer_base_exception_terminates_poll(raised, source):
+    """SystemExit/KeyboardInterrupt from producer setup/open fails the group, not the runner."""
+
+    class _BaseExceptionProducer(SharedStreamProducer):
+        async def open_stream(self):
+            if source == "open_stream":
+                raise raised
+            yield  # pragma: no cover
+
+        async def advance(self, batch):  # pragma: no cover
+            pass
+
+    class _BaseExceptionTrigger(_ProgrammableSharedStreamTrigger):
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            if source == "factory":
+                raise raised
+            return _BaseExceptionProducer()
+
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:  # pragma: no cover
+                yield TriggerEvent(raw)
+
+    t1 = _BaseExceptionTrigger()
+    key = t1.shared_stream_key()
+    manager = SharedStreamManager()
+    try:
+        stream = manager.subscribe(trigger_id=1, trigger=t1, key=key)
+        with pytest.raises(type(raised)):
+            await asyncio.wait_for(_collect(t1.filter_shared_stream(stream), n=1), timeout=1.0)
+        assert key not in manager._groups
+    finally:
+        await manager.unsubscribe(1, key)
 
 
 @pytest.mark.asyncio

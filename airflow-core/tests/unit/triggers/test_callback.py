@@ -233,6 +233,29 @@ class TestCallbackTrigger:
         assert all(s in failure_event.payload[PAYLOAD_BODY_KEY] for s in ["raise", "RuntimeError", exc_msg])
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("callback_exc", "expected_name"),
+        [
+            pytest.param(SystemExit(3), "SystemExit", id="system-exit"),
+            pytest.param(KeyboardInterrupt(), "KeyboardInterrupt", id="keyboard-interrupt"),
+        ],
+    )
+    async def test_run_base_exception_becomes_failed_event(
+        self, trigger, mock_import_string, callback_exc, expected_name
+    ):
+        mock_import_string.return_value = mock.AsyncMock(side_effect=callback_exc)
+
+        trigger_gen = trigger.run()
+
+        running_event = await anext(trigger_gen)
+        assert running_event.payload[PAYLOAD_STATUS_KEY] == CallbackState.RUNNING
+
+        failure_event = await anext(trigger_gen)
+        assert failure_event.payload[PAYLOAD_STATUS_KEY] == CallbackState.FAILED
+        assert expected_name in failure_event.payload[PAYLOAD_BODY_KEY]
+        assert "An error occurred during execution of the callable" in failure_event.payload[PAYLOAD_BODY_KEY]
+
+    @pytest.mark.asyncio
     async def test_run_with_real_coroutine_function_path(self):
         trigger = CallbackTrigger(
             callback_path=f"{__name__}.example_async_callback",

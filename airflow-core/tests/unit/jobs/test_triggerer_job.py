@@ -4460,6 +4460,71 @@ class TestTriggerRunner:
             )
         assert {"event": "Trigger cancelled due to timeout", "log_level": "error"} in cap_structlog
 
+    @pytest.mark.parametrize(
+        ("raised", "expected_detail"),
+        [
+            pytest.param(SystemExit(3), "SystemExit: 3", id="system-exit"),
+            pytest.param(KeyboardInterrupt(), "KeyboardInterrupt", id="keyboard-interrupt"),
+        ],
+    )
+    def test_run_trigger_turns_base_exception_into_failure(self, session, raised, expected_detail) -> None:
+        """SystemExit/KeyboardInterrupt from trigger code fail the trigger, not the triggerer."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = raised
+        mock_trigger.task_instance = MagicMock()
+        mock_trigger.task_instance.map_index = -1
+        mock_trigger.cleanup = AsyncMock()
+
+        with pytest.raises(RuntimeError, match="Trigger raised") as exc_info:
+            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+
+        assert expected_detail in str(exc_info.value)
+        assert type(exc_info.value.__cause__) is type(raised)
+        mock_trigger.cleanup.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("raised", "expected_detail"),
+        [
+            pytest.param(SystemExit(3), "SystemExit: 3", id="system-exit"),
+            pytest.param(KeyboardInterrupt(), "KeyboardInterrupt", id="keyboard-interrupt"),
+        ],
+    )
+    async def test_trigger_task_base_exception_is_recorded_as_failed_trigger(
+        self, session, raised, expected_detail
+    ) -> None:
+        class _RaisingTrigger(BaseTrigger):
+            def serialize(self):
+                return (f"{type(self).__module__}.{type(self).__qualname__}", {})
+
+            async def run(self):
+                raise raised
+                yield  # pragma: no cover
+
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "boom", "events": 0}
+        }
+        trigger = _RaisingTrigger()
+        trigger.task_instance = MagicMock()
+        trigger.task_instance.map_index = -1
+
+        task = asyncio.create_task(trigger_runner.run_trigger(1, trigger))
+        trigger_runner.triggers[1]["task"] = task
+        with pytest.raises(RuntimeError, match=f"Trigger raised {expected_detail}"):
+            await asyncio.wait_for(task, timeout=5)
+
+        assert await trigger_runner.cleanup_finished_triggers() == [1]
+        trigger_id, failure = trigger_runner.failed_triggers.popleft()
+        assert trigger_id == 1
+        assert isinstance(failure, RuntimeError)
+        assert expected_detail in str(failure)
+        assert type(failure.__cause__) is type(raised)
+
     def test_run_trigger_calls_on_kill_for_user_action(self, session, cap_structlog) -> None:
         """on_kill() is called when CancelledError carries the user-action sentinel."""
         trigger_runner = TriggerRunner()
@@ -4608,6 +4673,28 @@ class TestTriggerRunner:
         new_task.cancel.assert_called_once_with(_USER_ACTION_CANCEL_MSG)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "raised",
+        [
+            pytest.param(SystemExit(3), id="system-exit"),
+            pytest.param(KeyboardInterrupt(), id="keyboard-interrupt"),
+        ],
+    )
+    async def test_cleanup_finished_triggers_records_base_exception_as_failure(self, raised) -> None:
+        trigger_runner = TriggerRunner()
+        done_task = MagicMock(spec=asyncio.Task)
+        done_task.done.return_value = True
+        done_task.result.side_effect = raised
+        trigger_runner.triggers = {1: {"task": done_task, "is_watcher": False, "name": "t", "events": 0}}
+
+        assert await trigger_runner.cleanup_finished_triggers() == [1]
+
+        trigger_id, failure = trigger_runner.failed_triggers.popleft()
+        assert trigger_id == 1
+        assert type(failure) is type(raised)
+        assert str(failure) == str(raised)
+
+    @pytest.mark.asyncio
     @pytest.mark.execution_timeout(15)
     async def test_repeated_cancel_syncs_do_not_abort_on_kill(self) -> None:
         """A cancel re-sent while on_kill() runs does not cut on_kill() short."""
@@ -4693,6 +4780,73 @@ class TestTriggerRunner:
         assert isinstance(spy_awarning.call_args.kwargs["exc_info"], RuntimeError)
         assert str(spy_awarning.call_args.kwargs["exc_info"]) == "external API down"
 
+    @pytest.mark.parametrize(
+        ("raised", "expected_type"),
+        [
+            pytest.param(SystemExit(3), SystemExit, id="system-exit"),
+            pytest.param(KeyboardInterrupt(), KeyboardInterrupt, id="keyboard-interrupt"),
+        ],
+    )
+    def test_run_trigger_on_kill_base_exception_does_not_escape(
+        self, session, raised, expected_type, cap_structlog, mocker
+    ) -> None:
+        """SystemExit/KeyboardInterrupt from on_kill() are logged; cancellation still propagates."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = asyncio.CancelledError(_USER_ACTION_CANCEL_MSG)
+        mock_trigger.task_instance = MagicMock()
+        mock_trigger.task_instance.map_index = -1
+        mock_trigger.on_kill = AsyncMock(side_effect=raised)
+        mock_trigger.cleanup = AsyncMock()
+
+        spy_awarning = mocker.spy(trigger_runner.log, "awarning")
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+
+        mock_trigger.on_kill.assert_awaited_once()
+        mock_trigger.cleanup.assert_awaited_once()
+        assert {
+            "event": "on_kill() raised an exception",
+            "log_level": "warning",
+            "name": "mock_name",
+        } in cap_structlog
+        spy_awarning.assert_called_once()
+        assert spy_awarning.call_args.args == ("on_kill() raised an exception",)
+        assert isinstance(spy_awarning.call_args.kwargs["exc_info"], expected_type)
+
+    def test_run_trigger_on_kill_runs_in_trigger_task(self, session) -> None:
+        """on_kill() runs in the trigger's task, so base exceptions cannot escape the event loop."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = asyncio.CancelledError(_USER_ACTION_CANCEL_MSG)
+        mock_trigger.task_instance = MagicMock()
+        mock_trigger.task_instance.map_index = -1
+        mock_trigger.cleanup = AsyncMock()
+
+        on_kill_task: asyncio.Task | None = None
+
+        async def record_task_on_kill():
+            nonlocal on_kill_task
+            on_kill_task = asyncio.current_task()
+
+        mock_trigger.on_kill = record_task_on_kill
+
+        async def _drive():
+            task = asyncio.create_task(trigger_runner.run_trigger(1, mock_trigger))
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            return task
+
+        trigger_task = asyncio.run(_drive())
+
+        assert on_kill_task is trigger_task
+
     def test_run_trigger_cleanup_exception_logged_and_not_reraised(
         self, session, cap_structlog, mocker
     ) -> None:
@@ -4722,6 +4876,41 @@ class TestTriggerRunner:
         assert spy_awarning.call_args.kwargs["name"] == "mock_name"
         assert isinstance(spy_awarning.call_args.kwargs["exc_info"], RuntimeError)
         assert str(spy_awarning.call_args.kwargs["exc_info"]) == "cleanup boom"
+
+    @pytest.mark.parametrize(
+        ("raised", "expected_type"),
+        [
+            pytest.param(SystemExit(3), SystemExit, id="system-exit"),
+            pytest.param(KeyboardInterrupt(), KeyboardInterrupt, id="keyboard-interrupt"),
+        ],
+    )
+    def test_run_trigger_cleanup_base_exception_logged_and_not_reraised(
+        self, session, raised, expected_type, cap_structlog, mocker
+    ) -> None:
+        """cleanup() raising SystemExit/KeyboardInterrupt is logged, not raised from the runner."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = asyncio.CancelledError()
+        mock_trigger.task_instance = MagicMock()
+        mock_trigger.task_instance.map_index = -1
+        mock_trigger.cleanup = AsyncMock(side_effect=raised)
+
+        spy_awarning = mocker.spy(trigger_runner.log, "awarning")
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+
+        mock_trigger.cleanup.assert_awaited_once()
+        assert {
+            "event": "cleanup() raised an exception",
+            "log_level": "warning",
+            "name": "mock_name",
+        } in cap_structlog
+        spy_awarning.assert_called_once()
+        assert spy_awarning.call_args.args == ("cleanup() raised an exception",)
+        assert isinstance(spy_awarning.call_args.kwargs["exc_info"], expected_type)
 
     def test_run_trigger_routes_shared_stream_trigger_through_manager(self, session) -> None:
         """A BaseEventTrigger that opts into a shared stream consumes filter_shared_stream()."""
@@ -4965,6 +5154,34 @@ class TestTriggerRunner:
         err = cap_structlog[0]["error"]
         assert isinstance(err, TypeError)
         assert "got an unexpected keyword argument 'not_exists_arg'" in str(err)
+
+    @pytest.mark.parametrize(
+        "raised",
+        [
+            pytest.param(SystemExit(3), id="system-exit"),
+            pytest.param(KeyboardInterrupt(), id="keyboard-interrupt"),
+        ],
+    )
+    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs", return_value={})
+    @patch("airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath")
+    @pytest.mark.asyncio
+    async def test_create_triggers_contains_base_exception(
+        self, mock_get_trigger_by_classpath, mock_decrypt_kwargs, raised, cap_structlog
+    ) -> None:
+        def fail_inflation(**kwargs):
+            raise raised
+
+        mock_get_trigger_by_classpath.return_value = fail_inflation
+        trigger_runner = TriggerRunner()
+        trigger_runner.to_create.append(
+            workloads.RunTrigger.model_construct(id=1, classpath="abc", encrypted_kwargs="fake"),
+        )
+
+        await trigger_runner.create_triggers()
+
+        assert list(trigger_runner.failed_triggers) == [(1, raised)]
+        assert trigger_runner.triggers == {}
+        assert {"event": "Trigger failed to inflate", "trigger_id": 1, "error": raised} in cap_structlog
 
     @pytest.mark.parametrize(
         "decode_error",

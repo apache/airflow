@@ -661,8 +661,8 @@ class _SharedStreamGroup:
                         continue
                     try:
                         await producer.advance(batch)
-                    except (Exception, asyncio.CancelledError) as exc:
-                        failure: Exception
+                    except (Exception, asyncio.CancelledError, SystemExit, KeyboardInterrupt) as exc:
+                        failure: BaseException
                         if isinstance(exc, asyncio.CancelledError):
                             if (task := asyncio.current_task()) is not None and task.cancelling():
                                 raise
@@ -783,7 +783,7 @@ class _SharedStreamGroup:
             # ``stop()`` initiated this; the manager has already evicted the
             # group and is awaiting our exit. Do not run the terminate path.
             raise
-        except Exception as exc:
+        except (Exception, SystemExit, KeyboardInterrupt) as exc:
             terminal_exc = exc
             self.log.exception("Shared stream poll failed; propagating to subscribers", key=self.key)
         finally:
@@ -817,7 +817,7 @@ class _SharedStreamGroup:
             if producer is not None:
                 try:
                     await producer.aclose()
-                except Exception as exc:
+                except (Exception, SystemExit, KeyboardInterrupt) as exc:
                     self.log.warning("Producer aclose failed", key=self.key, exc_info=exc)
 
     def _resolve_subscriber(

@@ -114,7 +114,7 @@ class CallbackTrigger(BaseTrigger):
 
             yield TriggerEvent({PAYLOAD_STATUS_KEY: CallbackState.SUCCESS, PAYLOAD_BODY_KEY: result})
 
-        except Exception as e:
+        except (Exception, SystemExit, KeyboardInterrupt) as e:
             if not context_built:
                 message = "Failed to build the callback context"
             elif isinstance(e, ImportError):
