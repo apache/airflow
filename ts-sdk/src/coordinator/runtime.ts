@@ -70,7 +70,7 @@ import {
   type Bundle,
   type BundleTask,
 } from "../sdk/bundle.js";
-import { finalizeDag, getAllIterationsArgNames, type Dag } from "../sdk/dag.js";
+import { finalizeDag, getAllIterationsArgNames, getDagTaskRecords, type Dag } from "../sdk/dag.js";
 import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
 import { computeRelativeFileloc, serializeDag } from "./serde.js";
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
@@ -141,6 +141,29 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   return { commAddr, logsAddr };
 }
 
+/** Node makes stdout and stderr non-blocking and prints an uncaught error with plain writes, so
+ *  whatever does not fit in the socket is dropped. On macOS the supervisor's stderr socket holds
+ *  8 KiB, less than the minified line Node prints before the error, so the error itself is lost.
+ *  This only runs once the task is crashing: blocking writes while it runs could deadlock with the
+ *  supervisor, which sends replies with a blocking `sendall` from the loop that drains stdio. */
+function blockOnStdio(): void {
+  for (const stream of [process.stdout, process.stderr]) {
+    (stream as { _handle?: { setBlocking?: (blocking: boolean) => void } })._handle?.setBlocking?.(
+      true,
+    );
+  }
+}
+
+/** Only when the error will end the process: a Dag's own handler may catch it and keep running. */
+function blockOnCrash(): void {
+  if (
+    process.listenerCount("uncaughtException") === 0 &&
+    !process.hasUncaughtExceptionCaptureCallback()
+  ) {
+    blockOnStdio();
+  }
+}
+
 /** Start the coordinator runtime, dispatching to `bundle`. Resolves when the
  *  subprocess has delivered its terminal frame and closed both sockets.
  *
@@ -157,6 +180,9 @@ export async function startCoordinator(
       `${AIRFLOW_METADATA_SENTINEL}${JSON.stringify(buildBundleManifest(bundle))}\n`,
     );
     return;
+  }
+  if (!process.listeners("uncaughtExceptionMonitor").includes(blockOnCrash)) {
+    process.on("uncaughtExceptionMonitor", blockOnCrash);
   }
   const parsed =
     opts.commAddr && opts.logsAddr
@@ -318,8 +344,9 @@ export function createRuntimeAbort(
  * second Dag with the same `dag_id` from a different `fileloc`.
  *
  * No handler body runs: a `TaskRef` is inert, so reading a Dag only walks what
- * its module already built. Reading it is also what enforces that every task
- * was called exactly once, which is why a Dag that is not fully laid out
+ * its module already built. Reading it is also what checks that the Dag is
+ * complete — every condition names a branch, every switch has a case, and every
+ * loop ends in one task — which is why a Dag that is not fully laid out
  * surfaces here.
  *
  * A Dag that cannot be finalized or serialized becomes an import error against
@@ -434,8 +461,18 @@ async function handleTask(
     ...(loop != null && { loop: createLoopSource(loop, client) }),
   };
   const allIterationsArgs = readsAllIterations(task.dag, ti.task_id);
+  const doXcomPush = pushesReturnValue(task.dag, ti.task_id);
   if (task.kind === BundleTaskKind.HANDLER) {
-    return runHandler(details, task.fn, scope, client, logs, timeout, allIterationsArgs);
+    return runHandler(
+      details,
+      task.fn,
+      scope,
+      client,
+      logs,
+      timeout,
+      doXcomPush,
+      allIterationsArgs,
+    );
   }
 
   try {
@@ -453,6 +490,7 @@ async function handleTask(
               fail,
               scope,
               ...(allIterationsArgs && { allIterationsArgs }),
+              doXcomPush,
             }),
           ),
         );
@@ -468,6 +506,14 @@ async function handleTask(
  */
 function readsAllIterations(dag: Dag | undefined, taskId: string): ReadonlySet<string> | undefined {
   return dag === undefined ? undefined : getAllIterationsArgNames(dag, taskId);
+}
+
+/**
+ * Whether task `taskId` pushes its return value, as its `doXcomPush` says. Always for a Python Dag's
+ * task, whose options this bundle does not hold.
+ */
+function pushesReturnValue(dag: Dag | undefined, taskId: string): boolean {
+  return dag === undefined || (getDagTaskRecords(dag).get(taskId)?.spec.doXcomPush ?? true);
 }
 
 /** Bind a handler's arguments, or the failure to report when they cannot be bound. */
@@ -506,6 +552,7 @@ async function runHandler(
   client: CoordinatorClient,
   logs: LogChannel,
   timeout: ExecutionTimeout,
+  doXcomPush: boolean,
   allIterationsArgs?: ReadonlySet<string>,
 ): Promise<RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState> {
   const { ctx } = scope;
@@ -522,7 +569,7 @@ async function runHandler(
     const result = await timeout.run(async () =>
       runInTaskScope(scope, () => handler(bound.args as never)),
     );
-    if (result !== undefined) {
+    if (doXcomPush && result !== undefined) {
       await client.setXCom({ key: XCOM_RETURN_KEY, value: result as JsonValue });
     }
     // SucceedTask MUST include task_outlets and outlet_events as
