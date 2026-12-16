@@ -250,6 +250,46 @@ class TestHdfsTaskHandler:
         assert messages == [os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")]
         assert logs == ["task"]
 
+    @pytest.mark.parametrize(
+        ("trigger_reads", "expected_trigger_message", "expected_logs"),
+        [
+            pytest.param(
+                [HdfsError("File does not exist"), b"trigger"],
+                "{path}",
+                ["task", "trigger"],
+                id="back-on-retry",
+            ),
+            pytest.param(
+                [HdfsError("File does not exist"), HdfsError("File does not exist")],
+                "Could not read {path}, which was replaced or removed while reading: File does not exist",
+                ["task"],
+                id="still-missing",
+            ),
+        ],
+    )
+    def test_hdfs_read_of_a_file_replaced_after_listing(
+        self, hdfs_hook, trigger_reads, expected_trigger_message, expected_logs
+    ):
+        remote_base = self.hdfs_task_handler.io.remote_base
+        reads = {"1.log": iter([b"task"]), "1.log.trigger.4.log": iter(trigger_reads)}
+
+        def read_file(path):
+            result = next(reads[os.path.basename(path)])
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        hdfs_hook.get_conn.return_value.list.return_value = [(name, {"type": "FILE"}) for name in reads]
+        hdfs_hook.read_file.side_effect = read_file
+
+        messages, logs = self.hdfs_task_handler.io.read("1.log", "dummy_ti")
+
+        assert messages == [
+            os.path.join(remote_base, "1.log"),
+            expected_trigger_message.format(path=os.path.join(remote_base, "1.log.trigger.4.log")),
+        ]
+        assert logs == expected_logs
+
     @pytest.mark.parametrize(("exists", "expected"), [(True, ["task"]), (False, [])])
     def test_hdfs_read_when_the_directory_cannot_be_listed(self, hdfs_hook, exists, expected):
         expected_file_path = os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")

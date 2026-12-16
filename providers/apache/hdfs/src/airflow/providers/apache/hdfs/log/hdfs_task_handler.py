@@ -117,11 +117,26 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
                 )
             except HdfsError:
                 paths = [file_path] if self.hook.check_for_path(file_path) else []
-        messages.extend(paths)
-        logs = [self.hook.read_file(path).decode("utf-8") for path in paths]
+        logs = []
+        for path in paths:
+            try:
+                log = self._read_file(path)
+            except HdfsError as e:
+                messages.append(f"Could not read {path}, which was replaced or removed while reading: {e}")
+            else:
+                messages.append(path)
+                logs.append(log)
         if not logs:
             messages.append(f"No logs found on hdfs for ti={ti}")
         return messages, logs
+
+    def _read_file(self, path: str) -> str:
+        try:
+            return self.hook.read_file(path).decode("utf-8")
+        except HdfsError:
+            # The hdfs client replaces a file by deleting it and then renaming a temp copy into its
+            # place, so a read between the two finds no file; by the retry the copy is usually in place.
+            return self.hook.read_file(path).decode("utf-8")
 
     def _list_files(self, directory: str) -> list[str]:
         """Return the files in ``directory``, recursing into subdirectories."""
