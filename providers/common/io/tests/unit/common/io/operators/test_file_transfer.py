@@ -221,8 +221,23 @@ class TestFileTransferOperatorPrefix:
         assert ObjectStoragePath(f"{memory_prefix}/dst/b.txt").read_bytes() == b"new"
 
     def test_empty_prefix_copies_nothing(self, memory_prefix, tmp_path):
-        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/missing/", dst=f"file://{tmp_path}/out/")
+        (tmp_path / "empty").mkdir()
+        op = FileTransferOperator(task_id="t", src=f"file://{tmp_path}/empty/", dst=f"{memory_prefix}/out/")
         assert op.execute(context={}) == []
+
+    def test_missing_prefix_fails(self, memory_prefix, tmp_path):
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/missing/", dst=f"file://{tmp_path}/out/")
+        with pytest.raises(FileNotFoundError, match="does not exist"):
+            op.execute(context={})
+
+    def test_destination_inside_source_is_not_copied_again(self, memory_prefix):
+        _write(memory_prefix, {"data/x.csv": b"1"})
+        op = FileTransferOperator(
+            task_id="t", src=f"{memory_prefix}/data/", dst=f"{memory_prefix}/data/backup/"
+        )
+        assert op.execute(context={}) == [str(ObjectStoragePath(f"{memory_prefix}/data/backup/x.csv"))]
+        assert op.execute(context={}) == []
+        assert not ObjectStoragePath(f"{memory_prefix}/data/backup/backup/x.csv").exists()
 
     @pytest.mark.parametrize("kwargs", [{"match_glob": "*.csv"}, {"keep_structure": False}])
     def test_prefix_options_rejected_for_single_file(self, memory_prefix, kwargs):

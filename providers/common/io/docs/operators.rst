@@ -74,6 +74,11 @@ re-run only copies what is missing; ``"fail"`` fails before anything is copied. 
 would be written to the same destination key (``keep_structure=False``), the task fails before anything
 is copied.
 
+A source prefix that does not exist fails the task with ``FileNotFoundError``, so a typo in ``src`` is
+not reported as an empty copy; a prefix that exists and holds nothing returns ``[]``. When ``dst`` lies
+inside ``src`` on the same storage (``data/`` to ``data/backup/``), keys under ``dst`` are left out of
+the copy, so a re-run does not copy the earlier copy again. ``src`` and ``dst`` cannot be the same prefix.
+
 For a prefix the operator returns the list of destination URIs it copied (skipped keys are not in it),
 which is pushed to XCom by default. A single file returns ``None``, as before.
 

@@ -41,6 +41,9 @@ them directly. The path can come from ``airflow.sdk`` (Airflow 3) or ``airflow.i
 (Airflow 2.11).
 
 * ``plan_prefix_copy`` lists the source once and returns what would be written, without writing.
+  A source prefix that does not exist raises ``FileNotFoundError``; one that exists and is empty
+  gives an empty plan. When the destination lies inside the source on the same storage, keys under
+  the destination are left out, so a re-run does not copy the earlier copy again.
 * ``copy_prefix`` copies the plan. ``if_exists`` decides what happens to keys already present at
   the destination: ``"skip"`` (default) leaves them and copies the rest, so a re-run only copies what
   is missing; ``"overwrite"`` replaces them; ``"fail"`` raises before anything is copied.
