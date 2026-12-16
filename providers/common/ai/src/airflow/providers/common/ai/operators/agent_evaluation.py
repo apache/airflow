@@ -93,7 +93,11 @@ def evaluate_candidate(
         reasons.append("insufficient_accuracy_gain")
     if len(regressions) > policy.max_regressions:
         reasons.append("too_many_regressions")
-    if policy.max_candidate_cost is not None and candidate_cost > policy.max_candidate_cost:
+    if (
+        policy.max_candidate_cost is not None
+        and candidate_cost is not None
+        and candidate_cost > policy.max_candidate_cost
+    ):
         reasons.append("cost_limit_exceeded")
 
     return {
