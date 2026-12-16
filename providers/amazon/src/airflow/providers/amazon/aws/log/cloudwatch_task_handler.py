@@ -115,7 +115,6 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
     )
     _stream_names_lock: threading.Lock = attrs.field(init=False, factory=threading.Lock, repr=False, eq=False)
     _stream_dirs: dict[Path, str] = attrs.field(init=False, factory=dict, repr=False)
-    _stream_dirs_lock: threading.Lock = attrs.field(init=False, factory=threading.Lock, repr=False, eq=False)
     _warned_flush_fallback: bool = attrs.field(init=False, default=False, repr=False)
 
     @log_group.default
@@ -222,9 +221,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             # Instead, we should always rely on the path (log stream name) provided by the logger.
             stream = stream_name.as_posix().replace(":", "_")
             handler.log_stream_name = stream
-            if self._stream_dirs.get(stream_name.parent) != stream:
-                with self._stream_dirs_lock:
-                    self._stream_dirs[stream_name.parent] = stream
+            self._stream_dirs[stream_name.parent] = stream
             name = event.get("logger_name") or event.get("logger", "")
             level = structlog.stdlib.NAME_TO_LEVEL.get(method_name.lower(), logging.INFO)
             msg = copy.copy(event)
@@ -272,8 +269,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
                 return
 
         direct = rel.as_posix().replace(":", "_")
-        with self._stream_dirs_lock:
-            dir_stream = self._stream_dirs.get(rel.parent) or self._stream_dirs.get(rel.parent.parent)
+        dir_stream = self._stream_dirs.get(rel.parent) or self._stream_dirs.get(rel.parent.parent)
 
         try:
             queues = handler.queues

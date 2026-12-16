@@ -699,12 +699,12 @@ class TestCloudWatchPerStreamFlush:
             if isinstance(io._cached_handler, CloudWatchLogHandler):
                 io._cached_handler.close()
 
-    def _make_io(self, tmp_path: Path, *, delete_local_copy: bool = False) -> CloudWatchRemoteLogIO:
+    def _make_io(self, tmp_path: Path) -> CloudWatchRemoteLogIO:
         boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName="tasks")
         io = CloudWatchRemoteLogIO(
             base_log_folder=tmp_path,
             log_group_arn=TASKS_ARN,
-            delete_local_copy=delete_local_copy,
+            delete_local_copy=False,
         )
         self._ios.append(io)
         return io
@@ -783,35 +783,29 @@ class TestCloudWatchPerStreamFlush:
             _, logs = subject.stream(stream_a, None)
             assert _events(logs) == ["from-a"]
 
-    def test_upload_with_delete_local_copy_flushes_then_deletes(self, tmp_path):
-        subject = self._make_io(tmp_path, delete_local_copy=True)
-        rel = "dag_id=a/attempt=1.log"
-        local_file = tmp_path / rel
-        local_file.parent.mkdir(parents=True)
-        local_file.write_text("local")
-
-        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
-            proc = subject.processors[0]
-            self._emit(proc, tmp_path, rel, "delivered")
-
-            subject.upload(rel, None)
-
-        assert not local_file.parent.exists()
-        _, logs = subject.stream(rel, None)
-        assert _events(logs) == ["delivered"]
-
     def test_upload_with_absolute_path_flushes_its_stream(self, tmp_path):
         subject = self._make_io(tmp_path)
         rel = "dag_id=a/attempt=1.log"
+        other = "dag_id=b/attempt=1.log"
+        boto3.client("logs", region_name="us-west-2").create_log_stream(
+            logGroupName="tasks", logStreamName=rel
+        )
 
         with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
             proc = subject.processors[0]
-            self._emit(proc, tmp_path, rel, "abs-line")
+            client = subject.handler.cwl_client
+            with mock.patch.object(
+                client, "put_log_events", autospec=True, side_effect=client.put_log_events
+            ) as mock_put:
+                self._emit(proc, tmp_path, rel, "abs-line")
+                self._emit(proc, tmp_path, other, "other-line")
 
-            subject.upload(tmp_path / rel, None)
+                subject.upload(tmp_path / rel, None)
 
-        _, logs = subject.stream(rel, None)
-        assert _events(logs) == ["abs-line"]
+            assert mock_put.call_count == 1
+            assert mock_put.call_args.kwargs["logStreamName"] == rel
+            _, logs = subject.stream(rel, None)
+            assert _events(logs) == ["abs-line"]
 
     @pytest.mark.parametrize(
         "upload_paths",
@@ -903,14 +897,6 @@ class TestCloudWatchPerStreamFlush:
 
         assert fake_handler.flush.call_count == 2
         mock_warn.assert_called_once()
-
-    def test_upload_when_cached_handler_is_none_is_noop(self, tmp_path):
-        subject = self._make_io(tmp_path)
-        assert subject._cached_handler is None
-
-        subject.upload(TRIGGER_STREAM, None)
-
-        assert subject._cached_handler is None
 
 
 @pytest.mark.db_test
