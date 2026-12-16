@@ -50,7 +50,6 @@ from airflow._shared.state import TaskScope
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.common.dagbag import DagBagDep, get_latest_version_of_dag
 from airflow.api_fastapi.common.db.common import AsyncSessionDep, SessionDep
-from airflow.api_fastapi.common.db.dags import eager_load_teams
 from airflow.api_fastapi.common.types import UtcDateTime
 from airflow.api_fastapi.compat import HTTP_422_UNPROCESSABLE_CONTENT
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
@@ -89,6 +88,7 @@ from airflow.api_fastapi.execution_api.security import (
     require_auth,
     skip_auto_ti_attempt_live,
 )
+from airflow.api_fastapi.execution_api.services.dag_runs import get_dag_run_for_context
 from airflow.api_fastapi.execution_api.services.task_instances import (
     client_supports_arg_bindings,
     get_arg_bindings,
@@ -98,7 +98,7 @@ from airflow.api_fastapi.execution_api.services.task_instances import (
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
 from airflow.configuration import conf
 from airflow.exceptions import InvalidPartitionKeyError, TaskNotFound
-from airflow.models.asset import AssetActive, AssetEvent
+from airflow.models.asset import AssetActive
 from airflow.models.base import ID_LEN
 from airflow.models.dag import DagModel
 from airflow.models.dagbag import DBDagBag
@@ -319,20 +319,7 @@ def ti_run(
             else ()
         )
 
-        dr = (
-            session.scalars(
-                select(DR)
-                .filter_by(dag_id=ti.dag_id, run_id=ti.run_id)
-                .options(
-                    joinedload(DR.consumed_asset_events).selectinload(AssetEvent.asset),
-                    joinedload(DR.consumed_asset_events).selectinload(AssetEvent.source_aliases),
-                    *eager_load_teams(DR.dag_model),
-                    *dag_tag_options,
-                )
-            )
-            .unique()
-            .one_or_none()
-        )
+        dr = get_dag_run_for_context(ti.dag_id, ti.run_id, *dag_tag_options, session=session)
 
         if not dr:
             log.error("DagRun not found", dag_id=ti.dag_id, run_id=ti.run_id)

@@ -57,6 +57,17 @@ prek run compile-ts-sdk --all-files
 prek run --hook-stage manual verify-ts-sdk-package --all-files
 ```
 
+## Newsfragments
+
+Do not add a newsfragment by default. Only a change users must read before
+upgrading the SDK, such as a behaviour change, a removal, a new default or a
+change that needs migration steps, adds a `significant` one to
+`ts-sdk/newsfragments/`, named `<PR number>.significant.rst`. The release notes
+are built from them. The full rules are in
+[Newsfragments](../contributing-docs/18_contribution_workflow.rst#newsfragments)
+in the Airflow contribution workflow, and apply to the SDK as they do to Airflow
+core.
+
 ## API reference
 
 The public API reference is generated from the TypeScript sources with
@@ -220,6 +231,22 @@ convenience binary.
 The release candidate is tagged `ts-sdk/<VERSION>-rc<N>` with `package.json`
 set to the same `<VERSION>-rc<N>`, then published with the `formal` workflow
 above using the `rc` dist-tag, so reviewers can install it with `npm install`.
+Build the release notes first, so the tagged commit carries them.
+
+### Building the release notes
+
+Before tagging the first release candidate of a version, preview the notes
+towncrier builds from the [newsfragments](#newsfragments) in
+`ts-sdk/newsfragments/`:
+
+```bash
+uv run --project devel-common towncrier build --draft --version <VERSION> \
+  --date <YYYY-MM-DD> --dir ts-sdk --config ts-sdk/newsfragments/config.toml
+```
+
+Then run the same command without `--draft`. It adds the version's notes to
+`ts-sdk/RELEASE_NOTES.rst` and removes the newsfragments it used; commit both.
+With no newsfragments, the notes for the version read "No significant changes."
 
 Put the signed source package in the dist dev area as
 `ts-sdk/<VERSION>-rc<N>/apache-airflow-ts-sdk-<VERSION>-src.tar.gz`, with its
@@ -236,6 +263,9 @@ I would like to call a vote to release Apache Airflow TypeScript SDK <VERSION>,
 based on release candidate <VERSION>-rc<N>.
 
 Changes since <the last release>: <a one-line description>
+
+Release notes:
+https://github.com/apache/airflow/blob/ts-sdk/<VERSION>-rc<N>/ts-sdk/RELEASE_NOTES.rst
 
 The release candidate contains the following npm package:
 
@@ -283,6 +313,7 @@ Pre-send checklist:
 * `npm view @apache-airflow/ts-sdk@<VERSION>-rc<N> version` prints
   `<VERSION>-rc<N>`.
 * `Changes since <the last release>` and the vote deadline are filled in.
+* `ts-sdk/RELEASE_NOTES.rst` at the tag has a section for `<VERSION>`.
 * The RC commit passes the
   [commit check](../dev/README_RELEASE_LANGUAGE_SDKS.md#check-the-release-candidate-commit).
 * Run `grep '<' email.txt` on the rendered email and confirm **no output** —

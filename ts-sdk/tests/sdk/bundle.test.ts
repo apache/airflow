@@ -25,7 +25,7 @@ describe("Bundle", () => {
   it("registers a Dag and retrieves its handlers", () => {
     const handler = async () => "hello";
     const dag = new Dag("example_dag");
-    dag.task("my_task", handler)();
+    dag.task("my_task", handler);
     const bundle = new Bundle();
     bundle.register(dag);
     expect(bundle.getTaskHandler("example_dag", "my_task")).toBe(handler);
@@ -34,7 +34,7 @@ describe("Bundle", () => {
   it("registers the Dags passed to its constructor", () => {
     const handler = async () => "hello";
     const dagA = new Dag("dag_a");
-    dagA.task("a", handler)();
+    dagA.task("a", handler);
     const bundle = new Bundle(dagA, new Dag("dag_b"));
     expect(bundle.getTaskHandler("dag_a", "a")).toBe(handler);
     expect(bundleDagTaskIds(bundle)).toEqual(
@@ -60,7 +60,7 @@ describe("Bundle", () => {
   it("returns undefined for unknown taskIds and dagIds", () => {
     const bundle = new Bundle();
     const dag = new Dag("example_dag");
-    dag.task("my_task", async () => undefined)();
+    dag.task("my_task", async () => undefined);
     bundle.register(dag);
     expect(bundle.getTaskHandler("example_dag", "nope")).toBeUndefined();
     expect(bundle.getTaskHandler("unknown_dag", "my_task")).toBeUndefined();
@@ -73,9 +73,9 @@ describe("Bundle", () => {
 
   it("lists tasks across registered Dags", () => {
     const dagA = new Dag("dag_a");
-    dagA.task("a", async () => undefined)();
+    dagA.task("a", async () => undefined);
     const dagB = new Dag("dag_b");
-    dagB.task("b", async () => undefined)();
+    dagB.task("b", async () => undefined);
     const bundle = new Bundle();
     bundle.register(dagA, dagB);
     expect(bundleDagTaskIds(bundle)).toEqual(
@@ -89,8 +89,8 @@ describe("Bundle", () => {
   it("lists the tasks of a Dag that cannot be read, which fails again where it is used", () => {
     const dag = new Dag("broken");
     const group = dag.taskGroup("g");
-    group.task("a", async () => 1)();
-    group.task("b", async () => 1)();
+    group.task("a", async () => 1);
+    group.task("b", async () => 1);
     group.loop({ maxIterations: 2 });
     const bundle = new Bundle(dag);
     expect(bundleDagTaskIds(bundle)).toEqual(
@@ -122,7 +122,7 @@ describe("Bundle", () => {
   it("registers none of the Dags when a call throws", () => {
     const bundle = new Bundle();
     const dag = new Dag("dag_a");
-    dag.task("a", async () => undefined)();
+    dag.task("a", async () => undefined);
     expect(() => bundle.register(dag, new Dag("dag_a"))).toThrowError(/already registered/);
     expect(bundle.getTaskHandler("dag_a", "a")).toBeUndefined();
     expect(bundleDagTaskIds(bundle)).toEqual(new Map());
@@ -146,8 +146,8 @@ describe("Bundle", () => {
 
   it("lists every registered Dag with its tasks, empty Dags included", () => {
     const dagA = new Dag("dag_a");
-    dagA.task("a1", async () => undefined)();
-    dagA.task("a2", async () => undefined)();
+    dagA.task("a1", async () => undefined);
+    dagA.task("a2", async () => undefined);
     const bundle = new Bundle();
     bundle.register(dagA, new Dag("empty_dag"));
     expect(bundleDagTaskIds(bundle)).toEqual(
@@ -180,14 +180,14 @@ describe("Bundle", () => {
     bundle.register(dag);
 
     const handler = async () => "late";
-    dag.task("late_task", handler)();
+    dag.task("late_task", handler);
     expect(bundle.getTaskHandler("example_dag", "late_task")).toBe(handler);
     expect(bundleDagTaskIds(bundle).get("example_dag")).toContain("late_task");
   });
 
   it("rejects a task added to a Dag the bundle has already reported", () => {
     const dag = new Dag("example_dag");
-    dag.task("extract", async () => undefined)();
+    dag.task("extract", async () => undefined);
     const bundle = new Bundle(dag);
     // Reporting what the bundle provides is what finalizes a native Dag;
     // enumerating what it can dispatch does not.

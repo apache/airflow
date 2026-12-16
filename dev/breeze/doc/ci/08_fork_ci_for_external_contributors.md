@@ -1402,8 +1402,8 @@ Once per run it computes a cutoff time (`find_rebase_cutoff`), the later of:
 A `pull_request` run tests the merge with the tip of `main` at its start, so a run started before
 the cutoff did not test the commit that set it. The commit behind is dated by its committer
 date, the merge time for a pull request merged on GitHub, and the floor by its `mergedAt`. The result of a pull request is its latest project
-CI `pull_request` run whose `CI passed` job ran on the head commit; runs cancelled or skipped report
-that job under another name and do not count, and neither does a run still in progress. For a
+CI `pull_request` run whose `CI passed` job ran on the head commit; runs cancelled or left to fork CI
+report that job under another name and do not count, and neither does a run still in progress. For a
 pull request to `main` whose result is green and started before the cutoff, `CI passed` gets a
 commit status `failure` with "Author's turn: rebase onto main and push - <why>", linking the
 contribution workflow's "When CI passed asks to rebase". The description names the kind of reason,

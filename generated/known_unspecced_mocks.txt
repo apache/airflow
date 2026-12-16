@@ -109,7 +109,7 @@ airflow-core/tests/unit/models/test_dag_version.py::4
 airflow-core/tests/unit/models/test_dagbag.py::34
 airflow-core/tests/unit/models/test_dagcode.py::3
 airflow-core/tests/unit/models/test_dagrun.py::41
-airflow-core/tests/unit/models/test_deadline.py::14
+airflow-core/tests/unit/models/test_deadline.py::11
 airflow-core/tests/unit/models/test_deadline_alert.py::1
 airflow-core/tests/unit/models/test_mappedoperator.py::2
 airflow-core/tests/unit/models/test_renderedtifields.py::1
@@ -915,11 +915,11 @@ providers/google/tests/unit/google/cloud/sensors/test_pubsub.py::10
 providers/google/tests/unit/google/cloud/sensors/test_tasks.py::2
 providers/google/tests/unit/google/cloud/sensors/test_vertex_ai.py::7
 providers/google/tests/unit/google/cloud/sensors/test_workflows.py::6
-providers/google/tests/unit/google/cloud/transfers/test_adls_to_gcs.py::12
+providers/google/tests/unit/google/cloud/transfers/test_adls_to_gcs.py::7
 providers/google/tests/unit/google/cloud/transfers/test_azure_blob_to_gcs.py::4
 providers/google/tests/unit/google/cloud/transfers/test_azure_fileshare_to_gcs.py::10
 providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_bigquery.py::12
-providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_gcs.py::28
+providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_gcs.py::27
 providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_mssql.py::20
 providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_mysql.py::12
 providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_postgres.py::33
@@ -1017,8 +1017,6 @@ providers/http/tests/unit/http/notifications/test_http.py::5
 providers/http/tests/unit/http/operators/test_http.py::4
 providers/http/tests/unit/http/sensors/test_http.py::13
 providers/http/tests/unit/http/triggers/test_http.py::18
-providers/huggingface/tests/unit/huggingface/assets/test_huggingface.py::1
-providers/huggingface/tests/unit/huggingface/operators/test_datasets.py::4
 providers/ibm/db2/tests/unit/ibm/db2/dialects/test_db2.py::1
 providers/ibm/db2/tests/unit/ibm/db2/hooks/test_db2.py::15
 providers/ibm/mq/tests/conftest.py::7
@@ -1044,7 +1042,7 @@ providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_commands.py::92
 providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_utils.py::1
 providers/keycloak/tests/unit/keycloak/auth_manager/routes/test_login.py::37
 providers/keycloak/tests/unit/keycloak/auth_manager/routes/test_token.py::11
-providers/keycloak/tests/unit/keycloak/auth_manager/services/test_token.py::87
+providers/keycloak/tests/unit/keycloak/auth_manager/services/test_token.py::85
 providers/keycloak/tests/unit/keycloak/auth_manager/test_keycloak_auth_manager.py::96
 providers/keycloak/tests/unit/keycloak/auth_manager/test_middleware.py::8
 providers/keycloak/tests/unit/keycloak/cli/test_definition.py::2

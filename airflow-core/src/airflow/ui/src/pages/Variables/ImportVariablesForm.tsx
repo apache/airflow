@@ -210,7 +210,7 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
             </Center>
           </Box>
         ) : undefined}
-        <Button disabled={!Boolean(fileContent) || isPending} onClick={onSubmit}>
+        <Button disabled={!fileContent || isPending} onClick={onSubmit}>
           <FiUploadCloud /> {translate("variables.import.button")}
         </Button>
       </Box>
