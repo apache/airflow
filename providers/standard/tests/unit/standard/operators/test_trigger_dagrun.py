@@ -680,12 +680,56 @@ class TestDagRunOperatorDurable:
         return {"ti": ti, "task_state_store": store}, store, ti
 
     def test_first_attempt_stores_run_id_before_triggering(self):
-        context, store, ti = self._context()
+        context, store, ti = self._context(exists=False)
         with pytest.raises(DagRunTriggerException) as exc_info:
             self._operator(wait_for_completion=True).execute(context=context)
 
         assert store["trigger_run_id"] == exc_info.value.dag_run_id
+        ti.get_dr_count.assert_called_once_with(dag_id=TRIGGERED_DAG_ID, run_ids=[exc_info.value.dag_run_id])
+
+    @pytest.mark.parametrize("skip_when_already_exists", [True, False])
+    def test_first_attempt_does_not_store_run_id_of_existing_run(self, skip_when_already_exists):
+        context, store, _ = self._context(exists=True)
+
+        with pytest.raises(DagRunTriggerException) as exc_info:
+            self._operator(
+                trigger_run_id=self.STORED_RUN_ID, skip_when_already_exists=skip_when_already_exists
+            ).execute(context=context)
+
+        assert exc_info.value.dag_run_id == self.STORED_RUN_ID
+        assert "trigger_run_id" not in store
+
+    def test_first_attempt_with_reset_stores_run_id_of_existing_run(self):
+        context, store, ti = self._context(exists=True)
+
+        with pytest.raises(DagRunTriggerException):
+            self._operator(trigger_run_id=self.STORED_RUN_ID, reset_dag_run=True).execute(context=context)
+
+        assert store["trigger_run_id"] == self.STORED_RUN_ID
         ti.get_dr_count.assert_not_called()
+
+    @pytest.mark.parametrize("wait_for_completion", [True, False])
+    def test_retry_with_reset_resets_stored_fixed_run(self, wait_for_completion):
+        context, store, ti = self._context(self.STORED_RUN_ID, states=[DagRunState.SUCCESS])
+
+        with pytest.raises(DagRunTriggerException) as exc_info:
+            self._operator(
+                trigger_run_id=self.STORED_RUN_ID, reset_dag_run=True, wait_for_completion=wait_for_completion
+            ).execute(context=context)
+
+        assert exc_info.value.dag_run_id == self.STORED_RUN_ID
+        assert exc_info.value.reset_dag_run is True
+        assert store["trigger_run_id"] == self.STORED_RUN_ID
+        ti.get_dagrun_state.assert_not_called()
+
+    def test_retry_with_reset_reconnects_to_stored_generated_run(self):
+        context, _, ti = self._context(self.STORED_RUN_ID, states=[DagRunState.SUCCESS])
+        task = self._operator(reset_dag_run=True, wait_for_completion=True)
+
+        task.execute(context=context)
+
+        assert task.trigger_run_id == self.STORED_RUN_ID
+        ti.get_dagrun_state.assert_called_once()
 
     def test_retry_waits_on_running_run_instead_of_triggering(self):
         context, store, ti = self._context(
@@ -756,11 +800,22 @@ class TestDagRunOperatorDurable:
         assert store["trigger_run_id"] == self.STORED_RUN_ID
         ti.xcom_push.assert_any_call(key="trigger_run_id", value=self.STORED_RUN_ID)
 
-    def test_retry_triggers_new_run_when_stored_run_was_never_created(self):
+    def test_retry_triggers_again_when_run_is_in_allowed_and_failed_states(self):
+        context, store, _ = self._context(self.STORED_RUN_ID, states=[DagRunState.FAILED])
+
+        with pytest.raises(DagRunTriggerException) as exc_info:
+            self._operator(wait_for_completion=True, allowed_states=[DagRunState.FAILED]).execute(
+                context=context
+            )
+
+        assert store["trigger_run_id"] == exc_info.value.dag_run_id
+
+    @pytest.mark.parametrize("wait_for_completion", [True, False])
+    def test_retry_triggers_new_run_when_stored_run_was_never_created(self, wait_for_completion):
         context, store, ti = self._context(self.STORED_RUN_ID, exists=False)
 
         with pytest.raises(DagRunTriggerException) as exc_info:
-            self._operator(wait_for_completion=True).execute(context=context)
+            self._operator(wait_for_completion=wait_for_completion).execute(context=context)
 
         assert exc_info.value.dag_run_id != self.STORED_RUN_ID
         assert store["trigger_run_id"] == exc_info.value.dag_run_id

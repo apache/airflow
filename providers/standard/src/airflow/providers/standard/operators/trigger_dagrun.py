@@ -166,9 +166,12 @@ class TriggerDagRunOperator(ResumableJobMixin, BaseOperator):
     :param durable: If True (default), store the triggered run ID in the task state store before the
         trigger, so that a retry reconnects to that Dag run instead of triggering a new one. With
         ``wait_for_completion=True``, the retry waits on a run that is still going, succeeds if the
-        run reached an allowed state, and triggers a new run if it reached a failed state. Without it,
-        the retry succeeds as soon as the run exists. Set to ``False`` to trigger a new run on every
-        try. Needs Airflow 3.3 or later; on earlier versions it has no effect.
+        run reached an allowed state, and triggers again if it reached a failed state. Without it, the
+        retry succeeds as soon as the run exists, whatever its state. A trigger with a fixed run ID
+        (a set ``trigger_run_id`` or ``logical_date``) uses the same ID again, so it follows
+        ``reset_dag_run`` and ``skip_when_already_exists``. With ``reset_dag_run=True`` a fixed run ID
+        is reset on every try. Set to ``False`` to trigger a new run on every try. Needs Airflow 3.3
+        or later; on earlier versions it has no effect.
     """
 
     template_fields: Sequence[str] = (
@@ -321,8 +324,11 @@ class TriggerDagRunOperator(ResumableJobMixin, BaseOperator):
         Reconnect to the Dag run an earlier try triggered.
 
         Return True when that run settles the task. Otherwise store the run ID about to be triggered,
-        before it is triggered, and return False.
+        before it is triggered, and return False. With ``reset_dag_run``, a stored run ID equal to the one
+        about to be triggered is reset, not reconnected to.
         """
+        if self._resets_stored_dag_run(context):
+            return False
         decision = self.get_resume_decision(context)
         stored_run_id = cast("str | None", decision.external_id)
         if decision.action in ("reconnect", "already_succeeded"):
@@ -332,8 +338,22 @@ class TriggerDagRunOperator(ResumableJobMixin, BaseOperator):
             if decision.action == "reconnect":
                 self.poll_until_complete(stored_run_id, context)
             return True
+        if stored_run_id is None and self._dag_run_exists_before_trigger(context):
+            return False
         self.persist_job_id(context, self.trigger_run_id)
         return False
+
+    def _resets_stored_dag_run(self, context: Context) -> bool:
+        task_state_store = context.get("task_state_store")
+        if not self.durable or not self.reset_dag_run or task_state_store is None:
+            return False
+        return task_state_store.get(self.external_id_key) == self.trigger_run_id
+
+    def _dag_run_exists_before_trigger(self, context: Context) -> bool:
+        if not self.durable or self.reset_dag_run or context.get("task_state_store") is None:
+            return False
+        run_id = cast("str", self.trigger_run_id)
+        return bool(context["ti"].get_dr_count(dag_id=self.trigger_dag_id, run_ids=[run_id]))
 
     def submit_job(self, context: Context) -> JsonValue:
         raise NotImplementedError("TriggerDagRunOperator triggers through DagRunTriggerException")
@@ -352,7 +372,9 @@ class TriggerDagRunOperator(ResumableJobMixin, BaseOperator):
     def is_job_succeeded(self, status: str) -> bool:
         if status == _DAG_RUN_NOT_FOUND:
             return False
-        return status in self.allowed_states or not self.wait_for_completion
+        if not self.wait_for_completion:
+            return True
+        return status in self.allowed_states and status not in self.failed_states
 
     def poll_until_complete(self, external_id: JsonValue, context: Context) -> None:
         run_id = cast("str", external_id)

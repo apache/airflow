@@ -8168,6 +8168,7 @@ class TestTriggerDagRunOperator:
             allowed_states=[DagRunState.SUCCESS],
             failed_states=[DagRunState.FAILED],
             deferrable=False,
+            durable=False,
             retry_policy=ExceptionRetryPolicy(
                 rules=[
                     RetryRule(exception=AirflowException, action=RetryAction.FAIL, reason="not retryable")
@@ -8212,6 +8213,7 @@ class TestTriggerDagRunOperator:
             allowed_states=[DagRunState.SUCCESS],
             failed_states=[DagRunState.FAILED],
             deferrable=False,
+            durable=False,
             retry_policy=ExceptionRetryPolicy(
                 rules=[
                     RetryRule(
