@@ -15880,6 +15880,8 @@ class TestSchedulerJobQueriesCount:
 
         _clean_db()
 
+    # The example listener reads the Dag version if another test loaded it before load_examples was disabled.
+    @pytest.mark.usefixtures("listener_manager")
     @pytest.mark.parametrize(
         ("expected_query_count", "dag_count", "task_count"),
         [
