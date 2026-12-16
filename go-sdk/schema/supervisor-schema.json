@@ -4000,7 +4000,7 @@
       "description": "Tell the supervisor the task's ``execution_timeout`` so it can enforce it from outside the task process.",
       "properties": {
         "timeout_seconds": {
-          "exclusiveMinimum": 0,
+          "minimum": 0,
           "title": "Timeout Seconds",
           "type": "number"
         },

@@ -4972,7 +4972,8 @@ class TestExecutionTimeoutKillsInFlightIndexedTasks:
             for call in mock_supervisor_comms.send.call_args_list
         ]
         assert [msg for msg in sent if isinstance(msg, SetExecutionTimeout)] == [
-            SetExecutionTimeout(timeout_seconds=30.0)
+            SetExecutionTimeout(timeout_seconds=30.0),
+            SetExecutionTimeout(timeout_seconds=0),
         ]
 
     def test_the_struck_async_indexed_tasks_on_kill_runs_off_the_loop_thread(self):

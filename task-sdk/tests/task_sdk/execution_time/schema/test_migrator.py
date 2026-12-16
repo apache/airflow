@@ -74,6 +74,7 @@ from airflow.sdk.execution_time.comms import (
     GetXComSequenceSlice,
     PreviousTIResult,
     PutVariable,
+    SetExecutionTimeout,
     StartupDetails,
     TaskState,
     VariableResult,
@@ -210,6 +211,16 @@ def test_defer_task_trigger_kwargs_is_string_only_before_2026_12_01():
     assert versioned["2026-10-30"][DeferTask](**fields).trigger_kwargs == "{}"
     with pytest.raises(ValidationError):
         versioned["2026-12-01"][DeferTask](**fields)
+
+
+def test_execution_timeout_accepts_zero_only_since_2027_02_28():
+    from airflow.sdk.execution_time.schema.versions import bundle
+
+    versioned = generate_versioned_models(bundle)
+
+    assert versioned["2027-02-28"][SetExecutionTimeout](timeout_seconds=0).timeout_seconds == 0
+    with pytest.raises(ValidationError):
+        versioned["2026-12-01"][SetExecutionTimeout](timeout_seconds=0)
 
 
 @pytest.mark.parametrize(

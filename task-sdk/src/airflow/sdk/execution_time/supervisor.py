@@ -2221,6 +2221,7 @@ class ActivitySubprocess(WatchedSubprocess):
     def _arm_execution_timeout(self) -> None:
         # Zero means no timeout, as a zero timedelta does for a Python task.
         if not self._execution_timeout_seconds:
+            self._execution_timeout_enforce_at = None
             return
         # A negative timeout has already elapsed, so the task gets only the grace period.
         self._execution_timeout_enforce_at = (

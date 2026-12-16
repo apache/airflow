@@ -31,7 +31,7 @@ import threading
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from operator import attrgetter
 from random import randint
 from textwrap import dedent
@@ -1845,6 +1845,43 @@ class TestWatchedSubprocess:
         mock_kill.assert_not_called()
         proc.process_log.error.assert_not_called()
 
+    def test_execution_timeout_does_not_interrupt_post_execute(
+        self, mocker, create_runtime_ti, mock_supervisor_comms
+    ):
+        mocker.patch.object(supervisor, "KILLED_TASK_CLEANUP_TIME", 5.0)
+        monotonic = mocker.patch.object(supervisor, "time", autospec=True).monotonic
+        monotonic.return_value = 1.0
+        proc = self._start_activity_subprocess(mocker, execution_timeout=30.0)
+        mocker.patch.object(
+            supervisor.WatchedSubprocess,
+            "kill",
+            autospec=True,
+            side_effect=AssertionError("Post-execute was interrupted"),
+        )
+        requests = proc.handle_requests(log=mocker.Mock(spec=FilteringBoundLogger))
+        next(requests)
+        mock_supervisor_comms.send.side_effect = lambda msg: requests.send(
+            _RequestFrame(id=1, body=msg.model_dump())
+        )
+        post_execute_finished = False
+
+        class OperatorWithPostExecute(BaseOperator):
+            def execute(self, context):
+                assert proc._execution_timeout_due_in() == 35.0
+
+            def post_execute(self, context, result=None):
+                nonlocal post_execute_finished
+                monotonic.return_value += 36.0
+                proc._handle_execution_timeout_if_needed()
+                post_execute_finished = True
+
+        ti = create_runtime_ti(
+            task=OperatorWithPostExecute(task_id="with_post_execute", execution_timeout=timedelta(seconds=30))
+        )
+        task_runner._TaskRunner.run(ti, ti.get_template_context(), structlog.get_logger())
+
+        assert post_execute_finished
+
     @pytest.mark.parametrize(
         ("stops_on_sigterm", "expected_exit_code"),
         [
@@ -1872,9 +1909,18 @@ class TestWatchedSubprocess:
                 print("Ignoring SIGTERM", file=sys.stderr)
 
             signal.signal(signal.SIGTERM, _on_term)
-            comms.send(SetExecutionTimeout(timeout_seconds=0.1))
-            sleep(30)
-            exit(5)
+            # Simulate an operator whose worker cannot handle the local alarm.
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            task_runner.SUPERVISOR_COMMS = comms
+
+            class BlockingOperator(BaseOperator):
+                def execute(self, context):
+                    # A watchdog bounds the test if the supervisor fails to stop the child.
+                    threading.Event().wait(timeout=10)
+                    pytest.fail("Supervisor did not stop the operator")
+
+            task = BlockingOperator(task_id="blocking", execution_timeout=timedelta(milliseconds=100))
+            task_runner._run_execute_callable({}, task.execute, task)
 
         proc = ActivitySubprocess.start(
             dag_rel_path=os.devnull,
