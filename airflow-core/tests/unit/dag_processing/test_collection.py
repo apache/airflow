@@ -386,7 +386,7 @@ class TestAssetModelOperation:
     def test_add_asset_trigger_references_records_the_asset_on_the_trigger(self, dag_maker, session):
         asset = Asset(
             "records_the_asset",
-            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(mock.Mock()))],
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))],
         )
 
         with dag_maker(dag_id="records_the_asset_dag", schedule=[asset]) as dag:
@@ -422,7 +422,7 @@ class TestAssetModelOperation:
     def test_add_asset_trigger_references_revives_a_finished_trigger(self, dag_maker, session):
         asset = Asset(
             "revives_finished",
-            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(mock.Mock()))],
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))],
         )
 
         with dag_maker(dag_id="revives_finished_dag", schedule=[asset]) as dag:
@@ -453,7 +453,7 @@ class TestAssetModelOperation:
                 encrypted.append(real_encrypt(kwargs))
             return encrypted[0]
 
-        with mock.patch.object(Trigger, "encrypt_kwargs", side_effect=encrypt_once):
+        with mock.patch.object(Trigger, "encrypt_kwargs", autospec=True, side_effect=encrypt_once):
             asset_op.add_asset_trigger_references(orm_assets, session=session)
             session.flush()
             trigger = session.scalars(select(Trigger)).one()
@@ -475,7 +475,7 @@ class TestAssetModelOperation:
     ):
         asset = Asset(
             "revives_finished_with_watcher",
-            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(mock.Mock()))],
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))],
         )
 
         with dag_maker(dag_id="revives_finished_with_watcher_dag", schedule=[asset]) as dag:
