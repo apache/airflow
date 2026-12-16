@@ -26,7 +26,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from termcolor import colored
 
@@ -105,17 +105,17 @@ class StandaloneCommand:
             env=env,
         )
 
-        # Components run in their own sessions, so SIGTERM or SIGHUP (closing the terminal) only
-        # reaches this process. Shut them down as on Ctrl-C instead of leaving them running.
-        previous_handlers = {
-            signum: signal.signal(signum, self._interrupt) for signum in (signal.SIGTERM, signal.SIGHUP)
-        }
-        # Run subcommand threads
-        for command in self.subcommands.values():
-            command.start()
-        # Run output loop
+        previous_handlers: dict[int, Any] = {}
         shown_ready = False
         try:
+            # Components run in their own sessions, so SIGTERM or SIGHUP (closing the terminal) only
+            # reaches this process. Shut them down as on Ctrl-C instead of leaving them running.
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                previous_handlers[signum] = signal.signal(signum, self._interrupt)
+            # Run subcommand threads
+            for command in self.subcommands.values():
+                command.start()
+            # Run output loop
             while True:
                 # Print all the current lines onto the screen
                 self.update_output()
@@ -134,15 +134,43 @@ class StandaloneCommand:
                 time.sleep(0.1)
         except KeyboardInterrupt:
             pass
-        # Stop subcommand threads
-        self.print_output("standalone", "Shutting down components")
+        finally:
+            # Also on errors, such as printing to a closed terminal or pipe: the components would
+            # otherwise keep running, and keep this process alive, with nothing left to stop them.
+            self.stop_components()
+            for signum, handler in previous_handlers.items():
+                signal.signal(signum, handler)
+        self._print_shutdown_output("Complete")
+
+    def stop_components(self):
+        """
+        Stop every component and wait for it to exit.
+
+        A component still running after ``[core] killed_task_cleanup_time`` seconds, or when interrupted
+        again, is killed. The scheduler waits for running tasks to finish when it stops.
+        """
+        self._print_shutdown_output("Shutting down components")
         for command in self.subcommands.values():
             command.stop()
-        for command in self.subcommands.values():
+        deadline = time.monotonic() + conf.getfloat("core", "killed_task_cleanup_time")
+        try:
+            for command in self.subcommands.values():
+                command.join(max(0.0, deadline - time.monotonic()))
+        except KeyboardInterrupt:
+            pass
+        alive = [command for command in self.subcommands.values() if command.is_alive()]
+        if not alive:
+            return
+        self._print_shutdown_output(f"Killing {', '.join(command.name for command in alive)}")
+        for command in alive:
+            command.kill()
+        for command in alive:
             command.join()
-        for signum, handler in previous_handlers.items():
-            signal.signal(signum, handler)
-        self.print_output("standalone", "Complete")
+
+    def _print_shutdown_output(self, output: str) -> None:
+        # Shutdown must go on when the terminal or pipe that output goes to is gone.
+        with contextlib.suppress(OSError):
+            self.print_output("standalone", output)
 
     @staticmethod
     def _interrupt(signum, frame):
@@ -364,20 +392,24 @@ class SubCommand(threading.Thread):
             with self._lock:
                 if self._stopping.is_set():
                     return
-                self.process = subprocess.Popen(
+                process = subprocess.Popen(
                     ["airflow", *self.command],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     env=self.env,
                     start_new_session=True,
                 )
+                self.process = process
             started = time.monotonic()
-            reader = threading.Thread(target=self._forward_output, args=(self.process.stdout,), daemon=True)
+            reader = threading.Thread(target=self._forward_output, args=(process.stdout,), daemon=True)
             reader.start()
-            returncode = self.process.wait()
+            returncode = process.wait()
             if self._stopping.is_set():
                 reader.join(self.stop_grace_seconds)
-            self._signal_process_group(signal.SIGKILL)
+            with self._lock:
+                self._signal_process_group(signal.SIGKILL)
+                # Once the group is gone its ID can be reused, so stop() must not signal it later.
+                self.process = None
             reader.join()
             if self._stopping.is_set():
                 return
@@ -415,8 +447,16 @@ class SubCommand(threading.Thread):
         """Call to stop this process (and thus this thread)."""
         with self._lock:
             self._stopping.set()
-            # The process group no longer receives the terminal's Ctrl-C, so signal it directly.
-            self._signal_process_group(signal.SIGTERM)
+            # The process group no longer receives the terminal's Ctrl-C, so send it the same SIGINT.
+            # Not SIGTERM: executor workers ignore SIGINT and are stopped by their component, but
+            # SIGTERM kills them, possibly holding a shared queue lock that then hangs the component.
+            self._signal_process_group(signal.SIGINT)
+
+    def kill(self):
+        """Kill this process and whatever is left in its process group, and stop restarting it."""
+        with self._lock:
+            self._stopping.set()
+            self._signal_process_group(signal.SIGKILL)
 
 
 # Alias for use in the CLI parser

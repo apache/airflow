@@ -273,6 +273,7 @@ class TestStandaloneCommand:
 
     @conf_vars({("api", "port"): "9999"})
     @mock.patch("airflow.cli.commands.standalone_command.SubCommand", autospec=True)
+    @mock.patch.object(StandaloneCommand, "stop_components", autospec=True)
     @mock.patch.object(StandaloneCommand, "initialize_database")
     @mock.patch.object(StandaloneCommand, "find_user_info")
     @mock.patch.object(StandaloneCommand, "calculate_env", return_value={})
@@ -414,7 +415,7 @@ class TestStandaloneCommand:
             process.wait.assert_called_once()
         assert all(call.kwargs["start_new_session"] is True for call in popen.call_args_list)
         # Whatever each run left behind in its process group is killed before the next one.
-        assert killpg == [(1, signal.SIGKILL), (2, signal.SIGKILL), (3, signal.SIGTERM), (3, signal.SIGKILL)]
+        assert killpg == [(1, signal.SIGKILL), (2, signal.SIGKILL), (3, signal.SIGINT), (3, signal.SIGKILL)]
 
     @mock.patch("airflow.cli.commands.standalone_command.time", autospec=True)
     def test_subcommand_run_resets_backoff_after_a_stable_run(self, mock_time, monkeypatch):
@@ -440,7 +441,8 @@ class TestStandaloneCommand:
         assert delays == [1.0, 1.0]
 
     def test_subcommand_run_does_not_restart_after_stop_during_backoff(self, monkeypatch):
-        self._record_killpg(monkeypatch)
+        """Nor does it signal the reaped process's group, whose ID may have been reused by then."""
+        killpg = self._record_killpg(monkeypatch)
         parent = mock.Mock(spec=StandaloneCommand)
         parent.output_queue = deque()
         popen = mock.Mock(spec=subprocess.Popen, return_value=self._exiting_process(1))
@@ -457,6 +459,8 @@ class TestStandaloneCommand:
         cmd.run()
 
         popen.assert_called_once()
+        assert killpg == [(1000, signal.SIGKILL)]
+        assert cmd.process is None
 
     def test_subcommand_run_does_not_spawn_after_stop(self, monkeypatch):
         popen = mock.Mock(spec=subprocess.Popen)
@@ -562,13 +566,13 @@ class TestStandaloneCommand:
     def test_subcommand_describe_exit(self, returncode: int, expected: str):
         assert SubCommand._describe_exit(returncode) == expected
 
-    def test_subcommand_stop_terminates_the_process_group(self, monkeypatch):
+    def test_subcommand_stop_interrupts_the_process_group(self, monkeypatch):
         killpg = self._record_killpg(monkeypatch)
         cmd = SubCommand(mock.Mock(spec=StandaloneCommand), "scheduler", ["scheduler"], {})
         cmd.process = mock.Mock(spec=subprocess.Popen, pid=1234)
         cmd.stop()
 
-        assert killpg == [(1234, signal.SIGTERM)]
+        assert killpg == [(1234, signal.SIGINT)]
 
     def test_subcommand_stop_does_not_block_siblings_when_a_process_never_started(self, monkeypatch):
         """Shutdown stops each component in turn, so one that never spawned must not abort the loop."""
@@ -581,7 +585,7 @@ class TestStandaloneCommand:
         for command in (never_started, running):
             command.stop()
 
-        assert killpg == [(1234, signal.SIGTERM)]
+        assert killpg == [(1234, signal.SIGINT)]
 
     @pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
     def test_subcommand_stop_ignores_an_already_gone_process_group(self, monkeypatch, error: type[OSError]):
@@ -592,6 +596,111 @@ class TestStandaloneCommand:
         cmd.process = mock.Mock(spec=subprocess.Popen, pid=1234)
 
         cmd.stop()
+
+    def test_subcommand_kill_kills_the_process_group_and_stops_restarts(self, monkeypatch):
+        killpg = self._record_killpg(monkeypatch)
+        cmd = SubCommand(mock.Mock(spec=StandaloneCommand), "scheduler", ["scheduler"], {})
+        cmd.process = mock.Mock(spec=subprocess.Popen, pid=1234)
+        popen = mock.Mock(spec=subprocess.Popen)
+        monkeypatch.setattr("airflow.cli.commands.standalone_command.subprocess.Popen", popen)
+
+        cmd.kill()
+        cmd.run()
+
+        assert killpg == [(1234, signal.SIGKILL)]
+        popen.assert_not_called()
+
+    @staticmethod
+    def _component(name: str, *, alive_after_join: bool) -> mock.Mock:
+        command = mock.Mock(spec=SubCommand)
+        command.name = name
+        command.is_alive.return_value = alive_after_join
+        return command
+
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_stop_components_stops_and_waits_for_every_component(self, _):
+        cmd = StandaloneCommand()
+        cmd.subcommands = {
+            "scheduler": self._component("scheduler", alive_after_join=False),
+            "triggerer": self._component("triggerer", alive_after_join=False),
+        }
+
+        cmd.stop_components()
+
+        for command in cmd.subcommands.values():
+            command.stop.assert_called_once_with()
+            command.join.assert_called_once()
+            command.kill.assert_not_called()
+
+    @conf_vars({("core", "killed_task_cleanup_time"): "7"})
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_stop_components_kills_components_still_running_after_the_timeout(self, mock_print_output):
+        cmd = StandaloneCommand()
+        stuck = self._component("scheduler", alive_after_join=True)
+        done = self._component("triggerer", alive_after_join=False)
+        cmd.subcommands = {"scheduler": stuck, "triggerer": done}
+
+        cmd.stop_components()
+
+        stuck.kill.assert_called_once_with()
+        assert stuck.join.call_args_list == [mock.call(pytest.approx(7, abs=1)), mock.call()]
+        done.kill.assert_not_called()
+        mock_print_output.assert_any_call(cmd, "standalone", "Killing scheduler")
+
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_stop_components_kills_components_on_a_second_interrupt(self, _):
+        cmd = StandaloneCommand()
+        stuck = self._component("scheduler", alive_after_join=True)
+        stuck.join.side_effect = [KeyboardInterrupt, None]
+        cmd.subcommands = {"scheduler": stuck}
+
+        cmd.stop_components()
+
+        stuck.kill.assert_called_once_with()
+
+    @mock.patch.object(
+        StandaloneCommand, "print_output", autospec=True, side_effect=OSError(5, "Input/output error")
+    )
+    def test_stop_components_goes_on_when_output_is_gone(self, _):
+        cmd = StandaloneCommand()
+        command = self._component("scheduler", alive_after_join=False)
+        cmd.subcommands = {"scheduler": command}
+
+        cmd.stop_components()
+
+        command.stop.assert_called_once_with()
+
+    @mock.patch("airflow.cli.commands.standalone_command.SubCommand", autospec=True)
+    @mock.patch.object(StandaloneCommand, "stop_components", autospec=True)
+    @mock.patch.object(StandaloneCommand, "initialize_database", autospec=True)
+    @mock.patch.object(StandaloneCommand, "find_user_info", autospec=True)
+    @mock.patch.object(StandaloneCommand, "calculate_env", autospec=True, return_value={})
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_run_stops_components_when_output_fails(self, _print, _env, _user, _db, mock_stop, _sub):
+        cmd = StandaloneCommand()
+        with mock.patch.object(cmd, "update_output", autospec=True, side_effect=BrokenPipeError):
+            with pytest.raises(BrokenPipeError):
+                cmd.run()
+
+        mock_stop.assert_called_once_with(cmd)
+
+    @mock.patch("airflow.cli.commands.standalone_command.SubCommand", autospec=True)
+    @mock.patch.object(StandaloneCommand, "stop_components", autospec=True)
+    @mock.patch.object(StandaloneCommand, "initialize_database", autospec=True)
+    @mock.patch.object(StandaloneCommand, "find_user_info", autospec=True)
+    @mock.patch.object(StandaloneCommand, "calculate_env", autospec=True, return_value={})
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_run_stops_components_on_an_interrupt_while_starting_them(
+        self, _print, _env, _user, _db, mock_stop, mock_sub_command
+    ):
+        mock_sub_command.return_value.start.side_effect = KeyboardInterrupt
+        previous = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGHUP)}
+        cmd = StandaloneCommand()
+
+        cmd.run()
+
+        mock_stop.assert_called_once_with(cmd)
+        assert {signum: signal.getsignal(signum) for signum in previous} == previous
 
     @mock.patch("airflow.cli.commands.standalone_command.ExecutorLoader.import_default_executor_cls")
     @mock.patch("airflow.cli.commands.standalone_command.conf.get")
