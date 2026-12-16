@@ -325,7 +325,7 @@ def _decode_body(response: Response) -> str:
 
 def _build_text(response: Response, max_bytes: int) -> str:
     # Decoded, then masked whole, then cut: a cut inside a secret would leave a prefix the masker
-    # no longer recognises.
+    # no longer recognizes.
     return _cut(mask_secrets(_decode_body(response)), max_bytes)
 
 
