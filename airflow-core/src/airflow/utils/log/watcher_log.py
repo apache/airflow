@@ -218,9 +218,13 @@ def upload_watcher_log_file(handler, relative_path: str, path: Path) -> None:
 
     The file is emptied or removed here rather than by the handler, because the handler removes the whole
     directory, which also holds the watcher's other files that may not be stored yet.
+
+    :raises OSError: if a handler that is not judged by its files returns ``False`` from ``upload``, so the
+        caller keeps the file as it does when the upload raises.
     """
     if not _tells_stored(handler):
-        handler.upload(relative_path, None)
+        if handler.upload(relative_path, None) is False:
+            raise OSError(f"The remote log handler did not store {relative_path}")
         return
     if not _store(handler, relative_path, path):
         return

@@ -471,6 +471,22 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert store.uploads == ['{"n": 0}\n']
         assert (tmp_path / relative_path).read_text() == left
 
+    @pytest.mark.parametrize("stored", [None, False])
+    def test_a_store_not_judged_by_its_files_that_reports_a_failure_raises(self, tmp_path, stored):
+        # Without base_log_folder and delete_local_copy the file cannot tell, so only the result can.
+        handler = mock.Mock(spec=["processors", "upload"], processors=(), **{"upload.return_value": stored})
+        relative_path = "triggers/1/2/rotated/trigger.000001.log"
+        self._write(tmp_path, relative_path, '{"n": 0}\n')
+
+        if stored is False:
+            with pytest.raises(OSError, match="did not store"):
+                upload_watcher_log_file(handler, relative_path, tmp_path / relative_path)
+        else:
+            upload_watcher_log_file(handler, relative_path, tmp_path / relative_path)
+
+        handler.upload.assert_called_once_with(relative_path, None)
+        assert (tmp_path / relative_path).read_text() == '{"n": 0}\n'
+
     def test_a_rotation_that_fails_leaves_the_line_written(self, tmp_path, mocker):
         # E.g. no thread left for the pool: raised out of the line, it stops the reading of the runner's logs.
         watcher_logger = mocker.patch("airflow.utils.log.watcher_log.log")
