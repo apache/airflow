@@ -5,8 +5,6 @@
     "key_file": "/path/to/client.key",
     "validate": true
   },
-  "auth_method": "GSSAPI",
-  "kerberos_service_name": "hbase",
   "timeout": 30000,
   "retry_max_attempts": 3,
   "retry_delay": 1.0,

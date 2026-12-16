@@ -18,12 +18,14 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
 
 from airflow.models import Connection
+from airflow.providers.apache.hbase.get_provider_info import get_provider_info
 from airflow.providers.apache.hbase.hooks.hbase import HBaseThriftHook
 from airflow.providers.apache.hbase.hooks.hbase_strategy import Thrift2Strategy
 from airflow.providers.apache.hbase.thrift2_pool import _pool_lock, _thrift2_pools
@@ -51,6 +53,15 @@ class TestHBaseThriftHook:
         assert result["hidden_fields"] == ["schema"]
         assert result["relabeling"]["host"] == "HBase Thrift2 Server Host"
         assert result["placeholders"]["host"] == "localhost"
+        extra = json.loads(result["placeholders"]["extra"])
+        assert "auth_method" not in extra
+        assert "kerberos_service_name" not in extra
+        hbase_info = next(
+            connection
+            for connection in get_provider_info()["connection-types"]
+            if connection["connection-type"] == "hbase"
+        )
+        assert json.loads(hbase_info["ui-field-behaviour"]["placeholders"]["extra"]) == extra
 
     @patch("airflow.providers.apache.hbase.client.thrift2_client.HBaseThrift2Client.open")
     @patch.object(HBaseThriftHook, "get_connection")
