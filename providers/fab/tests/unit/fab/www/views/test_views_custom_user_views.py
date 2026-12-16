@@ -27,7 +27,6 @@ from sqlalchemy import delete, event, func, select
 
 from airflow.api_fastapi.app import get_auth_manager
 from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
-from airflow.providers.fab.auth_manager.security_manager.override import FabAirflowSecurityManagerOverride
 from airflow.providers.fab.www import app as application
 from airflow.providers.fab.www.security import permissions
 
@@ -503,8 +502,8 @@ class TestResetUserSessions:
     @mock.patch(
         "airflow.providers.fab.auth_manager.security_manager.override.DATABASE_SESSION_SCAN_BATCH_SIZE", 2
     )
-    def test_reset_user_sessions_writes_only_after_reading_the_table(self):
-        """The session table is read without writing, so no write lock is held while it is read."""
+    def test_reset_user_sessions_deletes_only_after_reading_the_table(self):
+        """The session table is read without writing to it, so no write lock is held while it is read."""
         for i in range(3):
             self.create_user_db_session(f"user_1_session_{i}", timedelta(days=1), self.user_1.get_id())
             self.create_user_db_session(f"user_2_session_{i}", timedelta(days=1), self.user_2.get_id())
@@ -526,10 +525,10 @@ class TestResetUserSessions:
         session_reads = [
             i for i, stmt in enumerate(statements) if stmt.startswith("SELECT") and "FROM SESSION" in stmt
         ]
-        writes = [i for i, stmt in enumerate(statements) if stmt.startswith(("UPDATE", "DELETE", "INSERT"))]
+        session_deletes = [i for i, stmt in enumerate(statements) if stmt.startswith("DELETE FROM SESSION")]
         assert len(session_reads) > 1
-        assert writes
-        assert max(session_reads) < min(writes)
+        assert session_deletes
+        assert max(session_reads) < min(session_deletes)
         for i in range(3):
             assert self.get_session_by_id(f"user_1_session_{i}") is None
             assert self.get_session_by_id(f"user_2_session_{i}") is not None
@@ -537,8 +536,8 @@ class TestResetUserSessions:
     @mock.patch(
         "airflow.providers.fab.auth_manager.security_manager.override.DATABASE_SESSION_SCAN_BATCH_SIZE", 1
     )
-    def test_reset_user_sessions_failure_keeps_password_and_sessions(self):
-        """If deleting fails part way, neither the new password nor any deletion is saved."""
+    def test_reset_user_sessions_failure_keeps_new_password(self):
+        """If deleting fails part way, the new password is already saved and no deletion is."""
         for i in range(3):
             self.create_user_db_session(f"user_1_session_{i}", timedelta(days=1), self.user_1.get_id())
         self.session.commit()
@@ -563,7 +562,7 @@ class TestResetUserSessions:
 
         assert len(deletes) == 2
         self.session.expire_all()
-        assert self.session.get(type(self.user_1), self.user_1.id).password == old_password
+        assert self.session.get(type(self.user_1), self.user_1.id).password != old_password
         for i in range(3):
             assert self.get_session_by_id(f"user_1_session_{i}") is not None
 
@@ -612,38 +611,11 @@ class TestResetUserSessions:
         self.session.commit()
 
         assert self.get_session_by_id("user_1_session") is None
-        # One row added during the scan, one during the read of the rows created meanwhile.
-        assert len(added) == 2
+        # Only the row present when the scan started was decoded.
+        assert len(added) == 1
 
-    def test_reset_user_sessions_deletes_sessions_created_during_the_scan(self):
-        """A session of the user created while the table is read is deleted as well."""
-        self.create_user_db_session("user_1_session", timedelta(days=1), self.user_1.get_id())
-        self.session.commit()
-        interface = self.app.session_interface
-        original_decode = interface.serializer.decode
-        added = []
-
-        def decode_and_add_row(data):
-            if not added:
-                added.append(True)
-                self.create_user_db_session("user_1_late", timedelta(days=1), self.user_1.get_id())
-                self.session.commit()
-            return original_decode(data)
-
-        with (
-            mock.patch.object(interface.serializer, "decode", side_effect=decode_and_add_row),
-            self.app.app_context(),
-        ):
-            self.security_manager.reset_password(self.user_1.id, "new_password")
-        self.session.commit()
-
-        assert self.get_session_by_id("user_1_session") is None
-        assert self.get_session_by_id("user_1_late") is None
-
-    @mock.patch.object(FabAirflowSecurityManagerOverride, "_cli_safe_flash", autospec=True)
-    def test_no_warning_with_securecookie(self, cli_safe_flash):
+    def test_reset_password_with_securecookie(self):
         """Sessions from before the reset end on their next request, whatever the session backend."""
         self.app.session_interface = SecureCookieSessionInterface()
         with self.app.app_context():
             assert self.security_manager.reset_password(self.user_1.id, "new_password")
-        cli_safe_flash.assert_not_called()

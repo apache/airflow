@@ -30,8 +30,9 @@ import uuid
 from collections.abc import Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
+import msgspec
 import requests
-from flask import current_app, flash, g, has_app_context, has_request_context, request, session
+from flask import current_app, g, has_app_context, request, session
 from flask_appbuilder import Model, const
 from flask_appbuilder.const import (
     AUTH_DB,
@@ -63,7 +64,6 @@ from flask_jwt_extended import JWTManager
 from flask_login import LoginManager
 from itsdangerous import want_bytes
 from limits import RateLimitItem, parse_many
-from markupsafe import Markup
 from packaging.version import Version
 from sqlalchemy import delete, exists, func, inspect, or_, select
 from sqlalchemy.exc import IntegrityError, MultipleResultsFound
@@ -646,35 +646,25 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         if not user:
             return False
         self.set_user_password(user, password)
+        # Saved before the sessions are deleted: the new token generation already ends every older
+        # session, so a slow or failing session cleanup cannot leave the old password in place.
+        if not self.update_user(user):
+            return False
         self.reset_user_sessions(user)
-        return self.update_user(user)
+        return True
 
     def reset_user_sessions(self, user: User) -> None:
         """
         Delete the database sessions of ``user``.
 
         The session table is first read in batches without writing anything, so no write lock is
-        held while it is read. The matching rows are then deleted and committed in one short step,
-        together with any change of ``user`` still pending in the same database session (for
-        example the new password set by ``reset_password``), so either both are saved or neither is.
+        held while it is read. The matching rows are then deleted and committed in one short step.
         """
         if isinstance(current_app.session_interface, AirflowDatabaseSessionInterface):
             interface = current_app.session_interface
             session = interface.client.session
             user_session_model = interface.sql_session_model
-            # Keep pending changes (such as the new password) unflushed while reading, so the reads
-            # do not start a write transaction that would be held until the end of the scan.
-            with session.no_autoflush:
-                user_session_ids, scanned_max_id = self._find_user_session_ids(
-                    session, interface, user_session_model, user
-                )
-                # Sessions created while the table was read (for example a login with the old
-                # password, which is not saved yet) are above the scanned range: read them too.
-                if scanned_max_id is not None:
-                    late_ids, _ = self._find_user_session_ids(
-                        session, interface, user_session_model, user, after_id=scanned_max_id
-                    )
-                    user_session_ids.extend(late_ids)
+            user_session_ids = self._find_user_session_ids(session, interface, user_session_model, user)
             delete_batch_size = min(DATABASE_SESSION_SCAN_BATCH_SIZE, DATABASE_SESSION_DELETE_BATCH_SIZE)
             for start in range(0, len(user_session_ids), delete_batch_size):
                 batch = user_session_ids[start : start + delete_batch_size]
@@ -682,19 +672,12 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             session.commit()
 
     @staticmethod
-    def _find_user_session_ids(
-        session, interface, user_session_model, user: User, after_id: int | None = None
-    ) -> tuple[list[int], int | None]:
-        """
-        Return the ids of the session rows of ``user`` and the highest id read.
-
-        The table is read in batches, from the row after ``after_id`` (or the first row) up to the
-        highest id present when the call starts.
-        """
+    def _find_user_session_ids(session, interface, user_session_model, user: User) -> list[int]:
+        """Return the ids of the session rows of ``user``, reading the table in batches."""
         user_session_ids: list[int] = []
         # Read only the rows that exist now, so sessions created meanwhile cannot keep it going.
         max_id = session.execute(select(func.max(user_session_model.id))).scalar()
-        last_id = after_id
+        last_id = None
         while max_id is not None:
             query = (
                 select(user_session_model.id, user_session_model.data)
@@ -709,7 +692,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             for session_row_id, data in rows:
                 try:
                     session_details = interface.serializer.decode(want_bytes(data))
-                except Exception:
+                except msgspec.DecodeError:
                     log.warning("Skipping session row %s that could not be decoded", session_row_id)
                     continue
                 session_user_id = session_details.get("_user_id")
@@ -720,7 +703,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
                 if session_user_id is not None and str(session_user_id) == str(user.id):
                     user_session_ids.append(session_row_id)
             last_id = rows[-1][0]
-        return user_session_ids, max_id
+        return user_session_ids
 
     def load_user_jwt(self, _jwt_header, jwt_data) -> User | None:
         identity = jwt_data["sub"]
@@ -3295,14 +3278,6 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
                 )
             )
         }
-
-    @staticmethod
-    def _cli_safe_flash(text: str, level: str) -> None:
-        """Show a flash in a web context or prints a message if not."""
-        if has_request_context():
-            flash(Markup(text), level)
-        else:
-            getattr(log, level)(text.replace("<br>", "\n").replace("<b>", "*").replace("</b>", "*"))
 
     def _oauth_calculate_user_roles(self, userinfo) -> list[Role]:
         user_role_objects = set()
