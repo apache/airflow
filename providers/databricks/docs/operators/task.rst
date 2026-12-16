@@ -81,6 +81,8 @@ also when ``max_retries`` is unset or ``0``. Inside a
 the Airflow task follows such an attempt and reports the result of the task's latest attempt.
 Databricks lists the new attempt shortly after the failure, so a failed attempt without
 ``max_retries`` is reported one ``polling_period_seconds`` after it is observed.
+Outside a task group, the operator still reports the attempt it watches, so a standalone task with
+``max_retries`` unset or ``0`` reports a failed first attempt even if Databricks then retries it.
 
 
 Durable execution
