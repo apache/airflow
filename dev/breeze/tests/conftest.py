@@ -41,7 +41,7 @@ def pytest_collection_modifyitems(config, items):
     Automatically skip integration tests unless explicitly requested via -m flag.
 
     This allows running `pytest` without any flags to run only unit tests,
-    while `pytest -m integration` will run integration tests.
+    while `pytest -m integration_tests` will run integration tests.
     """
     # Check if user explicitly requested integration tests via -m
     markexpr = config.getoption("-m", default="")
@@ -50,11 +50,11 @@ def pytest_collection_modifyitems(config, items):
         return
 
     skip_integration = pytest.mark.skip(
-        reason="Did not run. This is tntegration test. Please run with: pytest -m integration_tests"
+        reason="Did not run. This is an integration test. Please run with: pytest -m integration_tests"
     )
 
     for item in items:
-        if "integration" in item.keywords:
+        if "integration_tests" in item.keywords:
             item.add_marker(skip_integration)
 
 
@@ -73,6 +73,12 @@ def clear_clearable_cache():
 def unset_github_repository(monkeypatch):
     # `--github-repository` reads this variable, which is a fork's name when CI runs in a fork.
     monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def unrestricted_docker(monkeypatch):
+    # A sandboxed agent session points DOCKER_HOST at a container gateway, which breeze detects.
+    monkeypatch.setenv("BREEZE_RESTRICTED_DOCKER", "false")
 
 
 @pytest.fixture

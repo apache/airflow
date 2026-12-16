@@ -165,6 +165,8 @@ code import Airflow components correctly in Airflow 3. The older paths are depre
      - ``airflow.sdk.TaskGroup``
    * - ``airflow.utils.context.Context``
      - ``airflow.sdk.Context``
+   * - ``airflow.utils.trigger_rule.TriggerRule``
+     - ``airflow.sdk.TriggerRule``
    * - ``airflow.datasets.Dataset``
      - ``airflow.sdk.Asset``
    * - ``airflow.datasets.DatasetAlias``

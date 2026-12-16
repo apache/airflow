@@ -22,12 +22,14 @@ import { afterEach, beforeAll, describe, it, expect, vi } from "vitest";
 
 import { brokenDag, dagsListHandler, defaultDags, drainingDag } from "src/mocks/handlers/dags";
 import { server } from "src/mocks/server";
-import { AppWrapper, preloadAppRoutes } from "src/utils/AppWrapper";
+import { AppWrapper } from "src/utils/AppWrapper";
+import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
 beforeAll(() => preloadAppRoutes(["/dags"]));
 
 const mockConfig: Record<string, unknown> = {
   auto_refresh_interval: 3,
+  default_match_anywhere: false,
   default_wrap: false,
   enable_swagger_ui: true,
   hide_paused_dags_by_default: true,
@@ -63,10 +65,13 @@ describe("Paused filter with hide_paused_dags_by_default enabled", () => {
     mockConfig.multi_team = false;
   });
 
-  it("defaults to showing only active dags", async () => {
+  it("defaults to showing only active dags", async ({ task }) => {
     render(<AppWrapper initialEntries={["/dags"]} />);
 
-    await waitFor(() => expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument());
+    // The file's first render of the whole app can take over waitFor's default second on CI.
+    await waitFor(() => expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument(), {
+      timeout: task.timeout,
+    });
     await screen.findByTestId("paused-pill");
 
     await waitFor(() => {

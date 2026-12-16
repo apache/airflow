@@ -50,7 +50,6 @@ from airflow._shared.state import TaskScope
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.common.dagbag import DagBagDep, get_latest_version_of_dag
 from airflow.api_fastapi.common.db.common import AsyncSessionDep, SessionDep
-from airflow.api_fastapi.common.db.dags import eager_load_teams
 from airflow.api_fastapi.common.types import UtcDateTime
 from airflow.api_fastapi.compat import HTTP_422_UNPROCESSABLE_CONTENT
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
@@ -89,6 +88,7 @@ from airflow.api_fastapi.execution_api.security import (
     require_auth,
     skip_auto_ti_attempt_live,
 )
+from airflow.api_fastapi.execution_api.services.dag_runs import get_dag_run_for_context
 from airflow.api_fastapi.execution_api.services.task_instances import (
     client_supports_arg_bindings,
     get_arg_bindings,
@@ -98,7 +98,7 @@ from airflow.api_fastapi.execution_api.services.task_instances import (
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
 from airflow.configuration import conf
 from airflow.exceptions import InvalidPartitionKeyError, TaskNotFound
-from airflow.models.asset import AssetActive, AssetEvent
+from airflow.models.asset import AssetActive
 from airflow.models.base import ID_LEN
 from airflow.models.dag import DagModel
 from airflow.models.dagbag import DBDagBag
@@ -319,20 +319,7 @@ def ti_run(
             else ()
         )
 
-        dr = (
-            session.scalars(
-                select(DR)
-                .filter_by(dag_id=ti.dag_id, run_id=ti.run_id)
-                .options(
-                    joinedload(DR.consumed_asset_events).selectinload(AssetEvent.asset),
-                    joinedload(DR.consumed_asset_events).selectinload(AssetEvent.source_aliases),
-                    *eager_load_teams(DR.dag_model),
-                    *dag_tag_options,
-                )
-            )
-            .unique()
-            .one_or_none()
-        )
+        dr = get_dag_run_for_context(ti.dag_id, ti.run_id, *dag_tag_options, session=session)
 
         if not dr:
             log.error("DagRun not found", dag_id=ti.dag_id, run_id=ti.run_id)
@@ -569,6 +556,7 @@ def ti_update_state(
             DR.logical_date,
             DagModel.owners,
             TI.working_set,
+            TI.queue,
         )
         .select_from(TI)
         .join(DR, and_(TI.dag_id == DR.dag_id, TI.run_id == DR.run_id))
@@ -577,7 +565,7 @@ def ti_update_state(
         .with_for_update(of=TI)
         .execution_options(include_all_attempts=True)
     )
-    # A 12-column select exceeds SQLAlchemy's typed ``select()`` overloads, so the row is untyped.
+    # A 13-column select exceeds SQLAlchemy's typed ``select()`` overloads, so the row is untyped.
     previous_state: str | None
     try_number: int
     max_tries: int
@@ -590,6 +578,7 @@ def ti_update_state(
     logical_date: datetime | None
     owners: str | None
     working_set: bool | None
+    ti_queue: str | None
     try:
         (
             previous_state,
@@ -604,6 +593,7 @@ def ti_update_state(
             logical_date,
             owners,
             working_set,
+            ti_queue,
         ) = tuple(session.execute(old).one())
         log.debug(
             "Retrieved current task instance state",
@@ -705,6 +695,7 @@ def ti_update_state(
             query=query,
             dag_id=dag_id,
             dag_bag=dag_bag,
+            ti_queue=ti_queue,
         )
     except DataError:
         # Let DataErrorHandler return a 422 instead of silently marking the TI FAILED below.
@@ -926,6 +917,7 @@ def _create_ti_state_update_query_and_update_state(
     session: SessionDep,
     dag_bag: DagBagDep,
     dag_id: str,
+    ti_queue: str | None,
 ) -> tuple[Update, TaskInstanceState, Sequence[Callable[[], None]]]:
     asset_callbacks: Sequence[Callable[[], None]] = ()
     if isinstance(ti_patch_payload, (TITerminalStatePayload, TIRetryStatePayload, TISuccessStatePayload)):
@@ -973,21 +965,22 @@ def _create_ti_state_update_query_and_update_state(
         if ti_patch_payload.trigger_timeout is not None:
             timeout = timezone.utcnow() + ti_patch_payload.trigger_timeout
 
-        trigger_kwargs = ti_patch_payload.trigger_kwargs
-        if not isinstance(trigger_kwargs, str):
-            # If it's passed as a string, assume the client encrypted it, otherwise assume it doesn't need to
-            # be. Just JSON serialize it
-            trigger_kwargs = json.dumps(trigger_kwargs)
+        # Older Task SDKs send the Dag file's queue, which a cluster policy may have overridden, so
+        # that one is swapped for the task instance's queue. Any other queue the worker chose is kept.
+        trigger_queue = ti_patch_payload.queue
+        if trigger_queue is not None and ti_queue not in (None, trigger_queue):
+            task = get_task(dag_bag, session.get(TI, task_instance_id), session=session)
+            if task is not None and task.queue == trigger_queue:
+                trigger_queue = ti_queue
 
-        trigger_row = Trigger(
+        trigger_row = Trigger.from_serialized_kwargs(
             classpath=ti_patch_payload.classpath,
-            kwargs={},
-            queue=ti_patch_payload.queue,
+            serialized_kwargs=ti_patch_payload.trigger_kwargs,
+            queue=trigger_queue,
             team_name=get_team_name_for_ti(task_instance_id, session),
             dag_id=dag_id,
-            owner_ref={"ti_id": str(task_instance_id)},
+            used_by_ref={"ti_id": str(task_instance_id)},
         )
-        trigger_row.encrypted_kwargs = trigger_kwargs
         session.add(trigger_row)
         session.flush()
 
