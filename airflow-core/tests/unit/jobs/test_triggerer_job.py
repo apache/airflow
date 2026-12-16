@@ -160,7 +160,7 @@ from airflow.triggers.base import (
     TaskSuccessEvent,
     TriggerEvent,
 )
-from airflow.triggers.callback import CallbackTrigger
+from airflow.triggers.callback import PAYLOAD_BODY_KEY, PAYLOAD_STATUS_KEY, CallbackTrigger
 from airflow.triggers.shared_stream import SharedStreamProducer
 from airflow.triggers.testing import FailureTrigger, SuccessTrigger
 from airflow.utils.log.trigger_log import get_trigger_log_dir, get_trigger_log_relative_path
@@ -2403,6 +2403,8 @@ def test_trigger_logger_fd_closed_when_removed(session):
             # flaky on slow/loaded runners where the trigger has not fired yet within the window.
             for _ in range(300):
                 trigger_runner_supervisor._service_subprocess(0.1)
+                # The log stays open until the trigger's event is stored.
+                trigger_runner_supervisor.handle_events()
                 if mock_file.close.called:
                     break
         finally:
@@ -5658,6 +5660,56 @@ def test_failed_callback_trigger_fails_its_callback_unless_another_triggerer_too
     session.expire_all()
     callback = session.get(Callback, callback.id)
     assert (callback.state, callback.output) == expected
+
+
+@pytest.mark.parametrize(
+    ("result", "reason"),
+    [
+        pytest.param(
+            {("KR", 2025): 100},
+            "The callback's result cannot be stored: TypeError: keys must be str, int, float, bool or None, "
+            "not tuple",
+            id="json-cannot-write",
+        ),
+        pytest.param(
+            "order-2\x00",
+            "The database refused the trigger event: DataError: PostgreSQL text fields cannot contain NUL "
+            "(0x00) bytes",
+            id="database-refuses",
+            marks=pytest.mark.backend("postgres"),
+        ),
+    ],
+)
+def test_a_callback_whose_result_cannot_be_stored_fails_with_the_reason_in_its_log(
+    session, jobless_supervisor, tmp_path, result, reason
+):
+    callback = TriggererCallback(callback_def=AsyncCallback("classpath.callback"))
+    callback.queue(session=session)
+    session.add(callback)
+    session.commit()
+    callback_id, trigger_id = callback.id, callback.trigger_id
+    event = TriggerEvent({PAYLOAD_STATUS_KEY: CallbackState.SUCCESS, PAYLOAD_BODY_KEY: result})
+
+    with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+        jobless_supervisor.logger_cache[trigger_id] = TriggerLoggingFactory(log_path="callback.log")
+        # A callback's trigger finishes right after its last event, so both arrive together.
+        jobless_supervisor._handle_request(
+            messages.TriggerStateChanges(
+                events=[TriggerEventEntry(trigger_id, event, None)], finished=[trigger_id]
+            ),
+            log=MagicMock(spec=FilteringBoundLogger),
+            req_id=0,
+        )
+        jobless_supervisor.handle_events()
+        jobless_supervisor.handle_failed_triggers()
+        jobless_supervisor._log_upload_executor.shutdown(wait=True)
+
+    session.expire_all()
+    callback = session.get(Callback, callback_id)
+    assert (callback.state, callback.output, callback.trigger) == (CallbackState.FAILED, reason, None)
+    [line] = (tmp_path / "callback.log").read_text().splitlines()
+    assert json.loads(line).items() >= {"level": "error", "reason": reason}.items()
+    assert jobless_supervisor.logger_cache == {}
 
 
 class CustomTrigger(BaseTrigger):

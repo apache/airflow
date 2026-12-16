@@ -299,6 +299,7 @@ class TriggererCallback(Callback):
         super().queue(session=session)
 
     def handle_event(self, event: TriggerEvent, session: Session):
+        from airflow.models.trigger import UnstorableTriggerEventError
         from airflow.triggers.callback import PAYLOAD_BODY_KEY, PAYLOAD_STATUS_KEY
 
         if (status := event.payload.get(PAYLOAD_STATUS_KEY)) and status in (ACTIVE_STATES | TERMINAL_STATES):
@@ -315,10 +316,10 @@ class TriggererCallback(Callback):
                         output = json.dumps(output, default=str)
                     except (TypeError, ValueError) as e:
                         # default= is not applied to dict keys, such as the tuple keys to_dict() returns after
-                        # a pandas groupby on several columns. Fail the callback with the reason, as when
-                        # msgpack can't send its result.
-                        status = self.state = CallbackState.FAILED
-                        output = f"The callback's result cannot be stored: {type(e).__name__}: {e}"
+                        # a pandas groupby on several columns. The triggerer then fails the callback.
+                        raise UnstorableTriggerEventError(
+                            f"The callback's result cannot be stored: {type(e).__name__}: {e}"
+                        ) from e
                 self.output = output
                 stats.incr(**self.get_metric_info(status, self.output, team_name=team_name))
 
