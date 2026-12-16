@@ -138,4 +138,5 @@ Operator guides
     Detect schema drift <llm_schema_compare>
     Batch processing <llm_batch>
     Agents with tools <agent>
+    Deferrable A2A execution <a2a>
     Call one MCP tool <mcp>
