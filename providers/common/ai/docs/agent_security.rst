@@ -119,7 +119,7 @@ No single layer is sufficient on its own. They work together.
        from a server you do not control can try to instruct it. ``timeout`` is not a limit on
        the whole request: a server that keeps sending slowly can take longer. A header value the
        server echoes back is masked only when Airflow's secrets masker treats the header name
-       as sensitive, which depends on the Airflow version; keep credentials in the connection.
+       as sensitive; keep credentials in the connection.
        See :ref:`howto/toolset:http:headers`.
    * - **HookToolset: explicit allow-list**
      - Only methods listed in ``allowed_methods`` are exposed as tools.

@@ -152,11 +152,8 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
     :param headers: Extra request headers, set by the Dag author. They are not part of the tool
         schema. If the server echoes a request header back in a response, a value whose header
         name Airflow's secrets masker treats as sensitive is masked as ``***`` before the model
-        sees it. Whether a hyphenated name such as ``X-API-Key`` counts depends on the Airflow
-        version: Airflow 3.3 and later treat ``-`` as ``_`` and match it, while earlier versions,
-        including 2.11, compare the lowercased name as written and do not. ``Authorization`` and
-        ``X-Auth-Token`` match on every version. The tests for this run on Airflow 3.1 and later.
-        A value under any other name, a value shorter than the masker's minimum length, and the
+        sees it. Hyphens in the name are registered as ``_``, so ``X-API-Key`` counts on every
+        supported Airflow version. A value under any other name, a value shorter than the masker's minimum length, and the
         base64 form of Basic auth are not masked. Keep a secret in the connection (its password
         or a sensitive extra) rather
         than in ``headers``.
@@ -261,8 +258,9 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
             # Register the whole dict, not each value: the masker then registers only the values whose
             # header name it treats as sensitive, so ``Accept: application/json`` is not turned into
             # ``***`` in every response. Done here and not in __init__, which runs when the Dag is
-            # parsed, in a process that is not the worker.
-            mask_secret(self._headers)
+            # parsed, in a process that is not the worker. Hyphens become ``_`` because Airflow before
+            # 3.3 matches the lowercased name as written, and ``x_api_key`` contains ``api_key``.
+            mask_secret({name.replace("-", "_"): value for name, value in self._headers.items()})
         # Nothing the model sent reaches extra_options, headers or request kwargs: only
         # ``params`` is model-derived. check_response is off so the status is judged here, and
         # redirects are off (this wins over the connection's extra) so custom headers stay on-origin.
