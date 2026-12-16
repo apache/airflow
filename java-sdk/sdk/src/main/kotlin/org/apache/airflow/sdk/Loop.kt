@@ -137,7 +137,7 @@ internal fun readLoop(
   client: Client,
   gate: Boolean,
 ): Lazy<Loop<Any?>>? {
-  val loop = loopContextOf(request) ?: return null
+  val loop = readLoopContext(request) ?: return null
   val ti = request.ti
 
   fun read(previousIteration: Boolean): Any? =
@@ -167,7 +167,7 @@ internal fun readLoop(
 private val LOOP_CONTEXT_MAPPER = ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
 
 /** The loop iteration that [request] runs in, from `ti_context.loop`, or `null` for a task outside a loop. */
-internal fun loopContextOf(request: StartupDetails): LoopContext? =
+internal fun readLoopContext(request: StartupDetails): LoopContext? =
   when (val raw = request.tiContext?.loop) {
     null -> null
     is LoopContext -> raw

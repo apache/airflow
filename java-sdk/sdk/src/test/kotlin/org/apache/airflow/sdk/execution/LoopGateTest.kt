@@ -68,6 +68,13 @@ class NulReason : UntilTask {
   ) = LoopDecision(true, "a\u0000b")
 }
 
+class LoneSurrogateReason : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ) = LoopDecision(true, "a\uD800b")
+}
+
 class LoopGateTest {
   /** A loop whose gate is [gate], or a counting one when [gate] is null, and the gate's task ID. */
   private fun bundle(gate: Class<out UntilTask>?): Pair<Bundle, String> {
@@ -146,6 +153,7 @@ class LoopGateTest {
         Triple(ContinueWithReason::class.java, 3, decision(false, "error 0.5")),
         Triple(StopWithReason::class.java, null, null),
         Triple(NulReason::class.java, 1, null),
+        Triple(LoneSurrogateReason::class.java, 1, null),
       )
     for ((gate, index, sent) in cases) {
       val result = run(gate, index, shouldRetry = true)

@@ -82,7 +82,7 @@ class LoopRef internal constructor(
   ): TaskRef<Void> {
     check(!dag.registered) { "Loop '$id' of Dag '${dag.id}' is already registered; declare its gate before then" }
     check(this.gate == null) { "Loop '$id' of Dag '${dag.id}' already has gate '${this.gate?.id}'; call until once" }
-    val def = TaskDef(dag.uniqueTaskId(qualify(taskId)), gate)
+    val def = TaskDef(dag.findUniqueTaskId(qualify(taskId)), gate)
     addGate(def)
     hasUntil = true
     return TaskRef(def)
@@ -98,6 +98,15 @@ class LoopRef internal constructor(
     check(gate == null) { "Loop '$id' of Dag '${dag.id}' already has gate '${gate?.id}'; declare one" }
     def.loopGate = this
     gate = def
+  }
+
+  /** Takes back the counting gate that registration added, [def]. */
+  internal fun removeGate(def: TaskDef) {
+    dag.tasks.remove(def.id)
+    taskIds -= def.id
+    def.owner = null
+    def.loopGate = null
+    gate = null
   }
 
   override fun before(vararg next: Deps.Flow): LoopRef {
@@ -118,7 +127,7 @@ internal const val FIXED_COUNT_GATE_ID = "__loop_gate"
  * [fullId], or a numbered form of it when a task already has it, as Python's
  * `get_unique_task_id` numbers it: `check`, then `check__1`, `check__2`.
  */
-internal fun DagDef.uniqueTaskId(fullId: String): String {
+internal fun DagDef.findUniqueTaskId(fullId: String): String {
   if (fullId !in tasks) return fullId
   val prefix = fullId.replace(NUMBERED_SUFFIX, "")
   val highest =
@@ -147,16 +156,49 @@ internal fun TaskGroupRef?.enclosingLoop(): LoopRef? {
  * and orders it before the gate, and makes the gate the loop's only way out, so
  * a task outside the loop that reads a body task waits for the last iteration.
  *
- * @throws IllegalArgumentException for a loop that Airflow cannot run.
+ * @return A function that puts the Dag back as it was, for when a later
+ *    registration check rejects it.
+ * @throws IllegalArgumentException for a loop that Airflow cannot run, with
+ *    the Dag left as it was.
  */
-internal fun settleLoops(dag: DagDef) {
+internal fun settleLoops(dag: DagDef): () -> Unit {
   checkLoopReads(dag)
   val loops =
     dag.groups.values
       .filterIsInstance<LoopRef>()
       .filter { it.terminal == null }
-  for (loop in loops) {
-    if (loop.gate == null) loop.addGate(TaskDef(dag.uniqueTaskId(loop.qualify(FIXED_COUNT_GATE_ID)), FixedCountGate::class.java))
+  if (loops.isEmpty()) return {}
+  val upstreams = dag.tasks.values.associateWith { it.upstreams.toList() }
+  val labels = dag.tasks.values.associateWith { it.upstreamLabels.toMap() }
+  val gateless = loops.filter { it.gate == null }
+  val undo = {
+    for (loop in loops) loop.terminal = null
+    for (loop in gateless) loop.gate?.let(loop::removeGate)
+    for ((task, before) in upstreams) {
+      task.upstreams.clear()
+      task.upstreams += before
+    }
+    for ((task, before) in labels) {
+      task.upstreamLabels.clear()
+      task.upstreamLabels += before
+    }
+  }
+  try {
+    settle(dag, loops, gateless)
+  } catch (e: IllegalArgumentException) {
+    undo()
+    throw e
+  }
+  return undo
+}
+
+private fun settle(
+  dag: DagDef,
+  loops: List<LoopRef>,
+  gateless: List<LoopRef>,
+) {
+  for (loop in gateless) {
+    loop.addGate(TaskDef(dag.findUniqueTaskId(loop.qualify(FIXED_COUNT_GATE_ID)), FixedCountGate::class.java))
   }
   val expansion = dag.expandGroupEdges()
   for (loop in loops) {

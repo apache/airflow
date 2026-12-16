@@ -60,6 +60,7 @@ import javax.lang.model.element.Modifier
 import javax.lang.model.element.TypeElement
 import javax.lang.model.element.VariableElement
 import javax.lang.model.type.DeclaredType
+import javax.lang.model.type.PrimitiveType
 import javax.lang.model.type.TypeKind
 import javax.lang.model.type.TypeMirror
 import javax.lang.model.type.WildcardType
@@ -358,7 +359,9 @@ class AirflowProcessor : AbstractProcessor() {
             "{@code staging().stage(rows)} and {@code extract().before(staging())}.\n",
           ClassName.get(el),
         )
-    addScope(view, scope, builderName, depsName)
+    val loopResults =
+      scope.allTasks().filter { it.kind == TaskKind.TASK && it.inLoop }.mapNotNull { boxResult(it.method.returnType) }
+    addScope(view, scope, builderName, depsName, loopResults)
     return view.build()
   }
 
@@ -368,9 +371,10 @@ class AirflowProcessor : AbstractProcessor() {
     scope: Scope,
     builderName: ClassName,
     viewName: ClassName,
+    loopResults: List<TypeMirror>,
     inGroup: Boolean = false,
   ) {
-    scope.tasks.forEach { decl -> viewMethods(decl, builderName, inGroup).forEach(view::addMethod) }
+    scope.tasks.forEach { decl -> viewMethods(decl, builderName, inGroup, loopResults).forEach(view::addMethod) }
     for (group in scope.groups) {
       val nested = viewName.nestedClass(group.element.simpleName.toString())
       view.addMethod(
@@ -397,7 +401,7 @@ class AirflowProcessor : AbstractProcessor() {
               .addStatement($$"return $S", group.fullId)
               .build(),
           )
-      addScope(groupView, group.scope, builderName, nested, inGroup = true)
+      addScope(groupView, group.scope, builderName, nested, loopResults, inGroup = true)
       view.addType(groupView.build())
     }
   }
@@ -405,20 +409,26 @@ class AirflowProcessor : AbstractProcessor() {
   /**
    * One task's methods on the wiring view: injected arguments stripped, inputs lifted to [Arg]. A task
    * with an [XComSequence] parameter gets a second method, which takes a loop body task's
-   * [LoopTaskRef] there, so javac checks whichever reading the wiring declares.
+   * [LoopTaskRef] there, so javac checks whichever reading the wiring declares. The second method is
+   * generated only for a parameter that some loop body task of the Dag, returning one of
+   * [loopResults], can feed, so the pair does not multiply where no loop task could be read.
    */
   private fun viewMethods(
     decl: TaskDeclaration,
     builderName: ClassName,
     inGroup: Boolean,
+    loopResults: List<TypeMirror>,
   ): List<MethodSpec> {
-    val sequences = decl.dataParams.filter { with(processingEnv) { isSequence(it.type) } }
+    val sequences =
+      decl.dataParams.filter { param ->
+        with(processingEnv) { isSequence(param.type) } && loopResults.any { canFeedSequence(it, param.type) }
+      }
     val asArgs = viewMethod(decl, builderName, inGroup) { inType(it.type) }
     if (sequences.isEmpty()) return listOf(asArgs)
     val asLoopRefs =
       viewMethod(decl, builderName, inGroup) { param ->
         if (param in sequences) {
-          ParameterizedTypeName.get(LOOP_TASK_REF_TYPE, sequenceElement(param.type))
+          ParameterizedTypeName.get(LOOP_TASK_REF_TYPE, WildcardTypeName.subtypeOf(getSequenceElement(param.type)))
         } else {
           inType(param.type)
         }
@@ -535,21 +545,40 @@ class AirflowProcessor : AbstractProcessor() {
     // Registration checks a Loop<T> against what the loop's terminal task returns.
     if (decl.inLoop && decl.kind != TaskKind.TRIGGER) {
       val loopParam = decl.method.parameters.firstOrNull { with(processingEnv) { isLoop(it.asType()) } }
-      val loopValue = loopParam?.let { loopValueType(it.asType()) }?.let { CodeBlock.of($$"$T.class", rawName(it)) } ?: CodeBlock.of("null")
+      val loopValue =
+        loopParam?.let { getLoopValueType(it.asType()) }?.let { CodeBlock.of($$"$T.class", getRawTypeName(it)) } ?: CodeBlock.of("null")
       code =
         CodeBlock.of(
           $$"$T.loopTypes($L, $T.class, $L)",
           REFS_TYPE,
           code,
-          rawName(decl.method.returnType),
+          getRawTypeName(decl.method.returnType),
           loopValue,
         )
     }
     return code
   }
 
+  /** [type], boxed, or null for `void`, whose task has no result to read. */
+  private fun boxResult(type: TypeMirror): TypeMirror? =
+    when {
+      type.kind == TypeKind.VOID -> null
+      type.kind.isPrimitive -> processingEnv.typeUtils.boxedClass(type as PrimitiveType).asType()
+      else -> type
+    }
+
+  /** Whether a loop task returning [result] can feed [sequence], an `XComSequence<E>` parameter. */
+  private fun canFeedSequence(
+    result: TypeMirror,
+    sequence: TypeMirror,
+  ): Boolean {
+    val element = (sequence as? DeclaredType)?.typeArguments?.singleOrNull() ?: return true
+    if (element.kind == TypeKind.WILDCARD) return true
+    return processingEnv.typeUtils.isAssignable(result, element)
+  }
+
   /** The class of [type] without its type arguments, boxed, as a `.class` literal names it. */
-  private fun rawName(type: TypeMirror): TypeName =
+  private fun getRawTypeName(type: TypeMirror): TypeName =
     if (type.kind == TypeKind.VOID) VOID_TYPE else TypeName.get(processingEnv.typeUtils.erasure(type)).boxIfPossible()
 
   /**
@@ -1050,7 +1079,7 @@ class AirflowProcessor : AbstractProcessor() {
       }
 
     inner.parameters.firstOrNull { with(processingEnv) { isLoop(it.asType()) } }?.let { param ->
-      val value = loopValueType(param.asType())
+      val value = getLoopValueType(param.asType())
       val target =
         when (value) {
           null -> CodeBlock.of($$"$T.class", TypeName.OBJECT)
@@ -1376,11 +1405,11 @@ private fun ProcessingEnvironment.isErasure(
     typeUtils.isSameType(typeUtils.erasure(t), typeUtils.erasure(elementUtils.getTypeElement(c.canonicalName()).asType()))
 
 /** The `T` of a `Loop<T>`, or null for a raw `Loop` or `Loop<?>`. */
-private fun loopValueType(t: TypeMirror): TypeMirror? =
+private fun getLoopValueType(t: TypeMirror): TypeMirror? =
   (t as? DeclaredType)?.typeArguments?.singleOrNull()?.takeIf { it.kind != TypeKind.WILDCARD }
 
 /** The `E` of an `XComSequence<E>`, as the type a [LoopTaskRef] carries; `Object` for a raw one. */
-private fun sequenceElement(t: TypeMirror): TypeName =
+private fun getSequenceElement(t: TypeMirror): TypeName =
   (t as? DeclaredType)?.typeArguments?.singleOrNull()?.let { TypeName.get(it).boxIfPossible() } ?: TypeName.OBJECT
 
 private const val DAG_ANNOTATION = "org.apache.airflow.sdk.Airflow.Dag"

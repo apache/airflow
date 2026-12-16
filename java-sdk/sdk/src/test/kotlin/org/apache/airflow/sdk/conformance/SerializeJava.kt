@@ -166,7 +166,6 @@ class ConformanceCondition : ConditionTask {
   ) = true
 }
 
-// Never run, only serialized, so any task class will do.
 class ConformanceUntil : UntilTask {
   override fun check(
     context: Context,
@@ -174,6 +173,7 @@ class ConformanceUntil : UntilTask {
   ) = LoopDecision(true)
 }
 
+// Never run, only serialized, so any task class will do.
 class ConformanceSwitch : SwitchTask {
   override fun choose(
     context: Context,

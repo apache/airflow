@@ -192,8 +192,8 @@ object Refs {
         .get()!!
         .dag.groups
         .getValue(groupId) as LoopRef
-    if (loop.gate !== def) {
-      loop.markGate(def)
+    if (loop.gate !== ref.def) {
+      loop.markGate(ref.def)
       loop.hasUntil = true
     }
     return ref

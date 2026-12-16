@@ -37,8 +37,8 @@ import org.apache.airflow.sdk.execution.comm.RetryTask
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TaskState
-import org.apache.airflow.sdk.loopContextOf
 import org.apache.airflow.sdk.readLoop
+import org.apache.airflow.sdk.readLoopContext
 import java.lang.reflect.InvocationTargetException
 import java.time.OffsetDateTime
 
@@ -114,7 +114,7 @@ private fun runLoopGate(
   context: Context,
   client: Client,
 ): Any {
-  val loop = loopContextOf(request)
+  val loop = readLoopContext(request)
   if (loop == null) {
     TaskRunner.logger.error(
       "Task is the gate of a task loop, but Airflow ran it with no loop context; the Dag version it ran " +

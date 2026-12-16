@@ -232,6 +232,50 @@ class LoopTest {
   }
 
   @Test
+  fun `a gate wired again returns the handle it was first wired as`() {
+    val dag = DagDef("etl")
+    val handles = mutableListOf<TaskRef<Void>>()
+    Refs.record(dag, emptyList(), listOf("body"), mapOf("body" to 2)) {
+      Refs.call<Any>("body", TaskDef("body.check", NoopTask::class.java), emptyList())
+      repeat(2) { handles += Refs.gate("body", TaskDef("body.done", LoopUntil::class.java), emptyList()) }
+    }
+    Assertions.assertSame(handles[0], handles[1])
+    val loop = group(serialized(dag), "body")["loop"] as Map<*, *>
+    Assertions.assertEquals("body.done", loop["gate_task_id"])
+  }
+
+  @Test
+  fun `a registration that fails leaves the loop to be settled again`() {
+    val dag = DagDef("etl")
+    val body = dag.loop("body", 2)
+    val a = body.task<Void>("a", NoopTask::class.java)
+    val taken = Bundle().register(DagDef("etl"))
+    assertThrows<IllegalArgumentException> { taken.register(dag) }
+    Assertions.assertEquals(setOf("body.a"), dag.tasks.keys)
+    a.before(body.task<Void>("b", NoopTask::class.java))
+    val loop = group(serialized(dag), "body")["loop"] as Map<*, *>
+    Assertions.assertEquals("body.b", loop["terminal_task_id"])
+    Assertions.assertEquals("body.__loop_gate", loop["gate_task_id"])
+  }
+
+  @Test
+  fun `a registered loop takes no more tasks`() {
+    val (dag, refine) = refineDag()
+    Bundle().register(dag)
+    Assertions.assertEquals(
+      "Loop 'refine' of Dag 'refine_dag' is already registered, so its body cannot change; add task 'refine.late' before then",
+      assertThrows<IllegalStateException> { refine.task<Void>("late", NoopTask::class.java) }.message,
+    )
+  }
+
+  @Test
+  fun `a loop in a task group is named under the group`() {
+    val loop = DagDef("etl").taskGroup("outer").loop("inner", 3)
+    Assertions.assertEquals("outer.inner", loop.id)
+    Assertions.assertEquals(3, loop.maxIterations)
+  }
+
+  @Test
   fun `a loop rejects a bound below one, a loop inside it and a second gate`() {
     val dag = DagDef("etl")
     Assertions.assertEquals(
@@ -410,6 +454,13 @@ class LoopTest {
             val a = dag.task<Any>("a", NoopTask::class.java)
             val report = Refs.readsSequences(TaskDef("report", NoopTask::class.java), listOf("history"))
             Refs.record(dag, emptyList(), emptyList()) { Refs.call<Unit>("", report, listOf("history"), a) }
+          },
+        "Task 'body.b' of Dag 'etl' reads task 'body.a' in the same loop 'body', so parameter 'value' takes one " +
+          "iteration's result, not an XComSequence" to
+          wired { dag ->
+            val a = dag.loop("body", 2).task<Any>("a", NoopTask::class.java)
+            val b = Refs.readsSequences(TaskDef("body.b", NoopTask::class.java), listOf("value"))
+            Refs.record(dag, emptyList(), emptyList()) { Refs.call<Unit>("body", b, listOf("value"), a) }
           },
         "Task 'body.b' of Dag 'etl' declares Loop<String>, but the terminal task 'body.b' of loop 'body' returns Double" to
           wired { dag ->

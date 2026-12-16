@@ -92,12 +92,57 @@ class LoopProcessorTest {
     val deps = assertThat(compilation).generatedSourceFile("org.apache.airflow.example.RefineEstimateDeps")
     deps.contentsAsUtf8String().contains("default LoopTaskRef<RefineEstimate.Metrics> evaluate(Arg<? extends Double> estimate)")
     deps.contentsAsUtf8String().contains("default TaskRef<Void> accurateEnough(Arg<? extends RefineEstimate.Metrics> result)")
-    deps.contentsAsUtf8String().contains("default TaskRef<Void> report(LoopTaskRef<RefineEstimate.Metrics> history)")
+    deps.contentsAsUtf8String().contains("default TaskRef<Void> report(LoopTaskRef<? extends RefineEstimate.Metrics> history)")
     deps.contentsAsUtf8String().contains("default TaskRef<Void> report(Arg<? extends XComSequence<RefineEstimate.Metrics>> history)")
     val builder = assertThat(compilation).generatedSourceFile("org.apache.airflow.example.RefineEstimateBuilder")
     builder.contentsAsUtf8String().contains("Map.ofEntries(Map.entry(\"refine\", 10), Map.entry(\"poll\", 3))")
     builder.contentsAsUtf8String().contains("implements UntilTask")
     builder.contentsAsUtf8String().contains("Loop<RefineEstimate.Metrics> airflowLoop = Loops.of(context, RefineEstimate.Metrics.class)")
+  }
+
+  @Test
+  @DisplayName("take a loop task's result as a sequence of any supertype, and offer that only where a loop task fits")
+  fun generateSequenceOverloads() {
+    val compilation =
+      compileLoop(
+        """
+        import java.util.List;
+        import org.apache.airflow.sdk.Arg;
+
+        @Airflow.Dag
+        public class RefineEstimate {
+          @Airflow.Loop(maxIterations = 3)
+          static class Collect {
+            @Airflow.Task
+            public List<String> names(Loop<List<String>> loop) { return List.of(); }
+          }
+
+          @Airflow.Task
+          public void everything(XComSequence<Object> all) {}
+
+          @Airflow.Task
+          public void counts(XComSequence<Integer> counts) {}
+
+          @Airflow.Deps
+          static class Wiring implements RefineEstimateDeps {
+            void depends() {
+              everything(collect().names());
+              counts(Arg.lit(null));
+            }
+          }
+        }
+        """,
+      )
+    assertThat(compilation).succeeded()
+    val deps =
+      assertThat(compilation).generatedSourceFile("org.apache.airflow.example.RefineEstimateDeps").contentsAsUtf8String()
+    deps.contains("default TaskRef<Void> everything(LoopTaskRef<?> all)")
+    deps.contains("default TaskRef<Void> counts(Arg<? extends XComSequence<Integer>> counts)")
+    deps.doesNotContain("counts(LoopTaskRef")
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.RefineEstimateBuilder")
+      .contentsAsUtf8String()
+      .contains("Loop<List<String>> airflowLoop = Loops.of(context, new TypeRef<List<String>>() {})")
   }
 
   @Test

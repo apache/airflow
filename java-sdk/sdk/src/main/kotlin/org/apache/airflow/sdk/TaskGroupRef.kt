@@ -212,6 +212,11 @@ open class TaskGroupRef internal constructor(
 
   /** Registers [def], whose ID already carries this group's prefix, as a task of this group. */
   internal fun adopt(def: TaskDef) {
+    enclosingLoop()?.let { loop ->
+      check(!dag.registered) {
+        "Loop '${loop.id}' of Dag '${dag.id}' is already registered, so its body cannot change; add task '${def.id}' before then"
+      }
+    }
     dag.addTask(def)
     taskIds += def.id
   }
