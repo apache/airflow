@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import datetime
+import re
 from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
@@ -41,7 +42,7 @@ from airflow.providers.http.exceptions import (
     RemoteAirflowApiUnavailableException,
     RemoteExternalTaskFailedError,
 )
-from airflow.providers.http.hooks.http import HttpHook
+from airflow.providers.http.hooks.http import HttpHook, _parse_retry_after
 
 if TYPE_CHECKING:
     from requests import PreparedRequest, Response
@@ -63,6 +64,11 @@ _DAG_RUN_STATES = frozenset(state.value for state in DagRunState)
 
 # Task id and map index of one remote task instance.
 _TaskInstanceKey = tuple[str, int]
+# The detail of the 404 an Airflow 3 list endpoint answers for a DAG that does not exist. The wording
+# changed between versions ("The DAG with dag_id: `x`", "Dag with id x", "The Dag with ID: `x`").
+_MISSING_DAG_DETAIL = re.compile(
+    r"\bdag with (?:dag_)?id:? `?(?P<dag_id>[^`]+?)`? was not found", re.IGNORECASE
+)
 
 
 def _retrying_adapter() -> HTTPAdapter:
@@ -82,6 +88,19 @@ def _retrying_adapter() -> HTTPAdapter:
             raise_on_status=False,
         )
     )
+
+
+def _request_timeout(value: Any) -> float | tuple[float, float]:
+    """
+    Return the ``timeout`` of the connection extra as requests takes it: seconds, or a (connect, read) pair.
+
+    JSON has no tuples, so a pair arrives as a list, and a number typed in a form can arrive as a string;
+    requests takes neither.
+    """
+    if isinstance(value, (list, tuple)):
+        connect, read = value
+        return float(connect), float(read)
+    return float(value)
 
 
 def _state_values(states: Iterable[str] | None) -> list[str]:
@@ -212,7 +231,7 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
         # The dates of the last poke, as in ExternalTaskSensor: listeners (OpenLineage) read this attribute.
         self.external_dates_filter: str | None = None
         self._access_token: str | None = None
-        self._request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS
+        self._request_timeout: float | tuple[float, float] = DEFAULT_REQUEST_TIMEOUT_SECONDS
 
     @property
     def _task_ids(self) -> list[str]:
@@ -263,13 +282,16 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
         A remote Airflow 3 answers 404 on these endpoints when the DAG does not exist, for example while it
         is not deployed yet; Airflow 2 returns an empty list. Both mean "no run yet", so the sensor keeps
         waiting, as ``ExternalTaskSensor`` does; ``check_existence=True`` fails right away instead.
+
+        Any other 404 fails the task: an unknown route (a wrong path prefix behind a proxy, or ``v2``
+        pointed at an Airflow 2 webserver) would otherwise look like a DAG that is not deployed yet.
         """
         response = self._get_remote_api_hook(method).run(
             endpoint,
             extra_options={"check_response": False, "timeout": self._request_timeout},
             **request,
         )
-        if response.status_code == 404:
+        if response.status_code == 404 and self._is_missing_dag_answer(response):
             self.log.warning(
                 "DAG %s was not found in the remote Airflow (%s); waiting for it to be deployed. "
                 "Set check_existence=True to fail instead.",
@@ -279,6 +301,19 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
             return None
         self._raise_for_remote_error(response)
         return response.json()
+
+    def _is_missing_dag_answer(self, response: Response) -> bool:
+        """Whether a 404 says that the external DAG does not exist, rather than that the route is unknown."""
+        if self.api_version != "v2":
+            return False
+        try:
+            detail = response.json().get("detail")
+        except (ValueError, AttributeError):
+            return False
+        if isinstance(detail, dict):
+            detail = detail.get("message")
+        match = _MISSING_DAG_DETAIL.search(detail) if isinstance(detail, str) else None
+        return match is not None and match.group("dag_id") == str(self.external_dag_id)
 
     def _fetch_access_token(self) -> str | None:
         """Exchange the connection login and password for an Airflow 3 API access token."""
@@ -309,8 +344,13 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
             f"{response.request.method} {response.url} returned {response.status_code}: {response.text[:500]}"
         )
         if response.status_code >= 500 or response.status_code in RETRYABLE_STATUS_CODES:
-            # Still failing after the retries of the adapter: fail this try, keep the task retries.
-            raise RemoteAirflowApiUnavailableException(message)
+            # Still failing after the retries of the adapter: fail this try, keep the task retries. The
+            # status and Retry-After let an HttpStatusRetryPolicy on the sensor decide on the retry.
+            raise RemoteAirflowApiUnavailableException(
+                message,
+                http_status_code=response.status_code,
+                retry_after=_parse_retry_after(response.headers.get("Retry-After")),
+            )
         # A wrong URL, filter or credentials give the same error on the next try: fail without retries.
         raise AirflowFailException(message)
 
@@ -432,12 +472,16 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
         """
         Read every page of a task instances list: the state of each task instance by task id and map index.
 
-        Keying on the task instance drops one seen on two pages. The Airflow 2 batch endpoint pages without
-        an ORDER BY, so if the remote updates rows between two requests, a row can show up twice and another
-        not at all. Then fewer task instances are read than the list counts, and ``None`` is returned: a
-        running map index could be the missing one, so the date must not count as done on this poke.
+        A task inside a loop (Airflow 3.4+) keeps a row for every pass, and passes share a map index. As
+        in core, only the latest pass of each task counts, so a superseded pass cannot hide the current one.
+
+        Rows are counted by their id (by task id and map index on Airflow 2, whose rows have no id), which
+        drops one seen on two pages. The Airflow 2 batch endpoint pages without an ORDER BY, so if the
+        remote updates rows between two requests, a row can show up twice and another not at all. Then
+        fewer rows are read than the list counts, and ``None`` is returned: a running map index could be
+        the missing one, so the date must not count as done on this poke.
         """
-        task_instances: dict[_TaskInstanceKey, str | None] = {}
+        rows: dict[Any, tuple[str, int, int, str | None]] = {}
         offset = total_entries = 0
         while True:
             body = self._list_under_dag(method, endpoint, **page_request(offset))
@@ -446,21 +490,30 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
             page = body["task_instances"]
             total_entries = body["total_entries"]
             for task_instance in page:
-                key = (task_instance["task_id"], task_instance.get("map_index", -1))
-                task_instances[key] = task_instance["state"]
+                task_id, map_index = task_instance["task_id"], task_instance.get("map_index", -1)
+                loop_pass = (task_instance.get("loop_iteration") or {}).get("iteration", -1)
+                row_id = task_instance.get("id") or (task_id, map_index)
+                rows[row_id] = (task_id, map_index, loop_pass, task_instance["state"])
             offset += len(page)
             if not page or offset >= total_entries:
                 break
-        if len(task_instances) != total_entries:
+        if len(rows) != total_entries:
             self.log.warning(
                 "Read %s distinct task instances from %s, but the remote counts %s: the list changed while "
                 "it was read. Checking again on the next poke.",
-                len(task_instances),
+                len(rows),
                 endpoint,
                 total_entries,
             )
             return None
-        return task_instances
+        latest_pass: dict[str, int] = {}
+        for task_id, _, loop_pass, _ in rows.values():
+            latest_pass[task_id] = max(loop_pass, latest_pass.get(task_id, loop_pass))
+        return {
+            (task_id, map_index): state
+            for task_id, map_index, loop_pass, state in rows.values()
+            if loop_pass == latest_pass[task_id]
+        }
 
     @staticmethod
     def _count_dates_with_any_task_in_states(
@@ -564,7 +617,7 @@ class RemoteExternalTaskSensor(BaseSensorOperator):
         )
 
         extra = HttpHook.get_connection(self.http_conn_id).extra_dejson
-        self._request_timeout = float(extra.get("timeout", DEFAULT_REQUEST_TIMEOUT_SECONDS))
+        self._request_timeout = _request_timeout(extra.get("timeout", DEFAULT_REQUEST_TIMEOUT_SECONDS))
 
         if self.api_version == "v2":
             # A fresh token on every poke: a sensor can wait longer than a token lives.

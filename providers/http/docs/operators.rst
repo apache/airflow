@@ -117,15 +117,20 @@ task group (``external_task_group_id``) is not supported yet, nor is deferrable 
 
 All map indexes of a mapped task must reach ``allowed_states``, except ``removed`` ones (left over when a
 mapped task is rerun with fewer items); one map index in ``failed_states`` or ``skipped_states`` is enough to
-fail or skip the sensor.
+fail or skip the sensor. For a task inside a loop (Airflow 3.4+), only its latest pass counts, as for
+``ExternalTaskSensor``.
 
-Requests to the remote Airflow time out after 60 seconds, or after ``timeout`` from the connection extra.
-Connection errors, read timeouts, 429 and 5xx answers are retried three times with a growing pause before the
-try fails; other errors (for example 403 when the user cannot read the DAG) fail the task without retries.
+Requests to the remote Airflow time out after 60 seconds, or after ``timeout`` from the connection extra
+(seconds, or a ``[connect, read]`` pair). Connection errors, read timeouts, 429 and 5xx answers are retried
+three times with a growing pause before the try fails, with the status and ``Retry-After`` of the last answer
+on the error for an ``HttpStatusRetryPolicy``; other errors (for example 403 when the user cannot read the
+DAG) fail the task without retries.
 
 Set ``check_existence=True`` if the DAG id may be mistyped: otherwise a DAG that does not exist in the remote
 Airflow (for example one that is not deployed yet) looks the same as a run that has not started yet, and the
-sensor waits until the timeout (with a warning in the log on every poke when the remote is Airflow 3).
+sensor waits until the timeout (with a warning in the log on every poke when the remote is Airflow 3). Any
+other 404, such as an unknown route behind a wrong path prefix or ``api_version="v2"`` pointed at an
+Airflow 2 webserver, fails the task.
 
 .. _howto/operator:HttpOperator:
 

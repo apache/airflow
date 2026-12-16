@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime
 import time
 from typing import TYPE_CHECKING, cast
@@ -93,6 +94,15 @@ def remote_connections(create_connection_without_db):
             extra='{"timeout": "5"}',
         )
     )
+    create_connection_without_db(
+        Connection(
+            conn_id="remote_with_timeout_pair",
+            conn_type="http",
+            host="remote-airflow",
+            port=8080,
+            extra='{"timeout": [5, 60]}',
+        )
+    )
 
 
 def make_sensor(**kwargs) -> RemoteExternalTaskSensor:
@@ -143,6 +153,30 @@ def task_instances(*instances: tuple[str, int, str | None]) -> dict:
             "task_instances": [
                 {"task_id": task_id, "map_index": map_index, "state": state}
                 for task_id, map_index, state in instances
+            ],
+            "total_entries": len(instances),
+        }
+    }
+
+
+def looped_task_instances(*instances: tuple[str, int, int, str | None]) -> dict:
+    """
+    Airflow 3.4 list response for tasks inside a loop: (task_id, map_index, loop pass, state) per row.
+
+    Every pass keeps its own row, with its own id, and passes share a map index.
+    """
+    return {
+        "json": {
+            "task_instances": [
+                {
+                    "id": f"ti-{row}",
+                    "task_id": task_id,
+                    "map_index": map_index,
+                    "state": state,
+                    "in_loop": True,
+                    "loop_iteration": {"loop_id": "loop", "iteration": loop_pass},
+                }
+                for row, (task_id, map_index, loop_pass, state) in enumerate(instances)
             ],
             "total_entries": len(instances),
         }
@@ -543,6 +577,108 @@ class TestRemoteExternalTaskSensorV2:
         warning.assert_called_once()
         assert "was not found in the remote Airflow" in warning.call_args.args[0]
 
+    @pytest.mark.parametrize(
+        "detail",
+        [
+            pytest.param("The DAG with dag_id: `remote_dag` was not found", id="airflow-3.0-dag-runs"),
+            pytest.param("DAG with dag_id: `remote_dag` was not found", id="airflow-3.0-task-instances"),
+            pytest.param("Dag with id remote_dag was not found", id="airflow-3.1"),
+            pytest.param("The Dag with ID: `remote_dag` was not found", id="airflow-3.4"),
+            pytest.param(
+                {"reason": "not_found", "message": "The Dag with ID: `remote_dag` was not found"},
+                id="detail-with-reason",
+            ),
+        ],
+    )
+    def test_every_missing_dag_wording_keeps_waiting(self, requests_mock, detail):
+        requests_mock.get(DAG_RUNS_V2, status_code=404, json={"detail": detail})
+
+        assert poke(make_sensor(api_version="v2")) is False
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            pytest.param({"json": {"error": "API route not found"}}, id="unknown-airflow-3-route"),
+            pytest.param({"text": "<html><h1>Not Found</h1></html>"}, id="airflow-2-webserver-html"),
+            pytest.param({"json": {"detail": "Not Found"}}, id="bare-fastapi-not-found"),
+            pytest.param(
+                {"json": {"detail": "The Dag with ID: `other_dag` was not found"}}, id="another-dag"
+            ),
+        ],
+    )
+    def test_404_that_is_not_a_missing_dag_fails_the_task(self, requests_mock, answer):
+        # A wrong path prefix behind a proxy, or v2 pointed at an Airflow 2 webserver, must not look like a
+        # DAG that is not deployed yet and wait until the timeout.
+        requests_mock.get(DAG_RUNS_V2, status_code=404, **answer)
+
+        with pytest.raises(AirflowFailException, match="404"):
+            poke(make_sensor(api_version="v2"))
+
+    @pytest.mark.parametrize(
+        ("rows", "kwargs", "expectation"),
+        [
+            pytest.param(
+                [("a", -1, 1, "failed"), ("a", -1, 2, "success")],
+                {"failed_states": ["failed"]},
+                contextlib.nullcontext(True),
+                id="earlier-pass-failed-latest-succeeded",
+            ),
+            pytest.param(
+                [("a", -1, 1, "success"), ("a", -1, 2, "failed")],
+                {"failed_states": ["failed"]},
+                pytest.raises(RemoteExternalTaskFailedError),
+                id="latest-pass-failed",
+            ),
+            pytest.param(
+                [("a", -1, 1, "success"), ("a", -1, 2, "running")],
+                {},
+                contextlib.nullcontext(False),
+                id="latest-pass-still-running",
+            ),
+            pytest.param(
+                [
+                    ("a", 0, 1, "success"),
+                    ("a", 1, 1, "success"),
+                    ("a", 0, 2, "success"),
+                    ("a", 1, 2, "running"),
+                ],
+                {},
+                contextlib.nullcontext(False),
+                id="mapped-in-loop-latest-pass-running",
+            ),
+            pytest.param(
+                [
+                    ("a", 0, 1, "failed"),
+                    ("a", 1, 1, "success"),
+                    ("a", 0, 2, "success"),
+                    ("a", 1, 2, "success"),
+                ],
+                {"failed_states": ["failed"]},
+                contextlib.nullcontext(True),
+                id="mapped-in-loop-latest-pass-done",
+            ),
+            # The list has no order by pass: the latest pass must win wherever it is in the list.
+            pytest.param(
+                [("a", -1, 2, "success"), ("a", -1, 1, "failed")],
+                {"failed_states": ["failed"]},
+                contextlib.nullcontext(True),
+                id="latest-pass-listed-first-succeeded",
+            ),
+            pytest.param(
+                [("a", 0, 2, "running"), ("a", 0, 1, "success")],
+                {},
+                contextlib.nullcontext(False),
+                id="latest-pass-listed-first-running",
+            ),
+        ],
+    )
+    def test_task_in_a_loop_counts_only_its_latest_pass(self, requests_mock, rows, kwargs, expectation):
+        # As core does for ExternalTaskSensor (get_task_instance_states drops superseded passes).
+        requests_mock.get(TASK_INSTANCES_V2, **looped_task_instances(*rows))
+
+        with expectation as expected:
+            assert poke(make_sensor(api_version="v2", external_task_id="a", **kwargs)) is expected
+
     def test_dag_not_deployed_yet_fails_with_check_existence(self, requests_mock):
         requests_mock.get(f"{REMOTE}/api/v2/dags/remote_dag", status_code=404)
 
@@ -652,6 +788,18 @@ class TestRemoteExternalTaskSensorErrors:
             poke(make_sensor())
 
         assert not isinstance(error.value, AirflowFailException)
+        # For an HttpStatusRetryPolicy set on the sensor.
+        assert error.value.http_status_code == status_code
+        assert error.value.retry_after is None
+
+    def test_temporary_error_passes_on_retry_after(self, requests_mock):
+        requests_mock.get(DAG_RUNS_V1, status_code=503, text="try later", headers={"Retry-After": "120"})
+
+        with pytest.raises(RemoteAirflowApiUnavailableException) as error:
+            poke(make_sensor())
+
+        assert error.value.http_status_code == 503
+        assert error.value.retry_after == 120
 
     @pytest.mark.parametrize(
         ("api_version", "access_token"),
@@ -685,6 +833,14 @@ class TestRemoteExternalTaskSensorErrors:
 
         assert requests_mock.last_request.timeout == 5
 
+    def test_connect_and_read_timeout_pair_from_the_connection_extra(self, requests_mock):
+        requests_mock.get(DAG_RUNS_V1, **total(1))
+
+        poke(make_sensor(http_conn_id="remote_with_timeout_pair"))
+
+        # JSON gives a list; requests only takes a tuple for a (connect, read) pair.
+        assert requests_mock.last_request.timeout == (5, 60)
+
     @pytest.mark.parametrize(
         ("kwargs", "message"),
         [
@@ -717,6 +873,25 @@ class TestRemoteExternalTaskSensorErrors:
             poke(sensor)
 
         assert requests_mock.call_count == 0
+
+    @pytest.mark.parametrize(
+        ("url", "method", "kwargs"),
+        [
+            pytest.param(DAG_RUNS_V1, "GET", {}, id="dag-run"),
+            pytest.param(TASK_INSTANCES_V1, "POST", {"external_task_id": "a"}, id="tasks"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "detail",
+        ["Not Found", "The Dag with ID: `remote_dag` was not found"],
+        ids=["not-found", "dag-wording"],
+    )
+    def test_any_404_fails_the_task(self, requests_mock, url, method, kwargs, detail):
+        # Airflow 2 lists are empty for a DAG that does not exist, so a 404 is a wrong URL, whatever it says.
+        requests_mock.register_uri(method, url, status_code=404, json={"detail": detail})
+
+        with pytest.raises(AirflowFailException, match="404"):
+            poke(make_sensor(**kwargs))
 
     def test_check_existence_missing_dag(self, requests_mock):
         requests_mock.get(f"{REMOTE}/api/v1/dags/remote_dag", status_code=404)
@@ -957,7 +1132,8 @@ class TestSameOutcomeAsExternalTaskSensor:
 
     @pytest.mark.parametrize(("states_by_date", "kwargs"), TASK_SCENARIOS)
     def test_unmapped_tasks(self, requests_mock, states_by_date, kwargs):
-        # Mapped tasks are left out on purpose: ExternalTaskSensor counts every map index (see #77116).
+        # Mapped tasks are left out on purpose: ExternalTaskSensor in released standard providers counts every
+        # map index; main reads the state of each task instance since #78040.
         task_states = dict(zip(date_dates(kwargs), states_by_date))
 
         def remote_task_instances(request, context):
@@ -1002,7 +1178,8 @@ class TestSameOutcomeAsExternalTaskSensor:
 
 class TestKnownDifferencesFromExternalTaskSensor:
     def test_mapped_task_must_have_every_map_index_done(self, requests_mock):
-        # ExternalTaskSensor divides the task instance count by the number of task ids (#77116).
+        # Only a difference from ExternalTaskSensor in released standard providers, which divide the task
+        # instance count by the number of task ids; main reads the state of each task instance since #78040.
         requests_mock.post(
             TASK_INSTANCES_V1,
             **task_instances(("a", 0, "success"), ("a", 1, "success"), ("b", -1, "running")),
