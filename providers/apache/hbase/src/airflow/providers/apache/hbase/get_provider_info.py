@@ -66,7 +66,7 @@ def get_provider_info():
                     "placeholders": {
                         "host": "localhost",
                         "port": "9090",
-                        "extra": '{\n  "ssl_options": {\n    "ca_certs": "/path/to/ca.crt",\n    "cert_file": "/path/to/client.crt",\n    "key_file": "/path/to/client.key",\n    "validate": true\n  },\n  "auth_method": "GSSAPI",\n  "kerberos_service_name": "hbase",\n  "timeout": 30000,\n  "retry_max_attempts": 3,\n  "retry_delay": 1.0,\n  "retry_backoff_factor": 2.0,\n  "connection_pool": {\n    "enabled": false,\n    "size": 10,\n    "timeout": 30\n  }\n}\n',
+                        "extra": '{\n  "ssl_options": {\n    "ca_certs": "/path/to/ca.crt",\n    "cert_file": "/path/to/client.crt",\n    "key_file": "/path/to/client.key",\n    "validate": true\n  },\n  "timeout": 30000,\n  "retry_max_attempts": 3,\n  "retry_delay": 1.0,\n  "retry_backoff_factor": 2.0,\n  "connection_pool": {\n    "enabled": false,\n    "size": 10,\n    "timeout": 30\n  }\n}\n',
                     },
                 },
             },

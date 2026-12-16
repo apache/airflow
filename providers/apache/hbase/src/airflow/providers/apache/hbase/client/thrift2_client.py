@@ -199,7 +199,6 @@ class HBaseThrift2Client:
         Raises:
             ConnectionError: If connection fails after all retries
             TimeoutError: If connection times out
-            RuntimeError: If Kerberos authentication fails
             OSError: If socket operation fails
         """
         last_exception = None
