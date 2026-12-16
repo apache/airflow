@@ -41,8 +41,8 @@ Status
     watcher keeps running after one of its events is refused, by the database or because the event's payload
     cannot be written as JSON, so it counts the two minutes from that refusal, and the refusal restarts
     ``consecutive_failures`` at 1 because the event first counts as a recovery when it arrives. A watcher whose
-    event could not be sent for storing, such as one msgpack cannot encode, stays ``failing`` until it yields
-    another event or is re-created.
+    event could not be sent for storing, such as one nested more than 190 levels deep or one msgpack cannot
+    encode, stays ``failing`` until it yields another event or is re-created.
 
 ``orphaned``
     Its triggerer stopped sending heartbeats. Another triggerer takes it over within
