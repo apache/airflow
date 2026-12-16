@@ -23,12 +23,12 @@ import hashlib
 import json
 import sys
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeGuard
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeGuard, cast
 
 from pydantic import TypeAdapter
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
@@ -522,7 +522,7 @@ def _filter_results_to_requests(
     )
 
 
-def _render_to_text(value: str, context: Context, jinja_env: jinja2.Environment) -> str:
+def _render_to_text(value: str, context: MutableMapping[str, Any], jinja_env: jinja2.Environment) -> str:
     """
     Render ``value`` to a string, whether or not the Dag renders natively.
 
@@ -531,7 +531,9 @@ def _render_to_text(value: str, context: Context, jinja_env: jinja2.Environment)
     uses for a non-native Dag, kept so that a lazy ``Context`` is not turned into a ``dict``.
     """
     template = jinja_env.from_string(value)
-    render_context = copy.copy(context)
+    # Copied, not turned into a ``dict``: that would resolve the context's lazy items. Jinja types the
+    # context as a ``dict``, but only reads it as a mapping.
+    render_context = cast("dict[str, Any]", copy.copy(context))
     if template.globals:
         render_context.update((k, v) for k, v in template.globals.items() if k not in render_context)
     try:
@@ -1209,7 +1211,11 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                     dag.get_template_env(force_sandboxed=True) if dag else self.get_template_env()
                 )
                 env_jinja_env = text_jinja_env.overlay(finalize=refuse_none_output)
-                rendered.render_env(lambda value: _render_to_text(value, context, env_jinja_env))
+                rendered.render_env(
+                    lambda value: _render_to_text(
+                        value, cast("MutableMapping[str, Any]", context), env_jinja_env
+                    )
+                )
             # The rendered connection is recorded nowhere else, so this line is the audit trail
             # of which connection this task instance's agent was given.
             if rendered.id != toolset.id:
