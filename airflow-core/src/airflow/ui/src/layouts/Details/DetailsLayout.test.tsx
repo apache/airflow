@@ -146,7 +146,7 @@ it("falls back to grid when stored dagView is gantt and no runId is present with
     <BaseWrapper>
       <MemoryRouter initialEntries={["/dags/test_dag"]}>
         <Routes>
-          <Route element={<DetailsLayout />} path="/dags/:dagId" />
+          <Route element={<DetailsLayout tabs={[]} />} path="/dags/:dagId" />
         </Routes>
       </MemoryRouter>
     </BaseWrapper>,
@@ -162,7 +162,7 @@ it("falls back to grid when stored dagView is gantt and no runId is present with
     <BaseWrapper>
       <MemoryRouter initialEntries={["/dags/test_dag/runs/run_1"]}>
         <Routes>
-          <Route element={<DetailsLayout />} path="/dags/:dagId/runs/:runId" />
+          <Route element={<DetailsLayout tabs={[]} />} path="/dags/:dagId/runs/:runId" />
         </Routes>
       </MemoryRouter>
     </BaseWrapper>,
@@ -176,7 +176,7 @@ it("retains gantt view selection when navigating back to a run after visiting a 
     <BaseWrapper>
       <MemoryRouter initialEntries={["/dags/test_dag/runs/run_1"]}>
         <Routes>
-          <Route element={<DetailsLayout />} path="/dags/:dagId/runs/:runId" />
+          <Route element={<DetailsLayout tabs={[]} />} path="/dags/:dagId/runs/:runId" />
         </Routes>
       </MemoryRouter>
     </BaseWrapper>,
@@ -198,7 +198,7 @@ it("retains gantt view selection when navigating back to a run after visiting a 
     <BaseWrapper>
       <MemoryRouter initialEntries={["/dags/test_dag"]}>
         <Routes>
-          <Route element={<DetailsLayout />} path="/dags/:dagId" />
+          <Route element={<DetailsLayout tabs={[]} />} path="/dags/:dagId" />
         </Routes>
       </MemoryRouter>
     </BaseWrapper>,
@@ -213,7 +213,7 @@ it("retains gantt view selection when navigating back to a run after visiting a 
     <BaseWrapper>
       <MemoryRouter initialEntries={["/dags/test_dag/runs/run_2"]}>
         <Routes>
-          <Route element={<DetailsLayout />} path="/dags/:dagId/runs/:runId" />
+          <Route element={<DetailsLayout tabs={[]} />} path="/dags/:dagId/runs/:runId" />
         </Routes>
       </MemoryRouter>
     </BaseWrapper>,
