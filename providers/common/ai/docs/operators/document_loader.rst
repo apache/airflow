@@ -257,6 +257,18 @@ that holds the text. Every other key on the same item lands in ``metadata``:
     :start-after: [START howto_operator_document_loader_json_field]
     :end-before: [END howto_operator_document_loader_json_field]
 
+A CSV export of the same shape works the same way: set ``csv_text_field`` to the
+column that holds the text, and every other column of the row lands in
+``metadata``:
+
+.. code-block:: python
+
+    DocumentLoaderOperator(
+        task_id="load_tickets",
+        source_path="s3://support/exports/tickets.csv",
+        csv_text_field="body",
+    )
+
 For **arbitrary API data** (Salesforce SOQL results, database query exports),
 a ``@task`` that maps fields to text and metadata is still appropriate when
 the field shape is more complex than what ``json_text_field`` covers:
@@ -428,6 +440,10 @@ Parameters
        every other key on the same item lands in ``metadata``. When unset,
        dicts are flattened to ``"k: v, k: v"`` so the embedding sees content
        tokens rather than JSON syntax.
+   * - ``csv_text_field``
+     - When parsing CSV, treat this column as the embedding text; every other
+       column of the row lands in ``metadata``. When unset, each row is
+       flattened to ``"col: value, col: value"``.
    * - ``on_empty_page``
      - What to do with a PDF page that has no text layer: ``"skip"``
        (default), ``"keep"`` (empty ``text``, ``has_text: False``) or

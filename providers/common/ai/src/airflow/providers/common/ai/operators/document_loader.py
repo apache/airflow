@@ -239,6 +239,10 @@ class DocumentLoaderOperator(BaseOperator):
         when it is a single dict, or to each JSON Lines record. When ``None``
         (default), the operator flattens dicts into ``"k: v, k: v"`` text
         (same shape as the CSV parser).
+    :param csv_text_field: When parsing CSV, treat this column as the embedding
+        text and put every other column into ``metadata``. A file without the
+        column cannot be parsed, which ``on_file_error`` handles. When ``None``
+        (default), each row is flattened into ``"col: value, col: value"`` text.
     :param on_empty_page: What to do with a PDF page that has no text layer, such as a
         scanned page. ``"skip"`` (default) leaves it out; ``"keep"`` returns it with empty
         ``text`` and ``has_text: False`` in its metadata, so a later task can OCR it;
@@ -299,6 +303,7 @@ class DocumentLoaderOperator(BaseOperator):
         encoding: str = "utf-8",
         encoding_errors: str = "strict",
         json_text_field: str | None = None,
+        csv_text_field: str | None = None,
         on_empty_page: Literal["skip", "keep", "fail"] = "skip",
         on_file_error: Literal["raise", "fail", "skip"] = "raise",
         content_hash: bool = False,
@@ -325,6 +330,7 @@ class DocumentLoaderOperator(BaseOperator):
         self.encoding = encoding
         self.encoding_errors = encoding_errors
         self.json_text_field = json_text_field
+        self.csv_text_field = csv_text_field
         self.on_empty_page = on_empty_page
         self.on_file_error = on_file_error
         self.content_hash = content_hash
@@ -594,11 +600,23 @@ class DocumentLoaderOperator(BaseOperator):
 
     def _parse_csv_text(self, text: str) -> list[dict[str, Any]]:
         reader = csv.DictReader(io.StringIO(text))
+        text_field = self.csv_text_field
+        if text_field is not None and text_field not in (reader.fieldnames or ()):
+            raise ValueError(
+                f"CSV has no column {text_field!r} to use as the text (csv_text_field); "
+                f"its columns are {list(reader.fieldnames or ())}."
+            )
         documents = []
         for row_idx, row in enumerate(reader):
-            # Skip empty cells to avoid noisy "col: ," in the text.
-            row_text = ", ".join(f"{k}: {v}" for k, v in row.items() if v != "")
-            documents.append({"text": row_text, "metadata": {"row_index": row_idx}})
+            metadata: dict[str, Any] = {"row_index": row_idx}
+            if text_field is not None:
+                row_text = row[text_field] or ""
+                # A cell past the last column has no name, so it has no metadata key.
+                metadata.update((k, v) for k, v in row.items() if k is not None and k != text_field)
+            else:
+                # Skip empty cells to avoid noisy "col: ," in the text.
+                row_text = ", ".join(f"{k}: {v}" for k, v in row.items() if v != "")
+            documents.append({"text": row_text, "metadata": metadata})
         return documents
 
     def _parse_json_text(self, text: str) -> list[dict[str, Any]]:

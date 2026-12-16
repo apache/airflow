@@ -157,6 +157,33 @@ class TestCsvParser:
         assert "age: " not in result[1]["text"]
         assert "Bob" in result[1]["text"]
 
+    def test_csv_text_field_pulls_body_keeps_rest_as_metadata(self):
+        raw = b"id,title,body\n7,Outage,Disk was full\n8,Login,\n"
+        op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".csv", csv_text_field="body")
+
+        result = op.execute(context={})
+
+        assert result == [
+            {"text": "Disk was full", "metadata": {"row_index": 0, "id": "7", "title": "Outage"}},
+            {"text": "", "metadata": {"row_index": 1, "id": "8", "title": "Login"}},
+        ]
+
+    def test_csv_text_field_skips_cells_past_the_last_column(self):
+        raw = b"id,body\n7,Disk was full,stray\n"
+        op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".csv", csv_text_field="body")
+
+        result = op.execute(context={})
+
+        assert result == [{"text": "Disk was full", "metadata": {"row_index": 0, "id": "7"}}]
+
+    def test_csv_text_field_missing_from_the_header_raises(self):
+        op = DocumentLoaderOperator(
+            task_id="test", source_bytes=b"id,title\n7,Outage\n", file_type=".csv", csv_text_field="body"
+        )
+
+        with pytest.raises(ValueError, match=r"no column 'body'.*columns are \['id', 'title'\]"):
+            op.execute(context={})
+
     def test_csv_from_bytes(self):
         raw = b"col1,col2\nval1,val2\n"
         op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".csv")
