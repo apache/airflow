@@ -490,7 +490,9 @@ def test_download_artifact_from_pr_uses_the_newest_run_of_the_head_commit_with_t
         ARTIFACTS_URL,
         ZIP_URL,
     ]
-    assert "Found run id 123 in apache/airflow for PR #74488" in get_printed_text(mock_console_print)
+    printed = get_printed_text(mock_console_print)
+    assert "Found run id 123 in apache/airflow for PR #74488" in printed
+    assert "This image was built by a CI run in" not in printed
     runs_request = next(call for call in mock_get.call_args_list if call.args[1] == WORKFLOW_RUNS_URL)
     assert runs_request.kwargs["params"] == {"event": "pull_request", "head_sha": "abc123"}
 
@@ -614,7 +616,9 @@ def test_download_artifact_from_pr_uses_the_fork_ci_run_of_the_head_commit(
         FORK_ARTIFACTS_URL,
         ZIP_URL,
     ]
-    assert f"Found run id 200 in {FORK_REPOSITORY} for PR 74488" in get_printed_text(mock_console_print)
+    printed = get_printed_text(mock_console_print)
+    assert f"Found run id 200 in {FORK_REPOSITORY} for PR 74488" in printed
+    assert f"This image was built by a CI run in {FORK_REPOSITORY}" in printed
     fork_runs_request = next(
         call for call in mock_get.call_args_list if call.args[1] == FORK_WORKFLOW_RUNS_URL
     )
