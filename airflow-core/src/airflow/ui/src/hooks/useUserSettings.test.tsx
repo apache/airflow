@@ -19,10 +19,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("src/queries/useConfig", () => ({
-  useConfig: vi.fn(() => undefined),
-}));
-
 import {
   CLEAR_KEEP_TASK_STATE_KEY,
   CLEAR_PREVENT_RUNNING_TASK_KEY,
@@ -47,6 +43,10 @@ import {
   useDefaultTaskInstanceTab,
   useMarkTaskInstanceDefaultOptions,
 } from "./useUserSettings";
+
+vi.mock("src/queries/useConfig", () => ({
+  useConfig: vi.fn(() => undefined),
+}));
 
 afterEach(() => {
   localStorage.clear();
