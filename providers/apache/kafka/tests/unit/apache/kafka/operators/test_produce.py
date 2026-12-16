@@ -67,9 +67,7 @@ def _custom_delivery_callback(err, msg) -> None:
 def _setup_delivery_mock(mock_producer: mock.MagicMock, delivery_error, delivery_arg) -> list:
     """Configure a mock producer to accumulate callbacks in produce() and fire them in flush()."""
     pending: list[Callable] = []
-    mock_producer.produce.side_effect = lambda topic, key, value, on_delivery: pending.append(
-        on_delivery
-    )
+    mock_producer.produce.side_effect = lambda topic, key, value, on_delivery: pending.append(on_delivery)
 
     def flush():
         while pending:
