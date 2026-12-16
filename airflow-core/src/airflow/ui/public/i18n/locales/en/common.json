@@ -213,6 +213,7 @@
   },
   "no": "No",
   "noItemsFound": "No {{modelName}} found",
+  "none": "None",
   "note": {
     "add": "Add a note",
     "dagRun": "Dag Run Note",

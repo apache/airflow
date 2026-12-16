@@ -36,11 +36,11 @@ import { useState } from "react";
 export const useStickyError = (error: unknown, hasData: boolean, subject: string): unknown => {
   const [held, setHeld] = useState<{ error: unknown; subject: string }>({ error: undefined, subject });
   const previous = held.subject === subject ? held.error : undefined;
-  const next = hasData ? undefined : Boolean(error) ? error : previous;
+  const next = hasData ? undefined : (error ?? previous);
 
   if (held.subject !== subject || held.error !== next) {
     setHeld({ error: next, subject });
   }
 
-  return Boolean(error) ? error : next;
+  return error ?? next;
 };

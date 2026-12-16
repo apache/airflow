@@ -1,0 +1,548 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+"""The value grammar of the YAML Dag format: the ``$`` markers and literal values."""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import datetime
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, NamedTuple
+
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    PrivateAttr,
+    RootModel,
+    Tag,
+    field_validator,
+    model_validator,
+)
+from pydantic.json_schema import SkipJsonSchema
+
+from airflow.sdk.bases.xcom import BaseXCom
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator
+    from typing import Never, Self, TypeAlias
+
+    from pydantic import GetJsonSchemaHandler, ModelWrapValidatorHandler
+    from pydantic.json_schema import JsonSchemaValue
+    from pydantic_core import CoreSchema
+
+    from airflow.sdk import XComArg
+    from airflow.sdk.definitions._internal.templater import LiteralValue
+    from airflow.sdk.importers.yaml_importer.models._protocols import ArgumentContext, OperatorArgument
+
+XCOM_KEYS = ("$x", "$xcom")
+TEMPLATE_KEYS = ("$t", "$template")
+FILE_KEYS = ("$f", "$file")
+CONST_KEY = "$const"
+EXPAND_KEY = "$expand"
+ZIP_KEY = "$zip"
+CONCAT_KEY = "$concat"
+MAP_KEY = "$map"
+KEYWORD_KEY = "$"
+EXPAND_KEYWORD = "expand"
+
+# Why a marker that is valid somewhere is not valid where it was written.
+_MISPLACED_MARKER_ERRORS = {
+    EXPAND_KEY: "$expand is only valid as an argument's whole value, or as a key of 'with:' or 'run:'",
+    KEYWORD_KEY: "{$: expand} is only valid as an argument's whole value in a 'run:' task",
+    ZIP_KEY: "$zip is only valid inside $expand",
+    CONCAT_KEY: "$concat is only valid inside $expand",
+    MAP_KEY: "$map is not supported yet, since YAML cannot reference a callable",
+    **{key: f"{key} is not supported in a 'run:' task" for key in TEMPLATE_KEYS},
+}
+
+# Every reserved marker key; each marker class adds its own when it is defined.
+_registered_marker_keys: set[str] = set(_MISPLACED_MARKER_ERRORS)
+
+
+def is_marker_key(key: object) -> bool:
+    return key in _registered_marker_keys
+
+
+def _as_exclusive_union(schema: JsonSchemaValue) -> JsonSchemaValue:
+    """
+    Rewrite a disjoint ``anyOf`` union in place to ``oneOf``.
+
+    Pydantic emits ``anyOf`` (one or more match) for ``X | Y`` unions, but when
+    the branches are mutually exclusive, ``oneOf`` (exactly one match) accepts
+    the same values but generates better client code.
+
+    Only call this on unions whose branches are provably disjoint; on an
+    overlapping union, ``oneOf`` incorrectly rejects valid values.
+
+    This operation is performed in-place. The same modified object is returned.
+    """
+    with contextlib.suppress(KeyError):
+        schema["oneOf"] = schema.pop("anyOf")
+    return schema
+
+
+class _MarkerFlags(NamedTuple):
+    """Whether a value-grammar node needs rendering, and whether it carries a marker."""
+
+    needs_render: bool  # carries $t or $x anywhere -- the field must render
+    has_marker: bool  # carries $x/$t/$f -- only allowed on a templated field
+
+
+class _MarkerRef(BaseModel):
+    """
+    Base for a reserved ``$``-marker object.
+
+    A marker's operand is the value of its ``$`` key. Its options are plain keys
+    beside the ``$`` key, e.g. ``{$x: task, key: k}``. Subclasses set
+    ``_marker_keys`` and ``_operand_field``.
+    """
+
+    # The union tag already names the marker in an error's location; the
+    # operand's alias would repeat it, e.g. ``$x.$x``.
+    model_config = ConfigDict(extra="forbid", loc_by_alias=False)
+
+    _marker_keys: ClassVar[tuple[str, ...]]
+    """
+    The ``$`` keys that spell this marker.
+
+    The first is also this class's ``Tag`` in the unions it is a member of.
+    Discriminators route instances by it, not ``isinstance``: Cadwyn validates
+    older versions with copies of the models.
+    """
+
+    _operand_field: ClassVar[str]
+    """Name of the field holding the operand; every other field is an option."""
+
+    _unset_options: ClassVar[tuple[str, ...]] = ()
+    """Options whose absence differs from any value, so the schema publishes no default for them."""
+
+    _source_key: str = PrivateAttr()
+    """Which of ``_marker_keys`` the source document used, for the error message."""
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        _registered_marker_keys.update(cls._marker_keys)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _record_source_key(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        instance = handler(data)
+        if isinstance(data, dict):  # Not an already-built instance, which keeps its own.
+            instance._source_key = next((k for k in data if k in cls._marker_keys), cls._marker_keys[0])
+        return instance
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_unknown_options(cls, data: Any) -> Any:
+        """Reject a key beside the ``$`` key that is not one of this marker's options."""
+        if not isinstance(data, dict):
+            return data
+        if (marker := next((k for k in data if k in cls._marker_keys), None)) is None:
+            return data  # Not this marker at all; let field validation report what is missing.
+        options = {name for name in cls.model_fields if name != cls._operand_field}
+        if not (unknown := [k for k in data if k not in options and k not in cls._marker_keys]):
+            return data
+        expected = f"expected one of {sorted(options)}" if options else "it takes no options"
+        raise ValueError(f"{unknown[0]!r} is not an option of {marker}; {expected}")
+
+    @classmethod
+    def _process_value_schema(cls, field_schema: JsonSchemaValue) -> JsonSchemaValue:
+        """
+        Post-process the operand's published schema, once for each marker key.
+
+        The default publishes the schema Pydantic generates as-is.
+        """
+        return field_schema
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        schema = handler(core_schema)
+        schema["additionalProperties"] = False
+
+        # Pydantic lists the operand under one of its aliases; pop it, leaving only the options.
+        options = schema["properties"]
+        (operand,) = (options.pop(key) for key in cls._marker_keys if key in options)
+        schema["properties"] = {
+            **{key: cls._process_value_schema(copy.deepcopy(operand)) for key in cls._marker_keys},
+            **options,
+        }
+
+        for name in cls._unset_options:
+            options[name].pop("default", None)
+
+        required_options = [k for k in schema.pop("required", ()) if k not in cls._marker_keys]
+        if len(cls._marker_keys) == 1:
+            schema["required"] = [*cls._marker_keys, *required_options]
+        else:  # Exactly one spelling of the marker key.
+            schema["oneOf"] = [{"required": [key]} for key in cls._marker_keys]
+            if required_options:
+                schema["required"] = required_options
+
+        return schema
+
+
+class XComRef(_MarkerRef):
+    """An upstream task's XCom output."""
+
+    _marker_keys = XCOM_KEYS
+    _operand_field = "target"
+
+    target: str = Field(
+        serialization_alias="$x",
+        validation_alias=AliasChoices(*XCOM_KEYS),
+        title="XCom task ID",
+    )
+    key: str = Field(default=BaseXCom.XCOM_RETURN_KEY, title="XCom key")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_nested_target(cls, data: Any) -> Any:
+        """Point the removed ``{$x: {task: t, key: k}}`` form at its replacement."""
+        if not isinstance(data, dict):
+            return data
+        for marker in cls._marker_keys:
+            operand = data.get(marker)
+            if not isinstance(operand, dict) or "task" not in operand:
+                continue
+            if not operand.keys() <= {"task", "key"}:
+                continue  # Not the old form either; leave it to field validation.
+            if (key := operand.get("key")) is None:
+                fixed = f"{marker}: {operand['task']}"
+            else:
+                fixed = f"{marker}: {operand['task']}, key: {key}"
+            raise ValueError(f"the key of an XCom reference goes beside {marker}; write {{{fixed}}}")
+        return data
+
+    def build_marker_flags(self) -> _MarkerFlags:
+        return _MarkerFlags(needs_render=True, has_marker=True)
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        yield self.target
+
+    def iter_xcom_refs(self) -> Iterator[XComRef]:
+        yield self
+
+    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
+        if self.key != BaseXCom.XCOM_RETURN_KEY:
+            return "non-return-value XCom is not supported in a 'run:' task"
+        if not top_level:
+            return (
+                "an XCom ($x) nested inside a run argument is not supported; "
+                "pass the upstream output as its own top-level run argument"
+            )
+        return None
+
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> XComArg:
+        return ctx.build_xcom_arg(self)
+
+    def as_xcom_arg(self, ctx: ArgumentContext) -> XComArg:
+        return ctx.build_xcom_arg(self)
+
+    def as_expand_argument(self, ctx: ArgumentContext, coerce: Callable[[Any], Any]) -> XComArg:
+        return ctx.build_xcom_arg(self)
+
+    def as_expand_kwargs_argument(
+        self, ctx: ArgumentContext, build_value: Callable[[str, Value], Any]
+    ) -> XComArg:
+        return ctx.build_xcom_arg(self)
+
+
+class TemplateRef(_MarkerRef):
+    """
+    A Jinja template, rendered when the task runs.
+
+    The template is a Jinja string, or a file reference (``$f``) to load a
+    template file.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "description": (
+                "A Jinja template, rendered when the task runs. This can be an "
+                "inline string, or a file reference ($f) to load a template file."
+            ),
+        },
+    )
+
+    _marker_keys = TEMPLATE_KEYS
+    _operand_field = "source"
+
+    source: str | FileRef = Field(
+        serialization_alias="$t",
+        validation_alias=AliasChoices(*TEMPLATE_KEYS),
+        title="Jinja template",
+    )
+
+    @classmethod
+    def _process_value_schema(cls, field_schema: JsonSchemaValue) -> JsonSchemaValue:
+        return _as_exclusive_union(field_schema)  # A string and an $f object are disjoint.
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return iter(())
+
+    def build_marker_flags(self) -> _MarkerFlags:
+        return _MarkerFlags(needs_render=True, has_marker=True)
+
+    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
+        return f"{self._source_key} is not supported in a 'run:' task"
+
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> str:
+        # $t over a string renders that string; $t over $f is a template file (read, then render).
+        if isinstance(self.source, FileRef):
+            return ctx.read_file(self.source.path)
+        return self.source
+
+
+class FileRef(_MarkerRef):
+    """
+    A file input (AIP-80 FileTemplate).
+
+    The path is a static string. A templated filename (a ``$f`` wrapping a
+    ``$t``) is reserved for a future release and rejected for now.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"description": "A file input."},
+    )
+
+    _marker_keys = FILE_KEYS
+    _operand_field = "path"
+
+    path: str = Field(
+        serialization_alias="$f",
+        validation_alias=AliasChoices(*FILE_KEYS),
+        title="File path",
+    )
+
+    @field_validator("path", mode="before")
+    @classmethod
+    def _reject_templated_filename(cls, v: Any) -> Any:
+        if _value_discriminator(v) == TemplateRef._marker_keys[0]:
+            raise ValueError("templated filename ($f wrapping $t) is not supported yet")
+        return v
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return iter(())
+
+    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
+        return None
+
+    def build_marker_flags(self) -> _MarkerFlags:
+        return _MarkerFlags(needs_render=False, has_marker=True)
+
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> str | LiteralValue:
+        return ctx.ensure_literal(ctx.read_file(self.path), rendered=rendered)
+
+
+class ConstRef(_MarkerRef):
+    """Force a literal; the value is taken verbatim."""
+
+    _marker_keys = (CONST_KEY,)
+    _operand_field = "value"
+
+    value: Any = Field(
+        serialization_alias="$const",
+        validation_alias=AliasChoices(CONST_KEY),
+        title="Literal value",
+    )
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return iter(())
+
+    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
+        return None
+
+    def build_marker_flags(self) -> _MarkerFlags:
+        return _MarkerFlags(needs_render=False, has_marker=False)
+
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> Any:
+        return ctx.ensure_literal(self.value, rendered=rendered)
+
+
+def _is_reserved_key(key: Any) -> bool:
+    return isinstance(key, str) and key.startswith("$")
+
+
+def _get_marker_key(v: Any) -> str | None:
+    """Return the one ``$``-prefixed key of mapping *v*, or None."""
+    if isinstance(v, dict) and len(dollar_keys := [k for k in v if _is_reserved_key(k)]) == 1:
+        return dollar_keys[0]
+    return None
+
+
+def _get_marker_tag(v: Any, classes: Iterable[type[_MarkerRef]]) -> str | None:
+    """
+    Return the tag of the marker among *classes* that *v* is, or None.
+
+    A raw mapping is matched by its marker key, and an instance by its class's
+    marker keys; see :attr:`_MarkerRef._marker_keys`.
+    """
+    if (key := _get_marker_key(v)) is None and (marker_keys := getattr(type(v), "_marker_keys", ())):
+        key = marker_keys[0]
+    return next((cls._marker_keys[0] for cls in classes if key in cls._marker_keys), None)
+
+
+_LITERAL_TAG = "literal"
+_MISPLACED_TAG = "misplaced"
+
+
+class _MisplacedMarker(BaseModel):
+    """A marker written where it is not valid; validation always fails with why."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject(cls, data: Any) -> Any:
+        raise ValueError(_MISPLACED_MARKER_ERRORS[str(_get_marker_key(data))])
+
+
+if TYPE_CHECKING:
+    _Misplaced: TypeAlias = Never  # Never constructed, so no union holds one for mypy.
+else:
+    _Misplaced = SkipJsonSchema[_MisplacedMarker]
+
+
+def _value_discriminator(v: Any) -> str:
+    """
+    Route a raw value to a marker branch, or to ``literal``.
+
+    The prefix ``$`` is reserved to express Airflow constructs. To prevent
+    typos, any unknown ``$``-prefixed strings are routed here and rejected.
+
+    If such a key is needed, it can be wrapped in ``$const``, which would
+    avoid this discriminator (only used by :class:`Literal`).
+
+    A mapping is routed by its one ``$``-prefixed key; any other keys are that
+    marker's options, validated by the marker. A mapping with more than one
+    ``$`` key is routed to ``literal``, which rejects it.
+    """
+    if tag := _get_marker_tag(v, (XComRef, TemplateRef, FileRef, ConstRef)):
+        return tag
+    if _get_marker_key(v) in _MISPLACED_MARKER_ERRORS:
+        return _MISPLACED_TAG
+    return _LITERAL_TAG
+
+
+class Literal(RootModel):
+    """
+    A literal value.
+
+    Containers are validated recursively so nested markers resolve; scalars pass
+    through. A ``$``-prefixed key here is a misused marker, so it is rejected.
+    """
+
+    root: dict[str, Value] | list[Value] | str | int | float | bool | datetime.datetime | datetime.date | None
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "not": {"type": "object", "not": {"patternProperties": {r"^\$": False}}},
+            "description": "A literal value.",
+        }
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_reserved_keys(cls, v: Any) -> Any:
+        if isinstance(v, dict):
+            if len(reserved := [k for k in v if _is_reserved_key(k)]) > 1:
+                raise ValueError(f"a value may carry only one '$' marker, found {reserved}")
+            if reserved:
+                raise ValueError(
+                    f"unexpected key {reserved[0]!r}: '$'-prefixed keys are reserved "
+                    f"markers; wrap a literal '$' key in $const"
+                )
+        return v
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        # Pydantic generates a pretty messy schema from this. Clean it up since
+        # essentially we accept "whatever the format can implicitly accept".
+        schema = handler(core_schema)
+        schema["oneOf"] = [
+            *(b for b in schema.pop("anyOf") if b.get("type") in ("object", "array")),
+            {"type": "boolean"},
+            {"type": "null"},
+            {"type": "number"},
+            {"type": "string"},
+        ]
+        return schema
+
+    def _iter_nested_values(self) -> Iterator[Value]:
+        """Yield the nested values of a container literal; nothing for a scalar."""
+        if isinstance(self.root, dict):
+            yield from self.root.values()
+        elif isinstance(self.root, list):
+            yield from self.root
+
+    def build_marker_flags(self) -> _MarkerFlags:
+        child_flags = [child.build_marker_flags() for child in self._iter_nested_values()]
+        return _MarkerFlags(
+            needs_render=any(m.needs_render for m in child_flags),
+            has_marker=any(m.has_marker for m in child_flags),
+        )
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        for child in self._iter_nested_values():
+            yield from child.iter_dependency_task_ids()
+
+    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
+        # Anything inside a literal container is nested, so a bindable top-level $x cannot live here.
+        for child in self._iter_nested_values():
+            if error := child.get_run_binding_error(top_level=False):
+                return error
+        return None
+
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> OperatorArgument:
+        if isinstance(self.root, dict):
+            return {k: v.as_operator_argument(ctx, rendered=rendered) for k, v in self.root.items()}
+        if isinstance(self.root, list):
+            return [v.as_operator_argument(ctx, rendered=rendered) for v in self.root]
+        return ctx.ensure_literal(self.root, rendered=rendered)
+
+
+def _iter_value_xcom_refs(value: Value) -> Iterator[XComRef]:
+    """Yield the XCom references in *value*, nested ones included."""
+    if isinstance(value, XComRef):
+        yield value
+    elif isinstance(value, Literal):
+        for child in value._iter_nested_values():
+            yield from _iter_value_xcom_refs(child)
+
+
+Value = Annotated[
+    Annotated[XComRef, Tag(XComRef._marker_keys[0])]
+    | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
+    | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[Literal, Tag(_LITERAL_TAG)]
+    | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
+    Discriminator(_value_discriminator),
+]
+"""A value anywhere in ``with:`` or ``run:``, including nested in a literal."""
+
+TemplateRef.model_rebuild()
+FileRef.model_rebuild()
+Literal.model_rebuild()
