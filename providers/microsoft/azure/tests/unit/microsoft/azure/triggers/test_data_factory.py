@@ -423,3 +423,36 @@ class TestAzureDataFactoryTrigger:
         )
 
         assert expected == actual
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cancel_on_error", [True, False])
+    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.cancel_pipeline_run", autospec=True)
+    async def test_azure_data_factory_trigger_on_kill_cancels_run(
+        self, mock_cancel_pipeline_run, cancel_on_error
+    ):
+        trigger = AzureDataFactoryTrigger(
+            run_id=AZ_PIPELINE_RUN_ID,
+            resource_group_name=AZ_RESOURCE_GROUP_NAME,
+            factory_name=AZ_FACTORY_NAME,
+            azure_data_factory_conn_id=AZ_DATA_FACTORY_CONN_ID,
+            end_time=AZ_PIPELINE_END_TIME,
+            cancel_on_error=cancel_on_error,
+        )
+
+        await trigger.on_kill()
+
+        mock_cancel_pipeline_run.assert_awaited_once_with(
+            mock.ANY,
+            run_id=AZ_PIPELINE_RUN_ID,
+            resource_group_name=AZ_RESOURCE_GROUP_NAME,
+            factory_name=AZ_FACTORY_NAME,
+        )
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.cancel_pipeline_run", autospec=True)
+    async def test_azure_data_factory_trigger_on_kill_swallows_cancel_failure(self, mock_cancel_pipeline_run):
+        mock_cancel_pipeline_run.side_effect = Exception("cancel failed")
+
+        await self.TRIGGER.on_kill()
+
+        mock_cancel_pipeline_run.assert_awaited_once()

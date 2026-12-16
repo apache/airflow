@@ -228,3 +228,19 @@ class TestAzureSynapsePipelineTrigger:
                 }
             )
         ]
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{MODULE}.hooks.synapse.AzureSynapsePipelineAsyncHook.cancel_pipeline_run", autospec=True)
+    async def test_trigger_on_kill_cancels_run(self, mock_cancel):
+        await self.TRIGGER.on_kill()
+
+        mock_cancel.assert_awaited_once_with(mock.ANY, RUN_ID)
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{MODULE}.hooks.synapse.AzureSynapsePipelineAsyncHook.cancel_pipeline_run", autospec=True)
+    async def test_trigger_on_kill_swallows_cancel_failure(self, mock_cancel):
+        mock_cancel.side_effect = Exception("cancel failed")
+
+        await self.TRIGGER.on_kill()
+
+        mock_cancel.assert_awaited_once_with(mock.ANY, RUN_ID)
