@@ -27,6 +27,7 @@ from collections.abc import Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, SupportsAbs
 
+import requests
 from google.api_core.exceptions import Conflict, NotFound
 from google.api_core.gapic_v1.method import DEFAULT, _MethodDefault
 from google.cloud.bigquery import DEFAULT_RETRY, CopyJob, ExtractJob, LoadJob, QueryJob, Row
@@ -2665,8 +2666,11 @@ class BigQueryInsertJobOperator(
                 try:
                     job.result(timeout=_RESULT_POLL_TIMEOUT, retry=self.result_retry)
                     break
-                except TimeoutError:
-                    continue
+                except TimeoutError as exc:
+                    # python-bigquery re-raises a transport timeout that escaped ``result_retry`` as
+                    # ``TimeoutError``; only an elapsed slice (no cause) means "still running".
+                    if isinstance(exc.__cause__, requests.exceptions.Timeout):
+                        raise
         self._handle_job_error(job)
 
     def get_job_result(self, external_id: JsonValue, context: Any) -> None:
