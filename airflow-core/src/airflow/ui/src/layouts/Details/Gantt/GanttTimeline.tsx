@@ -369,7 +369,7 @@ export const GanttTimeline = ({
                 >
                   {span ? (
                     <Box
-                      bg="brand.solid"
+                      bg="brand.fg"
                       borderRadius="sm"
                       bottom="1px"
                       h="4px"

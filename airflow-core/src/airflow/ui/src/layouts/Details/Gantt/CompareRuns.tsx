@@ -53,7 +53,7 @@ export const CompareRuns = ({ aligned, comparison, empty, onAlign, runs }: Props
     <Flex align="center" flexWrap="wrap" gap={2} h="100%" overflow="auto" px={2}>
       <Select.Root
         collection={collection}
-        maxW="270px"
+        maxW="300px"
         minW={0}
         onValueChange={({ value }) => comparison.onChange(value[0])}
         positioning={{ sameWidth: false }}
@@ -62,12 +62,16 @@ export const CompareRuns = ({ aligned, comparison, empty, onAlign, runs }: Props
       >
         <Select.Trigger
           clearable={Boolean(comparison.runId)}
-          triggerProps={{ "aria-label": label, title: translate("gantt.shortcut") }}
+          triggerProps={{
+            "aria-label": label,
+            pe: comparison.runId ? 16 : 8,
+            title: translate("gantt.shortcut"),
+          }}
         >
           {comparison.runId ? (
-            <Box aria-hidden bg="brand.solid" borderRadius="sm" flexShrink={0} h="4px" w="16px" />
+            <Box aria-hidden bg="brand.fg" borderRadius="sm" flexShrink={0} h="4px" w="16px" />
           ) : undefined}
-          <Select.ValueText placeholder={label} />
+          <Select.ValueText flex="1" minW={0} placeholder={label} truncate />
         </Select.Trigger>
         <Select.Content>
           {collection.items.map((item) => (

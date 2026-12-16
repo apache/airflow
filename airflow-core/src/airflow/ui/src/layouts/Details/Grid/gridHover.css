@@ -30,6 +30,6 @@
 [data-run-id][data-comparison="true"] {
   background-color: var(--chakra-colors-brand-muted);
   box-shadow:
-    inset 2px 0 var(--chakra-colors-brand-solid),
-    inset -2px 0 var(--chakra-colors-brand-solid);
+    inset 2px 0 var(--chakra-colors-brand-fg),
+    inset -2px 0 var(--chakra-colors-brand-fg);
 }
