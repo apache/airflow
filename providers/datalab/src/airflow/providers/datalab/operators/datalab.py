@@ -50,6 +50,7 @@ from datalab_sdk import (
 )
 
 from airflow.providers.common.compat.sdk import (
+    AirflowException,
     AirflowFailException,
     BaseOperator,
     ObjectStoragePath,
@@ -405,13 +406,21 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
                 self._keep_upload("the Datalab job may still be running")
 
     def resume_execution(self, next_method: str, next_kwargs: dict[str, Any] | None, context: Context) -> Any:
+        if next_method != "__fail__":
+            return super().resume_execution(next_method, next_kwargs, context)
         # Airflow's deferral timeout, a backstop for a trigger that could not fire its own timeout.
         error = (next_kwargs or {}).get("error")
-        if next_method == "__fail__" and error in _DEFERRAL_TIMEOUT_ERRORS:
+        if error in _DEFERRAL_TIMEOUT_ERRORS:
             raise self._build_wait_timeout_error(
                 f"The Datalab job was still running when Airflow's deferral timeout fired: {error}"
             )
-        return super().resume_execution(next_method, next_kwargs, context)
+        # The trigger itself failed. The base class logs its traceback and raises TaskDeferralError.
+        try:
+            return super().resume_execution(next_method, next_kwargs, context)
+        except AirflowException as e:
+            if self.durable:
+                raise
+            raise AirflowFailException(f"The trigger waiting for the Datalab job failed: {e}") from e
 
     def _complete_from_event(self, event: dict[str, Any]) -> dict[str, Any]:
         status, message = event["status"], event["message"]
