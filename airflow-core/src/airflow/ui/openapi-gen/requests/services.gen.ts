@@ -5548,7 +5548,7 @@ export class LoginService {
     
     /**
      * Create Cli Token
-     * Exchange a code approved in the UI for the CLI token it carries.
+     * Exchange a code approved in the UI for a CLI token of the user who approved it.
      *
      * This is the ``token_endpoint`` of the ``authorization_code`` grant the API server advertises in
      * ``GET /auth/cli/metadata``. Unauthenticated, like an OAuth token endpoint: the code and the PKCE
@@ -5639,9 +5639,8 @@ export class AuthLinksService {
      * Authorize Cli
      * Approve the browser login a command-line client started, for the authenticated user.
      *
-     * The CLI token is minted here, as **Generate Token** does, and travels to the client encrypted inside
-     * the code: the browser hands the code to the client's loopback callback, which redeems it at
-     * ``POST /api/v2/auth/cli/token``.
+     * The code only names who approved. The CLI token is minted when the client redeems the code at
+     * ``POST /api/v2/auth/cli/token``, so it never passes through the browser.
      * @param data The data for the request.
      * @param data.requestBody
      * @returns CliAuthorizeResponse Successful Response
@@ -5655,7 +5654,6 @@ export class AuthLinksService {
             mediaType: 'application/json',
             errors: {
                 400: 'Bad Request',
-                403: 'Forbidden',
                 422: 'Validation Error'
             }
         });

@@ -24,12 +24,10 @@ from unittest.mock import patch
 import jwt
 import pytest
 import time_machine
-from cryptography.fernet import Fernet, MultiFernet
 
 from airflow.api_fastapi.auth.cli_authorization_code import (
     CLI_AUTHORIZATION_CODE_AUDIENCE,
     CLI_AUTHORIZATION_CODE_LIFETIME_SECONDS,
-    CliAuthorizationCodeUnavailableError,
     InvalidCliAuthorizationCodeError,
     _get_code_signer,
     compute_code_challenge,
@@ -40,24 +38,18 @@ from airflow.api_fastapi.auth.cli_authorization_code import (
 )
 from airflow.api_fastapi.auth.tokens import JWTGenerator, get_signing_args
 from airflow.api_fastapi.common.types import CliLoginMethods
-from airflow.crypto import _NullFernet, _RealFernet, get_fernet
 
 # Test vector from RFC 7636, appendix B.
 RFC_7636_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 RFC_7636_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 
-CLI_TOKEN = "header.payload.signature"
-TOKEN_EXPIRES_AT = 2_000_000_000
+USER = {"sub": "jdoe", "role": "admin"}
 REDIRECT_URI = "http://127.0.0.1:53682/callback"
 
 
 def issue_code() -> str:
     return issue_cli_authorization_code(
-        cli_token=CLI_TOKEN,
-        token_expires_at=TOKEN_EXPIRES_AT,
-        user_name="jdoe",
-        code_challenge=RFC_7636_CHALLENGE,
-        redirect_uri=REDIRECT_URI,
+        user=USER, code_challenge=RFC_7636_CHALLENGE, redirect_uri=REDIRECT_URI
     )
 
 
@@ -79,13 +71,6 @@ def test_get_core_cli_login_methods_advertises_the_flow_under_the_api_root(root_
         authorization_endpoint=f"{root_path}cli/authorize",
         token_endpoint=f"{root_path}api/v2/auth/cli/token",
     )
-
-
-@patch(
-    "airflow.api_fastapi.auth.cli_authorization_code.get_fernet", autospec=True, return_value=_NullFernet()
-)
-def test_get_core_cli_login_methods_advertises_nothing_without_a_fernet_key(mock_get_fernet):
-    assert get_core_cli_login_methods() == CliLoginMethods()
 
 
 @pytest.mark.parametrize(
@@ -118,56 +103,17 @@ def test_compute_code_challenge_matches_rfc_7636_test_vector():
 def test_issued_code_validates_with_its_verifier_and_redirect_uri():
     claims = validate(issue_code())
 
-    assert claims["token"] == CLI_TOKEN
-    assert claims["token_expires_at"] == TOKEN_EXPIRES_AT
-    assert claims["name"] == "jdoe"
+    assert claims["user"] == USER
     assert claims["aud"] == CLI_AUTHORIZATION_CODE_AUDIENCE
     assert claims["jti"]
     assert claims["exp"] - claims["iat"] == CLI_AUTHORIZATION_CODE_LIFETIME_SECONDS
 
 
-def test_code_carries_the_token_only_encrypted():
+def test_code_carries_the_user_but_no_token():
     payload = jwt.decode(issue_code(), options={"verify_signature": False})
 
-    assert CLI_TOKEN not in payload["token"]
-    assert get_fernet().decrypt(payload["token"].encode("ascii")) == CLI_TOKEN.encode("utf-8")
-
-
-@patch(
-    "airflow.api_fastapi.auth.cli_authorization_code.get_fernet", autospec=True, return_value=_NullFernet()
-)
-def test_codes_need_a_fernet_key(mock_get_fernet):
-    with pytest.raises(CliAuthorizationCodeUnavailableError, match="fernet_key"):
-        issue_code()
-
-
-def test_code_cannot_be_redeemed_without_the_fernet_key():
-    code = issue_code()
-
-    with (
-        patch(
-            "airflow.api_fastapi.auth.cli_authorization_code.get_fernet",
-            autospec=True,
-            return_value=_NullFernet(),
-        ),
-        pytest.raises(CliAuthorizationCodeUnavailableError, match="fernet_key"),
-    ):
-        validate(code)
-
-
-def test_code_encrypted_with_another_key_is_rejected():
-    code = issue_code()
-    other_key = _RealFernet(MultiFernet([Fernet(Fernet.generate_key())]))
-
-    with (
-        patch(
-            "airflow.api_fastapi.auth.cli_authorization_code.get_fernet",
-            autospec=True,
-            return_value=other_key,
-        ),
-        pytest.raises(InvalidCliAuthorizationCodeError, match="cannot be decrypted"),
-    ):
-        validate(code)
+    assert payload["user"] == USER
+    assert "token" not in payload
 
 
 def test_code_expires_after_its_lifetime():
@@ -192,12 +138,7 @@ def test_code_is_bound_to_the_redirect_uri_it_was_issued_for():
 
 def test_api_token_is_not_accepted_as_a_code():
     api_token = JWTGenerator(**get_signing_args(), valid_for=3600, audience="apache-airflow").generate(
-        {
-            "sub": "jdoe",
-            "token": CLI_TOKEN,
-            "code_challenge": RFC_7636_CHALLENGE,
-            "redirect_uri": REDIRECT_URI,
-        }
+        {"sub": "jdoe", "user": USER, "code_challenge": RFC_7636_CHALLENGE, "redirect_uri": REDIRECT_URI}
     )
 
     with pytest.raises(InvalidCliAuthorizationCodeError, match="not valid"):
@@ -216,14 +157,19 @@ def test_tampered_code_is_rejected():
         validate(tampered)
 
 
-@pytest.mark.parametrize("missing_claim", ["token", "token_expires_at", "jti"])
-def test_code_without_its_required_claims_is_rejected(missing_claim):
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"user": None}, id="no-user"),
+        pytest.param({"user": "jdoe"}, id="user-not-a-dict"),
+        pytest.param({"jti": None}, id="no-jti"),
+    ],
+)
+def test_code_without_its_required_claims_is_rejected(overrides):
     signer = _get_code_signer()
     now = int(time.time())
     claims = {
-        "token": get_fernet().encrypt(CLI_TOKEN.encode("utf-8")).decode("ascii"),
-        "token_expires_at": TOKEN_EXPIRES_AT,
-        "name": "jdoe",
+        "user": USER,
         "jti": "abc",
         "code_challenge": RFC_7636_CHALLENGE,
         "redirect_uri": REDIRECT_URI,
@@ -233,9 +179,8 @@ def test_code_without_its_required_claims_is_rejected(missing_claim):
         "nbf": now,
         "exp": now + 60,
     }
-    del claims[missing_claim]
-    if claims.get("iss") is None:
-        del claims["iss"]
+    claims.update(overrides)
+    claims = {k: v for k, v in claims.items() if v is not None}
     code = jwt.encode(claims, signer.signing_arg, algorithm=signer.algorithm, headers={"kid": signer.kid})
 
     with pytest.raises(InvalidCliAuthorizationCodeError, match="not valid"):

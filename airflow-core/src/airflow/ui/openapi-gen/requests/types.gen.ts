@@ -10710,10 +10710,6 @@ export type $OpenApiTs = {
                  */
                 400: HTTPExceptionResponse;
                 /**
-                 * Forbidden
-                 */
-                403: HTTPExceptionResponse;
-                /**
                  * Validation Error
                  */
                 422: HTTPValidationError;

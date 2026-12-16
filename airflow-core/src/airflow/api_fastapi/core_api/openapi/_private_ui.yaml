@@ -90,13 +90,10 @@ paths:
         authenticated user.
 
 
-        The CLI token is minted here, as **Generate Token** does, and travels to the
-        client encrypted inside
+        The code only names who approved. The CLI token is minted when the client
+        redeems the code at
 
-        the code: the browser hands the code to the client''s loopback callback, which
-        redeems it at
-
-        ``POST /api/v2/auth/cli/token``.'
+        ``POST /api/v2/auth/cli/token``, so it never passes through the browser.'
       operationId: authorize_cli
       requestBody:
         content:
@@ -113,12 +110,6 @@ paths:
                 $ref: '#/components/schemas/CliAuthorizeResponse'
         '400':
           description: Bad Request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPExceptionResponse'
-        '403':
-          description: Forbidden
           content:
             application/json:
               schema:

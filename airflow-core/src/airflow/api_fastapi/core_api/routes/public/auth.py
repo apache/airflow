@@ -16,7 +16,6 @@
 # under the License.
 from __future__ import annotations
 
-import time
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
@@ -28,7 +27,6 @@ from sqlalchemy.exc import IntegrityError
 
 from airflow.api_fastapi.app import get_cookie_path
 from airflow.api_fastapi.auth.cli_authorization_code import (
-    CliAuthorizationCodeUnavailableError,
     InvalidCliAuthorizationCodeError,
     is_cli_loopback_redirect_uri,
     validate_cli_authorization_code,
@@ -94,9 +92,11 @@ def get_cli_login_metadata(auth_manager: AuthManagerDep) -> CliLoginMetadataResp
     status_code=status.HTTP_201_CREATED,
     responses=create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST]),
 )
-def create_cli_token(body: CliTokenBody, session: SessionDep) -> CliTokenResponse:
+def create_cli_token(
+    body: CliTokenBody, auth_manager: AuthManagerDep, session: SessionDep
+) -> CliTokenResponse:
     """
-    Exchange a code approved in the UI for the CLI token it carries.
+    Exchange a code approved in the UI for a CLI token of the user who approved it.
 
     This is the ``token_endpoint`` of the ``authorization_code`` grant the API server advertises in
     ``GET /auth/cli/metadata``. Unauthenticated, like an OAuth token endpoint: the code and the PKCE
@@ -108,13 +108,8 @@ def create_cli_token(body: CliTokenBody, session: SessionDep) -> CliTokenRespons
         claims = validate_cli_authorization_code(
             body.code, code_verifier=body.code_verifier, redirect_uri=body.redirect_uri
         )
-    except (InvalidCliAuthorizationCodeError, CliAuthorizationCodeUnavailableError) as e:
+    except InvalidCliAuthorizationCodeError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(e))
-
-    if claims["token_expires_at"] <= int(time.time()):
-        # Possible when [api_auth] jwt_cli_expiration_time is shorter than the code's lifetime and the
-        # exchange came late; a success here would hand the client a token the API already refuses.
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="The approved token has already expired")
 
     # The code's jti goes into the table logout uses, so a replay fails on the primary key even when two
     # API server replicas receive it at the same time. The row must outlive the code: validation accepts
@@ -134,8 +129,19 @@ def create_cli_token(body: CliTokenBody, session: SessionDep) -> CliTokenRespons
             status.HTTP_400_BAD_REQUEST, detail="The authorization code has already been used"
         )
 
-    log.info("Handed out the CLI token approved in the browser", user=claims.get("name"))
-    return CliTokenResponse(access_token=claims["token"])
+    try:
+        user = auth_manager.deserialize_user(claims["user"])
+    except ValueError:
+        # The auth manager no longer accepts the user the code names, for example one removed or whose
+        # password changed since the approval.
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, detail="The user who approved the login can no longer log in"
+        )
+    access_token = auth_manager.generate_api_jwt(
+        user, expiration_time_in_seconds=conf.getint("api_auth", "jwt_cli_expiration_time")
+    )
+    log.info("Issued a CLI token for a login approved in the browser", user=user.get_name())
+    return CliTokenResponse(access_token=access_token)
 
 
 @auth_router.get(

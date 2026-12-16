@@ -18,13 +18,11 @@
 from __future__ import annotations
 
 import logging
-import time
 
 from fastapi import Depends, HTTPException, status
 
 from airflow.api_fastapi.app import get_auth_manager
 from airflow.api_fastapi.auth.cli_authorization_code import (
-    CliAuthorizationCodeUnavailableError,
     is_cli_loopback_redirect_uri,
     issue_cli_authorization_code,
 )
@@ -110,7 +108,7 @@ def generate_token(
 @auth_router.post(
     "/auth/cli/authorize",
     dependencies=[Depends(action_logging())],
-    responses=create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST, status.HTTP_403_FORBIDDEN]),
+    responses=create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST]),
 )
 def authorize_cli(
     body: CliAuthorizeBody,
@@ -119,33 +117,17 @@ def authorize_cli(
     """
     Approve the browser login a command-line client started, for the authenticated user.
 
-    The CLI token is minted here, as **Generate Token** does, and travels to the client encrypted inside
-    the code: the browser hands the code to the client's loopback callback, which redeems it at
-    ``POST /api/v2/auth/cli/token``.
+    The code only names who approved. The CLI token is minted when the client redeems the code at
+    ``POST /api/v2/auth/cli/token``, so it never passes through the browser.
     """
     if not is_cli_loopback_redirect_uri(body.redirect_uri):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Invalid redirect_uri")
-    expiration_seconds = conf.getint("api_auth", "jwt_cli_expiration_time")
-    try:
-        code = issue_cli_authorization_code(
-            # Command-line clients send the token in the Authorization header and no cookies, so they need
-            # the self-contained kind; an auth manager that keeps state in cookies, like Keycloak, adds it here.
-            cli_token=get_auth_manager().generate_api_jwt(
-                user, expiration_time_in_seconds=expiration_seconds
-            ),
-            token_expires_at=int(time.time()) + expiration_seconds,
-            user_name=user.get_name(),
-            code_challenge=body.code_challenge,
-            redirect_uri=body.redirect_uri,
-        )
-    except CliAuthorizationCodeUnavailableError as e:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(e))
-
-    log.info(
-        "User %s approved a command-line login with its callback at %s; the token expires in %d seconds",
-        user.get_name(),
-        body.redirect_uri,
-        expiration_seconds,
+    code = issue_cli_authorization_code(
+        user=get_auth_manager().serialize_user(user),
+        code_challenge=body.code_challenge,
+        redirect_uri=body.redirect_uri,
     )
-
+    log.info(
+        "User %s approved a command-line login with its callback at %s", user.get_name(), body.redirect_uri
+    )
     return CliAuthorizeResponse(code=code)

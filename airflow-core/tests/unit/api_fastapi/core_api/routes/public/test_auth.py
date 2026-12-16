@@ -35,7 +35,6 @@ from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.api_fastapi.common.types import CliLoginMethods
 from airflow.api_fastapi.core_api.security import MAX_TOKENS_REVOKED_PER_LOGOUT
 from airflow.configuration import conf
-from airflow.crypto import _NullFernet
 from airflow.models.revoked_token import RevokedToken
 from airflow.utils.session import create_session
 
@@ -489,7 +488,7 @@ class TestLogoutTokenRevocation:
 
 
 class TestCreateCliToken:
-    """The exchange runs unauthenticated and records single use in the real database."""
+    """The exchange runs unauthenticated, records single use in the real database and mints the token."""
 
     # Test vector from RFC 7636, appendix B.
     code_verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
@@ -502,22 +501,14 @@ class TestCreateCliToken:
         yield
         clear_db_revoked_tokens()
 
-    # Every clock in these tests is pinned to this instant; the unauthenticated client holds no token that
+    # Clocks in these tests are pinned to this instant; the unauthenticated client holds no token that
     # could fall outside its validity window.
     approved_at = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
 
-    def mint_token(self, client) -> str:
-        return client.app.state.auth_manager.generate_api_jwt(
-            SimpleAuthManagerUser(username="test", role="admin"),
-            expiration_time_in_seconds=conf.getint("api_auth", "jwt_cli_expiration_time"),
-        )
-
-    def issue_code(self, client, cli_token: str | None = None, token_expires_at: int | None = None) -> str:
+    def issue_code(self, client) -> str:
+        auth_manager = client.app.state.auth_manager
         return issue_cli_authorization_code(
-            cli_token=cli_token or self.mint_token(client),
-            token_expires_at=token_expires_at
-            or int(time.time()) + conf.getint("api_auth", "jwt_cli_expiration_time"),
-            user_name="test",
+            user=auth_manager.serialize_user(SimpleAuthManagerUser(username="test", role="admin")),
             code_challenge=self.code_challenge,
             redirect_uri=self.redirect_uri,
         )
@@ -532,29 +523,39 @@ class TestCreateCliToken:
         }
         return client.post("/auth/cli/token", json=body)
 
-    def test_exchanges_a_code_for_the_cli_token_it_carries(self, unauthenticated_test_client):
+    def test_mints_a_cli_token_for_the_user_who_approved(self, unauthenticated_test_client):
+        redeemed_at = self.approved_at + timedelta(seconds=20)
         with time_machine.travel(self.approved_at, tick=False):
-            token = self.mint_token(unauthenticated_test_client)
-            code = self.issue_code(unauthenticated_test_client, cli_token=token)
+            code = self.issue_code(unauthenticated_test_client)
+        with time_machine.travel(redeemed_at, tick=False):
             response = self.exchange(unauthenticated_test_client, code)
             auth_manager = unauthenticated_test_client.app.state.auth_manager
             claims = auth_manager._get_token_validator().validated_claims(response.json()["access_token"])
 
         assert response.status_code == 201
-        assert response.json() == {"access_token": token}
+        assert set(response.json()) == {"access_token"}
         assert claims["sub"] == "test"
         assert claims["role"] == "admin"
+        # Minted at the exchange, not at the approval.
+        assert claims["iat"] == int(redeemed_at.timestamp())
+        assert claims["exp"] - claims["iat"] == conf.getint("api_auth", "jwt_cli_expiration_time")
 
-    def test_rejects_a_code_whose_token_has_already_expired(self, unauthenticated_test_client):
-        """A CLI lifetime shorter than the code's plus a late exchange must not report success."""
-        with time_machine.travel(self.approved_at, tick=False):
-            code = self.issue_code(
-                unauthenticated_test_client, token_expires_at=int(self.approved_at.timestamp())
+    def test_mints_the_token_kind_made_for_the_authorization_header(self, unauthenticated_test_client):
+        auth_manager = unauthenticated_test_client.app.state.auth_manager
+        with patch.object(
+            auth_manager, "generate_api_jwt", autospec=True, return_value="API-TOKEN"
+        ) as generate:
+            response = self.exchange(
+                unauthenticated_test_client, self.issue_code(unauthenticated_test_client)
             )
-            response = self.exchange(unauthenticated_test_client, code)
 
-        assert response.status_code == 400
-        assert response.json() == {"detail": "The approved token has already expired"}
+        assert response.status_code == 201
+        assert response.json() == {"access_token": "API-TOKEN"}
+        generate.assert_called_once()
+        assert [user.get_name() for user in generate.call_args.args] == ["test"]
+        assert generate.call_args.kwargs == {
+            "expiration_time_in_seconds": conf.getint("api_auth", "jwt_cli_expiration_time")
+        }
 
     def test_code_approved_through_the_ui_endpoint_is_exchangeable(
         self, test_client, unauthenticated_test_client
@@ -597,6 +598,15 @@ class TestCreateCliToken:
         assert recorded_until == datetime.fromtimestamp(claims["exp"], tz=UTC) + timedelta(
             seconds=conf.getint("api_auth", "jwt_leeway")
         )
+
+    def test_rejects_a_user_the_auth_manager_no_longer_accepts(self, unauthenticated_test_client):
+        auth_manager = unauthenticated_test_client.app.state.auth_manager
+        code = self.issue_code(unauthenticated_test_client)
+        with patch.object(auth_manager, "deserialize_user", autospec=True, side_effect=ValueError("gone")):
+            response = self.exchange(unauthenticated_test_client, code)
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "The user who approved the login can no longer log in"}
 
     def test_rejects_a_verifier_that_does_not_match(self, unauthenticated_test_client):
         response = self.exchange(
@@ -645,19 +655,6 @@ class TestCreateCliToken:
 
         assert response.status_code == 400
         assert response.json() == {"detail": "The authorization code is not valid"}
-
-    def test_rejects_a_code_when_the_fernet_key_is_gone(self, unauthenticated_test_client):
-        code = self.issue_code(unauthenticated_test_client)
-
-        with patch(
-            "airflow.api_fastapi.auth.cli_authorization_code.get_fernet",
-            autospec=True,
-            return_value=_NullFernet(),
-        ):
-            response = self.exchange(unauthenticated_test_client, code)
-
-        assert response.status_code == 400
-        assert "[core] fernet_key" in response.json()["detail"]
 
     @pytest.mark.parametrize(
         "overrides",

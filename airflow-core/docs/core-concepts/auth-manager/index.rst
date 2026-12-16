@@ -153,12 +153,11 @@ grant of its own, so clients can log in through the browser with any auth manage
 * ``token_endpoint`` is ``POST /api/v2/auth/cli/token``, which exchanges the code and the PKCE verifier for the
   CLI token.
 
-The token is minted with ``generate_api_jwt`` for the user who approved the login, with the lifetime of
-``[api_auth] jwt_cli_expiration_time``: the same token the user could create with **Generate Token** in the UI.
-It travels to the client encrypted with ``[core] fernet_key`` inside the code. When no Fernet key is configured,
-nothing is advertised, so ``airflowctl auth login --sso`` reports that the server offers no browser login before it
-opens a browser, and an approval that still arrives is refused with ``403``. A code is valid for one minute and for
-one exchange.
+The code carries the identity of the user who approved the login, as ``serialize_user`` renders it, with the PKCE
+challenge and the redirect URI; it is valid for one minute and for one exchange. The exchange restores the user with
+``deserialize_user`` and mints the token with ``generate_api_jwt`` for the lifetime of
+``[api_auth] jwt_cli_expiration_time``: the same token the user could create with **Generate Token** in the UI, which
+never passes through the browser.
 
 An auth manager that offers flows of its own, like the Keycloak auth manager, overrides ``get_cli_login_methods``
 and advertises those instead. Returning ``CliLoginMethods()`` offers command-line clients no login at all.

@@ -26,12 +26,12 @@ for a code and redirects the browser to the ``redirect_uri``, where the client i
 The client then exchanges the code and the PKCE verifier only it knows at ``POST /api/v2/auth/cli/token``
 for the CLI token.
 
-A code is a short-lived JWT signed with the same key as Airflow's own tokens. It carries the CLI
-token the approval minted, encrypted with the Fernet key, plus the PKCE challenge and the redirect
-URI, so the exchange needs no server-side state and works across API server replicas. The token is
-encrypted because the code passes through the browser, where it can end up in the history: whoever
-sees a code learns only who approved the login. The code's dedicated audience keeps it from being
-accepted as an API token, and an API token from being accepted as a code.
+A code is a short-lived JWT signed with the same key as Airflow's own tokens. It carries the identity of
+the user who approved the login, as ``serialize_user`` renders it, plus the PKCE challenge and the redirect
+URI, so the exchange needs no server-side state and works across API server replicas. The CLI token is
+minted only when the code is redeemed, so it never passes through the browser: a code that ends up in the
+browser's history is useless without the verifier, and after its single use. The code's dedicated audience
+keeps it from being accepted as an API token, and an API token from being accepted as a code.
 """
 
 from __future__ import annotations
@@ -44,7 +44,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import jwt
-from cryptography.fernet import InvalidToken
 
 from airflow.api_fastapi.auth.tokens import (
     JWTGenerator,
@@ -53,7 +52,6 @@ from airflow.api_fastapi.auth.tokens import (
     get_signing_args,
 )
 from airflow.api_fastapi.common.types import CliLoginMethods
-from airflow.crypto import get_fernet
 
 CLI_AUTHORIZATION_CODE_AUDIENCE = "urn:airflow.apache.org:cli-authorization-code"
 CLI_AUTHORIZATION_CODE_LIFETIME_SECONDS = 60
@@ -69,18 +67,10 @@ CLI_CALLBACK_PATH = "/callback"
 # Where the flow lives under the API root, as advertised to clients.
 CLI_AUTHORIZE_PAGE_PATH = "cli/authorize"
 CLI_TOKEN_ENDPOINT_PATH = "api/v2/auth/cli/token"
-FERNET_KEY_REQUIRED_MESSAGE = (
-    "Logging in through the browser needs [core] fernet_key set on the API server, which protects the "
-    "token on its way to the command-line client. Contact your Deployment Manager."
-)
 
 
 class InvalidCliAuthorizationCodeError(ValueError):
     """Raised when a code cannot be exchanged for a CLI token."""
-
-
-class CliAuthorizationCodeUnavailableError(RuntimeError):
-    """Raised when codes can be neither issued nor redeemed because the deployment has no Fernet key."""
 
 
 def get_core_cli_login_methods() -> CliLoginMethods:
@@ -88,16 +78,12 @@ def get_core_cli_login_methods() -> CliLoginMethods:
     Return the login methods the API server itself offers to command-line clients.
 
     ``BaseAuthManager.get_cli_login_methods`` advertises them unless an auth manager overrides it. The
-    endpoints are paths under ``[api] base_url``, as the discovery route documents them. Without a Fernet
-    key no code can be issued, so nothing is advertised: the client then stops before it opens a browser
-    instead of after the user has signed in and approved.
+    endpoints are paths under ``[api] base_url``, as the discovery route documents them.
     """
     # Imported here: airflow.api_fastapi.app loads the API server, which imports BaseAuthManager, which
     # imports this module.
     from airflow.api_fastapi.app import API_ROOT_PATH
 
-    if not get_fernet().is_encrypted:
-        return CliLoginMethods()
     return CliLoginMethods(
         grant_types_supported=["authorization_code"],
         code_challenge_methods_supported=[CODE_CHALLENGE_METHOD],
@@ -145,40 +131,23 @@ def _get_code_validator() -> JWTValidator:
     return JWTValidator(**get_sig_validation_args(), audience=CLI_AUTHORIZATION_CODE_AUDIENCE)
 
 
-def _get_token_cipher():
-    # A missing key must not degrade to plaintext: get_fernet() then returns a pass-through that would put
-    # the token into the browser's URL in clear.
-    fernet = get_fernet()
-    if not fernet.is_encrypted:
-        raise CliAuthorizationCodeUnavailableError(FERNET_KEY_REQUIRED_MESSAGE)
-    return fernet
-
-
-def issue_cli_authorization_code(
-    *, cli_token: str, token_expires_at: int, user_name: str, code_challenge: str, redirect_uri: str
-) -> str:
+def issue_cli_authorization_code(*, user: dict[str, Any], code_challenge: str, redirect_uri: str) -> str:
     """
-    Return a signed code carrying ``cli_token`` encrypted, bound to the PKCE challenge and the redirect URI.
+    Return a signed code naming ``user``, bound to the PKCE challenge and the redirect URI.
 
-    ``token_expires_at`` (seconds since the epoch) lets the exchange refuse a token the API would no
-    longer accept; ``user_name`` stays readable for the logs.
+    ``user`` is the auth manager's ``serialize_user`` output, from which the exchange restores the user it
+    mints the CLI token for.
     """
     return _get_code_signer().generate(
-        {
-            "token": _get_token_cipher().encrypt(cli_token.encode("utf-8")).decode("ascii"),
-            "token_expires_at": token_expires_at,
-            "name": user_name,
-            "code_challenge": code_challenge,
-            "redirect_uri": redirect_uri,
-        }
+        {"user": user, "code_challenge": code_challenge, "redirect_uri": redirect_uri}
     )
 
 
 def validate_cli_authorization_code(code: str, *, code_verifier: str, redirect_uri: str) -> dict[str, Any]:
     """
-    Return the claims of ``code``, with the CLI token decrypted, if it was issued for ``redirect_uri`` and ``code_verifier``.
+    Return the claims of ``code`` if it was issued for ``redirect_uri`` and ``code_verifier``.
 
-    Single use is not enforced here: the caller records the ``jti`` claim before handing out the token.
+    Single use is not enforced here: the caller records the ``jti`` claim before minting the token.
     """
     try:
         claims = _get_code_validator().validated_claims(code)
@@ -187,19 +156,10 @@ def validate_cli_authorization_code(code: str, *, code_verifier: str, redirect_u
     except jwt.InvalidTokenError:
         raise InvalidCliAuthorizationCodeError("The authorization code is not valid")
 
-    if (
-        not isinstance(claims.get("token"), str)
-        or not isinstance(claims.get("token_expires_at"), int)
-        or not claims.get("jti")
-    ):
+    if not isinstance(claims.get("user"), dict) or not claims.get("jti"):
         raise InvalidCliAuthorizationCodeError("The authorization code is not valid")
     if claims.get("redirect_uri") != redirect_uri:
         raise InvalidCliAuthorizationCodeError("The authorization code was not issued for this redirect URI")
     if not hmac.compare_digest(compute_code_challenge(code_verifier), str(claims.get("code_challenge", ""))):
         raise InvalidCliAuthorizationCodeError("The code verifier does not match the authorization code")
-    try:
-        claims["token"] = _get_token_cipher().decrypt(claims["token"].encode("ascii")).decode("utf-8")
-    except InvalidToken:
-        # The Fernet key changed between approval and exchange; logging in again gets a code for the new key.
-        raise InvalidCliAuthorizationCodeError("The authorization code cannot be decrypted")
     return claims
