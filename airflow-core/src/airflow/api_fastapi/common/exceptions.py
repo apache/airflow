@@ -32,7 +32,7 @@ from airflow.exceptions import DeserializationError
 from airflow.utils.strings import get_random_string
 
 T = TypeVar("T", bound=Exception)
-DBError = TypeVar("DBError", bound=Exception)
+DBError = TypeVar("DBError", bound=SQLAlchemyError | OverflowError)
 
 log = logging.getLogger(__name__)
 
