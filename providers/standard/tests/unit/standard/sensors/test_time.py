@@ -189,3 +189,27 @@ class TestTimeSensor:
         assert op.start_trigger_args.trigger_kwargs["moment"] == pendulum.datetime(
             2025, 1, 1, 12, 10, 0, tz="UTC"
         )
+
+    def test_target_time_timedelta_reschedule(self):
+        from unittest.mock import MagicMock
+
+        first_try = pendulum.datetime(2025, 1, 1, 12, 0, 0, tz="UTC")
+        delta = timedelta(minutes=30)
+        ti = MagicMock()
+        ti.get_first_reschedule_date.return_value = first_try
+        context = {"ti": ti}
+
+        # Rebuilding the operator on a later reschedule at 12:31 would otherwise push
+        # target_datetime to 13:01; with first_reschedule_date it succeeds immediately.
+        with time_machine.travel(first_try + delta + timedelta(seconds=1), tick=False):
+            with DAG("test_target_time_timedelta_resched", schedule=None, start_date=datetime(2025, 1, 1)):
+                op = TimeSensor(task_id="test", target_time=delta, mode="reschedule")
+            assert op.poke(context) is True
+            ti.get_first_reschedule_date.assert_called_once_with(context)
+
+        # Before first_try + delta has elapsed, poke() must still return False.
+        ti.get_first_reschedule_date.reset_mock()
+        with time_machine.travel(first_try + timedelta(minutes=10), tick=False):
+            with DAG("test_target_time_timedelta_resched_wait", schedule=None, start_date=datetime(2025, 1, 1)):
+                op = TimeSensor(task_id="test", target_time=delta, mode="reschedule")
+            assert op.poke(context) is False

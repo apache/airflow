@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import BaseSensorOperator, conf, timezone
 from airflow.providers.standard.triggers.temporal import DateTimeTrigger
+from airflow.providers.standard.version_compat import AIRFLOW_V_3_0_PLUS
 from airflow.triggers.base import StartTriggerArgs
 
 if TYPE_CHECKING:
@@ -67,8 +68,9 @@ class TimeSensor(BaseSensorOperator):
     ) -> None:
         super().__init__(**kwargs)
 
-        if isinstance(target_time, datetime.timedelta):
-            self.target_datetime = timezone.utcnow() + target_time
+        self.target_delta = target_time if isinstance(target_time, datetime.timedelta) else None
+        if self.target_delta is not None:
+            self.target_datetime = timezone.utcnow() + self.target_delta
         else:
             # Create a "date-aware" timestamp that will be used as the "target_datetime". This is a requirement
             # of the DateTimeTrigger
@@ -111,10 +113,16 @@ class TimeSensor(BaseSensorOperator):
         return None
 
     def poke(self, context: Context) -> bool:
-        self.log.info("Checking if the time (%s) has come", self.target_datetime)
+        target_datetime = self.target_datetime
+        if self.target_delta is not None and self.reschedule and AIRFLOW_V_3_0_PLUS and context:
+            first_reschedule_date = context["ti"].get_first_reschedule_date(context)
+            if first_reschedule_date:
+                target_datetime = first_reschedule_date + self.target_delta
 
-        # self.target_date has been converted to UTC, so we do not need to convert timezone
-        return timezone.utcnow() > self.target_datetime
+        self.log.info("Checking if the time (%s) has come", target_datetime)
+
+        # target_datetime has been converted to UTC, so we do not need to convert timezone
+        return timezone.utcnow() > target_datetime
 
 
 class TimeSensorAsync(TimeSensor):
