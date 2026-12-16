@@ -656,7 +656,6 @@ confirmation as a function response in a later call; see `Action confirmations
 
 ``.approval_required()`` on a toolset does not carry over either:
 ``AirflowTools(SQLToolset(...).approval_required())`` raises a ``TypeError`` that begins
-``AirflowTools cannot carry ApprovalRequiredToolset (.approval_required()) to another
-framework's agent``. To have a person approve a tool call before it runs, run the agent with
+``AirflowTools cannot carry a tool that needs approval``. To have a person approve a tool call before it runs, run the agent with
 ``AgentOperator`` (see :doc:`../tool_approval`). To have a person review the answer,
 add the standard provider's ``ApprovalOperator`` as the next task.

@@ -284,12 +284,20 @@ is ``None``, so a filter that reads an attribute of ``ctx.deps`` fails there. Wh
 filter decides holds for every run of an agent given these tools, where a Pydantic AI agent
 asks it again before each model turn.
 
-Any other wrapper fails with a ``TypeError`` that names it, such as for
-``.approval_required()``:
+``.approval_required()`` with no function carries over as well: each tool of the toolset
+gets ``needs_approval=True``. To ask for some tools only, filter first. Here a person
+approves each ``query`` call, and the other tools run without asking:
 
-.. code-block:: text
+.. code-block:: python
 
-    TypeError: AirflowTools cannot carry ApprovalRequiredToolset (.approval_required()) to another framework's agent: only a Pydantic AI run pauses for the approval it asks for. Pass the toolset without it and use the framework's own tool approval, such as needs_approval in the OpenAI Agents SDK, whose guide says how it behaves in a task, or run the agent with AgentOperator.
+    warehouse = SQLToolset(db_conn_id="warehouse")
+    tools = AirflowTools(
+        warehouse.filtered(lambda ctx, tool: tool.name != "query"),
+        warehouse.filtered(lambda ctx, tool: tool.name == "query").approval_required(),
+    )
+
+``.approval_required()`` given a function, and any other wrapper, fail with a ``TypeError``
+that names it.
 
 :ref:`howto/frameworks:openai-agents-approval` says what ``needs_approval`` does in a task.
 Each toolset's page covers the rest of its options: :ref:`howto/toolsets`.
@@ -681,7 +689,8 @@ Have a person approve tool calls
 --------------------------------
 
 A refund, a deployment or an email to a customer shouldn't happen only because a model
-asked for it. Set ``needs_approval=True`` on the function tool and run the agent with
+asked for it. Set ``needs_approval=True`` on the function tool, or wrap an Airflow toolset
+with ``.approval_required()`` before you pass it to ``AirflowTools``, and run the agent with
 ``run_durably``, or ``run_durably_sync`` in a sync task: each call to that tool waits in
 Required Actions until a person approves or rejects it. To have a person review the
 agent's answer rather than its tool calls, use ``AgentOperator(enable_hitl_review=True)``,

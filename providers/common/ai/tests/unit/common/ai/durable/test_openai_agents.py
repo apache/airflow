@@ -1568,6 +1568,18 @@ class TestToolApproval:
         assert reviewer.keys[0].split(":")[1] == "call-0"
         assert storage.steps() == []
 
+    def test_an_airflow_tool_that_needs_approval_waits_for_the_reviewer(self, reviewer):
+        storage, journals, model, tool = MemoryStorage(), [], _ScriptedModel(), _CountingTool()
+        tools = AirflowTools(dataclasses.replace(tool.tool(), needs_approval=True))
+        agent = Agent(name="analyst", model=model, tools=tools)
+
+        state, error = reviewer.run(_agent_task(storage, agent, journals))
+
+        assert (state, error) == (TaskInstanceState.SUCCESS, None)
+        assert reviewer.returned() == ["answer: k0=42"]
+        assert tool.calls == 1
+        assert [request.subject for request in reviewer.requests] == ["analyst wants to call lookup"]
+
     @pytest.mark.parametrize(
         ("reason", "told_to_model"),
         [

@@ -94,7 +94,8 @@ class AirflowTools(list[Tool]):
     and ``HookToolset``, optionally wrapped with ``.filtered()``,
     ``.prefixed()`` or ``.renamed()`` (a ``.filtered()`` function runs once, when this
     is built, with ``ctx.deps`` set to ``None``), or individual
-    :class:`~airflow.providers.common.ai.tools.AirflowTool` objects. The agent, its
+    :class:`~airflow.providers.common.ai.tools.AirflowTool` objects. A toolset wrapped with
+    ``.approval_required()``, given no function, becomes tools with ``needs_approval=True``. The agent, its
     model and its runner stay plain OpenAI Agents SDK.
 
     .. code-block:: python
@@ -132,7 +133,10 @@ class AirflowTools(list[Tool]):
     """
 
     def __init__(self, *sources: ToolSource) -> None:
-        super().__init__(_to_function_tool(tool) for tool in _collect_tools(sources, mcp_hint=_MCP_HINT))
+        super().__init__(
+            _to_function_tool(tool)
+            for tool in _collect_tools(sources, mcp_hint=_MCP_HINT, carries_approval=True)
+        )
 
 
 class _FailedToolCall(ToolCallError, AgentsException):
@@ -214,6 +218,7 @@ def _to_function_tool(tool: AirflowTool) -> FunctionTool:
         params_json_schema=copy.deepcopy(tool.parameters),
         on_invoke_tool=call_airflow_tool,
         strict_json_schema=False,
+        needs_approval=tool.needs_approval,
     )
     setattr(function_tool, _REPLAY_RETRY, replay_retry)
     return function_tool

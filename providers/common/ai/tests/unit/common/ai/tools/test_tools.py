@@ -19,11 +19,13 @@ from __future__ import annotations
 import asyncio
 import json
 import traceback
+from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from pydantic_ai.exceptions import UserError
+from pydantic_ai.toolsets.approval_required import ApprovalRequiredToolset
 from pydantic_ai.toolsets.filtered import FilteredToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
@@ -337,6 +339,7 @@ class TestCollectToolsThroughWrappers:
         [
             pytest.param(lambda ts: ts.approval_required(), id="outermost"),
             pytest.param(lambda ts: ts.approval_required().filtered(lambda ctx, tool: True), id="nested"),
+            pytest.param(lambda ts: replace(_tool(None), needs_approval=True), id="tool"),
         ],
     )
     def test_approval_is_refused_and_points_at_the_frameworks_own(self, wrap):
@@ -344,12 +347,38 @@ class TestCollectToolsThroughWrappers:
             collect_tools([wrap(_build_sql_toolset())])
 
         assert str(exc_info.value) == (
-            "AirflowTools cannot carry ApprovalRequiredToolset (.approval_required()) to another "
-            "framework's agent: only a Pydantic AI run pauses for the approval it asks for. Pass the "
-            "toolset without it and use the framework's own tool approval, such as needs_approval "
-            "in the OpenAI Agents SDK, whose guide says how it behaves in a task, or run the agent "
-            "with AgentOperator."
+            "AirflowTools cannot carry a tool that needs approval (.approval_required() or "
+            "needs_approval=True) to this framework's agent: only a Pydantic AI run, and an OpenAI "
+            "Agents SDK run under run_durably, pause for the approval it asks for. Pass the tools "
+            "without it, or run the agent with AgentOperator."
         )
+
+    @pytest.mark.parametrize(
+        "wrap",
+        [
+            pytest.param(lambda ts: ts.approval_required(), id="outermost"),
+            pytest.param(lambda ts: ts.approval_required().prefixed("wh"), id="nested"),
+            pytest.param(ApprovalRequiredToolset, id="class"),
+        ],
+    )
+    def test_an_adapter_that_carries_approval_gets_tools_that_need_it(self, wrap):
+        tools = _collect_tools([wrap(_build_sql_toolset())], carries_approval=True)
+
+        assert [tool.needs_approval for tool in tools] == [True, True, True, True]
+
+    def test_approval_decided_by_a_function_is_refused(self):
+        with pytest.raises(TypeError, match=r"cannot carry \.approval_required\(\) given a function"):
+            _collect_tools(
+                [_build_sql_toolset().approval_required(lambda ctx, tool_def, tool_args: True)],
+                carries_approval=True,
+            )
+
+    def test_a_subclass_of_approval_required_is_refused_by_name(self):
+        class _Approval(ApprovalRequiredToolset):
+            pass
+
+        with pytest.raises(TypeError, match="cannot read through _Approval"):
+            _collect_tools([_Approval(_build_sql_toolset())], carries_approval=True)
 
     def test_another_wrapper_is_refused_by_name(self):
         async def unchanged(ctx: RunContext[Any], tools: list[ToolDefinition]) -> list[ToolDefinition]:

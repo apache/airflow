@@ -77,9 +77,10 @@ model is offered, as the :ref:`MCP guide <howto/toolset:mcp-filtered>` shows.
 ``.defer_loading()`` hides a toolset's tools from the model until it searches for them,
 which pays off on a toolset with many tools (see :doc:`progressive_disclosure`).
 In an agent written for another framework, which gets the toolset through
-``AirflowTools``, ``.filtered()``, ``.prefixed()`` and ``.renamed()`` carry over;
-``.approval_required()`` and ``.defer_loading()`` raise a ``TypeError`` (see
-:doc:`../frameworks/index`).
+``AirflowTools``, ``.filtered()``, ``.prefixed()`` and ``.renamed()`` carry over.
+``.approval_required()`` with no function carries over to an OpenAI Agents SDK agent only (see
+:ref:`howto/frameworks:openai-agents-approval`); elsewhere it raises a ``TypeError``, as
+``.defer_loading()`` does (see :doc:`../frameworks/index`).
 
 :doc:`logging` and :doc:`langchain` do not reach a system of their own: one wraps a
 toolset to log its calls, the other converts a toolset for a LangChain agent.
