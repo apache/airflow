@@ -16,14 +16,13 @@
 # under the License.
 from __future__ import annotations
 
-import time
-from collections.abc import Callable
+import logging
+from collections.abc import Collection
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
 
 import requests
 from pyiceberg.catalog import load_catalog
-from pyiceberg.exceptions import CommitFailedException
 from pyiceberg.expressions import AlwaysTrue, BooleanExpression
 from pyiceberg.expressions.parser import parse as parse_expression
 
@@ -38,6 +37,17 @@ TOKENS_ENDPOINT = "oauth/tokens"
 
 WriteMode = Literal["append", "overwrite", "dynamic_partition_overwrite", "upsert"]
 WRITE_MODES: tuple[str, ...] = ("append", "overwrite", "dynamic_partition_overwrite", "upsert")
+
+# pyiceberg resolves each credential key on its own and prefers the service-specific prefix
+# (``s3.*``, ``glue.*``, ``dynamodb.*``) over ``client.*``, so credentials from an AWS
+# connection only take effect when these keys are removed from the connection extra as a set.
+_AWS_CREDENTIAL_KEYS = frozenset(
+    f"{prefix}.{key}"
+    for prefix in ("client", "s3", "glue", "dynamodb")
+    for key in ("access-key-id", "secret-access-key", "session-token", "profile-name")
+)
+
+log = logging.getLogger(__name__)
 
 
 class IcebergHook(BaseHook):
@@ -54,7 +64,9 @@ class IcebergHook(BaseHook):
         which refers to the information to connect to the Iceberg catalog.
     :param aws_conn_id: Optional AWS connection id. When set, temporary credentials and the
         region from this connection are passed to the catalog and its FileIO as
-        ``client.*`` properties, overriding the same keys in the connection extra.
+        ``client.*`` properties. Credential keys in the connection extra (``client.*``,
+        ``s3.*``, ``glue.*`` and ``dynamodb.*`` access keys, secrets, session tokens and
+        profile names) are then ignored as a set, so the two sources are never mixed.
         Requires the ``amazon`` extra.
     """
 
@@ -113,6 +125,14 @@ class IcebergHook(BaseHook):
                 )
 
         if self.aws_conn_id:
+            ignored = sorted(key for key in catalog_properties if key in _AWS_CREDENTIAL_KEYS)
+            if ignored:
+                self.log.warning(
+                    "aws_conn_id is set, so these credential keys from the connection extra are ignored: %s",
+                    ", ".join(ignored),
+                )
+            for key in ignored:
+                del catalog_properties[key]
             catalog_properties.update(self._get_aws_client_properties())
 
         return load_catalog(self.conn_id, **catalog_properties)
@@ -304,8 +324,6 @@ class IcebergHook(BaseHook):
         upsert_keys: list[str] | None = None,
         snapshot_properties: dict[str, str] | None = None,
         cast_to_table_schema: bool = True,
-        commit_retries: int = 3,
-        retry_delay: float = 1.0,
     ) -> dict[str, Any]:
         """
         Write an Arrow table into an Iceberg table in a single commit.
@@ -313,10 +331,15 @@ class IcebergHook(BaseHook):
         ``overwrite`` must be given a filter that selects the slice to replace. An unfiltered
         overwrite is refused so a missing or mistyped filter can never truncate the table;
         use ``delete_rows`` followed by ``append`` when replacing everything is intended.
+        Every row of ``data`` must also match the filter: pyiceberg deletes the matching rows
+        and then appends all of ``data``, so a row outside the filter would be appended again
+        on every rerun.
 
-        A commit rejected because another writer committed first (``CommitFailedException``)
-        is retried against the refreshed table metadata, waiting ``retry_delay * 2**attempt``
-        seconds between attempts.
+        ``upsert`` updates whole rows, so ``data`` must have every column of the table; a
+        column missing from the source would otherwise be set to null on every matched row.
+
+        A commit that conflicts with a concurrent writer is retried by pyiceberg according to
+        the table's ``commit.retry.*`` properties.
 
         :param table_name: Fully-qualified table name ("namespace.table").
         :param data: Rows to write.
@@ -325,14 +348,16 @@ class IcebergHook(BaseHook):
             expression or a string such as ``"booking_date = '2026-11-30'"``.
         :param upsert_keys: Columns that identify a row in ``upsert`` mode. Defaults to the
             table's identifier fields.
-        :param snapshot_properties: Properties stored in the summary of the new snapshot.
+        :param snapshot_properties: Properties stored in the summary of the new snapshot. The
+            returned ``snapshot_id`` is that of a snapshot created by this call whose summary
+            has all of them.
         :param cast_to_table_schema: Select the table's columns from ``data`` and cast them to
-            the table schema before writing. Columns not in the table are dropped. A missing
-            required column raises ``ValueError`` before any commit.
-        :param commit_retries: How many times to retry a conflicting commit.
-        :param retry_delay: Base delay in seconds for the exponential backoff between retries.
+            the table schema before writing. Columns not in the table are dropped with a
+            warning. A missing required column raises ``ValueError`` before any commit.
         :return: Dict with ``rows_written``, ``snapshot_id`` and ``table``. For ``upsert``,
-            ``rows_written`` is the number of rows updated plus inserted.
+            ``rows_written`` is the number of rows updated plus inserted. ``snapshot_id`` is
+            ``None`` when the write committed no snapshot, such as an upsert that changed
+            nothing.
         """
         if mode not in WRITE_MODES:
             raise ValueError(f"Unsupported write mode {mode!r}. Expected one of {', '.join(WRITE_MODES)}.")
@@ -345,26 +370,34 @@ class IcebergHook(BaseHook):
             raise ValueError("upsert_keys is only supported with mode='upsert'.")
 
         table = self.load_table(table_name)
+        if mode == "upsert":
+            missing = [name for name in table.schema().column_names if name not in data.column_names]
+            if missing:
+                raise ValueError(
+                    f"upsert replaces whole rows, but the data is missing column(s) of {table_name}: "
+                    f"{', '.join(missing)}. Matched rows would have them set to null."
+                )
         if cast_to_table_schema:
             data = self.cast_to_schema(data, table)
+        if mode == "overwrite":
+            self._check_rows_match_filter(data, expression, table)
         properties = snapshot_properties or {}
+        previous_snapshot_ids = {snapshot.snapshot_id for snapshot in table.snapshots()}
 
-        def commit(table: Table) -> int:
-            if mode == "append":
-                table.append(data, snapshot_properties=properties)
-            elif mode == "overwrite":
-                table.overwrite(data, overwrite_filter=expression, snapshot_properties=properties)
-            elif mode == "dynamic_partition_overwrite":
-                table.dynamic_partition_overwrite(data, snapshot_properties=properties)
-            else:
-                result = table.upsert(data, join_cols=upsert_keys, snapshot_properties=properties)
-                return result.rows_updated + result.rows_inserted
-            return data.num_rows
+        rows_written = data.num_rows
+        if mode == "append":
+            table.append(data, snapshot_properties=properties)
+        elif mode == "overwrite":
+            table.overwrite(data, overwrite_filter=expression, snapshot_properties=properties)
+        elif mode == "dynamic_partition_overwrite":
+            table.dynamic_partition_overwrite(data, snapshot_properties=properties)
+        else:
+            result = table.upsert(data, join_cols=upsert_keys, snapshot_properties=properties)
+            rows_written = result.rows_updated + result.rows_inserted
 
-        rows_written = self._commit_with_retry(table, commit, commit_retries, retry_delay)
         return {
             "rows_written": rows_written,
-            "snapshot_id": self._get_current_snapshot_id(table),
+            "snapshot_id": self._find_new_snapshot_id(table, previous_snapshot_ids, properties),
             "table": table_name,
         }
 
@@ -374,8 +407,6 @@ class IcebergHook(BaseHook):
         delete_filter: str | BooleanExpression,
         *,
         snapshot_properties: dict[str, str] | None = None,
-        commit_retries: int = 3,
-        retry_delay: float = 1.0,
     ) -> int | None:
         """
         Delete the rows matching a filter from an Iceberg table.
@@ -386,26 +417,23 @@ class IcebergHook(BaseHook):
         :param table_name: Fully-qualified table name ("namespace.table").
         :param delete_filter: Rows to delete, as a pyiceberg expression or a string.
         :param snapshot_properties: Properties stored in the summary of the new snapshot.
-        :param commit_retries: How many times to retry a conflicting commit.
-        :param retry_delay: Base delay in seconds for the exponential backoff between retries.
-        :return: The table's current snapshot id after the delete, or ``None`` if it has none.
+        :return: The id of the snapshot this delete created, or ``None`` if it created none
+            because no rows matched.
         """
         expression = self._parse_filter(delete_filter, purpose="delete")
         table = self.load_table(table_name)
-
-        def commit(table: Table) -> int:
-            table.delete(delete_filter=expression, snapshot_properties=snapshot_properties or {})
-            return 0
-
-        self._commit_with_retry(table, commit, commit_retries, retry_delay)
-        return self._get_current_snapshot_id(table)
+        properties = snapshot_properties or {}
+        previous_snapshot_ids = {snapshot.snapshot_id for snapshot in table.snapshots()}
+        table.delete(delete_filter=expression, snapshot_properties=properties)
+        return self._find_new_snapshot_id(table, previous_snapshot_ids, properties)
 
     @staticmethod
     def cast_to_schema(data: pa.Table, table: Table) -> pa.Table:
         """
         Return ``data`` with exactly the table's columns, in order, cast to the table schema.
 
-        Optional columns missing from ``data`` are filled with nulls; extra columns are dropped.
+        Optional columns missing from ``data`` are filled with nulls. Columns that are not in
+        the table are dropped and logged as a warning, since they are usually a typo.
 
         :raises ValueError: If a required column is missing.
         """
@@ -416,6 +444,11 @@ class IcebergHook(BaseHook):
         missing = [field.name for field in target if field.name not in present and not field.nullable]
         if missing:
             raise ValueError(f"Data is missing required column(s) of {table.name()}: {', '.join(missing)}")
+        dropped = [name for name in data.column_names if name not in target.names]
+        if dropped:
+            log.warning(
+                "Dropping column(s) that are not in %s: %s", ".".join(table.name()), ", ".join(dropped)
+            )
         columns = [
             data.column(field.name).cast(field.type)
             if field.name in present
@@ -435,29 +468,36 @@ class IcebergHook(BaseHook):
             )
         return expression
 
-    def _commit_with_retry(
-        self, table: Table, commit: Callable[[Table], int], commit_retries: int, retry_delay: float
-    ) -> int:
-        attempt = 0
-        while True:
-            try:
-                return commit(table)
-            except CommitFailedException:
-                if attempt >= commit_retries:
-                    raise
-                delay = retry_delay * 2**attempt
-                attempt += 1
-                self.log.warning(
-                    "Commit to %s conflicted with a concurrent write; retrying in %.1fs (%d/%d).",
-                    table.name(),
-                    delay,
-                    attempt,
-                    commit_retries,
-                )
-                time.sleep(delay)
-                table.refresh()
+    @staticmethod
+    def _check_rows_match_filter(data: pa.Table, expression: BooleanExpression, table: Table) -> None:
+        """Raise if a row of ``data`` falls outside the overwrite filter."""
+        from pyiceberg.expressions.visitors import bind
+        from pyiceberg.io.pyarrow import expression_to_pyarrow
+
+        schema = table.schema()
+        matching = data.filter(expression_to_pyarrow(bind(schema, expression, case_sensitive=True), schema))
+        outside = data.num_rows - matching.num_rows
+        if outside:
+            raise ValueError(
+                f"{outside} of {data.num_rows} row(s) do not match overwrite_filter {expression}. "
+                "An overwrite only replaces the rows matching the filter, so these rows would be "
+                "appended again on every rerun. Narrow the source or widen the filter."
+            )
 
     @staticmethod
-    def _get_current_snapshot_id(table: Table) -> int | None:
-        snapshot = table.current_snapshot()
-        return snapshot.snapshot_id if snapshot else None
+    def _find_new_snapshot_id(
+        table: Table, previous_snapshot_ids: Collection[int], properties: dict[str, str]
+    ) -> int | None:
+        """Return the latest snapshot created since ``previous_snapshot_ids`` that carries ``properties``."""
+        created = [
+            snapshot
+            for snapshot in table.snapshots()
+            if snapshot.snapshot_id not in previous_snapshot_ids
+            and snapshot.summary is not None
+            and all(snapshot.summary.get(key) == value for key, value in properties.items())
+        ]
+        if not created:
+            return None
+        return max(
+            created, key=lambda snapshot: (snapshot.sequence_number or 0, snapshot.timestamp_ms)
+        ).snapshot_id

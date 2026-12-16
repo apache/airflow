@@ -60,9 +60,8 @@ requires-python = ">=3.11"
 dependencies = [
     "apache-airflow>=2.11.0",
     "apache-airflow-providers-common-compat>=1.19.0",
-    "pyiceberg>=0.11.0",
-    "pyarrow>=16.1.0; python_version < '3.13'",
-    "pyarrow>=18.0.0; python_version >= '3.13' and python_version < '3.14'",
+    "pyiceberg[pyarrow,pyiceberg-core]>=0.12.0",
+    "pyarrow>=18.0.0; python_version < '3.14'",
     "pyarrow>=22.0.0; python_version >= '3.14'",
 ]
 
@@ -85,7 +84,7 @@ dev = [
     "apache-airflow-providers-common-compat",
     "apache-airflow-providers-openlineage",
     # Additional devel dependencies (do not remove this line and add extra development dependencies)
-    "pyiceberg[sql-sqlite]>=0.11.0",
+    "pyiceberg[sql-sqlite]>=0.12.0",
 ]
 
 # To build docs:
