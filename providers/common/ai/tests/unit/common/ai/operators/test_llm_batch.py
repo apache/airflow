@@ -28,7 +28,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, field_serializer
 
 from airflow.providers.common.ai.batch import dispatch, state as state_module
 from airflow.providers.common.ai.batch.base import (
@@ -591,6 +591,50 @@ class TestOutputTypeChangeDoesNotReattach:
 
 
 class TestEndToEndStructuredBatch:
+    @pytest.mark.parametrize("fail_on_partial_error", [False, True])
+    def test_serialization_failure_is_isolated(self, fake_adapter, result_path, fail_on_partial_error):
+        class SelectivelySerializable(BaseModel):
+            age: int
+
+            @field_serializer("age")
+            def serialize_age(self, age: int) -> int:
+                if age < 0:
+                    raise ValueError("cannot serialize negative age")
+                return age
+
+        fake_adapter.get_batch_status = "completed"
+        real_submit = fake_adapter.submit
+
+        def _submit_then_seed(requests, *, idempotency_key, **kwargs):
+            fake_adapter.results = [
+                _success_item(0, '{"age": -1}', prefix=idempotency_key),
+                _success_item(1, '{"age": 30}', prefix=idempotency_key),
+            ]
+            return real_submit(requests, idempotency_key=idempotency_key, **kwargs)
+
+        fake_adapter.submit = _submit_then_seed
+        with _running(fake_adapter):
+            op = _make_operator(
+                requests=["a", "b"],
+                result_path=result_path,
+                deferrable=False,
+                output_type=SelectivelySerializable,
+                fail_on_partial_error=fail_on_partial_error,
+            )
+            if fail_on_partial_error:
+                with pytest.raises(LLMBatchPartialFailureError, match="invalid_output=1"):
+                    op.execute(_context())
+            else:
+                manifest = op.execute(_context())
+                assert manifest["counts"]["succeeded"] == 1
+                assert manifest["counts"]["invalid_output"] == 1
+                assert manifest["terminal_reason"] == "partial"
+                rows = [
+                    json.loads(line)
+                    for line in ObjectStoragePath(manifest["result_uri"]).read_text().splitlines()
+                ]
+                assert {row["status"] for row in rows} == {"success", "invalid_output"}
+
     def test_success_and_invalid_output_rows_land_and_counts_reconcile(self, fake_adapter, result_path):
         fake_adapter.get_batch_status = "completed"
         ctx = _context()
