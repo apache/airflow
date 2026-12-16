@@ -25,7 +25,6 @@ from google.api_core.exceptions import (
     Aborted,
     DeadlineExceeded,
     GatewayTimeout,
-    GoogleAPICallError,
     InternalServerError,
     ResourceExhausted,
     ServiceUnavailable,
@@ -33,10 +32,12 @@ from google.api_core.exceptions import (
 from google.cloud.run_v2 import Execution
 
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.google.cloud.hooks.cloud_run import CloudRunAsyncHook, CloudRunHook
+from airflow.providers.google.cloud.hooks.cloud_run import CloudRunAsyncHook
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 DEFAULT_BATCH_LOCATION = "us-central1"
+# Timeout in seconds of the cancel request sent by on_kill(); below the default [triggerer] on_kill_timeout
+CANCEL_EXECUTION_TIMEOUT_SECONDS = 20
 
 # gRPC errors that indicate a transient failure of the Cloud Run API rather
 # than a terminal state of the underlying job. Re-polling is the right move:
@@ -121,6 +122,7 @@ class CloudRunJobFinishedTrigger(BaseTrigger):
         self.transport = transport
         self.cancel_on_kill = cancel_on_kill
         self.execution_name = execution_name
+        self.hook: CloudRunAsyncHook | None = None
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize class arguments and classpath."""
@@ -252,18 +254,23 @@ class CloudRunJobFinishedTrigger(BaseTrigger):
         if not self.cancel_on_kill:
             return
         try:
-            execution_name = self.execution_name or await self._get_running_execution_name()
+            hook = self.hook or self._get_async_hook()
+            execution_name = self.execution_name or await self._get_running_execution_name(hook)
             if not execution_name:
                 return
             self.log.info("Cancelling Cloud Run job execution %s.", execution_name)
-            # Building the sync hook loads the connection and credentials; keep that off the event loop.
-            await asyncio.to_thread(self._cancel_execution, execution_name)
-        except GoogleAPICallError:
+            await hook.cancel_execution(
+                execution_name=execution_name,
+                region=self.location,
+                use_regional_endpoint=self.use_regional_endpoint,
+                timeout=CANCEL_EXECUTION_TIMEOUT_SECONDS,
+            )
+        except Exception:
             self.log.exception("Failed to cancel the Cloud Run job execution. It may still be running.")
 
-    async def _get_running_execution_name(self) -> str | None:
+    async def _get_running_execution_name(self, hook: CloudRunAsyncHook) -> str | None:
         """Return the operation's full execution name; ``None`` if it is done or names no execution."""
-        operation = await self._get_async_hook().get_operation(
+        operation = await hook.get_operation(
             operation_name=self.operation_name,
             location=self.location,
             use_regional_endpoint=self.use_regional_endpoint,
@@ -274,17 +281,6 @@ class CloudRunJobFinishedTrigger(BaseTrigger):
         if operation.metadata.Unpack(execution_pb) and execution_pb.name:
             return execution_pb.name
         return None
-
-    def _cancel_execution(self, execution_name: str) -> None:
-        CloudRunHook(
-            gcp_conn_id=self.gcp_conn_id,
-            impersonation_chain=self.impersonation_chain,
-            transport=self.transport,
-        ).cancel_execution(
-            execution_name=execution_name,
-            region=self.location,
-            use_regional_endpoint=self.use_regional_endpoint,
-        )
 
     def _get_async_hook(self) -> CloudRunAsyncHook:
         return CloudRunAsyncHook(
