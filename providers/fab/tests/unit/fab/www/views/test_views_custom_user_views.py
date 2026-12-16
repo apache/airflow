@@ -24,6 +24,7 @@ import pytest
 from cachetools import TTLCache
 from flask.sessions import SecureCookieSessionInterface
 from sqlalchemy import delete, event, func, select
+from sqlalchemy.exc import OperationalError
 
 from airflow.api_fastapi.app import get_auth_manager
 from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
@@ -536,8 +537,8 @@ class TestResetUserSessions:
     @mock.patch(
         "airflow.providers.fab.auth_manager.security_manager.override.DATABASE_SESSION_SCAN_BATCH_SIZE", 1
     )
-    def test_reset_user_sessions_failure_keeps_new_password(self):
-        """If deleting fails part way, the new password is already saved and no deletion is."""
+    def test_reset_user_sessions_database_failure_keeps_new_password(self, caplog):
+        """A database error part way through is logged, the reset succeeds and no deletion is kept."""
         for i in range(3):
             self.create_user_db_session(f"user_1_session_{i}", timedelta(days=1), self.user_1.get_id())
         self.session.commit()
@@ -549,22 +550,48 @@ class TestResetUserSessions:
             if getattr(statement, "is_delete", False):
                 deletes.append(statement)
                 if len(deletes) == 2:
-                    raise RuntimeError("delete failed")
+                    raise OperationalError("DELETE", {}, Exception("database is locked"))
             return original_execute(statement, *args, **kwargs)
 
         with (
             mock.patch.object(self.session, "execute", side_effect=fail_on_second_delete),
+            self.app.app_context(),
+        ):
+            assert self.security_manager.reset_password(self.user_1.id, "new_password") is True
+
+        assert len(deletes) == 2
+        assert f"Could not delete the database sessions of user {self.user_1.id}" in caplog
+        self.session.expire_all()
+        assert self.session.get(type(self.user_1), self.user_1.id).password != old_password
+        for i in range(3):
+            assert self.get_session_by_id(f"user_1_session_{i}") is not None
+
+    def test_reset_user_sessions_other_failure_is_raised(self):
+        """An error that is not a database error still reaches the caller."""
+        self.create_user_db_session("user_1_session", timedelta(days=1), self.user_1.get_id())
+        self.session.commit()
+        old_password = self.user_1.password
+        original_execute = self.session.execute
+        deletes = []
+
+        def fail_on_delete(statement, *args, **kwargs):
+            if getattr(statement, "is_delete", False):
+                deletes.append(statement)
+                raise RuntimeError("delete failed")
+            return original_execute(statement, *args, **kwargs)
+
+        with (
+            mock.patch.object(self.session, "execute", side_effect=fail_on_delete),
             self.app.app_context(),
             pytest.raises(RuntimeError, match="delete failed"),
         ):
             self.security_manager.reset_password(self.user_1.id, "new_password")
         self.session.rollback()
 
-        assert len(deletes) == 2
+        assert len(deletes) == 1
         self.session.expire_all()
         assert self.session.get(type(self.user_1), self.user_1.id).password != old_password
-        for i in range(3):
-            assert self.get_session_by_id(f"user_1_session_{i}") is not None
+        assert self.get_session_by_id("user_1_session") is not None
 
     def test_reset_user_sessions_skips_undecodable_rows(self):
         """A session row that cannot be decoded is left alone and does not stop the reset."""

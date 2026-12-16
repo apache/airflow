@@ -66,7 +66,7 @@ from itsdangerous import want_bytes
 from limits import RateLimitItem, parse_many
 from packaging.version import Version
 from sqlalchemy import delete, exists, func, inspect, or_, select
-from sqlalchemy.exc import IntegrityError, MultipleResultsFound
+from sqlalchemy.exc import IntegrityError, MultipleResultsFound, SQLAlchemyError
 from sqlalchemy.orm import joinedload
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -659,17 +659,24 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
         The session table is first read in batches without writing anything, so no write lock is
         held while it is read. The matching rows are then deleted and committed in one short step.
+
+        A database error is logged and rolled back rather than raised: callers run this after the
+        password change is saved, and the new ``token_generation`` already ends these sessions.
         """
         if isinstance(current_app.session_interface, AirflowDatabaseSessionInterface):
             interface = current_app.session_interface
             session = interface.client.session
             user_session_model = interface.sql_session_model
-            user_session_ids = self._find_user_session_ids(session, interface, user_session_model, user)
-            delete_batch_size = min(DATABASE_SESSION_SCAN_BATCH_SIZE, DATABASE_SESSION_DELETE_BATCH_SIZE)
-            for start in range(0, len(user_session_ids), delete_batch_size):
-                batch = user_session_ids[start : start + delete_batch_size]
-                session.execute(delete(user_session_model).where(user_session_model.id.in_(batch)))
-            session.commit()
+            try:
+                user_session_ids = self._find_user_session_ids(session, interface, user_session_model, user)
+                delete_batch_size = min(DATABASE_SESSION_SCAN_BATCH_SIZE, DATABASE_SESSION_DELETE_BATCH_SIZE)
+                for start in range(0, len(user_session_ids), delete_batch_size):
+                    batch = user_session_ids[start : start + delete_batch_size]
+                    session.execute(delete(user_session_model).where(user_session_model.id.in_(batch)))
+                session.commit()
+            except SQLAlchemyError:
+                session.rollback()
+                log.warning("Could not delete the database sessions of user %s", user.id, exc_info=True)
 
     @staticmethod
     def _find_user_session_ids(session, interface, user_session_model, user: User) -> list[int]:
