@@ -596,6 +596,14 @@ def download_artifact_from_pr(
                 digest_artifact = digest_artifact or (run_id, artifact)
             elif artifact:
                 console_print(f"[info]Found run id {run_id} in {repository} for PR {pr}")
+                if repository != github_repository:
+                    # Runs in the fork need no committer approval, and the fork's owner controls the workflow
+                    # that builds the image.
+                    console_print(
+                        f"[warning]This image was built by a CI run in {repository}, the fork of the PR author, "
+                        f"not by {github_repository} CI. Its owner controls how it is built and no committer "
+                        "approved the run, so only use it if you trust the PR author.[/]"
+                    )
                 _download_image_artifact(session, headers, run_id, artifact, output_file)
                 return
             checked_artifacts.extend(artifacts)
