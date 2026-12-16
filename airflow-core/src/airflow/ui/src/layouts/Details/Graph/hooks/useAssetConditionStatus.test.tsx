@@ -130,7 +130,8 @@ describe("useAssetConditionStatus", () => {
     mockDagEndpoints(false);
     const { result } = renderStatus("");
 
-    await waitFor(() => expect(result.current).toBeDefined());
+    // Three requests resolve in turn here: the Dag's details, then the next run and its queue.
+    await waitFor(() => expect(result.current).toBeDefined(), { timeout: 5000 });
 
     expect(result.current?.conditions.get(AND_GATE)).toEqual({ met: 1, satisfied: false, total: 2 });
     expect(result.current?.conditions.get(OR_GATE)).toEqual({ met: 0, satisfied: false, total: 2 });
