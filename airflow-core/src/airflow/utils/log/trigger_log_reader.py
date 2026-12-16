@@ -33,6 +33,7 @@ from collections import deque
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from sqlalchemy import not_, select
 
@@ -133,6 +134,32 @@ def _mark(before: bytes) -> list:
     return [len(line), hashlib.sha256(line).hexdigest()[:16]] if line else [0, ""]
 
 
+def _recorded_task_instance(trigger: Trigger, *, session: Session) -> Any:
+    """Return the task instance a finished trigger recorded, as it no longer points at the trigger."""
+    ti_id = (trigger.used_by_ref or {}).get("ti_id")
+    if not isinstance(ti_id, str):
+        return None
+    from airflow.models.taskinstance import TaskInstance
+
+    try:
+        return session.get(TaskInstance, UUID(ti_id))
+    except ValueError:
+        return None
+
+
+def _recorded_callback(trigger: Trigger, *, session: Session) -> Any:
+    """Return the callback a finished trigger recorded, as it no longer points at the trigger."""
+    callback_id = (trigger.used_by_ref or {}).get("callback_id")
+    if not isinstance(callback_id, str):
+        return None
+    from airflow.models.callback import Callback
+
+    try:
+        return session.get(Callback, UUID(callback_id))
+    except ValueError:
+        return None
+
+
 def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) -> list[StructuredLogMessage]:
     """
     Return the last ``tail_lines`` lines a trigger logged, read live, from remote logging and from local disk.
@@ -144,7 +171,10 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
     stale = not trigger.is_owner_alive()
     owner = (job.id, job.hostname) if job is not None and (not stale or _is_a_little_late(job)) else None
     kind = trigger.kind
-    if kind == TriggerKind.TASK and (ti := trigger.task_instance) is not None:
+    if (
+        kind == TriggerKind.TASK
+        and (ti := trigger.task_instance or _recorded_task_instance(trigger, session=session)) is not None
+    ):
         context = prepare_task_log_contexts([ti], session=session)[ti.id]
         try_log = render_task_log_filename(ti, ti.try_number, context=context)
         prefix = f"{FileTaskHandler.add_triggerer_suffix(try_log)}."
@@ -166,7 +196,10 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
         return _read_tail(
             stored=prefix, local=[prefix], live=live, owner=owner, live_late=stale, tail_lines=tail_lines
         )
-    if kind == TriggerKind.CALLBACK and (callback := trigger.callback) is not None:
+    if (
+        kind == TriggerKind.CALLBACK
+        and (callback := trigger.callback or _recorded_callback(trigger, session=session)) is not None
+    ):
         path = get_callback_trigger_log_relative_path(callback)
         try:
             for component in path.split("/"):
@@ -512,6 +545,8 @@ def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -
     )
     last: dict[str, int] = {}
     for job_id, hostname in rows:
+        if hostname is None:
+            continue
         last.setdefault(hostname, job_id)
     return {job_id: hostname for hostname, job_id in last.items()}
 
@@ -519,13 +554,15 @@ def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -
 def _get_triggerer_job_ends(job_ids: Iterable[int], *, session: Session) -> dict[int, datetime.datetime]:
     """Return when each of these triggerer jobs last wrote a line: its end, else when its heartbeat lapsed."""
     threshold = datetime.timedelta(seconds=conf.getfloat("triggerer", "triggerer_health_check_threshold"))
-    return {
-        job_id: end_date or latest_heartbeat + threshold
-        for job_id, end_date, latest_heartbeat in session.execute(
-            select(Job.id, Job.end_date, Job.latest_heartbeat).where(Job.id.in_(list(job_ids)))
-        )
-        if end_date or latest_heartbeat
-    }
+    ends: dict[int, datetime.datetime] = {}
+    for job_id, end_date, latest_heartbeat in session.execute(
+        select(Job.id, Job.end_date, Job.latest_heartbeat).where(Job.id.in_(list(job_ids)))
+    ):
+        if end_date is not None:
+            ends[job_id] = end_date
+        elif latest_heartbeat is not None:
+            ends[job_id] = latest_heartbeat + threshold
+    return ends
 
 
 def _has_ended_before_tail(

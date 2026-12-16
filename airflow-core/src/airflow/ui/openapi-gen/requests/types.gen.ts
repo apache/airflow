@@ -2813,9 +2813,13 @@ export type TriggerDetailResponse = {
     queue: string | null;
     team_name: string | null;
     /**
-     * `pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it.
+     * `pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it. `finished`: its owner let go, it is kept for the failure-retention window, it will never run again, and it is then deleted.
      */
     status: TriggerStatus;
+    /**
+     * When it finished; set only for `finished` triggers.
+     */
+    finished_at?: string | null;
     /**
      * Host of the triggerer the trigger is assigned to; whether it is alive is the `orphaned` status.
      */
@@ -2860,19 +2864,20 @@ export type TriggerKind = 'task' | 'callback' | 'asset_watcher';
 export type TriggerResponse = {
     id: number;
     classpath: string;
-    /**
-     * @deprecated
-     */
-    kwargs: string;
     created_date: string;
     queue: string | null;
     triggerer_id: number | null;
+    /**
+     * Return empty trigger kwargs, kept for backwards compatibility.
+     * @deprecated
+     */
+    readonly kwargs: string;
 };
 
 /**
  * How a trigger is doing, worked out the same way for every kind from its row and its triggerer's heartbeat.
  */
-export type TriggerStatus = 'pending' | 'running' | 'failing' | 'orphaned';
+export type TriggerStatus = 'pending' | 'running' | 'failing' | 'orphaned' | 'finished';
 
 /**
  * The task instance a trigger runs for.
@@ -3114,6 +3119,15 @@ export type AuthenticatedMeResponse = {
 };
 
 /**
+ * Dag run progress counts for a backfill.
+ */
+export type BackfillProgressResponse = {
+    success: number;
+    failed: number;
+    total: number;
+};
+
+/**
  * Base Edge serializer for responses.
  */
 export type BaseEdgeResponse = {
@@ -3167,6 +3181,7 @@ export type CalendarDeadlineResponse = {
 export type CalendarTimeRangeCollectionResponse = {
     total_entries: number;
     dag_runs: Array<CalendarTimeRangeResponse>;
+    planned_runs_capped: boolean;
 };
 
 /**
@@ -3192,6 +3207,7 @@ export type ConfigResponse = {
     enable_swagger_ui: boolean;
     require_confirmation_dag_change: boolean;
     default_wrap: boolean;
+    default_match_anywhere: boolean;
     test_connection: string;
     dashboard_alert: Array<UIAlert>;
     show_external_log_redirect: boolean;
@@ -3671,6 +3687,7 @@ export type LightGridTaskInstanceSummary = {
     latest_region_id?: string | null;
     latest_region_index?: number | null;
     retry_at?: string | null;
+    mapped_count?: number | null;
 };
 
 /**
@@ -4220,13 +4237,54 @@ export type GetAssetPartitionsData = {
 export type GetAssetPartitionsResponse = AssetPartitionCollectionResponse;
 
 export type ListBackfillsData = {
-    dagId: string;
+    /**
+     * `true` returns backfills that have not completed yet, `false` returns completed or cancelled ones.
+     */
+    active?: boolean | null;
+    completedAtGt?: string | null;
+    completedAtGte?: string | null;
+    completedAtLt?: string | null;
+    completedAtLte?: string | null;
+    createdAtGt?: string | null;
+    createdAtGte?: string | null;
+    createdAtLt?: string | null;
+    createdAtLte?: string | null;
+    dagId?: string | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationGt?: number | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationGte?: number | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationLt?: number | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationLte?: number | null;
+    fromDateGt?: string | null;
+    fromDateGte?: string | null;
+    fromDateLt?: string | null;
+    fromDateLte?: string | null;
     limit?: number;
+    maxActiveRunsGt?: number | null;
+    maxActiveRunsGte?: number | null;
+    maxActiveRunsLt?: number | null;
+    maxActiveRunsLte?: number | null;
     offset?: number;
     /**
      * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
      */
     orderBy?: Array<(string)>;
+    reprocessBehavior?: ReprocessBehavior | null;
+    toDateGt?: string | null;
+    toDateGte?: string | null;
+    toDateLt?: string | null;
+    toDateLte?: string | null;
 };
 
 export type ListBackfillsResponse = BackfillCollectionResponse;
@@ -4316,6 +4374,12 @@ export type ListBackfillsUiData = {
 };
 
 export type ListBackfillsUiResponse = BackfillCollectionResponse;
+
+export type GetBackfillProgressData = {
+    backfillId: number;
+};
+
+export type GetBackfillProgressResponse = BackfillProgressResponse;
 
 export type DeleteConnectionData = {
     connectionId: string;
@@ -5546,6 +5610,10 @@ export type GetImportErrorsData = {
      */
     filename?: string | null;
     /**
+     * Filter import errors by the folder (directory of the bundle-relative ``filename``) the file lives in. Matches the given folder and all of its subfolders; files at the bundle root never match. The value is literal (no wildcards or ``|``). The same folder may exist in several bundles, so combine it with ``bundle_name`` to scope to one bundle. Case sensitivity follows the database column collation.
+     */
+    filenameFolder?: string | null;
+    /**
      * Case-insensitive substring match (SQL `ILIKE`). Slower than `filename_prefix_pattern` on large tables — see "Filtering with pattern parameters".
      */
     filenamePattern?: string | null;
@@ -6278,6 +6346,18 @@ export type GetGanttDataData = {
     endDateGte?: string | null;
     endDateLt?: string | null;
     endDateLte?: string | null;
+    /**
+     * Lowest map index returned for `mapped_task_ids`.
+     */
+    mapIndexGte?: number | null;
+    /**
+     * Highest map index returned for `mapped_task_ids`.
+     */
+    mapIndexLte?: number | null;
+    /**
+     * Also return every try of these mapped tasks' instances, one row per map index.
+     */
+    mappedTaskIds?: Array<(string)> | null;
     runId: string;
     startDateGt?: string | null;
     startDateGte?: string | null;
@@ -6987,6 +7067,25 @@ export type $OpenApiTs = {
                  * Successful Response
                  */
                 200: BackfillCollectionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/backfills/{backfill_id}/progress': {
+        get: {
+            req: GetBackfillProgressData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: BackfillProgressResponse;
                 /**
                  * Not Found
                  */

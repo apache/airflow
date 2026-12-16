@@ -1646,7 +1646,7 @@ class KubernetesPodOperator(BaseOperator):
         self.log.info("Output of curl command to kill istio: %s", output_str)
         resp.close()
         if self.KILL_ISTIO_PROXY_SUCCESS_MSG not in output_str:
-            raise AirflowException("Error while deleting istio-proxy sidecar: %s", output_str)
+            raise AirflowException(f"Error while deleting istio-proxy sidecar: {output_str}")
 
     def process_pod_deletion(self, pod: k8s.V1Pod, *, reraise=True) -> bool:
         with _optionally_suppress(reraise=reraise):
@@ -1803,7 +1803,7 @@ class KubernetesPodOperator(BaseOperator):
                         env_from=env_from,
                         security_context=(
                             k8s.V1SecurityContext.model_validate(self.container_security_context)
-                            if self.container_security_context is not None
+                            if self.container_security_context
                             else None
                         ),
                         termination_message_policy=self.termination_message_policy,

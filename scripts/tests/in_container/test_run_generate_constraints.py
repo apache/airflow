@@ -19,10 +19,42 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import run_generate_constraints as m
+from packaging.requirements import Requirement
+
+
+@mock.patch.object(m, "download_latest_constraint_file", autospec=True)
+@mock.patch.object(m, "find_pre_release_provider_pins", autospec=True, return_value={})
+@mock.patch.object(
+    m,
+    "build_pinned_provider_requirements",
+    autospec=True,
+    return_value=["apache-airflow-providers-amazon==9.10.0"],
+)
+@mock.patch.object(m, "run_command", autospec=True, side_effect=RuntimeError("installation captured"))
+def test_pypi_install_keeps_only_extras_compatible_with_pinned_providers(
+    mock_run, mock_requirements, mock_candidates, mock_download, tmp_path
+):
+    config = _config(tmp_path / "latest.txt", tmp_path / "current.txt")
+    config.fail_on_pending_provider_candidates = False
+    config.github_actions = False
+
+    with pytest.raises(RuntimeError, match="installation captured"):
+        m.generate_constraints_pypi_providers(config)
+
+    command = mock_run.call_args.kwargs["cmd"]
+    root = Requirement(next(arg for arg in command if arg.startswith("apache-airflow[")))
+    assert str(root.specifier) == f"=={m.AIRFLOW_VERSION}"
+    assert {"sentry", "aiobotocore"} <= root.extras
+    assert "pandas" not in root.extras
+    assert f"apache-airflow-core[all]=={m.AIRFLOW_CORE_VERSION}" in command
+    assert "apache-airflow-providers-amazon==9.10.0" in command
+    assert not any(arg.startswith("apache-airflow[all]") for arg in command)
 
 
 def _config(
@@ -40,8 +72,13 @@ def _config(
     )
 
 
-def _file(*, yanked: bool = False, requires_python: str | None = ">=3.11") -> dict:
-    return {"yanked": yanked, "requires_python": requires_python}
+def _file(
+    *, yanked: bool = False, requires_python: str | None = ">=3.11", uploaded: str | None = None
+) -> dict:
+    pypi_file: dict = {"yanked": yanked, "requires_python": requires_python}
+    if uploaded is not None:
+        pypi_file["upload_time_iso_8601"] = f"{uploaded}T12:00:00.000000Z"
+    return pypi_file
 
 
 class _FakeResponse:
@@ -260,6 +297,72 @@ class TestFindNewestVersionInPypi:
                 "1.0.0",
                 id="file-with-broken-requires-python-is-not-excluded",
             ),
+            pytest.param(
+                {"1.22.0": [_file(uploaded="2026-12-01")], "2.0.0rc1": [_file(uploaded="2026-11-20")]},
+                True,
+                "1.22.0",
+                id="candidate-uploaded-before-the-last-release-is-passed-over",
+            ),
+            pytest.param(
+                {
+                    "1.22.0": [_file(uploaded="2026-12-01")],
+                    "2.0.0rc1": [_file(uploaded="2026-11-20")],
+                    "2.0.0rc2": [_file(uploaded="2026-12-02")],
+                },
+                True,
+                "2.0.0rc2",
+                id="candidate-uploaded-after-the-last-release-wins",
+            ),
+            pytest.param(
+                {
+                    "1.22.0": [_file(uploaded="2026-12-01"), _file(uploaded="2026-12-03", yanked=True)],
+                    "2.0.0rc1": [_file(uploaded="2026-12-02")],
+                },
+                True,
+                "2.0.0rc1",
+                id="release-upload-time-ignores-uninstallable-files",
+            ),
+            pytest.param(
+                {
+                    "1.22.0": [_file(uploaded="2026-12-01")],
+                    "1.23.0": [_file(uploaded="2026-12-05", yanked=True)],
+                    "2.0.0rc1": [_file(uploaded="2026-12-02")],
+                },
+                True,
+                "2.0.0rc1",
+                id="yanked-release-does-not-make-a-candidate-stale",
+            ),
+            pytest.param(
+                {
+                    "1.22.0": [_file(uploaded="2026-12-01")],
+                    "2.0.0rc1": [_file(uploaded="2026-12-02")],
+                    "1.23.0rc1": [_file(uploaded="2026-12-04")],
+                },
+                True,
+                "1.23.0rc1",
+                id="candidate-uploaded-before-a-newer-pending-candidate-is-passed-over",
+            ),
+            pytest.param(
+                {
+                    "1.22.0": [_file(uploaded="2026-12-01")],
+                    "1.23.0rc1": [_file(uploaded="2026-12-02")],
+                    "1.23.0": [_file(uploaded="2026-12-05")],
+                    "2.0.0rc1": [_file(uploaded="2026-12-06")],
+                },
+                True,
+                "2.0.0rc1",
+                id="released-candidate-does-not-block-a-later-candidate",
+            ),
+            pytest.param(
+                {
+                    "1.22.0": [_file(uploaded="2026-12-01")],
+                    "2.0.0rc1": [_file(uploaded="2026-12-02")],
+                    "1.23.0rc1": [_file(uploaded="2026-12-04", yanked=True)],
+                },
+                True,
+                "2.0.0rc1",
+                id="yanked-candidate-does-not-block-an-earlier-candidate",
+            ),
             pytest.param({"1.0.0": [_file(yanked=True)]}, False, None, id="nothing-installable-is-unpinned"),
             pytest.param({"1.0.0rc1": [_file()]}, False, None, id="only-a-candidate-is-unpinned"),
         ],
@@ -294,6 +397,11 @@ class TestFindNewestVersionInPypi:
                 "1.0.0",
                 id="yanked-candidate-is-dropped",
             ),
+            pytest.param(
+                {"1.0.0": [_file(uploaded="2026-12-01")], "1.1.0rc1": [_file(uploaded="2026-11-20")]},
+                "1.0.0",
+                id="kept-candidate-overtaken-by-a-later-release-is-dropped",
+            ),
         ],
     )
     def test_keeps_the_candidate_the_baseline_pins(self, monkeypatch, releases, expected):
@@ -309,6 +417,26 @@ class TestFindNewestVersionInPypi:
         monkeypatch.setattr(m.requests, "get", lambda url, timeout: _FakeResponse({}, status_code=404))
 
         assert m.find_newest_version_in_pypi("apache-airflow-providers-brand-new", "3.11", True) is None
+
+
+@mock.patch.object(m.requests.Session, "close", autospec=True)
+@mock.patch.object(m.requests.Session, "get", autospec=True)
+@pytest.mark.parametrize("workers", [1, 2])
+def test_provider_lookups_reuse_and_close_the_worker_session(mock_get, mock_close, monkeypatch, workers):
+    monkeypatch.setattr(m, "PYPI_LOOKUP_PARALLELISM", workers)
+    monkeypatch.setattr(m, "get_all_active_provider_distributions", lambda _: ["a", "b"])
+    ready = Barrier(workers, timeout=10)
+
+    def respond(session, url, timeout):
+        ready.wait()
+        return _FakeResponse({"releases": {"1.0": [_file()]}})
+
+    mock_get.side_effect = respond
+    assert m.build_pinned_provider_requirements("3.11", False) == ["a==1.0", "b==1.0"]
+    sessions = {call.args[0] for call in mock_get.call_args_list}
+    assert len(sessions) == workers
+    assert mock_close.call_count == workers
+    mock_close.assert_has_calls([mock.call(session) for session in sessions], any_order=True)
 
 
 class TestBuildPinnedProviderRequirements:

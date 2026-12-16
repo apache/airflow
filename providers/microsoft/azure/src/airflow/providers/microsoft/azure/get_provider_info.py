@@ -917,12 +917,13 @@ def get_provider_info():
                 "hook-name": "Azure Service Bus",
                 "connection-type": "azure_service_bus",
                 "ui-field-behaviour": {
-                    "hidden-fields": ["port", "host", "extra", "login", "password"],
-                    "relabeling": {"schema": "Connection String"},
+                    "hidden-fields": ["port", "host", "extra", "login"],
+                    "relabeling": {"password": "Connection String", "schema": "Legacy Connection String"},
                     "placeholders": {
                         "fully_qualified_namespace": "<Resource group>.servicebus.windows.net (for Azure AD authentication)",
                         "credential": "credential",
-                        "schema": "Endpoint=sb://<Resource group>.servicebus.windows.net/;SharedAccessKeyName=<AccessKeyName>;SharedAccessKey=<SharedAccessKey>",
+                        "password": "Endpoint=sb://<Resource group>.servicebus.windows.net/;SharedAccessKeyName=<AccessKeyName>;SharedAccessKey=<SharedAccessKey>",
+                        "schema": "Leave empty, use Connection String",
                     },
                 },
                 "conn-fields": {

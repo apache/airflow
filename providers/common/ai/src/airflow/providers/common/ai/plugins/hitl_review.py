@@ -73,6 +73,7 @@ if AIRFLOW_V_3_1_PLUS:
 
     if AIRFLOW_V_3_3_PLUS:
         # A parked review is resumed the way the core Human-in-the-loop response route resumes a task.
+        from airflow.api_fastapi.app import get_auth_manager
         from airflow.models.hitl import HITLDetail, HITLUser
         from airflow.models.trigger import handle_event_submit
         from airflow.triggers.base import TriggerEvent
@@ -469,6 +470,13 @@ if AIRFLOW_V_3_1_PLUS:
                 status_code=409,
                 detail="This review round was already answered, for example on the Required Actions "
                 "page. Reload the session.",
+            )
+        if detail.assigned_users and not get_auth_manager().is_authorized_hitl_task(
+            assigned_users={assigned_user["id"] for assigned_user in detail.assigned_users}, user=user
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=f"User={user.get_name()} (id={user.get_id()}) is not a respondent for the task.",
             )
         detail.responded_by = dict(HITLUser(id=str(user.get_id()), name=user.get_name()))
         detail.responded_at = timezone.utcnow()

@@ -93,7 +93,7 @@ export const HourlyCalendarView = ({
                   position="relative"
                   width="14px"
                 >
-                  {Boolean(isFirstOfWeek) && (
+                  {isFirstOfWeek ? (
                     <Text
                       color="fg.muted"
                       fontSize="xs"
@@ -106,7 +106,7 @@ export const HourlyCalendarView = ({
                     >
                       {translate("calendar.week", { weekNumber })}
                     </Text>
-                  )}
+                  ) : undefined}
                 </Box>
               );
             })}
