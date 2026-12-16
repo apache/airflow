@@ -55,7 +55,9 @@ The three tools
     from, the same shape as the sandbox's ``read_file``. A Parquet or Avro file comes
     back as its row count, its schema and its first 20 rows; ``offset`` and ``limit`` do
     not apply to it. To query one, such as summing a column, use :doc:`datafusion`. Text
-    compressed as ``.gz``, ``.bz2`` or ``.xz`` is decompressed first.
+    compressed as ``.gz``, ``.bz2`` or ``.xz`` is decompressed first. A PDF comes back as
+    the text of its pages, each after a ``[page N]`` line, read through the same
+    ``offset`` and ``limit``; it needs the ``pdf`` extra.
 
 Every path the model supplies is relative to the root. An absolute path, a path with a
 scheme such as ``s3://``, and a path that climbs out with ``..`` are refused, and on a
@@ -63,8 +65,8 @@ local root a symbolic link that points outside the root is refused too, and left
 listings.
 
 What the model cannot read is refused with a message it can act on, rather than failing
-the task: an image or PDF, a binary file, a file larger than ``max_read_bytes`` (10 MiB
-by default), a corrupt file, a path that does not exist, or one the connection may not
+the task: an image, a PDF without a text layer, a binary file, a file larger than
+``max_read_bytes`` (10 MiB by default), a corrupt file, a path that does not exist, or one the connection may not
 read.
 
 .. _object-storage-toolset-restricted:
