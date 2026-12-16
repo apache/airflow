@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 from enum import Enum
@@ -48,11 +49,19 @@ from airflow.providers.apache.ozone.utils.helpers import (
     URIHelper,
 )
 from airflow.providers.apache.ozone.utils.security import KerberosConfig, SSLConfig
-from airflow.providers.apache.ozone.version_compat import AirflowException, BaseHook, redact
+from airflow.providers.apache.ozone.version_compat import AirflowException, BaseHook, mask_secret, redact
 
 RETRY_ATTEMPTS = 3
 FAST_TIMEOUT_SECONDS = 5 * 60
 SLOW_TIMEOUT_SECONDS = 60 * 60
+_TENANT_SECRET_EXPORT = re.compile(r"^export AWS_SECRET_ACCESS_KEY='(.*)'\r?$", re.MULTILINE)
+
+
+def _mask_exported_tenant_secret(output: str) -> str:
+    """Mask the secret value Ozone prints, then return the original command output."""
+    match = _TENANT_SECRET_EXPORT.search(output)
+    mask_secret(match.group(1) if match else output)
+    return output
 
 
 class ExistingTargetPolicy(str, Enum):
@@ -157,6 +166,8 @@ class OzoneCliHook(BaseHook):
         if config_dir:
             env["OZONE_CONF_DIR"] = config_dir
             env["HADOOP_CONF_DIR"] = config_dir
+        if self.connection_snapshot.kerberos_enabled:
+            env["KRB5CCNAME"] = KerberosConfig.get_ticket_cache_name(self.ozone_conn_id, "ozone")
 
         self.log.debug("Prepared Ozone CLI env for connection '%s'", self.ozone_conn_id)
         return env
@@ -460,26 +471,6 @@ class OzoneFsHook(OzoneCliHook):
     # ==============================
     # Path operations
     # ==============================
-    def create_path(
-        self,
-        path: str,
-        *,
-        timeout: int = FAST_TIMEOUT_SECONDS,
-        recursive: bool = True,
-        fail_if_exists: bool = False,
-    ) -> None:
-        """
-        Create a directory tree in Ozone FS.
-
-        Deprecated. Use `make_path(..., if_exists=...)` instead.
-        """
-        self.log.warning(
-            "OzoneFsHook.create_path(..., fail_if_exists=...) is deprecated and will be removed "
-            "in a future version. Use make_path(..., if_exists=...) instead."
-        )
-        policy = ExistingTargetPolicy.ERROR if fail_if_exists else ExistingTargetPolicy.IGNORE
-        self.make_path(path, timeout=timeout, recursive=recursive, if_exists=policy)
-
     def make_path(
         self,
         path: str,
@@ -795,7 +786,6 @@ class OzoneAdminHook(OzoneCliHook):
     def create_volume(
         self,
         volume_name: str,
-        quota: str | None = None,
         *,
         space_quota: str | None = None,
         namespace_quota: str | int | None = None,
@@ -807,7 +797,6 @@ class OzoneAdminHook(OzoneCliHook):
         self._create_resource(
             resource=OzoneResource.VOLUME,
             resource_path=self._resource_path(volume_name),
-            quota=quota,
             space_quota=space_quota,
             namespace_quota=namespace_quota,
             owner=owner,
@@ -874,7 +863,6 @@ class OzoneAdminHook(OzoneCliHook):
         self,
         volume_name: str,
         bucket_name: str,
-        quota: str | None = None,
         *,
         space_quota: str | None = None,
         namespace_quota: str | int | None = None,
@@ -902,7 +890,6 @@ class OzoneAdminHook(OzoneCliHook):
         self._create_resource(
             resource=OzoneResource.BUCKET,
             resource_path=self._resource_path(volume_name, bucket_name),
-            quota=quota,
             space_quota=space_quota,
             namespace_quota=namespace_quota,
             extra_args=extra_args,
@@ -993,13 +980,12 @@ class OzoneAdminHook(OzoneCliHook):
         *,
         volume: str,
         bucket: str | None = None,
-        quota: str | None = None,
         space_quota: str | None = None,
         namespace_quota: str | int | None = None,
         timeout: int = FAST_TIMEOUT_SECONDS,
     ) -> None:
         """Set space and/or namespace quota for a volume or bucket."""
-        if quota is None and space_quota is None and namespace_quota is None:
+        if space_quota is None and namespace_quota is None:
             raise ValueError("At least one quota must be provided.")
 
         self.run_cli(
@@ -1007,7 +993,6 @@ class OzoneAdminHook(OzoneCliHook):
                 "setquota",
                 volume=volume,
                 bucket=bucket,
-                quota=quota,
                 space_quota=space_quota,
                 namespace_quota=namespace_quota,
             ),
@@ -1161,18 +1146,13 @@ class OzoneAdminHook(OzoneCliHook):
     def _normalize_quota_inputs(
         self,
         *,
-        quota: str | None = None,
         space_quota: str | None = None,
         namespace_quota: str | int | None = None,
     ) -> list[str]:
-        """Build quota CLI args while keeping old quota as a compatibility alias."""
-        if quota is not None and space_quota is not None:
-            raise ValueError("Use either quota or space_quota, but not both.")
-
-        effective_space_quota = space_quota if space_quota is not None else quota
+        """Build quota CLI args."""
         args: list[str] = []
-        if effective_space_quota is not None:
-            args.extend(["--space-quota", str(effective_space_quota)])
+        if space_quota is not None:
+            args.extend(["--space-quota", str(space_quota)])
         if namespace_quota is not None:
             args.extend(["--namespace-quota", str(namespace_quota)])
         return args
@@ -1182,7 +1162,6 @@ class OzoneAdminHook(OzoneCliHook):
         *,
         resource: OzoneResource,
         resource_path: str,
-        quota: str | None = None,
         space_quota: str | None = None,
         namespace_quota: str | int | None = None,
         owner: str | None = None,
@@ -1197,7 +1176,6 @@ class OzoneAdminHook(OzoneCliHook):
             resource,
             "create",
             *self._normalize_quota_inputs(
-                quota=quota,
                 space_quota=space_quota,
                 namespace_quota=namespace_quota,
             ),
@@ -1356,7 +1334,6 @@ class OzoneAdminHook(OzoneCliHook):
         *,
         volume: str,
         bucket: str | None = None,
-        quota: str | None = None,
         space_quota: str | None = None,
         namespace_quota: str | int | None = None,
     ) -> list[str]:
@@ -1366,7 +1343,6 @@ class OzoneAdminHook(OzoneCliHook):
             resource,
             action,
             *self._normalize_quota_inputs(
-                quota=quota,
                 space_quota=space_quota,
                 namespace_quota=namespace_quota,
             ),
@@ -1595,10 +1571,12 @@ class OzoneAdminExtraHook(OzoneAdminHook):
         timeout: int = FAST_TIMEOUT_SECONDS,
     ) -> str:
         """Assign a user to a tenant and let Ozone generate access credentials."""
-        return self.run_cli(
+        output = self.run_cli(
             self._tenant_cmd("user", "assign", user_name, f"--tenant={tenant_name}"),
             timeout=timeout,
+            log_output=False,
         )
+        return _mask_exported_tenant_secret(output)
 
     def tenant_revoke_user(
         self,
@@ -1694,7 +1672,12 @@ class OzoneAdminExtraHook(OzoneAdminHook):
         timeout: int = FAST_TIMEOUT_SECONDS,
     ) -> str:
         """Return the current secret for a tenant access ID without generating a new one."""
-        return self.run_cli(self._tenant_cmd("user", "get-secret", access_id), timeout=timeout)
+        output = self.run_cli(
+            self._tenant_cmd("user", "get-secret", access_id),
+            timeout=timeout,
+            log_output=False,
+        )
+        return _mask_exported_tenant_secret(output)
 
     def set_tenant_user_secret(
         self,
@@ -1704,6 +1687,7 @@ class OzoneAdminExtraHook(OzoneAdminHook):
         timeout: int = FAST_TIMEOUT_SECONDS,
     ) -> str:
         """Set the secret key for a tenant access ID."""
+        mask_secret(secret_key)
         return self.run_cli(
             self._tenant_cmd("user", "set-secret", access_id, "--secret", secret_key),
             timeout=timeout,

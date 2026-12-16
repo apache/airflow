@@ -63,10 +63,7 @@ DAG code may still pass the string values directly:
   where the provider deletes the existing key first and then writes through
   ``ozone sh key put``.
 
-Use ``make_path(..., if_exists=...)`` for new path creation code. The older
-``create_path(..., fail_if_exists=...)`` method remains available only for
-backwards compatibility, logs a deprecation warning, and delegates to
-``make_path`` internally.
+Use ``make_path(..., if_exists=...)`` for path creation.
 
 This is the main hook behind filesystem operators and sensors.
 

@@ -24,7 +24,6 @@ import posixpath
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TypeAlias
-from urllib.parse import urlsplit, urlunsplit
 
 from airflow.providers.apache.ozone.utils.errors import OzoneProviderError
 from airflow.providers.apache.ozone.version_compat import redact
@@ -46,14 +45,22 @@ class URIHelper:
 
     @staticmethod
     def parse_ozone_uri(value: str) -> tuple[str, str, str]:
-        """Parse Ozone URI and return (scheme, netloc, path_or_raw)."""
-        parsed = urlsplit(value or "")
-        if parsed.scheme:
-            path = parsed.path or "/"
-            if not path.startswith("/"):
-                path = "/" + path
-            return parsed.scheme, parsed.netloc or "", path
-        return "", "", value or ""
+        """
+        Parse Ozone URI and return (scheme, netloc, path_or_raw).
+
+        The path is kept verbatim, including ``?`` glob characters. ``urlsplit`` would treat
+        ``?`` as the start of a query string.
+        """
+        raw = value or ""
+        scheme, separator, remainder = raw.partition("://")
+        if not separator or not scheme or any(char in scheme for char in "/?#"):
+            return "", "", raw
+        if not remainder:
+            return scheme, "", "/"
+        slash = remainder.find("/")
+        if slash == -1:
+            return scheme, remainder, "/"
+        return scheme, remainder[:slash], remainder[slash:]
 
     @staticmethod
     def build_ozone_uri(scheme: str, netloc: str, path_or_raw: str) -> str:
@@ -63,12 +70,48 @@ class URIHelper:
         path = path_or_raw or "/"
         if not path.startswith("/"):
             path = "/" + path
-        return urlunsplit((scheme, netloc, path, "", ""))
+        return f"{scheme}://{netloc}{path}"
+
+    @staticmethod
+    def _rewrite_o3fs_authority(netloc: str, path: str) -> str | None:
+        """
+        Rewrite an o3fs authority into an ``o3://`` key URI.
+
+        ``bucket.volume`` and a trailing dot in ``bucket.volume.`` both leave the OM host
+        empty, so the client uses ozone-site.xml. With two or more dots, the first
+        separates the bucket and the second separates the volume. Everything after the
+        second dot is the OM host or service id, including a port. Return None when the
+        authority has no bucket and volume.
+        """
+        first_dot = netloc.find(".")
+        if first_dot <= 0:
+            return None
+        second_dot = netloc.find(".", first_dot + 1)
+        if second_dot == -1:
+            bucket = netloc[:first_dot]
+            volume = netloc[first_dot + 1 :]
+            om_host = ""
+        else:
+            if second_dot <= first_dot + 1:
+                return None
+            bucket = netloc[:first_dot]
+            volume = netloc[first_dot + 1 : second_dot]
+            om_host = netloc[second_dot + 1 :]
+        if not bucket or not volume:
+            return None
+        key_path = path if path.startswith("/") else f"/{path}"
+        if key_path == "/":
+            key_path = ""
+        return f"o3://{om_host}/{volume}/{bucket}{key_path}"
 
     @classmethod
     def to_key_uri(cls, value: str) -> str:
         """Return an object-store key URI accepted by `ozone sh key` commands."""
         scheme, netloc, path_or_raw = cls.parse_ozone_uri(value)
+        if scheme == "o3fs":
+            rewritten = cls._rewrite_o3fs_authority(netloc, path_or_raw)
+            if rewritten is not None:
+                return rewritten
         if scheme in {"ofs", "o3fs", "o3"}:
             return cls.build_ozone_uri("o3", netloc, path_or_raw)
         if scheme:

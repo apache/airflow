@@ -17,8 +17,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import re
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -240,6 +243,25 @@ class KerberosConfig:
         )
         return config.as_env()
 
+    @staticmethod
+    def get_ticket_cache_name(conn_id: str | None, scope: str) -> str:
+        """
+        Return one connection's stable ``FILE:`` ticket cache.
+
+        ``kinit``, ``klist`` and the client must share this name. ``FILE:`` keeps
+        the ticket out of the worker user's default cache. ``scope`` separates
+        Ozone and HDFS principals that belong to the same connection. The visible
+        id is truncated so the filename stays within 255 bytes. The hash is taken
+        from the full connection id.
+        """
+        if scope not in {"ozone", "hdfs"}:
+            raise ValueError("scope must be one of: 'ozone', 'hdfs'")
+        raw_conn_id = conn_id or "default"
+        safe_conn_id = re.sub(r"[^A-Za-z0-9_.-]", "_", raw_conn_id)[:64]
+        conn_hash = hashlib.sha256(raw_conn_id.encode()).hexdigest()[:16]
+        filename = f"airflow-ozone-{safe_conn_id}-{conn_hash}-{scope}.ccache"
+        return f"FILE:{Path(tempfile.gettempdir()) / filename}"
+
     @classmethod
     def kinit_with_keytab(
         cls,
@@ -248,11 +270,12 @@ class KerberosConfig:
         krb5_conf: str | None = None,
         *,
         snapshot: OzoneConnSnapshot,
+        ticket_cache: str,
     ) -> bool:
         """
         Perform Kerberos authentication using keytab file.
 
-        Runs system ``kinit -kt keytab principal`` with optional KRB5_CONFIG.
+        Runs system ``kinit -kt keytab principal`` with ``KRB5CCNAME`` and optional ``KRB5_CONFIG``.
         """
         if not principal or not keytab:
             log.warning("Kerberos principal or keytab not provided, skipping kinit")
@@ -263,7 +286,7 @@ class KerberosConfig:
             return False
 
         cmd = ["kinit", "-kt", keytab, principal]
-        env_overrides: dict[str, str] = {}
+        env_overrides: dict[str, str] = {"KRB5CCNAME": ticket_cache}
         if krb5_conf:
             if not FileHelper.is_readable_file(krb5_conf):
                 log.error("KRB5 config file is missing or not readable: %s", krb5_conf)
@@ -272,7 +295,7 @@ class KerberosConfig:
 
         if KerberosCliRunner.run_kerberos(
             cmd,
-            env_overrides=env_overrides or None,
+            env_overrides=env_overrides,
             timeout=snapshot.kinit_timeout_seconds,
         ):
             log.info("Successfully authenticated with Kerberos: %s", principal)
@@ -287,6 +310,7 @@ class KerberosConfig:
         krb5_conf: str | None = None,
         *,
         snapshot: OzoneConnSnapshot,
+        ticket_cache: str,
     ) -> bool:
         """
         Perform Kerberos authentication using a password.
@@ -298,7 +322,7 @@ class KerberosConfig:
             return False
 
         mask_secret(password)
-        env_overrides: dict[str, str] = {}
+        env_overrides: dict[str, str] = {"KRB5CCNAME": ticket_cache}
         if krb5_conf:
             if not FileHelper.is_readable_file(krb5_conf):
                 log.error("KRB5 config file is missing or not readable: %s", krb5_conf)
@@ -307,7 +331,7 @@ class KerberosConfig:
 
         if KerberosCliRunner.run_kerberos(
             ["kinit", principal],
-            env_overrides=env_overrides or None,
+            env_overrides=env_overrides,
             timeout=snapshot.kinit_timeout_seconds,
             input_text=f"{password}\n",
         ):
@@ -328,13 +352,18 @@ class KerberosConfig:
             return False
 
         krb5_conf = snapshot.krb5_conf
+        ticket_cache = cls.get_ticket_cache_name(conn_id, "ozone")
         if snapshot.kerberos_keytab:
             keytab = SecretResolver.get_secret_value(str(snapshot.kerberos_keytab), conn_id=conn_id)
-            return cls.kinit_with_keytab(principal, str(keytab), krb5_conf, snapshot=snapshot)
+            return cls.kinit_with_keytab(
+                principal, str(keytab), krb5_conf, snapshot=snapshot, ticket_cache=ticket_cache
+            )
 
         if snapshot.kerberos_password:
             password = SecretResolver.get_secret_value(str(snapshot.kerberos_password), conn_id=conn_id)
-            return cls.kinit_with_password(principal, str(password), krb5_conf, snapshot=snapshot)
+            return cls.kinit_with_password(
+                principal, str(password), krb5_conf, snapshot=snapshot, ticket_cache=ticket_cache
+            )
 
         return False
 
@@ -349,15 +378,20 @@ class KerberosConfig:
         if not snapshot.hdfs_kerberos_enabled:
             return False
 
+        ticket_cache = cls.get_ticket_cache_name(conn_id, "hdfs")
         pair = cls._hdfs_principal_keytab_from_snapshot(snapshot, conn_id)
         if pair:
             principal, keytab = pair
-            return cls.kinit_with_keytab(principal, keytab, snapshot.krb5_conf, snapshot=snapshot)
+            return cls.kinit_with_keytab(
+                principal, keytab, snapshot.krb5_conf, snapshot=snapshot, ticket_cache=ticket_cache
+            )
 
         password_pair = cls._hdfs_principal_password_from_snapshot(snapshot, conn_id)
         if password_pair:
             principal, password = password_pair
-            return cls.kinit_with_password(principal, password, snapshot.krb5_conf, snapshot=snapshot)
+            return cls.kinit_with_password(
+                principal, password, snapshot.krb5_conf, snapshot=snapshot, ticket_cache=ticket_cache
+            )
 
         return False
 
@@ -465,7 +499,8 @@ class KerberosConfig:
         kerberos_ticket_ready: bool,
     ) -> bool:
         """Ensure Kerberos ticket is initialized; returns updated readiness flag."""
-        if kerberos_ticket_ready and cls.has_valid_ticket(snapshot=snapshot):
+        ticket_cache = cls.get_ticket_cache_name(conn_id, "ozone")
+        if kerberos_ticket_ready and cls.has_valid_ticket(snapshot=snapshot, ticket_cache=ticket_cache):
             return True
         if kerberos_ticket_ready:
             log.warning(
@@ -510,10 +545,11 @@ class KerberosConfig:
         return True
 
     @classmethod
-    def has_valid_ticket(cls, *, snapshot: OzoneConnSnapshot) -> bool:
-        """Return True when current default Kerberos ticket cache has non-expired credentials."""
+    def has_valid_ticket(cls, *, snapshot: OzoneConnSnapshot, ticket_cache: str) -> bool:
+        """Return True when the connection ticket cache has non-expired credentials."""
         return KerberosCliRunner.run_kerberos(
             ["klist", "-s"],
+            env_overrides={"KRB5CCNAME": ticket_cache},
             timeout=snapshot.kinit_timeout_seconds,
             log_output=False,
         )

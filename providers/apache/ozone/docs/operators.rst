@@ -114,11 +114,7 @@ Existing-target behavior is intentionally explicit:
   creation, copy, and move operations do not support overwrite to avoid
   accidental data loss.
 
-For hook-level path creation, new code should use
-``OzoneFsHook.make_path(..., if_exists=...)``. The older
-``OzoneFsHook.create_path(..., fail_if_exists=...)`` API is kept for backwards
-compatibility only and logs a deprecation warning before delegating to
-``make_path``.
+For hook-level path creation, use ``OzoneFsHook.make_path(..., if_exists=...)``.
 
 Path and object removal:
 

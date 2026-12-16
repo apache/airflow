@@ -278,8 +278,16 @@ class TestSnapshotDrivenKerberosRuntime:
             "/tmp/user.keytab",
             "/tmp/krb5.conf",
             snapshot=snapshot,
+            ticket_cache="FILE:/tmp/airflow-ozone.ccache",
         )
-        assert mock_run_kerberos.call_args.kwargs["timeout"] == 42
+        mock_run_kerberos.assert_called_once_with(
+            ["kinit", "-kt", "/tmp/user.keytab", "user@REALM"],
+            env_overrides={
+                "KRB5CCNAME": "FILE:/tmp/airflow-ozone.ccache",
+                "KRB5_CONFIG": "/tmp/krb5.conf",
+            },
+            timeout=42,
+        )
 
     @patch("airflow.providers.apache.ozone.utils.security.FileHelper.is_readable_file", return_value=True)
     @patch("airflow.providers.apache.ozone.utils.security.KerberosCliRunner.run_kerberos")
@@ -295,10 +303,14 @@ class TestSnapshotDrivenKerberosRuntime:
             "secret_password",
             "/tmp/krb5.conf",
             snapshot=snapshot,
+            ticket_cache="FILE:/tmp/airflow-ozone.ccache",
         )
         mock_run_kerberos.assert_called_once_with(
             ["kinit", "user@REALM"],
-            env_overrides={"KRB5_CONFIG": "/tmp/krb5.conf"},
+            env_overrides={
+                "KRB5CCNAME": "FILE:/tmp/airflow-ozone.ccache",
+                "KRB5_CONFIG": "/tmp/krb5.conf",
+            },
             timeout=42,
             input_text="secret_password\n",
         )
@@ -326,6 +338,7 @@ class TestSnapshotDrivenKerberosRuntime:
             "/tmp/user.keytab",
             None,
             snapshot=snapshot,
+            ticket_cache=KerberosConfig.get_ticket_cache_name(None, "ozone"),
         )
         mock_kinit_with_password.assert_not_called()
 
@@ -349,6 +362,7 @@ class TestSnapshotDrivenKerberosRuntime:
             "secret_password",
             None,
             snapshot=snapshot,
+            ticket_cache=KerberosConfig.get_ticket_cache_name(None, "ozone"),
         )
 
     @patch("airflow.providers.apache.ozone.utils.security.KerberosConfig.kinit_with_keytab")
@@ -370,6 +384,7 @@ class TestSnapshotDrivenKerberosRuntime:
             "/tmp/user.keytab",
             "/tmp/krb5.conf",
             snapshot=snapshot,
+            ticket_cache=KerberosConfig.get_ticket_cache_name(None, "ozone"),
         )
 
     @patch("airflow.providers.apache.ozone.utils.security.KerberosConfig.kinit_with_keytab")
@@ -392,6 +407,7 @@ class TestSnapshotDrivenKerberosRuntime:
             "/tmp/hdfs.keytab",
             "/tmp/krb5.conf",
             snapshot=snapshot,
+            ticket_cache=KerberosConfig.get_ticket_cache_name("hdfs_admin_default", "hdfs"),
         )
 
     @patch("airflow.providers.apache.ozone.utils.security.KerberosConfig.kinit_with_password")
@@ -416,6 +432,7 @@ class TestSnapshotDrivenKerberosRuntime:
             "/tmp/hdfs.keytab",
             None,
             snapshot=snapshot,
+            ticket_cache=KerberosConfig.get_ticket_cache_name("hdfs_admin_default", "hdfs"),
         )
         mock_kinit_with_password.assert_not_called()
 
@@ -439,6 +456,7 @@ class TestSnapshotDrivenKerberosRuntime:
             "secret_password",
             "/tmp/krb5.conf",
             snapshot=snapshot,
+            ticket_cache=KerberosConfig.get_ticket_cache_name("hdfs_admin_default", "hdfs"),
         )
 
     @patch("airflow.providers.apache.ozone.utils.security.KerberosConfig.kinit_with_password")
@@ -460,6 +478,7 @@ class TestSnapshotDrivenKerberosRuntime:
             "secret_password",
             "/tmp/krb5.conf",
             snapshot=snapshot,
+            ticket_cache=KerberosConfig.get_ticket_cache_name(None, "ozone"),
         )
 
     def test_check_config_files_exist_uses_snapshot_names(self, tmp_path: Path):
@@ -477,9 +496,13 @@ class TestSnapshotDrivenKerberosRuntime:
     def test_has_valid_ticket_uses_klist(self, mock_run_kerberos: MagicMock):
         mock_run_kerberos.return_value = True
         snapshot = OzoneConnSnapshot(host="om", port=9862, kinit_timeout_seconds=44)
-        assert KerberosConfig.has_valid_ticket(snapshot=snapshot)
+        assert KerberosConfig.has_valid_ticket(
+            snapshot=snapshot,
+            ticket_cache="FILE:/tmp/airflow-ozone.ccache",
+        )
         mock_run_kerberos.assert_called_once_with(
             ["klist", "-s"],
+            env_overrides={"KRB5CCNAME": "FILE:/tmp/airflow-ozone.ccache"},
             timeout=44,
             log_output=False,
         )
@@ -506,7 +529,10 @@ class TestSnapshotDrivenKerberosRuntime:
             conn_id="ozone_default",
             kerberos_ticket_ready=True,
         )
-        mock_has_valid_ticket.assert_called_once_with(snapshot=snapshot)
+        mock_has_valid_ticket.assert_called_once_with(
+            snapshot=snapshot,
+            ticket_cache=KerberosConfig.get_ticket_cache_name("ozone_default", "ozone"),
+        )
         mock_kinit_from_snapshot.assert_called_once_with(snapshot=snapshot, conn_id="ozone_default")
 
     def test_ensure_ticket_fails_fast_when_kerberos_credentials_missing(self):
@@ -522,3 +548,10 @@ class TestSnapshotDrivenKerberosRuntime:
                 conn_id="ozone_default",
                 kerberos_ticket_ready=False,
             )
+
+    def test_get_ticket_cache_name_separates_similar_ids_and_limits_filename_length(self):
+        assert KerberosConfig.get_ticket_cache_name("a/b", "ozone") != KerberosConfig.get_ticket_cache_name(
+            "a_b", "ozone"
+        )
+        long_name = KerberosConfig.get_ticket_cache_name("x" * 250, "ozone")
+        assert len(Path(long_name.removeprefix("FILE:")).name.encode()) <= 255

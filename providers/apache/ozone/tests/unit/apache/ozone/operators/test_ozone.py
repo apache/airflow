@@ -69,9 +69,19 @@ class TestOzoneAdminOperators:
         OzoneSetQuotaOperator(task_id="set_quota", volume="test_vol", quota="1TB").execute(context={})
 
         assert mock_admin_hook.call_count == 3
-        hook.create_volume.assert_called_once_with("test_vol", None, timeout=3600, if_exists="ignore")
+        hook.create_volume.assert_called_once_with(
+            "test_vol",
+            space_quota=None,
+            timeout=3600,
+            if_exists="ignore",
+        )
         hook.delete_volume.assert_called_once_with("test_vol", True, True, timeout=3600)
-        hook.set_quota.assert_called_once_with(volume="test_vol", quota="1TB", bucket=None, timeout=300)
+        hook.set_quota.assert_called_once_with(
+            volume="test_vol",
+            space_quota="1TB",
+            bucket=None,
+            timeout=300,
+        )
 
     def test_admin_operators_validate_force_recursive_contract(self):
         with pytest.raises(ValueError, match="force=True requires recursive=True"):

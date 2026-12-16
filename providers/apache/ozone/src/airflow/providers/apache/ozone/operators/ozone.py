@@ -76,7 +76,12 @@ class OzoneCreateVolumeOperator(BaseOperator):
             ozone_conn_id=self.ozone_conn_id,
             retry_attempts=self.retry_attempts,
         )
-        hook.create_volume(self.volume_name, quota, timeout=self.timeout, if_exists=self.if_exists)
+        hook.create_volume(
+            self.volume_name,
+            space_quota=quota,
+            timeout=self.timeout,
+            if_exists=self.if_exists,
+        )
 
 
 class OzoneCreateBucketOperator(BaseOperator):
@@ -116,7 +121,7 @@ class OzoneCreateBucketOperator(BaseOperator):
         hook.create_bucket(
             self.volume_name,
             self.bucket_name,
-            quota,
+            space_quota=quota,
             timeout=self.timeout,
             if_exists=self.if_exists,
         )
@@ -156,7 +161,7 @@ class OzoneSetQuotaOperator(BaseOperator):
         )
         hook.set_quota(
             volume=self.volume,
-            quota=self.quota,
+            space_quota=self.quota,
             bucket=bucket,
             timeout=self.timeout,
         )
