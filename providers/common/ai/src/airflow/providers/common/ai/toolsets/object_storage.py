@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import io
 import lzma
 import os
 import zlib
@@ -99,7 +100,8 @@ _DESCRIPTIONS = {
     GET_FILE_INFO: "Get the size and last-modified time of one file or directory.",
     READ_FILE: (
         "Read a text file. Long files are returned a window at a time and the result tells you the "
-        "offset to continue from. For a Parquet or Avro file, returns its row count, schema and first "
+        "offset to continue from. For a PDF, returns the text of its pages, each after a [page N] "
+        "line. For a Parquet or Avro file, returns its row count, schema and first "
         "rows; offset and limit do not apply to it."
     ),
 }
@@ -107,7 +109,7 @@ _DESCRIPTIONS = {
 _MAX_OUTPUT_LINES = 2000
 _SAMPLE_ROWS = 20
 _COLUMNAR_FORMATS: tuple[Literal["parquet", "avro"], ...] = ("parquet", "avro")
-_MEDIA_FORMATS = frozenset({"jpeg", "jpg", "pdf", "png"})
+_MEDIA_FORMATS = frozenset({"jpeg", "jpg", "png"})
 
 
 class ObjectStorageToolset(ToolPrefixMixin, AirflowToolset):
@@ -123,8 +125,10 @@ class ObjectStorageToolset(ToolPrefixMixin, AirflowToolset):
 
     ``read_file`` returns a text file a window of lines at a time, like the sandbox's own
     ``read_file``, and a Parquet or Avro file as its row count, schema and first rows. Compressed text
-    (``.gz``, ``.bz2``, ``.xz``) is decompressed. Images, PDFs and other binary files are
-    refused, as is any file larger than ``max_read_bytes``. So is a file that cannot be read,
+    (``.gz``, ``.bz2``, ``.xz``) is decompressed. A PDF is returned as the text of its pages, which
+    needs the ``pdf`` extra; one without a text layer, such as a scan, is refused. Images and other
+    binary files are refused, as is any file larger than ``max_read_bytes``. So is a file that
+    cannot be read,
     such as a corrupt one, or one the connection may not open: the model is told why, and the
     run goes on. On a local root, a symlink that leads out of the root is refused too.
 
@@ -332,7 +336,16 @@ class ObjectStorageToolset(ToolPrefixMixin, AirflowToolset):
             raise ToolFailed(
                 f"{relative!r} is larger than the {format_size(self._max_read_bytes)} this tool reads."
             ) from None
-        if b"\x00" in data:
+        if file_format == "pdf":
+            pages = _extract_pdf_pages(data)
+            if not any(page.strip() for page in pages):
+                raise ToolFailed(
+                    f"{relative!r} has no text layer, for example scanned pages, so this tool cannot read it."
+                )
+            data = "\n".join(
+                f"[page {number}]\n{page}" for number, page in enumerate(pages, start=1)
+            ).encode()
+        elif b"\x00" in data:
             raise ToolFailed(f"{relative!r} is a binary file, which this tool cannot read as text.")
         # Masked whole, before a window is cut: a secret spanning lines would otherwise leak a
         # line at a time.
@@ -344,6 +357,20 @@ class ObjectStorageToolset(ToolPrefixMixin, AirflowToolset):
             max_bytes=self._max_output_bytes,
             long_line_hint="It cannot be read a line at a time.",
         )
+
+
+def _extract_pdf_pages(data: bytes) -> list[str]:
+    """Return the text layer of each page of a PDF."""
+    try:
+        from pypdf import PdfReader
+        from pypdf.errors import PyPdfError
+    except ImportError as e:
+        raise AirflowOptionalProviderFeatureException(e)
+    try:
+        return [page.extract_text() or "" for page in PdfReader(io.BytesIO(data)).pages]
+    except PyPdfError as e:
+        # Corrupt or encrypted: final for this file, so the model is told, as for other unreadable files.
+        raise ValueError(f"not a readable PDF: {e}") from e
 
 
 def _entry_name(info: dict[str, Any]) -> str:
