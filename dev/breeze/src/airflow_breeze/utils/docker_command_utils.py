@@ -991,6 +991,45 @@ DOCKER_SIZE_UNITS = {"B": 1, "kB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 100
 UNUSED_CI_IMAGES_REPORT_THRESHOLD_BYTES = 20 * DOCKER_SIZE_UNITS["GB"]
 
 
+def load_image_file(image_file: Path, image_name: str) -> None:
+    """
+    Load an image file with ``docker image load`` and make sure it is available as ``image_name``.
+
+    The image keeps the name it was saved with, which comes from the repository whose CI built it. An image
+    built by fork CI is named after the fork (``ghcr.io/<owner>/airflow/...``) rather than ``image_name``,
+    so it is tagged as ``image_name``: otherwise Breeze would go on using an older local image of that name.
+
+    :param image_file: the ``.tar`` file to load
+    :param image_name: the name Breeze looks the image up by, without a tag
+    """
+    result = run_command(
+        ["docker", "image", "load", "-i", image_file.as_posix()], check=False, capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        console_print(f"[error]Error when loading image: {result.stdout}{result.stderr}[/]")
+        sys.exit(result.returncode)
+    if result.stdout:
+        console_print(result.stdout.rstrip())
+    loaded_names = [
+        line.removeprefix("Loaded image: ").strip()
+        for line in (result.stdout or "").splitlines()
+        if line.startswith("Loaded image: ")
+    ]
+    if not loaded_names or image_name in loaded_names or f"{image_name}:latest" in loaded_names:
+        return
+    if len(loaded_names) > 1:
+        console_print(
+            f"[error]The image file {image_file} holds {len(loaded_names)} images "
+            f"({', '.join(loaded_names)}) and none is {image_name}, so Breeze cannot tell which one to use.[/]"
+        )
+        sys.exit(1)
+    console_print(f"[info]Tagging {loaded_names[0]} as {image_name}[/]")
+    result = run_command(["docker", "tag", loaded_names[0], image_name], check=False)
+    if result.returncode != 0:
+        console_print(f"[error]Error when tagging image: {result.stdout}[/]")
+        sys.exit(result.returncode)
+
+
 def parse_docker_size(size: str) -> int:
     """Convert a size printed by the Docker CLI, such as ``11.07GB``, to bytes."""
     match = re.fullmatch(r"([\d.]+)([kMGT]?B)", size)
