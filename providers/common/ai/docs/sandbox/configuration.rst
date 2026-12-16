@@ -303,11 +303,13 @@ names the ``env`` key and no value. The check covers an expression that is a ``{
 its own, so ``Bearer {{ conn.my_api.password }}`` is refused. It does not cover one that is
 combined with other values inside a single ``{{ }}``: Jinja turns ``None`` into the text
 ``None`` before the check sees it, so ``{{ 'Bearer ' ~ conn.my_api.password }}`` renders
-``Bearer None`` and ``{{ [user, password] | join(':') }}`` renders ``user:None``. Keep the
-expression in its own ``{{ }}``, or write ``{{ conn.my_api.password or '' }}`` inside the
-combination. ``{{ value | default('') }}`` does not help,
-because ``default`` replaces only an undefined name, not ``None``; write
-``{{ value | default('', true) }}`` or ``{{ value or '' }}``, which give an empty string. A
+``Bearer None`` and ``{{ [user, password] | join(':') }}`` renders ``user:None``. Put the
+expression in its own ``{{ }}``, as in ``Bearer {{ conn.my_api.password }}``, so that a
+missing value is refused. Write ``{{ conn.my_api.password or '' }}`` only when an empty value
+is acceptable: a connection without a password then gives ``Bearer `` and no error.
+``{{ value | default('') }}`` does not turn ``None`` into an empty string,
+because ``default`` replaces only an undefined name, not ``None``; to get an empty string
+write ``{{ value | default('', true) }}`` or ``{{ value or '' }}``. A
 template Jinja cannot parse fails the task the same way, naming the key. Where you can, use the
 secret in a task to fetch the data, write the data into the sandbox, and give the
 sandbox no secret at all.
