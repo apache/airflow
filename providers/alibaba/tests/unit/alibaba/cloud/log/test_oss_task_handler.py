@@ -465,3 +465,27 @@ class TestOSSRemoteLogIOReadFolder:
         assert not attempt1.exists()
         assert attempt2.exists()
         assert attempt2.read_text() == "try 2"
+
+    def test_upload_delete_local_copy_removes_empty_parent_and_keeps_base_folder(self, tmp_path):
+        """Empty nested attempt dirs are removed, while base_log_folder itself is never removed."""
+        attempt_dir = tmp_path / "dag" / "run" / "task"
+        attempt_dir.mkdir(parents=True)
+        nested_log = attempt_dir / "attempt=1.log"
+        nested_log.write_text("nested try 1")
+
+        root_log = tmp_path / "attempt=1.log"
+        root_log.write_text("root try 1")
+
+        subject = OSSRemoteLogIO(
+            remote_base="oss://bucket/remote",
+            base_log_folder=tmp_path,
+            delete_local_copy=True,
+        )
+        with mock.patch.object(OSSRemoteLogIO, "oss_write", autospec=True, return_value=True):
+            subject.upload(nested_log)
+            assert not nested_log.exists()
+            assert not attempt_dir.exists()
+
+            subject.upload(root_log)
+            assert not root_log.exists()
+            assert tmp_path.exists()
