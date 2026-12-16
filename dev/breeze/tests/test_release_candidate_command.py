@@ -23,6 +23,9 @@ from unittest import mock
 
 import pytest
 
+from airflow_breeze.utils import confirm
+from airflow_breeze.utils.confirm import Answer
+
 
 def is_ci_environment() -> bool:
     """Check if running in CI environment by checking the CI environment variable."""
@@ -836,3 +839,84 @@ def test_checkout_test_branch_tip_resets_to_remote_tip(monkeypatch, rc_cmd):
         ["git", "checkout", "v3-4-test"],
         ["git", "reset", "--hard", "origin/v3-4-test"],
     ]
+
+
+def _record_uploads(monkeypatch, module, *, answer: bool):
+    prompts: list[str] = []
+    commands: list[list[str]] = []
+
+    def fake_confirm_action(prompt: str, **kwargs):
+        prompts.append(prompt)
+        return answer
+
+    monkeypatch.setattr(module, "confirm_action", fake_confirm_action)
+    monkeypatch.setattr(module, "run_command", lambda cmd, **kwargs: commands.append(cmd))
+    monkeypatch.setattr(module, "console_print", lambda *args, **kwargs: None)
+    return prompts, commands
+
+
+def test_push_packages_to_pypi_leaves_the_airflow_alias_to_its_own_prompt(monkeypatch, rc_cmd):
+    """`twine upload dist/*` would put the alias first and abort the upload of core if PyPI refuses it."""
+    _, commands = _record_uploads(monkeypatch, rc_cmd, answer=True)
+
+    rc_cmd.push_packages_to_pypi("3.5.0rc1")
+
+    assert commands == [["twine", "upload", "-r", "pypi", "dist/apache_airflow*"]]
+
+
+def test_push_airflow_alias_to_pypi_skips_a_build_without_the_alias(monkeypatch, rc_cmd, tmp_path):
+    prompts, commands = _record_uploads(monkeypatch, rc_cmd, answer=True)
+    monkeypatch.setattr(rc_cmd, "AIRFLOW_DIST_PATH", tmp_path)
+    (tmp_path / "apache_airflow_core-3.4.2-py3-none-any.whl").touch()
+
+    rc_cmd.push_airflow_alias_to_pypi("3.4.2rc1")
+
+    assert prompts == []
+    assert commands == []
+
+
+def test_push_airflow_alias_to_pypi_uploads_nothing_when_declined(monkeypatch, rc_cmd, tmp_path):
+    prompts, commands = _record_uploads(monkeypatch, rc_cmd, answer=False)
+    monkeypatch.setattr(rc_cmd, "AIRFLOW_DIST_PATH", tmp_path)
+    (tmp_path / "airflow-3.5.0rc1-py3-none-any.whl").touch()
+
+    rc_cmd.push_airflow_alias_to_pypi("3.5.0rc1")
+
+    assert len(prompts) == 1
+    assert "PMC holds the `airflow` name" in prompts[0]
+    assert "decided about uninstalling the alias" in prompts[0]
+    assert commands == []
+
+
+def test_push_airflow_alias_to_pypi_uploads_only_the_alias(monkeypatch, rc_cmd, tmp_path):
+    prompts, commands = _record_uploads(monkeypatch, rc_cmd, answer=True)
+    monkeypatch.setattr(rc_cmd, "AIRFLOW_DIST_PATH", tmp_path)
+    (tmp_path / "airflow-3.5.0rc1-py3-none-any.whl").touch()
+
+    rc_cmd.push_airflow_alias_to_pypi("3.5.0rc1")
+
+    assert commands == [["twine", "upload", "-r", "pypi", "dist/airflow-*"]]
+
+
+def test_push_airflow_alias_to_pypi_aborts_when_the_check_against_pypi_is_not_confirmed(
+    monkeypatch, rc_cmd, tmp_path
+):
+    answers = iter([Answer.YES, Answer.NO])
+    prompts: list[str] = []
+    commands: list[list[str]] = []
+
+    def fake_user_confirm(message: str, *args, **kwargs):
+        prompts.append(message)
+        return next(answers)
+
+    monkeypatch.setattr(confirm, "user_confirm", fake_user_confirm)
+    monkeypatch.setattr(rc_cmd, "run_command", lambda cmd, **kwargs: commands.append(cmd))
+    monkeypatch.setattr(rc_cmd, "console_print", lambda *args, **kwargs: None)
+    monkeypatch.setattr(rc_cmd, "AIRFLOW_DIST_PATH", tmp_path)
+    (tmp_path / "airflow-3.5.0rc1-py3-none-any.whl").touch()
+
+    with pytest.raises(SystemExit):
+        rc_cmd.push_airflow_alias_to_pypi("3.5.0rc1")
+
+    assert commands == [["twine", "upload", "-r", "pypi", "dist/airflow-*"]]
+    assert "dev/verify_airflow_alias.py --pypi" in prompts[1]

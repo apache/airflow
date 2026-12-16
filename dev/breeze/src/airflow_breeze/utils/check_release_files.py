@@ -22,6 +22,11 @@ from pathlib import Path
 
 from airflow_breeze.utils.console import get_console
 
+# The first Airflow release that is voted on and released with the `airflow` distribution (the alias that
+# installs apache-airflow-core). Earlier release directories do not have its files. Set it to the first
+# release built from a branch that has airflow-alias/.
+AIRFLOW_ALIAS_FIRST_RELEASE = (3, 5, 0)
+
 # Must satisfy the `[tool.uv] required-version` floor in the root pyproject.toml
 # that gets COPY'd into the PMC image. Kept in lockstep with that floor by the
 # `sync-uv-min-version-markers` prek hook.
@@ -167,6 +172,14 @@ def check_all_files(actual_files: list[str], expected_files: list[str]) -> list[
     return missing_list
 
 
+def get_airflow_alias_release_files(version: str) -> list[str]:
+    """Return the files of the `airflow` alias distribution that are released with Airflow `version`."""
+    release = re.match(r"\d+(?:\.\d+)*", version)
+    if release is None or tuple(map(int, release.group().split("."))) < AIRFLOW_ALIAS_FIRST_RELEASE:
+        return []
+    return [f"airflow-{version}.tar.gz", f"airflow-{version}-py3-none-any.whl"]
+
+
 def check_airflow_release(files: list[str], version: str) -> list[str]:
     """Check if all expected Airflow release files are present."""
     console = get_console()
@@ -180,6 +193,7 @@ def check_airflow_release(files: list[str], version: str) -> list[str]:
             f"apache_airflow-{version}-py3-none-any.whl",
             f"apache_airflow_core-{version}.tar.gz",
             f"apache_airflow_core-{version}-py3-none-any.whl",
+            *get_airflow_alias_release_files(version),
         ]
     )
     return check_all_files(expected_files=expected_files, actual_files=files)

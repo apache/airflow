@@ -154,7 +154,8 @@ function install_airflow_and_providers_from_docker_context_files(){
 # Simply install all other (non-apache-airflow) distributions placed in docker-context files
 # without dependencies. This is extremely useful in case you want to install via pip-download
 # method on air-gaped system where you do not want to download any dependencies from remote hosts
-# which is a requirement for serious installations
+# which is a requirement for serious installations. The `airflow` alias distribution is left out: it only
+# depends on apache-airflow-core and would take over the `airflow` command that core installs.
 function install_all_other_distributions_from_docker_context_files() {
     echo
     echo "${COLOR_BLUE}Force re-installing all other distributions from local files without dependencies${COLOR_RESET}"
@@ -162,7 +163,7 @@ function install_all_other_distributions_from_docker_context_files() {
     local reinstalling_other_distributions
     # shellcheck disable=SC2010
     reinstalling_other_distributions=$(ls /docker-context-files/*.{whl,tar.gz} 2>/dev/null | \
-        grep -v apache_airflow | grep -v apache-airflow || true)
+        grep -v apache_airflow | grep -v apache-airflow | grep -v -E '^/docker-context-files/airflow-[0-9]' || true)
     if [[ -n "${reinstalling_other_distributions}" ]]; then
         set -x
         ${PACKAGING_TOOL_CMD} install ${EXTRA_INSTALL_FLAGS} ${ADDITIONAL_PIP_INSTALL_FLAGS} \

@@ -415,6 +415,9 @@ AIRFLOW_ROOT_PATH = find_airflow_root_path_to_operate_on().resolve()
 AIRFLOW_PYPROJECT_TOML_FILE_PATH = AIRFLOW_ROOT_PATH / "pyproject.toml"
 AIRFLOW_CORE_ROOT_PATH = AIRFLOW_ROOT_PATH / "airflow-core"
 AIRFLOW_CORE_SOURCES_PATH = AIRFLOW_CORE_ROOT_PATH / "src"
+# The `airflow` distribution released with apache-airflow-core (outside the uv workspace)
+AIRFLOW_ALIAS_ROOT_PATH = AIRFLOW_ROOT_PATH / "airflow-alias"
+AIRFLOW_ALIAS_DIST_PATH = AIRFLOW_ALIAS_ROOT_PATH / "dist"
 AIRFLOW_TASK_SDK_ROOT_PATH = AIRFLOW_ROOT_PATH / "task-sdk"
 AIRFLOW_TASK_SDK_SOURCES_PATH = AIRFLOW_TASK_SDK_ROOT_PATH / "src"
 AIRFLOW_WWW_DIR = AIRFLOW_CORE_SOURCES_PATH / "airflow" / "www"

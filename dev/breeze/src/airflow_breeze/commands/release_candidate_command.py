@@ -419,6 +419,11 @@ def test_airflow():
         "[info] root@6b802a7fedab:/# uv pip install ./dist/apache_airflow-*.whl  ./dist/apache_airflow_core-*.whl ./dist/apache_airflow_task_sdk-*-py3-none-any.whl"
     )
     console_print("[info] (.venv) root@6b802a7fedab:/# airflow standalone")
+    console_print(
+        "[info] The `airflow` distribution is released with core. Check that `uvx airflow bootstrap demo` "
+        "works from the built wheels, in the shell where you built them:"
+    )
+    console_print("[info] ❯ uv run dev/verify_airflow_alias.py --find-links ./dist")
     confirm_action(
         "I have tested airflow as instructed above. "
         "I installed and ran a DAG with it and there's no issue. Do you agree to the above?",
@@ -602,7 +607,10 @@ def prepare_pypi_packages(version, version_suffix, repo_root):
             check=True,
         )
         files_to_check = []
-        for files in Path(AIRFLOW_DIST_PATH).glob("apache_airflow*"):
+        for files in [
+            *Path(AIRFLOW_DIST_PATH).glob("apache_airflow*"),
+            *Path(AIRFLOW_DIST_PATH).glob("airflow-*"),
+        ]:
             if "-sources" not in files.name:
                 files_to_check.append(files.as_posix())
         run_command(["twine", "check", *files_to_check], check=True)
@@ -611,7 +619,8 @@ def prepare_pypi_packages(version, version_suffix, repo_root):
 
 def push_packages_to_pypi(version):
     if confirm_action("Do you want to push packages to production PyPI?"):
-        run_command(["twine", "upload", "-r", "pypi", "dist/*"], check=True)
+        # Not dist/*: the `airflow` alias has its own prompt below, as only the PMC holds that PyPI name.
+        run_command(["twine", "upload", "-r", "pypi", "dist/apache_airflow*"], check=True)
         console_print("[success]Packages pushed to production PyPI")
         console_print(
             "Again, confirm that the package is available here: https://pypi.python.org/pypi/apache-airflow"
@@ -634,6 +643,29 @@ def push_packages_to_pypi(version):
             It is important to stress that this snapshot should not be named "release", and it
             is not supposed to be used by and advertised to the end-users who do not read the devlist.
             """
+        )
+
+
+def push_airflow_alias_to_pypi(version):
+    """Publish the `airflow` alias that is voted on with core, once the PMC holds the PyPI name."""
+    if not any(Path(AIRFLOW_DIST_PATH).glob("airflow-*")):
+        console_print("[info]There is no `airflow` alias distribution in dist: skipping it")
+        return
+    if confirm_action(
+        "Do you want to push the `airflow` alias distribution to production PyPI? "
+        "Answer no unless the PMC holds the `airflow` name on PyPI and has decided about uninstalling the "
+        "alias while core stays (see dev/README_RELEASE_AIRFLOW.md, `Publish the airflow alias`)"
+    ):
+        run_command(["twine", "upload", "-r", "pypi", "dist/airflow-*"], check=True)
+        console_print("[success]The airflow alias pushed to production PyPI")
+        console_print(
+            f"Verify it with: uv run dev/verify_airflow_alias.py --pypi --version {version}. "
+            "The check installs from PyPI, so run it once PyPI serves the package."
+        )
+        confirm_action(
+            "I ran dev/verify_airflow_alias.py --pypi against the alias on PyPI and it passed. "
+            "Do you agree to the above?",
+            abort=True,
         )
 
 
@@ -866,6 +898,7 @@ def publish_release_candidate(
 
     # Push the packages to pypi
     push_packages_to_pypi(version)
+    push_airflow_alias_to_pypi(version)
 
     # Push the release candidate tag to gitHub
     push_release_candidate_tag_to_github(version, remote_name)
@@ -977,6 +1010,7 @@ def publish_beta(version, task_sdk_version, remote_name):
     delete_asf_repo(airflow_repo_root)
     prepare_pypi_packages(version, version_suffix, airflow_repo_root)
     push_packages_to_pypi(version)
+    push_airflow_alias_to_pypi(version)
     push_release_candidate_tag_to_github(version, remote_name)
     push_release_candidate_tag_to_github(f"task-sdk/{task_sdk_version}", remote_name)
     os.chdir(airflow_repo_root)

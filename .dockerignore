@@ -38,6 +38,7 @@
 !providers/
 !task-sdk/
 !airflow-ctl/
+!airflow-alias/
 !go-sdk/
 !java-sdk/
 !ts-sdk/

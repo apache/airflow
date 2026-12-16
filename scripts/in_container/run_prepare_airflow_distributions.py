@@ -34,6 +34,8 @@ AIRFLOW_ROOT_PATH = Path(__file__).parents[2].resolve()
 AIRFLOW_DIST_PATH = AIRFLOW_ROOT_PATH / "dist"
 REPRODUCIBLE_BUILD_YAML_PATH = AIRFLOW_ROOT_PATH / "reproducible_build.yaml"
 AIRFLOW_CORE_ROOT_PATH = AIRFLOW_ROOT_PATH / "airflow-core"
+AIRFLOW_ALIAS_ROOT_PATH = AIRFLOW_ROOT_PATH / "airflow-alias"
+AIRFLOW_ALIAS_DIST_PATH = AIRFLOW_ALIAS_ROOT_PATH / "dist"
 AIRFLOW_CORE_SOURCES_PATH = AIRFLOW_CORE_ROOT_PATH / "src"
 AIRFLOW_INIT_FILE = AIRFLOW_CORE_SOURCES_PATH / "airflow" / "__init__.py"
 WWW_DIRECTORY = AIRFLOW_CORE_SOURCES_PATH / "airflow" / "www"
@@ -113,10 +115,27 @@ def build_airflow_packages(distribution_format: str):
     if build_process.returncode != 0:
         console.print("[red]Error building Airflow packages")
         sys.exit(build_process.returncode)
+    airflow_alias_build_command = [sys.executable, "-m", "hatch", "build"]
+    apply_distribution_format_to_hatch_command(airflow_alias_build_command, distribution_format)
+    console.print(f"[bright_blue]Building airflow alias distributions: {distribution_format}\n")
+    build_process = subprocess.run(
+        airflow_alias_build_command,
+        check=False,
+        capture_output=False,
+        cwd=AIRFLOW_ALIAS_ROOT_PATH,
+        env=hatch_env,
+    )
+    if build_process.returncode != 0:
+        console.print("[red]Error building Airflow packages")
+        sys.exit(build_process.returncode)
     if distribution_format in ["both", "sdist"]:
         console.print("[bright_blue]Checking if sdist packages can be built into wheels")
-        for glob_pattern in ["apache_airflow_core-*.tar.gz", "apache_airflow-*.tar.gz"]:
-            for sdist_distribution_file in AIRFLOW_DIST_PATH.glob(glob_pattern):
+        for sdist_directory, glob_pattern in [
+            (AIRFLOW_DIST_PATH, "apache_airflow_core-*.tar.gz"),
+            (AIRFLOW_DIST_PATH, "apache_airflow-*.tar.gz"),
+            (AIRFLOW_ALIAS_DIST_PATH, "airflow-*.tar.gz"),
+        ]:
+            for sdist_distribution_file in sdist_directory.glob(glob_pattern):
                 console.print(f"[bright_blue]Validate build wheel from sdist: {sdist_distribution_file.name}")
                 if "-sources.tar.gz" not in sdist_distribution_file.name:
                     # no need to delete - we are in temporary container
@@ -151,5 +170,7 @@ mark_git_directory_as_safe()
 build_airflow_packages(DISTRIBUTION_FORMAT)
 
 for file in AIRFLOW_DIST_PATH.glob("apache_airflow*"):
+    console.print(file.name)
+for file in AIRFLOW_ALIAS_DIST_PATH.glob("airflow-*"):
     console.print(file.name)
 console.print()

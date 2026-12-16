@@ -60,6 +60,24 @@ class TestExpectedFiles:
         assert "apache_airflow_core-3.1.6-py3-none-any.whl" in expected
         assert len(expected) == 5
 
+    def test_expected_airflow_file_bases_include_the_alias_from_its_first_release(self, tmp_path: Path):
+        """The `airflow` alias is voted on with core, so its files are expected next to core's."""
+        alias_validator = AirflowReleaseValidator(
+            version="3.5.0rc1",
+            svn_path=tmp_path,
+            airflow_repo_root=tmp_path,
+            task_sdk_version="1.5.0rc1",
+            update_svn=False,
+            verbose=False,
+        )
+
+        expected = alias_validator.expected_airflow_file_bases
+
+        assert "airflow-3.5.0.tar.gz" in expected
+        assert "airflow-3.5.0-py3-none-any.whl" in expected
+        assert len(expected) == 7
+        assert len(alias_validator.get_expected_files()) == 21
+
     def test_expected_task_sdk_file_bases(self, validator: AirflowReleaseValidator):
         """Should return correct Task SDK file base names."""
         expected = validator.expected_task_sdk_file_bases

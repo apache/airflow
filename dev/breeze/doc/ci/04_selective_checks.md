@@ -602,6 +602,12 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
     `IMPORT_GRAPH_NARROWING=true` repository variable. Otherwise it runs in shadow mode: the
     `Selective checks` step of `Build info` prints the providers it would drop, and the selection
     stays the same. Integration test selection is not narrowed.
+* `Airflow alias tests` (the `tests-airflow-alias` job, run by `breeze testing airflow-alias-tests` and
+  exposed as the `run-airflow-alias-tests` output) run when `Airflow alias files` change: anything under
+  `airflow-alias/` (the `airflow` distribution that is released with `apache-airflow-core`, and its tests)
+  and the release smoke test `dev/verify_airflow_alias.py`. They also run when `full_tests_needed` is set,
+  and never on a component branch. The job builds the airflow distributions, so it needs only `build-info`,
+  not the CI image, and runs for the default Python version only.
 * `TS SDK unit tests` (the vitest suite run by `pnpm test` in `ts-sdk/`, exposed as the
   `run-ts-sdk-tests` output) run when `TS SDK files` change: anything under `ts-sdk/` except `.md`
   files, `ts-sdk/api-docs/`, and `ts-sdk/docs/` (the docs toolchain's own package).
@@ -857,6 +863,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | python-versions-list-as-string                          | Which versions of MySQL to use for tests as space-separated string                                      | 3.11                                     | *    |
 | run-agent-framework-tests                               | Whether the common.ai agent framework adapter tests should be run ("true"/"false")                      | true                                     |      |
 | run-amazon-tests                                        | Whether Amazon tests should be run ("true"/"false")                                                     | true                                     |      |
+| run-airflow-alias-tests                                 | Whether the tests of the `airflow` alias distribution should be run: `airflow-alias/` or `dev/verify_airflow_alias.py` changed, or full tests are needed; off on component branches ("true"/"false") | true                                     |      |
 | run-api-codegen                                         | Whether "api-codegen" are needed to run ("true"/"false")                                                | true                                     |      |
 | run-api-tests                                           | Whether "api-tests" are needed to run ("true"/"false")                                                  | true                                     |      |
 | run-generic-prod-image-tests                            | Whether the PROD image's own tests run (Docker Compose, examples, basic e2e): off on component branches | true                                     |      |

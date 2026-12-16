@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from airflow_breeze.utils.check_release_files import (
     PROVIDERS_DOCKER,
     check_airflow_ctl_release,
@@ -25,6 +27,7 @@ from airflow_breeze.utils.check_release_files import (
     check_providers,
     check_python_client_release,
     check_task_sdk_release,
+    get_airflow_alias_release_files,
 )
 
 
@@ -70,6 +73,60 @@ def test_check_airflow_release_fail():
 
     missing_files = check_airflow_release(files, version="2.8.1rc2")
     assert missing_files == ["apache_airflow-2.8.1.tar.gz", "apache_airflow_core-2.8.1.tar.gz"]
+
+
+AIRFLOW_ALIAS_FILE_SUFFIXES = ["-py3-none-any.whl", ".tar.gz"]
+
+
+def _airflow_release_files(version: str, *, with_alias: bool) -> list[str]:
+    bases = [
+        f"apache_airflow-{version}-py3-none-any.whl",
+        f"apache_airflow-{version}-source.tar.gz",
+        f"apache_airflow-{version}.tar.gz",
+        f"apache_airflow_core-{version}-py3-none-any.whl",
+        f"apache_airflow_core-{version}.tar.gz",
+    ]
+    if with_alias:
+        bases += [f"airflow-{version}{suffix}" for suffix in AIRFLOW_ALIAS_FILE_SUFFIXES]
+    return [f"{base}{extension}" for base in bases for extension in ("", ".asc", ".sha512")]
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("2.8.1", []),
+        ("3.4.9", []),
+        ("3.5.0rc1", ["airflow-3.5.0rc1.tar.gz", "airflow-3.5.0rc1-py3-none-any.whl"]),
+        ("3.5.1", ["airflow-3.5.1.tar.gz", "airflow-3.5.1-py3-none-any.whl"]),
+    ],
+)
+def test_get_airflow_alias_release_files(version, expected):
+    """The files of the `airflow` alias are expected from the first release that is built with it."""
+    assert sorted(get_airflow_alias_release_files(version)) == sorted(expected)
+
+
+def test_check_airflow_release_with_alias_pass():
+    files = _airflow_release_files("3.5.0", with_alias=True)
+
+    assert check_airflow_release(files, version="3.5.0rc1") == []
+
+
+def test_check_airflow_release_reports_missing_alias_files():
+    files = _airflow_release_files("3.5.0", with_alias=False)
+
+    missing = check_airflow_release(files, version="3.5.0rc1")
+
+    assert sorted(missing) == sorted(
+        f"airflow-3.5.0{suffix}{extension}"
+        for suffix in AIRFLOW_ALIAS_FILE_SUFFIXES
+        for extension in ("", ".asc", ".sha512")
+    )
+
+
+def test_check_airflow_release_does_not_expect_alias_files_before_the_first_release():
+    files = _airflow_release_files("3.4.2", with_alias=False)
+
+    assert check_airflow_release(files, version="3.4.2rc1") == []
 
 
 def test_check_providers_pass(tmp_path: Path):

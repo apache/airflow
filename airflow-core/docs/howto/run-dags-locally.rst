@@ -41,6 +41,13 @@ Create a project with `uv <https://docs.astral.sh/uv/>`__:
     uvx --from apache-airflow-core airflow bootstrap demo
     cd demo
 
+.. note::
+
+    **Not available until the** ``airflow`` **distribution is published on PyPI.** It is released together
+    with ``apache-airflow-core``, at the same version and with the same ``airflow`` command, so that
+    ``uvx airflow bootstrap demo`` and ``pip install airflow`` work as shorthand for the commands in this
+    guide. Use the commands above until a release announces it.
+
 ``airflow bootstrap`` writes a ``pyproject.toml`` that depends on Airflow, on a Python version Airflow
 supports, and an example Dag in ``pipeline.py``. The first ``uv run`` installs Airflow into the project from
 what ``uvx`` already downloaded. In a project that already has a ``pyproject.toml``, run

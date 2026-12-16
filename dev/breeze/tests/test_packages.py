@@ -55,7 +55,7 @@ from airflow_breeze.utils.packages import (
     render_template,
     validate_provider_info_with_runtime_schema,
 )
-from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
+from airflow_breeze.utils.path_utils import AIRFLOW_ALIAS_ROOT_PATH, AIRFLOW_ROOT_PATH
 
 
 def test_get_available_packages():
@@ -652,3 +652,16 @@ def test_process_line_with_next_version_comment(
 
     assert result == (expected_line, expected_modified)
     assert mock_run_command.call_args.args[0] == ["git", "tag", "--list", "providers-common-compat/1.20.0*"]
+
+
+def test_version_suffix_of_the_airflow_alias_pins_the_core_release_candidate(tmp_path: Path):
+    """A release candidate of the `airflow` alias must require the release candidate of core it is built with."""
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text((AIRFLOW_ALIAS_ROOT_PATH / "pyproject.toml").read_text())
+    version = tomllib.loads(pyproject.read_text())["project"]["version"]
+
+    packages.update_version_suffix_in_non_provider_pyproject_toml("rc1", pyproject)
+
+    project = tomllib.loads(pyproject.read_text())["project"]
+    assert project["version"] == f"{version}rc1"
+    assert project["dependencies"] == [f"apache-airflow-core=={version}rc1"]

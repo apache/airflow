@@ -59,6 +59,8 @@ TS_SDK_DOCS_ESTIMATE = (1, 1)
 # The provider mypy job runs whenever provider code changes, also without provider unit tests.
 MYPY_PROVIDERS_ESTIMATE = (8, 8)
 AIRFLOW_CTL_ESTIMATE = (1, 1)
+# Builds the airflow distributions, downloads the dependencies once and runs the installs of the lifecycle tests.
+AIRFLOW_ALIAS_ESTIMATE = (10, 10)
 
 # Core tests: about 38 job-minutes for the first test type and 61 for each further one, up to
 # the cost of all core test types.
@@ -166,6 +168,7 @@ IMAGE_INDEPENDENT_GROUPS = (
     ("run_go_sdk_tests", "Go SDK tests", GO_SDK_ESTIMATE),
     ("run_ts_sdk_tests", "TypeScript SDK tests", TS_SDK_ESTIMATE),
     ("run_ts_sdk_docs", "TypeScript SDK docs", TS_SDK_DOCS_ESTIMATE),
+    ("run_airflow_alias_tests", "Airflow alias tests", AIRFLOW_ALIAS_ESTIMATE),
     ("run_airflow_ctl_tests", "Airflow CTL tests", AIRFLOW_CTL_ESTIMATE),
 )
 

@@ -164,6 +164,7 @@ class FileGroupForCi(Enum):
     TS_SDK_FILES = auto()
     TS_SDK_CONFORMANCE_FILES = auto()
     TS_SDK_DOCS_FILES = auto()
+    AIRFLOW_ALIAS_FILES = auto()
     AIRFLOW_CTL_FILES = auto()
     AIRFLOW_CTL_INTEGRATION_TEST_FILES = auto()
     AIRFLOW_CTL_COMPAT_FILES = auto()
@@ -662,6 +663,10 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^providers/.*/tests/unit/",
             r"^dev/breeze/tests/",
             r"^airflow-ctl/tests/",
+        ],
+        FileGroupForCi.AIRFLOW_ALIAS_FILES: [
+            r"^airflow-alias/",
+            r"^dev/verify_airflow_alias\.py$",
         ],
         FileGroupForCi.AIRFLOW_CTL_FILES: [
             r"^airflow-ctl/src/airflowctl/.*\.py$",
@@ -1722,6 +1727,11 @@ class SelectiveChecks:
             "ts": FileGroupForCi.TS_SDK_CONFORMANCE_FILES,
         }
         return json.dumps([sdk for sdk, group in groups.items() if self._should_be_run(group)])
+
+    @cached_property
+    @_scoped_to_component_branch
+    def run_airflow_alias_tests(self) -> bool:
+        return self._should_be_run(FileGroupForCi.AIRFLOW_ALIAS_FILES)
 
     @cached_property
     @_scoped_to_component_branch

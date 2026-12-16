@@ -2318,6 +2318,38 @@ def test_lang_sdk_conformance_sdks(files: tuple[str, ...], expected_sdks: list[s
 
 
 @pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        pytest.param(("airflow-alias/pyproject.toml",), "true", id="alias-pyproject-change"),
+        pytest.param(("airflow-alias/tests/test_lifecycle.py",), "true", id="alias-tests-change"),
+        pytest.param(("dev/verify_airflow_alias.py",), "true", id="release-smoke-script-change"),
+        pytest.param(("airflow-core/src/airflow/models/dagrun.py",), "false", id="core-change"),
+        pytest.param(("SECURITY.md",), "false", id="unrelated-change"),
+    ],
+)
+def test_airflow_alias_tests_run_for_alias_changes(files: tuple[str, ...], expected: str):
+    stderr = SelectiveChecks(
+        files=files,
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        pr_labels=tuple(),
+        default_branch="main",
+    )
+    assert get_outputs_from_stderr(str(stderr))["run-airflow-alias-tests"] == expected
+
+
+def test_airflow_alias_tests_run_when_full_tests_are_needed():
+    stderr = SelectiveChecks(
+        files=("SECURITY.md",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        pr_labels=("full tests needed",),
+        default_branch="main",
+    )
+    assert get_outputs_from_stderr(str(stderr))["run-airflow-alias-tests"] == "true"
+
+
+@pytest.mark.parametrize(
     ("pr_labels", "docker_cache", "use_pinned_os_deps_images"),
     [
         pytest.param((), "registry", "true", id="default"),
