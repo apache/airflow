@@ -51,13 +51,10 @@ repos:
         files:
           (?x)
           ^README\.md$|
-          ^UPDATING.*\.md$|
-          ^chart/UPDATING.*\.md$|
           ^dev/.*\.md$|
           ^dev/.*\.rst$|
           ^docs/README\.md$|
-          ^\.github/.*\.md$|
-          ^airflow-core/tests/system/README\.md$
+          ^\.github/.*\.md$
         exclude:
             (?x)
             .github/PULL_REQUEST_TEMPLATE\.md$|
@@ -654,7 +651,6 @@ repos:
         files: >
           (?x)
           ^\.pre-commit-config\.yaml$|
-          ^\.github/\.pre-commit-config\.yaml$|
           ^scripts/ci/prek/upgrade_important_versions\.py$
         pass_filenames: false
         require_serial: true
@@ -1008,7 +1004,7 @@ repos:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/local_yml_mounts.py
         language: python
-        files: ^dev/breeze/src/airflow_breeze/utils/docker_command_utils\.py$|^scripts/ci/docker_compose/local\.yml$
+        files: ^dev/breeze/src/airflow_breeze/utils/docker_command_utils\.py$|^scripts/ci/docker-compose/local\.yml$
         pass_filenames: false
       - id: check-extras-order
         name: Check order of extras in Dockerfile and sync its defaults to the docs
@@ -1111,7 +1107,7 @@ repos:
         pass_filenames: false
         files: >
           (?x)
-          ^scripts/ci/prek/version_heads_map\.py$|
+          ^scripts/ci/prek/check_revision_heads_map\.py$|
           ^airflow-core/src/airflow/migrations/versions/.*$|
           ^airflow-core/src/airflow/migrations/versions|
           ^airflow-core/src/airflow/utils/db\.py$
@@ -1445,7 +1441,7 @@ repos:
         priority: 1000
         language: docker_image
         entry: koalaman/shellcheck:v0.8.0 -x -a
-        files: \.(bash|sh)$|^hooks/build$|^hooks/push$
+        files: \.(bash|sh)$
         exclude: ^dev/breeze/autocomplete/.*$
       - id: check-integrations-list-consistent
         name: Sync integrations list with docs
@@ -1881,11 +1877,7 @@ repos:
         entry: ./scripts/ci/prek/update_example_dags_paths.py
         language: python
         pass_filenames: true
-        files:
-          (?x)
-          ^airflow-core/docs/.*example-dags\.rst$|
-          ^airflow-core/docs/.*index\.rst$|
-          ^docs/.*index\.rst$
+        files: ^airflow-core/docs/.*index\.rst$
         always_run: true
       - id: check-lazy-logging
         name: Check that all logging methods are lazy
