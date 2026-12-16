@@ -291,7 +291,7 @@ def _answer_approvals(
     *,
     has_session: bool,
     timeout: timedelta | None,
-    on_timeout: str,
+    on_timeout: Literal["fail", "deny"],
     assigned_users: list[HITLUser],
 ) -> RunState[Any]:
     """
@@ -355,10 +355,15 @@ def _answer_approvals(
             log.info("Durable: %s approved by %s", item.tool_name, responder)
             state.approve(item)
         else:
-            log.info("Durable: %s rejected by %s", item.tool_name, responder)
             if answer["timedout"]:
+                log.info(
+                    "Durable: %s denied: nobody answered within tool_approval_timeout=%s",
+                    item.tool_name,
+                    timeout,
+                )
                 state.reject(item, rejection_message=TOOL_APPROVAL_TIMEOUT_DENIAL)
                 continue
+            log.info("Durable: %s rejected by %s", item.tool_name, responder)
             # A field left empty comes back as None or "", and some UI versions send the param's spec.
             reason = answer["params_input"].get("reason")
             reason = reason.strip() if isinstance(reason, str) else ""

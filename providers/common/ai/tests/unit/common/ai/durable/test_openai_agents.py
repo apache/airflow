@@ -1612,11 +1612,12 @@ class TestToolApproval:
         assert [user.model_dump() for user in request.assigned_users] == [finance]
         assert reviewer.timeouts == [datetime.timedelta(hours=4)]
 
-    def test_a_request_nobody_answers_in_time_denies_the_call(self, reviewer):
+    def test_a_request_nobody_answers_in_time_denies_the_call(self, reviewer, caplog):
         calls: list[str] = []
         reviewer.decide = lambda request: {**_answer("Reject"), "responded_by_user": None, "timedout": True}
         agent = Agent(name="analyst", model=_ScriptedModel(), tools=[_lookup_tool(calls)])
 
+        caplog.set_level(logging.INFO)
         state, _ = reviewer.run(
             _agent_task(
                 MemoryStorage(),
@@ -1628,6 +1629,9 @@ class TestToolApproval:
         )
 
         assert state == TaskInstanceState.SUCCESS
+        assert (
+            "Durable: lookup denied: nobody answered within tool_approval_timeout=4:00:00" in caplog.messages
+        )
         assert calls == []
         assert reviewer.returned() == [
             "answer: No reviewer answered within the approval timeout, so this call was not run."
@@ -1637,7 +1641,11 @@ class TestToolApproval:
         ("options", "error", "message"),
         [
             ({"on_tool_approval_timeout": "deny"}, ValueError, "needs a tool_approval_timeout"),
-            ({"tool_approval_assigned_users": ["finance"]}, TypeError, "entries must be"),
+            (
+                {"tool_approval_assigned_users": ["finance"]},
+                TypeError,
+                "tool_approval_assigned_users entries must be",
+            ),
         ],
         ids=["deny-without-timeout", "malformed-users"],
     )

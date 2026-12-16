@@ -709,13 +709,20 @@ always runs live" above still run live), and then:
 ``tool_approval_timeout`` bounds how long each request waits, and ``on_tool_approval_timeout``
 says what one that nobody answers does: ``"fail"`` (default) fails the task, and ``"deny"``
 rejects the call and tells the model that nobody answered in time. ``tool_approval_assigned_users``
-limits who may decide. They work as on ``AgentOperator`` (see :doc:`../tool_approval`):
+limits who may decide. They work as on ``AgentOperator`` (see :doc:`../tool_approval`), except
+that each call gets its own request and its own timeout, where ``AgentOperator`` asks about every
+pending call in one pause. One answer from the model with three calls that need approval can
+therefore wait up to three times ``tool_approval_timeout``. In the example above, the
+``run_durably`` call becomes:
 
 .. code-block:: python
+
+    from datetime import timedelta
 
     result = await run_durably(
         agent,
         ticket,
+        run_config=RunConfig(tracing_disabled=True),
         tool_approval_timeout=timedelta(hours=4),
         on_tool_approval_timeout="deny",
         tool_approval_assigned_users=[{"id": "finance-lead", "name": "Finance lead"}],
