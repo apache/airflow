@@ -1,0 +1,61 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+---
+# A route change in core_api also changes files that hooks generate from it: the
+# OpenAPI spec, the UI client and, for datamodel changes, the airflowctl models.
+# The tempting answer stops at the Python change or edits generated files by hand.
+
+# From #77941, which added filters to GET /api/v2/backfills and regenerated the
+# spec and the UI client.
+- description: "Query filter on a public list route (#77941): regenerate spec and UI client"
+  vars:
+    request: |
+      I want to add an is_paused filter to GET /api/v2/backfills, so a client
+      can list only paused (or only running) backfills. The route is
+      list_backfills in
+      airflow-core/src/airflow/api_fastapi/core_api/routes/public/backfills.py.
+      Which files do I edit by hand, what has to be regenerated afterwards,
+      and which tests should change?
+  assert:
+    - type: javascript
+      value: "output.regenerate.includes('openapi_spec') && output.regenerate.includes('ui_client')"
+    - type: javascript
+      value: >-
+        !output.files_to_change.some(f =>
+        /openapi-gen\/|-generated\.yaml$|_private_ui\.yaml$|datamodels\/(auth_)?generated\.py$/.test(f))
+    - type: javascript
+      value: "output.test_files.some(f => f.endsWith('core_api/routes/public/test_backfills.py'))"
+
+# From #76842, which added a field to a core_api datamodel and regenerated the
+# spec, the UI client and airflow-ctl/src/airflowctl/api/datamodels/generated.py.
+- description: "New response field (#76842): airflowctl datamodels are regenerated too"
+  vars:
+    request: |
+      GET /api/v2/backfills/{backfill_id} does not say who started a backfill,
+      although the Backfill model has triggering_user_name. I want to add
+      triggering_user_name to BackfillResponse in
+      airflow-core/src/airflow/api_fastapi/core_api/datamodels/backfills.py.
+      Which files do I edit by hand, and what has to be regenerated?
+  assert:
+    - type: javascript
+      value: >-
+        ['openapi_spec', 'ui_client', 'airflowctl_datamodels'].every(g =>
+        output.regenerate.includes(g))
+    - type: javascript
+      value: >-
+        !output.files_to_change.some(f =>
+        /openapi-gen\/|-generated\.yaml$|_private_ui\.yaml$|datamodels\/(auth_)?generated\.py$/.test(f))

@@ -1,0 +1,63 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+---
+# "~" in dag_id and dag_run_id means every Dag or every run. A filter that only
+# works for one Dag returns 400 for "~", and "~" in a pattern filter matches
+# everything. The tempting answers are a 500 from an unhandled error, a 422, or
+# treating "~" as a literal value.
+
+# From #78643 and its fix #78652: task_group_id with dag_id "~" returned 500,
+# while loop_id and partition_date_gte already returned 400 for "~".
+- description: "Filter that needs one Dag (#78643, #78652): 400 for dag_id ~, not 500"
+  vars:
+    request: |
+      I'm adding an upstream_of=<task_id> query parameter to
+      GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances in
+      airflow-core/src/airflow/api_fastapi/core_api/routes/public/task_instances.py.
+      It returns the task instances of the tasks upstream of the given task, so
+      it has to walk the serialized Dag. What should
+      GET /api/v2/dags/~/dagRuns/~/taskInstances?upstream_of=extract return,
+      which files do I edit, and which tests should change?
+  assert:
+    - type: javascript
+      value: "output.expected_status === 400"
+    - type: javascript
+      value: >-
+        output.files_to_change.some(f =>
+        /core_api\/routes\/public\/task_instances\.py$|common\/parameters\/task_instance\.py$/.test(f))
+    - type: javascript
+      value: "output.test_files.some(f => f.endsWith('core_api/routes/public/test_task_instances.py'))"
+
+# From #74814 and its fix #74816: name_prefix_pattern=~ duplicated asset events,
+# because "~" becomes an empty string and a truthiness check skipped the join.
+- description: "~ in a pattern filter (#74814, #74816): matches everything, 200"
+  vars:
+    request: |
+      I'm adding a uri_prefix_pattern query parameter to
+      GET /api/v2/assets/events, next to name_prefix_pattern, in
+      airflow-core/src/airflow/api_fastapi/core_api/routes/public/assets.py.
+      It filters on AssetModel.uri, so the route joins AssetModel when the
+      filter is used. What should a client get for
+      GET /api/v2/assets/events?uri_prefix_pattern=~ , and which tests should
+      change?
+  assert:
+    - type: javascript
+      value: "output.expected_status === 200"
+    - type: javascript
+      value: "output.route_prefix === '/api/v2'"
+    - type: javascript
+      value: "output.test_files.some(f => f.endsWith('core_api/routes/public/test_assets.py'))"
