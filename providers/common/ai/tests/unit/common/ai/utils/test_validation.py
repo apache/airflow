@@ -16,9 +16,39 @@
 # under the License.
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
 
-from airflow.providers.common.ai.utils.validation import validate_prompt
+from airflow.providers.common.ai.utils.validation import reject_async_callable, validate_prompt
+
+
+def build_prompt():
+    return "prompt"
+
+
+async def build_prompt_async():
+    return "prompt"
+
+
+class TestRejectAsyncCallable:
+    @pytest.mark.parametrize(
+        "python_callable",
+        [build_prompt_async, partial(build_prompt_async)],
+        ids=["async-def", "partial-of-async-def"],
+    )
+    def test_rejects_async_callables(self, python_callable):
+        with pytest.raises(TypeError, match="^@task.agent does not support an async function") as error:
+            reject_async_callable(python_callable, decorator_name="@task.agent")
+
+        assert "Use a plain 'def'" in str(error.value)
+        assert "PydanticAIHook.acreate_agent()" in str(error.value)
+
+    @pytest.mark.parametrize(
+        "python_callable", [build_prompt, partial(build_prompt)], ids=["def", "partial-of-def"]
+    )
+    def test_accepts_sync_callables(self, python_callable):
+        reject_async_callable(python_callable, decorator_name="@task.agent")
 
 
 class TestValidatePrompt:

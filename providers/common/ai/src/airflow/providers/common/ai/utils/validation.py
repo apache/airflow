@@ -18,8 +18,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
+
+from airflow.providers.common.compat.standard.operators import is_async_callable
+
+
+def reject_async_callable(python_callable: Callable, *, decorator_name: str) -> None:
+    """
+    Refuse an ``async def`` function: the decorated operators call it without awaiting it.
+
+    Called when the operator is built: while the Dag is parsed, or at run time for a mapped or iterated
+    task. Without it, the task fails on the coroutine it got instead of a value, or, when iterated, on
+    an ``aexecute`` method the operator does not have.
+    """
+    if is_async_callable(python_callable):
+        raise TypeError(
+            f"{decorator_name} does not support an async function. Use a plain 'def', or run the agent "
+            "from an async '@task' with PydanticAIHook.acreate_agent()."
+        )
 
 
 def validate_prompt(value: Any, *, decorator_name: str) -> None:

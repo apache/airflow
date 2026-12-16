@@ -28,6 +28,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from airflow.providers.common.ai.operators.llm_batch import LLMBatchOperator
+from airflow.providers.common.ai.utils.validation import reject_async_callable
 from airflow.providers.common.compat.sdk import (
     SET_DURING_EXECUTION,
     DecoratedOperator,
@@ -88,6 +89,7 @@ class _LLMBatchDecoratedOperator(DecoratedOperator, LLMBatchOperator):
         op_kwargs: Mapping[str, Any] | None = None,
         **kwargs,
     ) -> None:
+        reject_async_callable(python_callable, decorator_name=self.custom_operator_name)
         super().__init__(
             python_callable=python_callable,
             op_args=op_args,
