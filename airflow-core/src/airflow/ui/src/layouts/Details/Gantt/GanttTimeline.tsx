@@ -43,6 +43,9 @@ import { useColorMode } from "src/context/colorMode";
 import { useGroupMembers } from "src/queries/useIsLoopGroup";
 import { useDurationFormat } from "src/utils";
 
+import { DurationEstimate } from "./DurationEstimate";
+import { ForecastHeader, type Completion } from "./ForecastHeader";
+import type { Estimate } from "./medians";
 import {
   type GanttDataItem,
   GANTT_TIME_AXIS_TICK_COUNT,
@@ -71,7 +74,9 @@ const MIN_TICK_SPACING_PX = 110;
 const GANTT_AXIS_TICK_HEIGHT_PX = 6;
 
 type Props = {
+  readonly completion?: Completion | undefined;
   readonly dagId: string;
+  readonly estimates?: ReadonlyMap<string, Estimate>;
   readonly flatNodes: Array<GridTask>;
   readonly gridSummaries: Array<LightGridTaskInstanceSummary>;
   readonly maxMs: number;
@@ -112,7 +117,9 @@ const toTooltipSummary = (
 };
 
 export const GanttTimeline = ({
+  completion,
   dagId,
+  estimates,
   flatNodes,
   gridSummaries,
   maxMs,
@@ -124,6 +131,7 @@ export const GanttTimeline = ({
   virtualizerScrollPaddingStart,
 }: Props) => {
   const { locale } = useDurationFormat();
+  const showDurations = Boolean(completion) || Boolean(estimates?.size);
   const location = useLocation();
   const { groupId: selectedGroupId, mapIndex: selectedMapIndex, taskId: selectedTaskId } = useParams();
   const [searchParams] = useSearchParams();
@@ -137,7 +145,9 @@ export const GanttTimeline = ({
   // mapped expansion it is the map slot, so reading it here rings bars of an unrelated pass.
   const pinnedPass = searchParams.get(SearchParamsKeys.ITERATION);
   const pinnedOutline = SELECTED_TASK_OUTLINE_COLOR[colorMode];
-  const [bodyWidthPx, setBodyWidthPx] = useState(0);
+  const [chartWidth, setChartWidth] = useState(0);
+  const labelWidth = showDurations && chartWidth >= 520 ? 168 : 0;
+  const bodyWidthPx = chartWidth - labelWidth;
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
@@ -148,10 +158,10 @@ export const GanttTimeline = ({
     }
 
     const resizeObserver = new ResizeObserver((entries) => {
-      const nextWidth = entries[0]?.contentRect.width;
+      const nextWidth = element.offsetWidth || entries[0]?.contentRect.width;
 
       if (nextWidth !== undefined) {
-        setBodyWidthPx(nextWidth);
+        setChartWidth(nextWidth);
       }
     });
 
@@ -166,11 +176,17 @@ export const GanttTimeline = ({
   const maxTryByKey = buildMaxTryByKey(rowSegments.flat());
   const spanMs = Math.max(1, maxMs - minMs);
 
-  // Derive tick count from available width so labels never overlap.
   // Allow MIN_TICK_SPACING_PX per tick so labels never overlap.
   const tickCount =
     bodyWidthPx > 0 ? Math.max(2, Math.floor(bodyWidthPx / MIN_TICK_SPACING_PX)) : GANTT_TIME_AXIS_TICK_COUNT;
-  const timeTicks = buildGanttTimeAxisTicks(minMs, maxMs, { locale, tickCount });
+  // Rounding can put the penultimate tick within the final timestamp's label.
+  const timeTicks = buildGanttTimeAxisTicks(minMs, maxMs, { locale, tickCount }).filter(
+    ({ labelAlign, leftPct }) =>
+      !showDurations ||
+      !bodyWidthPx ||
+      labelAlign !== "center" ||
+      ((100 - leftPct) * bodyWidthPx) / 100 >= MIN_TICK_SPACING_PX * 0.75,
+  );
 
   const rowVirtualizer = useVirtualizer({
     count: flatNodes.length,
@@ -207,7 +223,9 @@ export const GanttTimeline = ({
       maxW="100%"
       minW={0}
       overflow="clip"
+      pe={`${labelWidth}px`}
       position="relative"
+      ref={bodyRef}
       style={{ isolation: "isolate" }}
       w="100%"
       zIndex={0}
@@ -222,7 +240,7 @@ export const GanttTimeline = ({
         top={0}
         zIndex={3}
       >
-        <Box aria-hidden flexShrink={0} h={`${GANTT_TOP_PADDING_PX}px`} />
+        <ForecastHeader chartWidth={chartWidth} completion={completion} />
         <Box
           borderBottomWidth={1}
           borderColor="border"
@@ -244,7 +262,7 @@ export const GanttTimeline = ({
               />
               <Text
                 bottom={`${GANTT_AXIS_TICK_HEIGHT_PX + 2}px`}
-                color="border.emphasized"
+                color="fg.muted"
                 fontSize="xs"
                 left={`${leftPct}%`}
                 lineHeight={1}
@@ -266,7 +284,14 @@ export const GanttTimeline = ({
         </Box>
       </Flex>
 
-      <Box maxW="100%" minW={0} overflow="hidden" position="relative" ref={bodyRef} w="100%" zIndex={0}>
+      <Box
+        maxW="100%"
+        minW={0}
+        overflow={showDurations ? "visible" : "hidden"}
+        position="relative"
+        w="100%"
+        zIndex={0}
+      >
         <Box h={`${rowVirtualizer.getTotalSize()}px`} maxW="100%" position="relative" w="100%">
           <Box
             aria-hidden
@@ -309,7 +334,14 @@ export const GanttTimeline = ({
                       segmentLayout(segment).widthPx >= MIN_SEGMENT_RENDER_PX,
                   )
                 : allSegments;
+            const actual = [...segments]
+              .reverse()
+              .find(
+                (segment) =>
+                  segment.state === "running" || segment.state === "success" || segment.state === "failed",
+              );
             const taskId = node.id;
+            const estimate = estimates?.get(taskId);
             const isSelected = isTaskRowSelected(node, {
               groupId: selectedGroupId,
               mapIndex: selectedMapIndex,
@@ -468,6 +500,16 @@ export const GanttTimeline = ({
                     );
                   })}
                 </Box>
+                {showDurations && (estimate ?? actual) ? (
+                  <DurationEstimate
+                    actual={actual}
+                    estimate={estimate}
+                    minMs={minMs}
+                    showLabel={labelWidth > 0}
+                    spanMs={spanMs}
+                    zIndex={segments.length + 1}
+                  />
+                ) : undefined}
               </Box>
             );
           })}

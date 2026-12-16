@@ -37,6 +37,7 @@ export type GanttDataItem = {
   isMapped?: boolean | null;
   loopIteration?: GanttTaskInstance["loop_iteration"];
   mapIndex?: number;
+  medianMs?: number;
   /** Source try times for tooltips (matches TaskInstance `*_when` fields). */
   queued_when?: string | null;
   regionId?: string;
@@ -270,10 +271,12 @@ export const buildGanttRowSegments = (
 };
 
 export const computeGanttTimeRangeMs = ({
+  estimates,
   ganttItems,
   selectedRun,
   selectedTimezone,
 }: {
+  estimates?: ReadonlyMap<string, { end: number; start: number }>;
   ganttItems: Array<GanttDataItem>;
   selectedRun?: GridRunsResponse;
   selectedTimezone: string;
@@ -287,7 +290,7 @@ export const computeGanttTimeRangeMs = ({
       ? dayjs(selectedRun.end_date).valueOf()
       : Date.now();
 
-  if (ganttItems.length === 0) {
+  if (ganttItems.length === 0 && (estimates?.size ?? 0) === 0) {
     const minMs =
       selectedRun?.start_date !== null && selectedRun?.start_date !== undefined
         ? dayjs(selectedRun.start_date).valueOf()
@@ -303,11 +306,13 @@ export const computeGanttTimeRangeMs = ({
     if (item.x[0] < minTime) {
       [minTime] = item.x;
     }
-    if (item.x[1] > maxTime) {
-      [, maxTime] = item.x;
-    }
+    maxTime = Math.max(maxTime, item.x[1], item.x[0] + (item.medianMs ?? 0));
   }
 
+  estimates?.forEach(({ end, start }) => {
+    minTime = Math.min(minTime, start);
+    maxTime = Math.max(maxTime, end);
+  });
   const totalDuration = maxTime - minTime;
 
   return {
