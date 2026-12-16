@@ -22,9 +22,7 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from huggingface_hub import HfApi, sync_bucket
-from huggingface_hub.utils import RepositoryNotFoundError, RevisionNotFoundError
-from huggingface_hub import HfApi, constants
+from huggingface_hub import HfApi, constants, sync_bucket
 from huggingface_hub.hf_api import DatasetInfo, GitCommitInfo
 from huggingface_hub.utils import (
     RepositoryNotFoundError,
