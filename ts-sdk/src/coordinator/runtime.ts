@@ -141,6 +141,29 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   return { commAddr, logsAddr };
 }
 
+/** Node makes stdout and stderr non-blocking and prints an uncaught error with plain writes, so
+ *  whatever does not fit in the socket is dropped. On macOS the supervisor's stderr socket holds
+ *  8 KiB, less than the minified line Node prints before the error, so the error itself is lost.
+ *  This only runs once the task is crashing: blocking writes while it runs could deadlock with the
+ *  supervisor, which sends replies with a blocking `sendall` from the loop that drains stdio. */
+function blockOnStdio(): void {
+  for (const stream of [process.stdout, process.stderr]) {
+    (stream as { _handle?: { setBlocking?: (blocking: boolean) => void } })._handle?.setBlocking?.(
+      true,
+    );
+  }
+}
+
+/** Only when the error will end the process: a Dag's own handler may catch it and keep running. */
+function blockOnCrash(): void {
+  if (
+    process.listenerCount("uncaughtException") === 0 &&
+    !process.hasUncaughtExceptionCaptureCallback()
+  ) {
+    blockOnStdio();
+  }
+}
+
 /** Start the coordinator runtime, dispatching to `bundle`. Resolves when the
  *  subprocess has delivered its terminal frame and closed both sockets.
  *
@@ -157,6 +180,9 @@ export async function startCoordinator(
       `${AIRFLOW_METADATA_SENTINEL}${JSON.stringify(buildBundleManifest(bundle))}\n`,
     );
     return;
+  }
+  if (!process.listeners("uncaughtExceptionMonitor").includes(blockOnCrash)) {
+    process.on("uncaughtExceptionMonitor", blockOnCrash);
   }
   const parsed =
     opts.commAddr && opts.logsAddr
@@ -318,8 +344,9 @@ export function createRuntimeAbort(
  * second Dag with the same `dag_id` from a different `fileloc`.
  *
  * No handler body runs: a `TaskRef` is inert, so reading a Dag only walks what
- * its module already built. Reading it is also what enforces that every task
- * was called exactly once, which is why a Dag that is not fully laid out
+ * its module already built. Reading it is also what checks that the Dag is
+ * complete — every condition names a branch, every switch has a case, and every
+ * loop ends in one task — which is why a Dag that is not fully laid out
  * surfaces here.
  *
  * A Dag that cannot be finalized or serialized becomes an import error against
