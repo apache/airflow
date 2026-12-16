@@ -35,10 +35,8 @@ export const RadioCardItem = forwardRef<HTMLInputElement, RadioCardItemProps>((p
       <RadioCard.ItemControl>
         {indicatorPlacement === "start" && <RadioCard.ItemIndicator />}
         <RadioCard.ItemContent>
-          {Boolean(label) ? <RadioCard.ItemText>{label}</RadioCard.ItemText> : undefined}
-          {Boolean(description) ? (
-            <RadioCard.ItemDescription>{description}</RadioCard.ItemDescription>
-          ) : undefined}
+          {label ? <RadioCard.ItemText>{label}</RadioCard.ItemText> : undefined}
+          {description ? <RadioCard.ItemDescription>{description}</RadioCard.ItemDescription> : undefined}
         </RadioCard.ItemContent>
         {indicatorPlacement === "end" && <RadioCard.ItemIndicator />}
       </RadioCard.ItemControl>

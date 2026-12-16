@@ -78,6 +78,9 @@ repository:
 
 ## Publishing
 
+SDK releases ship together with Airflow core, from its release branch: see
+[Release cycle](../dev/README_RELEASE_LANGUAGE_SDKS.md#release-cycle).
+
 The SDK is published to Maven Central via the
 [ASF Nexus staging repository](https://repository.apache.org).
 The full release process follows the

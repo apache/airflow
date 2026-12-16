@@ -217,8 +217,8 @@ export function validateOwnBundle(value: unknown, accessor: string): asserts val
  * Internal: what kind of task the runtime is to run, and what it needs to run it.
  *
  * A `handler` runs the author's function; `dag` is absent for a handler of a Python Dag's task. An
- * `operator` is one the SDK runs itself, such as a loop's gate: its options come from the factory
- * the task was declared with.
+ * `operator` is one the SDK runs itself, such as a loop's gate: its options come from the call
+ * that built it.
  */
 export type BundleTask =
   | { readonly kind: typeof BundleTaskKind.HANDLER; readonly fn: TaskFunction; readonly dag?: Dag }
