@@ -91,7 +91,9 @@ class DatadogSensor(BaseSensorOperator):
             tags=self.tags,
         )
 
-        if isinstance(response, dict) and (response.get("errors") or response.get("status", "ok") != "ok"):
+        # Not DatadogHook.validate_response: that requires status == "ok", and a successful
+        # Event.query response has no "status" key.
+        if response.get("errors") or response.get("status", "ok") != "ok":
             self.log.error("Unexpected Datadog result: %s", response)
             raise DatadogApiError(f"Datadog returned unexpected result: {response.get('errors') or response}")
 
@@ -100,4 +102,4 @@ class DatadogSensor(BaseSensorOperator):
             return self.response_check(response)
 
         # If no check was inserted, assume any event that matched yields true.
-        return bool(response.get("events")) if isinstance(response, dict) else bool(response)
+        return bool(response.get("events"))
