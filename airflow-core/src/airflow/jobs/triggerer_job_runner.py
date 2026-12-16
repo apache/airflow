@@ -1703,16 +1703,19 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         adds them to the dequeues so the subprocess can actually mutate the running
         trigger set.
         """
-        # A queued workload only reaches the runner at its next sync, so its trigger may have been
-        # deleted or moved to another triggerer while it waited. Drop it before it is counted as known,
-        # so the cleanup below also forgets what building it registered.
+        # A queued workload only reaches the runner at its next sync, so its trigger may have moved to
+        # another triggerer while it waited. Drop those before they are counted as known, so the cleanup
+        # below also forgets what building them registered. A queued trigger whose row was deleted (the
+        # user cleared or marked its task) stays queued: it is started and then cancelled through
+        # cancelling_triggers, which runs on_kill() to stop the external work the task started.
         if stale_ids := {w.id for w in self.creating_triggers} - requested_trigger_ids:
-            log.info("Dropping queued triggers no longer assigned to this triggerer", trigger_ids=stale_ids)
-            kept = [w for w in self.creating_triggers if w.id not in stale_ids]
-            self.creating_triggers.clear()
-            self.creating_triggers.extend(kept)
-            for trigger_id in stale_ids:
-                self.finalize_trigger_log(trigger_id)
+            if reassigned := self.fetch_trigger_assignments(stale_ids):
+                log.info("Dropping queued triggers reassigned to another triggerer", new_owners=reassigned)
+                kept = [w for w in self.creating_triggers if w.id not in reassigned]
+                self.creating_triggers.clear()
+                self.creating_triggers.extend(kept)
+                for trigger_id in reassigned:
+                    self.finalize_trigger_log(trigger_id)
 
         known_trigger_ids = self.running_triggers.union(
             (x[0] for x in self.events),

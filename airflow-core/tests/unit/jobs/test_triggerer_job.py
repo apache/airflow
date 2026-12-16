@@ -5629,14 +5629,30 @@ def test_update_triggers_delegates_workload_creation(supervisor_builder, mocker)
     assert supervisor.cancelling_triggers == {1}
 
 
-def test_update_triggers_drops_queued_trigger_that_left_this_triggerer(supervisor_builder, mocker):
-    """A trigger deleted or moved to another triggerer while queued is not handed to the runner."""
+@pytest.mark.parametrize(
+    ("assignments", "expected_to_create"),
+    [
+        pytest.param({1: 99}, [2], id="reassigned-dropped"),
+        pytest.param({}, [1, 2], id="deleted-kept-for-on-kill"),
+    ],
+)
+def test_update_triggers_drops_queued_trigger_reassigned_elsewhere(
+    supervisor_builder, mocker, assignments, expected_to_create
+):
+    """
+    A queued trigger another triggerer took over is not handed to the runner.
+
+    One whose row was deleted is still handed over, so the next pass cancels it and runs on_kill().
+    """
     supervisor = supervisor_builder()
     send_msg = mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
     left = workloads.RunTrigger(id=1, classpath="some.trigger", encrypted_kwargs="", ti=None)
     stays = workloads.RunTrigger(id=2, classpath="some.trigger", encrypted_kwargs="", ti=None)
     mocker.patch.object(
         TriggerRunnerSupervisor, "build_trigger_workloads", autospec=True, return_value=[left, stays]
+    )
+    fetch_assignments = mocker.patch.object(
+        TriggerRunnerSupervisor, "fetch_trigger_assignments", autospec=True, return_value=assignments
     )
     supervisor.update_triggers({1, 2})
     # What building trigger 1's workload registers.
@@ -5649,11 +5665,13 @@ def test_update_triggers_drops_queued_trigger_that_left_this_triggerer(superviso
         messages.TriggerStateChanges(), log=MagicMock(spec=FilteringBoundLogger), req_id=1
     )
 
+    fetch_assignments.assert_called_once_with(supervisor, {1})
     resp = send_msg.call_args.args[1]
-    assert [w.id for w in resp.to_create] == [2]
-    assert supervisor.running_triggers == {2}
-    assert 1 not in supervisor.trigger_kinds
-    assert 1 not in supervisor.logger_cache
+    assert sorted(w.id for w in resp.to_create) == expected_to_create
+    assert supervisor.running_triggers == set(expected_to_create)
+    kept = 1 in expected_to_create
+    assert (1 in supervisor.trigger_kinds) is kept
+    assert (1 in supervisor.logger_cache) is kept
 
 
 def test_update_triggers_uses_fetch_hooks(session, supervisor_builder, mocker):
