@@ -21,7 +21,7 @@ import { Background, Controls, MiniMap, ReactFlow, type Node as ReactFlowNode } 
 import "@xyflow/react/dist/style.css";
 import { useParams } from "react-router-dom";
 
-import type { AssetResponse } from "openapi/requests/types.gen";
+import type { AssetResponse, BaseGraphResponse } from "openapi/requests/types.gen";
 
 import { DownloadButton } from "src/components/Graph/DownloadButton";
 import { edgeTypes, nodeTypes } from "src/components/Graph/graphTypes";
@@ -32,7 +32,12 @@ import { useColorMode } from "src/context/colorMode";
 import { useGraphDirection } from "src/hooks/useGraphOptions";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { getReactFlowThemeStyle } from "src/theme";
+import { useAutoRefresh } from "src/utils";
 import { getAssetNodeId } from "src/utils/assetGraph";
+
+// A resumed watcher stays pending until a triggerer picks its trigger up, a few seconds later.
+const hasPendingWatcher = (data?: BaseGraphResponse) =>
+  data?.nodes.some((node) => node.type === "asset-watcher" && node.trigger_status === "pending") ?? false;
 
 export const AssetGraph = ({
   asset,
@@ -45,8 +50,10 @@ export const AssetGraph = ({
   const { colorMode = "light" } = useColorMode();
 
   // Fetch graph data from backend - filtering is done server-side
+  const refetchInterval = useAutoRefresh({});
   const { data: graphData = { edges: [], nodes: [] } } = useDependencyGraph(getAssetNodeId(assetId), {
     dependencyType,
+    refetchInterval: (query) => hasPendingWatcher(query.state.data) && refetchInterval,
   });
 
   const [direction] = useGraphDirection(getAssetNodeId(assetId));
