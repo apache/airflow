@@ -1450,6 +1450,7 @@ class TestSchedulerJob:
             mock_executors[0].revoke_workload.assert_called_once_with(stuck)
         else:
             mock_executors[0].revoke_workload.assert_not_called()
+        session.refresh(stuck)
         assert stuck.state == expected_state
         assert stuck.output == expected_output
 
