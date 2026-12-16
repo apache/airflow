@@ -44,11 +44,6 @@ on:  # yamllint disable-line rule:truthy
         description: "Arm64 runner labels as a JSON list"
         type: string
         required: true
-    secrets:
-      DOCKERHUB_USER:
-        required: true
-      DOCKERHUB_TOKEN:
-        required: true
 permissions:
   contents: read
 env:
@@ -60,6 +55,9 @@ jobs:
     # yamllint disable rule:line-length
     name: "Build: ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}, ${{ matrix.platform }}"
     runs-on: ${{ (matrix.platform == 'linux/amd64') && fromJSON(inputs.amdRunners) || fromJSON(inputs.armRunners) }}
+    # The Docker Hub credentials are secrets of this environment, which only main and the release
+    # branches can use.
+    environment: dockerhub-release
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -164,6 +162,7 @@ jobs:
     # regctl below is the linux-amd64 build.
     runs-on: ${{ fromJSON(inputs.amdRunners) }}
     needs: [build-images]
+    environment: dockerhub-release
     # The attestations are signed with a Sigstore certificate issued for this workflow's OIDC token.
     permissions:
       contents: read

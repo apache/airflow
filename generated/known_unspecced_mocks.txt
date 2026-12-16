@@ -597,9 +597,6 @@ providers/cncf/kubernetes/tests/unit/cncf/kubernetes/triggers/test_job.py::13
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/triggers/test_pod.py::78
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/utils/test_container.py::2
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/utils/test_pod_manager.py::277
-providers/cohere/tests/unit/cohere/hooks/test_cohere.py::2
-providers/cohere/tests/unit/cohere/operators/test_embedding.py::6
-providers/cohere/tests/unit/cohere/operators/test_rerank.py::2
 providers/common/ai/tests/unit/common/ai/batch/test_pydantic_ai_backend.py::2
 providers/common/ai/tests/unit/common/ai/conftest.py::2
 providers/common/ai/tests/unit/common/ai/decorators/test_agent.py::1
@@ -1189,7 +1186,7 @@ providers/segment/tests/unit/segment/operators/test_segment_track_event.py::2
 providers/sendgrid/tests/unit/sendgrid/utils/test_emailer.py::3
 providers/sftp/tests/conftest.py::6
 providers/sftp/tests/unit/sftp/decorators/sensors/test_sftp.py::4
-providers/sftp/tests/unit/sftp/hooks/test_sftp.py::144
+providers/sftp/tests/unit/sftp/hooks/test_sftp.py::140
 providers/sftp/tests/unit/sftp/operators/test_sftp.py::25
 providers/sftp/tests/unit/sftp/sensors/test_sftp.py::18
 providers/sftp/tests/unit/sftp/test_exceptions.py::2
