@@ -391,7 +391,7 @@ def test_upload_delete_local_copy_preserves_sibling_attempt_logs(tmp_path):
         base_log_folder=tmp_path,
         delete_local_copy=True,
     )
-    with mock.patch.object(HdfsRemoteLogIO, "hook", new_callable=mock.PropertyMock, return_value=hook_mock):
+    with mock.patch.object(HdfsRemoteLogIO, "hook", new=hook_mock):
         subject.upload(attempt1)
 
     assert not attempt1.exists()
@@ -415,7 +415,7 @@ def test_upload_delete_local_copy_removes_empty_parent_and_keeps_base_folder(tmp
         base_log_folder=tmp_path,
         delete_local_copy=True,
     )
-    with mock.patch.object(HdfsRemoteLogIO, "hook", new_callable=mock.PropertyMock, return_value=hook_mock):
+    with mock.patch.object(HdfsRemoteLogIO, "hook", new=hook_mock):
         subject.upload(nested_log)
         assert not nested_log.exists()
         assert not attempt_dir.exists()
