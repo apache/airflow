@@ -90,6 +90,8 @@ class IcebergTableSnapshotTrigger(BaseEventTrigger):
         self.branch = branch
         self.poll_interval = poll_interval
         self.last_seen_snapshot_id = last_seen_snapshot_id
+        # Why the last poll found nothing to report, so each reason is logged once, not every poll.
+        self._waiting_reason: str | None = None
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         return (
@@ -110,11 +112,29 @@ class IcebergTableSnapshotTrigger(BaseEventTrigger):
         except (NoSuchTableError, NoSuchNamespaceError):
             # A watcher outlives the table it watches, and raising here would kill the trigger
             # and have the triggerer restart it once per second until the table appears.
-            self.log.debug("%s does not exist yet; waiting", self.table)
+            self._log_waiting("no_table", "Table %s does not exist yet; waiting for it", self.table)
             return None
         if ref := table.metadata.refs.get(self.branch):
+            self._waiting_reason = None
             return ref.snapshot_id
+        self._log_waiting(
+            "no_snapshot",
+            "Table %s has no snapshot on branch %r yet; waiting for a commit",
+            self.table,
+            self.branch,
+        )
         return None
+
+    def _log_waiting(self, reason: str, msg: str, *args: Any) -> None:
+        """
+        Log why there is nothing to report, once per change of reason.
+
+        Otherwise a mistyped table or branch looks like a healthy watcher with no commits,
+        while logging on every poll would flood the Logs tab with identical lines.
+        """
+        if reason != self._waiting_reason:
+            self._waiting_reason = reason
+            self.log.info(msg, *args)
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
         # serialize() is captured once when the trigger row is created, so a value mutated on
