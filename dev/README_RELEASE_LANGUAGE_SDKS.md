@@ -31,8 +31,9 @@
 
 This document describes the release steps shared by the Airflow language SDKs:
 verifying a release candidate, and what to do after the vote. How to build,
-stage and call the vote for each release, and the SDK-specific publishing
-steps, are described in the SDK's own `DEVELOPMENT.md`:
+stage and call the vote for each release, including building its release
+notes, and the SDK-specific publishing steps, are described in the SDK's own
+`DEVELOPMENT.md`:
 
 * [Java SDK](../java-sdk/DEVELOPMENT.md#publishing)
 * [Go SDK](../go-sdk/DEVELOPMENT.md#calling-a-release-vote)
@@ -313,7 +314,9 @@ gpg --verify apache-airflow-<SDK>-<VERSION>-src.tar.gz.asc \
 gh release create <FINAL-TAG> \
   --repo apache/airflow \
   --title "Apache Airflow <SDK-NAME> <VERSION>" \
-  --notes "<the Changes since line from the vote email>" \
+  --notes "<the Changes since line from the vote email>
+
+Release notes: https://github.com/apache/airflow/blob/<FINAL-TAG>/<SDK>/RELEASE_NOTES.rst" \
   --verify-tag \
   --latest=false \
   --prerelease \
@@ -381,6 +384,9 @@ The API documentation is available at:
 
 <Optional: one or two lines on notable changes; omit for the first release.>
 
+The release notes are available at:
+https://github.com/apache/airflow/blob/<FINAL-TAG>/<SDK>/RELEASE_NOTES.rst
+
 Thanks to everyone who contributed to and tested this release.
 
 Cheers,
@@ -429,4 +435,6 @@ Reply to the vote thread to close it, then:
    the SDK's `DEVELOPMENT.md`.
 3. Fix the issue and cut the next RC (`<VERSION>-rc<N+1>`). The released version
    stays the same; only the RC counter in the tag increments. Keep the failed
-   RC tag.
+   RC tag. Running towncrier again would add a second section for the same
+   version, so add a newsfragment merged since the first RC to the version's
+   section of `<SDK>/RELEASE_NOTES.rst` by hand, and remove the newsfragment.
