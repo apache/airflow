@@ -157,6 +157,53 @@ def _escape_like_pattern(value: str) -> str:
     )
 
 
+class _FolderPrefixFilter(BaseParam[str]):
+    """
+    Filter rows by the folder a bundle-relative file path lives in.
+
+    The value is a directory path relative to the bundle root (e.g. ``team_a/etl``). It matches
+    every file directly in that folder or in any of its subfolders. The match requires the path
+    to start with ``<folder>/``, so a folder name is never a prefix of another (``team_a`` won't
+    match ``team_alpha``). Files at the bundle root (no ``/`` in the path) are not matched by any
+    folder value and appear only when no folder is selected.
+
+    The prefix is compared with a substring equality rather than ``LIKE`` so it follows the
+    column collation: ``LIKE`` is case-insensitive on SQLite even for binary columns, which would
+    merge ``team_a`` with ``Team_A`` although the folder tree lists them separately. Columns with a
+    case-insensitive collation (MySQL ``_ci``) still compare case-insensitively.
+    """
+
+    def __init__(self, attribute: ColumnElement | InstrumentedAttribute) -> None:
+        super().__init__()
+        self.attribute: ColumnElement | InstrumentedAttribute = attribute
+
+    def to_orm(self, select: Select) -> Select:
+        if not self.value:
+            return select
+
+        prefix = f"{self.value.rstrip('/')}/"
+        return select.where(func.substr(self.attribute, 1, len(prefix)) == prefix)
+
+    @classmethod
+    def depends(cls, *args: Any, **kwargs: Any) -> Self:
+        raise NotImplementedError("Use folder_prefix_filter_factory instead, depends is not implemented.")
+
+
+def folder_prefix_filter_factory(
+    attribute: ColumnElement | InstrumentedAttribute,
+    filter_name: str,
+    description: str,
+) -> Callable[[str | None], _FolderPrefixFilter]:
+    """Build a FastAPI ``Depends`` returning a :class:`_FolderPrefixFilter` on ``attribute``."""
+
+    def depends_folder_prefix(
+        value: str | None = Query(alias=filter_name, default=None, description=description),
+    ) -> _FolderPrefixFilter:
+        return _FolderPrefixFilter(attribute).set_value(value)
+
+    return depends_folder_prefix
+
+
 class _SearchParam(BaseParam[str]):
     """
     Substring search on a column using ``ILIKE '%term%'`` (case-insensitive).

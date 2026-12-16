@@ -32,6 +32,7 @@ from kubernetes.client import Configuration, models as k8s
 from pendulum.tz.timezone import FixedTimezone, Timezone
 from uuid6 import uuid7
 
+from airflow._shared.module_loading import import_string
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.datamodels import taskinstance as ti_datamodel
 from airflow.callbacks.callback_requests import DagCallbackRequest, TaskCallbackRequest
@@ -58,6 +59,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.standard.triggers.file import FileDeleteTrigger
 from airflow.sdk import (
+    DAG as SdkDAG,
     BaseOperator,
     IdentityMapper,
     StartOfDayMapper,
@@ -83,6 +85,7 @@ from airflow.sdk.definitions.deadline import (
     VariableInterval,
 )
 from airflow.sdk.definitions.decorators import task
+from airflow.sdk.definitions.iterableoperator import IterableOperator
 from airflow.sdk.definitions.operator_resources import Resources
 from airflow.sdk.definitions.param import Param
 from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy, RetryAction, RetryRule
@@ -109,6 +112,7 @@ from airflow.serialization.serialized_objects import (
     BaseSerialization,
     DagSerialization,
     LazyDeserializedDAG,
+    OperatorSerialization,
     _has_kubernetes,
 )
 from airflow.utils.db import LazySelectSequence
@@ -1872,3 +1876,35 @@ def test_deadline_callback_rejects_field_belonging_to_the_other_subclass(callbac
 
     with pytest.raises(ValueError, match=f"Unexpected deadline callback fields: {foreign_field}"):
         BaseSerialization.deserialize(serialized)
+
+
+def _iterate_classic_operator():
+    return BashOperator.partial(task_id="a").iterate(bash_command=["echo 1"])
+
+
+def _iterate_taskflow_task():
+    @task
+    def double(x):
+        return x * 2
+
+    return double.iterate(x=[1, 2]).operator
+
+
+@pytest.mark.parametrize(
+    ("iterate", "operator_name"),
+    [
+        pytest.param(_iterate_classic_operator, "BashOperator", id="classic"),
+        pytest.param(_iterate_taskflow_task, "@task", id="taskflow"),
+    ],
+)
+def test_operator_iterate_serde_refers_to_the_class_that_runs(iterate, operator_name):
+    """The class an iterated task is serialized under can be imported: the IterableOperator that runs it."""
+
+    with SdkDAG("iterated"):
+        real_op = iterate()
+
+    serialized = OperatorSerialization.serialize_operator(real_op)
+
+    assert import_string(f"{serialized['_task_module']}.{serialized['task_type']}") is IterableOperator
+    assert serialized["_operator_name"] == operator_name
+    assert OperatorSerialization.deserialize_operator(serialized).operator_name == operator_name

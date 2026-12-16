@@ -83,7 +83,7 @@ it("loads every page and keeps only the selected cells, with all map indexes of 
     task_ids: ["mapped", "plain"],
   });
   expect(batch.mock.calls[1]?.[0].requestBody.page_offset).toBe(100);
-  expect(result.current.data?.map((ti) => ti.id)).toEqual([
+  expect(result.current.data?.map((instance) => instance.id)).toEqual([
     ...Array.from({ length: 100 }, (_, mapIndex) => `r1-mapped-${mapIndex}`),
     "r2-plain--1",
   ]);
@@ -121,7 +121,7 @@ it("expands a group cell to the task instances inside it in that run, once each"
 
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
   expect(batch.mock.calls[0]?.[0].requestBody.task_ids).toEqual(["group", "group.a", "group.b"]);
-  expect(result.current.data?.map((ti) => ti.id)).toEqual([
+  expect(result.current.data?.map((instance) => instance.id)).toEqual([
     "r1-group.a--1",
     "r1-group.b--1",
     "r2-group.b--1",

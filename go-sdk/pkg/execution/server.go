@@ -63,14 +63,14 @@ const terminalSendTimeout = 30 * time.Second
 // failure (connection loss, malformed frames, unknown first message type) before that.
 //
 // Failure-signaling contract: the caller (main) must turn a non-nil error
-// into a non-zero process exit. The supervisor derives the task's final state
-// primarily from the child's exit code -- a non-zero exit is recorded as
-// FAILED (or UP_FOR_RETRY when retries are configured), and a structured
-// TaskState frame is only honored when the process exits 0 (see the Python
-// supervisor's ActivitySubprocess.final_state). So an early error return here
-// fails closed without needing to send a frame; the post-connect paths below
-// log the reason at Error first so it still reaches the supervisor's log
-// stream over the already-connected logs socket.
+// into a non-zero process exit. When the runtime reports no state, the
+// supervisor derives the task's final state from the exit code: a non-zero exit
+// is recorded as FAILED (or UP_FOR_RETRY when retries are configured). A
+// reported state is kept whatever the exit code (see the Python supervisor's
+// ActivitySubprocess.final_state). So an early error return here fails closed
+// without needing to send a frame; the post-connect paths below log the reason
+// at Error first so it still reaches the supervisor's log stream over the
+// already-connected logs socket.
 func Serve(b bundle.Bundle, commAddr, logsAddr string) error {
 	if commAddr == "" {
 		return fmt.Errorf("missing --comm=host:port argument")

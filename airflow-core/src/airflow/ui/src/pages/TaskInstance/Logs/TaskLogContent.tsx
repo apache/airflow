@@ -124,20 +124,21 @@ export const TaskLogContent = ({
   const showScrollButtons = visibleItems.length > 1 && contentHeight > containerHeight;
 
   const handleScroll = useCallback(() => {
-    const el = parentRef.current;
+    const element = parentRef.current;
 
-    if (!el) {
+    if (!element) {
       return;
     }
-    isAtBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_BOTTOM_THRESHOLD;
+    isAtBottomRef.current =
+      element.scrollHeight - element.scrollTop - element.clientHeight <= SCROLL_BOTTOM_THRESHOLD;
   }, []);
 
   useEffect(() => {
-    const el = parentRef.current;
+    const element = parentRef.current;
 
-    el?.addEventListener("scroll", handleScroll, { passive: true });
+    element?.addEventListener("scroll", handleScroll, { passive: true });
 
-    return () => el?.removeEventListener("scroll", handleScroll);
+    return () => element?.removeEventListener("scroll", handleScroll);
   }, [handleScroll]);
 
   useEffect(() => {
@@ -305,21 +306,21 @@ export const TaskLogContent = ({
     // React Compiler auto-memoizes; safe to include in deps
   }, [visibleCurrentMatchIndex, isLoading, rowVirtualizer, visibleItems]);
 
-  const handleScrollTo = (to: "bottom" | "top") => {
+  const handleScrollTo = (position: "bottom" | "top") => {
     if (visibleItems.length === 0) {
       return;
     }
-    const el = rowVirtualizer.scrollElement ?? parentRef.current;
+    const element = rowVirtualizer.scrollElement ?? parentRef.current;
 
-    if (!el) {
+    if (!element) {
       return;
     }
-    if (to === "top") {
+    if (position === "top") {
       isAtBottomRef.current = false;
-      scrollToTop({ element: el, virtualizer: rowVirtualizer });
+      scrollToTop({ element, virtualizer: rowVirtualizer });
     } else {
       isAtBottomRef.current = true;
-      scrollToBottom({ element: el, virtualizer: rowVirtualizer });
+      scrollToBottom({ element, virtualizer: rowVirtualizer });
     }
   };
 

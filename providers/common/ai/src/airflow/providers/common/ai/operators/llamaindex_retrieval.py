@@ -14,14 +14,15 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""Operator for semantic retrieval via a persisted LlamaIndex index."""
+"""Operator for semantic retrieval from a LlamaIndex vector store or persisted index."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
+from airflow.providers.common.ai.utils.vector_store import check_vector_store_factory, open_vector_store
 from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseOperator,
@@ -29,27 +30,29 @@ from airflow.providers.common.compat.sdk import (
 
 if TYPE_CHECKING:
     from llama_index.core.base.embeddings.base import BaseEmbedding
+    from llama_index.core.indices.base import BaseIndex
+    from llama_index.core.vector_stores.types import BasePydanticVectorStore
 
     from airflow.sdk import Context
 
 
 class LlamaIndexRetrievalOperator(BaseOperator):
     """
-    Retrieve relevant document chunks from a persisted LlamaIndex index.
+    Retrieve relevant document chunks from a LlamaIndex vector store or persisted index.
 
     .. note::
 
         Experimental: this can change or be removed in a minor release of this provider.
         See :ref:`howto/stability`.
 
-    Loads a previously persisted vector store index (from
-    ``LlamaIndexEmbeddingOperator(persist_dir=...)``) and performs similarity search
-    against the provided query. Output is a list of chunks with text,
+    Searches a LlamaIndex vector store, such as Postgres with pgvector (``vector_store``),
+    or loads a previously persisted index (from
+    ``LlamaIndexEmbeddingOperator(persist_dir=...)``, ``index_persist_dir``), and runs a
+    similarity search against the provided query. Output is a list of chunks with text,
     score, metadata, and node id, ready for downstream synthesis via
     :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`.
 
-    Passes the embedding model **directly** to
-    ``load_index_from_storage(..., embed_model=...)`` -- no LlamaIndex
+    Passes the embedding model **directly** to the index -- no LlamaIndex
     ``Settings`` mutation, so concurrent tasks in the same worker don't
     race on shared state.
 
@@ -57,9 +60,14 @@ class LlamaIndexRetrievalOperator(BaseOperator):
     :param index_persist_dir: Local path or storage URI (``s3://``,
         ``gs://``, ...) pointing at the persisted LlamaIndex index.
         Resolved via :class:`~airflow.sdk.ObjectStoragePath` when a URI
-        scheme is present.
+        scheme is present. Pass this or ``vector_store``.
     :param persist_conn_id: Airflow connection ID for cloud-storage
         credentials when ``index_persist_dir`` is a URI.
+    :param vector_store: A function that takes no arguments and returns the LlamaIndex
+        vector store to search, such as a ``PGVectorStore``: the store
+        ``LlamaIndexEmbeddingOperator`` added the chunks to. The operator calls it when
+        the task runs, so a connection read inside it is read then, not when the Dag file
+        is parsed. Pass this or ``index_persist_dir``.
     :param embed_model: Either:
 
         * a string model name (e.g. ``"text-embedding-3-small"``) -- the
@@ -100,8 +108,9 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         self,
         *,
         query: str,
-        index_persist_dir: str,
+        index_persist_dir: str | None = None,
         persist_conn_id: str | None = None,
+        vector_store: Callable[[], BasePydanticVectorStore] | None = None,
         embed_model: str | BaseEmbedding | None = None,
         llm_conn_id: str | None = None,
         embed_conn_id: str | None = None,
@@ -110,9 +119,13 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        check_vector_store_factory(vector_store)
+        if (index_persist_dir is None) == (vector_store is None):
+            raise ValueError("Pass either index_persist_dir or vector_store.")
         self.query = query
         self.index_persist_dir = index_persist_dir
         self.persist_conn_id = persist_conn_id
+        self.vector_store = vector_store
         self.embed_model = embed_model
         self.llm_conn_id = llm_conn_id
         self.embed_conn_id = embed_conn_id
@@ -121,13 +134,21 @@ class LlamaIndexRetrievalOperator(BaseOperator):
 
     def execute(self, context: Context) -> dict[str, Any]:
         try:
-            from llama_index.core import StorageContext, load_index_from_storage
+            from llama_index.core import StorageContext, VectorStoreIndex, load_index_from_storage
         except ImportError as e:
             raise AirflowOptionalProviderFeatureException(e)
 
         embed_model = self._resolve_embed_model()
-        storage_context = self._open_storage_context(StorageContext)
-        index = load_index_from_storage(storage_context, embed_model=embed_model)
+        index: BaseIndex
+        if self.vector_store is not None:
+            index = VectorStoreIndex.from_vector_store(
+                open_vector_store(self.vector_store), embed_model=embed_model
+            )
+        else:
+            # ``__init__`` makes sure there is one when there is no vector store.
+            persist_dir = cast("str", self.index_persist_dir)
+            storage_context = self._open_storage_context(StorageContext, persist_dir)
+            index = load_index_from_storage(storage_context, embed_model=embed_model)
 
         retriever = index.as_retriever(similarity_top_k=self.top_k)
         results = retriever.retrieve(self.query)
@@ -190,15 +211,15 @@ class LlamaIndexRetrievalOperator(BaseOperator):
             f"``BaseEmbedding`` instance, or None. Got {type(self.embed_model).__name__!r}."
         )
 
-    def _open_storage_context(self, storage_context_cls: Any) -> Any:
+    def _open_storage_context(self, storage_context_cls: Any, persist_dir: str) -> Any:
         """Open a ``StorageContext`` from a local path or storage URI."""
-        if "://" in self.index_persist_dir:
+        if "://" in persist_dir:
             from airflow.providers.common.compat.sdk import ObjectStoragePath
 
-            source = ObjectStoragePath(self.index_persist_dir, conn_id=self.persist_conn_id)
+            source = ObjectStoragePath(persist_dir, conn_id=self.persist_conn_id)
             if not source.is_dir():
                 raise FileNotFoundError(
-                    f"Persisted LlamaIndex index not found at '{self.index_persist_dir}'. "
+                    f"Persisted LlamaIndex index not found at '{persist_dir}'. "
                     "Did you run LlamaIndexEmbeddingOperator with the same persist_dir first?"
                 )
             # ``str(source)`` returns ``s3://<conn_id>@<bucket>/...`` when
@@ -206,13 +227,13 @@ class LlamaIndexRetrievalOperator(BaseOperator):
             # fsspec misinterprets. Pass the raw user URI as the path string
             # and the authenticated filesystem separately.
             return storage_context_cls.from_defaults(
-                persist_dir=self.index_persist_dir,
+                persist_dir=persist_dir,
                 fs=source.fs,
             )
 
-        if not Path(self.index_persist_dir).is_dir():
+        if not Path(persist_dir).is_dir():
             raise FileNotFoundError(
-                f"Persisted LlamaIndex index not found at '{self.index_persist_dir}'. "
+                f"Persisted LlamaIndex index not found at '{persist_dir}'. "
                 "Did you run LlamaIndexEmbeddingOperator with the same persist_dir first?"
             )
-        return storage_context_cls.from_defaults(persist_dir=self.index_persist_dir)
+        return storage_context_cls.from_defaults(persist_dir=persist_dir)

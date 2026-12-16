@@ -1,0 +1,8 @@
+{
+  "date": "2026-12-13",
+  "run_url": null,
+  "verdict": "leaks-found",
+  "fix_prs": [
+    78932
+  ]
+}
