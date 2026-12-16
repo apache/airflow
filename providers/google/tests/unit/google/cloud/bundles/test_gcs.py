@@ -24,10 +24,10 @@ from unittest.mock import MagicMock, PropertyMock, call, patch
 
 import pytest
 from google.api_core.exceptions import NotFound, PreconditionFailed
+from google.cloud import storage
 
 import airflow.version
 from airflow.models import Connection
-from airflow.providers.google.cloud.hooks.gcs import GCSHook
 
 from tests_common.test_utils.config import conf_vars
 
@@ -298,13 +298,11 @@ class TestGCSDagBundle:
             )
 
 
-def _archive_hook(store: dict[str, tuple[bytes, str]]) -> MagicMock:
-    hook = MagicMock(spec=GCSHook)
+def _configure_archive_hook(hook: MagicMock, store: dict[str, tuple[bytes, str]]) -> None:
     hook.get_bucket.return_value = object()
-    client = MagicMock()
+    client = MagicMock(spec=storage.Client)
     client.bucket.return_value = _FakeBucket(store)
     hook.get_conn.return_value = client
-    return hook
 
 
 @pytest.mark.skipif(not airflow.version.version.strip().startswith("3"), reason="Airflow >=3.0.0 test")
@@ -338,14 +336,11 @@ class TestGCSArchiveDagBundle:
         with pytest.raises(ValueError, match="GCS url with version is not supported"):
             bundle.view_url("test_version")
 
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_refresh_from_archive(self, mock_gcs_hook_property):
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_refresh_from_archive(self, mock_gcs_hook_cls):
         archive = _make_archive({"dag_01.py": b"print(1)\n", "subdir/dag_02.py": b"print(2)\n"})
         store = {GCS_ARCHIVE_OBJECT: (archive, "etag-1")}
-        mock_gcs_hook_property.return_value = _archive_hook(store)
+        _configure_archive_hook(mock_gcs_hook_cls.return_value, store)
 
         bundle = GCSArchiveDagBundle(
             name="test",
@@ -360,18 +355,14 @@ class TestGCSArchiveDagBundle:
         assert bundle.path == bundle.base_dir / "dags"
         assert bundle._archive_etag_path() == bundle.path / ".archive_etag"
         assert bundle._archive_etag_path().read_text() == "etag-1"
-        mock_gcs_hook_property.return_value.sync_to_local_dir.assert_not_called()
-        mock_gcs_hook_property.return_value.list.assert_not_called()
+        mock_gcs_hook_cls.return_value.sync_to_local_dir.assert_not_called()
+        mock_gcs_hook_cls.return_value.list.assert_not_called()
 
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_refresh_from_archive_skips_unchanged_etag(self, mock_gcs_hook_property):
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_refresh_from_archive_skips_unchanged_etag(self, mock_gcs_hook_cls):
         archive = _make_archive({"dag_01.py": b"print(1)\n"})
         store = {GCS_ARCHIVE_OBJECT: (archive, "etag-1")}
-        hook = _archive_hook(store)
-        mock_gcs_hook_property.return_value = hook
+        _configure_archive_hook(mock_gcs_hook_cls.return_value, store)
 
         bundle = GCSArchiveDagBundle(
             name="test",
@@ -395,14 +386,11 @@ class TestGCSArchiveDagBundle:
         assert sentinel.read_text() == "keep me"
         assert (bundle.path / "dag_01.py").read_bytes() == b"print(1)\n"
 
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_initialize_restages_when_bundle_dir_cleared_and_etag_matches(self, mock_gcs_hook_property):
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_initialize_restages_when_bundle_dir_cleared_and_etag_matches(self, mock_gcs_hook_cls):
         archive = _make_archive({"dag_01.py": b"print(1)\n"})
         store = {GCS_ARCHIVE_OBJECT: (archive, "etag-1")}
-        mock_gcs_hook_property.return_value = _archive_hook(store)
+        _configure_archive_hook(mock_gcs_hook_cls.return_value, store)
 
         bundle = GCSArchiveDagBundle(
             name="test",
@@ -430,14 +418,11 @@ class TestGCSArchiveDagBundle:
         assert (bundle.path / "dag_01.py").read_bytes() == b"print(1)\n"
         assert bundle._archive_etag_path().read_text() == etag
 
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_refresh_restages_when_bundle_dir_emptied(self, mock_gcs_hook_property):
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_refresh_restages_when_bundle_dir_emptied(self, mock_gcs_hook_cls):
         archive = _make_archive({"dag_01.py": b"print(1)\n"})
         store = {GCS_ARCHIVE_OBJECT: (archive, "etag-1")}
-        mock_gcs_hook_property.return_value = _archive_hook(store)
+        _configure_archive_hook(mock_gcs_hook_cls.return_value, store)
 
         bundle = GCSArchiveDagBundle(
             name="test",
@@ -460,15 +445,12 @@ class TestGCSArchiveDagBundle:
         assert spy.call_count == 1
         assert (bundle.path / "dag_01.py").read_bytes() == b"print(1)\n"
 
-    @patch("airflow.providers.google.cloud.bundles.gcs.GCSDagBundle.gcs_hook", new_callable=PropertyMock)
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_prefix_refresh_drops_archive_etag_marker(self, mock_archive_hook, mock_prefix_hook):
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_prefix_refresh_drops_archive_etag_marker(self, mock_gcs_hook_cls):
         archive = _make_archive({"archive_only.py": b"from archive"})
         store = {GCS_ARCHIVE_OBJECT: (archive, "etag-1")}
-        mock_archive_hook.return_value = _archive_hook(store)
+        hook = mock_gcs_hook_cls.return_value
+        _configure_archive_hook(hook, store)
 
         archive_bundle = GCSArchiveDagBundle(
             name="test",
@@ -489,11 +471,8 @@ class TestGCSArchiveDagBundle:
                     child.unlink()
             (local_dir / "dag_01.py").write_bytes(b"from prefix")
 
-        prefix_hook = MagicMock()
-        prefix_hook.get_bucket.return_value = object()
-        prefix_hook.list.return_value = [f"{GCS_BUCKET_PREFIX}/dag_01.py"]
-        prefix_hook.sync_to_local_dir.side_effect = sync_prefix_files
-        mock_prefix_hook.return_value = prefix_hook
+        hook.list.return_value = [f"{GCS_BUCKET_PREFIX}/dag_01.py"]
+        hook.sync_to_local_dir.side_effect = sync_prefix_files
 
         prefix_bundle = GCSDagBundle(
             name="test",
@@ -519,14 +498,11 @@ class TestGCSArchiveDagBundle:
         assert not (archive_bundle.path / "dag_01.py").exists()
         assert (archive_bundle.path / ".archive_etag").is_file()
 
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_empty_etag_always_restages(self, mock_gcs_hook_property):
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_empty_etag_always_restages(self, mock_gcs_hook_cls):
         archive = _make_archive({"dag_01.py": b"print(1)\n"})
         store = {GCS_ARCHIVE_OBJECT: (archive, "")}
-        mock_gcs_hook_property.return_value = _archive_hook(store)
+        _configure_archive_hook(mock_gcs_hook_cls.return_value, store)
 
         bundle = GCSArchiveDagBundle(
             name="test",
@@ -548,13 +524,10 @@ class TestGCSArchiveDagBundle:
         assert (bundle.path / "dag_01.py").read_bytes() == b"print(1)\n"
         assert not bundle._archive_etag_path().exists()
 
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_refresh_from_archive_replaces_tree_when_etag_changes(self, mock_gcs_hook_property):
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_refresh_from_archive_replaces_tree_when_etag_changes(self, mock_gcs_hook_cls):
         store = {GCS_ARCHIVE_OBJECT: (_make_archive({"dag_01.py": b"print(1)\n"}), "etag-1")}
-        mock_gcs_hook_property.return_value = _archive_hook(store)
+        _configure_archive_hook(mock_gcs_hook_cls.return_value, store)
 
         bundle = GCSArchiveDagBundle(
             name="test",
@@ -573,12 +546,9 @@ class TestGCSArchiveDagBundle:
         assert (bundle.path / "dag_02.py").read_bytes() == b"print(2)\n"
         assert bundle._archive_etag_path().read_text() == "etag-2"
 
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_initialize_missing_archive_raises(self, mock_gcs_hook_property):
-        mock_gcs_hook_property.return_value = _archive_hook({})
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_initialize_missing_archive_raises(self, mock_gcs_hook_cls):
+        _configure_archive_hook(mock_gcs_hook_cls.return_value, {})
 
         bundle = GCSArchiveDagBundle(
             name="test",
@@ -588,15 +558,12 @@ class TestGCSArchiveDagBundle:
         )
         with pytest.raises(ValueError, match="does not exist"):
             bundle.initialize()
-        mock_gcs_hook_property.return_value.sync_to_local_dir.assert_not_called()
+        mock_gcs_hook_cls.return_value.sync_to_local_dir.assert_not_called()
 
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_generation_mismatch_keeps_previous_tree(self, mock_gcs_hook_property):
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_generation_mismatch_keeps_previous_tree(self, mock_gcs_hook_cls):
         store = {GCS_ARCHIVE_OBJECT: (_make_archive({"dag_01.py": b"print(1)\n"}), "etag-1")}
-        mock_gcs_hook_property.return_value = _archive_hook(store)
+        _configure_archive_hook(mock_gcs_hook_cls.return_value, store)
 
         bundle = GCSArchiveDagBundle(
             name="test",
@@ -611,6 +578,7 @@ class TestGCSArchiveDagBundle:
             patch.object(
                 _FakeBlob,
                 "download_to_filename",
+                autospec=True,
                 side_effect=PreconditionFailed("generation mismatch"),
             ),
             pytest.raises(PreconditionFailed, match="generation mismatch"),
@@ -621,13 +589,10 @@ class TestGCSArchiveDagBundle:
         assert not (bundle.path / "dag_02.py").exists()
         assert list(bundle.base_dir.glob("archive-staging-*")) == []
 
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_corrupt_archive_keeps_previous_tree(self, mock_gcs_hook_property):
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_corrupt_archive_keeps_previous_tree(self, mock_gcs_hook_cls):
         store = {GCS_ARCHIVE_OBJECT: (_make_archive({"dag_01.py": b"print(1)\n"}), "etag-1")}
-        mock_gcs_hook_property.return_value = _archive_hook(store)
+        _configure_archive_hook(mock_gcs_hook_cls.return_value, store)
 
         bundle = GCSArchiveDagBundle(
             name="test",
@@ -644,13 +609,10 @@ class TestGCSArchiveDagBundle:
         assert (bundle.path / "dag_01.py").read_bytes() == b"print(1)\n"
         assert list(bundle.base_dir.glob("archive-staging-*")) == []
 
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_failed_swap_restores_previous_tree(self, mock_gcs_hook_property):
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_failed_swap_restores_previous_tree(self, mock_gcs_hook_cls):
         store = {GCS_ARCHIVE_OBJECT: (_make_archive({"dag_01.py": b"print(1)\n"}), "etag-1")}
-        mock_gcs_hook_property.return_value = _archive_hook(store)
+        _configure_archive_hook(mock_gcs_hook_cls.return_value, store)
 
         bundle = GCSArchiveDagBundle(
             name="test",
@@ -678,13 +640,10 @@ class TestGCSArchiveDagBundle:
         assert not (bundle.path / "dag_02.py").exists()
         assert list(bundle.base_dir.glob("archive-staging-*")) == []
 
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_refresh_removes_only_this_bundles_stale_staging_dir(self, mock_gcs_hook_property):
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_refresh_removes_only_this_bundles_stale_staging_dir(self, mock_gcs_hook_cls):
         archive = _make_archive({"dag_01.py": b"print(1)\n"})
-        mock_gcs_hook_property.return_value = _archive_hook({GCS_ARCHIVE_OBJECT: (archive, "etag-1")})
+        _configure_archive_hook(mock_gcs_hook_cls.return_value, {GCS_ARCHIVE_OBJECT: (archive, "etag-1")})
         bundle = GCSArchiveDagBundle(
             name="test",
             gcp_conn_id=GCP_CONN_ID,
@@ -709,13 +668,10 @@ class TestGCSArchiveDagBundle:
         assert other.is_dir()
         assert (bundle.path / "dag_01.py").is_file()
 
-    @patch(
-        "airflow.providers.google.cloud.bundles.gcs.GCSArchiveDagBundle.gcs_hook",
-        new_callable=PropertyMock,
-    )
-    def test_refresh_rejects_archive_member_that_escapes_bundle(self, mock_gcs_hook_property):
+    @patch("airflow.providers.google.cloud.bundles.gcs.GCSHook", autospec=True)
+    def test_refresh_rejects_archive_member_that_escapes_bundle(self, mock_gcs_hook_cls):
         store = {GCS_ARCHIVE_OBJECT: (_make_archive({"dag_01.py": b"kept"}), "etag-1")}
-        mock_gcs_hook_property.return_value = _archive_hook(store)
+        _configure_archive_hook(mock_gcs_hook_cls.return_value, store)
         bundle = GCSArchiveDagBundle(
             name="test",
             gcp_conn_id=GCP_CONN_ID,
