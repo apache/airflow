@@ -112,8 +112,6 @@ type DataTableProps<TData extends RowData> = {
    * `row.getToggleExpandedHandler()` in a cell. See https://tanstack.com/table/latest/docs/framework/react/examples/sub-components
    */
   readonly renderSubComponent?: (row: TData) => ReactNode;
-  /** Stack primary actions above the search row on small screens and fit scrolling to the rows. */
-  readonly responsiveHeader?: boolean;
   /** Defaults to showing the column visibility menu only when there are many columns. */
   readonly showColumnsMenu?: boolean;
   readonly showDisplayToggle?: boolean;
@@ -160,7 +158,6 @@ export const DataTable = <TData extends RowData>({
   previousCursor,
   primaryActions,
   renderSubComponent,
-  responsiveHeader = false,
   showColumnsMenu,
   showDisplayToggle,
   skeletonCount = 10,
@@ -309,94 +306,73 @@ export const DataTable = <TData extends RowData>({
         : pluralModelName}
     </Heading>
   );
+  // Every slot has to be listed here, or its content disappears whenever nothing else occupies
+  // the row — including tables that hide the row count heading entirely.
   const hasHeading = headingNode !== undefined || headingExtra !== undefined;
+  const hasLeftContent = hasHeading || filterActions !== undefined;
   const hasControls =
     renderColumnsMenu || (Boolean(showDisplayToggle) && onDisplayToggleChange !== undefined);
   const hasPresentation = presentationActions !== undefined;
-  const renderHeaderRow =
-    hasHeading ||
-    hasPresentation ||
-    filterActions !== undefined ||
-    primaryActions !== undefined ||
-    hasControls;
-
-  // On narrow screens the desktop columns give way to a single grid of occupied slots.
-  const columnDisplay = responsiveHeader ? ({ base: "contents", md: "flex" } as const) : undefined;
+  const hasRightContent = primaryActions !== undefined || hasPresentation || hasControls;
+  const renderHeaderRow = hasLeftContent || hasRightContent;
 
   return (
     <Box display="flex" flex={1} flexDirection="column" minH={0} minW={0} w="100%">
       <Toaster />
       {renderHeaderRow ? (
         <Flex
-          alignItems={responsiveHeader ? { base: "center", md: "flex-end" } : "flex-end"}
+          alignItems={{ base: "stretch", md: "flex-end" }}
           data-testid="data-table-header"
-          display={responsiveHeader ? { base: "grid", md: "flex" } : "flex"}
-          flexShrink={responsiveHeader ? 0 : undefined}
+          flexDirection={{ base: "column", md: "row" }}
+          flexShrink={0}
           gap={2}
-          gridTemplateColumns="minmax(0, 1fr) auto min-content"
           justifyContent="space-between"
           mb={2}
           minH={10}
         >
-          <VStack alignItems="flex-start" display={columnDisplay} flex="1" gap={2} minW={0} w="100%">
-            {hasHeading ? (
-              <HStack gap={2} gridColumn={hasPresentation ? "1" : "1 / -1"} minW={0} wrap="wrap">
-                {headingNode}
-                {headingExtra}
-              </HStack>
-            ) : undefined}
-            {filterActions === undefined ? undefined : (
-              <HStack
-                gap={2}
-                gridColumn={hasControls ? "1 / 3" : "1 / -1"}
-                minW={0}
-                order={responsiveHeader ? { base: 2, md: 0 } : undefined}
-                w="100%"
-                wrap="wrap"
-              >
-                {filterActions}
-              </HStack>
-            )}
-          </VStack>
-          <VStack alignItems="flex-end" display={columnDisplay} gap={2}>
-            {primaryActions === undefined ? undefined : (
-              <Stack
-                alignItems={responsiveHeader ? { base: "stretch", md: "center" } : "center"}
-                direction={responsiveHeader ? { base: "column", md: "row" } : "row"}
-                gap={2}
-                gridColumn="1 / -1"
-                order={responsiveHeader ? { base: 1, md: 0 } : undefined}
-              >
-                {primaryActions}
-              </Stack>
-            )}
-            {hasPresentation || hasControls ? (
-              <HStack display={columnDisplay} gap={2}>
-                {hasPresentation ? (
-                  <HStack gridColumn="2 / -1" justifySelf="end">
-                    {presentationActions}
-                  </HStack>
-                ) : undefined}
-                {hasControls ? (
-                  <HStack gap={2} gridColumn="3" order={responsiveHeader ? { base: 2, md: 0 } : undefined}>
-                    {renderColumnsMenu ? <FilterMenuButton table={table} /> : undefined}
-                    {showDisplayToggle && onDisplayToggleChange ? (
-                      <ToggleTableDisplay display={display} setDisplay={onDisplayToggleChange} />
-                    ) : undefined}
-                  </HStack>
-                ) : undefined}
-              </HStack>
-            ) : undefined}
-          </VStack>
+          {hasLeftContent ? (
+            <VStack alignItems="flex-start" flex="1" gap={2} minW={0} w="100%">
+              {hasHeading ? (
+                <HStack gap={2} maxW="100%" minW={0} wrap="wrap">
+                  {headingNode}
+                  {headingExtra}
+                </HStack>
+              ) : undefined}
+              {filterActions === undefined ? undefined : (
+                <HStack gap={2} minW={0} w="100%" wrap="wrap">
+                  {filterActions}
+                </HStack>
+              )}
+            </VStack>
+          ) : undefined}
+          {hasRightContent ? (
+            <VStack
+              alignItems={{ base: "flex-start", md: "flex-end" }}
+              gap={2}
+              maxW="100%"
+              minW={0}
+              ms={{ md: "auto" }}
+            >
+              {primaryActions === undefined ? undefined : (
+                <HStack gap={2} maxW="100%" minW={0} wrap="wrap">
+                  {primaryActions}
+                </HStack>
+              )}
+              {hasPresentation || hasControls ? (
+                <HStack gap={2} maxW="100%" minW={0} wrap="wrap">
+                  {presentationActions}
+                  {renderColumnsMenu ? <FilterMenuButton table={table} /> : undefined}
+                  {showDisplayToggle && onDisplayToggleChange ? (
+                    <ToggleTableDisplay display={display} setDisplay={onDisplayToggleChange} />
+                  ) : undefined}
+                </HStack>
+              ) : undefined}
+            </VStack>
+          ) : undefined}
         </Flex>
       ) : undefined}
       {errorMessage}
-      <Box
-        flex={responsiveHeader ? "0 1 auto" : 1}
-        mb={responsiveHeader ? "auto" : undefined}
-        minH={0}
-        overflow="auto"
-      >
+      <Box flex={1} minH={0} overflow="auto">
         {display === "card" && cardDef !== undefined ? (
           <CardList cardDef={cardDef} isLoading={isLoading} noRowsMessage={noRowsNode} rows={rows} />
         ) : (

@@ -36,6 +36,8 @@ export const SortSelect = ({ handleSortChange, orderBy }: Props) => {
     <Select.Root
       collection={dagSortOptions}
       data-testid="sort-by-select"
+      maxW="100%"
+      minW={0}
       onValueChange={handleSortChange}
       value={orderBy === undefined ? undefined : [orderBy]}
       width="310px"
