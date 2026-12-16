@@ -89,6 +89,8 @@
       "callback": "Callback",
       "task": "Task"
     },
+    "moreWatchers_one": "more watcher",
+    "moreWatchers_other": "more watchers",
     "notFound": {
       "backToList": "Back to Triggers",
       "description": "Triggers are removed once they fire or what they run for is done, so this one has most likely finished.",
@@ -103,7 +105,7 @@
     "statusHint": {
       "finished": "It failed and nothing uses it any more. It is kept for a while, then deleted.",
       "orphaned": "Its triggerer stopped. It's waiting for another triggerer to take it over.",
-      "paused": "All watchers on this trigger are paused. The trigger will not run until at least one watcher is resumed."
+      "paused": "Every watcher on this trigger is paused, so it does not run. Resuming any one of them starts it again."
     }
   },
   "xcom": {

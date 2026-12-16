@@ -45,6 +45,14 @@ describe("AssetsList columns", () => {
 
     expect(screen.getByRole("button", { name: "1 watcher" })).toBeInTheDocument();
   });
+
+  it("offers a pause switch for each watcher, as the triggers list does", async () => {
+    render(<AppWrapper initialEntries={["/assets"]} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "1 watcher" }));
+
+    expect(await screen.findByTestId("toggle-pause-watcher")).toBeInTheDocument();
+  });
 });
 
 describe("AssetsList filtering", () => {

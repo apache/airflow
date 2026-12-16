@@ -62,7 +62,7 @@ export const TriggerStatusBadge = ({
     const pausedBadge = (
       <Badge
         borderRadius="full"
-        colorPalette="gray"
+        colorPalette="none"
         data-testid="trigger-status-badge"
         fontSize="sm"
         px={2}
