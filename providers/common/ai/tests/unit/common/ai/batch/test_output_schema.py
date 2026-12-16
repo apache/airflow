@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import Enum
+from uuid import UUID
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from airflow.providers.common.ai.batch.base import ExtractedOutput
 from airflow.providers.common.ai.batch.output_schema import (
@@ -134,6 +135,29 @@ class TestValidateExtractedOutputUnstructured:
 
 
 class TestValidateExtractedOutputStructuredSuccess:
+    @pytest.mark.parametrize("wrapped", [False, True])
+    def test_strict_json_dates_and_uuid_preserve_json_validation(self, wrapped):
+        class StrictEvent(BaseModel):
+            model_config = ConfigDict(strict=True)
+
+            event_date: date
+            happened_at: datetime
+            event_id: UUID
+
+        event = {
+            "event_date": "2026-09-11",
+            "happened_at": "2026-09-11T00:00:00Z",
+            "event_id": "12345678-1234-5678-1234-567812345678",
+        }
+        spec = build_output_spec(list[StrictEvent] if wrapped else StrictEvent)
+        payload = {"response": [event]} if wrapped else event
+        outcome = validate_extracted_output(
+            ExtractedOutput(kind="json_text", text=json.dumps(payload)), spec
+        )
+
+        assert outcome.ok is True
+        assert outcome.value == ([event] if wrapped else event)
+
     def test_json_text_kind_validates_and_dumps_json_native(self):
         spec = build_output_spec(Diagnosis)
         extracted = ExtractedOutput(kind="json_text", text='{"name": "Ann", "age": 30}')
