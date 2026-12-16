@@ -39,6 +39,7 @@ from airflow._shared.configuration.parser import (
     AirflowConfigParser as _SharedAirflowConfigParser,
     configure_parser_from_configuration_description,
 )
+from airflow._shared.configuration.warning_filters import show_deprecation_warnings
 from airflow._shared.module_loading import import_string
 from airflow.exceptions import (
     AirflowConfigException,
@@ -55,17 +56,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-
-def _show_airflow_deprecation_warnings() -> None:
-    warnings.filterwarnings(action="default", category=DeprecationWarning, module="airflow")
-    warnings.filterwarnings(action="default", category=PendingDeprecationWarning, module="airflow")
-    # A provider deprecation is attributed to the code using the deprecated feature, usually a Dag file,
-    # which the ``module`` filters above do not match.
-    warnings.filterwarnings(action="default", category=AirflowProviderDeprecationWarning)
-
-
-if not sys.warnoptions:
-    _show_airflow_deprecation_warnings()
+show_deprecation_warnings(AirflowProviderDeprecationWarning, RemovedInAirflow4Warning)
 
 ConfigType = str | int | float | bool
 ConfigOptionsDictType = dict[str, ConfigType]

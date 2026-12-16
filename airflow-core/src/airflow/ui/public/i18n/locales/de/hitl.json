@@ -15,14 +15,17 @@
   "requiredActionState": "Status der Interaktion",
   "response": {
     "created": "Antwort erstellt um ",
+    "defaultOnTimeout": "Wenn diese Ausführung in eine Zeitüberschreitung läuft, werden {{options}} angewendet.",
     "error": "Senden der Antwort fehlgeschlagen",
     "optionsDescription": "Wählen Sie Ihre Optionen für diesen Task",
     "optionsLabel": "Optionen",
+    "outcome": "Ausgewählt: {{options}}",
     "received": "Antwort empfangen um ",
     "respond": "Antworten",
     "responded_by_user_name": "Beantwortet von (Benutzername)",
     "selectAtLeastOne": "Bitte mindestens eine Option wählen",
     "success": "{{taskId}} Interaktion erfolgreich",
+    "timedOut": "Keine Antwort vor der Zeitüberschreitung. Angewendet: {{options}}",
     "title": "Erforderliche Interaktion - {{taskId}}"
   },
   "review": {

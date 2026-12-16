@@ -1353,10 +1353,10 @@ repos:
         files: \.py$
         exclude: >
           (?x)
-          ^airflow-core/src/airflow/configuration\.py$|
           ^airflow-core/tests/.*$|
           ^providers/.*/src/airflow/providers/|
           ^scripts/in_container/verify_providers\.py$|
+          ^shared/configuration/src/airflow_shared/configuration/warning_filters\.py$|
           ^providers/.*/tests/.*$|
           ^scripts/tests/.*$|
           ^devel-common/
@@ -1934,6 +1934,14 @@ repos:
         language: python
         pass_filenames: true
         files: ^(airflow-core|airflow-ctl|task-sdk|providers|shared)/.*\.py$
+      - id: check-no-exception-format-args
+        name: Check that no format-string arguments are passed to exceptions
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        entry: ./scripts/ci/prek/check_exception_format_args.py
+        language: python
+        pass_filenames: true
+        files: ^(airflow-core|airflow-ctl|task-sdk|providers|shared)/.*\.py$|^scripts/ci/prek/check_exception_format_args\.py$
       - id: check-no-new-provide-session-positional
         name: Check that no new @provide_session functions declare `session` positionally
         env:

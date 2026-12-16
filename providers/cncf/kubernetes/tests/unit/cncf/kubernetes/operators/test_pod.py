@@ -597,6 +597,28 @@ class TestKubernetesPodOperator:
         assert rendered.env_vars[0].name == "bartemplated"
         assert rendered.env_vars[0].value == "footemplated"
 
+    @pytest.mark.parametrize("mapped", [False, True], ids=["plain", "mapped"])
+    def test_env_vars_dict_with_an_upstream_output(self, mapped):
+        with DAG(dag_id="dag", schedule=None, start_date=pendulum.now()):
+            upstream = KubernetesPodOperator(task_id="upstream").output
+            env_vars = {"TOKEN": upstream, "STATIC": "{{ foo }}"}
+            if mapped:
+                task = KubernetesPodOperator.partial(task_id="task", env_vars=env_vars).expand(name=["test"])
+            else:
+                task = KubernetesPodOperator(task_id="task", name="test", env_vars=env_vars)
+        context = create_context(task, map_index=0 if mapped else None)
+        context.update({"dag_run": context["ti"].dag_run, "foo": "footemplated"})
+
+        with mock.patch.object(type(upstream), "resolve", autospec=True, return_value="from-upstream"):
+            with task_instance_session():
+                task.render_template_fields(context)
+
+        rendered = context["task"] if mapped else task
+        assert ApiClient().sanitize_for_serialization(rendered.env_vars) == [
+            {"name": "TOKEN", "value": "from-upstream"},
+            {"name": "STATIC", "value": "footemplated"},
+        ]
+
     def test_container_logs_falls_back_to_rendered_base_container_name(self):
         k = KubernetesPodOperator(
             task_id="task",

@@ -80,7 +80,7 @@ const getColumns = ({
   {
     accessorKey: "expires_at",
     cell: ({ row: { original } }) =>
-      Boolean(original.expires_at) ? (
+      original.expires_at ? (
         <Time datetime={original.expires_at} />
       ) : (
         <Badge colorPalette="gray" variant="subtle">
