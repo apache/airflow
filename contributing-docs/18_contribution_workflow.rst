@@ -228,9 +228,9 @@ When the run was cancelled, the comment asks you to re-run the cancelled jobs or
 
 The comment is edited as CI moves on, and GitHub does not notify you of an edit. When the run in
 your fork fails, the monitor therefore also posts a short new comment, which does notify you. To
-hear about it sooner, from GitHub itself, turn on notifications for failed workflow runs: under
-**Settings > Notifications > Actions** in your GitHub account, choose
-**Only notify for failed workflows**.
+hear about it sooner, from GitHub itself, turn on notifications for failed workflow runs: on your
+GitHub **Notification settings** page, under **System** > **Actions**, choose where to be notified
+and then **Only notify for failed workflows**.
 
 Draft state and labels:
 
