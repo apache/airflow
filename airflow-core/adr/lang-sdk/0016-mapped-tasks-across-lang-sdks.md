@@ -102,17 +102,16 @@ The coordinator only starts the SDK runtime subprocess; the supervisor handles e
 
 ## Authoring interface
 
-- Each SDK keeps Python's spelling as far as its argument binding allows: core's names, `partial`,
-  `expand`, `expand_kwargs`, `map`, `zip`, `concat` and `fillvalue`, in its language's own casing.
-  Where an SDK cannot, the substitute is the same in every SDK that needs it, never one per language.
+- Each SDK keeps Python's spelling as far as its argument binding allows. Where an SDK cannot, the
+  substitute is the same in every SDK that needs it, never one per language.
 - `expand` takes the arguments that vary per instance; `partial` takes the arguments that stay the same at every instance.
   An SDK that binds arguments by position cannot split them by keyword, so it marks each expanded
-  argument in place with `expand`, and every unmarked argument is a `partial` one. Since the marker
-  sits inside the call, such an SDK also says the task is a mapped task where a reader sees it first.
+  argument in place instead, under one marker name shared by every such SDK, and every unmarked
+  argument is a `partial` one.
 - A mapped task's reference goes wherever a task reference goes on an edge, and into a later `expand`.
   Where the type system can tell it from an unmapped one, it has its own type, so passing it to an
   unmapped task type-checks as a reduce: only where the parameter is a sequence of its element type.
-- `zip`, `concat` and `map` are methods, not free functions, so they chain in declaration order. They sit on a reference, or, in an SDK whose types cannot name a reference's element type, on the expanded argument that names it.
+- `zip`, `concat` and `map` are methods on a reference, not free functions, so they chain in declaration order.
 - A reduce consumer receives a sequence of the element type, not the element type.
 - Expanding over a list of `T` gives each instance a `T`; expanding over a dict gives each instance a `[key, value]` pair, as a Python task gets `(key, value)`.
 
