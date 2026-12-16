@@ -16,16 +16,25 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Badge, Box, Flex, HStack, Link, Stack, Text } from "@chakra-ui/react";
+import { useState } from "react";
+
+import { Badge, Box, Button, Flex, HStack, Link, Stack, Text } from "@chakra-ui/react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Link as RouterLink, useParams } from "react-router-dom";
 
 import { useAssetServiceGetAssetDeadlines } from "openapi/queries";
+import type { AssetDeadlineAlertResponse, AssetDeadlineInstanceResponse } from "openapi/requests/types.gen";
 
 import { ProgressBar } from "src/system-components";
 
 import { ErrorAlert } from "src/components/ErrorAlert";
 import Time from "src/components/Time";
+
+const MAX_VISIBLE_DEADLINES = 25;
+
+const hasText = (value: string | null | undefined): value is string =>
+  value !== null && value !== undefined && value !== "";
 
 const formatSeconds = (totalSeconds: number): string => {
   const abs = Math.abs(Math.floor(totalSeconds));
@@ -51,9 +60,21 @@ const formatSeconds = (totalSeconds: number): string => {
   return parts.length > 0 ? parts.join(" ") : "0s";
 };
 
-const formatInterval = (interval: Record<string, unknown>): string => {
+const formatInterval = (interval: Record<string, unknown>, translate: TFunction): string => {
   if (typeof interval.__data__ === "number") {
     return formatSeconds(interval.__data__);
+  }
+
+  if (
+    typeof interval.__classname__ === "string" &&
+    interval.__classname__.includes("VariableInterval") &&
+    typeof interval.__data__ === "object" &&
+    interval.__data__ !== null &&
+    "key" in interval.__data__ &&
+    typeof interval.__data__.key === "string" &&
+    hasText(interval.__data__.key)
+  ) {
+    return translate("assets:deadlines.variableInterval", { key: interval.__data__.key });
   }
 
   const parts: Array<string> = [];
@@ -75,13 +96,75 @@ const formatInterval = (interval: Record<string, unknown>): string => {
   return parts.length > 0 ? parts.join(" ") : JSON.stringify(interval);
 };
 
-const hasText = (value: string | null | undefined): value is string =>
-  value !== null && value !== undefined && value !== "";
+const compareDeadlineTimeDesc = (
+  first: AssetDeadlineInstanceResponse,
+  second: AssetDeadlineInstanceResponse,
+): number => {
+  const firstTime = Date.parse(first.deadline_time);
+  const secondTime = Date.parse(second.deadline_time);
+
+  if (Number.isNaN(firstTime) || Number.isNaN(secondTime)) {
+    return second.deadline_time.localeCompare(first.deadline_time);
+  }
+
+  return secondTime - firstTime;
+};
+
+type DagLinkProps = {
+  readonly dagId?: string | null;
+  readonly fontSize?: string;
+};
+
+const DagLink = ({ dagId, fontSize }: DagLinkProps) => {
+  const { t: translate } = useTranslation("assets");
+
+  if (!hasText(dagId)) {
+    return (
+      <Text color="fg.muted" fontSize={fontSize} fontWeight="medium" truncate>
+        {translate("assets:deadlines.unknownDag")}
+      </Text>
+    );
+  }
+
+  return (
+    <Link
+      asChild
+      color="fg.info"
+      display="block"
+      fontSize={fontSize}
+      fontWeight="medium"
+      minW={0}
+      overflow="hidden"
+      textOverflow="ellipsis"
+      title={dagId}
+      whiteSpace="nowrap"
+    >
+      <RouterLink to={`/dags/${dagId}`}>{dagId}</RouterLink>
+    </Link>
+  );
+};
+
+const AlertRoleBadge = ({ isProducer }: { readonly isProducer?: boolean }) => {
+  const { t: translate } = useTranslation("assets");
+  const producer = Boolean(isProducer);
+
+  return (
+    <Badge
+      colorPalette={producer ? "green" : "gray"}
+      flexShrink={0}
+      size="sm"
+      variant={producer ? "solid" : "subtle"}
+    >
+      {producer ? translate("assets:deadlines.contractBadge") : translate("assets:deadlines.consumerBadge")}
+    </Badge>
+  );
+};
 
 export const AssetDeadlines = () => {
   const { t: translate } = useTranslation(["assets", "common"]);
   const { assetId: rawAssetId } = useParams();
   const assetId = rawAssetId === undefined ? 0 : parseInt(rawAssetId, 10);
+  const [showAllDeadlines, setShowAllDeadlines] = useState(false);
 
   const { data, error, isLoading } = useAssetServiceGetAssetDeadlines({ assetId }, undefined, {
     enabled: Boolean(rawAssetId),
@@ -89,13 +172,18 @@ export const AssetDeadlines = () => {
 
   const alerts = data?.alerts ?? [];
   const deadlines = data?.deadlines ?? [];
+  const alertById = new Map<string, AssetDeadlineAlertResponse>(alerts.map((alert) => [alert.id, alert]));
+  const sortedDeadlines = [...deadlines].sort(compareDeadlineTimeDesc);
+  const hasMoreDeadlines = sortedDeadlines.length > MAX_VISIBLE_DEADLINES;
+  const visibleDeadlines =
+    hasMoreDeadlines && !showAllDeadlines ? sortedDeadlines.slice(0, MAX_VISIBLE_DEADLINES) : sortedDeadlines;
 
   return (
     <Box display="flex" flex={1} flexDirection="column" gap={4} minH={0} overflow="auto" pt={2} px={1}>
       <ProgressBar size="xs" visibility={isLoading ? "visible" : "hidden"} />
       <ErrorAlert error={error} />
 
-      {!isLoading && alerts.length === 0 && deadlines.length === 0 ? (
+      {!isLoading && !Boolean(error) && alerts.length === 0 && deadlines.length === 0 ? (
         <Text color="fg.muted" fontSize="sm">
           {translate("assets:deadlines.emptyState")}
         </Text>
@@ -109,38 +197,22 @@ export const AssetDeadlines = () => {
           {alerts.map((alert) => (
             <Box borderColor="border.emphasized" borderRadius="md" borderWidth="1px" key={alert.id} p={3}>
               <Flex alignItems="center" gap={2} justifyContent="space-between" mb={1}>
-                <HStack gap={2}>
-                  {hasText(alert.dag_id) ? (
-                    <Link asChild color="fg.info" fontWeight="medium">
-                      <RouterLink to={`/dags/${alert.dag_id}`}>{alert.dag_id}</RouterLink>
-                    </Link>
-                  ) : (
-                    <Text color="fg.muted" fontWeight="medium">
-                      {translate("assets:deadlines.unknownDag")}
-                    </Text>
-                  )}
+                <HStack flex={1} gap={2} minW={0}>
+                  <DagLink dagId={alert.dag_id} />
                   {hasText(alert.name) ? (
-                    <Text color="fg.muted" fontSize="xs">
+                    <Text color="fg.muted" flexShrink={0} fontSize="xs">
                       ({alert.name})
                     </Text>
                   ) : null}
                 </HStack>
-                <Badge
-                  colorPalette={alert.is_producer ? "green" : "gray"}
-                  size="sm"
-                  variant={alert.is_producer ? "solid" : "subtle"}
-                >
-                  {alert.is_producer
-                    ? translate("assets:deadlines.contractBadge")
-                    : translate("assets:deadlines.consumerBadge")}
-                </Badge>
+                <AlertRoleBadge isProducer={alert.is_producer} />
               </Flex>
               <Text color="fg.muted" fontSize="xs">
                 {hasText(alert.cron)
                   ? translate("assets:deadlines.cronLabel", { cron: alert.cron })
                   : alert.interval !== null && alert.interval !== undefined
                     ? translate("assets:deadlines.intervalLabel", {
-                        interval: formatInterval(alert.interval),
+                        interval: formatInterval(alert.interval, translate),
                       })
                     : null}
               </Text>
@@ -149,21 +221,30 @@ export const AssetDeadlines = () => {
         </Stack>
       ) : null}
 
-      {deadlines.length > 0 ? (
+      {sortedDeadlines.length > 0 ? (
         <Stack gap={2}>
           <Text fontSize="sm" fontWeight="semibold">
             {translate("assets:deadlines.scheduledHeading")}
           </Text>
-          {deadlines.map((deadline) => {
+          {visibleDeadlines.map((deadline) => {
             const isResolved = deadline.missed && hasText(deadline.resolved_at);
             const isLate = Boolean(deadline.is_late) || (deadline.missed && !isResolved);
+            const alert = hasText(deadline.deadline_alert_id)
+              ? alertById.get(deadline.deadline_alert_id)
+              : undefined;
 
             return (
               <Box borderColor="border.muted" borderRadius="md" borderWidth="1px" key={deadline.id} p={3}>
                 <Flex alignItems="center" gap={2} justifyContent="space-between">
-                  <Stack gap={0.5}>
+                  <Stack flex={1} gap={0.5} minW={0}>
+                    {alert === undefined ? null : (
+                      <HStack gap={2} minW={0}>
+                        <DagLink dagId={alert.dag_id} fontSize="xs" />
+                        <AlertRoleBadge isProducer={alert.is_producer} />
+                      </HStack>
+                    )}
                     <HStack fontSize="xs" gap={1}>
-                      <Text color="fg.muted">{translate("assets:deadlines.nextEvaluation")}:</Text>
+                      <Text color="fg.muted">{translate("assets:deadlines.deadline")}:</Text>
                       <Time datetime={deadline.deadline_time} />
                     </HStack>
                     {isResolved && hasText(deadline.resolved_at) ? (
@@ -180,6 +261,7 @@ export const AssetDeadlines = () => {
                   </Stack>
                   <Badge
                     colorPalette={isResolved ? "green" : isLate ? "red" : "blue"}
+                    flexShrink={0}
                     size="sm"
                     variant="solid"
                   >
@@ -193,6 +275,19 @@ export const AssetDeadlines = () => {
               </Box>
             );
           })}
+          {hasMoreDeadlines ? (
+            <Button
+              alignSelf="flex-start"
+              onClick={() => setShowAllDeadlines((prev) => !prev)}
+              size="xs"
+              type="button"
+              variant="ghost"
+            >
+              {showAllDeadlines
+                ? translate("assets:deadlines.showLess")
+                : translate("assets:deadlines.showAll", { count: sortedDeadlines.length })}
+            </Button>
+          ) : null}
         </Stack>
       ) : null}
     </Box>

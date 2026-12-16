@@ -17,7 +17,9 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { render, screen } from "@testing-library/react";
+import { ChakraProvider, defaultSystem } from "@chakra-ui/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type * as ReactI18Next from "react-i18next";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,18 +27,68 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AssetService } from "openapi/requests";
 
 import { TimezoneProvider } from "src/context/timezone";
-import { BaseWrapper } from "src/utils/Wrapper";
 
 import { AssetDeadlines } from "./AssetDeadlines";
+
+type TranslateOptions = {
+  readonly count?: number;
+  readonly interval?: string;
+  readonly key?: string;
+};
+
+const TRANSLATE_KEY = "t";
+
+const translateMock = (key: string, options?: TranslateOptions): string => {
+  if (key === "assets:deadlines.deadline") {
+    return "Deadline";
+  }
+
+  if (key === "assets:deadlines.variableInterval") {
+    return `Variable ${options?.key ?? ""}`;
+  }
+
+  if (key === "assets:deadlines.intervalLabel") {
+    return `Interval: ${options?.interval ?? ""}`;
+  }
+
+  if (key === "assets:deadlines.showAll") {
+    return `Show all (${options?.count ?? ""})`;
+  }
+
+  return key;
+};
 
 vi.mock("react-i18next", async (importOriginal) => ({
   ...(await importOriginal<typeof ReactI18Next>()),
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
-    t: (key: string) => key,
+    [TRANSLATE_KEY]: translateMock,
   }),
 }));
+
+const renderAssetDeadlines = () => {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+      },
+    },
+  });
+
+  return render(
+    <ChakraProvider value={defaultSystem}>
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/assets/1/deadlines"]}>
+          <TimezoneProvider>
+            <Routes>
+              <Route element={<AssetDeadlines />} path="/assets/:assetId/deadlines" />
+            </Routes>
+          </TimezoneProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </ChakraProvider>,
+  );
+};
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -47,22 +99,21 @@ describe("AssetDeadlines", () => {
       deadlines: [],
     });
 
-    render(
-      <BaseWrapper>
-        <MemoryRouter initialEntries={["/assets/1/deadlines"]}>
-          <TimezoneProvider>
-            <Routes>
-              <Route element={<AssetDeadlines />} path="/assets/:assetId/deadlines" />
-            </Routes>
-          </TimezoneProvider>
-        </MemoryRouter>
-      </BaseWrapper>,
-    );
+    renderAssetDeadlines();
 
     expect(await screen.findByText("assets:deadlines.emptyState")).toBeInTheDocument();
   });
 
-  it("renders producer contract and consumer deadlines with pending, late, and resolved instances", async () => {
+  it("does not render empty state when the query fails", async () => {
+    vi.spyOn(AssetService, "getAssetDeadlines").mockRejectedValue(new Error("request failed"));
+
+    renderAssetDeadlines();
+
+    expect(await screen.findByTestId("error-alert")).toHaveTextContent("request failed");
+    expect(screen.queryByText("assets:deadlines.emptyState")).not.toBeInTheDocument();
+  });
+
+  it("renders producer contract and consumer deadlines with per-window badges, Deadline label, and VariableInterval formatting", async () => {
     vi.spyOn(AssetService, "getAssetDeadlines").mockResolvedValue({
       alerts: [
         {
@@ -79,32 +130,15 @@ describe("AssetDeadlines", () => {
           cron: null,
           dag_id: "orders_consumer",
           id: "alert-2",
-          interval: { hours: 6 },
+          interval: {
+            __classname__: "airflow.sdk.definitions.deadline.VariableInterval",
+            __data__: { key: "consumer_sla_seconds" },
+          },
           is_producer: false,
           name: null,
         },
       ],
       deadlines: [
-        {
-          created_at: "2026-11-13T00:00:00Z",
-          deadline_alert_id: "alert-1",
-          deadline_time: "2026-11-14T09:00:00Z",
-          id: "dl-1",
-          is_late: false,
-          missed: false,
-          partition_key: "2026-11-14",
-          resolved_at: null,
-        },
-        {
-          created_at: "2026-11-12T00:00:00Z",
-          deadline_alert_id: "alert-1",
-          deadline_time: "2026-11-13T09:00:00Z",
-          id: "dl-2",
-          is_late: true,
-          missed: true,
-          partition_key: "2026-11-13",
-          resolved_at: null,
-        },
         {
           created_at: "2026-11-11T00:00:00Z",
           deadline_alert_id: "alert-1",
@@ -115,33 +149,161 @@ describe("AssetDeadlines", () => {
           partition_key: "2026-11-12",
           resolved_at: "2026-11-12T09:20:00Z",
         },
+        {
+          created_at: "2026-11-12T00:00:00Z",
+          deadline_alert_id: "alert-2",
+          deadline_time: "2026-11-13T09:00:00Z",
+          id: "dl-2",
+          is_late: true,
+          missed: true,
+          partition_key: "2026-11-13",
+          resolved_at: null,
+        },
+        {
+          created_at: "2026-11-13T00:00:00Z",
+          deadline_alert_id: "alert-1",
+          deadline_time: "2026-11-14T09:00:00Z",
+          id: "dl-1",
+          is_late: false,
+          missed: false,
+          partition_key: "2026-11-14",
+          resolved_at: null,
+        },
       ],
     });
 
-    render(
-      <BaseWrapper>
-        <MemoryRouter initialEntries={["/assets/1/deadlines"]}>
-          <TimezoneProvider>
-            <Routes>
-              <Route element={<AssetDeadlines />} path="/assets/:assetId/deadlines" />
-            </Routes>
-          </TimezoneProvider>
-        </MemoryRouter>
-      </BaseWrapper>,
-    );
+    renderAssetDeadlines();
 
-    expect(await screen.findByRole("link", { name: "orders_producer" })).toHaveAttribute(
-      "href",
-      "/dags/orders_producer",
-    );
-    expect(screen.getByText("assets:deadlines.contractBadge")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "orders_consumer" })).toHaveAttribute(
-      "href",
-      "/dags/orders_consumer",
-    );
-    expect(screen.getByText("assets:deadlines.consumerBadge")).toBeInTheDocument();
+    const producerLinks = await screen.findAllByRole("link", { name: "orders_producer" });
+
+    // 1 alert row + 2 window rows referencing alert-1
+    expect(producerLinks).toHaveLength(3);
+    for (const link of producerLinks) {
+      expect(link).toHaveAttribute("href", "/dags/orders_producer");
+      expect(link).toHaveAttribute("title", "orders_producer");
+    }
+
+    const consumerLinks = screen.getAllByRole("link", { name: "orders_consumer" });
+
+    // 1 alert row + 1 window row referencing alert-2
+    expect(consumerLinks).toHaveLength(2);
+    for (const link of consumerLinks) {
+      expect(link).toHaveAttribute("href", "/dags/orders_consumer");
+      expect(link).toHaveAttribute("title", "orders_consumer");
+    }
+
+    expect(screen.getAllByText("assets:deadlines.contractBadge")).toHaveLength(3);
+    expect(screen.getAllByText("assets:deadlines.consumerBadge")).toHaveLength(2);
+    expect(screen.getByText("Interval: Variable consumer_sla_seconds")).toBeInTheDocument();
+    expect(screen.getAllByText("Deadline:")).toHaveLength(3);
+    expect(screen.queryByText(/nextEvaluation/u)).not.toBeInTheDocument();
     expect(screen.getByText("assets:deadlines.pending")).toBeInTheDocument();
     expect(screen.getByText("assets:deadlines.late")).toBeInTheDocument();
     expect(screen.getByText("assets:deadlines.resolved")).toBeInTheDocument();
+
+    // Windows are ordered newest-first (dl-1: 2026-11-14, dl-2: 2026-11-13, dl-3: 2026-11-12)
+    const deadlineTimes = screen
+      .getAllByText("Deadline:")
+      .map((label) => label.nextElementSibling?.querySelector("time")?.getAttribute("datetime"));
+
+    expect(deadlineTimes).toEqual(["2026-11-14T09:00:00Z", "2026-11-13T09:00:00Z", "2026-11-12T09:00:00Z"]);
+  });
+
+  it("sets title and truncation styles on long dag_id links while keeping badges non-shrinking", async () => {
+    const longDagId = "very_long_dag_identifier_for_truncation_testing_that_exceeds_width";
+
+    vi.spyOn(AssetService, "getAssetDeadlines").mockResolvedValue({
+      alerts: [
+        {
+          created_at: "2026-11-13T00:00:00Z",
+          cron: null,
+          dag_id: longDagId,
+          id: "alert-long",
+          interval: {
+            __classname__: "airflow.serialization.definitions.deadline.SerializedVariableInterval",
+            __data__: { key: "sla_window" },
+          },
+          is_producer: true,
+          name: null,
+        },
+      ],
+      deadlines: [
+        {
+          created_at: "2026-11-13T00:00:00Z",
+          deadline_alert_id: "alert-long",
+          deadline_time: "2026-11-14T09:00:00Z",
+          id: "dl-long",
+          is_late: false,
+          missed: false,
+          partition_key: null,
+          resolved_at: null,
+        },
+      ],
+    });
+
+    renderAssetDeadlines();
+
+    const links = await screen.findAllByRole("link", { name: longDagId });
+
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link).toHaveAttribute("title", longDagId);
+      expect(link).toHaveStyle({ textOverflow: "ellipsis", whiteSpace: "nowrap" });
+    }
+    expect(screen.getByText("Interval: Variable sla_window")).toBeInTheDocument();
+  });
+
+  it("sorts windows newest-first, caps initial rows at 25, and expands on Show all", async () => {
+    const deadlines = Array.from({ length: 27 }, (_, index) => {
+      const day = String(index + 1).padStart(2, "0");
+
+      return {
+        created_at: `2026-11-${day}T00:00:00Z`,
+        deadline_alert_id: "alert-1",
+        deadline_time: `2026-11-${day}T09:00:00Z`,
+        id: `dl-${day}`,
+        is_late: false,
+        missed: false,
+        partition_key: null,
+        resolved_at: null,
+      };
+    });
+
+    vi.spyOn(AssetService, "getAssetDeadlines").mockResolvedValue({
+      alerts: [
+        {
+          created_at: "2026-11-01T00:00:00Z",
+          cron: "0 9 * * *",
+          dag_id: "orders_producer",
+          id: "alert-1",
+          interval: null,
+          is_producer: true,
+          name: null,
+        },
+      ],
+      deadlines,
+    });
+
+    renderAssetDeadlines();
+
+    const initialTimes = (await screen.findAllByText("Deadline:")).map((label) =>
+      label.nextElementSibling?.querySelector("time"),
+    );
+
+    expect(initialTimes).toHaveLength(25);
+    expect(initialTimes[0]).toHaveAttribute("datetime", "2026-11-27T09:00:00Z");
+    expect(initialTimes[24]).toHaveAttribute("datetime", "2026-11-03T09:00:00Z");
+
+    const showAllButton = screen.getByRole("button", { name: "Show all (27)" });
+
+    fireEvent.click(showAllButton);
+
+    const expandedTimes = screen
+      .getAllByText("Deadline:")
+      .map((label) => label.nextElementSibling?.querySelector("time"));
+
+    expect(expandedTimes).toHaveLength(27);
+    expect(expandedTimes[26]).toHaveAttribute("datetime", "2026-11-01T09:00:00Z");
+    expect(screen.getByRole("button", { name: "assets:deadlines.showLess" })).toBeInTheDocument();
   });
 });
