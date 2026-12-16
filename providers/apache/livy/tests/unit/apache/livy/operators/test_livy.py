@@ -22,7 +22,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from airflow.models import Connection
+from airflow.models import Connection, TaskInstance
 from airflow.models.dag import DAG
 from airflow.providers.apache.livy.hooks.livy import BatchState, LivyHook
 from airflow.providers.apache.livy.operators.livy import (
@@ -721,7 +721,7 @@ class TestLivyOperatorResumable:
         operator.hook = self._make_hook()
         operator.hook.get_batch_state.return_value = BatchState.SUCCESS
         operator.get_job_status = lambda external_id, context: prior_status
-        ti = MagicMock()
+        ti = MagicMock(spec=TaskInstance)
 
         result = operator.execute(context={"task_state_store": FakeTaskStateStore(stored), "ti": ti})
 
@@ -758,6 +758,6 @@ class TestLivyOperatorResumable:
         hook.get_batch_state.return_value = BatchState.SUCCESS
         operator.hook = hook
 
-        operator.poll_until_complete(55, {"ti": MagicMock()})
+        operator.poll_until_complete(55, {"ti": MagicMock(spec=TaskInstance)})
 
         assert operator._batch_id == 55
