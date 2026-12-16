@@ -66,8 +66,10 @@ Changelog
   * A template is always rendered to text, also when the Dag renders templates natively, so a
     value such as ``{{ '0x1F' }}`` reaches the sandbox as ``0x1F``, not as ``31``.
   * An expression that evaluates to ``None``, such as the password of a connection that has
-    none, fails the task, also when it sits inside text. ``{{ value | default('') }}`` does not
-    replace ``None``; use ``{{ value or '' }}``.
+    none, fails the task, when it is a ``{{ }}`` of its own, also inside text such as
+    ``Bearer {{ value }}``. One combined with other values in a single ``{{ }}``, such as
+    ``{{ 'Bearer ' ~ value }}``, renders the text ``None`` and is not refused.
+    ``{{ value | default('') }}`` does not replace ``None``; use ``{{ value or '' }}``.
   * A ``SandboxToolset`` whose ``env`` has a template, or whose ``spec`` is a function, is
     refused when the Dag loads if it is not in ``toolsets`` or in a top-level ``Toolset``
     capability, such as inside a wrapper capability: it is not rendered there. A literal
