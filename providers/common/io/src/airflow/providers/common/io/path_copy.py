@@ -206,7 +206,8 @@ def resolve_filesystems(
     shared store. When both paths are in the same store and have equal options, one
     filesystem serves both sides, so the filesystem's own copy is still used.
 
-    :raises TypeError: if options are not a mapping.
+    :raises TypeError: if options are not a mapping, or if the filesystem refuses one of
+        them; the message names the side, the options and the scheme.
     :raises AttributeError: from ``get_fs`` if the provider's filesystem does not accept
         storage options (an old provider version).
     """
@@ -217,9 +218,7 @@ def resolve_filesystems(
         if options is not None and not isinstance(options, Mapping):
             raise TypeError(f"{name} must be a mapping, got {type(options).__name__}")
     source_fs = (
-        _get_fs(src.protocol or "file", _conn_id_of(src), source_storage_options)
-        if source_storage_options
-        else None
+        _build_fs("source_storage_options", src, source_storage_options) if source_storage_options else None
     )
     if (
         destination_storage_options
@@ -228,11 +227,23 @@ def resolve_filesystems(
     ):
         return source_fs, source_fs
     destination_fs = (
-        _get_fs(dst.protocol or "file", _conn_id_of(dst), destination_storage_options)
+        _build_fs("destination_storage_options", dst, destination_storage_options)
         if destination_storage_options
         else None
     )
     return source_fs, destination_fs
+
+
+def _build_fs(name: str, path: ObjectStoragePath, options: Mapping[str, Any]) -> AbstractFileSystem:
+    scheme = path.protocol or "file"
+    try:
+        return _get_fs(scheme, _conn_id_of(path), options)
+    except TypeError as err:
+        # The filesystem's own message names the key but not where it came from.
+        raise TypeError(
+            f"{name} {sorted(options)} were refused by the {scheme!r} filesystem: {err}. "
+            f"Check which options the provider that registers {scheme!r} accepts for storage_options."
+        ) from err
 
 
 def list_prefix(src: ObjectStoragePath, *, fs: AbstractFileSystem | None = None) -> list[dict[str, Any]]:

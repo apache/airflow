@@ -398,6 +398,20 @@ class TestStorageOptions:
             with pytest.raises(AttributeError, match="does not support storage options"):
                 copy_prefix(memory_root / "a", memory_root / "b", source_storage_options={"k": 1})
 
+    def test_refused_option_names_side_option_and_scheme(self, memory_root):
+        error = TypeError("Got unexpected keyword argument 's3_additional_kwargs'")
+        with mock.patch.object(path_copy, "_get_fs", autospec=True, side_effect=error):
+            with pytest.raises(TypeError) as excinfo:
+                copy_prefix(
+                    memory_root / "a",
+                    memory_root / "b",
+                    destination_storage_options={"s3_additional_kwargs": {}},
+                )
+        message = str(excinfo.value)
+        assert "destination_storage_options ['s3_additional_kwargs']" in message
+        assert "'memory' filesystem" in message
+        assert excinfo.value.__cause__ is error
+
 
 PAYLOAD = b"0123456789abcdef" * 64
 
