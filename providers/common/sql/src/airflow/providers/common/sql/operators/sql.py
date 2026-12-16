@@ -762,8 +762,11 @@ class SQLColumnCheckOperator(BaseSQLOperator):
         return checks_sql
 
     def _get_match(self, check_values, record, tolerance=None) -> bool:
-        if record is None and self.accept_none:
-            record = 0
+        if record is None:
+            if self.accept_none:
+                record = 0
+            else:
+                return False
         match_boolean = True
 
         # abs() so the tolerance margin widens the bound outward for negative expected values too.

@@ -1746,9 +1746,20 @@ class TestSQLColumnCheckOperatorBuildCheckResults:
         op = self._make_operator({"col": {"min": {"geq_to": 1}}})
         assert op._get_match(check_values, record) == expected
 
-    def test_get_match_equal_to_fails_cleanly_on_none_record(self):
+    @pytest.mark.parametrize(
+        ("check_values", "tolerance"),
+        [
+            ({"geq_to": 0}, None),
+            ({"greater_than": 0}, None),
+            ({"leq_to": 0}, None),
+            ({"less_than": 0}, None),
+            ({"equal_to": 0}, None),
+            ({"equal_to": 0}, 0.1),
+        ],
+    )
+    def test_get_match_fails_cleanly_on_none_record(self, check_values, tolerance):
         op = self._make_operator({"col": {"null_check": {"equal_to": 0}}}, accept_none=False)
-        assert op._get_match({"equal_to": 0}, None) is False
+        assert op._get_match(check_values, None, tolerance) is False
 
     def test_multiple_checks_correct_names_and_order(self):
         op = self._make_operator(
