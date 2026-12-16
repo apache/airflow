@@ -11367,11 +11367,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: Return only the triggers of watchers on assets this Dag is
-            scheduled on, directly or by an asset name or URI reference.
+          description: Return only the triggers of unpaused watchers on assets this
+            Dag is scheduled on, directly or by an asset name or URI reference.
           title: Scheduled Dag Id
-        description: Return only the triggers of watchers on assets this Dag is scheduled
-          on, directly or by an asset name or URI reference.
+        description: Return only the triggers of unpaused watchers on assets this
+          Dag is scheduled on, directly or by an asset name or URI reference.
       - name: teams
         in: query
         required: false

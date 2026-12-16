@@ -145,11 +145,12 @@ class _TriggerScheduledDagIdFilter(BaseParam[str]):
     def to_orm(self, select: Select) -> Select:
         if self.value is None:
             return select
+        # A paused watcher sends the Dag nothing, even when its trigger runs, and fails, for another watcher.
         return select.where(
             or_(
                 Trigger.id.in_(
                     sql_select(AssetWatcherModel.trigger_id).where(
-                        AssetWatcherModel.asset_id.in_(self.asset_ids)
+                        AssetWatcherModel.asset_id.in_(self.asset_ids), ~AssetWatcherModel.is_paused
                     )
                 ),
                 and_(
@@ -167,8 +168,8 @@ class _TriggerScheduledDagIdFilter(BaseParam[str]):
         session: SessionDep,
         scheduled_dag_id: str | None = Query(
             default=None,
-            description="Return only the triggers of watchers on assets this Dag is scheduled on, directly or "
-            "by an asset name or URI reference.",
+            description="Return only the triggers of unpaused watchers on assets this Dag is scheduled on, "
+            "directly or by an asset name or URI reference.",
         ),
     ) -> _TriggerScheduledDagIdFilter:
         asset_ids: set[int] = set()

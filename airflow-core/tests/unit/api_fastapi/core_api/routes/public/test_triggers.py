@@ -25,7 +25,7 @@ import pytest
 import requests
 import time_machine
 from itsdangerous import URLSafeSerializer
-from sqlalchemy import delete, event
+from sqlalchemy import delete, event, update
 from sqlalchemy.engine import Engine
 
 from airflow._shared.timezones import timezone
@@ -622,6 +622,23 @@ class TestGetTriggers:
 
         assert [t["id"] for t in body["triggers"]] == expected
         assert body["total_entries"] == len(expected)
+
+    @pytest.mark.parametrize(("paused", "found"), [(True, False), (False, True)], ids=["paused", "active"])
+    def test_filter_by_a_scheduled_dag_leaves_out_its_paused_watchers(
+        self, test_client, session, triggers, paused, found
+    ):
+        # dag_queued's own watcher shares the failing trigger, which keeps failing for the other watcher.
+        asset = _watcher(session, "paused", triggers["failing"])
+        session.execute(
+            update(AssetWatcherModel).where(AssetWatcherModel.asset_id == asset.id).values(is_paused=paused)
+        )
+        _schedule(session, "dag_queued", asset, "direct")
+        session.commit()
+        params = {"kind": "asset_watcher", "status": "failing", "scheduled_dag_id": "dag_queued"}
+
+        body = test_client.get("/triggers", params=params).json()
+
+        assert [t["id"] for t in body["triggers"]] == ([triggers["failing"].id] if found else [])
 
     @pytest.mark.parametrize(
         ("readable", "expected", "never_sent"),

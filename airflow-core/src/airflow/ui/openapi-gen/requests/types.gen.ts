@@ -6016,7 +6016,7 @@ export type GetTriggersData = {
      */
     orderBy?: Array<(string)>;
     /**
-     * Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference.
+     * Return only the triggers of unpaused watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference.
      */
     scheduledDagId?: string | null;
     /**
