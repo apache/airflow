@@ -281,8 +281,9 @@ _AUDIT = "`breeze ci audit` checks the rest of your local and fork setup."
 # a gated pull request to another base.
 _PROJECT_CI_REASONS = {
     True: "This pull request changes CI files, the files that decide which CI jobs run and where: "
-    "`.github/`, the breeze sources, the breeze installation and `scripts/ci/prek/`. A run in your fork "
-    "would use those changed files, so its result cannot verify them.",
+    "the workflows and actions under `.github/`, the fork CI gate configuration, the breeze sources, "
+    "the breeze installation and `scripts/ci/prek/`. A run in your fork would use those changed files, "
+    "so its result cannot verify them.",
     False: "Another pull request to a different base branch has the same head commit, and the commit can "
     "hold only one fork CI result, so fork CI cannot verify either of them.",
 }
