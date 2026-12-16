@@ -240,7 +240,7 @@ towncrier builds from the [newsfragments](#newsfragments) in
 `ts-sdk/newsfragments/`:
 
 ```bash
-uv run --project devel-common towncrier build --draft --version <VERSION> \
+uv run --project devel-common --extra devscripts towncrier build --draft --version <VERSION> \
   --date <YYYY-MM-DD> --dir ts-sdk --config ts-sdk/newsfragments/config.toml
 ```
 
