@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, Any
 import pyarrow as pa
 import requests
 from pyiceberg.catalog import load_catalog
-from pyiceberg.exceptions import CommitFailedException
 
 from airflow.providers.common.compat.sdk import BaseHook
 
@@ -38,7 +37,8 @@ class IcebergHook(BaseHook):
     Hook for Apache Iceberg REST catalogs.
 
     Provides catalog-level operations (list namespaces, list tables, load schemas)
-    using pyiceberg, plus OAuth2 token generation for external query engines.
+    using pyiceberg, :meth:`append` for writing small in-memory batches of rows to a table,
+    plus OAuth2 token generation for external query engines.
 
     :param iceberg_conn_id: The :ref:`Iceberg connection id<howto/connection:iceberg>`
         which refers to the information to connect to the Iceberg catalog.
@@ -172,46 +172,83 @@ class IcebergHook(BaseHook):
         table_name: str,
         records: list[dict[str, Any]] | pa.Table,
         *,
-        retries: int = 8,
+        drop_unknown_columns: bool = False,
     ) -> None:
         """
         Append rows to an Iceberg table.
 
-        ``records`` may be a list of dicts or a ``pyarrow.Table``. Dict keys that
-        are not in the table schema are dropped (same behaviour as
-        ``pa.Table.from_pylist(..., schema=table.schema().as_arrow())``).
-        Do not pass a ``RecordBatchReader``: it is consumed on the first attempt,
-        so a retry after ``CommitFailedException`` would append no rows.
+        Meant for small, in-memory batches: the rows are held in memory and written
+        as new data files in a single commit. For large volumes use an engine such
+        as Spark or Trino.
 
-        On ``CommitFailedException`` the table is reloaded from the catalog and
-        the write is retried up to ``retries`` times. That covers a stale table
-        handle held across another writer's commit (pyiceberg's in-transaction
-        retry does not help that case, and is off when the table property
-        ``commit.retry.num-retries`` is ``0``).
+        ``records`` may be a list of dicts or a ``pyarrow.Table``. Both are aligned to the
+        table schema by column name: column order does not matter and optional columns
+        that are left out are written as null. A required column that is missing or
+        contains nulls raises ``ValueError``, on every supported pyiceberg and
+        pyarrow version. Keys (or columns) that are not in the table schema also raise
+        ``ValueError`` unless ``drop_unknown_columns`` is set, in which case they are
+        dropped and logged. Do not pass a ``RecordBatchReader``.
+
+        The hook does not retry. Commit conflicts are retried by pyiceberg according to the
+        table properties ``commit.retry.*`` (pyiceberg 0.12 and later); when they are still
+        not resolved, ``CommitFailedException`` is raised so the task's own ``retries``
+        apply. The data files of a failed commit are not removed and have to be cleaned up
+        with orphan-file removal.
 
         :param table_name: Fully-qualified table name (``namespace.table``).
         :param records: Rows to append.
-        :param retries: Total attempts including the first (must be >= 1).
+        :param drop_unknown_columns: Drop keys or columns that are not in the table schema
+            instead of raising.
+        :raises ValueError: On unknown columns (unless dropped) or missing required values.
+        :raises pyiceberg.exceptions.CommitFailedException: If the commit conflicts with
+            another writer after pyiceberg's own retries.
         """
-        if retries < 1:
-            raise ValueError("retries must be at least 1")
+        table = self.load_table(table_name)
+        arrow_schema = table.schema().as_arrow()
+        table.append(self._align_to_schema(table_name, records, arrow_schema, drop_unknown_columns))
 
-        last_error: CommitFailedException | None = None
-        for _ in range(retries):
-            table = self.load_table(table_name)
-            arrow_schema = table.schema().as_arrow()
-            if isinstance(records, pa.Table):
-                arrow = records.select(
-                    [name for name in records.column_names if name in arrow_schema.names]
-                ).cast(arrow_schema)
-            else:
-                arrow = pa.Table.from_pylist(records, schema=arrow_schema)
-            try:
-                table.append(arrow)
-                return
-            except CommitFailedException as error:
-                last_error = error
-        raise RuntimeError(f"append to {table_name} failed after {retries} attempts") from last_error
+    def _align_to_schema(
+        self,
+        table_name: str,
+        records: list[dict[str, Any]] | pa.Table,
+        arrow_schema: pa.Schema,
+        drop_unknown_columns: bool,
+    ) -> pa.Table:
+        if isinstance(records, pa.Table):
+            provided = set(records.column_names)
+        else:
+            provided = {key for row in records for key in row}
+        unknown = sorted(provided - set(arrow_schema.names))
+        if unknown:
+            if not drop_unknown_columns:
+                raise ValueError(
+                    f"Columns not in the schema of {table_name}: {unknown}. "
+                    "Fix the names or pass drop_unknown_columns=True."
+                )
+            self.log.warning("Dropping columns not in the schema of %s: %s", table_name, unknown)
+
+        if isinstance(records, pa.Table):
+            source = records
+        else:
+            nullable = pa.schema([field.with_nullable(True) for field in arrow_schema])
+            source = pa.Table.from_pylist(records, schema=nullable)
+
+        invalid = [
+            field.name
+            for field in arrow_schema
+            if not field.nullable
+            and (field.name not in source.column_names or source.column(field.name).null_count)
+        ]
+        if invalid:
+            raise ValueError(f"Required columns of {table_name} are missing or contain nulls: {invalid}")
+
+        columns = [
+            source.column(field.name).cast(field.type)
+            if field.name in source.column_names
+            else pa.nulls(source.num_rows, field.type)
+            for field in arrow_schema
+        ]
+        return pa.Table.from_arrays(columns, schema=arrow_schema)
 
     # ---- Schema introspection ----
 

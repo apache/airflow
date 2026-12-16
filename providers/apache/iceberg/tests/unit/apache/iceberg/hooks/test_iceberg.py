@@ -70,6 +70,15 @@ def _make_mock_table():
     return MagicMock(spec=Table)
 
 
+def _make_mock_schema(arrow_schema):
+    """Create a mock Iceberg schema with spec matching the real Schema interface."""
+    from pyiceberg.schema import Schema
+
+    mock_schema = MagicMock(spec=Schema)
+    mock_schema.as_arrow.return_value = arrow_schema
+    return mock_schema
+
+
 def _make_hook_with_mock_catalog(mock_catalog):
     """Create a hook with a pre-populated cached_property for catalog."""
     hook = IcebergHook()
@@ -474,42 +483,118 @@ class TestIcebergHookCatalog:
 class TestIcebergHookAppend:
     """Unit tests for IcebergHook.append (mocked catalog)."""
 
-    def test_append_dicts_aligns_schema_and_writes(self):
-        """list[dict] rows drop unknown keys and are written as a pyarrow Table."""
-        mock_schema = MagicMock()
-        mock_schema.as_arrow.return_value = pa.schema([("id", pa.int64()), ("name", pa.string())])
+    ARROW_SCHEMA = pa.schema(
+        [pa.field("id", pa.int64(), nullable=False), pa.field("name", pa.string(), nullable=True)]
+    )
 
+    def _hook(self, arrow_schema=None):
         mock_table = _make_mock_table()
-        mock_table.schema.return_value = mock_schema
-
+        mock_table.schema.return_value = _make_mock_schema(arrow_schema or self.ARROW_SCHEMA)
         mock_cat = _make_mock_catalog()
         mock_cat.load_table.return_value = mock_table
-        hook = _make_hook_with_mock_catalog(mock_cat)
+        return _make_hook_with_mock_catalog(mock_cat), mock_cat, mock_table
 
-        hook.append("demo.events", [{"id": 1, "name": "alpha", "note": "dropped"}])
+    def test_append_dicts_writes_aligned_table(self):
+        """list[dict] rows are written as a pyarrow Table in schema order."""
+        hook, mock_cat, mock_table = self._hook()
+
+        hook.append("demo.events", [{"name": "alpha", "id": 1}])
 
         mock_cat.load_table.assert_called_once_with("demo.events")
         written = mock_table.append.call_args[0][0]
         assert isinstance(written, pa.Table)
-        assert written.column_names == ["id", "name"]
+        assert written.schema.equals(self.ARROW_SCHEMA)
         assert written.to_pylist() == [{"id": 1, "name": "alpha"}]
 
-    def test_append_pa_table(self):
-        """pa.Table input drops unknown columns before append."""
-        mock_schema = MagicMock()
-        mock_schema.as_arrow.return_value = pa.schema([("id", pa.int64()), ("name", pa.string())])
-        mock_table = _make_mock_table()
-        mock_table.schema.return_value = mock_schema
-        mock_cat = _make_mock_catalog()
-        mock_cat.load_table.return_value = mock_table
-        hook = _make_hook_with_mock_catalog(mock_cat)
+    def test_append_pa_table_reordered_columns(self):
+        """pa.Table columns are matched by name, not position."""
+        hook, _, mock_table = self._hook()
 
-        src = pa.table({"id": [1], "name": ["a"], "extra": ["x"]})
-        hook.append("demo.events", src)
+        hook.append("demo.events", pa.table({"name": ["a"], "id": [1]}))
+
+        written = mock_table.append.call_args[0][0]
+        assert written.schema.equals(self.ARROW_SCHEMA)
+        assert written.to_pylist() == [{"id": 1, "name": "a"}]
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1}], id="list-of-dicts"),
+            pytest.param(pa.table({"id": [1]}), id="pa-table"),
+        ],
+    )
+    def test_append_missing_optional_column_is_null(self, records):
+        """An optional column that is left out is written as null for both input types."""
+        hook, _, mock_table = self._hook()
+
+        hook.append("demo.events", records)
+
+        written = mock_table.append.call_args[0][0]
+        assert written.schema.equals(self.ARROW_SCHEMA)
+        assert written.to_pylist() == [{"id": 1, "name": None}]
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1, "nme": "typo"}], id="list-of-dicts"),
+            pytest.param(pa.table({"id": [1], "nme": ["typo"]}), id="pa-table"),
+        ],
+    )
+    def test_append_unknown_columns_raise_by_default(self, records):
+        """Unknown keys or columns raise instead of being silently dropped."""
+        hook, _, mock_table = self._hook()
+
+        with pytest.raises(ValueError, match=r"not in the schema of demo\.events: \['nme'\]"):
+            hook.append("demo.events", records)
+
+        mock_table.append.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1, "name": "a", "note": "x"}, {"id": 2, "other": 1}], id="list-of-dicts"),
+            pytest.param(
+                pa.table({"id": [1, 2], "name": ["a", "b"], "note": ["x", "y"], "other": [1, 2]}),
+                id="pa-table",
+            ),
+        ],
+    )
+    def test_append_drop_unknown_columns_logs_and_writes(self, records, caplog):
+        """drop_unknown_columns=True drops unknown keys and logs their names."""
+        hook, _, mock_table = self._hook()
+
+        with caplog.at_level("WARNING"):
+            hook.append("demo.events", records, drop_unknown_columns=True)
 
         written = mock_table.append.call_args[0][0]
         assert written.column_names == ["id", "name"]
-        assert written.to_pylist() == [{"id": 1, "name": "a"}]
+        assert "['note', 'other']" in caplog.text
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"name": "c"}], id="dict-key-absent"),
+            pytest.param([{"id": None, "name": "c"}], id="dict-none"),
+            pytest.param(pa.table({"name": ["c"]}), id="pa-table-column-absent"),
+            pytest.param(pa.table({"id": [1, None], "name": ["a", "b"]}), id="pa-table-nulls"),
+        ],
+    )
+    def test_append_missing_required_value_raises(self, records):
+        """A required column that is missing or null raises before anything is written."""
+        hook, _, mock_table = self._hook()
+
+        with pytest.raises(ValueError, match=r"Required columns of demo\.events .*\['id'\]"):
+            hook.append("demo.events", records)
+
+        mock_table.append.assert_not_called()
+
+    def test_append_casts_compatible_types(self):
+        """Columns are cast to the table's Arrow types."""
+        hook, _, mock_table = self._hook()
+
+        hook.append("demo.events", pa.table({"id": pa.array([1], pa.int32()), "name": ["a"]}))
+
+        assert mock_table.append.call_args[0][0].schema.equals(self.ARROW_SCHEMA)
 
     def test_append_rejects_unqualified_name(self):
         """append raises ValueError for names without a namespace."""
@@ -517,46 +602,96 @@ class TestIcebergHookAppend:
         with pytest.raises(ValueError, match="namespace.table"):
             hook.append("bare", [{"id": 1}])
 
-    def test_append_retries_after_commit_failed(self):
-        """CommitFailedException reloads the table and retries the write."""
-        mock_schema = MagicMock()
-        mock_schema.as_arrow.return_value = pa.schema([("id", pa.int64())])
-
-        failing = _make_mock_table()
-        failing.schema.return_value = mock_schema
-        failing.append.side_effect = CommitFailedException("conflict")
-
-        succeeding = _make_mock_table()
-        succeeding.schema.return_value = mock_schema
-
-        mock_cat = _make_mock_catalog()
-        mock_cat.load_table.side_effect = [failing, succeeding]
-        hook = _make_hook_with_mock_catalog(mock_cat)
-
-        hook.append("demo.events", [{"id": 1}], retries=3)
-
-        assert mock_cat.load_table.call_count == 2
-        succeeding.append.assert_called_once()
-
-    def test_append_exhausts_retries(self):
-        """Repeated CommitFailedException raises after the retry budget."""
-        mock_schema = MagicMock()
-        mock_schema.as_arrow.return_value = pa.schema([("id", pa.int64())])
-        mock_table = _make_mock_table()
-        mock_table.schema.return_value = mock_schema
+    def test_append_commit_failed_is_not_wrapped_or_retried(self):
+        """CommitFailedException propagates as is; the hook does not reload or retry."""
+        hook, mock_cat, mock_table = self._hook()
         mock_table.append.side_effect = CommitFailedException("conflict")
-        mock_cat = _make_mock_catalog()
-        mock_cat.load_table.return_value = mock_table
-        hook = _make_hook_with_mock_catalog(mock_cat)
 
-        with pytest.raises(RuntimeError, match="failed after 2 attempts"):
-            hook.append("demo.events", [{"id": 1}], retries=2)
+        with pytest.raises(CommitFailedException, match="conflict"):
+            hook.append("demo.events", [{"id": 1}])
 
-    def test_append_rejects_retries_below_one(self):
-        """retries must be at least 1."""
-        hook = _make_hook_with_mock_catalog(_make_mock_catalog())
-        with pytest.raises(ValueError, match="retries must be at least 1"):
-            hook.append("demo.events", [{"id": 1}], retries=0)
+        mock_cat.load_table.assert_called_once_with("demo.events")
+        mock_table.append.assert_called_once()
+
+
+class TestIcebergHookAppendRealCatalog:
+    """Run append against a SQLite-backed SqlCatalog with a local warehouse."""
+
+    @pytest.fixture
+    def hook_and_catalog(self, tmp_path):
+        from pyiceberg.catalog.sql import SqlCatalog
+        from pyiceberg.schema import Schema
+        from pyiceberg.types import LongType, NestedField, StringType
+
+        catalog = SqlCatalog(
+            "test", uri=f"sqlite:///{tmp_path}/catalog.db", warehouse=f"file://{tmp_path}/warehouse"
+        )
+        catalog.create_namespace("demo")
+        catalog.create_table(
+            "demo.events",
+            Schema(
+                NestedField(1, "id", LongType(), required=True),
+                NestedField(2, "name", StringType(), required=False),
+            ),
+        )
+        return _make_hook_with_mock_catalog(catalog), catalog
+
+    def _rows(self, catalog):
+        return sorted(catalog.load_table("demo.events").scan().to_arrow().to_pylist(), key=lambda r: r["id"])
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"name": "a", "id": 1}], id="dict-reordered"),
+            pytest.param(pa.table({"name": ["a"], "id": [1]}), id="pa-table-reordered"),
+        ],
+    )
+    def test_reordered_columns(self, hook_and_catalog, records):
+        hook, catalog = hook_and_catalog
+        hook.append("demo.events", records)
+        assert self._rows(catalog) == [{"id": 1, "name": "a"}]
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1}], id="dict"),
+            pytest.param(pa.table({"id": [1]}), id="pa-table"),
+        ],
+    )
+    def test_missing_optional_column(self, hook_and_catalog, records):
+        hook, catalog = hook_and_catalog
+        hook.append("demo.events", records)
+        assert self._rows(catalog) == [{"id": 1, "name": None}]
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"name": "c"}], id="dict"),
+            pytest.param(pa.table({"name": ["c"]}), id="pa-table"),
+        ],
+    )
+    def test_missing_required_column_writes_nothing(self, hook_and_catalog, records):
+        hook, catalog = hook_and_catalog
+        with pytest.raises(ValueError, match="Required columns"):
+            hook.append("demo.events", records)
+        assert self._rows(catalog) == []
+
+    def test_unknown_key_raises_and_can_be_dropped(self, hook_and_catalog):
+        hook, catalog = hook_and_catalog
+        with pytest.raises(ValueError, match="nme"):
+            hook.append("demo.events", [{"id": 2, "nme": "b"}])
+        assert self._rows(catalog) == []
+
+        hook.append("demo.events", [{"id": 2, "nme": "b"}], drop_unknown_columns=True)
+        assert self._rows(catalog) == [{"id": 2, "name": None}]
+
+    def test_commit_conflict_raises_commit_failed_exception(self, hook_and_catalog):
+        from pyiceberg.table import Table
+
+        hook, _ = hook_and_catalog
+        with patch.object(Table, "_do_commit", autospec=True, side_effect=CommitFailedException("conflict")):
+            with pytest.raises(CommitFailedException):
+                hook.append("demo.events", [{"id": 1, "name": "a"}])
 
 
 class TestPyicebergAPICompatibility:

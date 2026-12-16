@@ -34,6 +34,7 @@
     :caption: Guides
 
     Connection types <connections>
+    Appending rows <appending-rows>
 
 .. toctree::
     :hidden:
