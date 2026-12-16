@@ -1,0 +1,1 @@
+Add Task Spreading (AIP-104): ``.spread(across=N).iterate(...)`` runs an iterated task as ``N`` mapped task instances, each iterating over its round-robin share of the input. ``across`` may also be the output of an upstream task, so the number of task instances is decided at run time.
