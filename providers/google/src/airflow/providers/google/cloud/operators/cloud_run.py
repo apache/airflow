@@ -34,7 +34,11 @@ from airflow.providers.google.cloud.links.cloud_run import (
     CloudRunJobLoggingLink,
 )
 from airflow.providers.google.cloud.operators.cloud_base import GoogleCloudBaseOperator
-from airflow.providers.google.cloud.triggers.cloud_run import CloudRunJobFinishedTrigger, RunJobStatus
+from airflow.providers.google.cloud.triggers.cloud_run import (
+    CANCEL_EXECUTION_TIMEOUT_SECONDS,
+    CloudRunJobFinishedTrigger,
+    RunJobStatus,
+)
 
 if TYPE_CHECKING:
     from google.api_core import operation
@@ -400,6 +404,8 @@ class CloudRunExecuteJobOperator(GoogleCloudBaseOperator):
 
         if not self.deferrable:
             result: Execution = self._wait_for_operation(self.operation)
+            # The execution has finished, so on_kill() has nothing to cancel
+            self.operation = None
             if self.verbose and result.name:
                 if self._has_execution_failed(result):
                     time.sleep(FAILED_EXECUTION_LOG_FETCH_DELAY_SECONDS)
@@ -469,8 +475,9 @@ class CloudRunExecuteJobOperator(GoogleCloudBaseOperator):
                 execution_name=execution_name,
                 region=self.region,
                 use_regional_endpoint=self.use_regional_endpoint,
+                timeout=CANCEL_EXECUTION_TIMEOUT_SECONDS,
             )
-        except GoogleAPICallError:
+        except Exception:
             self.log.exception("Failed to cancel the Cloud Run job execution. It may still be running.")
 
     @cached_property

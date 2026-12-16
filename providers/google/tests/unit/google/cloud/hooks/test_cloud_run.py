@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 import os
 from unittest import mock
 from unittest.mock import AsyncMock
@@ -29,6 +30,8 @@ from google.cloud.run_v2 import (
     CreateServiceRequest,
     DeleteJobRequest,
     DeleteServiceRequest,
+    ExecutionsAsyncClient,
+    ExecutionsClient,
     GetJobRequest,
     GetServiceRequest,
     Job,
@@ -57,6 +60,7 @@ JOB_NAME = "job1"
 SERVICE_NAME = "service1"
 OPERATION_NAME = "operationname"
 EXECUTION_NAME = f"projects/{PROJECT_ID}/locations/{REGION}/jobs/{JOB_NAME}/executions/{JOB_NAME}-abc12"
+CANCEL_TIMEOUT = 5
 USE_REGIONAL_ENDPOINT = True
 BASE_STRING = "airflow.providers.google.common.hooks.base_google.{}"
 
@@ -354,7 +358,9 @@ class TestCloudRunHook:
     @mock.patch("airflow.providers.google.cloud.hooks.cloud_run.ExecutionsClient", autospec=True)
     def test_get_executions_client(self, mock_executions_client_cls, transport):
         hook = CloudRunHook(transport=transport)
-        hook.get_credentials = mock.MagicMock(return_value=mock.sentinel.credentials)
+        hook.get_credentials = mock.create_autospec(
+            hook.get_credentials, return_value=mock.sentinel.credentials
+        )
 
         with mock.patch.dict(os.environ, {}, clear=True):
             client = hook.get_executions_client(location=REGION, use_regional_endpoint=USE_REGIONAL_ENDPOINT)
@@ -368,14 +374,19 @@ class TestCloudRunHook:
     @mock.patch.object(CloudRunHook, "get_executions_client", autospec=True)
     def test_cancel_execution(self, mock_get_executions_client, cloud_run_hook):
         result = cloud_run_hook.cancel_execution(
-            execution_name=EXECUTION_NAME, region=REGION, use_regional_endpoint=USE_REGIONAL_ENDPOINT
+            execution_name=EXECUTION_NAME,
+            region=REGION,
+            use_regional_endpoint=USE_REGIONAL_ENDPOINT,
+            timeout=CANCEL_TIMEOUT,
         )
 
         mock_get_executions_client.assert_called_once_with(
             cloud_run_hook, location=REGION, use_regional_endpoint=USE_REGIONAL_ENDPOINT
         )
         client = mock_get_executions_client.return_value
-        client.cancel_execution.assert_called_once_with(request=CancelExecutionRequest(name=EXECUTION_NAME))
+        client.cancel_execution.assert_called_once_with(
+            request=CancelExecutionRequest(name=EXECUTION_NAME), timeout=CANCEL_TIMEOUT
+        )
         assert result is client.cancel_execution.return_value
         result.result.assert_not_called()
 
@@ -452,6 +463,66 @@ class TestCloudRunAsyncHook:
             timeout=120,
         )
         assert result == expected_operation
+
+    # The gRPC transport cancels with the async client and closes the client afterwards.
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("transport", [None, "grpc"])
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_run.ExecutionsAsyncClient", autospec=True)
+    async def test_cancel_execution_grpc(self, mock_async_client_cls, transport):
+        hook = CloudRunAsyncHook(transport=transport)
+        mock_sync_hook = mock.MagicMock(spec=CloudRunHook)
+        mock_sync_hook.get_credentials.return_value = mock.sentinel.credentials
+        hook.get_sync_hook = mock.create_autospec(hook.get_sync_hook, return_value=mock_sync_hook)
+        client = mock.create_autospec(ExecutionsAsyncClient, instance=True)
+        mock_async_client_cls.return_value.__aenter__.return_value = client
+
+        await hook.cancel_execution(
+            execution_name=EXECUTION_NAME,
+            region=REGION,
+            use_regional_endpoint=USE_REGIONAL_ENDPOINT,
+            timeout=CANCEL_TIMEOUT,
+        )
+
+        client_kwargs = mock_async_client_cls.call_args.kwargs
+        assert client_kwargs["credentials"] is mock.sentinel.credentials
+        assert "transport" not in client_kwargs
+        mock_sync_hook._get_api_endpoint.assert_called_once_with(
+            location=REGION, use_regional_endpoint=USE_REGIONAL_ENDPOINT
+        )
+        client.cancel_execution.assert_awaited_once_with(
+            request=CancelExecutionRequest(name=EXECUTION_NAME), timeout=CANCEL_TIMEOUT
+        )
+        mock_async_client_cls.return_value.__aexit__.assert_awaited_once()
+
+    # The REST transport cancels with the sync client in a thread and closes the client afterwards.
+    @pytest.mark.asyncio
+    @mock.patch("asyncio.to_thread", autospec=True, side_effect=asyncio.to_thread)
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_run.ExecutionsAsyncClient", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.hooks.cloud_run.ExecutionsClient", autospec=True)
+    async def test_cancel_execution_rest(self, mock_client_cls, mock_async_client_cls, mock_to_thread):
+        hook = CloudRunAsyncHook(transport="rest")
+        mock_sync_hook = mock.MagicMock(spec=CloudRunHook)
+        mock_sync_hook.get_credentials.return_value = mock.sentinel.credentials
+        hook.get_sync_hook = mock.create_autospec(hook.get_sync_hook, return_value=mock_sync_hook)
+        client = mock.create_autospec(ExecutionsClient, instance=True)
+        mock_client_cls.return_value.__enter__.return_value = client
+
+        await hook.cancel_execution(
+            execution_name=EXECUTION_NAME,
+            region=REGION,
+            use_regional_endpoint=USE_REGIONAL_ENDPOINT,
+            timeout=CANCEL_TIMEOUT,
+        )
+
+        mock_to_thread.assert_awaited_once()
+        mock_async_client_cls.assert_not_called()
+        client_kwargs = mock_client_cls.call_args.kwargs
+        assert client_kwargs["transport"] == "rest"
+        assert client_kwargs["credentials"] is mock.sentinel.credentials
+        client.cancel_execution.assert_called_once_with(
+            request=CancelExecutionRequest(name=EXECUTION_NAME), timeout=CANCEL_TIMEOUT
+        )
+        mock_client_cls.return_value.__exit__.assert_called_once()
 
 
 @pytest.mark.db_test
