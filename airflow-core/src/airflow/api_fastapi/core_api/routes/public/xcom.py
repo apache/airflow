@@ -383,6 +383,22 @@ def create_xcom_entry(
         region_index=request_body.region_index,
     )
 
+    # Validate that the task instance exists for the resolved scope
+    producer = session.scalar(
+        select_producers(
+            dag_ids=dag_id,
+            task_ids=task_id,
+            run_id=dag_run_id,
+            map_indexes=scope.region_index,
+            region_id=scope.region_id,
+        )
+    )
+    if producer is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            f"Task instance not found: {dag_id}.{task_id} in {dag_run_id}, map index {scope.region_index}",
+        )
+
     # Check existing XCom
     xcom_read = XComModel.get_many(
         key=request_body.key,
