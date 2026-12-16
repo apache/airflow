@@ -179,10 +179,8 @@ class TestCloudBatchJobFinishedTrigger:
             ),
         ],
     )
-    @mock.patch(
-        "airflow.providers.google.cloud.triggers.cloud_batch.asyncio.sleep", new_callable=mock.AsyncMock
-    )
-    @mock.patch("airflow.providers.google.cloud.triggers.cloud_batch.CloudBatchAsyncHook")
+    @mock.patch("airflow.providers.google.cloud.triggers.cloud_batch.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.triggers.cloud_batch.CloudBatchAsyncHook", autospec=True)
     async def test_trigger_continues_polling_after_retryable_grpc_error(
         self, mock_hook, mock_sleep, transient_exception, trigger: CloudBatchJobFinishedTrigger
     ):
@@ -191,7 +189,7 @@ class TestCloudBatchJobFinishedTrigger:
         the Batch job keeps running; the trigger waits and polls again.
         """
         job = Job(status=JobStatus(state=JobStatus.State.SUCCEEDED))
-        mock_hook.return_value.get_batch_job = mock.AsyncMock(side_effect=[transient_exception, job])
+        mock_hook.return_value.get_batch_job.side_effect = [transient_exception, job]
 
         generator = trigger.run()
         actual = await generator.asend(None)  # type:ignore[attr-defined]
@@ -210,15 +208,13 @@ class TestCloudBatchJobFinishedTrigger:
         mock_sleep.assert_awaited_once_with(POLL_SLEEP)
 
     @pytest.mark.asyncio
-    @mock.patch(
-        "airflow.providers.google.cloud.triggers.cloud_batch.asyncio.sleep", new_callable=mock.AsyncMock
-    )
-    @mock.patch("airflow.providers.google.cloud.triggers.cloud_batch.CloudBatchAsyncHook")
+    @mock.patch("airflow.providers.google.cloud.triggers.cloud_batch.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.google.cloud.triggers.cloud_batch.CloudBatchAsyncHook", autospec=True)
     async def test_trigger_yields_timeout_when_retries_exhaust_timeout(
         self, mock_hook, mock_sleep, trigger: CloudBatchJobFinishedTrigger
     ):
         """Retries on transient errors count against the timeout like regular polls."""
-        mock_hook.return_value.get_batch_job = mock.AsyncMock(side_effect=ServiceUnavailable("Always 503"))
+        mock_hook.return_value.get_batch_job.side_effect = ServiceUnavailable("Always 503")
 
         generator = trigger.run()
         actual = await generator.asend(None)  # type:ignore[attr-defined]
