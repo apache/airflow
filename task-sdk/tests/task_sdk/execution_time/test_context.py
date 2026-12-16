@@ -101,6 +101,7 @@ from airflow.sdk.execution_time.comms import (
     OKResponse,
     PrevSuccessfulDagRunResult,
     PutVariable,
+    SdkCallUnsafeAfterForkError,
     SetAssetStateStoreByName,
     SetAssetStateStoreByUri,
     SetTaskStateStore,
@@ -4004,3 +4005,22 @@ class TestSdkCallsHoldOffForks:
         assert [name for name, _ in requests][:1] == [first_request]
         assert "MaskSecret" in [name for name, _ in requests]
         assert all(held for _, held in requests)
+
+
+@pytest.mark.parametrize(
+    "get",
+    [
+        pytest.param(lambda: Variable.get("key"), id="variable"),
+        pytest.param(lambda: asyncio.run(Variable.aget("key")), id="variable-async"),
+        pytest.param(lambda: Connection.get("conn"), id="connection"),
+        pytest.param(lambda: asyncio.run(Connection.async_get("conn")), id="connection-async"),
+    ],
+)
+def test_sdk_call_unsafe_after_fork_is_not_taken_for_a_missing_value(get, mock_supervisor_comms):
+    """The secrets backend turns an ``Exception`` from the request into "not found"."""
+    error = SdkCallUnsafeAfterForkError("not sent")
+    mock_supervisor_comms.send.side_effect = error
+    mock_supervisor_comms.asend.side_effect = error
+
+    with pytest.raises(SdkCallUnsafeAfterForkError):
+        get()

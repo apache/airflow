@@ -129,13 +129,16 @@ SendMsgType = TypeVar("SendMsgType", bound=BaseModel)
 ReceiveMsgType = TypeVar("ReceiveMsgType", bound=BaseModel)
 
 
-class SdkCallUnsafeAfterForkError(RuntimeError):
+class SdkCallUnsafeAfterForkError(BaseException):
     """
     Raised on an SDK call in a process forked while its forking thread was in the middle of one.
 
     That call goes on in the parent, which still has to read its responses from the socket both
     processes share, so the child must not send anything on it. This happens when one coroutine
     forks while another, on the same event loop, awaits a call such as ``Variable.aget``.
+
+    Inherits from :class:`BaseException` so that the secrets backend, which catches ``Exception``
+    from a request and reports the value as missing, lets it through.
     """
 
 
