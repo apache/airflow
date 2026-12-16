@@ -48,7 +48,7 @@ export const useDependencyGraph = (
     const key = UseDependenciesServiceGetDependenciesKeyFn({ dependencyType, nodeId: node.id });
     const queryData = queryClient.getQueryData(key);
 
-    if (!Boolean(queryData)) {
+    if (!queryData) {
       queryClient.setQueryData(key, query.data);
     }
   });

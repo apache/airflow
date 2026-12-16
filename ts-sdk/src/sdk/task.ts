@@ -116,7 +116,7 @@ export interface TaskScope {
 const SCOPE_STORAGE = Symbol.for("airflow.ts-sdk.task-scope");
 
 function scopeStorage(): AsyncLocalStorage<TaskScope> {
-  const holder = globalThis as unknown as Record<symbol, AsyncLocalStorage<TaskScope> | undefined>;
+  const holder = globalThis as Record<symbol, AsyncLocalStorage<TaskScope> | undefined>;
   return (holder[SCOPE_STORAGE] ??= new AsyncLocalStorage<TaskScope>());
 }
 
