@@ -96,6 +96,32 @@ def _prefix_of(path: ObjectStoragePath) -> str:
     return str(path.path).rstrip("/")
 
 
+# Protocols that name the same storage under another scheme.
+_SAME_STORAGE = {"gcs": "gs", "s3a": "s3", "abfss": "abfs", "": "file", "local": "file"}
+
+
+def _nested_destination(src: ObjectStoragePath, dst: ObjectStoragePath) -> str | None:
+    """
+    Return the key of ``dst`` relative to ``src`` when ``dst`` lies inside ``src``, else ``None``.
+
+    The connection is not compared: two connections can reach the same bucket, and a
+    destination inside the source would then still be listed as source keys on the next run.
+
+    :raises ValueError: if ``src`` and ``dst`` are the same prefix.
+    """
+    if _SAME_STORAGE.get(src.protocol, src.protocol) != _SAME_STORAGE.get(dst.protocol, dst.protocol):
+        return None
+    src_prefix = _prefix_of(src).lstrip("/")
+    dst_prefix = _prefix_of(dst).lstrip("/")
+    if src_prefix == dst_prefix:
+        raise ValueError(f"Source and destination are the same prefix: {src}")
+    if not src_prefix:
+        return dst_prefix
+    if dst_prefix.startswith(src_prefix + "/"):
+        return dst_prefix[len(src_prefix) + 1 :]
+    return None
+
+
 def _relative(name: str, prefix: str) -> str:
     name = name.lstrip("/")
     prefix = prefix.lstrip("/")
@@ -187,12 +213,28 @@ def plan_prefix_copy(
         the rows to copy. The default drops directory rows and keys that end in
         ``/``. Use it to plug in a folder-marker policy.
     :param entries: Rows of a listing already made, to avoid listing twice.
+
+    When ``dst`` lies inside ``src`` on the same storage (``data/`` to ``data/backup/``),
+    keys under ``dst`` are left out, so each run does not copy the earlier copies again.
+
     :raises ValueError: if two source keys would be written to the same destination key,
-        or if a selected key has a ``.`` or ``..`` segment.
+        if a selected key has a ``.`` or ``..`` segment, or if ``src`` and ``dst`` are
+        the same prefix.
+    :raises FileNotFoundError: if ``src`` is listed here and does not exist. A prefix
+        that exists and holds nothing returns an empty plan.
     """
     glob = compile_glob(match_glob) if match_glob is not None else None
     prefix = _prefix_of(src)
-    rows = list_prefix(src) if entries is None else list(entries)
+    nested = _nested_destination(src, dst)
+    rows: Sequence[Mapping[str, Any]]
+    if entries is None:
+        rows = list_prefix(src)
+        # One ``exists`` call, only when the listing is empty: a typo in ``src`` must not
+        # look like an empty folder and report success.
+        if not rows and not src.fs.exists(prefix):
+            raise FileNotFoundError(f"Source prefix {src} does not exist")
+    else:
+        rows = list(entries)
     selected = list((entries_filter or _skip_unrepresentable)(rows))
 
     plan: list[CopyItem] = []
@@ -201,6 +243,8 @@ def plan_prefix_copy(
         name = str(row["name"])
         rel = _relative(name, prefix)
         if not rel:
+            continue
+        if nested is not None and rel.startswith(nested + "/"):
             continue
         if glob is not None and not glob.fullmatch(rel):
             continue

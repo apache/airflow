@@ -203,8 +203,9 @@ class StorageBehaviourSuite:
         assert self._copy(source_root, destination_root) == []
         assert read_files(destination_root) == SAMPLE_FILES
 
-    def test_missing_source_prefix_copies_nothing(self, source_root, destination_root):
-        assert self._copy(source_root / "missing", destination_root) == []
+    def test_missing_source_prefix_fails_and_copies_nothing(self, source_root, destination_root):
+        with pytest.raises(FileNotFoundError, match="does not exist"):
+            self._copy(source_root / "missing", destination_root)
         assert read_files(destination_root) == {}
 
     def test_source_is_left_unchanged(self, source_root, destination_root):

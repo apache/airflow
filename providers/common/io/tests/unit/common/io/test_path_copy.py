@@ -117,6 +117,17 @@ class TestPlanPrefixCopy:
         with pytest.raises(ValueError, match="entire path component"):
             plan_prefix_copy(memory_root / "src", memory_root / "dst", match_glob="**.csv")
 
+    def test_destination_inside_source_is_left_out(self, memory_root):
+        _write(memory_root / "data", {"x.csv": b"1", "backup/old.csv": b"2", "backup.csv": b"3"})
+        plan = plan_prefix_copy(memory_root / "data", memory_root / "data" / "backup")
+        assert [item.relative_key for item in plan] == ["backup.csv", "x.csv"]
+
+    def test_sibling_with_a_longer_name_is_not_left_out(self, memory_root):
+        _write(memory_root / "data", {"x.csv": b"1"})
+        _write(memory_root / "data-backup", {"old.csv": b"2"})
+        plan = plan_prefix_copy(memory_root, memory_root / "data")
+        assert [item.relative_key for item in plan] == ["data-backup/old.csv"]
+
     def test_flatten(self, memory_root):
         _write(memory_root / "src", {"x/a.csv": b"1", "y/b.csv": b"2"})
         plan = plan_prefix_copy(memory_root / "src", memory_root / "dst", keep_structure=False)
@@ -228,7 +239,31 @@ class TestCopyPrefix:
             copy_prefix(memory_root / "src", memory_root / "dst", if_exists="replace")  # type: ignore[arg-type]
 
     def test_empty_prefix_copies_nothing(self, memory_root, tmp_path):
-        assert copy_prefix(memory_root / "nothing", ObjectStoragePath(f"file://{tmp_path}")) == []
+        (tmp_path / "empty").mkdir()
+        assert copy_prefix(ObjectStoragePath(f"file://{tmp_path}/empty/"), memory_root / "dst") == []
+
+    def test_missing_prefix_raises(self, memory_root, tmp_path):
+        with pytest.raises(FileNotFoundError, match="does not exist"):
+            copy_prefix(memory_root / "nothing", ObjectStoragePath(f"file://{tmp_path}"))
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize("kind", ["memory", "file"])
+    def test_destination_inside_source_is_not_copied_again(self, kind, memory_root, tmp_path):
+        root = memory_root if kind == "memory" else ObjectStoragePath(f"file://{tmp_path}")
+        _write(root / "data", {"x.csv": b"1", "sub/y.csv": b"2"})
+        for _ in range(3):
+            copy_prefix(root / "data", root / "data" / "backup", if_exists="overwrite")
+        assert _read_all(root / "data") == {
+            "x.csv": b"1",
+            "sub/y.csv": b"2",
+            "backup/x.csv": b"1",
+            "backup/sub/y.csv": b"2",
+        }
+
+    def test_same_source_and_destination_raises(self, memory_root):
+        _write(memory_root / "data", {"x.csv": b"1"})
+        with pytest.raises(ValueError, match="same prefix"):
+            copy_prefix(memory_root / "data", memory_root / "data/")
 
     @pytest.mark.parametrize("chunk_size", [0, -1])
     def test_rejects_bad_chunk_size(self, memory_root, chunk_size):
