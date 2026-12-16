@@ -660,7 +660,7 @@ class TestResponseMasking:
 class TestHeaderMasking:
     """An echoed header value is masked when Airflow treats its header name as sensitive."""
 
-    @pytest.mark.parametrize("header", ["Authorization", "X-Auth-Token"])
+    @pytest.mark.parametrize("header", ["Authorization", "X-Auth-Token", "X-API-Key"])
     def test_a_sensitive_header_echoed_in_an_error_is_masked(self, header):
         toolset = _build_toolset(headers={header: "s3cr3t-header-value"})
         echo = b"request header received: s3cr3t-header-value"
@@ -671,7 +671,7 @@ class TestHeaderMasking:
         assert "s3cr3t-header-value" not in exc.value.message
         assert "request header received: ***" in exc.value.message
 
-    @pytest.mark.parametrize("header", ["Authorization", "X-Auth-Token"])
+    @pytest.mark.parametrize("header", ["Authorization", "X-Auth-Token", "X-API-Key"])
     def test_a_sensitive_header_echoed_in_a_response_is_masked(self, header):
         toolset = _build_toolset(headers={header: "s3cr3t-header-value"})
         echo = b"request header received: s3cr3t-header-value"
@@ -693,6 +693,16 @@ class TestHeaderMasking:
         result, _ = _call(toolset, _build_response(b"served application/json", content_type="text/plain"))
 
         assert result == "served application/json"
+
+    @patch("airflow.providers.common.ai.toolsets.http.mask_secret", autospec=True)
+    def test_header_names_are_registered_with_underscores(self, mask_secret):
+        # Airflow before 3.3 matches the lowercased name as written, so ``x-api-key`` would not hit
+        # ``api_key``; ``x_api_key`` does.
+        _call(
+            _build_toolset(headers={"X-API-Key": "k3y-value", "Accept": "text/plain"}), _build_response(b"{}")
+        )
+
+        mask_secret.assert_called_once_with({"X_API_Key": "k3y-value", "Accept": "text/plain"})
 
     @pytest.mark.parametrize("headers", [None, {}])
     @patch("airflow.providers.common.ai.toolsets.http.mask_secret", autospec=True)
