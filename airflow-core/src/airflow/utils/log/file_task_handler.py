@@ -19,9 +19,7 @@
 
 from __future__ import annotations
 
-import functools
 import heapq
-import inspect
 import io
 import logging
 import os
@@ -1006,7 +1004,6 @@ class FileTaskHandler(logging.Handler):
         When True, any non-empty local log remaining for a finished task represents lines whose
         upload failed and should still be merged into the log view.
         """
-        remote_io = None
         try:
             from airflow.logging_config import get_remote_task_log
 
@@ -1014,24 +1011,7 @@ class FileTaskHandler(logging.Handler):
         except Exception:
             return False
 
-        if remote_io is None:
-            return False
-
-        clears = getattr(remote_io, "clears_local_copy", None)
-        if clears is not None:
-            return bool(clears)
-
-        # Avoid evaluating cached_property processors on streaming handlers (which can build remote clients).
-        processors = inspect.getattr_static(remote_io, "processors", None)
-        if isinstance(processors, (property, functools.cached_property)) or bool(processors):
-            return False
-
-        # Handlers indexed by task-instance log_id (e.g. ES/OpenSearch) may ship via stdout without
-        # deleting or truncating local files even when delete_local_copy is enabled.
-        if hasattr(remote_io, "log_id_template"):
-            return False
-
-        return bool(getattr(remote_io, "delete_local_copy", False))
+        return bool(getattr(remote_io, "clears_local_copy", False))
 
     def _read_remote_logs(self, ti, try_number, metadata=None) -> LogResponse | StreamingLogResponse:
         """
