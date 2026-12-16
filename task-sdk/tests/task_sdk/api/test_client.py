@@ -47,6 +47,7 @@ from airflow.sdk.api.datamodels._generated import (
     AssetEventsResponse,
     AssetResponse,
     AssetStateStoreResponse,
+    BundleManifestResponse,
     CallbackTerminalState,
     ConnectionResponse,
     DagResponse,
@@ -1680,6 +1681,51 @@ class TestXCOMOperations:
             mapped_length=3,
         )
         assert result == OKResponse(ok=True)
+
+
+class TestBundleOperations:
+    """
+    The route that serves the manifest of the bundle version a task or callback runs from.
+
+    The contract tests cover this method against the real route; these cover what an in-process
+    API cannot answer: the encoded path, authorization failures and errors that are raised.
+    """
+
+    @staticmethod
+    def _make_bundle_client(response: httpx2.Response):
+        requests_seen: list[httpx2.Request] = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            requests_seen.append(request)
+            return response
+
+        return make_client(transport=httpx2.MockTransport(handle_request)), requests_seen
+
+    def test_bundle_name_and_version_are_encoded_in_the_path(self):
+        client, requests_seen = self._make_bundle_client(
+            httpx2.Response(200, json={"manifest": {"version": "v 1"}})
+        )
+
+        result = client.bundles.get_manifest("my/bundle", "v 1")
+
+        assert result == BundleManifestResponse(manifest={"version": "v 1"})
+        assert requests_seen[0].url.raw_path == b"/bundles/my%2Fbundle/manifests/v%201"
+
+    def test_refusal_is_returned_as_permission_denied(self):
+        client, _ = self._make_bundle_client(httpx2.Response(403, json={"detail": "refused"}))
+
+        result = client.bundles.get_manifest("bundle", "v1")
+
+        assert isinstance(result, ErrorResponse)
+        assert result.error == ErrorType.PERMISSION_DENIED
+
+    def test_other_failures_are_raised(self):
+        client, _ = self._make_bundle_client(httpx2.Response(500, json={"detail": "failed"}))
+
+        with pytest.raises(ServerResponseError) as raised:
+            client.bundles.get_manifest("bundle", "v1")
+
+        assert raised.value.response.status_code == 500
 
 
 class TestConnectionOperations:
