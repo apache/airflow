@@ -32,8 +32,9 @@ defines setup and teardown for every SDK. This ADR records the TypeScript spelli
 ## Decision
 
 1. **`setup` and `teardown` take the same arguments as `task`** and return the same `TaskFactory`, on `Dag` and on
-   `TaskGroupRef`.
-2. **`TaskOptions` gains the generated `onFailureFailDagrun`.** `task` and `setup` throw when it is `true`, and
+   `TaskGroupRef`. `teardown` takes `TeardownOptions` in place of `TaskOptions`.
+2. **`TeardownOptions` is `TaskOptions` without `triggerRule`, plus `onFailureFailDagrun`.** Either option in the
+   wrong place is a type error. For untyped callers, `task` and `setup` throw on `onFailureFailDagrun`, and
    `teardown` throws on a `triggerRule`.
 3. **Pairing uses the edges that already exist.** A teardown that reads a setup's result, or runs `after` it, is
    paired with it.
@@ -77,9 +78,11 @@ job.before(dag.task("report", async () => {})());
 ## Signature
 
 ```ts
-// GeneratedTaskFields, and so TaskOptions, gains:
-/** Fail the Dag run when this teardown fails. Only a teardown may set it. */
-readonly onFailureFailDagrun?: boolean;
+// Written by hand; TaskOptions does not gain onFailureFailDagrun.
+type TeardownOptions = Omit<TaskOptions, "triggerRule"> & {
+  /** Fail the Dag run when this teardown fails. */
+  readonly onFailureFailDagrun?: boolean;
+};
 
 // On Dag and TaskGroupRef, beside task():
 setup<TArgs extends object | void = void, TReturn = unknown>(
@@ -94,16 +97,16 @@ setup<TArgs extends object | void = void, TReturn = unknown>(
 teardown<TArgs extends object | void = void, TReturn = unknown>(
   taskId: string,
   handler: (args: TArgs) => TReturn | Promise<TReturn>,
-  options?: TaskOptions,
+  options?: TeardownOptions,
 ): TaskFactory<TArgs, TReturn>;
 teardown<TArgs extends object | void = void, TReturn = unknown>(
   handler: (args: TArgs) => TReturn | Promise<TReturn>,
-  options?: TaskOptions,
+  options?: TeardownOptions,
 ): TaskFactory<TArgs, TReturn>;
 ```
 
 ## Consequences
 
-- `on_failure_fail_dagrun` leaves `EXCLUDED_TASK_FIELDS`. `is_setup` and `is_teardown` stay, with the reason
-  updated, and the serializer writes them from the verb.
+- `on_failure_fail_dagrun`, `is_setup` and `is_teardown` stay in `EXCLUDED_TASK_FIELDS`, with the reason
+  updated. The serializer writes them from the verb and `TeardownOptions`.
 - `dag-graph.ts` skips teardowns when it finds a group's leaves.

@@ -33,13 +33,14 @@ defines setup and teardown for every SDK. This ADR records the Java spelling, on
 ## Decision
 
 1. **Annotation surface:** `@Airflow.Setup` and `@Airflow.Teardown` stand where `@Airflow.Task` does, inside a
-   `@Airflow.TaskGroup` class too. They have the same attributes, as `@Airflow.If` and `@Airflow.Switch` do.
+   `@Airflow.TaskGroup` class too. `@Airflow.Setup` has the attributes of `@Airflow.Task`. `@Airflow.Teardown`
+   has them without `triggerRule`, plus `onFailureFailDagrun`.
 2. **Interface surface:** `setup(id, definition)` and `teardown(id, definition)` stand beside
    `task(id, definition)` on `DagDef` and `TaskGroupRef`.
-3. **`on_failure_fail_dagrun` is an ordinary task option.** Every task annotation gets `onFailureFailDagrun`, and
-   `TaskRef.config("on_failure_fail_dagrun", true)` is accepted. The processor rejects it on a task that is not a
-   teardown at compile time, and `config` throws `IllegalArgumentException`. A trigger rule on a teardown is
-   rejected the same way.
+3. **Only a teardown sets `on_failure_fail_dagrun`, and a teardown sets no trigger rule.** On the annotation
+   surface either mistake fails to compile, because only `@Airflow.Teardown` has `onFailureFailDagrun` and it has
+   no `triggerRule`. On the interface surface `TaskRef.config` throws `IllegalArgumentException` for
+   `on_failure_fail_dagrun` on a task that is not a teardown, and for `trigger_rule` on a teardown.
 4. **Pairing uses the edges that already exist.** A teardown bound to a setup's result in `depends()`, or ordered
    `after` it, is paired with it.
 
@@ -97,11 +98,12 @@ Both are Python's `create_cluster >> run_query >> delete_cluster.as_teardown(set
 ## Signature
 
 ```java
-// org.apache.airflow.sdk.Airflow, generated with the attributes of @Airflow.Task, which gains onFailureFailDagrun:
+// org.apache.airflow.sdk.Airflow, generated from the attributes of @Airflow.Task:
 public @interface Setup { String id() default ""; String triggerRule() default "all_success";
-    boolean onFailureFailDagrun() default false; /* other @Airflow.Task attributes */ }
-public @interface Teardown { String id() default ""; String triggerRule() default "all_success";
-    boolean onFailureFailDagrun() default false; /* other @Airflow.Task attributes */ }
+    /* other @Airflow.Task attributes */ }
+// No triggerRule: a teardown always gets all_done_setup_success.
+public @interface Teardown { String id() default ""; boolean onFailureFailDagrun() default false;
+    /* other @Airflow.Task attributes */ }
 
 // DagDef and TaskGroupRef, beside task(id, definition):
 public <T> TaskRef<T> setup(String id, Class<? extends Task> definition);
@@ -110,7 +112,8 @@ public <T> TaskRef<T> teardown(String id, Class<? extends Task> definition);
 
 ## Consequences
 
-- `on_failure_fail_dagrun` leaves `excludedTaskKeys` in `build.gradle.kts`. `is_setup` and `is_teardown` stay, and
-  the serializer writes them from the annotation or the builder method.
+- `on_failure_fail_dagrun`, `is_setup` and `is_teardown` stay in `excludedTaskKeys` in `build.gradle.kts`. The
+  generator adds `onFailureFailDagrun` to `@Airflow.Teardown` only and leaves `triggerRule` off it. The serializer
+  writes the three fields from the annotation or the builder method.
 - The processor generates `@Airflow.Setup` and `@Airflow.Teardown` next to `@Airflow.Task`, and the group leaf
   lookup skips teardowns.
