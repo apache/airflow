@@ -99,7 +99,7 @@ _TABLE_WITH_COLUMNS_RE = re.compile(
     rf"(?P<table>(?:{_NAME_PART})(?:\.(?:{_NAME_PART}))*?)\s*"
     rf"\((?P<columns>\s*(?:{_COLUMN})\s*(?:,\s*(?:{_COLUMN})\s*)*)\)\s*"
 )
-# Characters that could end a parenthesised query early or hide text from the scan in
+# Characters that could end a parenthesized query early or hide text from the scan in
 # ``_is_parenthesized_query``: statement separators, comments, dollar quoting and
 # backslash escapes (``E'...'``, ``U&'...'``).
 _QUERY_FORBIDDEN = (";", "--", "/*", "$", "\\")
@@ -107,7 +107,7 @@ _QUERY_FORBIDDEN = (";", "--", "/*", "$", "\\")
 
 def _is_parenthesized_query(value: str) -> bool:
     """
-    Tell whether ``value`` is one parenthesised query, such as ``(SELECT a FROM t)``, and nothing else.
+    Tell whether ``value`` is one parenthesized query, such as ``(SELECT a FROM t)``, and nothing else.
 
     The outer parentheses must enclose the whole value: the scan skips single-quoted literals and
     double-quoted identifiers, and values that use comments, separators, dollar quoting or
@@ -138,7 +138,7 @@ def _copy_target(table: str, *, allow_query: bool) -> str:
     Return the target of a ``COPY`` statement for the ``table`` argument of the bulk methods.
 
     ``table`` is a (possibly schema-qualified) table name, optionally followed by a column list
-    (``my_table (a, b)``); for ``COPY ... TO`` it can also be a parenthesised query. Table and
+    (``my_table (a, b)``); for ``COPY ... TO`` it can also be a parenthesized query. Table and
     column names are quoted as needed, so the value cannot add clauses to the statement.
     """
     if allow_query and _is_parenthesized_query(table):
@@ -544,7 +544,7 @@ class PostgresHook(DbApiHook):
         Dump a database table into a tab-delimited file.
 
         :param table: The table name, optionally schema-qualified and followed by a column
-            list, such as ``my_table (a, b)``, or a parenthesised query such as
+            list, such as ``my_table (a, b)``, or a parenthesized query such as
             ``(SELECT a FROM my_table)``.
         :param tmp_file: The file to dump into.
         """
