@@ -522,6 +522,28 @@ def _filter_results_to_requests(
     )
 
 
+def _render_to_text(value: str, context: Context, jinja_env: jinja2.Environment) -> str:
+    """
+    Render ``value`` to a string, whether or not the Dag renders natively.
+
+    ``BaseOperator.render_template`` picks native rendering from the Dag, not from the
+    environment, so it cannot be used here. This is the rendering step Airflow itself
+    uses for a non-native Dag, kept so that a lazy ``Context`` is not turned into a ``dict``.
+    """
+    template = jinja_env.from_string(value)
+    render_context = copy.copy(context)
+    if template.globals:
+        render_context.update((k, v) for k, v in template.globals.items() if k not in render_context)
+    try:
+        return jinja_env.concat(
+            template.root_render_func(
+                jinja_env.context_class(jinja_env, render_context, template.name, template.blocks)
+            )
+        )
+    except Exception:
+        jinja_env.handle_exception()
+
+
 def _declares_agent_template_fields(toolset: Any) -> bool:
     """Whether *toolset*, or a toolset it wraps or combines, has connection IDs to render."""
     return isinstance(toolset, AbstractToolset) and any(
@@ -1170,10 +1192,13 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             rendered = copy.copy(toolset)
             self._do_render_template_fields(rendered, fields, context, jinja_env, seen_oids)
             if isinstance(rendered, SandboxToolset):
-                env_jinja_env = jinja_env.overlay(finalize=refuse_none_output)
-                rendered.render_env(
-                    lambda value: self.render_template(value, context, env_jinja_env, seen_oids)
+                # An env value is always text: a native environment would read ``0x1F`` as 31.
+                dag = self.get_dag()
+                text_jinja_env = (
+                    dag.get_template_env(force_sandboxed=True) if dag else self.get_template_env()
                 )
+                env_jinja_env = text_jinja_env.overlay(finalize=refuse_none_output)
+                rendered.render_env(lambda value: _render_to_text(value, context, env_jinja_env))
             # The rendered connection is recorded nowhere else, so this line is the audit trail
             # of which connection this task instance's agent was given.
             if rendered.id != toolset.id:

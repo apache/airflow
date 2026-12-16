@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import concurrent.futures
 import contextvars
@@ -28,7 +27,6 @@ import math
 import sys
 import threading
 import time
-import traceback
 import uuid
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
@@ -206,22 +204,6 @@ def refuse_none_output(value: Any) -> Any:
     return value
 
 
-def _is_native_literal_failure(err: TypeError) -> bool:
-    """
-    Whether ``err`` came from native rendering reading the rendered text as a Python literal.
-
-    ``native_concat`` runs the template lazily, so a ``TypeError`` from a filter or an expression
-    in the template also passes through it. What sets this one apart is where it ends: inside
-    ``ast``, not in the template or in code the template called.
-    """
-    frames = traceback.extract_tb(err.__traceback__)
-    return (
-        bool(frames)
-        and frames[-1].filename == ast.__file__
-        and any(frame.name == "native_concat" for frame in frames)
-    )
-
-
 def _check_env_values(env: Mapping[Any, Any] | None) -> None:
     """Refuse an ``env`` that does not map strings to strings, naming the keys and never the values."""
     bad = [
@@ -333,8 +315,9 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         ``{{``, ``{%`` or ``{#`` is a Jinja template rendered at run time on the
         toolset's copy, the same way as ``attach_to`` and ``exports``, so a secret
         can be read from a connection on the worker (``{{ conn.my_api.password }}``)
-        instead of at parse time. Any other value is passed as written, also when
-        the Dag renders natively. A template that renders to ``None`` fails the task.
+        instead of at parse time. A value is always rendered to text, also when
+        the Dag renders natively. Any other value is passed as written. An expression
+        that evaluates to ``None`` fails the task.
         Keys and the other fields are not rendered.
         Pass a callable instead to decide any field, not only environment values, from
         per-run data such as ``params``: ``AgentOperator`` calls it once per render with
@@ -554,16 +537,15 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         """Whether the spec needs AgentOperator to render it: a callable, or an env value with Jinja markers."""
         return self._spec_mode_callable or bool(self.get_templated_env_keys())
 
-    def render_env(self, render_value: Callable[[str], Any]) -> None:
+    def render_env(self, render_value: Callable[[str], str]) -> None:
         """
-        Replace each ``env`` value that carries Jinja markers with ``render_value(value)``, as a string.
+        Replace each ``env`` value that carries Jinja markers with ``render_value(value)``.
 
-        AgentOperator calls this on its copy. A value without markers is passed through as written:
-        rendering it would change ``"8080"`` into a number and ``""`` into ``None`` under native
-        rendering, and fail on text such as ``{{`` that is not a template. A result that is not a
-        string is converted when it is a plain number or bool; ``None`` is refused, and so is a
-        template Jinja cannot parse. Both errors name the key and never a value, since an env
-        value is often a credential.
+        AgentOperator calls this on its copy, with a function that renders to text, so a
+        result is always a string. A value without markers is passed through as written, since
+        rendering it would fail on text such as ``{{`` that is not a template. An expression that evaluates
+        to ``None`` is refused, and so is a template Jinja cannot parse. Both errors name the
+        key and never a value, since an env value is often a credential.
         """
         rendered: dict[str, str] = {}
         for key, value in self._spec_env.items():
@@ -571,9 +553,12 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
                 rendered[key] = value
                 continue
             try:
-                result = render_value(value)
+                rendered[key] = render_value(value)
             except _RenderedNone:
-                result = None
+                raise SandboxTerminalError(
+                    f"SandboxSpec.env[{key!r}] is a template that produced None (for example a connection "
+                    "without a password). Check the template or the value it reads."
+                ) from None
             except TemplateSyntaxError as err:
                 # Jinja's message quotes pieces of the template, which can be a credential.
                 raise SandboxTerminalError(
@@ -581,21 +566,6 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
                     "that contains {{, {% or {# is rendered; write a literal one inside "
                     "{% raw %}...{% endraw %}."
                 ) from None
-            except TypeError as err:
-                if not _is_native_literal_failure(err):
-                    raise
-                raise SandboxTerminalError(
-                    f"SandboxSpec.env[{key!r}] renders to text that native rendering reads as a Python "
-                    "literal it cannot hold, such as {{ 1 }}. Put other text around it, or render the "
-                    "Dag without render_template_as_native_obj."
-                ) from None
-            if result is None:
-                raise SandboxTerminalError(
-                    f"SandboxSpec.env[{key!r}] is a template that produced None (for example a connection "
-                    "without a password) or, under native rendering, no output at all. Check the "
-                    "template or the value it reads."
-                )
-            rendered[key] = str(result) if isinstance(result, (int, float)) else result
         self._spec_env = rendered
 
     @property

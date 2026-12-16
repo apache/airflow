@@ -34,6 +34,7 @@ from typing import Any, NamedTuple, NewType
 from unittest.mock import ANY, MagicMock, PropertyMock, call, patch
 from uuid import UUID
 
+import jinja2.nativetypes
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 from pydantic_ai import Agent, DeferredToolRequests, RunContext, Tool, ToolOutput
@@ -564,8 +565,7 @@ class TestAgentOperatorToolsetTemplating:
             pytest.param(False, "{{ params.password }}", id="default-whole-value"),
             pytest.param(False, "Bearer {{ params.password }}", id="default-inside-text"),
             pytest.param(True, "{{ params.password }}", id="native-whole-value"),
-            pytest.param(True, "{% if false %}x{% endif %}", id="native-nothing-rendered"),
-            pytest.param(True, "{{ 'None' }}", id="native-the-text-None"),
+            pytest.param(True, "Bearer {{ params.password }}", id="native-inside-text"),
         ],
     )
     def test_sandbox_spec_env_template_rendering_none_is_refused_naming_only_the_key(self, native, template):
@@ -585,16 +585,78 @@ class TestAgentOperatorToolsetTemplating:
         assert "params.other" not in message
         assert template not in message
 
-    def test_sandbox_spec_env_template_with_no_output_is_an_empty_string_on_a_default_dag(self):
-        toolset = SandboxToolset(
-            _NoopBackend(), spec=SandboxSpec(env={"K": "{% if false %}x{% endif %}"}, block_network=False)
-        )
-        op = self._build_operator_in_dag(False, toolsets=[toolset])
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize(
+        ("template", "expected"),
+        [
+            pytest.param("{% if false %}x{% endif %}", "", id="nothing-rendered"),
+            pytest.param("{{ 'None' }}", "None", id="the-text-None"),
+            pytest.param("{{ '0x1F' }}", "0x1F", id="hex-looking"),
+            pytest.param("{{ '1_000' }}", "1_000", id="underscore-number"),
+            pytest.param("{{ 'True' }}", "True", id="bool-looking"),
+            pytest.param("{{ [1, 2] }}", "[1, 2]", id="list-looking"),
+            pytest.param("{{ 1 }}", "1", id="whole-value-number"),
+            pytest.param("{% raw %}{{ 1 }}{% endraw %}", "{{ 1 }}", id="raw-block-of-a-number"),
+        ],
+    )
+    def test_sandbox_spec_env_template_result_reaches_the_sandbox_as_its_text(
+        self, native, template, expected
+    ):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": template}, block_network=False))
+        op = self._build_operator_in_dag(native, toolsets=[toolset])
 
         op.render_template_fields(self.CONTEXT)
 
         (rendered,) = op.toolsets
-        assert rendered._effective_spec.env == {"K": ""}
+        assert rendered._effective_spec.env == {"K": expected}
+
+    @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
+    @pytest.mark.parametrize(
+        ("dag_kwargs", "template", "expected"),
+        [
+            pytest.param(
+                {"user_defined_filters": {"shout": lambda value: f"{value.upper()}!"}},
+                "{{ params.name | shout }}",
+                "ACME!",
+                id="filter",
+            ),
+            pytest.param(
+                {"user_defined_macros": {"tag": lambda value: f"[{value}]"}},
+                "{{ tag(params.name) }}",
+                "[acme]",
+                id="macro",
+            ),
+            pytest.param(
+                {"jinja_environment_kwargs": {"trim_blocks": True}},
+                "{% if true %}\nx{% endif %}",
+                "x",
+                id="jinja-environment-kwargs",
+            ),
+        ],
+    )
+    def test_sandbox_spec_env_template_uses_the_dags_jinja_settings(
+        self, native, dag_kwargs, template, expected
+    ):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"K": template}, block_network=False))
+        with DAG(dag_id="t", schedule=None, render_template_as_native_obj=native, **dag_kwargs):
+            op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+
+        op.render_template_fields({"params": {"name": "acme"}})
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": expected}
+
+    def test_sandbox_spec_env_template_outside_a_dag_is_rendered_to_text(self):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"K": "{{ '0x1F' }}"}, block_network=False)
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+
+        # The caller's environment may be native; the env value must not follow it.
+        op.render_template_fields(self.CONTEXT, jinja_env=jinja2.nativetypes.NativeEnvironment())
+
+        (rendered,) = op.toolsets
+        assert rendered._effective_spec.env == {"K": "0x1F"}
 
     @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
     @pytest.mark.parametrize(
@@ -632,26 +694,6 @@ class TestAgentOperatorToolsetTemplating:
             op.render_template_fields(self.CONTEXT)
 
         assert fragment not in str(exc_info.value)
-
-    def test_sandbox_spec_env_raw_block_that_native_rendering_reads_as_a_literal_is_refused_naming_the_key(
-        self,
-    ):
-        toolset = SandboxToolset(
-            _NoopBackend(), spec=SandboxSpec(env={"K": "{% raw %}{{ 1 }}{% endraw %}"}, block_network=False)
-        )
-        op = self._build_operator_in_dag(True, toolsets=[toolset])
-
-        with pytest.raises(SandboxTerminalError, match="K"):
-            op.render_template_fields(self.CONTEXT)
-
-    def test_sandbox_spec_env_type_error_from_the_template_itself_is_not_rewritten(self):
-        toolset = SandboxToolset(
-            _NoopBackend(), spec=SandboxSpec(env={"K": "{{ 1 + 'a' }}"}, block_network=False)
-        )
-        op = self._build_operator_in_dag(True, toolsets=[toolset])
-
-        with pytest.raises(TypeError):
-            op.render_template_fields(self.CONTEXT)
 
     @pytest.mark.parametrize(
         "spec",
