@@ -4649,8 +4649,7 @@ class TestDatabricksNotebookOperator:
 
     @mock.patch(
         "airflow.providers.databricks.operators.databricks.DatabricksNotebookOperator._databricks_workflow_task_group",
-        new_callable=mock.PropertyMock,
-        return_value=object(),
+        new=property(lambda self: object()),
     )
     @mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook", autospec=True)
     @mock.patch(
@@ -4658,7 +4657,7 @@ class TestDatabricksNotebookOperator:
         autospec=True,
     )
     def test_execute_with_deferrable_defers_on_attempt_started_by_databricks(
-        self, mock_get_current_task, mock_databricks_hook, mock_workflow_tg
+        self, mock_get_current_task, mock_databricks_hook
     ):
         # The first attempt has already failed and Databricks has queued a new one.
         mock_get_current_task.side_effect = [{"run_id": "attempt-1"}, {"run_id": "attempt-2"}]
@@ -4968,8 +4967,7 @@ class TestDatabricksNotebookOperator:
     )
     @mock.patch(
         "airflow.providers.databricks.operators.databricks.DatabricksNotebookOperator._databricks_workflow_task_group",
-        new_callable=mock.PropertyMock,
-        return_value=object(),
+        new=property(lambda self: object()),
     )
     @mock.patch("airflow.providers.databricks.operators.databricks.time.sleep", autospec=True)
     @mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook", autospec=True)
@@ -4978,7 +4976,7 @@ class TestDatabricksNotebookOperator:
         autospec=True,
     )
     def test_monitor_single_attempt_follows_attempt_started_by_databricks(
-        self, mock_get_current_task, mock_databricks_hook, mock_sleep, mock_workflow_tg, lookups, sleeps
+        self, mock_get_current_task, mock_databricks_hook, mock_sleep, lookups, sleeps
     ):
         # Serverless compute retries a failed task on its own. The retry is listed as a new attempt
         # of the same task, and that attempt decides the result.
@@ -5017,8 +5015,7 @@ class TestDatabricksNotebookOperator:
 
     @mock.patch(
         "airflow.providers.databricks.operators.databricks.DatabricksNotebookOperator._databricks_workflow_task_group",
-        new_callable=mock.PropertyMock,
-        return_value=object(),
+        new=property(lambda self: object()),
     )
     @mock.patch("airflow.providers.databricks.operators.databricks.time.sleep", autospec=True)
     @mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook", autospec=True)
@@ -5027,7 +5024,7 @@ class TestDatabricksNotebookOperator:
         autospec=True,
     )
     def test_monitor_single_attempt_fails_when_failed_attempt_is_still_the_latest(
-        self, mock_get_current_task, mock_databricks_hook, mock_sleep, mock_workflow_tg
+        self, mock_get_current_task, mock_databricks_hook, mock_sleep
     ):
         mock_get_current_task.return_value = {"run_id": "attempt-1"}
         mock_databricks_hook.return_value.get_run.return_value = {
