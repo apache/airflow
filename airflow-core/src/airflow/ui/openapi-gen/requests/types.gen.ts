@@ -5606,6 +5606,10 @@ export type GetImportErrorsData = {
      */
     filename?: string | null;
     /**
+     * Filter import errors by the folder (directory of the bundle-relative ``filename``) the file lives in. Matches the given folder and all of its subfolders; files at the bundle root never match. The value is literal (no wildcards or ``|``). The same folder may exist in several bundles, so combine it with ``bundle_name`` to scope to one bundle. Case sensitivity follows the database column collation.
+     */
+    filenameFolder?: string | null;
+    /**
      * Case-insensitive substring match (SQL `ILIKE`). Slower than `filename_prefix_pattern` on large tables — see "Filtering with pattern parameters".
      */
     filenamePattern?: string | null;

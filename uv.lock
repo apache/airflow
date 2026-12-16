@@ -2399,6 +2399,7 @@ dependencies = [
     { name = "packaging" },
     { name = "pendulum" },
     { name = "pygithub" },
+    { name = "python-slugify" },
     { name = "pyyaml" },
     { name = "requests" },
     { name = "rich" },
@@ -2425,6 +2426,7 @@ requires-dist = [
     { name = "packaging", specifier = ">=25.0" },
     { name = "pendulum", specifier = ">=3.1.0" },
     { name = "pygithub", specifier = ">=2.1.1" },
+    { name = "python-slugify", specifier = ">=5.0" },
     { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "requests", specifier = ">=2.31.0" },
     { name = "rich", specifier = ">=13.6.0" },
@@ -2497,17 +2499,21 @@ dependencies = [
 [package.optional-dependencies]
 all = [
     { name = "apache-airflow-mypy" },
+    { name = "astroid" },
     { name = "beautifulsoup4" },
     { name = "blinker" },
     { name = "click" },
     { name = "coverage" },
     { name = "diagrams" },
+    { name = "docutils" },
     { name = "duckdb" },
     { name = "eralchemy" },
     { name = "gitpython" },
     { name = "incremental" },
     { name = "ipdb" },
     { name = "mypy" },
+    { name = "pagefind" },
+    { name = "pagefind-bin" },
     { name = "pdbr" },
     { name = "pipdeptree" },
     { name = "pygithub" },
@@ -2525,9 +2531,33 @@ all = [
     { name = "restructuredtext-lint" },
     { name = "rich-click" },
     { name = "semver" },
+    { name = "sphinx", version = "9.0.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "sphinx", version = "9.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.12.*'" },
+    { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
+    { name = "sphinx-airflow-theme" },
+    { name = "sphinx-argparse" },
+    { name = "sphinx-autoapi" },
+    { name = "sphinx-autobuild" },
+    { name = "sphinx-copybutton" },
+    { name = "sphinx-design" },
+    { name = "sphinx-jinja" },
+    { name = "sphinx-llm" },
+    { name = "sphinx-rtd-theme" },
+    { name = "sphinxcontrib-applehelp" },
+    { name = "sphinxcontrib-devhelp" },
+    { name = "sphinxcontrib-htmlhelp" },
+    { name = "sphinxcontrib-httpdomain" },
+    { name = "sphinxcontrib-jquery" },
+    { name = "sphinxcontrib-jsmath" },
+    { name = "sphinxcontrib-mermaid" },
+    { name = "sphinxcontrib-qthelp" },
+    { name = "sphinxcontrib-serializinghtml" },
+    { name = "sphinxcontrib-spelling" },
     { name = "sqlalchemy", version = "2.0.58", source = { registry = "https://pypi.org/simple" }, extra = ["asyncio"], marker = "python_full_version < '3.14'" },
     { name = "sqlalchemy", version = "2.1.9", source = { registry = "https://pypi.org/simple" }, extra = ["asyncio"], marker = "python_full_version >= '3.14'" },
     { name = "sqlalchemy-utils" },
+    { name = "swagger-plugin-for-sphinx" },
+    { name = "tabulate" },
     { name = "towncrier" },
     { name = "twine" },
     { name = "types-aiofiles" },
@@ -2762,7 +2792,7 @@ mypy = [
 requires-dist = [
     { name = "apache-airflow-devel-common", extras = ["basic"], editable = "devel-common" },
     { name = "apache-airflow-devel-common", extras = ["coverage", "debuggers", "mypy", "pytest", "sqlalchemy"], marker = "extra == 'basic'", editable = "devel-common" },
-    { name = "apache-airflow-devel-common", extras = ["coverage", "duckdb", "debuggers", "devscripts", "doc", "docs-gen", "mypy", "pytest", "sentry", "sqlalchemy"], marker = "extra == 'all'", editable = "devel-common" },
+    { name = "apache-airflow-devel-common", extras = ["coverage", "duckdb", "debuggers", "devscripts", "docs", "docs-gen", "mypy", "pytest", "sentry", "sqlalchemy"], marker = "extra == 'all'", editable = "devel-common" },
     { name = "apache-airflow-devel-common", extras = ["coverage", "duckdb", "debuggers", "devscripts", "mypy", "pytest", "sentry"], marker = "extra == 'no-doc'", editable = "devel-common" },
     { name = "apache-airflow-mypy", marker = "extra == 'mypy'", editable = "dev/mypy" },
     { name = "astroid", marker = "extra == 'docs'", specifier = ">=4" },
@@ -3189,6 +3219,7 @@ dependencies = [
     { name = "jsonpath-ng" },
     { name = "marshmallow" },
     { name = "pyathena" },
+    { name = "python-slugify" },
     { name = "redshift-connector" },
     { name = "sagemaker-studio" },
     { name = "watchtower" },
@@ -3358,6 +3389,7 @@ requires-dist = [
     { name = "pyarrow", marker = "python_full_version >= '3.14' and extra == 'parquet'", specifier = ">=22.0.0" },
     { name = "pyathena", specifier = ">=3.28.0" },
     { name = "pyathena", extras = ["sqlalchemy"], marker = "extra == 'sqlalchemy'", specifier = ">=3.28.0" },
+    { name = "python-slugify", specifier = ">=5.0" },
     { name = "python3-saml", marker = "python_full_version < '3.13' and extra == 'python3-saml'", specifier = ">=1.16.0" },
     { name = "redshift-connector", specifier = ">=2.1.3" },
     { name = "redshift-connector", marker = "python_full_version >= '3.14'", specifier = ">=2.1.13" },
@@ -4538,6 +4570,7 @@ dependencies = [
     { name = "apache-airflow-providers-common-compat" },
     { name = "celery", extra = ["redis"] },
     { name = "flower" },
+    { name = "lockfile" },
 ]
 
 [package.optional-dependencies]
@@ -4564,6 +4597,7 @@ requires-dist = [
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
     { name = "celery", extras = ["redis"], specifier = ">=5.5.0,<6" },
     { name = "flower", specifier = ">=1.0.0" },
+    { name = "lockfile", specifier = ">=0.12.2" },
 ]
 provides-extras = ["cncf-kubernetes"]
 
@@ -4664,6 +4698,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "kubernetes" },
     { name = "kubernetes-asyncio" },
+    { name = "python-slugify" },
     { name = "urllib3" },
 ]
 
@@ -4688,6 +4723,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=44.0.3" },
     { name = "kubernetes", specifier = ">=37.0.0,<38.0.0" },
     { name = "kubernetes-asyncio", specifier = ">=32.0.0,<37.0.0" },
+    { name = "python-slugify", specifier = ">=5.0" },
     { name = "urllib3", specifier = ">=2.1.0,!=2.6.0" },
 ]
 
@@ -5622,6 +5658,7 @@ dependencies = [
     { name = "aiohttp" },
     { name = "apache-airflow" },
     { name = "apache-airflow-providers-common-compat" },
+    { name = "lockfile" },
     { name = "pydantic" },
     { name = "retryhttp" },
 ]
@@ -5643,6 +5680,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.0" },
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
+    { name = "lockfile", specifier = ">=0.12.2" },
     { name = "pydantic", specifier = ">=2.11.0" },
     { name = "retryhttp", specifier = ">=1.4.0" },
 ]
@@ -5780,6 +5818,7 @@ dependencies = [
     { name = "limits" },
     { name = "marshmallow" },
     { name = "msgpack" },
+    { name = "msgspec" },
     { name = "pyjwt" },
     { name = "werkzeug" },
     { name = "wtforms" },
@@ -5828,6 +5867,7 @@ requires-dist = [
     { name = "limits", specifier = ">=3.13" },
     { name = "marshmallow", specifier = ">=3" },
     { name = "msgpack", specifier = ">=1.0.0" },
+    { name = "msgspec", specifier = ">=0.19.0" },
     { name = "pyjwt", specifier = ">=2.11.0" },
     { name = "werkzeug", marker = "python_full_version < '3.14'", specifier = ">=2.2" },
     { name = "werkzeug", marker = "python_full_version >= '3.14'", specifier = ">=3.1.6" },
@@ -5891,6 +5931,7 @@ source = { editable = "providers/ftp" }
 dependencies = [
     { name = "apache-airflow" },
     { name = "apache-airflow-providers-common-compat" },
+    { name = "fsspec" },
 ]
 
 [package.optional-dependencies]
@@ -5915,6 +5956,7 @@ requires-dist = [
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
     { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'", editable = "providers/openlineage" },
+    { name = "fsspec", specifier = ">=2023.10.0" },
 ]
 provides-extras = ["openlineage"]
 
@@ -6020,6 +6062,8 @@ dependencies = [
     { name = "apache-airflow-providers-common-compat" },
     { name = "apache-airflow-providers-common-sql" },
     { name = "asgiref" },
+    { name = "deprecated", version = "1.3.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "deprecated", version = "3.0.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "dill" },
     { name = "gcloud-aio-auth", version = "5.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.3'" },
     { name = "gcloud-aio-auth", version = "5.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.3'" },
@@ -6233,6 +6277,7 @@ requires-dist = [
     { name = "asgiref", marker = "python_full_version < '3.14'", specifier = ">=3.5.2" },
     { name = "asgiref", marker = "python_full_version >= '3.14'", specifier = ">=3.11.1" },
     { name = "datafusion", marker = "extra == 'datafusion'", specifier = ">=50.0.0,<52.0.0" },
+    { name = "deprecated", specifier = ">=1.2.13" },
     { name = "dill", specifier = ">=0.2.3" },
     { name = "gcloud-aio-auth", specifier = ">=5.2.0" },
     { name = "gcloud-aio-bigquery", specifier = ">=6.1.2" },
@@ -6502,11 +6547,17 @@ dependencies = [
     { name = "multiprocess" },
 ]
 
+[package.optional-dependencies]
+openlineage = [
+    { name = "apache-airflow-providers-openlineage" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "apache-airflow" },
     { name = "apache-airflow-devel-common" },
     { name = "apache-airflow-providers-common-compat" },
+    { name = "apache-airflow-providers-openlineage" },
     { name = "apache-airflow-task-sdk" },
 ]
 docs = [
@@ -6517,17 +6568,20 @@ docs = [
 requires-dist = [
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
+    { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'", editable = "providers/openlineage" },
     { name = "datasets", specifier = ">=5.0.0" },
     { name = "dill", specifier = ">=0.3.8" },
     { name = "huggingface-hub", specifier = ">=0.24" },
     { name = "multiprocess", specifier = ">=0.70.16" },
 ]
+provides-extras = ["openlineage"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-devel-common", editable = "devel-common" },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
+    { name = "apache-airflow-providers-openlineage", editable = "providers/openlineage" },
     { name = "apache-airflow-task-sdk", editable = "task-sdk" },
 ]
 docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]
@@ -8651,6 +8705,8 @@ source = { editable = "providers/standard" }
 dependencies = [
     { name = "apache-airflow" },
     { name = "apache-airflow-providers-common-compat" },
+    { name = "deprecated", version = "1.3.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "deprecated", version = "3.0.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 
 [package.optional-dependencies]
@@ -8676,6 +8732,7 @@ requires-dist = [
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
     { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'", editable = "providers/openlineage" },
+    { name = "deprecated", specifier = ">=1.2.13" },
 ]
 provides-extras = ["openlineage"]
 
@@ -9646,6 +9703,7 @@ version = "0.0"
 source = { editable = "shared/timezones" }
 dependencies = [
     { name = "methodtools" },
+    { name = "packaging" },
     { name = "pendulum" },
 ]
 
@@ -9660,6 +9718,7 @@ mypy = [
 [package.metadata]
 requires-dist = [
     { name = "methodtools", specifier = ">=0.4.7" },
+    { name = "packaging", specifier = ">=25.0" },
     { name = "pendulum", specifier = ">=3.1.0" },
 ]
 
@@ -9684,6 +9743,7 @@ dependencies = [
     { name = "isoduration" },
     { name = "jinja2" },
     { name = "jsonschema" },
+    { name = "libcst" },
     { name = "methodtools" },
     { name = "msgspec" },
     { name = "opentelemetry-api" },
@@ -9700,6 +9760,7 @@ dependencies = [
     { name = "tenacity" },
     { name = "truststore" },
     { name = "typing-extensions" },
+    { name = "universal-pathlib" },
 ]
 
 [package.optional-dependencies]
@@ -9764,6 +9825,8 @@ requires-dist = [
     { name = "isoduration", specifier = ">=20.11.0" },
     { name = "jinja2", specifier = ">=3.1.5" },
     { name = "jsonschema", specifier = ">=4.19.1" },
+    { name = "libcst", marker = "python_full_version < '3.14'", specifier = ">=1.8.2" },
+    { name = "libcst", marker = "python_full_version >= '3.14'", specifier = ">=1.8.6" },
     { name = "methodtools", specifier = ">=0.4.7" },
     { name = "msgspec", specifier = ">=0.19.0" },
     { name = "opentelemetry-api", specifier = ">=1.27.0" },
@@ -9790,6 +9853,7 @@ requires-dist = [
     { name = "tenacity", specifier = ">=8.3.0" },
     { name = "truststore", specifier = ">=0.10.0" },
     { name = "typing-extensions", specifier = ">=4.14.1" },
+    { name = "universal-pathlib", specifier = ">=0.3.8" },
 ]
 provides-extras = ["all", "datadog", "otel", "sentry", "statsd"]
 

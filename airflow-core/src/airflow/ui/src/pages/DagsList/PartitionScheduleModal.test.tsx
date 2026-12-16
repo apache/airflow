@@ -25,7 +25,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as OpenapiQueries from "openapi/queries";
 import type { PartitionedDagRunResponse } from "openapi/requests/types.gen";
 
-import type * as Ui from "src/system-components";
+import type * as SystemComponents from "src/system-components";
 
 import type { TableState } from "src/components/DataTable/types";
 
@@ -36,7 +36,6 @@ import { PartitionScheduleModal } from "./PartitionScheduleModal";
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (key: string, options?: { count?: number }) =>
       options?.count === undefined ? key : `${key}:${options.count}`,
   }),
@@ -47,7 +46,7 @@ vi.mock("src/queries/useConfig", () => ({
 }));
 
 vi.mock("src/system-components", async (importOriginal) => {
-  const actual = await importOriginal<typeof Ui>();
+  const actual = await importOriginal<typeof SystemComponents>();
 
   return {
     ...actual,
