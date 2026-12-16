@@ -31,14 +31,13 @@ import {
   Label,
   TRIGGER_RULES,
   WEIGHT_RULES,
-  type DagSpec,
   type TaskRef,
-  type TaskSpec,
   type TriggerRule,
   type WeightRule,
 } from "../../src/sdk/dag.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import { brandOperator, type Operator } from "../../src/sdk/operator.js";
+import { untyped } from "../helpers/casts.js";
 
 describe("Dag", () => {
   it("returns a frozen TaskRef with the Dag and task identity", () => {
@@ -88,10 +87,10 @@ describe("Dag", () => {
 
   it("treats an unbranded look-alike reference as a literal, not an edge", () => {
     const dag = new Dag("lookalike_dag");
-    const transform = async (_: { upstream: unknown }) => undefined;
+    const transform = async (_: { upstream: { dagId: string; taskId: string } }) => undefined;
     const lookalike = { dagId: "lookalike_dag", taskId: "ghost" };
 
-    dag.task("transform", transform, { upstream: lookalike } as unknown as { upstream: TaskRef });
+    dag.task("transform", transform, { upstream: lookalike });
 
     expect(getDagTaskInputs(dag).get("transform")).toEqual({ upstream: lookalike });
   });
@@ -168,7 +167,8 @@ describe("Dag", () => {
     const fan = async (_: { sources: unknown }) => undefined;
     const sources = [dag.task("extract", extract), dag.task("other", other)];
 
-    expect(() => dag.task("fan", fan, { sources } as unknown as { sources: never })).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => dag.task("fan", fan, { sources })).toThrowError(
       /Input "sources" of task "fan" holds a reference to "extract" inside a literal value/,
     );
   });
@@ -182,7 +182,8 @@ describe("Dag", () => {
     };
     config["self"] = config;
 
-    expect(() => dag.task("fan", fan, { config } as unknown as { config: never })).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => dag.task("fan", fan, { config })).toThrowError(
       /holds a reference to "extract" inside a literal value/,
     );
   });
@@ -204,7 +205,8 @@ describe("Dag", () => {
     const dag = new Dag("example_dag");
     const load = async ({ total }: { total: number }) => total;
 
-    expect(() => dag.task("load", load, inputs as never)).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => dag.task("load", load, inputs)).toThrowError(
       /takes one object naming its inputs: dag.task\("load", load, { rows, region }\)/,
     );
   });
@@ -215,7 +217,7 @@ describe("Dag", () => {
 
     // A positional call from plain JavaScript; TypeScript rejects it.
     expect(() =>
-      (dag as unknown as { task(...args: unknown[]): unknown }).task(
+      untyped<{ task(...args: unknown[]): unknown }>(dag).task(
         "transform",
         transform,
         { rows: 1 },
@@ -231,7 +233,8 @@ describe("Dag", () => {
     const dag = new Dag("example_dag");
     const extract = dag.task("extract", async () => 1);
 
-    expect(() => (extract as unknown as (inputs: unknown) => unknown)({})).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => extract({})).toThrowError(
       /Task "extract" of Dag "example_dag" was called, but dag\.task\(\.\.\.\) already placed it/,
     );
   });
@@ -254,7 +257,8 @@ describe("Dag", () => {
     const extract = async (): Promise<{ rows: number }> => ({ rows: 1 });
     const load = async ({ totals }: { totals: { rows: number } }) => totals.rows;
 
-    expect(() => dag.task("load", load, dag.task("extract", extract) as never)).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => dag.task("load", load, dag.task("extract", extract))).toThrowError(
       /takes one object naming its inputs/,
     );
   });
@@ -278,7 +282,8 @@ describe("Dag", () => {
     const dag = new Dag("example_dag");
 
     expect(() =>
-      dag.task("transform", ((rows: number, region: string) => `${region}${rows}`) as never),
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      dag.task("transform", (rows: number, region: string) => `${region}${rows}`),
     ).toThrowError(/declares 2 parameters; a handler takes one object of named arguments/);
   });
 
@@ -290,7 +295,8 @@ describe("Dag", () => {
     };
 
     dag.task("store", store, { rows: 1 });
-    await new Bundle(dag).getTaskHandler("example_dag", "store")!({ rows: 7 } as never);
+    const handler = new Bundle(dag).getTaskHandler("example_dag", "store")!;
+    await (handler as (args: unknown) => Promise<unknown>)({ rows: 7 });
 
     expect(seen).toEqual([7]);
   });
@@ -347,7 +353,8 @@ describe("Dag", () => {
   });
 
   it("rejects a spec value that is neither JSON nor a Date", () => {
-    expect(() => new Dag("map_dag", { tags: [new Map()] as unknown as string[] })).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => new Dag("map_dag", { tags: [new Map()] })).toThrowError(
       /holds a Map, which cannot be recorded/,
     );
   });
@@ -356,7 +363,7 @@ describe("Dag", () => {
     const spec: Record<string, unknown> = {};
     spec["tags"] = spec;
 
-    expect(() => new Dag("cyclic_dag", spec as never)).toThrowError(
+    expect(() => new Dag("cyclic_dag", spec)).toThrowError(
       /The spec for Dag "cyclic_dag" refers back to itself/,
     );
   });
@@ -377,7 +384,7 @@ describe("Dag", () => {
     // Identity is positional, so it is not a spec field.
     ["the positional dag_id", "dagId"],
   ])("rejects %s in the Dag spec", (_label, key) => {
-    expect(() => new Dag("example_dag", { [key]: "x" } as unknown as DagSpec)).toThrowError(
+    expect(() => new Dag("example_dag", { [key]: "x" })).toThrowError(
       new RegExp(`Unknown option "${key}" in the spec for Dag "example_dag"`),
     );
   });
@@ -388,7 +395,7 @@ describe("Dag", () => {
   ])("rejects %s in the task spec", (_label, key) => {
     const dag = new Dag("example_dag");
     expect(() =>
-      dag.task("transform", async () => undefined, undefined, { [key]: 1 } as unknown as TaskSpec),
+      dag.task("transform", async () => undefined, undefined, { [key]: 1 }),
     ).toThrowError(
       new RegExp(`Unknown option "${key}" in the spec for Dag "example_dag" task "transform"`),
     );
@@ -469,7 +476,8 @@ describe("Dag", () => {
     ["an array", []],
     ["a non-plain object", new Date()],
   ])("rejects a Dag spec that is not an options object: %s", (_label, spec) => {
-    expect(() => new Dag("example_dag", spec as unknown as DagSpec)).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => new Dag("example_dag", spec)).toThrowError(
       /spec for Dag "example_dag" must be an object/,
     );
   });
@@ -481,7 +489,8 @@ describe("Dag", () => {
   ])("rejects a task spec that is not an options object: %s", (_label, spec) => {
     const dag = new Dag("example_dag");
     expect(() =>
-      dag.task("transform", async () => undefined, undefined, spec as unknown as TaskSpec),
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      dag.task("transform", async () => undefined, undefined, spec),
     ).toThrowError(/spec for Dag "example_dag" task "transform" must be an object/);
     expect(dag.taskIds).toEqual([]);
   });
@@ -570,7 +579,8 @@ describe("Dag", () => {
     it("rejects a non-function where a handler belongs", () => {
       const dag = new Dag("bad_handler_dag");
 
-      expect(() => dag.task("x", 42 as unknown as () => Promise<void>)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => dag.task("x", 42)).toThrowError(
         /handler for Dag "bad_handler_dag" task "x" must be a function/,
       );
     });
@@ -585,6 +595,36 @@ describe("Dag", () => {
       );
       return { dag, refs };
     }
+
+    it("reports a cycle through a task input and an order edge", () => {
+      const dag = new Dag("etl");
+      const extract = dag.task("extract", async () => 1);
+      const load = dag.task("load", async ({ rows }: { rows: number }) => rows, { rows: extract });
+      load.before(extract);
+
+      expect(() => finalizeDag(dag)).toThrowError(
+        'Dag "etl" contains a dependency cycle: "extract" -> "load" -> "extract"',
+      );
+    });
+
+    it("reports a cycle through a task group even after an unrelated task", () => {
+      const { dag, refs } = placedDag("etl", "start", "publish");
+      const group = dag.taskGroup("staging");
+      group.task("load", async () => undefined);
+      refs.start!.before(refs.publish!);
+      refs.publish!.before(group);
+      group.before(refs.publish!);
+
+      expect(() => finalizeDag(dag)).toThrowError('"publish" -> "staging.load" -> "publish"');
+    });
+
+    it("allows two paths to the same downstream task", () => {
+      const { dag, refs } = placedDag("etl", "start", "a", "b", "end");
+      refs.start!.before(refs.a!, refs.b!);
+      refs.end!.after(refs.a!, refs.b!);
+
+      expect(() => finalizeDag(dag)).not.toThrow();
+    });
 
     it("draws an edge with before, from the receiver to the argument", () => {
       const { dag, refs } = placedDag("d", "load", "cleanup");
@@ -732,8 +772,10 @@ describe("Dag", () => {
       const { refs } = placedDag("d", "load");
       const expected = `Label.of("rows").on() takes a task or task group reference, not ${described}`;
 
-      expect(() => Label.of("rows").on(node as never)).toThrowError(expected);
-      expect(() => Label.of("rows").on(refs.load!, node as never)).toThrowError(expected);
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => Label.of("rows").on(node)).toThrowError(expected);
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => Label.of("rows").on(refs.load!, node)).toThrowError(expected);
     });
 
     it("rejects a label on no node", () => {
@@ -765,7 +807,8 @@ describe("Dag", () => {
       const load = async (_: { rows: unknown }) => undefined;
 
       expect(() =>
-        dag.task("load", load, { rows: Label.of("rows").on(extracted) as never }),
+        // @ts-expect-error exercising the runtime guard against an untyped caller.
+        dag.task("load", load, { rows: Label.of("rows").on(extracted) }),
       ).toThrowError(
         'Input "rows" of task "load" was given Label.of(...).on(...), which only goes into ' +
           "before() or after(); pass the reference itself",
@@ -784,7 +827,8 @@ describe("Dag", () => {
         ? Label.of("rows").on(staging, extracted)
         : Label.of("rows").on(extracted);
 
-      expect(() => dag.task("load", load, { rows: [labelled] as never })).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => dag.task("load", load, { rows: [labelled] })).toThrowError(
         /Input "rows" of task "load" holds a reference to "extract" inside a literal value/,
       );
     });
@@ -796,14 +840,16 @@ describe("Dag", () => {
       expect(() =>
         dag.if(
           async (_: { rows: unknown }) => true,
-          { rows: Label.of("rows").on(extracted) as never },
+          // @ts-expect-error exercising the runtime guard against an untyped caller.
+          { rows: Label.of("rows").on(extracted) },
           { taskId: "has_rows" },
         ),
       ).toThrowError('Input "rows" of task "has_rows" was given Label.of(...).on(...)');
     });
 
     it("rejects a label that is not a string", () => {
-      expect(() => Label.of(42 as never)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => Label.of(42)).toThrowError(
         "Label.of() takes a string to name the edge with, not the number 42",
       );
     });
@@ -907,7 +953,8 @@ describe("Dag", () => {
     ])("rejects %s where a reference belongs", (_label, value) => {
       const { refs } = placedDag("d", "load");
 
-      expect(() => refs.load!.before(value as unknown as TaskRef)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => refs.load!.before(value)).toThrowError(
         /before\(\) on Dag "d" takes tasks and task groups this Dag handed out/,
       );
     });
@@ -915,7 +962,8 @@ describe("Dag", () => {
     it("records nothing when an edge is rejected", () => {
       const { dag, refs } = placedDag("d", "load");
 
-      expect(() => refs.load!.before("cleanup" as unknown as TaskRef)).toThrow();
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => refs.load!.before("cleanup")).toThrow();
       expect(getDagOrderEdges(dag)).toEqual([]);
     });
 
@@ -1050,6 +1098,29 @@ describe("Dag", () => {
         const loaded = dag.task("load", async () => undefined);
 
         expect(staging.before(loaded)).toBe(staging);
+      });
+
+      it("rejects an edge between a group and a node inside it", () => {
+        const dag = new Dag("grouped");
+        const staging = dag.taskGroup("staging");
+        const staged = staging.task("stage", async () => undefined);
+        const checks = staging.taskGroup("checks");
+        const nulls = checks.task("nulls", async () => undefined);
+
+        expect(() => staging.before(staged)).toThrowError(
+          'before() cannot draw an edge between task group "staging" of Dag "grouped" and ' +
+            '"staging.stage" inside it',
+        );
+        expect(() => staged.before(staging)).toThrowError(
+          /before\(\) cannot draw an edge between task group "staging" .* "staging.stage"/,
+        );
+        expect(() => staging.after(checks)).toThrowError(
+          /after\(\) cannot draw an edge between task group "staging" .* "staging.checks"/,
+        );
+        expect(() => nulls.after(staging)).toThrowError(
+          /after\(\) cannot draw an edge between task group "staging" .* "staging.checks.nulls"/,
+        );
+        expect(getDagOrderEdges(dag)).toEqual([]);
       });
 
       it("rejects a group from another Dag object with the same ID", () => {
@@ -1218,7 +1289,8 @@ describe("Dag", () => {
     ])("rejects %s", (_label, options, expected) => {
       const dag = new Dag("grouped");
 
-      expect(() => dag.taskGroup("checks", options as never)).toThrowError(expected);
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => dag.taskGroup("checks", options)).toThrowError(expected);
       expect(getDagTaskGroups(dag).size).toBe(0);
     });
 
@@ -1324,7 +1396,8 @@ describe("Dag", () => {
   ])("rejects %s in the task spec", (_label, spec) => {
     const dag = new Dag("example_dag");
     expect(() =>
-      dag.task("transform", async () => undefined, undefined, spec as unknown as TaskSpec),
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      dag.task("transform", async () => undefined, undefined, spec),
     ).toThrowError(/Unknown option ".+" in the spec for Dag "example_dag" task "transform"/);
     expect(dag.taskIds).toEqual([]);
   });
@@ -1360,9 +1433,8 @@ describe("Dag", () => {
 
   it("rejects non-function handlers", () => {
     const dag = new Dag("example_dag");
-    expect(() => dag.task("x", "not a function" as unknown as () => Promise<unknown>)).toThrowError(
-      /must be a function/,
-    );
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => dag.task("x", "not a function")).toThrowError(/must be a function/);
   });
 
   it("rejects a dotted task id, which names a group that does not exist", () => {

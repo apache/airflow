@@ -84,6 +84,7 @@ with DAG(
             "location": LOCATION,
             "poll_sleep": 10,
             "append_job_name": False,
+            "max_num_workers": 1,
         },
     )
     # [END howto_operator_start_java_job_jar_on_gcs]
@@ -103,6 +104,7 @@ with DAG(
             "location": LOCATION,
             "poll_sleep": 10,
             "append_job_name": False,
+            "max_num_workers": 1,
         },
         deferrable=True,
     )

@@ -135,7 +135,7 @@ describe("public API", () => {
     ["undefined, as a detached serve receives", undefined],
   ])("rejects %s as the receiver of serve()", async (_label, value) => {
     const detached = Bundle.prototype.serve;
-    await expect(detached.call(value as unknown as Bundle)).rejects.toThrow(
+    await expect(detached.call(value)).rejects.toThrow(
       /bundle\.serve\(\) must be called on a Bundle/,
     );
   });
@@ -146,7 +146,7 @@ describe("public API", () => {
     const foreign = {};
     Object.defineProperty(foreign, Symbol.for("airflow.ts-sdk.Bundle"), { value: true });
     const detached = Bundle.prototype.serve;
-    await expect(detached.call(foreign as unknown as Bundle)).rejects.toThrow(
+    await expect(detached.call(foreign)).rejects.toThrow(
       /different copy of @apache-airflow\/ts-sdk/,
     );
   });
@@ -154,9 +154,7 @@ describe("public API", () => {
   describe("the one-shot serve latch", () => {
     // Global by design, so it outlives the test that trips it.
     afterEach(() => {
-      delete (globalThis as unknown as Record<symbol, unknown>)[
-        Symbol.for("airflow.ts-sdk.served")
-      ];
+      delete (globalThis as Record<symbol, unknown>)[Symbol.for("airflow.ts-sdk.served")];
     });
 
     it("rejects a second call once a serve has completed", async () => {
