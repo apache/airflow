@@ -23,6 +23,7 @@
     "partitionsAffected_other": "将回填 {{count, number}} 个分区：",
     "partitionsNone": "没有符合所选范围的分区。",
     "permissionDenied": "预演失败：用户没有权限创建回填作业。",
+    "progressSummary": "成功 {{success, number}} 次，失败 {{failed, number}} 次，剩余 {{remaining, number}} 次",
     "reprocessBehavior": "重新处理行为",
     "run": "执行回填",
     "running": "执行中",
@@ -64,6 +65,7 @@
     "failingWatcher": "{{assetName}} 上的监听器 {{watcherName}} 持续失败",
     "types": {
       "asset conflict": "资源冲突",
+      "asset partition pending": "待执行的分区 Dag 执行",
       "duplicate dag id": "重复的 Dag ID",
       "non-existent pool": "资源池不存在",
       "runtime varying value": "运行时变化的值",
@@ -96,6 +98,7 @@
   },
   "flexibleForm": {
     "durationPlaceholder": "请输入 ISO 8601 格式的持续时间",
+    "objectInputFormat": "{{name}} 的输入格式",
     "placeholder": "请选择一个值",
     "placeholderArray": "请逐行输入，每行输入一个字符串",
     "placeholderExamples": "开始输入以查看选项",
@@ -105,7 +108,9 @@
     "validationErrorArrayNotNumbers": "数组中的所有元素都必须是数字。",
     "validationErrorArrayNotObject": "数组中的所有元素都必须是对象。",
     "validationErrorDuration": "无效的 ISO 8601 持续时间格式",
-    "validationErrorRequired": "此为必填字段"
+    "validationErrorRequired": "此为必填字段",
+    "validationErrorYamlNumber": "请在执行配置中使用有限数值。",
+    "validationErrorYamlObject": "请为此对象参数输入 YAML 映射。"
   },
   "graph": {
     "directionDown": "由上到下",
@@ -115,6 +120,8 @@
     "downloadImage": "下载图表图片",
     "downloadImageError": "下载图表图片失败。",
     "downloadImageErrorTitle": "下载失败",
+    "mappedCount_one": "1 个已映射实例",
+    "mappedCount_other": "{{count, number}} 个已映射实例",
     "otherDagRuns": "+ 其他 Dag 执行",
     "taskCount_one": "1 个任务",
     "taskCount_other": "{{count, number}} 个任务",

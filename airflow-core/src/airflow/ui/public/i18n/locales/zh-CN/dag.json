@@ -24,6 +24,7 @@
     "noData": "无数据",
     "noFailedRuns": "无失败的执行",
     "noRuns": "未执行",
+    "plannedRunsCapped": "此 Dag 已计划的执行次数过多，无法全部显示，仅显示最早的若干次。",
     "totalRuns": "总执行次数",
     "week": "第 {{weekNumber}} 周",
     "weekdays": {
@@ -64,6 +65,7 @@
     "count_other": "{{count, number}} 个截止期限",
     "referenceType": {
       "AverageRuntimeDeadline": "平均运行时间",
+      "DagRunExecutionStartedDeadline": "执行开始时间",
       "DagRunLogicalDateDeadline": "逻辑日期",
       "DagRunQueuedAtDeadline": "排队时间"
     }
@@ -92,7 +94,8 @@
       "newerRuns": "较新的执行",
       "olderRuns": "较早的执行",
       "resetToLatest": "重置为最新",
-      "toggleGroup": "切换分组状态"
+      "toggleGroup": "切换分组状态",
+      "toggleMappedTask": "展开或收起已映射任务"
     },
     "runTypeLegend": "执行类型图例"
   },
@@ -110,6 +113,28 @@
     "allSources": "所有来源",
     "critical": "CRITICAL",
     "debug": "DEBUG",
+    "durable": {
+      "detail": {
+        "already_succeeded": "该作业已完成，无需重新运行。",
+        "reconnected": "已避免重复运行耗时约 {{duration}} 的作业。",
+        "reconnectedFailed": "已等待现有作业完成而未重复启动，但该作业失败了。",
+        "reconnectedNoDuration": "已使用现有作业，未重复启动。",
+        "reconnectedRunning": "正在等待运行中的作业，未重复启动。",
+        "resumed": "仅重新运行了作业中失败的部分，而未从头开始。",
+        "resumedFailed": "仅重新运行了作业中失败的部分，但再次失败。",
+        "resumedRunning": "正在重新运行作业中失败的部分，而不是从头开始。"
+      },
+      "job": {
+        "id": "作业 ID：{{id}}",
+        "runTime": "运行时间：{{duration}}",
+        "submittedAt": "提交时间："
+      },
+      "title": {
+        "already_succeeded": "已使用已完成作业的结果",
+        "reconnected": "已重新连接到现有作业",
+        "resumed": "已恢复失败的作业"
+      }
+    },
     "error": "ERROR",
     "info": "INFO",
     "noTryNumber": "没有重试次数",
@@ -121,6 +146,10 @@
       "previousMatch": "上一个匹配项"
     },
     "settings": "日志设置",
+    "trigger": {
+      "forbidden": "您没有权限查看此触发器的日志。查看这些日志需要拥有该触发器所对应的任务、回调或 Dag 的日志访问权限。",
+      "openOwnerLog": "查看完整日志"
+    },
     "tryNotStarted": "此次尝试尚未开始。",
     "viewFailedTry": "查看第 {{tryNumber}} 次失败尝试的日志",
     "viewInExternal": "在 {{name}} 中查看日志（重试 {{attempt}}）",
