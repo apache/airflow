@@ -69,8 +69,10 @@ optional. An SDK must not add it if its context mapping is mutable.
 
 ### Params
 
-A Dag definition serializes its params in the same format Python uses. A task's `params` holds the
-Dag params with its own added on top. Run creation does not change. The server validates the run
+A Dag definition serializes its params in the same format Python uses. A required param, one with no
+default, is written as `"default": {"__type": "arg_not_set", "__var": null}`, as Python writes it.
+`"default": null` is a null default, so a run without that key in its `conf` passes when the schema
+allows null. A task's `params` holds the Dag params with its own added on top. Run creation does not change. The server validates the run
 `conf` against the Dag params, whatever `[core] dag_run_conf_overrides_params` says, and builds the
 trigger form from them.
 
@@ -105,7 +107,7 @@ TaskHandler gets its params the same way.
 | `expanded_ti_count` | [ADR-0016](0016-mapped-tasks-across-lang-sdks.md) |
 | `loop` | [ADR-0017](0017-task-loops-across-lang-sdks.md) |
 | `inlets`, `outlets`, `inlet_events`, `outlet_events`, `triggering_asset_events` | ADR-0019 (assets) |
-| `exception`, `reason`, `callback` | ADR-0020 (callbacks) |
+| `exception`, `reason`, `callback`, `deadline` | ADR-0020 (callbacks) |
 | `task_reschedule_count` | ADR-0028 (sensors) |
 | `task_state_store`, `asset_state_store` | Not supported yet, left to a later ADR |
 | `ds`, `ds_nodash`, `ts`, `ts_nodash`, `ts_nodash_with_tz`, `task_instance_key_str`, `macros` | Not supported. They are Jinja helpers; format `logicalDate` with the language's own tools |
