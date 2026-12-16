@@ -1210,10 +1210,12 @@ def test_get_conn_http_port_logic(connect_to_custom, http_secure, port, expected
     ],
 )
 def test_alias_methods(weaviate_hook, method, kwargs, client_method, client_kwargs):
-    mock_client = MagicMock()
-    weaviate_hook.get_conn = MagicMock(return_value=mock_client)
+    from weaviate.aliases.sync import _Alias
 
-    result = getattr(weaviate_hook, method)(**kwargs)
+    mock_client = create_autospec(WeaviateClient, instance=True)
+    mock_client.alias = create_autospec(_Alias, instance=True)
+    with mock.patch.object(weaviate_hook, "get_conn", autospec=True, return_value=mock_client):
+        result = getattr(weaviate_hook, method)(**kwargs)
 
     client_call = getattr(mock_client.alias, client_method)
     client_call.assert_called_once_with(**client_kwargs)
