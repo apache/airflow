@@ -1188,7 +1188,7 @@ class TestPostgresHookPPG2(_BasePostgresHookRuntimeTests):
         # executemany should NOT be called in this mode
         self.cur.executemany.assert_not_called()
 
-    @mock.patch("airflow.providers.postgres.hooks.postgres.execute_values")
+    @mock.patch("airflow.providers.postgres.hooks.postgres.execute_values", autospec=True)
     def test_insert_rows_fast_executemany_commit_every_zero(self, mock_execute_values):
         table = "table"
         rows = [("hello",), ("world",)]
