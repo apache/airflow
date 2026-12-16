@@ -44,7 +44,9 @@ breaks a limit, for example a ``region`` outside its ``enum``, goes back to the 
 retry that names the parameter and says what is allowed, and counts against ``max_retries``;
 no request is made. ``HttpToolset`` supports this subset of JSON Schema:
 
-- ``type`` of each property: ``string``, ``integer`` or ``number``.
+- ``type`` of each property: ``string``, ``integer`` or ``number``. Values are not coerced: a
+  string, a boolean or (for an ``integer``) a float is refused, and a whole number sent for a
+  ``number`` goes out as it is, without a ``.0``.
 - ``enum`` and ``const`` on any property.
 - On a string: ``pattern``, ``minLength`` and ``maxLength``. A ``pattern`` matches anywhere in
   the value, as in JSON Schema, so anchor it with ``^`` and ``$`` to match the whole value. It
