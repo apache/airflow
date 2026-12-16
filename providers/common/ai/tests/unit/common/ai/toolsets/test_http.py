@@ -282,6 +282,44 @@ class TestToolSchema:
                 query_schema={"type": "object", "properties": {"p": {"type": "string", "pattern": "(?=a)"}}}
             )
 
+    @pytest.mark.parametrize("kind", ["integer", "number"])
+    @pytest.mark.parametrize("value", [True, "5"])
+    def test_a_number_is_not_coerced_from_a_bool_or_a_string(self, kind, value):
+        ((_, tool),) = _get_tools(
+            _build_toolset(query_schema={"type": "object", "properties": {"p": {"type": kind}}})
+        ).items()
+
+        with pytest.raises(ValidationError):
+            tool.args_validator.validate_python({"p": value})
+
+    def test_a_whole_number_stays_an_int_and_a_float_stays_a_float(self):
+        ((_, tool),) = _get_tools(
+            _build_toolset(query_schema={"type": "object", "properties": {"p": {"type": "number"}}})
+        ).items()
+
+        whole = tool.args_validator.validate_python({"p": 5})["p"]
+        fraction = tool.args_validator.validate_python({"p": 5.5})["p"]
+
+        assert type(whole) is int
+        assert fraction == 5.5
+
+    def test_a_property_that_cannot_be_built_without_a_pattern_does_not_blame_a_pattern(self):
+        with pytest.raises(ValueError, match="'p'") as exc:
+            _build_toolset(
+                query_schema={"type": "object", "properties": {"p": {"type": "string", "maxLength": 2**70}}}
+            )
+
+        assert "pattern" not in str(exc.value)
+
+    def test_a_pattern_is_blamed_when_the_pattern_is_the_cause(self):
+        with pytest.raises(ValueError, match="'p'.*'pattern'.*look-around"):
+            _build_toolset(
+                query_schema={
+                    "type": "object",
+                    "properties": {"p": {"type": "string", "pattern": "(?=a)", "maxLength": 5}},
+                }
+            )
+
     @pytest.mark.parametrize(
         ("query_schema", "match"),
         [

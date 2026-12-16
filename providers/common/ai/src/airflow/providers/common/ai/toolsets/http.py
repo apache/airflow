@@ -359,11 +359,21 @@ def _validate_query_schema(query_schema: dict[str, Any]) -> None:
         try:
             SchemaValidator(_build_property_schema(prop))
         except SchemaError as e:
-            raise ValueError(
-                f"query_schema property {name!r} has a 'pattern' that cannot be compiled. HttpToolset "
-                f"matches patterns with the Rust regex syntax, which has no look-around assertions and "
-                f"no references to an earlier group: {e}"
-            ) from e
+            if "pattern" in prop and _builds_without_pattern(prop):
+                raise ValueError(
+                    f"query_schema property {name!r} has a 'pattern' that cannot be compiled. HttpToolset "
+                    f"matches patterns with the Rust regex syntax, which has no look-around assertions and "
+                    f"no references to an earlier group: {e}"
+                ) from e
+            raise ValueError(f"query_schema property {name!r} cannot be built into a validator: {e}") from e
+
+
+def _builds_without_pattern(prop: dict[str, Any]) -> bool:
+    try:
+        SchemaValidator(_build_property_schema({k: v for k, v in prop.items() if k != "pattern"}))
+    except SchemaError:
+        return False
+    return True
 
 
 def _validate_query_property(name: str, prop: Any) -> None:
@@ -439,6 +449,11 @@ def _matches_type(value: Any, kind: str) -> bool:
     return _is_int(value) or isinstance(value, float)
 
 
+def _keep_int(value: Any, handler: core_schema.ValidatorFunctionWrapHandler) -> Any:
+    validated = handler(value)
+    return value if type(value) is int else validated
+
+
 def _build_property_schema(prop: dict[str, Any]) -> core_schema.CoreSchema:
     match prop["type"]:
         case "string":
@@ -449,18 +464,25 @@ def _build_property_schema(prop: dict[str, Any]) -> core_schema.CoreSchema:
             )
         case "integer":
             base = core_schema.int_schema(
+                strict=True,
                 ge=prop.get("minimum"),
                 le=prop.get("maximum"),
                 gt=prop.get("exclusiveMinimum"),
                 lt=prop.get("exclusiveMaximum"),
             )
         case _:
-            base = core_schema.float_schema(
-                ge=prop.get("minimum"),
-                le=prop.get("maximum"),
-                gt=prop.get("exclusiveMinimum"),
-                lt=prop.get("exclusiveMaximum"),
-                allow_inf_nan=False,
+            # Strict float takes an int but returns it as 5.0, which would go out on the wire as
+            # ``5.0``; the wrapper hands the int back.
+            base = core_schema.no_info_wrap_validator_function(
+                _keep_int,
+                core_schema.float_schema(
+                    strict=True,
+                    ge=prop.get("minimum"),
+                    le=prop.get("maximum"),
+                    gt=prop.get("exclusiveMinimum"),
+                    lt=prop.get("exclusiveMaximum"),
+                    allow_inf_nan=False,
+                ),
             )
     steps = [base]
     if "enum" in prop:
