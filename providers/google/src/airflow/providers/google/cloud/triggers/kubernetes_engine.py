@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 import warnings
 from collections.abc import AsyncIterator, Sequence
 from functools import cached_property
@@ -28,10 +27,9 @@ from google.cloud.container_v1.types import Operation
 from packaging.version import parse as parse_version
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
+from airflow.providers.cncf.kubernetes.triggers.job import wait_and_extract_xcom_for_job
 from airflow.providers.cncf.kubernetes.triggers.pod import KubernetesPodTrigger
-from airflow.providers.cncf.kubernetes.utils.container import container_is_succeeded
 from airflow.providers.cncf.kubernetes.utils.pod_manager import OnFinishAction, PodManager
-from airflow.providers.cncf.kubernetes.utils.xcom_sidecar import PodDefaults
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.google.cloud.hooks.kubernetes_engine import (
     GKEAsyncHook,
@@ -43,9 +41,6 @@ from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 if TYPE_CHECKING:
     from datetime import datetime
-
-    from kubernetes.client.models.v1_pod import V1Pod
-    from kubernetes_asyncio.client import V1Job
 
 
 class GKEStartPodTrigger(KubernetesPodTrigger):
@@ -350,56 +345,21 @@ class GKEJobTrigger(BaseTrigger):
                     f"package {kubernetes_provider_name}=={kubernetes_provider_version} which doesn't "
                     f"support this feature. Please upgrade it to version higher than or equal to {min_version}."
                 )
-            # Re-discover pods for this job to handle retry scenarios
-            # where the original pod failed and a new pod was created
-            label_selector = f"job-name={self.job_name}"
-            deadline = time.monotonic() + self.poll_interval * 10
-            succeeded_pods = []
-            current_pods = []
-            while time.monotonic() < deadline:
-                current_pods = await self.hook.list_pods(
-                    namespace=self.pod_namespace,
-                    label_selector=label_selector,
-                )
-                succeeded_pods = [p for p in current_pods if self._is_pod_succeeded(p)]
-                if succeeded_pods:
-                    break
-                self.log.info(
-                    "No succeeded pods found yet for job %s, retrying in %s seconds...",
-                    self.job_name,
-                    self.poll_interval,
-                )
-                await asyncio.sleep(self.poll_interval)
-            if not succeeded_pods:
-                self.log.warning(
-                    "No succeeded pods found for job %s after timeout, falling back to original pod list",
-                    self.job_name,
-                )
-                succeeded_pods = [p for p in current_pods if p.metadata and p.metadata.name in self.pod_names]
-
-            xcom_results = []
-            for pod in succeeded_pods:
-                pod_name = pod.metadata.name
-                await self.hook.wait_until_container_complete(
-                    name=pod_name,
-                    namespace=self.pod_namespace,
-                    container_name=self.base_container_name,
-                    poll_interval=self.poll_interval,
-                )
-                self.log.info("Checking if xcom sidecar container is started.")
-                await self.hook.wait_until_container_started(
-                    name=pod_name,
-                    namespace=self.pod_namespace,
-                    container_name=PodDefaults.SIDECAR_CONTAINER_NAME,
-                    poll_interval=self.poll_interval,
-                )
-                self.log.info("Extracting result from xcom sidecar container.")
-                loop = asyncio.get_running_loop()
-                xcom_result = await loop.run_in_executor(None, self.pod_manager.extract_xcom, pod)
-                xcom_results.append(xcom_result)
-        job: V1Job = await self.hook.wait_until_job_complete(
-            name=self.job_name, namespace=self.job_namespace, poll_interval=self.poll_interval
-        )
+            job, xcom_results = await wait_and_extract_xcom_for_job(
+                hook=self.hook,
+                pod_manager=self.pod_manager,
+                job_name=self.job_name,
+                job_namespace=self.job_namespace,
+                pod_namespace=self.pod_namespace,
+                base_container_name=self.base_container_name,
+                poll_interval=self.poll_interval,
+                log=self.log,
+            )
+        else:
+            xcom_results = None
+            job = await self.hook.wait_until_job_complete(
+                name=self.job_name, namespace=self.job_namespace, poll_interval=self.poll_interval
+            )
         job_dict = job.to_dict()
         error_message = self.hook.is_job_failed(job=job)
         status = "error" if error_message else "success"
@@ -416,16 +376,6 @@ class GKEJobTrigger(BaseTrigger):
                 "xcom_result": xcom_results if self.do_xcom_push else None,
             }
         )
-
-    def _is_pod_succeeded(self, pod: V1Pod) -> bool:
-        """Check if pod or its base container has completed successfully."""
-        if not pod or not pod.status:
-            return False
-        if pod.status.phase == "Failed":
-            return False
-        if pod.status.phase == "Succeeded":
-            return True
-        return container_is_succeeded(pod, self.base_container_name)
 
     @cached_property
     def hook(self) -> GKEKubernetesAsyncHook:

@@ -17,19 +17,97 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import warnings
 from collections.abc import AsyncIterator
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from kubernetes.client.exceptions import ApiException
+
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import AsyncKubernetesHook, KubernetesHook
-from airflow.providers.cncf.kubernetes.utils.pod_manager import PodManager
+from airflow.providers.cncf.kubernetes.utils.container import (
+    container_is_completed,
+    container_is_running,
+    container_is_succeeded,
+)
+from airflow.providers.cncf.kubernetes.utils.pod_manager import PodCommandException, PodManager
 from airflow.providers.cncf.kubernetes.utils.xcom_sidecar import PodDefaults
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 if TYPE_CHECKING:
     from kubernetes_asyncio.client import V1Job
+
+
+async def wait_and_extract_xcom_for_job(
+    *,
+    hook: AsyncKubernetesHook,
+    pod_manager: PodManager,
+    job_name: str,
+    job_namespace: str,
+    pod_namespace: str,
+    base_container_name: str,
+    poll_interval: float,
+    log: logging.Logger,
+) -> tuple[V1Job, list[Any]]:
+    """
+    Follow a Kubernetes Job until it completes, extracting XCom from succeeded pods.
+
+    For each pod belonging to the Job:
+    - If the base container exited with 0, wait for the XCom sidecar container to start and extract XCom.
+    - If the base container failed (non-zero exit), stop the XCom sidecar container so the Job can retry.
+    - Continue until the Job reaches Complete or Failed, covering both retries and multi-pod Jobs.
+    """
+    label_selector = f"job-name={job_name}"
+    processed_pods: set[str] = set()
+    xcom_results: list[Any] = []
+    loop = asyncio.get_running_loop()
+
+    while True:
+        job: V1Job = await hook.get_job_status(name=job_name, namespace=job_namespace)
+        pods = await hook.list_pods(namespace=pod_namespace, label_selector=label_selector)
+
+        for pod in pods:
+            pod_name = pod.metadata.name if pod.metadata else None
+            if not pod_name or pod_name in processed_pods:
+                continue
+
+            if container_is_succeeded(pod, base_container_name):
+                log.info("Checking if xcom sidecar container is started for pod %s.", pod_name)
+                await hook.wait_until_container_started(
+                    name=pod_name,
+                    namespace=pod_namespace,
+                    container_name=PodDefaults.SIDECAR_CONTAINER_NAME,
+                    poll_interval=poll_interval,
+                )
+                log.info("Extracting result from xcom sidecar container for pod %s.", pod_name)
+                xcom_result = await loop.run_in_executor(None, pod_manager.extract_xcom, pod)
+                xcom_results.append(xcom_result)
+                processed_pods.add(pod_name)
+            elif container_is_completed(pod, base_container_name):
+                if container_is_running(pod, PodDefaults.SIDECAR_CONTAINER_NAME):
+                    log.info(
+                        "Base container failed in pod %s; stopping xcom sidecar so the Job can retry.",
+                        pod_name,
+                    )
+                    try:
+                        await loop.run_in_executor(None, pod_manager.extract_xcom_kill, pod)
+                    except (PodCommandException, ApiException) as e:
+                        log.warning(
+                            "Failed to kill xcom sidecar container in pod %s: %s",
+                            pod_name,
+                            e,
+                        )
+                processed_pods.add(pod_name)
+            elif pod.status and pod.status.phase == "Failed":
+                processed_pods.add(pod_name)
+
+        if hook.is_job_complete(job=job):
+            return job, xcom_results
+
+        log.info("The job '%s' is incomplete. Sleeping for %s sec.", job_name, poll_interval)
+        await asyncio.sleep(poll_interval)
 
 
 class KubernetesJobTrigger(BaseTrigger):
@@ -122,25 +200,21 @@ class KubernetesJobTrigger(BaseTrigger):
     async def run(self) -> AsyncIterator[TriggerEvent]:
         """Get current job status and yield a TriggerEvent."""
         if self.do_xcom_push:
-            xcom_results = []
-            for pod_name in self.pod_names:
-                pod = await self.hook.get_pod(name=pod_name, namespace=self.pod_namespace)
-                await self.hook.wait_until_container_complete(
-                    name=pod_name, namespace=self.pod_namespace, container_name=self.base_container_name
-                )
-                self.log.info("Checking if xcom sidecar container is started.")
-                await self.hook.wait_until_container_started(
-                    name=pod_name,
-                    namespace=self.pod_namespace,
-                    container_name=PodDefaults.SIDECAR_CONTAINER_NAME,
-                )
-                self.log.info("Extracting result from xcom sidecar container.")
-                loop = asyncio.get_running_loop()
-                xcom_result = await loop.run_in_executor(None, self.pod_manager.extract_xcom, pod)
-                xcom_results.append(xcom_result)
-        job: V1Job = await self.hook.wait_until_job_complete(
-            name=self.job_name, namespace=self.job_namespace, poll_interval=self.poll_interval
-        )
+            job, xcom_results = await wait_and_extract_xcom_for_job(
+                hook=self.hook,
+                pod_manager=self.pod_manager,
+                job_name=self.job_name,
+                job_namespace=self.job_namespace,
+                pod_namespace=self.pod_namespace,
+                base_container_name=self.base_container_name,
+                poll_interval=self.poll_interval,
+                log=self.log,
+            )
+        else:
+            xcom_results = None
+            job = await self.hook.wait_until_job_complete(
+                name=self.job_name, namespace=self.job_namespace, poll_interval=self.poll_interval
+            )
         job_dict = job.to_dict()
         error_message = self.hook.is_job_failed(job=job)
         yield TriggerEvent(
