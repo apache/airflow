@@ -23,6 +23,7 @@ import pytest
 
 from airflow.exceptions import AirflowException
 from airflow.providers.apache.ozone.transfers.hdfs_to_ozone import HdfsToOzoneOperator
+from airflow.providers.apache.ozone.utils.security import KerberosConfig
 
 
 class TestHdfsToOzoneOperator:
@@ -199,6 +200,9 @@ class TestHdfsToOzoneOperator:
         assert env_overrides["HDFS_KERBEROS_PRINCIPAL"] == "hdfs@EXAMPLE.COM"
         assert env_overrides["HDFS_KERBEROS_KEYTAB"] == "/etc/security/keytabs/hdfs.keytab"
         assert env_overrides["KRB5_CONFIG"] == "/etc/krb5.conf"
+        assert env_overrides["KRB5CCNAME"] == KerberosConfig.get_ticket_cache_name(
+            "hdfs_admin_default", "hdfs"
+        )
         assert env_overrides["HDFS_SSL_ENABLED"] == "true"
 
     @patch(
@@ -241,6 +245,9 @@ class TestHdfsToOzoneOperator:
         assert env_overrides["HADOOP_SECURITY_AUTHENTICATION"] == "kerberos"
         assert env_overrides["HDFS_KERBEROS_PRINCIPAL"] == "hdfs@EXAMPLE.COM"
         assert env_overrides["KRB5_CONFIG"] == "/etc/krb5.conf"
+        assert env_overrides["KRB5CCNAME"] == KerberosConfig.get_ticket_cache_name(
+            "hdfs_admin_default", "hdfs"
+        )
         assert "HDFS_KERBEROS_PASSWORD" not in env_overrides
         assert "HDFS_KERBEROS_KEYTAB" not in env_overrides
 

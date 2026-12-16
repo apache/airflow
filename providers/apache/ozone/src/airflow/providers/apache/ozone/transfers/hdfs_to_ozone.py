@@ -153,6 +153,7 @@ class HdfsToOzoneOperator(BaseOperator):
                 )
             env.update(self._hdfs_kerberos_env)
             env["HADOOP_SECURITY_AUTHENTICATION"] = "kerberos"
+            env["KRB5CCNAME"] = KerberosConfig.get_ticket_cache_name(self.hdfs_conn_id, "hdfs")
             if snapshot.krb5_conf:
                 env["KRB5_CONFIG"] = snapshot.krb5_conf
 

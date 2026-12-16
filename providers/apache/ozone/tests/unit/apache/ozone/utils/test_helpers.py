@@ -59,7 +59,19 @@ def test_get_file_size_bytes(tmp_path: Path):
     ("value", "expected"),
     [
         ("ofs://adho/vol1/bucket1/dir/file.txt", "o3://adho/vol1/bucket1/dir/file.txt"),
-        ("o3fs://adho/vol1/bucket1/dir/file.txt", "o3://adho/vol1/bucket1/dir/file.txt"),
+        pytest.param(
+            "o3fs://adho/vol1/bucket1/dir/file.txt",
+            "o3://adho/vol1/bucket1/dir/file.txt",
+            id="o3fs-invalid-authority-fallback",
+        ),
+        ("o3fs://bucket.volume/key", "o3:///volume/bucket/key"),
+        ("o3fs://bucket.volume", "o3:///volume/bucket"),
+        ("o3fs://bucket.volume./key", "o3:///volume/bucket/key"),
+        ("o3fs://bucket.volume.om-host:9862/key", "o3://om-host:9862/volume/bucket/key"),
+        (
+            "o3fs://bucket.volume.om.host.example:9862/dir/file.txt",
+            "o3://om.host.example:9862/volume/bucket/dir/file.txt",
+        ),
         ("o3://adho/vol1/bucket1/dir/file.txt", "o3://adho/vol1/bucket1/dir/file.txt"),
         ("s3a://bucket/key", "s3a://bucket/key"),
         ("vol1/bucket1/dir/file.txt", "vol1/bucket1/dir/file.txt"),
@@ -68,3 +80,14 @@ def test_get_file_size_bytes(tmp_path: Path):
 )
 def test_to_key_uri_returns_ozone_sh_key_target(value: str, expected: str):
     assert URIHelper.to_key_uri(value) == expected
+
+
+def test_ozone_uri_keeps_question_mark_glob():
+    uri = "ofs://om/vol/b/data_?.csv"
+    assert URIHelper.parse_ozone_uri(uri) == ("ofs", "om", "/vol/b/data_?.csv")
+    assert URIHelper.build_ozone_uri("ofs", "om", "/vol/b/data_?.csv") == uri
+    assert URIHelper.parse_ozone_uri("o3fs://bucket.volume.om-host:9862/key") == (
+        "o3fs",
+        "bucket.volume.om-host:9862",
+        "/key",
+    )

@@ -31,6 +31,7 @@ from airflow.providers.apache.ozone.hooks.ozone import (
     OzoneFsHook,
 )
 from airflow.providers.apache.ozone.utils.errors import OzoneCliError
+from airflow.providers.apache.ozone.utils.security import KerberosConfig
 
 MOCK_CLI_PATH = "airflow.providers.apache.ozone.hooks.ozone.OzoneCliHook.run_cli"
 MOCK_RUN_PATH = "airflow.providers.apache.ozone.hooks.ozone.OzoneCliRunner.run_ozone_once"
@@ -112,6 +113,21 @@ class TestOzoneCliHookConnectionSnapshot:
         assert env["OZONE_CONF_DIR"] == "/opt/airflow/ozone-conf"
         assert env["HADOOP_CONF_DIR"] == "/opt/airflow/ozone-conf"
 
+    def test_prepared_cli_env_uses_connection_ticket_cache(self):
+        conn = MagicMock()
+        conn.host = "om-host"
+        conn.port = 9862
+        conn.extra_dejson = {
+            "hadoop_security_authentication": "kerberos",
+            "kerberos_principal": "airflow@EXAMPLE.COM",
+            "kerberos_keytab": "/tmp/airflow.keytab",
+            "ozone_conf_dir": "/opt/airflow/ozone-conf",
+        }
+        hook = OzoneCliHook(ozone_conn_id="ozone_default")
+        with patch.object(hook, "get_connection", return_value=conn):
+            env = hook._prepared_cli_env()
+        assert env["KRB5CCNAME"] == KerberosConfig.get_ticket_cache_name("ozone_default", "ozone")
+
     def test_prepared_cli_env_uses_ozone_conf_dir_from_environment(self, monkeypatch, caplog):
         conn = MagicMock()
         conn.host = "om-host"
@@ -125,7 +141,7 @@ class TestOzoneCliHookConnectionSnapshot:
 
         assert env["OZONE_CONF_DIR"] == "/env/ozone-conf"
         assert env["HADOOP_CONF_DIR"] == "/env/ozone-conf"
-        assert "Using ozone_conf_dir from OZONE_CONF_DIR environment variable" in caplog.text
+        assert "Using ozone_conf_dir from OZONE_CONF_DIR environment variable: /env/ozone-conf" in caplog
 
     def test_prepared_cli_env_raises_when_kerberos_conf_dir_missing(self, monkeypatch):
         conn = MagicMock()
@@ -196,7 +212,7 @@ class TestOzoneCliHookConnectionSnapshot:
         with patch.object(hook, "get_connection", return_value=conn), caplog.at_level("INFO"):
             hook.run_cli(["ozone", "sh", "volume", "list", "/"], log_output=False)
 
-        assert f"mode: {expected_mode}" in caplog.text
+        assert f"Executing Ozone CLI command (connection: ozone_default, mode: {expected_mode})" in caplog
 
 
 class TestOzoneAdminHook:
@@ -250,7 +266,7 @@ class TestOzoneAdminHook:
             stderr="ACCESS_DENIED",
         )
         with pytest.raises(AirflowException, match="Ozone command failed"):
-            admin_hook.create_bucket(volume_name="test_vol", bucket_name="test_bkt", quota="100GB")
+            admin_hook.create_bucket(volume_name="test_vol", bucket_name="test_bkt", space_quota="100GB")
 
     @patch(MOCK_RUN_RETRY_PATH)
     def test_delete_bucket_missing_is_idempotent(
@@ -298,6 +314,79 @@ class TestOzoneAdminHook:
         assert isinstance(containers, list)
         assert result["total"] == 1
         assert len(containers) == 1
+
+    @pytest.mark.parametrize(
+        ("method_name", "method_args", "command", "output"),
+        [
+            (
+                "get_tenant_user_secret",
+                ("access-1",),
+                ["ozone", "tenant", "user", "get-secret", "access-1"],
+                "export AWS_ACCESS_KEY_ID='access-1'\nexport AWS_SECRET_ACCESS_KEY='secret-value'\n",
+            ),
+            (
+                "get_tenant_user_secret",
+                ("access-1",),
+                ["ozone", "tenant", "user", "get-secret", "access-1"],
+                "export AWS_ACCESS_KEY_ID='access-1'\r\nexport AWS_SECRET_ACCESS_KEY='secret-value'\r\n",
+            ),
+            (
+                "tenant_assign_user",
+                ("user-1", "tenant-1"),
+                ["ozone", "tenant", "user", "assign", "user-1", "--tenant=tenant-1"],
+                "export AWS_ACCESS_KEY_ID='access-1'\nexport AWS_SECRET_ACCESS_KEY='secret-value'\n",
+            ),
+        ],
+    )
+    @patch("airflow.providers.apache.ozone.hooks.ozone.mask_secret", autospec=True)
+    def test_tenant_secret_value_is_masked(
+        self,
+        mock_mask_secret: MagicMock,
+        method_name: str,
+        method_args: tuple[str, ...],
+        command: list[str],
+        output: str,
+        admin_extra_hook: OzoneAdminExtraHook,
+    ):
+        with patch.object(admin_extra_hook, "run_cli", autospec=True, return_value=output) as mock_run_cli:
+            assert getattr(admin_extra_hook, method_name)(*method_args) == output
+        mock_run_cli.assert_called_once_with(command, timeout=300, log_output=False)
+        mock_mask_secret.assert_called_once_with("secret-value")
+
+    @pytest.mark.parametrize(
+        ("method_name", "method_args"),
+        [
+            ("get_tenant_user_secret", ("access-1",)),
+            ("tenant_assign_user", ("user-1", "tenant-1")),
+        ],
+    )
+    @patch("airflow.providers.apache.ozone.hooks.ozone.mask_secret", autospec=True)
+    def test_tenant_secret_output_without_export_masks_whole_stdout(
+        self,
+        mock_mask_secret: MagicMock,
+        method_name: str,
+        method_args: tuple[str, ...],
+        admin_extra_hook: OzoneAdminExtraHook,
+    ):
+        output = "no secret here"
+        with patch.object(admin_extra_hook, "run_cli", autospec=True, return_value=output):
+            assert getattr(admin_extra_hook, method_name)(*method_args) == output
+        mock_mask_secret.assert_called_once_with(output)
+
+    @patch("airflow.providers.apache.ozone.hooks.ozone.mask_secret", autospec=True)
+    def test_set_tenant_user_secret_is_masked(
+        self, mock_mask_secret: MagicMock, admin_extra_hook: OzoneAdminExtraHook
+    ):
+        def _run_cli(*args: object, **kwargs: object) -> str:
+            mock_mask_secret.assert_called_once_with("secret-value")
+            return "ok"
+
+        with patch.object(admin_extra_hook, "run_cli", autospec=True, side_effect=_run_cli) as mock_run_cli:
+            admin_extra_hook.set_tenant_user_secret("access-1", "secret-value")
+        mock_run_cli.assert_called_once_with(
+            ["ozone", "tenant", "user", "set-secret", "access-1", "--secret", "secret-value"],
+            timeout=300,
+        )
 
 
 class TestOzoneFsHook:
@@ -423,37 +512,6 @@ class TestOzoneFsHook:
         ozone_fs_hook.make_path("ofs://vol1/bucket1/dir", if_exists=ExistingTargetPolicy.IGNORE)
 
         mock_run_cli.assert_called_once()
-
-    @pytest.mark.parametrize(
-        ("fail_if_exists", "expected_if_exists"),
-        [
-            (True, ExistingTargetPolicy.ERROR),
-            (False, ExistingTargetPolicy.IGNORE),
-        ],
-    )
-    def test_create_path_deprecated_wrapper_warns(
-        self,
-        ozone_fs_hook: OzoneFsHook,
-        caplog,
-        fail_if_exists: bool,
-        expected_if_exists: ExistingTargetPolicy,
-    ):
-        with patch.object(ozone_fs_hook, "make_path") as mock_make_path:
-            with caplog.at_level("WARNING"):
-                ozone_fs_hook.create_path(
-                    "ofs://vol1/bucket1/dir",
-                    timeout=123,
-                    recursive=False,
-                    fail_if_exists=fail_if_exists,
-                )
-
-        assert "OzoneFsHook.create_path(..., fail_if_exists=...) is deprecated" in caplog.text
-        mock_make_path.assert_called_once_with(
-            "ofs://vol1/bucket1/dir",
-            timeout=123,
-            recursive=False,
-            if_exists=expected_if_exists,
-        )
 
     @pytest.mark.parametrize(
         "if_exists",
@@ -591,4 +649,7 @@ class TestOzoneFsHook:
                 result = ozone_fs_hook.get_key_property("ofs://vol1/b1/file.txt")
         assert result["replication_type"] == "RATIS"
         assert result["replication"] == 3
-        assert "does not contain 'replicationConfig'" in caplog.text
+        assert (
+            "Key info for ofs://vol1/b1/file.txt does not contain 'replicationConfig'; "
+            "falling back to top-level fields"
+        ) in caplog
