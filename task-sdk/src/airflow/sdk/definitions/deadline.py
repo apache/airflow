@@ -57,7 +57,10 @@ class BaseDeadlineReference(ABC):
 
     For custom deadline references, users should inherit from this class and implement
     ``_evaluate_with()`` with deferred Core imports (imports inside the method body). Its
-    keyword-only ``dagrun`` parameter receives the DagRun being evaluated. A custom
+    keyword-only ``dagrun`` parameter receives a detached snapshot of the DagRun being evaluated
+    exposing only ``dag_id``, ``logical_date``, ``queued_at``, and ``start_date``; declaring
+    ``session`` in ``_evaluate_with()`` is deprecated, emits ``RemovedInAirflow4Warning``, and
+    receives ``session=None``. A custom
     reference must be decorated with ``@deadline_reference`` and listed in the ``deadline_references``
     attribute of an ``AirflowPlugin``; see :external:doc:`howto/deadline-alerts`.
     """
@@ -293,7 +296,7 @@ class DeadlineReference:
     .. code-block:: python
 
        class MyDeadlineReference(BaseDeadlineReference):
-           def _evaluate_with(self, *, session, dagrun):
+           def _evaluate_with(self, *, dagrun):
                # Add your business logic here; dagrun.logical_date is available to use.
                my_datetime = my_business_logic(dagrun.logical_date)
                return my_datetime
@@ -530,14 +533,14 @@ def deadline_reference(deadline_reference_type=None):
         @deadline_reference
         class MyBareReference(BaseDeadlineReference):
             # Equivalent to @deadline_reference(); evaluated when a new dagrun is created.
-            def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+            def _evaluate_with(self, **kwargs) -> datetime:
                 return some_datetime
 
 
         @deadline_reference()
         class MyCustomReference(BaseDeadlineReference):
             # By default, evaluate_with will be called when a new dagrun is created.
-            def _evaluate_with(self, *, session: Session, dagrun) -> datetime:
+            def _evaluate_with(self, *, dagrun) -> datetime:
                 # Add your business logic here; dagrun.logical_date is available to use.
                 my_datetime = my_business_logic(dagrun.logical_date)
                 return my_datetime
@@ -549,7 +552,7 @@ def deadline_reference(deadline_reference_type=None):
         # Optionally, specify when it is calculated by providing a DeadlineReference.TYPES value.
         @deadline_reference(DeadlineReference.TYPES.DAGRUN_QUEUED)
         class MyQueuedRef(BaseDeadlineReference):
-            def _evaluate_with(self, *, session: Session, dagrun) -> datetime:
+            def _evaluate_with(self, *, dagrun) -> datetime:
                 # Add your business logic here; dagrun.queued_at is available to use.
                 my_datetime = my_business_logic(dagrun.queued_at)
                 return my_datetime

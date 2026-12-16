@@ -1,0 +1,11 @@
+``BaseDeadlineReference._evaluate_with()`` no longer receives a database ``session``
+
+``BaseDeadlineReference.evaluate_with()`` and ``_evaluate_with()`` no longer accept or pass the
+scheduler's database ``session``. Built-in references now receive a detached
+``DeadlineDagRunSnapshot`` exposing only ``dag_id``, ``logical_date``, ``queued_at``, and
+``start_date``, and ``AverageRuntimeDeadline`` receives precomputed ``durations`` looked up by the
+scheduler. Custom references that still declare ``session`` in ``_evaluate_with()`` emit
+``RemovedInAirflow4Warning`` and receive ``session=None``.
+
+**Migration:** remove ``session`` from custom ``_evaluate_with()`` signatures and compute deadlines
+from the passed-in ``dagrun`` snapshot values instead.

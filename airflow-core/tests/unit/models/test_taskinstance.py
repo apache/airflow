@@ -6221,7 +6221,7 @@ def test_clear_task_instances_recalculates_custom_queued_deadlines(
     class CustomReference(BaseDeadlineReference):
         evaluation_timing = timing
 
-        def _evaluate_with(self, *, session, dagrun):
+        def _evaluate_with(self, *, dagrun):
             return dagrun.queued_at + offset
 
     reference = encode_deadline_reference(CustomReference())
@@ -6293,7 +6293,7 @@ def test_clear_task_instances_skips_deadline_whose_reference_raises(dag_maker, s
     class RaisingReference(BaseDeadlineReference):
         evaluation_timing = DAGRUN_QUEUED_TIMING
 
-        def _evaluate_with(self, *, session, dagrun):
+        def _evaluate_with(self, *, dagrun):
             raise RuntimeError("deliberate failure inside a custom deadline reference")
 
     reference = encode_deadline_reference(RaisingReference())

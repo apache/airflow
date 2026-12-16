@@ -17,16 +17,18 @@
 from __future__ import annotations
 
 import logging
+import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from inspect import isclass
+from inspect import isclass, signature
 from typing import TYPE_CHECKING, Any
 
 import attrs
 from sqlalchemy import select
 
 from airflow._shared.timezones import timezone
+from airflow.exceptions import RemovedInAirflow4Warning
 from airflow.models.deadline import (
     DAGRUN_CREATED_TIMING,
     DAGRUN_EXECUTION_STARTED_TIMING,
@@ -36,7 +38,6 @@ from airflow.models.deadline import (
 )
 from airflow.models.variable import Variable
 from airflow.utils.log.logging_mixin import LoggingMixin
-from airflow.utils.session import provide_session
 from airflow.utils.sqlalchemy import get_dialect_name
 
 if TYPE_CHECKING:
@@ -48,6 +49,43 @@ if TYPE_CHECKING:
     from airflow.models.deadline import DeadlineDagRunProtocol
 
 logger = logging.getLogger(__name__)
+
+
+def get_recent_run_durations(dag_id: str, max_runs: int, *, session: Session) -> Sequence[Any]:
+    """Query durations (in seconds) of the most recent successful DagRuns for a Dag."""
+    from sqlalchemy import func, text
+
+    from airflow.models import DagRun
+    from airflow.utils.state import DagRunState
+
+    dialect = get_dialect_name(session)
+
+    duration_expr: ColumnElement[Any]
+    if dialect == "postgresql":
+        duration_expr = func.extract("epoch", DagRun.end_date - DagRun.start_date)
+    elif dialect == "mysql":
+        duration_expr = func.timestampdiff(text("SECOND"), DagRun.start_date, DagRun.end_date)
+    elif dialect == "sqlite":
+        duration_expr = (func.julianday(DagRun.end_date) - func.julianday(DagRun.start_date)) * 86400
+    else:
+        raise ValueError(f"Unsupported database dialect: {dialect}")
+
+    # Only SUCCESSFUL runs represent a "normal" runtime. A run that failed fast or hung
+    # before failing would otherwise skew the average and produce a misleading deadline
+    # (too short -> spurious misses, or too long -> real slowness never trips it).
+    query = (
+        select(duration_expr)
+        .filter(
+            DagRun.dag_id == dag_id,
+            DagRun.state == DagRunState.SUCCESS,
+            DagRun.start_date.isnot(None),
+            DagRun.end_date.isnot(None),
+        )
+        .order_by(DagRun.logical_date.desc())
+        .limit(max_runs)
+    )
+
+    return session.execute(query).scalars().all()
 
 
 class DeadlineAlertFields:
@@ -109,14 +147,14 @@ class SerializedReferenceModels:
         def reference_name(cls: Any) -> str:
             return cls.__name__
 
-        def evaluate_with(self, *, session: Session, interval: timedelta, **kwargs: Any) -> datetime | None:
+        def evaluate_with(self, *, interval: timedelta, **kwargs: Any) -> datetime | None:
             """Evaluate this deadline with the supplied context."""
             evaluation_kwargs = _get_evaluation_kwargs(self, self._evaluate_with, kwargs)
-            base_time = self._evaluate_with(session=session, **evaluation_kwargs)
+            base_time = self._evaluate_with(**evaluation_kwargs)
             return base_time + interval if base_time is not None else None
 
         @abstractmethod
-        def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
+        def _evaluate_with(self, *, dagrun: DeadlineDagRunProtocol) -> datetime | None:
             """Must be implemented by subclasses to perform the actual evaluation."""
             raise NotImplementedError
 
@@ -147,7 +185,7 @@ class SerializedReferenceModels:
 
         _datetime: datetime
 
-        def _evaluate_with(self, *, session: Session, **kwargs: Any) -> datetime | None:
+        def _evaluate_with(self, **kwargs: Any) -> datetime | None:
             return self._datetime
 
         def serialize_reference(self) -> dict:
@@ -163,7 +201,7 @@ class SerializedReferenceModels:
     class DagRunLogicalDateDeadline(SerializedBaseDeadlineReference):
         """A deadline that returns a DagRun's logical date."""
 
-        def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
+        def _evaluate_with(self, *, dagrun: DeadlineDagRunProtocol) -> datetime | None:
             return dagrun.logical_date
 
     class DagRunQueuedAtDeadline(SerializedBaseDeadlineReference):
@@ -171,7 +209,7 @@ class SerializedReferenceModels:
 
         evaluation_timing: str = DAGRUN_QUEUED_TIMING
 
-        def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
+        def _evaluate_with(self, *, dagrun: DeadlineDagRunProtocol) -> datetime | None:
             return dagrun.queued_at
 
     class DagRunExecutionStartedDeadline(SerializedBaseDeadlineReference):
@@ -179,7 +217,7 @@ class SerializedReferenceModels:
 
         evaluation_timing: str = DAGRUN_EXECUTION_STARTED_TIMING
 
-        def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
+        def _evaluate_with(self, *, dagrun: DeadlineDagRunProtocol) -> datetime | None:
             return dagrun.start_date
 
     @dataclass
@@ -196,43 +234,13 @@ class SerializedReferenceModels:
             if self.min_runs < 1:
                 raise ValueError("min_runs must be at least 1")
 
-        @provide_session
-        def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
-            from sqlalchemy import func, text
-
-            from airflow.models import DagRun
-            from airflow.utils.state import DagRunState
-
+        def _evaluate_with(
+            self,
+            *,
+            dagrun: DeadlineDagRunProtocol,
+            durations: Sequence[Any] = (),
+        ) -> datetime | None:
             dag_id = dagrun.dag_id
-
-            dialect = get_dialect_name(session)
-
-            duration_expr: ColumnElement[Any]
-            if dialect == "postgresql":
-                duration_expr = func.extract("epoch", DagRun.end_date - DagRun.start_date)
-            elif dialect == "mysql":
-                duration_expr = func.timestampdiff(text("SECOND"), DagRun.start_date, DagRun.end_date)
-            elif dialect == "sqlite":
-                duration_expr = (func.julianday(DagRun.end_date) - func.julianday(DagRun.start_date)) * 86400
-            else:
-                raise ValueError(f"Unsupported database dialect: {dialect}")
-
-            # Only SUCCESSFUL runs represent a "normal" runtime. A run that failed fast or hung
-            # before failing would otherwise skew the average and produce a misleading deadline
-            # (too short -> spurious misses, or too long -> real slowness never trips it).
-            query = (
-                select(duration_expr)
-                .filter(
-                    DagRun.dag_id == dag_id,
-                    DagRun.state == DagRunState.SUCCESS,
-                    DagRun.start_date.isnot(None),
-                    DagRun.end_date.isnot(None),
-                )
-                .order_by(DagRun.logical_date.desc())
-                .limit(self.max_runs)
-            )
-
-            durations: Sequence = session.execute(query).scalars().all()
 
             min_runs = self.min_runs or 0
             if len(durations) < min_runs:
@@ -285,14 +293,23 @@ class SerializedReferenceModels:
         def reference_name(self) -> str:
             return self.inner_ref.reference_name
 
-        def evaluate_with(self, *, session: Session, interval: timedelta, **kwargs: Any) -> datetime | None:
+        def evaluate_with(self, *, interval: timedelta, **kwargs: Any) -> datetime | None:
             """Evaluate the wrapped custom reference with the supplied context."""
             evaluation_kwargs = _get_evaluation_kwargs(self.inner_ref, self.inner_ref._evaluate_with, kwargs)
-            deadline = self.inner_ref._evaluate_with(session=session, **evaluation_kwargs)
+            # Deprecated compat shim for custom references that still accept `session`.
+            if "session" in signature(self.inner_ref._evaluate_with).parameters:
+                warnings.warn(
+                    "The `session` parameter in `_evaluate_with()` is deprecated and will be removed in "
+                    "Airflow 4.0. Remove `session` from your `_evaluate_with()` signature.",
+                    RemovedInAirflow4Warning,
+                    stacklevel=2,
+                )
+                evaluation_kwargs["session"] = None
+            deadline = self.inner_ref._evaluate_with(**evaluation_kwargs)
             return deadline + interval if deadline is not None else None
 
-        def _evaluate_with(self, *, session: Session, **kwargs: Any) -> datetime | None:
-            return self.inner_ref._evaluate_with(session=session, **kwargs)
+        def _evaluate_with(self, **kwargs: Any) -> datetime | None:
+            return self.inner_ref._evaluate_with(**kwargs)
 
         def serialize_reference(self) -> dict:
             return self.inner_ref.serialize_reference()

@@ -489,8 +489,6 @@ Place the reference classes and the plugin that registers them in your plugins f
 
 .. code-block:: python
 
-    from sqlalchemy.orm import Session
-
     from airflow.plugins_manager import AirflowPlugin
     from airflow.sdk import BaseDeadlineReference, DeadlineReference, deadline_reference
     from airflow.sdk.timezone import datetime
@@ -501,7 +499,7 @@ Place the reference classes and the plugin that registers them in your plugins f
     class MyCustomDecoratedReference(BaseDeadlineReference):
         """A custom reference evaluated when Dag runs are created."""
 
-        def _evaluate_with(self, *, session: Session, dagrun) -> datetime:
+        def _evaluate_with(self, *, dagrun) -> datetime:
             my_datetime = my_business_logic(dagrun.logical_date)
             return my_datetime
 
@@ -511,7 +509,7 @@ Place the reference classes and the plugin that registers them in your plugins f
     class MyQueuedReference(BaseDeadlineReference):
         """A custom reference evaluated when Dag runs are queued."""
 
-        def _evaluate_with(self, *, session: Session, dagrun) -> datetime:
+        def _evaluate_with(self, *, dagrun) -> datetime:
             my_datetime = my_business_logic(dagrun.queued_at)
             return my_datetime
 
@@ -633,7 +631,9 @@ followed by a more urgent escalation if the Dag is still running.
   of an ``AirflowPlugin``, so the plugins directory is the natural home for them.
 * **API Server Restart**: Restart the Airflow API Server after adding or modifying custom references.
 * **Dag run context**: Add a ``dagrun`` parameter to ``_evaluate_with()`` to use the Dag run being evaluated.
+  It is a detached snapshot exposing only ``dag_id``, ``logical_date``, ``queued_at``, and ``start_date``.
+  Declaring ``session`` in ``_evaluate_with()`` is deprecated, emits ``RemovedInAirflow4Warning``, and
+  receives ``session=None``.
 * **Required Parameters** *(deprecated)*: ``required_kwargs`` declares which parameters your reference
   needs. It still works but is deprecated and will be removed in Airflow 4.0 — declare the keyword-only
   parameters your ``_evaluate_with()`` needs instead.
-* **Database Access**: Use the ``session`` parameter for Airflow database queries if needed.

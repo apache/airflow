@@ -2180,6 +2180,87 @@ class TestDagRun:
             "log_level": "warning",
         } not in caplog
 
+    def test_dagrun_deadline_passes_detached_snapshot_without_session(self, session, deadline_test_dag):
+        from airflow.models.deadline import DeadlineDagRunSnapshot
+
+        scheduler_dag = deadline_test_dag(
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_LOGICAL_DATE,
+                interval=datetime.timedelta(minutes=5),
+                callback=AsyncCallback(empty_callback_for_deadline),
+            ),
+        )
+
+        with (
+            mock.patch.object(
+                SerializedReferenceModels.DagRunLogicalDateDeadline,
+                "evaluate_with",
+                return_value=DEFAULT_DATE + datetime.timedelta(minutes=5),
+            ) as mock_evaluate,
+            mock.patch(
+                "airflow.serialization.definitions.dag.get_recent_run_durations"
+            ) as mock_get_durations,
+        ):
+            self.create_dag_run(
+                dag=scheduler_dag,
+                logical_date=DEFAULT_DATE,
+                session=session,
+            )
+
+        mock_evaluate.assert_called_once()
+        assert "session" not in mock_evaluate.call_args.kwargs
+        passed_dagrun = mock_evaluate.call_args.kwargs["dagrun"]
+        assert isinstance(passed_dagrun, DeadlineDagRunSnapshot)
+        assert not isinstance(passed_dagrun, DagRun)
+        mock_get_durations.assert_not_called()
+
+    def test_dagrun_deadline_average_runtime_fetches_durations_and_computes_deadline(
+        self, session, deadline_test_dag
+    ):
+        from airflow.serialization.definitions.deadline import get_recent_run_durations
+
+        scheduler_dag = deadline_test_dag(
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.AVERAGE_RUNTIME(max_runs=10, min_runs=2),
+                interval=datetime.timedelta(minutes=5),
+                callback=AsyncCallback(empty_callback_for_deadline),
+            ),
+        )
+
+        for idx, duration_seconds in enumerate((60, 180), start=1):
+            start_time = DEFAULT_DATE - datetime.timedelta(days=idx)
+            past_run = self.create_dag_run(
+                dag=scheduler_dag,
+                logical_date=start_time,
+                state=DagRunState.SUCCESS,
+                session=session,
+            )
+            past_run.start_date = start_time
+            past_run.end_date = start_time + datetime.timedelta(seconds=duration_seconds)
+        session.flush()
+
+        with (
+            mock.patch("airflow._shared.timezones.timezone.utcnow", return_value=DEFAULT_DATE),
+            mock.patch(
+                "airflow.serialization.definitions.dag.get_recent_run_durations",
+                wraps=get_recent_run_durations,
+            ) as mock_get_durations,
+        ):
+            new_run = self.create_dag_run(
+                dag=scheduler_dag,
+                logical_date=DEFAULT_DATE + datetime.timedelta(days=3),
+                session=session,
+            )
+
+        mock_get_durations.assert_called_once_with(scheduler_dag.dag_id, 10, session=session)
+        session.flush()
+        deadline = session.scalar(select(Deadline).where(Deadline.dagrun_id == new_run.id))
+        assert deadline is not None
+        expected_deadline_time = (
+            DEFAULT_DATE + datetime.timedelta(seconds=120) + datetime.timedelta(minutes=5)
+        )
+        assert abs((deadline.deadline_time - expected_deadline_time).total_seconds()) < 0.001
+
     @pytest.mark.parametrize(
         ("interval", "failure"),
         [

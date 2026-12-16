@@ -106,6 +106,7 @@ from airflow.models.deadline import (
     DAGRUN_QUEUED_TIMING,
     EVALUATION_TIMING_FIELD,
     Deadline,
+    DeadlineDagRunSnapshot,
     ReferenceModels,
 )
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
@@ -306,14 +307,15 @@ def _recalculate_dagrun_queued_at_deadlines(dagrun: DagRun, *, session: Session)
     # Local import to avoid a circular import between models and serialization.
     from airflow.serialization.decoders import decode_deadline_alert_model, resolve_deadline_alert_interval
 
+    dagrun_snapshot = DeadlineDagRunSnapshot.from_dagrun(dagrun)
+
     for deadline, deadline_alert in results:
         try:
             decoded_alert = decode_deadline_alert_model(deadline_alert)
             interval = resolve_deadline_alert_interval(decoded_alert, session=session)
             new_deadline_time = decoded_alert.reference.evaluate_with(
-                session=session,
                 interval=interval,
-                dagrun=dagrun,
+                dagrun=dagrun_snapshot,
                 dag_id=dagrun.dag_id,
                 run_id=dagrun.run_id,
             )

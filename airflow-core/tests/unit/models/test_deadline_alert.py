@@ -240,7 +240,7 @@ class TestDeadlineAlert:
             reference_name = "StrictCustomRef"
             required_kwargs = {"dag_id", "run_id"}
 
-            def _evaluate_with(self, *, session, dag_id, run_id):
+            def _evaluate_with(self, *, dag_id, run_id):
                 return timezone.utcnow()
 
         inner_ref = StrictCustomRef()
@@ -250,34 +250,31 @@ class TestDeadlineAlert:
 
         with pytest.warns(RemovedInAirflow4Warning, match="required_kwargs is deprecated"):
             wrapper.evaluate_with(
-                session=None,
                 interval=timedelta(hours=1),
                 dag_id="test_dag",
                 run_id="test_run",
                 extra_param="should_be_filtered",
             )
 
-        inner_ref._evaluate_with.assert_called_once_with(session=None, dag_id="test_dag", run_id="test_run")
+        inner_ref._evaluate_with.assert_called_once_with(dag_id="test_dag", run_id="test_run")
 
         # try calling with missing required parameters
         with pytest.warns(RemovedInAirflow4Warning, match="required_kwargs is deprecated"):
             with pytest.raises(ValueError, match="missing required parameters: run_id"):
                 wrapper.evaluate_with(
-                    session=None,
                     interval=timedelta(hours=1),
                     dag_id="test_dag",
                 )
 
     def test_serialized_custom_reference_receives_dagrun(self):
         class DagRunReference(BaseDeadlineReference):
-            def _evaluate_with(self, *, session, dagrun):
+            def _evaluate_with(self, *, dagrun):
                 return dagrun.queued_at
 
         wrapper = SerializedReferenceModels.SerializedCustomReference(DagRunReference())
         dagrun = SimpleNamespace(queued_at=DEFAULT_DATE)
 
         assert wrapper.evaluate_with(
-            session=None,
             interval=timedelta(hours=1),
             dagrun=dagrun,
             dag_id="test_dag",
@@ -287,14 +284,13 @@ class TestDeadlineAlert:
 
     def test_serialized_custom_reference_receives_dagrun_with_var_keyword_arguments(self):
         class DagRunReference(BaseDeadlineReference):
-            def _evaluate_with(self, *, session, dagrun, **kwargs):
+            def _evaluate_with(self, *, dagrun, **kwargs):
                 return dagrun.queued_at
 
         wrapper = SerializedReferenceModels.SerializedCustomReference(DagRunReference())
         dagrun = SimpleNamespace(queued_at=DEFAULT_DATE)
 
         assert wrapper.evaluate_with(
-            session=None,
             interval=timedelta(hours=1),
             dagrun=dagrun,
             dag_id="test_dag",
@@ -305,7 +301,7 @@ class TestDeadlineAlert:
         class VarKeywordReference(BaseDeadlineReference):
             received_kwargs: dict[str, object]
 
-            def _evaluate_with(self, *, session, **kwargs):
+            def _evaluate_with(self, **kwargs):
                 self.received_kwargs = kwargs
                 return DEFAULT_DATE
 
@@ -314,7 +310,6 @@ class TestDeadlineAlert:
         dagrun = SimpleNamespace()
 
         assert wrapper.evaluate_with(
-            session=None,
             interval=timedelta(hours=1),
             dagrun=dagrun,
             dag_id="test_dag",
@@ -325,6 +320,49 @@ class TestDeadlineAlert:
             "dag_id": "test_dag",
             "run_id": "test_run",
         }
+        assert "session" not in reference.received_kwargs
+
+    def test_serialized_custom_reference_deprecated_session_parameter(self):
+        class LegacySessionReference(BaseDeadlineReference):
+            received_session: object = "unset"
+
+            def _evaluate_with(self, *, session, dagrun):
+                self.received_session = session
+                return dagrun.queued_at
+
+        reference = LegacySessionReference()
+        wrapper = SerializedReferenceModels.SerializedCustomReference(reference)
+        dagrun = SimpleNamespace(queued_at=DEFAULT_DATE)
+
+        with pytest.warns(RemovedInAirflow4Warning, match="`session` parameter in `_evaluate_with\\(\\)`"):
+            result = wrapper.evaluate_with(
+                interval=timedelta(hours=1),
+                dagrun=dagrun,
+            )
+
+        assert result == DEFAULT_DATE + timedelta(hours=1)
+        assert reference.received_session is None
+
+    def test_serialized_custom_reference_deprecated_session_with_var_kwargs(self):
+        class LegacySessionVarKwargsReference(BaseDeadlineReference):
+            received_session: object = "unset"
+
+            def _evaluate_with(self, *, session, **kwargs):
+                self.received_session = session
+                return DEFAULT_DATE
+
+        reference = LegacySessionVarKwargsReference()
+        wrapper = SerializedReferenceModels.SerializedCustomReference(reference)
+        dagrun = SimpleNamespace(queued_at=DEFAULT_DATE)
+
+        with pytest.warns(RemovedInAirflow4Warning, match="`session` parameter in `_evaluate_with\\(\\)`"):
+            result = wrapper.evaluate_with(
+                interval=timedelta(hours=1),
+                dagrun=dagrun,
+            )
+
+        assert result == DEFAULT_DATE + timedelta(hours=1)
+        assert reference.received_session is None
 
     @pytest.mark.parametrize(
         ("reference", "expected_timing"),

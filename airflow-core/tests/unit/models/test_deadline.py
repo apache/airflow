@@ -20,7 +20,6 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
 from unittest import mock
 
 import pytest
@@ -47,15 +46,12 @@ from airflow.sdk.definitions.deadline import (
     deadline_reference,
 )
 from airflow.sdk.exceptions import RemovedInAirflow4Warning
-from airflow.serialization.definitions.deadline import SerializedReferenceModels
+from airflow.serialization.definitions.deadline import SerializedReferenceModels, get_recent_run_durations
 from airflow.utils.state import DagRunState
 
 from tests_common.test_utils import db
 from tests_common.test_utils.config import conf_vars
 from unit.models import DEFAULT_DATE
-
-if TYPE_CHECKING:
-    from sqlalchemy.orm import Session
 
 DAG_ID = "dag_id_1"
 INVALID_DAG_ID = "invalid_dag_id"
@@ -375,7 +371,6 @@ class TestCalculatedDeadlineReferences:
         assert getattr(dagrun, attribute) == DEFAULT_DATE
         assert (
             reference.evaluate_with(
-                session=session,
                 interval=interval,
                 dagrun=dagrun,
                 dag_id=DAG_ID,
@@ -414,8 +409,11 @@ class TestCalculatedDeadlineReferences:
 
         with mock.patch("airflow._shared.timezones.timezone.utcnow") as mock_utcnow:
             mock_utcnow.return_value = DEFAULT_DATE
+            recent_durations = get_recent_run_durations(DAG_ID, reference.max_runs, session=session)
             result = reference.evaluate_with(
-                session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
+                interval=interval,
+                dagrun=SimpleNamespace(dag_id=DAG_ID),
+                durations=recent_durations,
             )
 
             # Calculate expected average: sum(durations) / len(durations)
@@ -453,8 +451,11 @@ class TestCalculatedDeadlineReferences:
 
         with mock.patch("airflow._shared.timezones.timezone.utcnow") as mock_utcnow:
             mock_utcnow.return_value = DEFAULT_DATE
+            recent_durations = get_recent_run_durations(DAG_ID, reference.max_runs, session=session)
             result = reference.evaluate_with(
-                session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
+                interval=interval,
+                dagrun=SimpleNamespace(dag_id=DAG_ID),
+                durations=recent_durations,
             )
 
             # Should return None since insufficient runs
@@ -489,8 +490,11 @@ class TestCalculatedDeadlineReferences:
 
         with mock.patch("airflow._shared.timezones.timezone.utcnow") as mock_utcnow:
             mock_utcnow.return_value = DEFAULT_DATE
+            recent_durations = get_recent_run_durations(DAG_ID, reference.max_runs, session=session)
             result = reference.evaluate_with(
-                session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
+                interval=interval,
+                dagrun=SimpleNamespace(dag_id=DAG_ID),
+                durations=recent_durations,
             )
 
             # Should calculate average from 3 runs
@@ -504,8 +508,11 @@ class TestCalculatedDeadlineReferences:
 
         with mock.patch("airflow._shared.timezones.timezone.utcnow") as mock_utcnow:
             mock_utcnow.return_value = DEFAULT_DATE
+            recent_durations = get_recent_run_durations(DAG_ID, reference.max_runs, session=session)
             result = reference.evaluate_with(
-                session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
+                interval=interval,
+                dagrun=SimpleNamespace(dag_id=DAG_ID),
+                durations=recent_durations,
             )
             assert result is None
 
@@ -555,8 +562,11 @@ class TestCalculatedDeadlineReferences:
 
         with mock.patch("airflow._shared.timezones.timezone.utcnow") as mock_utcnow:
             mock_utcnow.return_value = DEFAULT_DATE
+            recent_durations = get_recent_run_durations(DAG_ID, reference.max_runs, session=session)
             result = reference.evaluate_with(
-                session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
+                interval=interval,
+                dagrun=SimpleNamespace(dag_id=DAG_ID),
+                durations=recent_durations,
             )
 
         # Average must be over the 3 successful 60s runs only (not the 36000s failures).
@@ -581,10 +591,27 @@ class TestCalculatedDeadlineReferences:
         session.commit()
 
         reference = SerializedReferenceModels.AverageRuntimeDeadline(max_runs=10, min_runs=3)
+        recent_durations = get_recent_run_durations(DAG_ID, reference.max_runs, session=session)
         result = reference.evaluate_with(
-            session=session, interval=timedelta(hours=1), dagrun=SimpleNamespace(dag_id=DAG_ID)
+            interval=timedelta(hours=1),
+            dagrun=SimpleNamespace(dag_id=DAG_ID),
+            durations=recent_durations,
         )
         assert result is None
+
+    def test_average_runtime_evaluates_from_durations_without_session(self):
+        """AverageRuntimeDeadline computes from passed durations without any DB session."""
+        reference = SerializedReferenceModels.AverageRuntimeDeadline(max_runs=5, min_runs=2)
+        interval = timedelta(minutes=30)
+
+        with mock.patch("airflow._shared.timezones.timezone.utcnow", return_value=DEFAULT_DATE):
+            result = reference.evaluate_with(
+                interval=interval,
+                dagrun=SimpleNamespace(dag_id=DAG_ID),
+                durations=[120.0, 240.0],
+            )
+
+        assert result == DEFAULT_DATE + timedelta(seconds=180) + interval
 
     @pytest.mark.parametrize(
         "reference",
@@ -604,7 +631,6 @@ class TestCalculatedDeadlineReferences:
 
         assert (
             reference.evaluate_with(
-                session=session,
                 interval=timedelta(minutes=30),
                 dagrun=dagrun,
             )
@@ -657,7 +683,7 @@ class TestCustomDeadlineReference:
         return reference
 
     class MyCustomRef(BaseDeadlineReference):
-        def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+        def _evaluate_with(self, **kwargs) -> datetime:
             return timezone.datetime(DEFAULT_DATE)
 
     class MyInvalidCustomRef:
@@ -666,7 +692,7 @@ class TestCustomDeadlineReference:
     class MyCustomRefWithKwargs(BaseDeadlineReference):
         required_kwargs = {"custom_id"}
 
-        def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+        def _evaluate_with(self, **kwargs) -> datetime:
             return timezone.datetime(DEFAULT_DATE)
 
     def setup_method(self):
@@ -919,7 +945,7 @@ class TestDeadlineReferenceDecorator:
     def create_decorated_custom_ref():
         @deadline_reference()
         class DecoratedCustomRef(BaseDeadlineReference):
-            def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+            def _evaluate_with(self, **kwargs) -> datetime:
                 return timezone.datetime(DEFAULT_DATE)
 
         return DecoratedCustomRef
@@ -930,7 +956,7 @@ class TestDeadlineReferenceDecorator:
         class DecoratedCustomRefWithKwargs(BaseDeadlineReference):
             required_kwargs = {"custom_id"}
 
-            def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+            def _evaluate_with(self, **kwargs) -> datetime:
                 return timezone.datetime(DEFAULT_DATE)
 
         return DecoratedCustomRefWithKwargs
@@ -939,7 +965,7 @@ class TestDeadlineReferenceDecorator:
     def create_decorated_custom_ref_queued():
         @deadline_reference(DeadlineReference.TYPES.DAGRUN_QUEUED)
         class DecoratedCustomRefQueued(BaseDeadlineReference):
-            def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+            def _evaluate_with(self, **kwargs) -> datetime:
                 return timezone.datetime(DEFAULT_DATE)
 
         return DecoratedCustomRefQueued
@@ -948,7 +974,7 @@ class TestDeadlineReferenceDecorator:
     def create_decorated_custom_ref_execution_started():
         @deadline_reference(DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED)
         class DecoratedCustomRefExecutionStarted(BaseDeadlineReference):
-            def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+            def _evaluate_with(self, **kwargs) -> datetime:
                 return timezone.datetime(DEFAULT_DATE)
 
         return DecoratedCustomRefExecutionStarted
@@ -1010,7 +1036,7 @@ class TestDeadlineReferenceDecorator:
 
             @deadline_reference(invalid_timing)
             class DecoratedCustomRef(BaseDeadlineReference):
-                def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+                def _evaluate_with(self, **kwargs) -> datetime:
                     return timezone.datetime(DEFAULT_DATE)
 
     @mock.patch.object(DeadlineReference, "_add_custom_reference_to_namespace")
@@ -1019,7 +1045,7 @@ class TestDeadlineReferenceDecorator:
 
         @deadline_reference(timing)
         class DecoratedCustomRef(BaseDeadlineReference):
-            def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+            def _evaluate_with(self, **kwargs) -> datetime:
                 return timezone.datetime(DEFAULT_DATE)
 
         mock_add.assert_called_once_with(DecoratedCustomRef, timing)
@@ -1027,7 +1053,7 @@ class TestDeadlineReferenceDecorator:
     def test_deadline_reference_decorator_without_parentheses(self):
         @deadline_reference
         class BareDecoratedRef(BaseDeadlineReference):
-            def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+            def _evaluate_with(self, **kwargs) -> datetime:
                 return timezone.datetime(DEFAULT_DATE)
 
         # The decorated name must still be the class, not the inner decorator function.
@@ -1059,7 +1085,7 @@ class TestDeadlineReferenceDecorator:
             class RefWithRequiredField(BaseDeadlineReference):
                 required_field: str
 
-                def _evaluate_with(self, *, session: Session, **kwargs) -> datetime:
+                def _evaluate_with(self, **kwargs) -> datetime:
                     return timezone.datetime(DEFAULT_DATE)
 
 
