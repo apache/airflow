@@ -202,14 +202,14 @@ const renderStructuredLogImpl = ({
     );
   }
 
-  const { event, level = undefined, timestamp, ...structured } = logMessage;
+  const { event, level, timestamp, ...structured } = logMessage;
 
   const elements = [];
 
   if (
     logLevelFilters !== undefined &&
     Boolean(logLevelFilters.length) &&
-    ((typeof level === "string" && !logLevelFilters.includes(level)) || !Boolean(level))
+    ((typeof level === "string" && !logLevelFilters.includes(level)) || !level)
   ) {
     return "";
   }
@@ -325,10 +325,10 @@ const renderStructuredLogImpl = ({
   for (const key in reStructured) {
     if (Object.hasOwn(reStructured, key)) {
       if (!showSource && sourceFields.includes(key)) {
-        continue; // eslint-disable-line no-continue
+        continue;
       }
       if (tiContextFields.includes(key)) {
-        continue; // eslint-disable-line no-continue
+        continue;
       }
       const val = reStructured[key] as boolean | number | object | string | null;
 
