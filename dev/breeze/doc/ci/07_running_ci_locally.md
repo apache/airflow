@@ -72,7 +72,8 @@ faster.
 
 To load the image from a specific PR, you can use the following command. It looks for the image in the CI
 runs of the head commit of the PR, starting with the newest run. If none of the `apache/airflow` runs has
-the image, it also looks in the runs of the fork the PR comes from, where fork CI runs:
+the image, it also looks in the runs of the fork the PR comes from, where fork CI runs. An image from a fork
+run is named after the fork, so Breeze tags it with the `apache/airflow` name it looks the image up by:
 
 ```bash
 breeze ci-image load --from-pr 12345 --python 3.11 --github-token <your_github_token>
