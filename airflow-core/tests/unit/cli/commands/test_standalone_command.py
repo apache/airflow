@@ -617,26 +617,43 @@ class TestStandaloneCommand:
         assert killpg == [(1234, signal.SIGKILL)]
         popen.assert_not_called()
 
+    @mock.patch("airflow.cli.commands.standalone_command.time", autospec=True)
     @mock.patch("airflow.cli.commands.standalone_command.os.kill", autospec=True)
     @mock.patch("airflow.cli.commands.standalone_command.os.getsid", autospec=True)
-    @mock.patch("airflow.cli.commands.standalone_command.psutil.pids", autospec=True)
-    def test_subcommand_kill_session_kills_every_process_in_the_session(
-        self, mock_pids, mock_getsid, mock_kill
+    @mock.patch("airflow.cli.commands.standalone_command.psutil.process_iter", autospec=True)
+    def test_subcommand_kill_session_kills_the_session_until_nothing_is_left(
+        self, mock_process_iter, mock_getsid, mock_kill, _time
     ):
-        sessions = {1234: 1234, 1300: 1234, 1301: 1, 1302: 1234}
-        mock_pids.return_value = [1234, 1300, 1301, 1302, 1303]
+        # pid -> (session ID, status)
+        table: dict[int, tuple[int, str]] = {
+            1234: (1234, psutil.STATUS_RUNNING),
+            1300: (1234, psutil.STATUS_SLEEPING),
+            1301: (1, psutil.STATUS_RUNNING),
+            1302: (1234, psutil.STATUS_ZOMBIE),
+            1303: (1234, psutil.STATUS_RUNNING),
+        }
+
+        def process_iter(attrs: list[str]) -> list[mock.Mock]:
+            return [
+                mock.Mock(spec=psutil.Process, pid=pid, info={"status": status})
+                for pid, (_, status) in sorted(table.items())
+            ]
 
         def getsid(pid: int) -> int:
             if pid == 1303:
-                raise PermissionError
-            return sessions[pid]
-
-        mock_getsid.side_effect = getsid
+                raise PermissionError  # another user's process
+            if pid not in table:
+                raise ProcessLookupError
+            return table[pid][0]
 
         def kill(pid: int, signum: int) -> None:
-            if pid == 1302:
-                raise ProcessLookupError
+            del table[pid]
+            if pid == 1300:
+                # It had just forked a child, whose PID the scan has already passed.
+                table[1250] = (1234, psutil.STATUS_RUNNING)
 
+        mock_process_iter.side_effect = process_iter
+        mock_getsid.side_effect = getsid
         mock_kill.side_effect = kill
         cmd = SubCommand(mock.Mock(spec=StandaloneCommand), "scheduler", ["scheduler"], {})
         cmd.process = mock.Mock(spec=subprocess.Popen, pid=1234)
@@ -646,7 +663,7 @@ class TestStandaloneCommand:
         assert mock_kill.call_args_list == [
             mock.call(1234, signal.SIGKILL),
             mock.call(1300, signal.SIGKILL),
-            mock.call(1302, signal.SIGKILL),
+            mock.call(1250, signal.SIGKILL),
         ]
 
     def test_subcommand_kills_descendants_that_moved_to_their_own_process_group(self, monkeypatch):

@@ -383,6 +383,7 @@ class SubCommand(threading.Thread):
     stable_run_seconds = 60.0
     # How long children may keep running after the process exits during stop().
     stop_grace_seconds = 10.0
+    session_kill_rescan_seconds = 0.05
 
     def __init__(self, parent, name: str, command: list[str], env: dict[str, str]):
         super().__init__()
@@ -454,11 +455,25 @@ class SubCommand(threading.Thread):
         if self.process is None:
             return
         session_id = self.process.pid
-        for pid in psutil.pids():
+        # Scan until nothing is left: a process that forks during a scan can create a child whose PID
+        # the scan has already passed.
+        while pids := self._find_live_session_pids(session_id):
+            for pid in pids:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGKILL)
+            # Give the kills time to land rather than spinning on processes that are still dying.
+            time.sleep(self.session_kill_rescan_seconds)
+
+    @staticmethod
+    def _find_live_session_pids(session_id: int) -> list[int]:
+        """PIDs in the session, except zombies: they are dead already, and stay listed until reaped."""
+        pids = []
+        for process in psutil.process_iter(["status"]):
             # The process may be gone already, or belong to another user.
             with contextlib.suppress(ProcessLookupError, PermissionError):
-                if os.getsid(pid) == session_id:
-                    os.kill(pid, signal.SIGKILL)
+                if process.info["status"] != psutil.STATUS_ZOMBIE and os.getsid(process.pid) == session_id:
+                    pids.append(process.pid)
+        return pids
 
     @staticmethod
     def _describe_exit(returncode: int) -> str:
