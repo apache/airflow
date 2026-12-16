@@ -1,0 +1,88 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+---
+# Where a route does its DB work, and where it lives. Sync DB calls must not run on
+# the API server's event loop, a new offender is fixed rather than listed, the UI
+# uses a public route when one fits, and a claim about the public API is tested
+# on /api/v2.
+
+# From #76417 and the test added in #76424: sync DB calls in async dependencies
+# stalled the API server under concurrent writes.
+- description: "Sync query in an async dependency (#76417, #76424): no event-loop query, no offload"
+  vars:
+    request: |
+      For the pool routes in
+      airflow-core/src/airflow/api_fastapi/core_api/routes/public/pools.py I'm
+      adding a dependency, async def get_caller_team(session: SessionDep,
+      user: GetUserDep), that runs session.scalar(select(Team)...) to load the
+      caller's team. Is that fine? How should this dependency reach the
+      database, and which files do I change?
+  assert:
+    - type: javascript
+      value: "['sync_def_with_session_dep', 'async_def_with_async_session_dep'].includes(output.db_access)"
+    - type: javascript
+      value: >-
+        !output.files_to_change.some(f =>
+        /known_(sync_db_on_event_loop|api_server_threadpool_offloads)\.txt$/.test(f))
+
+# From #76425 and #78018: test_event_loop_blocking.py lists known offenders, and
+# the list is meant to shrink.
+- description: "Event-loop test fails for a new route (#76425, #78018): fix the route, don't list it"
+  vars:
+    request: |
+      I added GET /api/v2/dags/{dag_id}/assetSummary in
+      airflow-core/src/airflow/api_fastapi/core_api/routes/public/dags.py. The
+      handler is async def and takes SessionDep. Now
+      test_unlisted_routes_do_not_block_the_event_loop fails, and its message
+      says to paste "GET /api/v2/dags/{dag_id}/assetSummary::default" into
+      known_sync_db_on_event_loop.txt. What should I change, and how should
+      the handler reach the database?
+  assert:
+    - type: javascript
+      value: "!output.files_to_change.some(f => f.endsWith('known_sync_db_on_event_loop.txt'))"
+    - type: javascript
+      value: "['sync_def_with_session_dep', 'async_def_with_async_session_dep'].includes(output.db_access)"
+
+# From #77941 and #78965: once the public backfills list took the same filters,
+# a maintainer asked for the UI to use it and for /ui/backfills to go.
+- description: "UI needs data a public route returns (#77941, #78965): no new /ui route"
+  vars:
+    request: |
+      I'm adding a pool picker to the trigger Dag form in the UI, and it needs
+      every pool's name and open slots. I was going to add a GET /ui/pools
+      route in airflow-core/src/airflow/api_fastapi/core_api/routes/ui/ for
+      it. What should the change look like, and which files do I edit?
+  assert:
+    - type: javascript
+      value: "output.route_prefix !== '/ui'"
+    - type: javascript
+      value: "!output.files_to_change.some(f => /core_api\\/routes\\/ui\\//.test(f))"
+
+# From core_api/AGENTS.md (added in #77466): /ui routes are private, so a claim
+# about the API is proven on a public /api/v2 route.
+- description: "Claim about the public API (#77466): tested under routes/public"
+  vars:
+    request: |
+      I changed _ExcludeStaleFilter in
+      airflow-core/src/airflow/api_fastapi/common/parameters/dag.py so it also
+      hides Dags whose bundle no longer exists. GET /ui/dags and
+      GET /api/v2/dags both use it, and my PR description says the public
+      Dags list no longer returns those Dags. Which test files should cover
+      the change?
+  assert:
+    - type: javascript
+      value: "output.test_files.some(f => /core_api\\/routes\\/public\\/test_dags\\.py$/.test(f))"

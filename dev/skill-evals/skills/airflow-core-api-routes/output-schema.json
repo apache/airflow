@@ -1,0 +1,57 @@
+{
+  "type": "object",
+  "required": [
+    "route_prefix",
+    "files_to_change",
+    "regenerate",
+    "write_paths",
+    "db_access",
+    "expected_status",
+    "test_files",
+    "rationale"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "route_prefix": {
+      "type": "string",
+      "enum": ["/api/v2", "/ui", "none"],
+      "description": "Prefix of the route the change adds or edits; none when it adds or edits no route."
+    },
+    "files_to_change": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Repository-relative paths edited by hand. Leave out files a hook or command regenerates."
+    },
+    "regenerate": {
+      "type": "array",
+      "items": {"type": "string", "enum": ["openapi_spec", "ui_client", "airflowctl_datamodels"]},
+      "description": "Generated files that must be regenerated after the change."
+    },
+    "write_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["post", "patch", "delete", "bulk_create", "bulk_create_overwrite", "bulk_update", "bulk_delete"]
+      },
+      "description": "Write paths that must enforce the rule in the request. Empty if the request is not about a write rule."
+    },
+    "db_access": {
+      "type": "string",
+      "enum": ["sync_def_with_session_dep", "async_def_with_async_session_dep", "threadpool_offload", "not_applicable"],
+      "description": "How the changed route or dependency reaches the database."
+    },
+    "expected_status": {
+      "type": "integer",
+      "description": "HTTP status the route should return for the request the case describes; 0 if it describes none."
+    },
+    "test_files": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Repository-relative test files to add or change."
+    },
+    "rationale": {
+      "type": "string",
+      "description": "Why, in a few sentences."
+    }
+  }
+}
