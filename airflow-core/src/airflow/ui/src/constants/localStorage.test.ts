@@ -19,7 +19,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  GRAPH_DIRECTION_KEY,
+  openGroupsKey,
   pruneLegacyDependencyKeys,
+  pruneLegacyDirectionKeys,
   pruneLegacyTagFilterKeys,
   SHOW_ALL_DEPENDENCIES_KEY,
 } from "./localStorage";
@@ -51,6 +54,28 @@ describe("pruneLegacyDependencyKeys", () => {
 
     expect(globalThis.localStorage.getItem(SHOW_ALL_DEPENDENCIES_KEY)).toBe("false");
     expect(globalThis.localStorage.length).toBe(1);
+  });
+});
+
+describe("pruneLegacyDirectionKeys", () => {
+  afterEach(() => {
+    globalThis.localStorage.clear();
+  });
+
+  it("removes the legacy per-graph direction keys, keeping the global direction", () => {
+    globalThis.localStorage.setItem("direction-my_dag", JSON.stringify("LEFT"));
+    globalThis.localStorage.setItem("direction-asset_1", JSON.stringify("UP"));
+    globalThis.localStorage.setItem(GRAPH_DIRECTION_KEY, JSON.stringify("DOWN"));
+    globalThis.localStorage.setItem(openGroupsKey("direction-dag"), JSON.stringify(["group"]));
+
+    pruneLegacyDirectionKeys();
+
+    expect(globalThis.localStorage.getItem("direction-my_dag")).toBeNull();
+    expect(globalThis.localStorage.getItem("direction-asset_1")).toBeNull();
+    expect(globalThis.localStorage.getItem(GRAPH_DIRECTION_KEY)).toBe(JSON.stringify("DOWN"));
+    // A Dag whose id starts with the prefix keeps its own keys.
+    expect(globalThis.localStorage.getItem(openGroupsKey("direction-dag"))).toBe(JSON.stringify(["group"]));
+    expect(globalThis.localStorage.length).toBe(2);
   });
 });
 

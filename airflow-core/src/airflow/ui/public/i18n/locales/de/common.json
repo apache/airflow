@@ -329,10 +329,6 @@
       "title": "Allgemein"
     },
     "graph": {
-      "defaultDirection": {
-        "helper": "Ausrichtung für Dag- und Datenset-(Asset)-Graphen, für die Sie keine individuelle Ausrichtung festgelegt haben.",
-        "label": "Standardausrichtung des Graphen"
-      },
       "taskGroupsExpanded": {
         "helper": "Taskgruppen automatisch erweitern, wenn keine Gruppe selektioniert wurde. Bestehende Selektionen bleiben bestehen.",
         "label": "Taskgruppen erweitern als Standard"

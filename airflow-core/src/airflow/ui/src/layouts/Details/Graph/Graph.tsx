@@ -22,7 +22,6 @@ import { Box, Spinner, useToken } from "@chakra-ui/react";
 import { Background, MiniMap, ReactFlow, type Node as ReactFlowNode } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useParams } from "react-router-dom";
-import { useLocalStorage } from "usehooks-ts";
 
 import { useDagRunServiceGetDagRun, useStructureServiceStructureData } from "openapi/queries";
 
@@ -30,17 +29,15 @@ import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
 import { findGroupAncestorIds } from "src/layouts/Details/Grid/utils";
 import { flattenGraphNodes } from "src/layouts/Details/Grid/utils.ts";
 
-import type { Direction } from "src/components/Graph/DirectionDropdown";
 import { edgeTypes, nodeTypes } from "src/components/Graph/graphTypes";
 import { getGatePathEdgeIdsForSelection, type CustomNodeProps } from "src/components/Graph/reactflowUtils";
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
-import { SHOW_ALL_DEPENDENCIES_KEY, directionKey } from "src/constants/localStorage";
 import { useColorMode } from "src/context/colorMode";
 import { useGroups } from "src/context/groups";
 import { useClampMappedPages, useMappedExpansion } from "src/hooks/useMappedExpansion";
 import useSelectedVersion from "src/hooks/useSelectedVersion";
-import { useDefaultGraphDirection } from "src/hooks/useUserSettings";
+import { useGraphDirection, useShowAllDependencies } from "src/hooks/useUserSettings";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
@@ -78,9 +75,8 @@ export const Graph = () => {
 
   const { allGroupIds, openGroupIds, setAllGroupIds } = useGroups();
 
-  const [showAllDependencies] = useLocalStorage<boolean>(SHOW_ALL_DEPENDENCIES_KEY, false);
-  const [defaultDirection] = useDefaultGraphDirection();
-  const [direction] = useLocalStorage<Direction>(directionKey(dagId), defaultDirection);
+  const [showAllDependencies] = useShowAllDependencies();
+  const [direction] = useGraphDirection();
 
   const selectedColor = colorMode === "dark" ? selectedDarkColor : selectedLightColor;
   const { data: graphData = { edges: [], nodes: [] } } = useStructureServiceStructureData(

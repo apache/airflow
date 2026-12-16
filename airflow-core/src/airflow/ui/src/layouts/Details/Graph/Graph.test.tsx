@@ -17,12 +17,13 @@
  * under the License.
  */
 import { render } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useDagRunServiceGetDagRun, useStructureServiceStructureData } from "openapi/queries";
 
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
+import { GRAPH_DIRECTION_KEY } from "src/constants/localStorage";
 import { useGroups } from "src/context/groups";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
@@ -117,6 +118,21 @@ const mockDagRun = {
 };
 
 describe("Graph", () => {
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it("lays out with the global direction, ignoring a legacy per-Dag direction", () => {
+    localStorage.setItem(GRAPH_DIRECTION_KEY, JSON.stringify("DOWN"));
+    localStorage.setItem("direction-test_dag", JSON.stringify("LEFT"));
+    mockParams = { dagId: "test_dag" };
+    render(<Graph />, { wrapper: Wrapper });
+
+    expect(vi.mocked(useGraphLayout)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ direction: "DOWN" }),
+    );
+  });
+
   it("passes states to useGridTiSummariesStream when a runId is present", () => {
     mockParams = { dagId: "test_dag", runId: "run_1" };
     vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({

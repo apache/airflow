@@ -339,10 +339,6 @@
       "title": "Général"
     },
     "graph": {
-      "defaultDirection": {
-        "helper": "Direction de disposition pour les graphes de Dag et d'Asset que vous n'avez pas définis individuellement.",
-        "label": "Direction du graphe par défaut"
-      },
       "taskGroupsExpanded": {
         "helper": "Développer les groupes de tâches dans les Dags où vous n'avez pas enregistré de sélection de groupe. Les sélections existantes sont conservées.",
         "label": "Développer les groupes de tâches par défaut"

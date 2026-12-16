@@ -18,18 +18,15 @@
  */
 import { createListCollection, Select, type SelectValueChangeDetails } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
-import { useLocalStorage } from "usehooks-ts";
 
-import { directionKey } from "src/constants/localStorage";
-import { useDefaultGraphDirection } from "src/hooks/useUserSettings";
+import { useGraphDirection } from "src/hooks/useUserSettings";
 
 export type Direction = "DOWN" | "LEFT" | "RIGHT" | "UP";
 
-export const DirectionDropdown = ({ graphId }: { readonly graphId: string }) => {
+export const DirectionDropdown = () => {
   const { t: translate } = useTranslation(["components", "dag"]);
 
-  const [defaultDirection] = useDefaultGraphDirection();
-  const [direction, setDirection] = useLocalStorage<Direction>(directionKey(graphId), defaultDirection);
+  const [direction, setDirection] = useGraphDirection();
 
   const directionOptions = () =>
     createListCollection({

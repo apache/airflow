@@ -29,7 +29,8 @@ export const LOG_SHOW_LOG_LEVEL_KEY = "log_show_log_level";
 export const VERSION_INDICATOR_DISPLAY_MODE_KEY = "version_indicator_display_mode";
 export const COLLAPSED_UI_ALERTS_KEY = "collapsed_ui_alerts";
 export const SHOW_ALL_DEPENDENCIES_KEY = "show_all_dependencies";
-export const DEFAULT_GRAPH_DIRECTION_KEY = "default_graph_direction";
+// Stored under its old name so the direction picked before it became global carries over.
+export const GRAPH_DIRECTION_KEY = "default_graph_direction";
 export const DEFAULT_TASK_GROUPS_EXPANDED_KEY = "default_task_groups_expanded";
 export const CLEAR_RUN_DEFAULT_OPTIONS_KEY = "clear_run_default_options";
 export const CLEAR_TASK_INSTANCE_DEFAULT_OPTIONS_KEY = "clear_task_instance_default_options";
@@ -45,7 +46,6 @@ export const DAGS_LIST_SHOW_RECENT_TASKS_KEY = "dags_list_show_recent_tasks";
 export const triggerObjectFormatKey = (dagId: string, name: string) =>
   `trigger-object-format:${JSON.stringify([dagId, name])}`;
 export const dagRunsLimitKey = (dagId: string) => `dag_runs_limit-${dagId}`;
-export const directionKey = (dagId: string) => `direction-${dagId}`;
 export const openGroupsKey = (dagId: string) => `${dagId}/open-groups`;
 export const allGroupsKey = (dagId: string) => `${dagId}/all-groups`;
 
@@ -59,22 +59,32 @@ export const presetFiltersDefaultKey = (pageName: string) =>
 // SearchBar advanced (substring) toggle, scoped per searchbar via a caller-provided id.
 export const advancedSearchKey = (id: string) => `advanced_search-${id}`;
 
-// One-time cleanup of the pre-consolidation per-Dag dependency toggle keys
-// (`dependencies-<dag_id>`), now superseded by the global SHOW_ALL_DEPENDENCIES_KEY. Without this
-// they linger in every user's localStorage forever. Safe because no current key shares the prefix.
-export const pruneLegacyDependencyKeys = (storage: Storage = globalThis.localStorage): void => {
+// Dag ids cannot contain "/", so a key with one is a Dag-scoped key such as `${dagId}/open-groups`
+// whose Dag id happens to start with the prefix.
+const removeKeysWithPrefix = (storage: Storage, prefix: string): void => {
   const staleKeys: Array<string> = [];
 
   for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index);
 
-    if (key?.startsWith("dependencies-")) {
+    if (key?.startsWith(prefix) === true && !key.includes("/")) {
       staleKeys.push(key);
     }
   }
 
   staleKeys.forEach((key) => storage.removeItem(key));
 };
+
+// One-time cleanup of the pre-consolidation per-Dag dependency toggle keys
+// (`dependencies-<dag_id>`), now superseded by the global SHOW_ALL_DEPENDENCIES_KEY. Without this
+// they linger in every user's localStorage forever. Safe because no current key shares the prefix.
+export const pruneLegacyDependencyKeys = (storage: Storage = globalThis.localStorage): void =>
+  removeKeysWithPrefix(storage, "dependencies-");
+
+// One-time cleanup of the per-graph direction keys (`direction-<dag_id or asset_id>`), now superseded
+// by the global GRAPH_DIRECTION_KEY. Safe because no current key shares the prefix.
+export const pruneLegacyDirectionKeys = (storage: Storage = globalThis.localStorage): void =>
+  removeKeysWithPrefix(storage, "direction-");
 
 // One-time cleanup of the per-browser tag-filter persistence (`tags` / `tags_match_mode`) that
 // predates preset filters (#63273). Tags are URL-driven now like every other filter, and preset

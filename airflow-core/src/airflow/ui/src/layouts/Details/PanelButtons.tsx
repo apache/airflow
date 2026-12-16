@@ -26,7 +26,6 @@ import { LuChartGantt } from "react-icons/lu";
 import { MdOutlineAccountTree, MdSettings } from "react-icons/md";
 import type { GroupImperativeHandle } from "react-resizable-panels";
 import { useParams } from "react-router-dom";
-import { useLocalStorage } from "usehooks-ts";
 
 import {
   IconButton,
@@ -41,10 +40,10 @@ import { DirectionDropdown } from "src/components/Graph/DirectionDropdown";
 import { GraphTaskFilters } from "src/components/GraphTaskFilters";
 
 import type { DagView } from "src/constants/dagView";
-import { SHOW_ALL_DEPENDENCIES_KEY } from "src/constants/localStorage";
 import type { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
 import { SHORTCUTS } from "src/context/keyboardShortcuts";
 import { useShortcut } from "src/hooks/useShortcut";
+import { useShowAllDependencies } from "src/hooks/useUserSettings";
 
 import { DagRunSelect } from "./DagRunSelect";
 import { RunTypeLegend } from "./Grid/RunTypeLegend";
@@ -93,13 +92,10 @@ export const PanelButtons = ({
   showVersionIndicatorMode,
 }: Props) => {
   const { t: translate } = useTranslation(["common", "components", "dag"]);
-  const { dagId = "", runId } = useParams();
+  const { runId } = useParams();
   const { fitView } = useReactFlow();
   const shouldShowToggleButtons = Boolean(runId);
-  const [showAllDependencies, setShowAllDependencies] = useLocalStorage<boolean>(
-    SHOW_ALL_DEPENDENCIES_KEY,
-    false,
-  );
+  const [showAllDependencies, setShowAllDependencies] = useShowAllDependencies();
   const handleLimitChange = (event: SelectValueChangeDetails<{ label: string; value: Array<string> }>) => {
     const runLimit = Number(event.value[0]);
 
@@ -210,7 +206,7 @@ export const PanelButtons = ({
                           {translate("dag:panel.dependencies.allDagDependencies")}
                         </Switch>
 
-                        <DirectionDropdown graphId={dagId} />
+                        <DirectionDropdown />
                       </>
                     ) : (
                       <>

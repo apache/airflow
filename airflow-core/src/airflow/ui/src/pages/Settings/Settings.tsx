@@ -31,12 +31,13 @@ import {
   useClearPreventRunningTaskDefault,
   useClearRunDefaultOptions,
   useClearTaskInstanceDefaultOptions,
-  useDefaultGraphDirection,
   useDefaultLandingPage,
   useDefaultMatchAnywhere,
   useDefaultTaskInstanceTab,
   useDefaultTaskGroupsExpanded,
+  useGraphDirection,
   useMarkTaskInstanceDefaultOptions,
+  useShowAllDependencies,
   useShowDagsListRecentTasks,
   type LandingPageOption,
 } from "src/hooks/useUserSettings";
@@ -173,7 +174,8 @@ export const Settings = () => {
 
   useDocumentTitle(translate("settings.title"));
 
-  const [graphDirection, setGraphDirection] = useDefaultGraphDirection();
+  const [graphDirection, setGraphDirection] = useGraphDirection();
+  const [showAllDependencies, setShowAllDependencies] = useShowAllDependencies();
   const [taskGroupsExpanded, setTaskGroupsExpanded] = useDefaultTaskGroupsExpanded();
   const [clearRunOptions, setClearRunOptions] = useClearRunDefaultOptions();
   const [clearTaskOptions, setClearTaskOptions] = useClearTaskInstanceDefaultOptions();
@@ -281,12 +283,24 @@ export const Settings = () => {
             label={translate("settings.graph.taskGroupsExpanded.label")}
           />
           <SelectSetting
-            helper={translate("settings.graph.defaultDirection.helper")}
-            label={translate("settings.graph.defaultDirection.label")}
+            helper={translate("settings.graph.direction.helper")}
+            label={translate("settings.graph.direction.label")}
             onChange={setGraphDirection}
             options={directionOptions}
             testId="default-graph-direction"
             value={graphDirection}
+          />
+          <SettingRow
+            control={
+              <Switch
+                aria-label={translate("settings.graph.showAllDependencies.label")}
+                checked={showAllDependencies}
+                data-testid="graph-show-all-dependencies"
+                onCheckedChange={(event) => setShowAllDependencies(event.checked)}
+              />
+            }
+            helper={translate("settings.graph.showAllDependencies.helper")}
+            label={translate("settings.graph.showAllDependencies.label")}
           />
         </Section>
         <Section title={translate("settings.clearing.title")}>

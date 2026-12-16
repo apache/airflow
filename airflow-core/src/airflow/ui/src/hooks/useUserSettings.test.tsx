@@ -28,10 +28,10 @@ import {
   CLEAR_PREVENT_RUNNING_TASK_KEY,
   CLEAR_RUN_DEFAULT_OPTIONS_KEY,
   CLEAR_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
-  DEFAULT_GRAPH_DIRECTION_KEY,
   DEFAULT_LANDING_PAGE_KEY,
   DEFAULT_MATCH_ANYWHERE_KEY,
   DEFAULT_TASK_INSTANCE_TAB_KEY,
+  GRAPH_DIRECTION_KEY,
   MARK_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
 } from "src/constants/localStorage";
 import { useConfig } from "src/queries/useConfig";
@@ -41,10 +41,10 @@ import {
   useClearPreventRunningTaskDefault,
   useClearRunDefaultOptions,
   useClearTaskInstanceDefaultOptions,
-  useDefaultGraphDirection,
   useDefaultLandingPage,
   useDefaultMatchAnywhere,
   useDefaultTaskInstanceTab,
+  useGraphDirection,
   useMarkTaskInstanceDefaultOptions,
 } from "./useUserSettings";
 
@@ -52,30 +52,30 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe("useDefaultGraphDirection", () => {
+describe("useGraphDirection", () => {
   it("defaults to RIGHT when nothing is stored", () => {
-    const { result } = renderHook(() => useDefaultGraphDirection());
+    const { result } = renderHook(() => useGraphDirection());
 
     expect(result.current[0]).toBe("RIGHT");
   });
 
   it("reads an existing stored direction", () => {
-    localStorage.setItem(DEFAULT_GRAPH_DIRECTION_KEY, JSON.stringify("LEFT"));
+    localStorage.setItem(GRAPH_DIRECTION_KEY, JSON.stringify("LEFT"));
 
-    const { result } = renderHook(() => useDefaultGraphDirection());
+    const { result } = renderHook(() => useGraphDirection());
 
     expect(result.current[0]).toBe("LEFT");
   });
 
   it("persists a new direction to localStorage", () => {
-    const { result } = renderHook(() => useDefaultGraphDirection());
+    const { result } = renderHook(() => useGraphDirection());
 
     act(() => {
       result.current[1]("DOWN");
     });
 
     expect(result.current[0]).toBe("DOWN");
-    expect(JSON.parse(localStorage.getItem(DEFAULT_GRAPH_DIRECTION_KEY) ?? '""')).toBe("DOWN");
+    expect(JSON.parse(localStorage.getItem(GRAPH_DIRECTION_KEY) ?? '""')).toBe("DOWN");
   });
 });
 

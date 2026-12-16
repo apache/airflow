@@ -347,10 +347,6 @@
       "title": "Generale"
     },
     "graph": {
-      "defaultDirection": {
-        "helper": "Direzione del layout per i grafici di Dag e Asset che non hai impostato singolarmente.",
-        "label": "Direzione predefinita del grafico"
-      },
       "taskGroupsExpanded": {
         "helper": "Espandi i gruppi di Task nei Dag in cui non hai salvato una selezione di gruppi. Le selezioni esistenti restano.",
         "label": "Espandi i gruppi di Task per impostazione predefinita"
