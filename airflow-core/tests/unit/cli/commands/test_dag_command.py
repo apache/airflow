@@ -650,7 +650,7 @@ class TestCliDags:
         with pytest.raises(SystemExit):
             self.parser.parse_args(["dags", "list-runs", "example_bash_operator", "--limit", bad_value])
 
-    @mock.patch("airflow.cli.commands.dag_command.AirflowConsole")
+    @mock.patch("airflow.cli.commands.dag_command.AirflowConsole", autospec=True)
     def test_cli_list_dag_runs_without_dag_id(self, mock_console):
         """When dag_id is omitted, list-runs returns runs across all DAGs and supports --state filtering."""
         dag_command.dag_trigger(
