@@ -28,7 +28,7 @@ import pytest
 from airflow import DAG
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
-from airflow.providers.common.compat.sdk import AirflowException, timezone
+from airflow.providers.common.compat.sdk import AirflowException, AirflowFailException, timezone
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.common.sql.operators.sql import (
@@ -881,6 +881,29 @@ class TestValueCheckOperator:
         operator = self._construct_operator("select value from tab1 limit 1;", -100, 0.1)
 
         operator.check_value([record])
+
+    @pytest.mark.parametrize("record", [None, "abc"])
+    @pytest.mark.parametrize(
+        ("retry_on_failure", "expected_exception"),
+        [(True, AirflowException), (False, AirflowFailException)],
+    )
+    def test_non_numeric_result_respects_retry_on_failure(self, record, retry_on_failure, expected_exception):
+        # A NULL result, e.g. from an aggregate over no rows, cannot be compared to a numeric pass_value.
+        hook = mock.Mock(spec=DbApiHook)
+        hook.get_first.return_value = [record]
+        operator = SQLValueCheckOperator(
+            task_id=self.task_id,
+            sql="select value from tab1 limit 1;",
+            pass_value=5,
+            retry_on_failure=retry_on_failure,
+        )
+        operator.get_db_hook = lambda: hook
+
+        with pytest.raises(AirflowException, match="Converting a result to float failed") as err:
+            operator.execute(context={})
+
+        assert type(err.value) is expected_exception
+        assert operator.check_results[0].success is False
 
 
 class TestIntervalCheckOperator:

@@ -1274,7 +1274,7 @@ class SQLValueCheckOperator(BaseSQLOperator):
             try:
                 numeric_records = self._to_float(records)
             except (ValueError, TypeError):
-                raise AirflowException(f"Converting a result to float failed.\n{error_msg}")
+                self._raise_exception(f"Converting a result to float failed.\n{error_msg}")
             tests = self._get_numeric_matches(numeric_records, pass_value_conv)
         else:
             tests = []
