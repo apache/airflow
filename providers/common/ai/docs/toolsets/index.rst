@@ -98,6 +98,7 @@ toolset to log its calls, the other converts a toolset for a LangChain agent.
     LangChain tools <langchain>
     Tool call logging <logging>
     Progressive tool disclosure <progressive_disclosure>
+    Workflow graph context <workflow_graph>
     Writing your own toolset <custom>
 
 Importing toolsets
