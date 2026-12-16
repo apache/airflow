@@ -217,7 +217,7 @@ towncrier builds from the [newsfragments](#newsfragments) in
 `go-sdk/newsfragments/`:
 
 ```bash
-uv run --project devel-common towncrier build --draft --version <VERSION> \
+uv run --project devel-common --extra devscripts towncrier build --draft --version <VERSION> \
   --date <YYYY-MM-DD> --dir go-sdk --config go-sdk/newsfragments/config.toml
 ```
 
