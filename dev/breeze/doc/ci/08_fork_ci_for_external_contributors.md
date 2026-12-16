@@ -945,7 +945,7 @@ after inactivity and the close for gate tampering, are new comments. A failure n
 once per failed run: when the state comment showed another state, another head commit, or an
 earlier attempt of the run as failed. The first state comment of a pull request notifies by
 itself, so a run that has already failed when it is posted gets no notice. GitHub's own
-notifications for failed workflow runs in the fork (Settings > Notifications > Actions,
+notifications for failed workflow runs in the fork (Notification settings, System > Actions,
 "Only notify for failed workflows") reach the author too, if they turned them on.
 
 A commit status belongs to the commit, not the pull request. When two gated pull requests have the
