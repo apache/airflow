@@ -597,9 +597,6 @@ providers/cncf/kubernetes/tests/unit/cncf/kubernetes/triggers/test_job.py::13
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/triggers/test_pod.py::78
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/utils/test_container.py::2
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/utils/test_pod_manager.py::277
-providers/cohere/tests/unit/cohere/hooks/test_cohere.py::2
-providers/cohere/tests/unit/cohere/operators/test_embedding.py::6
-providers/cohere/tests/unit/cohere/operators/test_rerank.py::2
 providers/common/ai/tests/unit/common/ai/batch/test_pydantic_ai_backend.py::2
 providers/common/ai/tests/unit/common/ai/conftest.py::2
 providers/common/ai/tests/unit/common/ai/decorators/test_agent.py::1
