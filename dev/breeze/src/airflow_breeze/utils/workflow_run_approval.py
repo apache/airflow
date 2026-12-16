@@ -32,6 +32,11 @@ that define CI, in which case it waits for a maintainer and the author gets a co
 The runs of PRs from the repositories of trusted stakeholders (Amazon, Google, Astronomer) are
 always approved.
 
+The runs of a PR whose head commit a maintainer approved in a review are approved whatever the PR
+changes or targets, release branches included: the maintainer has reviewed every change in it. A
+request for changes that another maintainer still stands by withdraws this, and the rules above
+decide.
+
 Only API metadata and git objects of the PR are read. The PR's code is never checked out or run:
 selective checks come from the trusted ``main`` checkout and only see the list of changed files
 and the PR's ``pyproject.toml`` contents through ``git show``.
@@ -92,7 +97,8 @@ APPROVAL_STATUS_URL = (
 MAX_STATUS_DESCRIPTION_LENGTH = 140
 
 # Only PRs to main are approved automatically. PRs to release branches (``v3-4-test``,
-# ``airflow-ctl/v0-1-test``, ...) run those branches' own, older workflows and always need a maintainer.
+# ``airflow-ctl/v0-1-test``, ...) run those branches' own, older workflows and need a maintainer, unless
+# one approved their head commit.
 AUTO_APPROVABLE_BASE_BRANCH = "main"
 
 MAX_ERROR_TEXT_LENGTH = 200

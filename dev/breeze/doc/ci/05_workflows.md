@@ -117,7 +117,8 @@ them, for the contributors the repository's approval setting covers. The
 `breeze ci approve-workflow-runs`, which approves the waiting runs of a commit when all of these hold:
 
 - the PR targets `main`; PRs to release branches (`v3-4-test`, `airflow-ctl/v0-1-test`, ...) run those
-  branches' own workflows and always wait for a maintainer
+  branches' own workflows and wait for a maintainer, unless a maintainer approved their head commit
+  (see below)
 - the PR changes no file the fork CI reconciler counts as CI-defining (`.github/`, `dev/breeze/src/`,
   `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh` and
   `scripts/ci/prek/`), which decide which jobs run and on which runners. Changes to the other files
@@ -158,9 +159,11 @@ changes as their latest verdict, as for the `use self-hosted runners` label, and
 the reviewer must have `write` or `admin` permission on the repository, as read from
 `GET /repos/apache/airflow/collaborators/<login>/permission`; collaborators granted triage in
 `.asf.yaml` have `read` and do not count. A maintainer who approved the exact commit has reviewed
-every change in it, CI changes included, which is what approving its runs by hand asks of them. A
-commit that is the head of several open PRs is still left for a maintainer, and only runs started
-after the PR was opened and after its base branch last changed are approved.
+every change in it, CI changes included, which is what approving its runs by hand asks of them. The
+rule replaces all the checks in the list above, so it applies to PRs to release branches as well.
+Without such an approval, or while another maintainer's request for changes stands, those checks
+decide as usual. A commit that is the head of several open PRs is still left for a maintainer, and
+only runs started after the PR was opened and after its base branch last changed are approved.
 
 Only runs created in the last 24 hours (`--max-run-age-hours`) are considered, so the workflow never
 approves a backlog of older waiting runs at once; those stay with maintainers. A commit that is the
