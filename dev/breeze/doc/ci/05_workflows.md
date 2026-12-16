@@ -118,8 +118,8 @@ them, for the contributors the repository's approval setting covers. The
 
 - the PR targets `main`; PRs to release branches (`v3-4-test`, `airflow-ctl/v0-1-test`, ...) run those
   branches' own workflows and always wait for a maintainer
-- the PR changes no file the fork CI reconciler counts as CI-defining (`.github/`, `dev/breeze/src/`,
-  `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh` and
+- the PR changes no file the fork CI reconciler counts as CI-defining (`.github/workflows/`,
+  `.github/actions/`, `.github/fork-ci-gate.toml`, `dev/breeze/src/`, `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh` and
   `scripts/ci/prek/`), which decide which jobs run and on which runners. Changes to the other files
   CI uses (the rest of `dev/breeze/` and `scripts/ci/`, `scripts/docker/`, `scripts/in_container/`,
   `Dockerfile*`, `.pre-commit-config.yaml`) are not held, but get a one-time

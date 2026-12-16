@@ -407,8 +407,8 @@ created after it are approved this way, while earlier ones, whose gate ran proje
 maintainer. One rule applies instead:
 
 - The waiting runs of the head commit are approved when the pull request's merge commit changes no
-  file that the reconciler counts as CI-defining: `.github/`, `dev/breeze/src/`,
-  `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh` and
+  file that the reconciler counts as CI-defining: `.github/workflows/`, `.github/actions/`,
+  `.github/fork-ci-gate.toml`, `dev/breeze/src/`, `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh` and
   `scripts/ci/prek/` (see "Trusting a green fork run"). The approved `ci-amd.yml` run executes only the gate, and the other
   `pull_request` workflows (CodeQL for the changed languages, the newsfragment check, dependency
   review) run on GitHub-hosted runners.
@@ -416,7 +416,7 @@ maintainer. One rule applies instead:
   status naming the CI files (as for every pull request whose runs wait), and the workflow posts one comment explaining that the change to the listed CI files needs a
   maintainer to review it and approve the runs. The comment starts with the marker
   `<!-- workflow-approval: ci-change -->` and is posted once per pull request; only comments by
-  `github-actions[bot]` with the marker count. A change to `.github/` can remove the gate or add a
+  `github-actions[bot]` with the marker count. A change to `.github/workflows/` can remove the gate or add a
   workflow that does run, so such a run must not start without a review. The pull request does
   not get the `need workflow approval` label, and loses it if it has it. Approving its runs does
   not start project CI. A maintainer adds `use project ci` for that.
@@ -727,7 +727,8 @@ it lists the pull request's changed files (`GET /repos/apache/airflow/pulls/<n>/
 reads the pull request again: the files endpoint lists the current head and base, so when either
 moved meanwhile nothing is decided or recorded, and the next run decides for the new ones. One
 listing serves both this check and gate protection when both need it in the same run. If any file
-is under `.github/`, `dev/breeze/src/` or `scripts/ci/prek/`, is `dev/breeze/pyproject.toml`,
+is under `.github/workflows/`, `.github/actions/`, `dev/breeze/src/` or `scripts/ci/prek/`, is
+`.github/fork-ci-gate.toml`, `dev/breeze/pyproject.toml`,
 `dev/breeze/uv.lock` or `scripts/ci/install_breeze.sh`, or the list reaches GitHub's 3000-file cap
 so the rest cannot be seen, the state is `needs_project_ci`, whatever the fork shows. The fork result
 is not used for that head commit, and the fork run's job statuses still show for information only:
@@ -743,7 +744,10 @@ cannot be merged until then. It is not posted to Slack: the label already lists 
 post for every new commit would bury the CI breakages that channel is for.
 The reconciler removes `needs project ci` as soon as the state is anything else, for example after
 a push that no longer changes these files. A renamed file counts with both its old and its new path,
-so moving a workflow out of `.github/` is a change to `.github/` too.
+so moving a workflow out of `.github/workflows/` is a change to `.github/workflows/` too. The
+rest of `.github/` (`CODEOWNERS`, templates, agent skills and instructions, and the configuration
+of GitHub apps and of prek hooks such as `zizmor.yml`) does not decide which jobs run, and is
+reviewed like any other file.
 
 The answer is recorded in the state comment's marker with the head commit (`"changes_ci": true` or
 `false`), the way `gate_checked` is, so the files are listed once per head commit. The changed files
