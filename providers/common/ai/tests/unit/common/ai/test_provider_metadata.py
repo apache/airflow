@@ -506,6 +506,7 @@ TOOLSET_TABLE_ENTRIES: dict[str, tuple[str, str]] = {
     "hook": ("HookToolset", "toolsets/hook"),
     "sql": ("SQLToolset", "toolsets/sql"),
     "datafusion": ("DataFusionToolset", "toolsets/datafusion"),
+    "llamaindex_retrieval": ("LlamaIndexRetrievalToolset", "toolsets/llamaindex_retrieval"),
     "logging": ("ToolLoggingCapability", "toolsets/logging"),
     "mcp": ("MCPToolset", "toolsets/mcp"),
     "object_storage": ("ObjectStorageToolset", "toolsets/object_storage"),

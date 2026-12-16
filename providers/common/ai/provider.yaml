@@ -627,6 +627,7 @@ toolsets:
       - airflow.providers.common.ai.toolsets.hook
       - airflow.providers.common.ai.toolsets.sql
       - airflow.providers.common.ai.toolsets.datafusion
+      - airflow.providers.common.ai.toolsets.llamaindex_retrieval
       - airflow.providers.common.ai.toolsets.logging
       - airflow.providers.common.ai.toolsets.mcp
       - airflow.providers.common.ai.toolsets.object_storage

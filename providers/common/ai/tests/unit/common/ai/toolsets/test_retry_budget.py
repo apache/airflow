@@ -30,6 +30,7 @@ from pydantic_ai.usage import RunUsage
 
 from airflow.providers.common.ai.toolsets.datafusion import DataFusionToolset
 from airflow.providers.common.ai.toolsets.hook import HookToolset
+from airflow.providers.common.ai.toolsets.llamaindex_retrieval import LlamaIndexRetrievalToolset
 from airflow.providers.common.ai.toolsets.object_storage import ObjectStorageToolset
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
 from airflow.providers.common.compat.sdk import BaseHook
@@ -50,6 +51,10 @@ TOOLSETS = [
     pytest.param(lambda **kw: HookToolset(_ListKeysHook(), allowed_methods=["list_keys"], **kw), id="hook"),
     pytest.param(lambda **kw: DataFusionToolset([_make_mock_datasource_config()], **kw), id="datafusion"),
     pytest.param(lambda **kw: ObjectStorageToolset("memory://bucket/reports", **kw), id="object-storage"),
+    pytest.param(
+        lambda **kw: LlamaIndexRetrievalToolset(index_persist_dir="/indexes/reports", **kw),
+        id="llamaindex-retrieval",
+    ),
 ]
 
 

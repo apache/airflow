@@ -46,6 +46,9 @@ with is resolved in the worker and is not part of any of that.
        It cannot write.
      - ``path``, the root every requested path is checked against;
        ``max_read_bytes``, ``max_output_bytes``
+   * - :doc:`LlamaIndexRetrievalToolset <llamaindex_retrieval>`
+     - ``search_documents`` over a LlamaIndex vector store or persisted index
+     - The index you point it at; ``top_k``
    * - :doc:`DataFusionToolset <datafusion>`
      - SQL over Parquet, CSV and Avro files and Iceberg tables, run in the worker
      - The tables you register in ``datasource_configs``, ``allow_writes`` (off by
@@ -92,6 +95,7 @@ toolset to log its calls, the other converts a toolset for a LangChain agent.
     SQL databases <sql>
     Files on object storage <object_storage>
     Files with DataFusion <datafusion>
+    Document search with LlamaIndex <llamaindex_retrieval>
     MCP servers <mcp>
     Agent Skills <skills>
     Vendor-managed agents <managed_agent>
@@ -109,6 +113,7 @@ Every toolset imports from the ``airflow.providers.common.ai.toolsets`` package 
         AgentSkillsToolset,
         DataFusionToolset,
         HookToolset,
+        LlamaIndexRetrievalToolset,
         ManagedAgentToolset,
         MCPToolset,
         ObjectStorageToolset,
@@ -120,7 +125,8 @@ Every toolset imports from the ``airflow.providers.common.ai.toolsets`` package 
 extra is not installed, they raise ``AirflowOptionalProviderFeatureException``. For
 ``SQLToolset`` and ``DataFusionToolset`` this happens on the first access to the name.
 ``MCPToolset`` imports without its extra; it raises only when the toolset first connects
-to the MCP server.
+to the MCP server. ``LlamaIndexRetrievalToolset`` imports without the ``llamaindex`` extra
+too, and raises on the first search.
 
 Every toolset here implements pydantic-ai's
 `AbstractToolset <https://ai.pydantic.dev/toolsets/>`__ interface, so it works in any
@@ -171,6 +177,9 @@ Start with what you have
    * - Files on an object store (Parquet, CSV, Avro) or a catalog-managed
        table format such as Iceberg, to query with SQL rather than read
      - ``DataFusionToolset``
+   * - Documents already embedded into a LlamaIndex index, and a question whose answer
+       is a few passages of them
+     - ``LlamaIndexRetrievalToolset``
    * - A vendor that already ships a server built for agents, whose tools you
        would otherwise re-wrap by hand
      - ``MCPToolset``
@@ -182,7 +191,8 @@ Start with what you have
    * - Reasoning that should happen on the vendor's own infrastructure
      - ``ManagedAgentToolset`` over a vendor hook that implements the managed-agent contract
 
-The hook, SQL, object storage, DataFusion, MCP, Agent Skills and managed-agent guides each have a
+The hook, SQL, object storage, DataFusion, LlamaIndex retrieval, MCP, Agent Skills and
+managed-agent guides each have a
 *When to choose it* section giving the case for choosing it, what it cannot do, an
 example that exists in this repository, and where its credentials and its work come
 from. :doc:`../sandbox/index` carries the same section for ``SandboxToolset``.
@@ -216,6 +226,10 @@ making on purpose rather than inheriting.
    * - ``DataFusionToolset``
      - ``conn_id`` on each ``DataSourceConfig``
      - Worker process (embedded engine)
+   * - ``LlamaIndexRetrievalToolset``
+     - ``llm_conn_id`` or ``embed_conn_id`` for the embedding API; ``persist_conn_id``
+       for a persisted index, or whatever your ``vector_store`` function reads
+     - Worker process, against the index; each query is sent to the embedding provider
    * - ``MCPToolset``
      - ``mcp_conn_id``, unless ``token_provider`` or ``env_provider`` supplies
        one from elsewhere
@@ -254,10 +268,11 @@ before it finish first, and tools emitted after it start only once it returns.
 A slow call on any of those four therefore holds up the rest of that step, not
 just its own toolset. Expect this from all four; it is not a reason to prefer
 one of them. ``ManagedAgentToolset`` sets ``sequential=False``
-deliberately, because the wait it introduces is remote. ``ObjectStorageToolset``
-leaves it unset, so its calls are not barriers, but each of them still waits for a
-hook, SQL or DataFusion call in progress: the hook, SQL, DataFusion and object storage
-toolsets run their blocking work in worker threads under one lock per task process.
+deliberately, because the wait it introduces is remote. ``ObjectStorageToolset`` and
+``LlamaIndexRetrievalToolset`` leave it unset, so their calls are not barriers, but each
+of them still waits for a hook, SQL or DataFusion call in progress: the hook, SQL,
+DataFusion, object storage and LlamaIndex retrieval toolsets run their blocking work in
+worker threads under one lock per task process.
 ``MCPToolset`` and ``AgentSkillsToolset`` define no tools of their own: they pass
 through whatever the upstream toolset declares, so the setting is not theirs to
 make.
@@ -285,6 +300,8 @@ the call. What counts differs by toolset:
 - ``ObjectStorageToolset`` counts invalid arguments only. A path that does not exist or
   cannot be read goes back to the model as a failed result without using the budget;
   bound repeated failed reads with ``usage_limits``.
+- ``LlamaIndexRetrievalToolset`` counts invalid arguments only. A search that cannot run,
+  such as when the embedding API or the store is down, fails the run straight away.
 - ``AgentSkillsToolset`` counts a failed call to a skills tool, such as a resource name
   that does not exist.
 
