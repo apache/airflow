@@ -81,7 +81,6 @@ from airflow.providers.keycloak.auth_manager.exceptions import (
 from airflow.providers.keycloak.auth_manager.resources import KeycloakResource
 from airflow.providers.keycloak.auth_manager.user import KeycloakAuthManagerUser
 from airflow.providers.keycloak.version_compat import AIRFLOW_V_3_3_PLUS
-from airflow.utils.helpers import prune_dict
 
 if TYPE_CHECKING:
     from starlette.middleware import _MiddlewareFactory
@@ -572,7 +571,7 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
         realm = conf.get(CONF_SECTION_NAME, CONF_REALM_KEY)
         server_url = conf.get(CONF_SECTION_NAME, CONF_SERVER_URL_KEY)
 
-        context_attributes = prune_dict(attributes or {})
+        context_attributes: dict[str, str] = {k: v for k, v in (attributes or {}).items() if v is not None}
 
         is_team_resource = bool(
             team_name
