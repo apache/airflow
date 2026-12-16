@@ -75,7 +75,8 @@ if TYPE_CHECKING:
 
     from airflow.sdk import Context
 
-_EMR_STEP_ACTIVE_STATES = ("PENDING", "CANCEL_PENDING", "RUNNING")
+# CANCEL_PENDING is left out: it always ends CANCELLED, which the step_complete waiter raises on.
+_EMR_STEP_ACTIVE_STATES = ("PENDING", "RUNNING")
 
 
 class EmrAddStepsOperator(ResumableJobMixin, AwsBaseOperator[EmrHook]):
@@ -277,6 +278,9 @@ class EmrAddStepsOperator(ResumableJobMixin, AwsBaseOperator[EmrHook]):
         A failed step wins over running ones: waiting would raise on it anyway, so the retry starts over.
         """
         job = cast("dict[str, Any]", external_id)
+        if job["job_flow_id"] != self._job_flow_id:
+            # Saved on a cluster this try no longer targets, e.g. one an upstream task replaced.
+            return "NOT_FOUND"
         try:
             states = [
                 self.hook.conn.describe_step(ClusterId=job["job_flow_id"], StepId=step_id)["Step"]["Status"][

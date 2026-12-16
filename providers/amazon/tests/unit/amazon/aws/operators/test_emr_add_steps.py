@@ -545,6 +545,7 @@ class TestEmrAddStepsOperatorDurable:
         [
             pytest.param(["COMPLETED", "FAILED"], None, id="failed"),
             pytest.param(["CANCELLED", "COMPLETED"], None, id="cancelled"),
+            pytest.param(["CANCEL_PENDING", "PENDING"], None, id="cancel-pending"),
             pytest.param(["FAILED", "RUNNING"], None, id="one-failed-one-running"),
             pytest.param(
                 [],
@@ -564,4 +565,17 @@ class TestEmrAddStepsOperatorDurable:
 
         assert result == self.NEW["step_ids"]
         mock_add_steps.assert_called_once()
+        assert get_non_reserved_task_state_writes(task_store) == [call("emr_add_steps", self.NEW)]
+
+    def test_adds_steps_again_when_stored_steps_are_on_another_cluster(
+        self, mock_log_uri, mock_add_steps, mock_wait, mocked_hook_client
+    ):
+        mock_add_steps.return_value = self.NEW["step_ids"]
+        stored_on_old_cluster = {**self.STORED, "job_flow_id": "j-OLDCLUSTER"}
+
+        result, task_store = self._run(mocked_hook_client, stored_on_old_cluster, ["COMPLETED", "COMPLETED"])
+
+        assert result == self.NEW["step_ids"]
+        mocked_hook_client.describe_step.assert_not_called()
+        assert mock_add_steps.call_args.kwargs["job_flow_id"] == "j-8989898989"
         assert get_non_reserved_task_state_writes(task_store) == [call("emr_add_steps", self.NEW)]

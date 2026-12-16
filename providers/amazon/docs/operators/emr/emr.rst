@@ -142,9 +142,11 @@ By default, in synchronous mode ``EmrAddStepsOperator`` is *durable*: after addi
 cluster id and step ids to the :doc:`task state store <apache-airflow:core-concepts/task-state-store>` before
 waiting for them. If the task is retried, the operator checks the saved steps:
 
-* if any step failed, was cancelled or interrupted, or the steps are no longer found, the operator adds the
-  steps again, even if other saved steps are still running
-* otherwise, if any step is still pending, running or being cancelled, the operator waits for the saved steps
+* if the saved steps belong to a different cluster than the one this try targets, for example because an
+  upstream task created a new cluster, the operator adds the steps to the current cluster
+* if any step failed, was cancelled or interrupted, is being cancelled, or the steps are no longer found, the
+  operator adds the steps again, even if other saved steps are still running
+* otherwise, if any step is still pending or running, the operator waits for the saved steps
   instead of adding them again
 * if every step completed, the operator returns their ids without adding them again
 
