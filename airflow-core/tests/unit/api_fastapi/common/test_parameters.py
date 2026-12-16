@@ -536,12 +536,10 @@ class TestPrefixSearchParamOnARealEngine:
         [
             # 'dagz9' pins down that the user's '_' is literal, not a single-character wildcard.
             ("dag_9", ["dag_9", "dag_99"]),
-            # Differs from 'dagz9' only in case, which the bounds distinguish and so must the
-            # predicate narrowing them.
+            # Differs from 'dagz9' only in case, which the case-sensitive substr check must distinguish.
             ("dagZ", ["dagZ1"]),
             ("a9", ["a9"]),
             ("abz", ["abz", "abz1"]),
-            # 'z' cascades down to no upper bound at all.
             ("z", ["z1", "zz"]),
             # Documented trade-off, unchanged: a trailing '_' is stripped, so 'dag_' means 'dag'.
             ("dag_", ["dagZ1", "dag_9", "dag_99", "dag_abc", "dagz9"]),
@@ -648,7 +646,7 @@ class TestTaskDisplayNamePrefixPatternParam:
         assert "task_display_name is not null" in sql
 
     def test_to_orm_narrows_both_branches_with_a_leading_substring(self):
-        """Both sides of the ``IS NULL`` split need the prefix predicate, not only the bounds."""
+        """Both sides of the ``IS NULL`` split apply the prefix predicate."""
         param = _TaskDisplayNamePrefixPatternParam().set_value("task_9")
         statement = param.to_orm(select(TaskInstance))
 

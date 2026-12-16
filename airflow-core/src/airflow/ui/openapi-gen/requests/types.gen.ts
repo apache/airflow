@@ -3991,7 +3991,7 @@ export type GetAssetsData = {
     dagIds?: Array<(string)>;
     limit?: number;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     namePattern?: string | null;
     /**
@@ -4013,7 +4013,7 @@ export type GetAssetsData = {
      */
     uri?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `uri_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     uriPattern?: string | null;
     /**
@@ -4027,7 +4027,7 @@ export type GetAssetsResponse = AssetCollectionResponse;
 export type GetAssetAliasesData = {
     limit?: number;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     namePattern?: string | null;
     /**
@@ -4057,7 +4057,7 @@ export type GetAssetEventsData = {
     extra?: Array<(string)>;
     limit?: number;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     namePattern?: string | null;
     /**
@@ -4169,7 +4169,7 @@ export type DeleteDagAssetQueuedEventResponse = void;
 export type GetAssetsUiData = {
     dagIds?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `group_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     groupPattern?: string | null;
     /**
@@ -4186,7 +4186,7 @@ export type GetAssetsUiData = {
     lastAssetEventTimestampLte?: string | null;
     limit?: number;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     namePattern?: string | null;
     /**
@@ -4204,7 +4204,7 @@ export type GetAssetsUiData = {
      */
     uri?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `uri_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     uriPattern?: string | null;
     /**
@@ -4411,7 +4411,7 @@ export type EnqueueConnectionTestResponse = ConnectionTestQueuedResponse;
 
 export type GetConnectionsData = {
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `connection_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     connectionIdPattern?: string | null;
     /**
@@ -4493,7 +4493,7 @@ export type GetDagRunsData = {
     cursor?: string | null;
     dagId: string;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     dagIdPattern?: string | null;
     /**
@@ -4528,7 +4528,7 @@ export type GetDagRunsData = {
      */
     partitionDateLte?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Here `|` is matched literally, not as OR. Slower than `partition_key_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). Here `|` is matched literally, not as OR. See "Filtering with pattern parameters".
      */
     partitionKeyPattern?: string | null;
     /**
@@ -4540,7 +4540,7 @@ export type GetDagRunsData = {
     runAfterLt?: string | null;
     runAfterLte?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     runIdPattern?: string | null;
     /**
@@ -4557,7 +4557,7 @@ export type GetDagRunsData = {
     tagsMatchMode?: 'any' | 'all' | null;
     teams?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `triggering_user_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     triggeringUserNamePattern?: string | null;
     /**
@@ -4747,7 +4747,7 @@ export type GetDagsData = {
     bundleName?: string | null;
     bundleVersion?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_display_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     dagDisplayNamePattern?: string | null;
     /**
@@ -4755,7 +4755,7 @@ export type GetDagsData = {
      */
     dagDisplayNamePrefixPattern?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     dagIdPattern?: string | null;
     /**
@@ -4803,7 +4803,7 @@ export type GetDagsResponse = DAGCollectionResponse;
 
 export type PatchDagsData = {
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     dagIdPattern?: string | null;
     /**
@@ -4875,7 +4875,7 @@ export type GetDagTagsData = {
      */
     orderBy?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `tag_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     tagNamePattern?: string | null;
     /**
@@ -4894,7 +4894,7 @@ export type GetDagsUiData = {
     bundleName?: string | null;
     bundleVersion?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_display_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     dagDisplayNamePattern?: string | null;
     /**
@@ -4902,7 +4902,7 @@ export type GetDagsUiData = {
      */
     dagDisplayNamePrefixPattern?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     dagIdPattern?: string | null;
     /**
@@ -4998,7 +4998,7 @@ export type GetEventLogsData = {
     cursor?: string | null;
     dagId?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     dagIdPattern?: string | null;
     /**
@@ -5007,7 +5007,7 @@ export type GetEventLogsData = {
     dagIdPrefixPattern?: string | null;
     event?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `event_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     eventPattern?: string | null;
     /**
@@ -5025,7 +5025,7 @@ export type GetEventLogsData = {
     orderBy?: Array<(string)>;
     owner?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `owner_display_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     ownerDisplayNamePattern?: string | null;
     /**
@@ -5033,7 +5033,7 @@ export type GetEventLogsData = {
      */
     ownerDisplayNamePrefixPattern?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `owner_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     ownerPattern?: string | null;
     /**
@@ -5044,7 +5044,7 @@ export type GetEventLogsData = {
     regionIndex?: number | null;
     runId?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     runIdPattern?: string | null;
     /**
@@ -5053,7 +5053,7 @@ export type GetEventLogsData = {
     runIdPrefixPattern?: string | null;
     taskId?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `task_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     taskIdPattern?: string | null;
     /**
@@ -5134,7 +5134,7 @@ export type GetMappedTaskInstancesData = {
     offset?: number;
     operator?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `operator_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     operatorNamePattern?: string | null;
     /**
@@ -5147,7 +5147,7 @@ export type GetMappedTaskInstancesData = {
     orderBy?: Array<(string)>;
     pool?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `pool_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     poolNamePattern?: string | null;
     /**
@@ -5156,7 +5156,7 @@ export type GetMappedTaskInstancesData = {
     poolNamePrefixPattern?: string | null;
     queue?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `queue_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     queueNamePattern?: string | null;
     /**
@@ -5166,7 +5166,7 @@ export type GetMappedTaskInstancesData = {
     regionId?: string | null;
     regionIndex?: number | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `rendered_map_index_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     renderedMapIndexPattern?: string | null;
     /**
@@ -5268,7 +5268,7 @@ export type GetTaskInstancesData = {
     cursor?: string | null;
     dagId: string;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     dagIdPattern?: string | null;
     /**
@@ -5302,7 +5302,7 @@ export type GetTaskInstancesData = {
     offset?: number;
     operator?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `operator_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     operatorNamePattern?: string | null;
     /**
@@ -5315,7 +5315,7 @@ export type GetTaskInstancesData = {
     orderBy?: Array<(string)>;
     pool?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `pool_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     poolNamePattern?: string | null;
     /**
@@ -5324,7 +5324,7 @@ export type GetTaskInstancesData = {
     poolNamePrefixPattern?: string | null;
     queue?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `queue_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     queueNamePattern?: string | null;
     /**
@@ -5334,7 +5334,7 @@ export type GetTaskInstancesData = {
     regionId?: string | null;
     regionIndex?: number | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `rendered_map_index_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     renderedMapIndexPattern?: string | null;
     /**
@@ -5346,7 +5346,7 @@ export type GetTaskInstancesData = {
     runAfterLt?: string | null;
     runAfterLte?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     runIdPattern?: string | null;
     /**
@@ -5359,11 +5359,11 @@ export type GetTaskInstancesData = {
     startDateLte?: string | null;
     state?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `task_display_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     taskDisplayNamePattern?: string | null;
     /**
-     * Case-sensitive prefix match on task display name (`_task_display_property_value` else `task_id`). On large databases combine with `dag_id_prefix_pattern` (or a specific Dag in the path) to narrow the rows scanned. See "Filtering with pattern parameters".
+     * Case-sensitive prefix match on task display name (`_task_display_property_value` else `task_id`). On large databases combine with a specific Dag in the path to narrow the rows scanned. See "Filtering with pattern parameters".
      */
     taskDisplayNamePrefixPattern?: string | null;
     /**
@@ -5542,7 +5542,7 @@ export type GetHitlDetailTryDetailResponse = HITLDetailHistory;
 
 export type GetHitlDetailsData = {
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `body_search` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     bodySearch?: string | null;
     createdAtGt?: string | null;
@@ -5551,7 +5551,7 @@ export type GetHitlDetailsData = {
     createdAtLte?: string | null;
     dagId: string;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     dagIdPattern?: string | null;
     /**
@@ -5573,12 +5573,12 @@ export type GetHitlDetailsData = {
     responseReceived?: boolean | null;
     state?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `subject_search` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     subjectSearch?: string | null;
     taskId?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `task_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     taskIdPattern?: string | null;
     /**
@@ -5606,7 +5606,7 @@ export type GetImportErrorsData = {
      */
     filename?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `filename_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     filenamePattern?: string | null;
     /**
@@ -5686,7 +5686,7 @@ export type GetPoolsData = {
      */
     orderBy?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `pool_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     poolNamePattern?: string | null;
     /**
@@ -5875,7 +5875,7 @@ export type DeleteXcomEntryResponse = void;
 
 export type GetXcomEntriesData = {
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_display_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     dagDisplayNamePattern?: string | null;
     /**
@@ -5907,7 +5907,7 @@ export type GetXcomEntriesData = {
     runAfterLt?: string | null;
     runAfterLte?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     runIdPattern?: string | null;
     /**
@@ -5916,7 +5916,7 @@ export type GetXcomEntriesData = {
     runIdPrefixPattern?: string | null;
     taskId: string;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `task_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     taskIdPattern?: string | null;
     /**
@@ -5926,7 +5926,7 @@ export type GetXcomEntriesData = {
     teams?: Array<(string)>;
     xcomKey?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `xcom_key_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     xcomKeyPattern?: string | null;
     /**
@@ -6049,7 +6049,7 @@ export type GetVariablesData = {
      */
     orderBy?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `variable_key_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     variableKeyPattern?: string | null;
     /**
@@ -6184,7 +6184,7 @@ export type GetDagDeadlineAlertsData = {
     dagId: string;
     limit?: number;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     namePattern?: string | null;
     offset?: number;
@@ -6245,7 +6245,7 @@ export type GetDagStructureData = {
     runAfterLt?: string | null;
     runAfterLte?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     runIdPattern?: string | null;
     /**
@@ -6255,7 +6255,7 @@ export type GetDagStructureData = {
     runType?: Array<(string)>;
     state?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `triggering_user` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     triggeringUser?: string | null;
     /**
@@ -6279,7 +6279,7 @@ export type GetGridRunsData = {
     runAfterLt?: string | null;
     runAfterLte?: string | null;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     runIdPattern?: string | null;
     /**
@@ -6289,7 +6289,7 @@ export type GetGridRunsData = {
     runType?: Array<(string)>;
     state?: Array<(string)>;
     /**
-     * Case-insensitive substring match (SQL `ILIKE`). Slower than `triggering_user` on large tables — see "Filtering with pattern parameters".
+     * Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
      */
     triggeringUser?: string | null;
     /**

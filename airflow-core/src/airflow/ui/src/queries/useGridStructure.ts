@@ -49,7 +49,7 @@ export const useGridStructure = ({
   const { dagId = "" } = useParams();
 
   // Advanced-search toggle picks between the substring ``runIdPattern`` and the
-  // index-friendly ``runIdPrefixPattern`` variants of the Run ID filter.
+  // prefix ``runIdPrefixPattern`` variants of the Run ID filter.
   const runIdPatternArg = useAdvancedSearchArg({
     patternApiKey: "runIdPattern",
     prefixApiKey: "runIdPrefixPattern",
@@ -58,7 +58,7 @@ export const useGridStructure = ({
   });
 
   // Advanced-search toggle picks between the substring ``triggeringUser`` and the
-  // index-friendly ``triggeringUserPrefix`` variants of the Triggering User filter.
+  // prefix ``triggeringUserPrefix`` variants of the Triggering User filter.
   const triggeringUserArg = useAdvancedSearchArg({
     patternApiKey: "triggeringUser",
     prefixApiKey: "triggeringUserPrefix",

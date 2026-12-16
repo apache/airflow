@@ -10,10 +10,10 @@ import * as Common from "./common";
 * @param data The data for the request.
 * @param data.limit
 * @param data.offset
-* @param data.namePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.namePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.namePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.uri Exact-match filter on the full asset URI. Compiles to an indexed equality comparison (``uri = ...``). Repeat the parameter (``?uri=a&uri=b``) to match multiple assets.
-* @param data.uriPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `uri_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.uriPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.uriPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.dagIds
 * @param data.triggerId Return only the assets this trigger's watchers watch.
@@ -41,7 +41,7 @@ export const ensureUseAssetServiceGetAssetsData = (queryClient: QueryClient, { d
 * @param data The data for the request.
 * @param data.limit
 * @param data.offset
-* @param data.namePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.namePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.namePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, name`
 * @returns AssetAliasCollectionResponse Successful Response
@@ -81,7 +81,7 @@ export const ensureUseAssetServiceGetAssetAliasData = (queryClient: QueryClient,
 * @param data.sourceMapIndex
 * @param data.partitionKey
 * @param data.partitionKeyRegexpPattern Filter results by matching this regular expression against the field value.
-* @param data.namePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.namePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.namePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.extra Filter by JSON key-value pairs. Repeat for multiple conditions (AND logic). Format: key=value (e.g. extra=region=us&extra=env=prod).
 * @param data.timestampGte
@@ -170,12 +170,12 @@ export const ensureUseAssetServiceGetDagAssetQueuedEventData = (queryClient: Que
 * @param data The data for the request.
 * @param data.limit
 * @param data.offset
-* @param data.namePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.namePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.namePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.uri Exact-match filter on the full asset URI. Compiles to an indexed equality comparison (``uri = ...``). Repeat the parameter (``?uri=a&uri=b``) to match multiple assets.
-* @param data.uriPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `uri_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.uriPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.uriPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
-* @param data.groupPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `group_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.groupPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.groupPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.dagIds
 * @param data.hasEvents Filter assets that have events
@@ -444,7 +444,7 @@ export const ensureUseConnectionServiceGetConnectionTestData = (queryClient: Que
 * @param data.limit
 * @param data.offset
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `conn_id, conn_type, description, host, port, id, team_name, connection_id`
-* @param data.connectionIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `connection_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.connectionIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.connectionIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @returns ConnectionCollectionResponse Successful Response
 * @throws ApiError
@@ -530,13 +530,13 @@ export const ensureUseDagRunServiceGetDagRunData = (queryClient: QueryClient, { 
 * @param data.tags
 * @param data.tagsMatchMode
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, state, dag_id, run_id, logical_date, partition_date, run_after, start_date, end_date, updated_at, conf, duration, dag_run_id`
-* @param data.runIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.runIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.runIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
-* @param data.triggeringUserNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `triggering_user_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.triggeringUserNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.triggeringUserNamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
-* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.dagIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
-* @param data.partitionKeyPattern Case-insensitive substring match (SQL `ILIKE`). Here `|` is matched literally, not as OR. Slower than `partition_key_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.partitionKeyPattern Case-insensitive substring match (SQL `ILIKE`). Here `|` is matched literally, not as OR. See "Filtering with pattern parameters".
 * @param data.partitionKeyPrefixPattern Case-sensitive prefix match. Here `|` is matched literally, not as OR. See "Filtering with pattern parameters".
 * @param data.consumingAssetPattern Case-insensitive substring match against the consuming asset name or URI. Unlike the wildcard `*_pattern` parameters, `%` and `_` are matched literally, `|` is not an OR separator, and `~` does not match everything.
 * @returns DAGRunCollectionResponse Successful Response
@@ -866,9 +866,9 @@ export const ensureUseDagWarningServiceListDagWarningsData = (queryClient: Query
 * @param data.tags
 * @param data.tagsMatchMode
 * @param data.owners
-* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.dagIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
-* @param data.dagDisplayNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_display_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.dagDisplayNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.dagDisplayNamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.excludeStale
 * @param data.paused
@@ -954,7 +954,7 @@ export const ensureUseDagServiceGetDagDetailsData = (queryClient: QueryClient, {
 * @param data.limit
 * @param data.offset
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `name`
-* @param data.tagNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `tag_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.tagNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.tagNamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @returns DAGTagCollectionResponse Successful Response
 * @throws ApiError
@@ -978,9 +978,9 @@ export const ensureUseDagServiceGetDagTagsData = (queryClient: QueryClient, { li
 * @param data.owners
 * @param data.teams
 * @param data.dagIds
-* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.dagIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
-* @param data.dagDisplayNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_display_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.dagDisplayNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.dagDisplayNamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.excludeStale
 * @param data.paused
@@ -1150,12 +1150,12 @@ export const ensureUseEventLogServiceGetEventLogData = (queryClient: QueryClient
 * @param data.includedEvents
 * @param data.before
 * @param data.after
-* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
-* @param data.taskIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `task_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
-* @param data.runIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
-* @param data.ownerPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `owner_prefix_pattern` on large tables — see "Filtering with pattern parameters".
-* @param data.ownerDisplayNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `owner_display_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
-* @param data.eventPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `event_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
+* @param data.taskIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
+* @param data.runIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
+* @param data.ownerPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
+* @param data.ownerDisplayNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
+* @param data.eventPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.dagIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.taskIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.runIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
@@ -1299,19 +1299,19 @@ export const ensureUseTaskInstanceServiceGetTaskInstanceData = (queryClient: Que
 * @param data.durationLt
 * @param data.state
 * @param data.pool
-* @param data.poolNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `pool_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.poolNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.poolNamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.queue
-* @param data.queueNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `queue_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.queueNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.queueNamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.executor
 * @param data.versionNumber
 * @param data.tryNumber
 * @param data.operator
-* @param data.operatorNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `operator_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.operatorNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.operatorNamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.mapIndex
-* @param data.renderedMapIndexPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `rendered_map_index_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.renderedMapIndexPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.renderedMapIndexPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.limit
 * @param data.offset
@@ -1527,29 +1527,29 @@ export const ensureUseTaskInstanceServiceGetMappedTaskInstanceData = (queryClien
 * @param data.durationGt
 * @param data.durationLte
 * @param data.durationLt
-* @param data.taskDisplayNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `task_display_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
-* @param data.taskDisplayNamePrefixPattern Case-sensitive prefix match on task display name (`_task_display_property_value` else `task_id`). On large databases combine with `dag_id_prefix_pattern` (or a specific Dag in the path) to narrow the rows scanned. See "Filtering with pattern parameters".
+* @param data.taskDisplayNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
+* @param data.taskDisplayNamePrefixPattern Case-sensitive prefix match on task display name (`_task_display_property_value` else `task_id`). On large databases combine with a specific Dag in the path to narrow the rows scanned. See "Filtering with pattern parameters".
 * @param data.taskGroupId Filter by exact task group ID. Returns all tasks within the specified task group.
-* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.dagIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
-* @param data.runIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.runIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.runIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.state
 * @param data.pool
-* @param data.poolNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `pool_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.poolNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.poolNamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.queue
-* @param data.queueNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `queue_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.queueNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.queueNamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.executor
 * @param data.versionNumber
 * @param data.teams
 * @param data.tryNumber
 * @param data.operator
-* @param data.operatorNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `operator_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.operatorNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.operatorNamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.mapIndex
-* @param data.renderedMapIndexPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `rendered_map_index_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.renderedMapIndexPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.renderedMapIndexPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.limit
 * @param data.offset
@@ -1770,10 +1770,10 @@ export const ensureUseTaskInstanceServiceGetHitlDetailTryDetailData = (queryClie
 * @param data.limit
 * @param data.offset
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `ti_id, subject, responded_at, created_at, responded_by_user_id, responded_by_user_name, dag_id, run_id, task_display_name, run_after, rendered_map_index, task_instance_operator, task_instance_state`
-* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.dagIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.dagIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.taskId
-* @param data.taskIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `task_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.taskIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.taskIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.mapIndex
 * @param data.state
@@ -1781,8 +1781,8 @@ export const ensureUseTaskInstanceServiceGetHitlDetailTryDetailData = (queryClie
 * @param data.responseReceived
 * @param data.respondedByUserId
 * @param data.respondedByUserName
-* @param data.subjectSearch Case-insensitive substring match (SQL `ILIKE`). Slower than `subject_search` on large tables — see "Filtering with pattern parameters".
-* @param data.bodySearch Case-insensitive substring match (SQL `ILIKE`). Slower than `body_search` on large tables — see "Filtering with pattern parameters".
+* @param data.subjectSearch Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
+* @param data.bodySearch Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.createdAtGte
 * @param data.createdAtGt
 * @param data.createdAtLte
@@ -1834,7 +1834,7 @@ export const ensureUseImportErrorServiceGetImportErrorData = (queryClient: Query
 * @param data.limit
 * @param data.offset
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, timestamp, filename, source_reference, bundle_name, stacktrace, import_error_id`
-* @param data.filenamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `filename_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.filenamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.filenamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.filename Exact filename match. Returns only the import error for this specific file path.
 * @param data.bundleName Exact bundle name match. Returns only import errors from this specific bundle.
@@ -1931,7 +1931,7 @@ export const ensureUsePoolServiceGetPoolData = (queryClient: QueryClient, { pool
 * @param data.limit
 * @param data.offset
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, pool, name`
-* @param data.poolNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `pool_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.poolNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.poolNamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @returns PoolCollectionResponse Successful Response
 * @throws ApiError
@@ -2088,13 +2088,13 @@ export const ensureUseXcomServiceGetXcomEntryData = (queryClient: QueryClient, {
 * @param data.excludeInternalKeys Leave out XComs whose keys Airflow reserves for itself, such as loop decision reasons and cross-Dag clear targets.
 * @param data.limit
 * @param data.offset
-* @param data.xcomKeyPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `xcom_key_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.xcomKeyPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.xcomKeyPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
-* @param data.dagDisplayNamePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_display_name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.dagDisplayNamePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.dagDisplayNamePrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
-* @param data.runIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.runIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.runIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
-* @param data.taskIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `task_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.taskIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.taskIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @param data.mapIndexFilter
 * @param data.logicalDateGte
@@ -2264,7 +2264,7 @@ export const ensureUseVariableServiceGetVariableData = (queryClient: QueryClient
 * @param data.limit
 * @param data.offset
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `key, id, _val, description, is_encrypted, team_name`
-* @param data.variableKeyPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `variable_key_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.variableKeyPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.variableKeyPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @returns VariableCollectionResponse Successful Response
 * @throws ApiError
@@ -2498,7 +2498,7 @@ export const ensureUseDeadlinesServiceGetDeadlinesData = (queryClient: QueryClie
 * @param data.dagId
 * @param data.versionNumber
 * @param data.limit
-* @param data.namePattern Case-insensitive substring match (SQL `ILIKE`). Slower than `name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.namePattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.offset
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, created_at, name`
 * @returns DeadlineAlertCollectionResponse Successful Response
@@ -2589,9 +2589,9 @@ export const ensureUseStructureServiceStructureDataData = (queryClient: QueryCli
 * @param data.runAfterLt
 * @param data.runType
 * @param data.state
-* @param data.triggeringUser Case-insensitive substring match (SQL `ILIKE`). Slower than `triggering_user` on large tables — see "Filtering with pattern parameters".
+* @param data.triggeringUser Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.triggeringUserPrefix Case-sensitive prefix match. See "Filtering with pattern parameters".
-* @param data.runIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.runIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.runIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @returns GridNodeResponse Successful Response
 * @throws ApiError
@@ -2630,9 +2630,9 @@ export const ensureUseGridServiceGetDagStructureData = (queryClient: QueryClient
 * @param data.runAfterLt
 * @param data.runType
 * @param data.state
-* @param data.triggeringUser Case-insensitive substring match (SQL `ILIKE`). Slower than `triggering_user` on large tables — see "Filtering with pattern parameters".
+* @param data.triggeringUser Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.triggeringUserPrefix Case-sensitive prefix match. See "Filtering with pattern parameters".
-* @param data.runIdPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+* @param data.runIdPattern Case-insensitive substring match (SQL `ILIKE`). See "Filtering with pattern parameters".
 * @param data.runIdPrefixPattern Case-sensitive prefix match. See "Filtering with pattern parameters".
 * @returns GridRunsResponse Successful Response
 * @throws ApiError

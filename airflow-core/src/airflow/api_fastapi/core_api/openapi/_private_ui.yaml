@@ -1,21 +1,23 @@
 openapi: 3.1.0
 info:
   title: Airflow API
-  description: "Airflow API. All endpoints located under ``/api/v2`` can be used safely,\
-    \ are stable and backward compatible. Endpoints located under ``/ui`` are dedicated\
-    \ to the UI and are subject to breaking change depending on the need of the frontend.\
-    \ Users should not rely on those but use the public ones instead.\n\n**Filtering\
-    \ with pattern parameters.** Many list endpoints accept ``*_pattern`` and ``*_prefix_pattern``\
-    \ query parameters. Unless a parameter's own description says otherwise, ``*_pattern``\
-    \ is a case-insensitive substring match (SQL ``ILIKE '%term%'``) where ``%`` matches\
-    \ any sequence and ``_`` matches any single character (e.g. ``%customer_%``) \u2014\
-    \ convenient, but it cannot use B-tree indexes, so it is slow on large tables.\
-    \ ``*_prefix_pattern`` matches the start of the value and is case-sensitive; there\
-    \ ``%`` and ``_`` are literal and trailing non-alphanumeric characters are stripped\
-    \ (e.g. ``test_`` matches values starting with ``test``, and ``s3://`` matches\
-    \ ``s3``). In both, ``|`` means OR (e.g. ``dag1|dag2``) and ``~`` matches everything.\
-    \ Regular expressions are not supported by these parameters; regex-capable endpoints\
-    \ expose a separate parameter."
+  description: 'Airflow API. All endpoints located under ``/api/v2`` can be used safely,
+    are stable and backward compatible. Endpoints located under ``/ui`` are dedicated
+    to the UI and are subject to breaking change depending on the need of the frontend.
+    Users should not rely on those but use the public ones instead.
+
+
+    **Filtering with pattern parameters.** Many list endpoints accept ``*_pattern``
+    and ``*_prefix_pattern`` query parameters. Unless a parameter''s own description
+    says otherwise, ``*_pattern`` is a case-insensitive substring match (SQL ``ILIKE
+    ''%term%''``) where ``%`` matches any sequence and ``_`` matches any single character
+    (e.g. ``%customer_%``). ``*_prefix_pattern`` matches the start of the value and
+    is case-sensitive; there ``%`` and ``_`` are literal and trailing non-alphanumeric
+    characters are stripped (e.g. ``test_`` matches values starting with ``test``,
+    and ``s3://`` matches ``s3``). Neither uses default B-tree indexes, so both can
+    be slow on large tables. In both, ``|`` means OR (e.g. ``dag1|dag2``) and ``~``
+    matches everything. Regular expressions are not supported by these parameters;
+    regex-capable endpoints expose a separate parameter.'
   version: '2'
 paths:
   /ui/auth/menus:
@@ -115,13 +117,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-            \ `name_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
-            \ parameters\"."
+          description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+            with pattern parameters".
           title: Name Pattern
-        description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-          \ `name_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
-          \ parameters\"."
+        description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+          with pattern parameters".
       - name: name_prefix_pattern
         in: query
         required: false
@@ -153,13 +153,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-            \ `uri_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
-            \ parameters\"."
+          description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+            with pattern parameters".
           title: Uri Pattern
-        description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-          \ `uri_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
-          \ parameters\"."
+        description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+          with pattern parameters".
       - name: uri_prefix_pattern
         in: query
         required: false
@@ -177,13 +175,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-            \ `group_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
-            \ parameters\"."
+          description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+            with pattern parameters".
           title: Group Pattern
-        description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-          \ `group_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
-          \ parameters\"."
+        description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+          with pattern parameters".
       - name: group_prefix_pattern
         in: query
         required: false
@@ -830,13 +826,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-            \ `dag_id_prefix_pattern` on large tables \u2014 see \"Filtering with\
-            \ pattern parameters\"."
+          description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+            with pattern parameters".
           title: Dag Id Pattern
-        description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-          \ `dag_id_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
-          \ parameters\"."
+        description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+          with pattern parameters".
       - name: dag_id_prefix_pattern
         in: query
         required: false
@@ -854,13 +848,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-            \ `dag_display_name_prefix_pattern` on large tables \u2014 see \"Filtering\
-            \ with pattern parameters\"."
+          description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+            with pattern parameters".
           title: Dag Display Name Pattern
-        description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-          \ `dag_display_name_prefix_pattern` on large tables \u2014 see \"Filtering\
-          \ with pattern parameters\"."
+        description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+          with pattern parameters".
       - name: dag_display_name_prefix_pattern
         in: query
         required: false
@@ -1601,13 +1593,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-            \ `name_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
-            \ parameters\"."
+          description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+            with pattern parameters".
           title: Name Pattern
-        description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-          \ `name_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
-          \ parameters\"."
+        description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+          with pattern parameters".
       - name: offset
         in: query
         required: false
@@ -2333,13 +2323,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-            \ `triggering_user` on large tables \u2014 see \"Filtering with pattern\
-            \ parameters\"."
+          description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+            with pattern parameters".
           title: Triggering User
-        description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-          \ `triggering_user` on large tables \u2014 see \"Filtering with pattern\
-          \ parameters\"."
+        description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+          with pattern parameters".
       - name: triggering_user_prefix
         in: query
         required: false
@@ -2357,13 +2345,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-            \ `run_id_prefix_pattern` on large tables \u2014 see \"Filtering with\
-            \ pattern parameters\"."
+          description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+            with pattern parameters".
           title: Run Id Pattern
-        description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-          \ `run_id_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
-          \ parameters\"."
+        description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+          with pattern parameters".
       - name: run_id_prefix_pattern
         in: query
         required: false
@@ -2510,13 +2496,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-            \ `triggering_user` on large tables \u2014 see \"Filtering with pattern\
-            \ parameters\"."
+          description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+            with pattern parameters".
           title: Triggering User
-        description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-          \ `triggering_user` on large tables \u2014 see \"Filtering with pattern\
-          \ parameters\"."
+        description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+          with pattern parameters".
       - name: triggering_user_prefix
         in: query
         required: false
@@ -2534,13 +2518,11 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
-          description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-            \ `run_id_prefix_pattern` on large tables \u2014 see \"Filtering with\
-            \ pattern parameters\"."
+          description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+            with pattern parameters".
           title: Run Id Pattern
-        description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
-          \ `run_id_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
-          \ parameters\"."
+        description: Case-insensitive substring match (SQL `ILIKE`). See "Filtering
+          with pattern parameters".
       - name: run_id_prefix_pattern
         in: query
         required: false

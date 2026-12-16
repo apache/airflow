@@ -133,11 +133,8 @@ class _SearchParam(BaseParam[str]):
     Substring search on a column using ``ILIKE '%term%'`` (case-insensitive).
 
     .. note::
-        This full-match substring search most of the time prevents the database
-        from using B-tree indexes on ``attribute``, which can be very slow on
-        large tables. Prefer :class:`_PrefixSearchParam` (the ``*_prefix_pattern``
-        query-param counterpart) when matching from the beginning of the value
-        is acceptable.
+        This substring search prevents the database from using default B-tree
+        indexes on ``attribute``, which can be slow on large tables.
     """
 
     def __init__(self, attribute: ColumnElement, skip_none: bool = True, pipe_as_or: bool = True) -> None:
@@ -224,9 +221,8 @@ class _TaskDisplayNamePrefixPatternParam(_PrefixPatternParam):
             default=None,
             description=(
                 "Case-sensitive prefix match on task display name (`_task_display_property_value` else "
-                "`task_id`). On large databases combine with `dag_id_prefix_pattern` (or a specific Dag "
-                "in the path) to narrow the rows scanned. "
-                'See "Filtering with pattern parameters".'
+                "`task_id`). On large databases combine with a specific Dag in the path to narrow "
+                'the rows scanned. See "Filtering with pattern parameters".'
             ),
         ),
     ) -> Self:
@@ -240,11 +236,10 @@ def search_param_factory(
     skip_none: bool = True,
     pipe_as_or: bool = True,
 ) -> Callable[[str | None], _SearchParam]:
-    prefix_pattern_name = pattern_name.replace("_pattern", "_prefix_pattern")
     DESCRIPTION = (
         "Case-insensitive substring match (SQL `ILIKE`). "
         f"{_build_pipe_clause(pipe_as_or)}"
-        f'Slower than `{prefix_pattern_name}` on large tables — see "Filtering with pattern parameters".'
+        'See "Filtering with pattern parameters".'
     )
 
     def depends_search(
