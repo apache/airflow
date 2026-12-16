@@ -103,6 +103,22 @@ def test_loop_selectors_survive_comms_and_http_transport(
     assert requests[0].url.params[field] == "true"
 
 
+def test_xcom_try_number_survives_comms_and_http_transport(client_ssl_cache):
+    msg = GetXCom(dag_id="dag", run_id="run", task_id="task", key="key", try_number=2)
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx2.Response(200, content=json.dumps({"key": "key", "value": 0}))
+
+    handle_get_xcom(
+        make_client(transport=httpx2.MockTransport(respond)),
+        GetXCom.model_validate_json(msg.model_dump_json()),
+    )
+
+    assert requests[0].url.params["try_number"] == "2"
+
+
 def test_get_asset_state_store_by_name_wraps_response_as_result(client):
     client.asset_state_store.get.return_value = AssetStateStoreResponse(value="2026-01-01")
 

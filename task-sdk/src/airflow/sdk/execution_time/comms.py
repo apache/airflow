@@ -1033,6 +1033,7 @@ class GetXCom(BaseModel):
     # The producer's region and pass, named explicitly instead of resolved from the reader's.
     region_id: UUID | None = None
     region_index: int | None = None
+    try_number: int | None = None
     type: Literal["GetXCom"] = "GetXCom"
 
 

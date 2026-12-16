@@ -2631,7 +2631,7 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", None, False),
-            kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
+            kwargs={"previous_iteration": False, "region_id": None, "region_index": None, "try_number": None},
             response=XComResult(key="test_key", value="test_value"),
         ),
         expected_body={"key": "test_key", "value": "test_value", "type": "XComResult"},
@@ -2644,7 +2644,7 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", 2, False),
-            kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
+            kwargs={"previous_iteration": False, "region_id": None, "region_index": None, "try_number": None},
             response=XComResult(key="test_key", value="test_value"),
         ),
         expected_body={"key": "test_key", "value": "test_value", "type": "XComResult"},
@@ -2655,7 +2655,7 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", None, False),
-            kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
+            kwargs={"previous_iteration": False, "region_id": None, "region_index": None, "try_number": None},
             response=XComResult(key="test_key", value=None, type="XComResult"),
         ),
         expected_body={"key": "test_key", "value": None, "type": "XComResult"},
@@ -2672,7 +2672,7 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", None, True),
-            kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
+            kwargs={"previous_iteration": False, "region_id": None, "region_index": None, "try_number": None},
             response=XComResult(key="test_key", value=None, type="XComResult"),
         ),
         expected_body={"key": "test_key", "value": None, "type": "XComResult"},
@@ -2690,7 +2690,12 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", None, False),
-            kwargs={"previous_iteration": False, "region_id": UUID(int=7), "region_index": 1},
+            kwargs={
+                "previous_iteration": False,
+                "region_id": UUID(int=7),
+                "region_index": 1,
+                "try_number": None,
+            },
             response=XComResult(key="test_key", value="value"),
         ),
         expected_body={"key": "test_key", "value": "value", "type": "XComResult"},

@@ -506,6 +506,7 @@ export type MapIndex5 = number | null;
 export type IncludePriorDates = boolean;
 export type RegionId2 = string | null;
 export type RegionIndex1 = number | null;
+export type TryNumber2 = number | null;
 export type Type52 = "GetXCom";
 export type PreviousIteration1 = boolean;
 export type Key11 = string;
@@ -572,7 +573,7 @@ export type LogicalDate6 = string | null;
 export type StartDate5 = string | null;
 export type EndDate4 = string | null;
 export type State4 = string | null;
-export type TryNumber2 = number;
+export type TryNumber3 = number;
 export type MapIndex6 = number | null;
 export type RegionId3 = string | null;
 export type RegionIndex2 = number | null;
@@ -1617,6 +1618,7 @@ export interface GetXCom {
   include_prior_dates?: IncludePriorDates;
   region_id?: RegionId2;
   region_index?: RegionIndex1;
+  try_number?: TryNumber2;
   type?: Type52;
 }
 /**
@@ -1767,7 +1769,7 @@ export interface PreviousTIResponse {
   start_date?: StartDate5;
   end_date?: EndDate4;
   state?: State4;
-  try_number: TryNumber2;
+  try_number: TryNumber3;
   map_index?: MapIndex6;
   region_id?: RegionId3;
   region_index?: RegionIndex2;

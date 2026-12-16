@@ -178,6 +178,7 @@ class RuntimeTaskInstanceProtocol(Protocol):
         map_indexes: int | Iterable[int] | None | ArgNotSet = NOTSET,
         default: Any = None,
         run_id: str | None = None,
+        try_number: int | None = None,
     ) -> Any: ...
 
     def xcom_push(self, key: str, value: Any) -> None: ...

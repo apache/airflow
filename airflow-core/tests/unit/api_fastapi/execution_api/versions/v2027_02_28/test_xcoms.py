@@ -181,3 +181,16 @@ class TestRegionFilterParamsVersioning:
 
         assert response.headers["Airflow-API-Version"] == "2026-12-01"
         assert response.status_code == status_code, response.json()
+
+
+class TestTryNumberFilterParamVersioning:
+    """``try_number`` on Get XCom is part of the API from the 2027-02-28 version on."""
+
+    @pytest.mark.parametrize(
+        ("version", "is_try_number_expected"),
+        [("2026-12-01", False), ("2027-02-28", True)],
+    )
+    def test_try_number_param_versioning(self, client, version, is_try_number_expected):
+        query_params = TestRegionFilterParamsVersioning._get_xcom_query_params(client, version)
+
+        assert ("try_number" in query_params) is is_try_number_expected

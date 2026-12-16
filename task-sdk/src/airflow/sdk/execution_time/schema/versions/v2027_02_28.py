@@ -139,3 +139,15 @@ class AddRegionToGetXCom(VersionChange):
         schema(GetXCom).field("region_id").didnt_exist,
         schema(GetXCom).field("region_index").didnt_exist,
     )
+
+
+class AddTryNumberToGetXCom(VersionChange):
+    """
+    Add ``try_number`` to ``GetXCom``, to read the XCom an earlier attempt of a task pushed.
+
+    The supervisor-schema mirror of the execution API's ``AddTryNumberToXComFilterParams``.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (schema(GetXCom).field("try_number").didnt_exist,)

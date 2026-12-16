@@ -149,3 +149,13 @@ class AddRegionToXComFilterParams(VersionChange):
         schema(GetXcomFilterParams).field("region_id").didnt_exist,
         schema(GetXcomFilterParams).field("region_index").didnt_exist,
     )
+
+
+class AddTryNumberToXComFilterParams(VersionChange):
+    """Add the `try_number` field to GetXcomFilterParams, to read the XCom an earlier attempt pushed."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(GetXcomFilterParams).field("try_number").didnt_exist,
+    )

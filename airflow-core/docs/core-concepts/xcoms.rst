@@ -59,6 +59,8 @@ If you need to pull a value from a specific DAG run (for example, a DAG run trig
         run_id=trigger_run_id,
     )
 
+A pull reads the XComs of a task's current attempt. To pull the value a task pushed in an earlier attempt, pass ``try_number``, for example ``task_instance.xcom_pull(task_ids="pushing_task", try_number=1)``. This is not supported for a mapped task, or a task inside a loop or a mapped task group.
+
 The return_value key (default key with which XComs are pushed) is defined as a constant XCOM_RETURN_KEY in the :class:`~airflow.sdk.bases.xcom.BaseXCom` class and can be accessed as BaseXCom.XCOM_RETURN_KEY.
 
 You can also use XComs in :ref:`templates <concepts:jinja-templating>`::
