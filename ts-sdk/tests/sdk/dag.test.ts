@@ -838,9 +838,9 @@ describe("Dag", () => {
       const extracted = dag.task("extract", async () => undefined);
 
       expect(() =>
+        // @ts-expect-error exercising the runtime guard against an untyped caller.
         dag.if(
           async (_: { rows: unknown }) => true,
-          // @ts-expect-error exercising the runtime guard against an untyped caller.
           { rows: Label.of("rows").on(extracted) },
           { taskId: "has_rows" },
         ),

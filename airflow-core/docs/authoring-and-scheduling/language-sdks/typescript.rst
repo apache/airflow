@@ -349,9 +349,10 @@ Conditional branching
 
     dag.if(hasRows, { total }).then(loaded).else(reportedEmpty);
 
-Its inputs come second, and an optional third argument takes task options, such as ``taskId``; the id is
-otherwise the handler's name. The compiler checks that the handler returns a boolean. ``else`` is optional:
-without it, the ``then`` task is skipped when the condition is false.
+As with ``dag.task``, the task id comes first, as in ``dag.if("has_rows", hasRows, { total })``, or is the
+handler's name when it is left out. The inputs follow the handler, and an optional last argument takes task
+options. The compiler checks that the handler returns a boolean. ``else`` is optional: without it, the
+``then`` task is skipped when the condition is false.
 
 The tasks a condition guards take no input from it. To use a value the condition computed, read it with
 ``getClient().getXCom``.
