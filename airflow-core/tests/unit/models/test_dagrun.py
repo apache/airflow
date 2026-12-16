@@ -6299,9 +6299,10 @@ def test_get_running_dag_runs_per_dag(dag_maker, session, monkeypatch, per_dag, 
             run_ids[dr.run_id] = dr.id
     session.commit()
 
-    runs = DagRun.get_running_dag_runs_per_dag(
-        session=session, exclude_ids=[run_ids[run_id] for run_id in exclude], eagerly_load_dag_tags=False
-    )
+    with assert_queries_count(1 if per_dag else 0):
+        runs = DagRun.get_running_dag_runs_per_dag(
+            session=session, exclude_ids=[run_ids[run_id] for run_id in exclude], eagerly_load_dag_tags=False
+        )
 
     assert [dr.run_id for dr in runs] == expected
 
