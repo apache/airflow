@@ -188,6 +188,7 @@ export const UNEXPRESSIBLE_DAG_FIELDS = {
   params: "a params object of arbitrary shape",
   timezone: "a timezone object; the schedule and the dates carry their own",
   owner_links: "a dict of owner names to links",
+  user_defined_macros: "a dict of arbitrary shape",
   allowed_run_types: "an anyOf the generator cannot narrow to one type",
   bundle_name: "an anyOf; the bundle a Dag ships in is chosen when packing",
   deadline: "an anyOf; Dag-run deadlines, which the SDK does not model yet",

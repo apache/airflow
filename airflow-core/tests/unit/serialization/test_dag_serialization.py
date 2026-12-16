@@ -26,6 +26,7 @@ import functools
 import importlib
 import importlib.util
 import json
+import logging
 import multiprocessing
 import os
 import pickle
@@ -1594,6 +1595,7 @@ class TestStringifiedDAGs:
             "has_on_failure_callback",
             "dag_dependencies",
             "params",
+            "user_defined_macros",
         }
 
         keys_for_backwards_compat: set = {
@@ -4436,6 +4438,65 @@ def test_dag_config_driven_fields_always_serialized(cfg_overrides, dag_kwargs, e
     lazy_dag = LazyDeserializedDAG(data=serialized)
     for field, value in expected_wire.items():
         assert getattr(lazy_dag, field) == value
+
+
+def test_serialized_dag_keeps_json_safe_user_defined_macros(caplog):
+    """Plain-data macros survive serialization so rendering from the serialized Dag can use them.
+
+    Callable macros (and containers holding them) cannot be stored; they are dropped whole
+    and named in a warning. User filters are callables by design and stay unserialized.
+    """
+    dag = DAG(
+        dag_id="test_user_defined_macros",
+        start_date=datetime(2023, 1, 1),
+        user_defined_macros={
+            "team": "data-eng",
+            "retries": 3,
+            "ratio": 0.5,
+            "enabled": True,
+            "nothing": None,
+            "regions": ["us", "eu"],
+            "limits": {"cpu": 2},
+            "compute": lambda: "nope",
+            "nested": {"fn": lambda: "nope"},
+        },
+        user_defined_filters={"hello": lambda name: f"Hello {name}"},
+    )
+    expected = {
+        "team": "data-eng",
+        "retries": 3,
+        "ratio": 0.5,
+        "enabled": True,
+        "nothing": None,
+        "regions": ["us", "eu"],
+        "limits": {"cpu": 2},
+    }
+
+    with caplog.at_level(logging.WARNING, logger="airflow.serialization.serialized_objects"):
+        serialized = DagSerialization.to_dict(dag)
+
+    assert serialized["dag"]["user_defined_macros"] == expected
+    assert "compute" in caplog.text
+    assert "nested" in caplog.text
+
+    deserialized = DagSerialization.from_dict(serialized)
+    assert deserialized.user_defined_macros == expected
+    env = deserialized.get_template_env()
+    assert env.from_string("{{ team }}-{{ limits.cpu }}").render() == "data-eng-2"
+
+
+@pytest.mark.parametrize("macros", [None, {}, {"compute": lambda: 1}])
+def test_serialized_dag_omits_user_defined_macros_without_json_safe_values(macros):
+    dag = DAG(
+        dag_id="test_no_json_safe_macros",
+        start_date=datetime(2023, 1, 1),
+        user_defined_macros=macros,
+    )
+
+    serialized = DagSerialization.to_dict(dag)
+
+    assert "user_defined_macros" not in serialized["dag"]
+    assert DagSerialization.from_dict(serialized).user_defined_macros is None
 
 
 def test_email_optimization_removes_email_attrs_when_email_empty():

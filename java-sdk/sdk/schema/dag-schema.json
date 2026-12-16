@@ -181,6 +181,7 @@
         "tasks": {  "$ref": "#/definitions/tasks" },
         "timezone": { "$ref": "#/definitions/timezone" },
         "owner_links": { "type": "object" },
+        "user_defined_macros": { "type": "object" },
         "timetable": {
           "type": "object",
           "properties": {

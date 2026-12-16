@@ -1798,6 +1798,9 @@ class DagSerialization(BaseSerialization):
             serialized_dag["edge_info"] = dag.edge_info
             serialized_dag["params"] = cls._serialize_params_dict(dag.params)
 
+            if user_defined_macros := cls._serialize_user_defined_macros(dag):
+                serialized_dag["user_defined_macros"] = user_defined_macros
+
             # has_on_*_callback are only stored if the value is True, as the default is False
             for field in _DAG_CALLBACK_FIELDS:
                 if getattr(dag, field):
@@ -1822,6 +1825,41 @@ class DagSerialization(BaseSerialization):
             raise
         except Exception as e:
             raise SerializationError(f"Failed to serialize DAG {dag.dag_id!r}: {e}") from e
+
+    @classmethod
+    def _serialize_user_defined_macros(cls, dag: DAG) -> dict[str, Any] | None:
+        """
+        Return the JSON-safe subset of ``dag.user_defined_macros``, or None if there is none.
+
+        Rendering from the serialized Dag (tasks that start in the triggerer, async deadline
+        callbacks) has no access to the Dag file, so plain-data macros are stored with the
+        serialized Dag. Callable macros cannot be stored; an entry that is not JSON-safe
+        (a callable, or a container holding one) is dropped whole and named in a warning,
+        so the parse log says why the macro is missing at render time.
+        """
+        if not dag.user_defined_macros:
+            return None
+
+        def is_json_safe(value: Any) -> bool:
+            if value is None or isinstance(value, (str, bool, int)):
+                return True
+            if isinstance(value, float):
+                return math.isfinite(value)
+            if isinstance(value, list):
+                return all(is_json_safe(item) for item in value)
+            if isinstance(value, dict):
+                return all(isinstance(k, str) and is_json_safe(v) for k, v in value.items())
+            return False
+
+        macros = {k: v for k, v in dag.user_defined_macros.items() if is_json_safe(v)}
+        if dropped := sorted(set(dag.user_defined_macros) - set(macros)):
+            log.warning(
+                "Dropping user_defined_macros that are not JSON-serializable from the serialized "
+                "Dag %r: %s. They will not be available when rendering from the serialized Dag.",
+                dag.dag_id,
+                ", ".join(dropped),
+            )
+        return macros or None
 
     @classmethod
     def deserialize_dag(

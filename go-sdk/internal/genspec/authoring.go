@@ -91,6 +91,7 @@ var dagShape = authoringShape{
 		"default_args":              "no Go authoring type yet: the values are arbitrary and untyped",
 		"access_control":            "no Go authoring type yet, and it is deprecated in Airflow 3",
 		"owner_links":               "no Go authoring type yet: an object of arbitrary link targets",
+		"user_defined_macros":       "no Go authoring type yet: a dict of arbitrary macro values",
 		"deadline":                  "no Go authoring type yet: a serialized deadline reference",
 		"rerun_with_latest_version": "no Go authoring type yet: the tri-state a null allows",
 	},
