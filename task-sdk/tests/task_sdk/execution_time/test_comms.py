@@ -847,8 +847,8 @@ class TestCommsDecoder:
                     signal.alarm(5)
                     was_in_flight = decoder.has_pending_requests
                     sent = decoder.send(GetVariable(key="child_send"))
-                    asent = asyncio.run(decoder.asend(GetVariable(key="child_asend")))
-                    if not was_in_flight and (sent.key, asent.key) == ("child_send", "child_asend"):
+                    async_sent = asyncio.run(decoder.asend(GetVariable(key="child_asend")))
+                    if not was_in_flight and (sent.key, async_sent.key) == ("child_send", "child_asend"):
                         status = 0
                 finally:
                     os._exit(status)
@@ -858,6 +858,49 @@ class TestCommsDecoder:
             assert decoder.send(GetVariable(key="parent")).key == "parent"
         finally:
             loop.close()
+
+    @pytest.mark.execution_timeout(20)
+    @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+    def test_fork_between_the_requests_of_one_call_waits_for_the_call(self, socket_pair):
+        """
+        A call such as ``Variable.get`` sends a ``MaskSecret`` after its value: a fork in between would
+        leave the parent waiting for a response that the child can read first.
+        """
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        threading.Thread(target=self._serve, args=(w, 3), daemon=True).start()
+        between, forked = threading.Event(), threading.Event()
+        answered: list[str] = []
+
+        def call():
+            with decoder.hold_off_forks():
+                answered.append(decoder.send(GetVariable(key="first")).key)
+                between.set()
+                # Without the fix the fork would not wait, so the limit only bounds a passing run.
+                forked.wait(timeout=1)
+                answered.append(decoder.send(GetVariable(key="second")).key)
+
+        caller = threading.Thread(target=call, daemon=True)
+        caller.start()
+        assert between.wait(timeout=5)
+        os.register_at_fork(after_in_parent=forked.set)
+
+        pid = os.fork()
+        if pid == 0:
+            # In the child: exit without running pytest's teardown, 0 only when the call had
+            # finished at the fork and the child's own call got its own response.
+            status = 1
+            try:
+                signal.alarm(5)
+                finished = answered == ["first", "second"]
+                if finished and decoder.send(GetVariable(key="child")).key == "child":
+                    status = 0
+            finally:
+                os._exit(status)
+
+        assert os.waitpid(pid, 0)[1] == 0
+        caller.join(timeout=5)
+        assert answered == ["first", "second"]
 
     def test_send_from_the_paused_loop_waits_for_an_asend_in_flight(self, socket_pair):
         """

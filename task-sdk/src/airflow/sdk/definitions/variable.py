@@ -48,28 +48,30 @@ class Variable:
     @classmethod
     def get(cls, key: str, default: Any = NOTSET, deserialize_json: bool = False):
         from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
-        from airflow.sdk.execution_time.context import _get_variable
+        from airflow.sdk.execution_time.context import _get_variable, hold_off_forks
 
-        try:
-            return _get_variable(key, deserialize_json=deserialize_json)
-        except AirflowRuntimeError as e:
-            if e.error.error == ErrorType.VARIABLE_NOT_FOUND and default is not NOTSET:
-                mask_secret(default, name=key)
-                return default
-            raise
+        with hold_off_forks():
+            try:
+                return _get_variable(key, deserialize_json=deserialize_json)
+            except AirflowRuntimeError as e:
+                if e.error.error == ErrorType.VARIABLE_NOT_FOUND and default is not NOTSET:
+                    mask_secret(default, name=key)
+                    return default
+                raise
 
     @classmethod
     async def aget(cls, key: str, default: Any = NOTSET, deserialize_json: bool = False):
         from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
-        from airflow.sdk.execution_time.context import _async_get_variable
+        from airflow.sdk.execution_time.context import _async_get_variable, hold_off_forks
 
-        try:
-            return await _async_get_variable(key, deserialize_json=deserialize_json)
-        except AirflowRuntimeError as e:
-            if e.error.error == ErrorType.VARIABLE_NOT_FOUND and default is not NOTSET:
-                await amask_secret(default, name=key)
-                return default
-            raise
+        with hold_off_forks():
+            try:
+                return await _async_get_variable(key, deserialize_json=deserialize_json)
+            except AirflowRuntimeError as e:
+                if e.error.error == ErrorType.VARIABLE_NOT_FOUND and default is not NOTSET:
+                    await amask_secret(default, name=key)
+                    return default
+                raise
 
     @classmethod
     def set(cls, key: str, value: Any, description: str | None = None, serialize_json: bool = False) -> None:

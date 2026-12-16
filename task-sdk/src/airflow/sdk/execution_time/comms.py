@@ -49,6 +49,9 @@ Execution API server is because:
 from __future__ import annotations
 
 import asyncio
+import collections
+import contextlib
+import functools
 import itertools
 import os
 import threading
@@ -257,21 +260,33 @@ class _RequestWorker:
 
 # Keyed by id(): attrs compares decoders by value, which leaves them unhashable.
 _live_decoders: weakref.WeakValueDictionary[int, CommsDecoder] = weakref.WeakValueDictionary()
-_decoders_held_for_fork: list[CommsDecoder] = []
+_locks_held_for_fork: list[threading.Condition | threading.RLock] = []
 
 
 def _hold_decoders_for_fork() -> None:
     # A request in flight would never complete in the child: the thread making it does not survive
-    # the fork, and both processes would read its response from the one socket they share.
+    # the fork, and both processes would read its response from the one socket they share. The same
+    # goes for the later requests of an SDK call that sends several.
+    forking_thread = threading.get_ident()
     for decoder in list(_live_decoders.values()):
+        decoder._calls_lock.acquire()
+        _locks_held_for_fork.append(decoder._calls_lock)
+        # A call this thread started cannot finish while the thread is forking.
+        decoder._calls_lock.wait_for(
+            functools.partial(_has_calls_only_from, decoder._calls_in_progress, forking_thread)
+        )
         decoder._thread_lock.acquire()
-        _decoders_held_for_fork.append(decoder)
+        _locks_held_for_fork.append(decoder._thread_lock)
+
+
+def _has_calls_only_from(calls: collections.Counter[int], thread: int) -> bool:
+    return calls.keys() <= {thread}
 
 
 def _release_decoders_after_fork() -> None:
     # The forking thread owns the locks in both processes, so each can release its own copy.
-    while _decoders_held_for_fork:
-        _decoders_held_for_fork.pop()._thread_lock.release()
+    while _locks_held_for_fork:
+        _locks_held_for_fork.pop().release()
 
 
 if hasattr(os, "register_at_fork"):
@@ -313,9 +328,34 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     _is_exchanging: bool = attrs.field(default=False, repr=False, init=False)
     _pending_request_ids: set[int] = attrs.field(factory=set, repr=False, init=False)
     _received_api_error: bool = attrs.field(default=False, repr=False, init=False)
+    # SDK calls under hold_off_forks, counted by the thread that made them.
+    _calls_lock: threading.Condition = attrs.field(factory=threading.Condition, repr=False, init=False)
+    _calls_in_progress: collections.Counter[int] = attrs.field(
+        factory=collections.Counter, repr=False, init=False
+    )
 
     def __attrs_post_init__(self) -> None:
         _live_decoders[id(self)] = self
+
+    @contextlib.contextmanager
+    def hold_off_forks(self) -> Iterator[None]:
+        """
+        Keep a fork from landing between the requests sent inside this block.
+
+        Wrap an SDK call that sends more than one request: a fork between two of them would leave
+        the parent waiting for a response that the child can read first.
+        """
+        thread = threading.get_ident()
+        with self._calls_lock:
+            self._calls_in_progress[thread] += 1
+        try:
+            yield
+        finally:
+            with self._calls_lock:
+                self._calls_in_progress[thread] -= 1
+                if not self._calls_in_progress[thread]:
+                    del self._calls_in_progress[thread]
+                self._calls_lock.notify_all()
 
     @property
     def has_pending_requests(self) -> bool:

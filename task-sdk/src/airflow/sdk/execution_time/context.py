@@ -25,11 +25,11 @@ import itertools
 import json
 import os
 import warnings
-from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from functools import cache
-from typing import TYPE_CHECKING, Any, Generic, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast, overload
 from uuid import UUID
 
 import attrs
@@ -96,7 +96,7 @@ from airflow.sdk.execution_time.comms import (
     ToSupervisor,
     VariableKeysResult,
 )
-from airflow.sdk.log import amask_secret, mask_secret
+from airflow.sdk.log import _supervisor_comms, amask_secret, mask_secret
 from airflow.sdk.timezone import coerce_datetime
 
 if TYPE_CHECKING:
@@ -222,6 +222,32 @@ def _warn_if_oversized(kind: str, key: str, stored: JsonValue) -> None:
 
 
 T = TypeVar("T")
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def hold_off_forks() -> contextlib.AbstractContextManager[None]:
+    """Keep a fork from landing between the requests of an SDK call, where there is a supervisor."""
+    if comms := _supervisor_comms():
+        return comms.hold_off_forks()
+    return contextlib.nullcontext()
+
+
+def _holding_off_forks(func: _F) -> _F:
+    if inspect.iscoroutinefunction(func):
+
+        @functools.wraps(func)
+        async def async_wrapper(*args, **kwargs):
+            with hold_off_forks():
+                return await func(*args, **kwargs)
+
+        return cast("_F", async_wrapper)
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with hold_off_forks():
+            return func(*args, **kwargs)
+
+    return cast("_F", wrapper)
 
 
 def _process_connection_result_conn(conn_result: ReceiveMsgType | None) -> Connection:
@@ -274,6 +300,7 @@ def set_current_team_name(team_name: str | None) -> None:
         os.environ.pop(_CURRENT_TEAM_NAME_ENV_VAR, None)
 
 
+@_holding_off_forks
 def _get_connection(conn_id: str) -> Connection:
     preset = _preset_connections.get()
     if preset is not None and conn_id in preset:
@@ -323,6 +350,7 @@ def _get_connection(conn_id: str) -> Connection:
     raise AirflowNotFoundException(f"The conn_id `{conn_id}` isn't defined")
 
 
+@_holding_off_forks
 async def _async_get_connection(conn_id: str) -> Connection:
     preset = _preset_connections.get()
     if preset is not None and conn_id in preset:
@@ -428,6 +456,7 @@ async def _async_mask_and_deserialize_variable(raw: str, key: str, deserialize_j
     return val
 
 
+@_holding_off_forks
 def _get_variable(key: str, deserialize_json: bool) -> Any:
     from airflow.sdk.execution_time.cache import SecretCache
     from airflow.sdk.execution_time.supervisor import ensure_secrets_backend_loaded
@@ -469,6 +498,7 @@ def _get_variable(key: str, deserialize_json: bool) -> Any:
     )
 
 
+@_holding_off_forks
 async def _async_get_variable(key: str, deserialize_json: bool) -> Any:
     from airflow.sdk.execution_time.cache import SecretCache
     from airflow.sdk.execution_time.supervisor import ensure_secrets_backend_loaded
