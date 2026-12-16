@@ -23,7 +23,7 @@ import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
 import { useAssetServiceGetAssetsUi } from "openapi/queries";
-import type { AssetResponse } from "openapi/requests/types.gen";
+import type { AssetCollectionResponse, AssetResponse } from "openapi/requests/types.gen";
 
 import { RouterLink } from "src/system-components";
 
@@ -40,7 +40,12 @@ import Time from "src/components/Time";
 
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
 import { isPrefixSearch, useAdvancedSearch, useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
-import { useDocumentTitle, useFiltersHandler, type FilterableSearchParamsKeys } from "src/utils";
+import {
+  useAutoRefresh,
+  useDocumentTitle,
+  useFiltersHandler,
+  type FilterableSearchParamsKeys,
+} from "src/utils";
 
 import { DependencyPopover } from "./DependencyPopover";
 
@@ -52,6 +57,12 @@ const assetsFilterKeys: Array<FilterableSearchParamsKeys> = [
 ];
 
 type AssetRow = { row: { original: AssetResponse } };
+
+// A resumed watcher stays pending until a triggerer picks its trigger up, a few seconds later.
+const hasPendingWatcher = (data?: AssetCollectionResponse) =>
+  data?.assets.some((asset) =>
+    asset.watchers.some((watcher) => !watcher.is_paused && watcher.status === "pending"),
+  ) ?? false;
 
 const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures, AssetResponse>> => [
   {
@@ -170,6 +181,7 @@ export const AssetsList = () => {
     value: searchParams.get(SearchParamsKeys.GROUP_PATTERN),
   });
 
+  const refetchInterval = useAutoRefresh({});
   const { data, error, isLoading } = useAssetServiceGetAssetsUi(
     {
       ...groupArg,
@@ -183,7 +195,10 @@ export const AssetsList = () => {
       orderBy,
     },
     undefined,
-    { placeholderData: (prev) => prev },
+    {
+      placeholderData: (prev) => prev,
+      refetchInterval: (query) => hasPendingWatcher(query.state.data) && refetchInterval,
+    },
   );
 
   const columns = createColumns(translate);
