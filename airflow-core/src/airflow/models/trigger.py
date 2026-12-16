@@ -503,6 +503,7 @@ class Trigger(Base):
                 extra={"from_trigger": True, "payload": event.payload},
                 partition_key=event.partition_key if isinstance(event, AssetTriggerEvent) else None,
                 source_asset_watcher=asset_watcher,
+                source_team=trigger.team_name,
                 session=session,
                 callback_sink=callback_sink,
             )

@@ -44,6 +44,7 @@ from airflow.models.asset import (
     AssetActive,
     AssetAliasModel,
     AssetModel,
+    AssetWatcherModel,
     DagScheduleAssetAliasReference,
     DagScheduleAssetNameReference,
     DagScheduleAssetReference,
@@ -1201,6 +1202,32 @@ def _find_active_assets(name_uri_assets: Iterable[tuple[str, str]], session: Ses
     }
 
 
+def _find_active_asset_teams(
+    name_uri_assets: Iterable[tuple[str, str]],
+    session: Session,
+) -> dict[tuple[str, str], set[str | None]]:
+    """Return {(name, uri): {team_name, ...}} for active assets and their non-stale, unpaused scheduled Dags."""
+    from airflow.models.team import Team
+
+    rows = session.execute(
+        select(AssetModel.name, AssetModel.uri, Team.name)
+        .join(AssetModel.active)
+        .join(AssetModel.scheduled_dags)
+        .join(DagScheduleAssetReference.dag)
+        .outerjoin(DagBundleModel, DagModel.bundle_name == DagBundleModel.name)
+        .outerjoin(DagBundleModel.teams)
+        .where(
+            tuple_(AssetModel.name, AssetModel.uri).in_(name_uri_assets),
+            ~DagModel.is_stale,
+            ~DagModel.is_paused,
+        )
+    )
+    active: dict[tuple[str, str], set[str | None]] = {}
+    for name, uri, t_name in rows:
+        active.setdefault((str(name), str(uri)), set()).add(t_name)
+    return active
+
+
 class AssetModelOperation(NamedTuple):
     """Collect asset/alias objects from DAGs and perform database operations for them."""
 
@@ -1497,15 +1524,28 @@ class AssetModelOperation(NamedTuple):
     ) -> None:
         from airflow.serialization.encoders import encode_trigger
 
+        multi_team = conf.getboolean("core", "multi_team")
+
         # Update references from assets being used
         refs_to_add: dict[tuple[str, str], set[int]] = {}
-        refs_to_remove: dict[tuple[str, str], set[int]] = {}
+        watchers_to_remove: dict[tuple[str, str], set[int]] = {}
         triggers: dict[int, dict] = {}
         # {(name, uri): {trigger_hash: watcher_name}}
         watcher_names: dict[tuple[str, str], dict[int, str]] = {}
 
         # Optimization: if no asset collected, skip fetching active assets
-        active_assets = _find_active_assets(self.assets, session=session) if self.assets else {}
+        if self.assets:
+            if multi_team:
+                active_asset_teams = _find_active_asset_teams(self.assets, session=session)
+                active_assets = {
+                    name_uri for name_uri, teams in active_asset_teams.items() if team_name in teams
+                }
+            else:
+                active_asset_teams = {}
+                active_assets = _find_active_assets(self.assets, session=session)
+        else:
+            active_asset_teams = {}
+            active_assets = set()
 
         for name_uri, asset in self.assets.items():
             # If the asset belong to a DAG not active or paused, consider there is no watcher associated to it
@@ -1530,7 +1570,19 @@ class AssetModelOperation(NamedTuple):
 
             asset_model = assets[name_uri]
             trigger_hash_from_asset_model: set[int] = set()
+            team_watchers: dict[int, list[AssetWatcherModel]] = {}
+            stale_foreign_watcher_ids: set[int] = set()
+            active_teams_for_asset = active_asset_teams.get(name_uri, set()) if multi_team else set()
+
             for watcher in asset_model.watchers:
+                watcher_team = watcher.trigger.team_name if watcher.trigger is not None else None
+                if multi_team and (watcher.trigger is None or watcher_team != team_name):
+                    # Keep another owner's watcher (a team, or teamless Dags) only while that
+                    # owner still has an active, unpaused Dag scheduled on this asset.
+                    if watcher_team not in active_teams_for_asset:
+                        stale_foreign_watcher_ids.add(id(watcher))
+                    continue
+
                 trigger_hash = BaseEventTrigger.hash(watcher.trigger.classpath, watcher.trigger.kwargs)
                 trigger_hash_from_asset_model.add(trigger_hash)
                 # Finished when nothing used it, then this watcher attached to it again: a finishing UPDATE
@@ -1545,6 +1597,7 @@ class AssetModelOperation(NamedTuple):
                         "asset_id": asset_model.id,
                         "watcher_name": watcher.name,
                     }
+                team_watchers.setdefault(trigger_hash, []).append(watcher)
                 # Names are otherwise only written when a reference is created, so a watcher renamed
                 # in the Dag file (or a wrong name stored by an older version) would never be corrected.
                 watcher_name = watcher_names[name_uri].get(trigger_hash)
@@ -1560,37 +1613,36 @@ class AssetModelOperation(NamedTuple):
                     )
                     watcher.name = watcher_name
 
-            # Optimization: no diff between the DB and DAG definitions, no update needed
-            if trigger_hash_from_asset == trigger_hash_from_asset_model:
+            # Optimization: no diff between the DB and DAG definitions and no stale foreign watchers
+            if trigger_hash_from_asset == trigger_hash_from_asset_model and not stale_foreign_watcher_ids:
                 continue
 
             diff_to_add = trigger_hash_from_asset - trigger_hash_from_asset_model
             diff_to_remove = trigger_hash_from_asset_model - trigger_hash_from_asset
             if diff_to_add:
                 refs_to_add[name_uri] = diff_to_add
-            if diff_to_remove:
-                refs_to_remove[name_uri] = diff_to_remove
+            remove_ids = set(stale_foreign_watcher_ids)
+            for trigger_hash in diff_to_remove:
+                remove_ids.update(id(watcher) for watcher in team_watchers.get(trigger_hash, ()))
+            if remove_ids:
+                watchers_to_remove[name_uri] = remove_ids
 
         if refs_to_add:
             all_trigger_hashes: set[int] = {
                 trigger_hash for trigger_hashes in refs_to_add.values() for trigger_hash in trigger_hashes
             }
-
-            all_trigger_keys: set[tuple[str, str]] = {
-                (
-                    triggers[trigger_hash]["classpath"],
-                    Trigger.encrypt_kwargs(triggers[trigger_hash]["kwargs"]),
-                )
-                for trigger_hashes in refs_to_add.values()
-                for trigger_hash in trigger_hashes
+            all_trigger_classpaths: set[str] = {
+                triggers[trigger_hash]["classpath"] for trigger_hash in all_trigger_hashes
             }
+            reuse_query = select(Trigger).where(
+                Trigger.classpath.in_(all_trigger_classpaths),
+                Trigger.asset_watchers.any(),
+            )
+            if multi_team:
+                reuse_query = reuse_query.where(Trigger.team_name == team_name)
             orm_triggers: dict[int, Trigger] = {
                 BaseEventTrigger.hash(trigger.classpath, trigger.kwargs): trigger
-                for trigger in session.scalars(
-                    select(Trigger).where(
-                        tuple_(Trigger.classpath, Trigger.encrypted_kwargs).in_(all_trigger_keys)
-                    )
-                )
+                for trigger in session.scalars(reuse_query)
             }
 
             # Create new triggers
@@ -1632,16 +1684,12 @@ class AssetModelOperation(NamedTuple):
                                 "watcher_name": watcher_name,
                             }
 
-        if refs_to_remove:
+        if watchers_to_remove:
             # Remove old references
-            for name_uri, trigger_hashes in refs_to_remove.items():
+            for name_uri, remove_ids in watchers_to_remove.items():
                 asset_model = assets[name_uri]
                 asset_model.watchers = [
-                    watcher
-                    for watcher in asset_model.watchers
-                    if watcher.trigger is not None
-                    and BaseEventTrigger.hash(watcher.trigger.classpath, watcher.trigger.kwargs)
-                    not in trigger_hashes
+                    watcher for watcher in asset_model.watchers if id(watcher) not in remove_ids
                 ]
 
         # Remove references from assets no longer used
