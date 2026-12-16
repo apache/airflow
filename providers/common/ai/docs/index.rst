@@ -119,6 +119,7 @@ waits for the result, use that vendor's provider.
     Agent frameworks <frameworks/index>
     Document and RAG pipelines <rag_pipelines>
     Reliability and operations <operations>
+    Structured agent memory <structured_memory>
 
 .. toctree::
     :titlesonly:
