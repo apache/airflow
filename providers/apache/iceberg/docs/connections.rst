@@ -87,7 +87,11 @@ Using credentials from an AWS connection
 the hook fetches credentials (including temporary session credentials from an assumed role) and
 the region from that AWS connection and passes them to the catalog and its S3 FileIO as
 ``client.access-key-id``, ``client.secret-access-key``, ``client.session-token`` and
-``client.region``. These override the same keys in extra.
+``client.region``. Credential keys in extra are then ignored as a set and a warning is logged:
+the ``client.*``, ``s3.*``, ``glue.*`` and ``dynamodb.*`` access keys, secret keys, session tokens
+and profile names. pyiceberg prefers the ``s3.*`` and ``glue.*`` keys over ``client.*``, so leaving
+them in place would silently mix credentials from two sources. Other keys in extra, such as
+``s3.region`` or ``s3.endpoint``, still apply.
 
 This needs the Amazon provider, installed with the ``amazon`` extra:
 

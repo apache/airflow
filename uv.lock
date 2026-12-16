@@ -3955,7 +3955,7 @@ dependencies = [
     { name = "apache-airflow" },
     { name = "apache-airflow-providers-common-compat" },
     { name = "pyarrow" },
-    { name = "pyiceberg" },
+    { name = "pyiceberg", extra = ["pyarrow", "pyiceberg-core"] },
 ]
 
 [package.optional-dependencies]
@@ -3986,10 +3986,9 @@ requires-dist = [
     { name = "apache-airflow-providers-amazon", marker = "extra == 'amazon'", editable = "providers/amazon" },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
     { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'", editable = "providers/openlineage" },
-    { name = "pyarrow", marker = "python_full_version < '3.13'", specifier = ">=16.1.0" },
-    { name = "pyarrow", marker = "python_full_version == '3.13.*'", specifier = ">=18.0.0" },
+    { name = "pyarrow", marker = "python_full_version < '3.14'", specifier = ">=18.0.0" },
     { name = "pyarrow", marker = "python_full_version >= '3.14'", specifier = ">=22.0.0" },
-    { name = "pyiceberg", specifier = ">=0.11.0" },
+    { name = "pyiceberg", extras = ["pyarrow", "pyiceberg-core"], specifier = ">=0.12.0" },
 ]
 provides-extras = ["amazon", "openlineage"]
 
@@ -4001,7 +4000,7 @@ dev = [
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
     { name = "apache-airflow-providers-openlineage", editable = "providers/openlineage" },
     { name = "apache-airflow-task-sdk", editable = "task-sdk" },
-    { name = "pyiceberg", extras = ["sql-sqlite"], specifier = ">=0.11.0" },
+    { name = "pyiceberg", extras = ["sql-sqlite"], specifier = ">=0.12.0" },
 ]
 docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]
 
@@ -21825,6 +21824,12 @@ wheels = [
 ]
 
 [package.optional-dependencies]
+pyarrow = [
+    { name = "pyarrow" },
+]
+pyiceberg-core = [
+    { name = "pyiceberg-core" },
+]
 sql-sqlite = [
     { name = "sqlalchemy", version = "2.0.58", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.14'" },
     { name = "sqlalchemy", version = "2.1.9", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14'" },
@@ -21832,15 +21837,15 @@ sql-sqlite = [
 
 [[package]]
 name = "pyiceberg-core"
-version = "0.11.0"
+version = "0.10.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/fb/8d/4e4d8bebd09ddda98aaf59820e261da1eb4645bd9873f0943c7c64fe75de/pyiceberg_core-0.11.0.tar.gz", hash = "sha256:ce52bd4ba0a69011b0a110275cf2711790c9c420e2dd0aa188adbec4c3a8e724", size = 1016833, upload-time = "2026-11-03T23:32:00.438Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/64/0a/fa73e70a8af2c600fa8089a009c9be99587f4f62a1dd674acbb15f5dab91/pyiceberg_core-0.10.1.tar.gz", hash = "sha256:c5e600728071032a4027c4c36680e4806c98f443057a26523532a2f830db4c89", size = 883913, upload-time = "2026-08-01T18:34:38.955Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/58/05/eb15a03ab3594ffa723ed3c45dc06effdaa515bf8408d3d8a28730e75553/pyiceberg_core-0.11.0-cp310-abi3-macosx_10_12_universal2.macosx_10_12_x86_64.macosx_11_0_arm64.whl", hash = "sha256:a295877fff813f8d757f1a9fb56fb2199a234fc2c8b7ac546b8f3b1db3bd7057", size = 25191659, upload-time = "2026-11-03T23:31:45.917Z" },
-    { url = "https://files.pythonhosted.org/packages/c5/37/ee1822f3bc2bd580da2addf17c0b87cc17efb8d8875db446e28d791d44b2/pyiceberg_core-0.11.0-cp310-abi3-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:3fe5a8642f0d5909165a0b6f8f4ddb481905dc795040271877ea7949380f1ab3", size = 12421058, upload-time = "2026-11-03T23:31:49.072Z" },
-    { url = "https://files.pythonhosted.org/packages/f2/e7/8a365dd9c81ef5bc0cd2e86f2a321e5ade2f7a6f2753445032749fc3e678/pyiceberg_core-0.11.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:94b6d3ac3890d5db993839056cc84f5c1f1c9dd1379d4651b2763ea7255ea587", size = 14663084, upload-time = "2026-11-03T23:31:51.95Z" },
-    { url = "https://files.pythonhosted.org/packages/47/dc/efc99983873d5d50badd5f7b0e2d325ce1105ef21470e0cb1b7ca9bcb56c/pyiceberg_core-0.11.0-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:cb32fc606a9d941e79938a8b704679740de327383cdfc3c68006f7f85a6e5344", size = 15099765, upload-time = "2026-11-03T23:31:55.066Z" },
-    { url = "https://files.pythonhosted.org/packages/8a/22/438489820745341f77f5333ec35996806b36cf436da747b7a32704e2fdba/pyiceberg_core-0.11.0-cp310-abi3-win_amd64.whl", hash = "sha256:87327a1eefabc692f68a5e8d5aa7310424ae79f8bef78c25005d7826a7d34b87", size = 13739386, upload-time = "2026-11-03T23:31:58.176Z" },
+    { url = "https://files.pythonhosted.org/packages/b6/8e/a22c7b1798023bc2a2bcdbe12930d06509be034ad7ec448cfdf5308fe3a7/pyiceberg_core-0.10.1-cp310-abi3-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:5ae7490fa3d03d32eab6e15116ddbeb0899cb3ba8af9332e302f2f3ca8e7667c", size = 24865938, upload-time = "2026-08-01T18:34:23.329Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/5a/f97796aff09011e0d91f6e8d2715933159547b36711c00f55c179214a4d2/pyiceberg_core-0.10.1-cp310-abi3-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:bb6e7188243e1cf34d3897d6642078b3cc170935bb1955bc1c5096dd32f6719a", size = 11696981, upload-time = "2026-08-01T18:34:26.734Z" },
+    { url = "https://files.pythonhosted.org/packages/76/72/7a259abb1b3bfee4216c9e307c6b5f96850a45bd88b4be58a46143dfc051/pyiceberg_core-0.10.1-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:413bb2e699d1957c98302c1bce5a0bf36fc5acf11797c48de5c08067df7b27b4", size = 14046735, upload-time = "2026-08-01T18:34:29.802Z" },
+    { url = "https://files.pythonhosted.org/packages/82/a1/b4ffa500ea9681ebb1db173b4bd6c0bfdd8707e7ac6d5b7c0a9a49ddfa2f/pyiceberg_core-0.10.1-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:a8974a5c93282455ed023e28f5291bb899b91731631d93f0ccf0411ad32efb71", size = 14502489, upload-time = "2026-08-01T18:34:32.808Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/c1/f0fdd495b8312b295726135c16a84e3b63a0e21977af465401a8d6f10925/pyiceberg_core-0.10.1-cp310-abi3-win_amd64.whl", hash = "sha256:884969c030be824d5ce7998d96215741d0e34351cbe995df6a156947b1eb7472", size = 13293439, upload-time = "2026-08-01T18:34:36.634Z" },
 ]
 
 [[package]]

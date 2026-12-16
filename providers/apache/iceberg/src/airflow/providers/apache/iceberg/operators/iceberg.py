@@ -52,8 +52,9 @@ class IcebergWriteOperator(BaseOperator):
     "table": str}``.
 
     Reruns are safe with ``mode="overwrite"``: ``overwrite_filter`` selects the slice that is
-    replaced, for example one ``booking_date``, and an overwrite without a filter is refused so
-    that a missing filter can never truncate the table.
+    replaced, for example one ``booking_date``. An overwrite without a filter is refused so
+    that a missing filter can never truncate the table, and so is a source with rows outside
+    the filter, which would otherwise be appended again on every rerun.
 
     Every commit records ``airflow.dag_id``, ``airflow.run_id``, ``airflow.task_id`` and
     ``airflow.try_number`` in the snapshot summary.
@@ -68,8 +69,10 @@ class IcebergWriteOperator(BaseOperator):
     :param table_name: Fully-qualified Iceberg table name, ``namespace.table``. (templated)
     :param source: URI, glob, or list of URIs and globs of the files to write, such as
         ``s3://bucket/staging/2026-11-30/*.parquet``. Any filesystem supported by
-        ``ObjectStoragePath`` works. A URI without glob characters must exist. (templated)
-    :param source_conn_id: Connection used by ``ObjectStoragePath`` to read the source.
+        ``ObjectStoragePath`` works. A URI without glob characters must exist, and a glob that
+        matches no files fails the task unless ``allow_unmatched_globs`` is set. (templated)
+    :param source_conn_id: Connection used by ``ObjectStoragePath`` to read the source. When
+        unset, a connection given in the URI itself (``s3://my_conn@bucket/key``) is used.
     :param source_format: ``parquet`` (default), ``csv`` or ``json`` (newline-delimited).
     :param mode: ``append`` (default), ``overwrite``, ``dynamic_partition_overwrite`` or
         ``upsert``.
@@ -77,7 +80,8 @@ class IcebergWriteOperator(BaseOperator):
         syntax, such as ``"booking_date = '2026-11-30'"``. Required for ``overwrite``.
         Also used to delete rows when the source is empty. (templated)
     :param upsert_keys: Columns that identify a row in ``upsert`` mode. Defaults to the table's
-        identifier fields. (templated)
+        identifier fields. An upsert replaces whole rows, so the source (with ``extra_columns``)
+        must have every column of the table. (templated)
     :param extra_columns: Constant columns added to every row before writing, such as
         ``{"_batch_id": "{{ run_id }}"}``. (templated)
     :param cast_to_table_schema: Select the table's columns and cast them to the table schema
@@ -86,11 +90,15 @@ class IcebergWriteOperator(BaseOperator):
         (default) deletes the rows matching ``overwrite_filter``, so an empty day replaces the
         previous data for that day with nothing; without a filter it leaves the table untouched.
         ``skip`` leaves the table untouched. ``fail`` raises an error.
+    :param allow_unmatched_globs: Treat a glob that matches no files as contributing no rows
+        instead of failing the task. Off by default, so a late upstream or a typo in a path is
+        not mistaken for an empty source and does not trigger ``on_empty_source``.
     :param iceberg_conn_id: The :ref:`Iceberg connection id<howto/connection:iceberg>`.
     :param aws_conn_id: Optional AWS connection whose credentials are passed to the catalog,
         for example for the Glue catalog. Requires the ``amazon`` extra.
-    :param commit_retries: How many times to retry a commit that conflicts with a concurrent
-        write.
+
+    A commit that conflicts with a concurrent writer is retried by pyiceberg according to the
+    table's ``commit.retry.*`` properties.
     """
 
     template_fields: Sequence[str] = (
@@ -118,9 +126,9 @@ class IcebergWriteOperator(BaseOperator):
         extra_columns: dict[str, Any] | None = None,
         cast_to_table_schema: bool = True,
         on_empty_source: OnEmptySource = "delete_filtered",
+        allow_unmatched_globs: bool = False,
         iceberg_conn_id: str = IcebergHook.default_conn_name,
         aws_conn_id: str | None = None,
-        commit_retries: int = 3,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -155,9 +163,9 @@ class IcebergWriteOperator(BaseOperator):
         self.extra_columns = extra_columns
         self.cast_to_table_schema = cast_to_table_schema
         self.on_empty_source = on_empty_source
+        self.allow_unmatched_globs = allow_unmatched_globs
         self.iceberg_conn_id = iceberg_conn_id
         self.aws_conn_id = aws_conn_id
-        self.commit_retries = commit_retries
         self._source_uris: list[str] = []
 
     @cached_property
@@ -166,7 +174,7 @@ class IcebergWriteOperator(BaseOperator):
 
     def execute(self, context: Context) -> dict[str, Any]:
         paths = self._resolve_source_paths()
-        self._source_uris = [str(path) for path in paths]
+        self._source_uris = [_lineage_uri(path) for path in paths]
         column_types = None
         if self.cast_to_table_schema and self.source_format != "parquet":
             column_types = self.hook.load_table(self.table_name).schema().as_arrow()
@@ -187,7 +195,6 @@ class IcebergWriteOperator(BaseOperator):
             upsert_keys=self.upsert_keys,
             snapshot_properties=snapshot_properties,
             cast_to_table_schema=self.cast_to_table_schema,
-            commit_retries=self.commit_retries,
         )
         self.log.info(
             "Wrote %d row(s) from %d file(s) to %s (mode=%s, snapshot_id=%s).",
@@ -203,15 +210,22 @@ class IcebergWriteOperator(BaseOperator):
         uris = [self.source] if isinstance(self.source, str) else list(self.source)
         paths: list[ObjectStoragePath] = []
         for uri in uris:
-            path = ObjectStoragePath(uri, conn_id=self.source_conn_id)
+            path = _storage_path(uri, self.source_conn_id)
             if _GLOB_CHARS.isdisjoint(uri):
                 paths.append(path)
                 continue
             matches = sorted(path.fs.glob(path.path))
             if not matches:
-                self.log.info("No files match %s.", uri)
+                if not self.allow_unmatched_globs:
+                    raise FileNotFoundError(
+                        f"No files match {uri!r}. Set allow_unmatched_globs=True if a glob with no "
+                        "matches should count as no rows."
+                    )
+                self.log.warning("No files match %s; it contributes no rows.", uri)
+            # Keep the connection of the glob, including one given in the URI's userinfo.
+            conn_id = self.source_conn_id or _path_conn_id(path)
             paths.extend(
-                ObjectStoragePath(f"{path.protocol}://{match}", conn_id=self.source_conn_id)
+                _storage_path(f"{path.protocol}://{match}" if path.protocol else match, conn_id)
                 for match in matches
             )
         return paths
@@ -275,10 +289,7 @@ class IcebergWriteOperator(BaseOperator):
                 "Source is empty; deleting rows matching %r from %s.", self.overwrite_filter, self.table_name
             )
             snapshot_id = self.hook.delete_rows(
-                self.table_name,
-                self.overwrite_filter,
-                snapshot_properties=snapshot_properties,
-                commit_retries=self.commit_retries,
+                self.table_name, self.overwrite_filter, snapshot_properties=snapshot_properties
             )
             return {"rows_written": 0, "snapshot_id": snapshot_id, "table": self.table_name}
         self.log.info("Source is empty; leaving %s untouched.", self.table_name)
@@ -292,6 +303,25 @@ class IcebergWriteOperator(BaseOperator):
         inputs = [Dataset(*_split_uri(uri)) for uri in self._source_uris]
         location = self.hook.load_table(self.table_name).location()
         return OperatorLineage(inputs=inputs, outputs=[Dataset(*_split_uri(location))])
+
+
+def _storage_path(uri: str, conn_id: str | None) -> ObjectStoragePath:
+    """
+    Build an ``ObjectStoragePath``, passing ``conn_id`` only when it is set.
+
+    On Airflow 2 an explicit ``conn_id=None`` replaces a connection given in the URI's userinfo.
+    """
+    return ObjectStoragePath(uri, conn_id=conn_id) if conn_id else ObjectStoragePath(uri)
+
+
+def _path_conn_id(path: ObjectStoragePath) -> str | None:
+    """Return the connection id of ``path``: a property on Airflow 3, a storage option on Airflow 2."""
+    return getattr(path, "conn_id", None) or path.storage_options.get("conn_id")
+
+
+def _lineage_uri(path: ObjectStoragePath) -> str:
+    """Return the URI of ``path`` without the connection id, so lineage joins across operators."""
+    return f"{path.protocol or 'file'}://{path.path}"
 
 
 def _split_uri(uri: str) -> tuple[str, str]:
