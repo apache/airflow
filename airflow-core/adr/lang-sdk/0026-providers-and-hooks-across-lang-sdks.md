@@ -109,14 +109,34 @@ is added only where that language's library gives users something the Python pro
    The generated Python class keeps the class name and argument names:
 
    ```python
-   class S3ListOperator(LangSdkProviderOperator):
+   class S3ListOperator(LangSdkBinding):
        template_fields = ("bucket", "prefix")
 
        def __init__(self, *, bucket: str, prefix: str = "", aws_conn_id: str = "aws_default", **kwargs): ...
    ```
 
-   `LangSdkProviderOperator` is a new Task SDK base class. It writes `task_type`, `_task_module`,
-   `_operator_kwargs` and `is_stub`, as ADR-0025's bindings do, and runs nothing in Python.
+   `LangSdkBinding` is a Task SDK base class, internal and not exported from `airflow.sdk`. It writes `task_type`,
+   `_task_module`, `_operator_kwargs` and `is_stub`, as ADR-0025's bindings do, and runs nothing in Python. A
+   generated class extends it and fills in the class path. A Python Dag uses `use_operator` from `airflow.sdk`, the
+   Python spelling of ADR-0025's `useOperator`, for an operator implemented in a Lang SDK without installing the
+   Python wrapper:
+
+   ```python
+   def use_operator(
+       classpath: str, kwargs: dict[str, Any] | None = None, *, task_id: str, **task_kwargs
+   ) -> BaseOperator: ...
+
+
+   use_operator(
+       "airflow.providers.ts.playwright.operators.test.PlaywrightTestOperator",
+       {"test_dir": "e2e", "grep": "@checkout"},
+       task_id="smoke_checkout",
+       queue="typescript",
+   )
+   ```
+
+   `task_kwargs` takes the usual task arguments, such as `queue` and `retries`. Nothing checks `classpath` or
+   `kwargs` before the task runs.
 
 5. **A hook turns a connection into a client.**
 

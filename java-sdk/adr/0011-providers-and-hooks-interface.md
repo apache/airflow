@@ -38,6 +38,10 @@ Proposed. It records the Java spelling of core ADR-0026.
    A hook class has a public `(Client, String connId)` constructor, so the registry can build it.
 5. The provider runner is a second main class of the SDK jar, `org.apache.airflow.sdk.execution.ProviderRunner`. The
    Java coordinator starts it, in place of a bundle, for a task that no bundle declares, such as a Python Dag's task.
+6. `OperatorTask.useOperator(classpath, kwargs)` is the untyped escape hatch of core ADR-0025, a static method of
+   `org.apache.airflow.sdk.OperatorTask`, because the class path can name an operator implemented in any language.
+   `kwargs` takes the Python argument names. A value is a JSON value, an
+   `Instant`, a `Duration`, or another task's `TaskRef`.
 
 ## Signature
 
@@ -87,7 +91,16 @@ public @interface Param {
 }
 
 /** What a binding's build() returns. dag.task(id, operatorTask) adds it. */
-public interface OperatorTask<R> {}
+public interface OperatorTask<R> {
+  /** Adds any operator by its Python class path. The arguments take their Python names and are not checked. */
+  static OperatorTask<Object> useOperator(String classpath, Map<String, Object> kwargs);
+}
+```
+
+```java
+dag.task("write_report", OperatorTask.useOperator(
+    "airflow.providers.amazon.aws.operators.s3.S3CreateObjectOperator",
+    Map.of("s3_bucket", "reports", "s3_key", "runs/{{ run_id }}.json", "data", report)));
 ```
 
 Internal to the runtime:

@@ -50,6 +50,10 @@ Dag runs a provider through the provider's own executable in `go_providers_path`
    the provider. The SDK's `airflow-provider-runner` sits at the root. For a task that no bundle declares, the
    runner reads `--airflow-metadata` from each provider executable and starts the one that registers the task's
    class path.
+6. `airflow.UseOperator(classpath, kwargs)` is the untyped escape hatch of core ADR-0025, in package
+   `github.com/apache/airflow/go-sdk/airflow`, because the class path can name an operator implemented in any
+   language. `kwargs` takes the Python argument names. A value is a JSON value, a
+   `time.Time`, a `time.Duration`, or what `dag.Task` returned for another task.
 
 ## Signature
 
@@ -109,6 +113,22 @@ func Register(r Registration)
 // Serve is the main of a provider executable. With --airflow-metadata it prints the registrations and exits.
 // Otherwise it runs the task the provider runner started it for, as a bundle executable does.
 func Serve()
+```
+
+```go
+package airflow
+
+// UseOperator adds any operator by its Python class path. The arguments take their Python names and are not
+// checked.
+func UseOperator(classpath string, kwargs map[string]any) OperatorTask
+```
+
+```go
+dag.Task(airflow.UseOperator("airflow.providers.amazon.aws.operators.s3.S3CreateObjectOperator", map[string]any{
+    "s3_bucket": "reports",
+    "s3_key":    "runs/{{ run_id }}.json",
+    "data":      report,
+}), airflow.TaskSpec{TaskID: "write_report"})
 ```
 
 Internal to the runtime, in `internal/providers`:

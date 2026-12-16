@@ -112,6 +112,21 @@ SDK.
    `pre_execute`, `execute` and `post_execute` run, and the result is pushed as `return_value`.
 6. **Users install each half where it runs.** The binding is a dependency of the Dag project. The Python provider is
    pip-installed in the Python worker image, at the version the binding was generated from.
+7. **Each SDK has an untyped escape hatch, `useOperator`, for an operator without a binding.** It takes an
+   operator's Python class path and the arguments by their Python names, and writes the same task as a binding does
+   (decision 3). It accepts any class path that the worker can load: a provider operator, a custom operator in the
+   worker image, or an operator implemented in any Lang SDK (ADR-0026). So it sits in each SDK's root package, not
+   in a Python namespace. Nothing checks the class path or the arguments before the task runs. Like a binding's
+   task, it takes `[operators] default_queue` unless the task sets a queue, and an operator implemented in a Lang SDK
+   needs that SDK's queue:
+
+   | | TypeScript | Go | Java | Python |
+   |---|---|---|---|---|
+   | Call | `useOperator(classpath, kwargs)` | `airflow.UseOperator(classpath, kwargs)` | `OperatorTask.useOperator(classpath, kwargs)` | `use_operator(classpath, kwargs, task_id=...)` |
+   | Import | `@apache-airflow/ts-sdk` | `github.com/apache/airflow/go-sdk/airflow` | `org.apache.airflow.sdk.OperatorTask` | `airflow.sdk` (ADR-0026) |
+
+   A value is a JSON value, a datetime or timedelta of the SDK's own type, or another task's result as the whole
+   argument, as in a binding.
 
 ## Execution
 
@@ -197,3 +212,5 @@ public class StoreReport {
 - An operator reads only the IDs and edges of its Dag. A placeholder Dag has no task groups, so an operator that
   names a group, such as a branch to a group, does not resolve it.
 - A provider task cannot be mapped.
+- A task from `useOperator` gets no type checks. A wrong class path, argument name or value type fails the task when
+  it starts, with the error of the runtime that builds the operator.

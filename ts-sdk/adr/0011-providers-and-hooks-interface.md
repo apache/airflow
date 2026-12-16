@@ -39,6 +39,8 @@ Proposed. It records the TypeScript spelling of core ADR-0026.
 5. `airflow-ts-provider-spec`, a third `bin` of the SDK, writes a provider's operator spec (core ADR-0026). It reads
    each `defineProviderOperator` call's `TArgs` with the TypeScript compiler, because the types are gone at run time.
 6. The registry is internal to the runtime.
+7. `useOperator(classpath, kwargs)` is the untyped escape hatch of core ADR-0025, exported from the package root,
+   because the class path can name an operator implemented in any language. `kwargs` takes the Python argument names.
 
 ## Signature
 
@@ -91,6 +93,27 @@ export interface ProviderInfo {
 }
 
 export function registerProvider(info: ProviderInfo): void;
+```
+
+```ts
+/** Adds any operator by its Python class path. The arguments take their Python names and are not checked. */
+export function useOperator<TResult = unknown>(
+  classpath: string,
+  kwargs?: TaskInputs<Record<string, unknown>>,
+): OperatorTask<TResult>;
+```
+
+```ts
+import { useOperator } from "@apache-airflow/ts-sdk";
+
+dag.task(
+  "write_report",
+  useOperator("airflow.providers.amazon.aws.operators.s3.S3CreateObjectOperator", {
+    s3_bucket: "reports",
+    s3_key: "runs/{{ run_id }}.json",
+    data: report,
+  }),
+);
 ```
 
 Internal to the runtime:
