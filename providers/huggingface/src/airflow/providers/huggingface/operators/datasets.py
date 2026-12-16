@@ -1020,6 +1020,22 @@ class PushToHubOperator(BaseOperator):
                 "commit_sha": publication["commit_sha"],
                 "commit_url": publication["commit_url"],
             }
+            for key, value in {
+                "fingerprint": publication.get("fingerprint"),
+                "source_repository_id": publication.get("source_repository_id"),
+                "source_revision": publication.get("source_revision"),
+                "source_config_name": publication.get("source_config_name", publication.get("configuration")),
+                "source_split": publication.get("source_split", publication.get("split")),
+                "row_count": publication.get("row_count"),
+                "file_format": publication.get("file_format"),
+            }.items():
+                if value is not None:
+                    extra[key] = value
+            events[self.published_asset].extra = extra
+
+    def get_openlineage_facets_on_complete(self, task_instance):
+        """Return lineage for the published dataset and its source artifact."""
+        return _get_publication_lineage(self, task_instance)
 
 
 class HuggingFaceBucketOperator(BaseOperator):
@@ -1075,19 +1091,3 @@ class HuggingFaceBucketOperator(BaseOperator):
 def _is_bucket_uri(value: str) -> bool:
     parsed = urlsplit(value)
     return parsed.scheme == "hf" and parsed.netloc == "buckets"
-            for key, value in {
-                "fingerprint": publication.get("fingerprint"),
-                "source_repository_id": publication.get("source_repository_id"),
-                "source_revision": publication.get("source_revision"),
-                "source_config_name": publication.get("source_config_name", publication.get("configuration")),
-                "source_split": publication.get("source_split", publication.get("split")),
-                "row_count": publication.get("row_count"),
-                "file_format": publication.get("file_format"),
-            }.items():
-                if value is not None:
-                    extra[key] = value
-            events[self.published_asset].extra = extra
-
-    def get_openlineage_facets_on_complete(self, task_instance):
-        """Return lineage for the published dataset and its source artifact."""
-        return _get_publication_lineage(self, task_instance)
