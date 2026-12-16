@@ -43,7 +43,7 @@ from cadwyn_core import (
 from airflow.dag_processing.processor import DagFileParseRequest  # noqa: SDK002
 from airflow.sdk.api.datamodels._generated import TIRunContext, TISuccessStatePayload, VariableResponse
 from airflow.sdk.exceptions import ErrorType
-from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable
+from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable, SetExecutionTimeout
 
 
 class AddCallbackContextToDagFileParseRequest(VersionChange):
@@ -138,4 +138,15 @@ class AddRegionToGetXCom(VersionChange):
     instructions_to_migrate_to_previous_version = (
         schema(GetXCom).field("region_id").didnt_exist,
         schema(GetXCom).field("region_index").didnt_exist,
+    )
+
+
+class AllowZeroToClearSetExecutionTimeout(VersionChange):
+    """Let ``SetExecutionTimeout`` send ``0`` to clear the supervisor's deadline."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(SetExecutionTimeout).field("timeout_seconds").didnt_have("ge"),
+        schema(SetExecutionTimeout).field("timeout_seconds").had(gt=0),
     )

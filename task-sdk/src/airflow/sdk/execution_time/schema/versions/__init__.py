@@ -53,6 +53,7 @@ def get_bundle() -> VersionBundle:
         AddExternalClearTargetToSucceedTask,
         AddRegionToGetXCom,
         AddXComBackendErrorType,
+        AllowZeroToClearSetExecutionTimeout,
         MakeSupervisorVariableValueNonNullable,
     )
 
@@ -66,6 +67,7 @@ def get_bundle() -> VersionBundle:
             MakeSupervisorVariableValueNonNullable,
             AddXComBackendErrorType,
             AddRegionToGetXCom,
+            AllowZeroToClearSetExecutionTimeout,
         ),
         Version("2026-12-01", RemoveStringTriggerKwargsFromDeferTask),
         Version(
