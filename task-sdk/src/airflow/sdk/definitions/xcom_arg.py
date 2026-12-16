@@ -27,13 +27,16 @@ from typing import TYPE_CHECKING, Any, overload
 import attrs
 
 from airflow.sdk import TriggerRule
+from airflow.sdk.bases.xcom import FlattenedChunks
 from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
+from airflow.sdk.definitions._internal.expandinput import Source
 from airflow.sdk.definitions._internal.loop import is_loop_task_read_from_outside
 from airflow.sdk.definitions._internal.mixins import DependencyMixin, ResolveMixin
 from airflow.sdk.definitions._internal.setup_teardown import SetupTeardownContext
 from airflow.sdk.definitions._internal.templater import LiteralValue
 from airflow.sdk.definitions._internal.types import NOTSET, is_arg_set
 from airflow.sdk.exceptions import AirflowException, XComNotFound
+from airflow.sdk.execution_time.executor import raise_stop_iteration_as_runtime_error
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 from airflow.sdk.execution_time.xcom import BaseXCom
 
@@ -183,6 +186,20 @@ class XComArg(ResolveMixin, DependencyMixin):
 
     def concat(self, *others: XComArg) -> ConcatXComArg:
         return ConcatXComArg([self, *others])
+
+    def flatten(self, depth: int = 1) -> FlattenXComArg:
+        """
+        Read the value as one sequence of its items, ``depth`` levels expanded, one by default.
+
+        Calls chain, each expanding one level more: ``.flatten(depth=2)`` is
+        ``.flatten().flatten()``, one :class:`FlattenXComArg` per level.
+        """
+        if depth < 1:
+            raise ValueError(f"depth must be at least 1, got {depth}")
+        flattened = FlattenXComArg(self)
+        for _ in range(depth - 1):
+            flattened = FlattenXComArg(flattened)
+        return flattened
 
     def resolve(self, context: Mapping[str, Any]) -> Any:
         raise NotImplementedError()
@@ -349,6 +366,11 @@ class PlainXComArg(XComArg):
             raise ValueError("cannot concatenate non-return XCom")
         return super().concat(*others)
 
+    def flatten(self, depth: int = 1) -> FlattenXComArg:
+        if self.key != BaseXCom.XCOM_RETURN_KEY:
+            raise ValueError("cannot flatten non-return XCom")
+        return super().flatten(depth)
+
     def resolve(self, context: Mapping[str, Any]) -> Any:
         ti = context["ti"]
         map_indexes = self._resolve_map_indexes(ti)
@@ -440,6 +462,15 @@ def _get_callable_name(f: Callable | str) -> str:
 
 @attrs.define
 class _MapResult(Sequence):
+    """
+    The items of ``value`` with the ``map()`` calls applied as each one is read.
+
+    The indexed tasks of an iterated task read at the same time, so they go through ``aget()``, as
+    for :class:`_ZipResult` and :class:`_ConcatResult`: a lazy value is then read through its own
+    ``aget()``, which is safe to share. Its synchronous reads may not be: a flattened result keeps
+    the page it is at between two of them.
+    """
+
     value: Sequence | dict
     callables: MapCallables
 
@@ -448,13 +479,24 @@ class _MapResult(Sequence):
             value = list(self.value.items())[index]
         else:
             value = self.value[index]
-
-        for f in self.callables:
-            value = f(value)
-        return value
+        return self._apply(value)
 
     def __len__(self) -> int:
         return len(self.value)
+
+    async def aget(self, index: int) -> Any:
+        """Async twin of ``self[index]``; the callables are the Dag author's, so they run in a worker thread."""
+        value = await Source.from_value(self.value).aget(index)
+        return await asyncio.to_thread(raise_stop_iteration_as_runtime_error, self._apply, value)
+
+    async def alen(self) -> int:
+        """Async twin of ``len(self)``."""
+        return await Source(self.value).alen()
+
+    def _apply(self, value: Any) -> Any:
+        for f in self.callables:
+            value = f(value)
+        return value
 
 
 @attrs.define
@@ -525,10 +567,26 @@ class _ZipResult(Sequence):
         return tuple(self._get_or_fill(value, index, self.fillvalue) for value in self.values)
 
     def __len__(self) -> int:
-        lengths = (len(v) for v in self.values)
-        if is_arg_set(self.fillvalue):
-            return max(lengths)
-        return min(lengths)
+        return self._choose_length([len(v) for v in self.values])
+
+    async def aget(self, index: int) -> Any:
+        """Async twin of ``self[index]``; the zipped values are read at the same time."""
+        if index >= await self.alen():
+            raise IndexError(index)
+        return tuple(await asyncio.gather(*(self._aget_or_fill(value, index) for value in self.values)))
+
+    async def alen(self) -> int:
+        """Async twin of ``len(self)``."""
+        return self._choose_length([await Source(value).alen() for value in self.values])
+
+    async def _aget_or_fill(self, container: Sequence | dict, index: int) -> Any:
+        try:
+            return await Source(container).aget(index)
+        except (IndexError, KeyError):
+            return self.fillvalue
+
+    def _choose_length(self, lengths: list[int]) -> int:
+        return max(lengths) if is_arg_set(self.fillvalue) else min(lengths)
 
 
 @attrs.define
@@ -597,6 +655,24 @@ class _ConcatResult(Sequence):
 
     def __len__(self) -> int:
         return sum(len(v) for v in self.values)
+
+    async def aget(self, index: int) -> Any:
+        """Async twin of ``self[index]``."""
+        if index < 0:
+            index += await self.alen()
+        if index >= 0:
+            for value in self.values:
+                # A dict gives its keys, as iterating over it does.
+                source = Source(value if isinstance(value, Sequence) else list(value))
+                if index < (length := await source.alen()):
+                    return await source.aget(index)
+                index -= length
+        raise IndexError("list index out of range")
+
+    async def alen(self) -> int:
+        """Async twin of ``len(self)``."""
+        lengths = [await Source(value).alen() for value in self.values]
+        return sum(lengths)
 
 
 @attrs.define
@@ -702,9 +778,55 @@ class LiteralKeysXComArg(PlainXComArg):
         return _wrap_mapping_literal_values(value, self._litkeys)
 
 
+@attrs.define
+class FlattenXComArg(XComArg):
+    """
+    An XCom reference with a ``flatten()`` call applied: its value read as one sequence of items.
+
+    One level is expanded: the items of each result of an iterated task, and for a spread task,
+    which pushes one chunk of results per task instance, the items of each result of each chunk
+    (:class:`~airflow.sdk.bases.xcom.FlattenedChunks`). So the items are the same however the task
+    was spread. A list inside a result, a mapping, a string and bytes are items.
+
+    Calls chain, each one expanding one level more: ``.flatten().flatten()``, or
+    ``.flatten(depth=2)``, over pages of rows gives the cells. The value the inner one resolved to
+    is a flattened view, and every such view has a ``flatten()`` that reads it one level further.
+
+    :meta private:
+    """
+
+    arg: XComArg
+
+    def __repr__(self) -> str:
+        return f"{self.arg!r}.flatten()"
+
+    def _serialize(self) -> dict[str, Any]:
+        return {"arg": serialize_xcom_arg(self.arg)}
+
+    def iter_references(self) -> Iterator[tuple[Operator, str]]:
+        yield from self.arg.iter_references()
+
+    def resolve(self, context: Mapping[str, Any]) -> Any:
+        return self._flattened(self.arg.resolve(context))
+
+    async def aresolve(self, context: Mapping[str, Any]) -> Any:
+        return self._flattened(await self.arg.aresolve(context))
+
+    @staticmethod
+    def _flattened(value: Any) -> Any:
+        """Return ``value`` read as its items; a value that is no sequence of results is returned as it is."""
+        if not isinstance(value, Iterable) or isinstance(value, (str, bytes, Mapping)):
+            return value
+        flatten = getattr(value, "flatten", None)
+        if callable(flatten):
+            return flatten()
+        return FlattenedChunks(value)
+
+
 _XCOM_ARG_TYPES: Mapping[str, type[XComArg]] = {
     "": PlainXComArg,
     "concat": ConcatXComArg,
+    "flatten": FlattenXComArg,
     "map": MapXComArg,
     "zip": ZipXComArg,
 }
