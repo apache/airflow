@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
@@ -36,6 +35,7 @@ from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_core import SchemaError, SchemaValidator, core_schema
 
 from airflow.providers.common.ai.sandbox.output import format_size
+from airflow.providers.common.ai.utils.masking import dumps_masked, mask_secrets
 from airflow.providers.common.ai.utils.tool_prefix import ToolPrefixMixin
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, validate_max_retries
 from airflow.providers.common.compat.sdk import mask_secret
@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pydantic_ai._run_context import RunContext
+    from requests import Response
 
 _TEXT_SUBTYPES = ("xml", "yaml")
 
@@ -279,20 +280,20 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         if not 200 <= response.status_code < 300:
             raise ModelRetry(
                 f"The request failed with HTTP status {response.status_code}.\n"
-                f"{_cut(response.text, self._max_response_bytes)}"
+                f"{_build_text(response, self._max_response_bytes)}"
             )
         content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
         if _is_json(content_type):
             try:
                 body = response.json()
             except ValueError:
-                return _cut(response.text, self._max_response_bytes)
-            serialized = json.dumps(body, ensure_ascii=False)
+                return _build_text(response, self._max_response_bytes)
+            serialized = dumps_masked(body, ensure_ascii=False)
             if len(serialized.encode("utf-8")) <= self._max_response_bytes:
                 return body
             return _cut(serialized, self._max_response_bytes)
         if _is_text(content_type, response.content):
-            return _cut(response.text, self._max_response_bytes)
+            return _build_text(response, self._max_response_bytes)
         raise ModelRetry(
             f"The response is {content_type or 'of unknown type'}, which this tool cannot read as text."
         )
@@ -307,13 +308,27 @@ def _is_text(content_type: str, content: bytes) -> bool:
         return True
     if content_type.endswith(_TEXT_SUBTYPES):
         return True
-    if content_type:
+    if b"\x00" in content:
         return False
     try:
         content.decode("utf-8")
     except UnicodeDecodeError:
         return False
     return True
+
+
+def _decode_body(response: Response) -> str:
+    # requests decodes ``text/*`` without a charset as ISO-8859-1, which garbles UTF-8 and stops a
+    # non-ASCII secret from matching the masker. Without a charset in the header, read UTF-8.
+    if "charset" in response.headers.get("content-type", "").lower():
+        return response.text
+    return response.content.decode("utf-8", "replace")
+
+
+def _build_text(response: Response, max_bytes: int) -> str:
+    # Decoded, then masked whole, then cut: a cut inside a secret would leave a prefix the masker
+    # no longer recognises.
+    return _cut(mask_secrets(_decode_body(response)), max_bytes)
 
 
 def _cut(text: str, max_bytes: int) -> str:

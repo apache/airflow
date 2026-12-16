@@ -120,17 +120,20 @@ What comes back
 
 - A JSON response comes back parsed, so the model sees the body and not a
   ``<Response [200]>`` object.
-- A text response (``text/*``, XML, YAML) comes back as text.
+- A text response comes back as text: ``text/*``, XML and YAML, and any other type whose body is
+  valid UTF-8 without a NUL byte, such as NDJSON, CSV or JavaScript. A body is read as UTF-8
+  unless the ``Content-Type`` header names a charset.
 - The whole body is downloaded before it is cut, so ``max_response_bytes`` limits what the
   model receives, not the download.
-- Text is cut at ``max_response_bytes`` (64 KiB by default) on a UTF-8 character boundary,
-  ending with ``[... cut at 64.0KB]``. That note is added on top, so what the model gets is a
+- Text is masked whole and then cut at ``max_response_bytes`` (64 KiB by default) on a UTF-8
+  character boundary, so a secret that straddles the cut leaves no recognisable part. The cut
+  text ends with ``[... cut at 64.0KB]``. That note is added on top, so what the model gets is a
   few bytes longer than the limit.
 - A JSON body is judged by its size after it is serialized again, which can differ from the size
   on the wire. One larger than the limit is returned as its serialized text, cut the same way,
   so it may no longer be valid JSON.
-- A response that is neither text nor JSON, such as an image, is refused with a message
-  the model can read.
+- A response whose type is not ``text/*``, XML, YAML or JSON, and whose body contains a NUL byte
+  or is not valid UTF-8 (an image, for example), is refused with a message the model can read.
 - A response that is not ``2xx``, including a ``3xx``, goes
   back to the model as a retry with the status code and the start of the body. It counts
   against ``max_retries``.

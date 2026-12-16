@@ -60,12 +60,16 @@ REGION_SCHEMA = {
 
 
 def _build_response(
-    body: bytes, *, status: int = 200, content_type: str | None = "application/json"
+    body: bytes,
+    *,
+    status: int = 200,
+    content_type: str | None = "application/json",
+    encoding: str | None = "utf-8",
 ) -> Response:
     response = Response()
     response.status_code = status
     response._content = body
-    response.encoding = "utf-8"
+    response.encoding = encoding
     if content_type is not None:
         response.headers["Content-Type"] = content_type
     return response
@@ -502,7 +506,47 @@ class TestResponse:
 
     def test_a_body_with_no_content_type_that_is_not_text_is_refused(self):
         with pytest.raises(ModelRetry, match="cannot read as text"):
-            _call(_build_toolset(), _build_response(b"\xff\xfe\x00", content_type=None))
+            _call(_build_toolset(), _build_response(b"\xff\xfe", content_type=None))
+
+    @pytest.mark.parametrize(
+        "content_type", ["application/x-ndjson", "application/csv", "application/javascript"]
+    )
+    def test_other_text_types_are_returned_as_text(self, content_type):
+        result, _ = _call(_build_toolset(), _build_response(b"a,b\n1,2", content_type=content_type))
+
+        assert result == "a,b\n1,2"
+
+    def test_a_small_body_with_a_nul_byte_is_refused(self):
+        with pytest.raises(ModelRetry, match="cannot read as text"):
+            _call(_build_toolset(), _build_response(b"abc\x00def", content_type="application/x-custom"))
+
+    def test_text_without_a_charset_is_read_as_utf8(self):
+        # requests sets ISO-8859-1 for ``text/*`` with no charset, which would give "cafÃ©".
+        result, _ = _call(
+            _build_toolset(),
+            _build_response("café".encode(), content_type="text/plain", encoding="ISO-8859-1"),
+        )
+
+        assert result == "café"
+
+    def test_a_charset_in_the_header_is_respected(self):
+        result, _ = _call(
+            _build_toolset(),
+            _build_response(
+                "café".encode("latin-1"), content_type="text/plain; charset=latin-1", encoding="latin-1"
+            ),
+        )
+
+        assert result == "café"
+
+    def test_an_error_body_without_a_charset_is_read_as_utf8(self):
+        with pytest.raises(ModelRetry) as exc:
+            _call(
+                _build_toolset(),
+                _build_response("café".encode(), status=404, content_type="text/html", encoding="ISO-8859-1"),
+            )
+
+        assert "café" in exc.value.message
 
     @pytest.mark.parametrize("status", [301, 400, 404, 500])
     def test_a_non_2xx_response_is_a_retry_with_the_status(self, status):
@@ -520,6 +564,57 @@ class TestResponse:
 
         assert "yyyyy\n[... cut at 5B]" in exc.value.message
         assert "y" * 6 not in exc.value.message
+
+
+@pytest.mark.enable_redact
+@pytest.mark.usefixtures("register_secret")  # resets the masker, and skips where it cannot be used
+class TestResponseMasking:
+    """A response is decoded, masked whole, and only then cut."""
+
+    def test_a_secret_across_the_cut_leaves_no_prefix(self, register_secret):
+        secret = register_secret("hunter2-secret-value")
+        body = ("padding-" + secret).encode()
+
+        result, _ = _call(
+            _build_toolset(max_response_bytes=len("padding-") + 6),
+            _build_response(body, content_type="text/plain"),
+        )
+
+        assert result.startswith("padding-***")
+        assert "hunter" not in result
+
+    def test_a_secret_across_the_cut_in_an_error_leaves_no_prefix(self, register_secret):
+        secret = register_secret("hunter2-secret-value")
+        body = ("padding-" + secret).encode()
+
+        with pytest.raises(ModelRetry) as exc:
+            _call(
+                _build_toolset(max_response_bytes=len("padding-") + 6),
+                _build_response(body, status=500, content_type="text/plain"),
+            )
+
+        assert "hunter" not in exc.value.message
+
+    @pytest.mark.parametrize("secret", ['pa"ss-word-77', "pa\\ss-word-77"])
+    def test_a_json_secret_with_quotes_or_backslashes_is_masked_when_cut(self, register_secret, secret):
+        register_secret(secret)
+        body = json.dumps({"echo": secret, "items": ["x" * 100]}).encode()
+
+        result, _ = _call(_build_toolset(max_response_bytes=40), _build_response(body))
+
+        assert isinstance(result, str)
+        assert '{"echo": "***"' in result
+        assert "word-77" not in result
+
+    def test_a_non_ascii_secret_without_a_charset_is_masked(self, register_secret):
+        secret = register_secret("pässwörd-café-9")
+
+        result, _ = _call(
+            _build_toolset(),
+            _build_response(f"token {secret}".encode(), content_type="text/plain", encoding="ISO-8859-1"),
+        )
+
+        assert result == "token ***"
 
 
 @pytest.mark.enable_redact
