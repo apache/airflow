@@ -731,6 +731,19 @@ class TestDagRunOperatorDurable:
         assert task.trigger_run_id == self.STORED_RUN_ID
         ti.get_dagrun_state.assert_called_once()
 
+    @pytest.mark.parametrize("wait_for_completion", [True, False])
+    def test_retry_without_reset_reconnects_to_stored_fixed_run(self, wait_for_completion):
+        context, store, ti = self._context(self.STORED_RUN_ID, states=[DagRunState.SUCCESS])
+        task = self._operator(
+            trigger_run_id=self.STORED_RUN_ID, reset_dag_run=False, wait_for_completion=wait_for_completion
+        )
+
+        task.execute(context=context)
+
+        assert task.trigger_run_id == self.STORED_RUN_ID
+        assert store["trigger_run_id"] == self.STORED_RUN_ID
+        ti.get_dagrun_state.assert_called_once()
+
     def test_retry_waits_on_running_run_instead_of_triggering(self):
         context, store, ti = self._context(
             self.STORED_RUN_ID, states=[DagRunState.RUNNING, DagRunState.RUNNING, DagRunState.SUCCESS]
