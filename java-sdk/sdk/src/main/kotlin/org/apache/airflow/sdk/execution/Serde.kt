@@ -154,6 +154,10 @@ private fun serializeTask(
   // resolves per instance for a runtime outside Python, as `@task.stub` does on
   // the Python side. `get_arg_bindings` reads nothing without it.
   data["is_stub"] = true
+  // Airflow reads _needs_expansion as a strict bool when it builds a loop's context
+  // from the loop's terminal task, so a task that leaves it out fails every task of
+  // the loop as it starts. A Java task cannot be mapped yet.
+  data["_needs_expansion"] = false
   // Lets NotPreviouslySkippedDep re-skip a cleared downstream, as Python's SkipMixin does.
   if (def.decider != null) data["_can_skip_downstream"] = true
   // The worker picks a runtime by queue, so a trigger task takes the Dag's queue too.

@@ -80,6 +80,9 @@ internal class LazyXComSequence<E>(
     return ArgValues.decode(item.root, elementType) as E?
   }
 
+  /** The same values, each decoded into [type] as it is read. */
+  fun <F> withElementType(type: Type): LazyXComSequence<F> = LazyXComSequence(transport, dagId, runId, taskId, key, previousIteration, type)
+
   /** What a pushed sequence is stored as. */
   @JsonValue
   fun values(): List<Any?> = transport.getXComSequenceSlice(dagId, runId, taskId, key, previousIteration)

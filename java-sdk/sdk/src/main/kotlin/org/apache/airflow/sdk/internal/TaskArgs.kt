@@ -30,8 +30,6 @@ import org.apache.airflow.sdk.execution.ArgBinding
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Type
 
-private const val XCOM_RETURN_KEY = "return_value"
-
 private fun Type.rawClass(): Class<*>? =
   when (this) {
     is Class<*> -> this
@@ -200,7 +198,7 @@ class TaskArgs private constructor(
       context.ti.dagId,
       context.ti.runId,
       taskId,
-      XCOM_RETURN_KEY,
+      Client.XCOM_RETURN_KEY,
       previousIteration = false,
       elementType = element,
     )

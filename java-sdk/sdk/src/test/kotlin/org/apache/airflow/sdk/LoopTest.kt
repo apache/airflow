@@ -159,6 +159,15 @@ class LoopTest {
   }
 
   @Test
+  fun `every task of a loop says it does not expand, which Airflow reads off the terminal task`() {
+    val (dag, _) = refineDag()
+    val data = serialized(dag)
+    for (taskId in listOf("refine.improve", "refine.evaluate", "refine.accurate_enough", "cleanup")) {
+      Assertions.assertEquals(false, task(data, taskId)["_needs_expansion"], taskId)
+    }
+  }
+
+  @Test
   fun `a loop without until counts with a gate named as Python names it`() {
     val dag = DagDef("poll_dag")
     val poll = dag.loop("poll", 3)
@@ -361,6 +370,14 @@ class LoopTest {
     Assertions.assertInstanceOf(XComSequence::class.java, previous)
     Assertions.assertEquals(2, (previous as XComSequence<*>).length())
     Assertions.assertEquals(listOf("count refine_dag/run1/refine.evaluate/return_value previous=true"), transport.requests)
+  }
+
+  @Test
+  fun `a declared Loop of XComSequence of T decodes each element of a mapped terminal's result`() {
+    val transport = LoopTransport(sequence = listOf(mapOf("estimate" to 1.25)))
+    val context = loopOf(details(loopAt(2, mapped = true)), transport)
+    val loop = Loops.of(context, object : TypeRef<XComSequence<LoopMetrics>>() {})
+    Assertions.assertEquals(1.25, loop.previous!!.get(0)!!.estimate)
   }
 
   @Test

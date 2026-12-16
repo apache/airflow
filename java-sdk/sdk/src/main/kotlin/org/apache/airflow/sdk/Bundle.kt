@@ -67,8 +67,8 @@ class Bundle(
    * @throws IllegalArgumentException if another Dag shares its ID, task
    *    handlers are already registered against it, a task depends on an
    *    upstream not registered in the same Dag, a task that decides which task
-   *    runs is not declared with `If` or `Switch`, or the dependencies contain
-   *    a cycle.
+   *    runs is not declared with `If` or `Switch`, a task loop is one Airflow
+   *    cannot run (see [LoopRef]), or the dependencies contain a cycle.
    * @throws IllegalStateException if [Server.serve] has already been called.
    */
   fun register(dag: DagDef): Bundle {

@@ -24,6 +24,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.airflow.sdk.execution.comm.LoopContext
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.internal.ArgValues
+import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Type
 
 /**
@@ -67,11 +68,21 @@ class Loop<T> internal constructor(
   override fun toString(): String = "Loop(index=$index, maxIterations=$maxIterations)"
 
   private companion object {
+    /**
+     * A mapped terminal's result is a sequence, read as it is used, so a declared
+     * `XComSequence<E>` decodes each element into `E` as it is read.
+     */
     @Suppress("UNCHECKED_CAST")
     fun <R> decode(
       value: Any?,
       type: Type,
-    ): R? = if (value is XComSequence<*>) value as R else ArgValues.decode(value, type) as R?
+    ): R? =
+      when {
+        value is LazyXComSequence<*> && type is ParameterizedType && type.rawType == XComSequence::class.java ->
+          value.withElementType<Any?>(type.actualTypeArguments.single()) as R
+        value is XComSequence<*> -> value as R
+        else -> ArgValues.decode(value, type) as R?
+      }
   }
 }
 
