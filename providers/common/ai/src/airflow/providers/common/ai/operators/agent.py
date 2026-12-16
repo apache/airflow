@@ -23,7 +23,7 @@ import hashlib
 import json
 import sys
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -1400,7 +1400,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         """Toolsets passed via ``toolsets=``, ``agent_params["toolsets"]`` and concrete ``Toolset`` capabilities."""
         candidates = [
             toolset
-            for toolset in (*(self.toolsets or []), *(self.agent_params.get("toolsets") or []))
+            for toolset in (*(self.toolsets or []), *(self._agent_params_mapping.get("toolsets") or []))
             if isinstance(toolset, AbstractToolset)
         ]
         for capability in self._declared_capabilities:
@@ -1416,7 +1416,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         ``toolsets=`` is empty, because ``_build_agent`` ignores it otherwise. It also holds the file
         toolset of a top-level ``AgentSkills``, which pydantic-ai registers with the other toolsets.
         """
-        candidates = list(self.toolsets or self.agent_params.get("toolsets") or [])
+        candidates = list(self.toolsets or self._agent_params_mapping.get("toolsets") or [])
         for capability in self._declared_capabilities:
             if (toolset := _resolve_capability_toolset(capability)) is not None:
                 candidates.append(toolset)
@@ -1427,7 +1427,17 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     @property
     def _declared_capabilities(self) -> list[AgentCapability[Any]]:
         """Capabilities passed via ``capabilities=`` and ``agent_params["capabilities"]``."""
-        return [*(self.capabilities or ()), *(self.agent_params.get("capabilities") or ())]
+        return [*(self.capabilities or ()), *(self._agent_params_mapping.get("capabilities") or ())]
+
+    @property
+    def _agent_params_mapping(self) -> Mapping[str, Any]:
+        """
+        ``agent_params`` when it is a mapping, else empty.
+
+        ``agent_params`` is a template field, so until the task is rendered it can be a string
+        or an ``XComArg``. Nothing in it can be inspected before then.
+        """
+        return self.agent_params if isinstance(self.agent_params, Mapping) else {}
 
     def _toolset_ids(self) -> list[str]:
         """Ids of every leaf toolset, which for SQL and MCP toolsets name the connection."""

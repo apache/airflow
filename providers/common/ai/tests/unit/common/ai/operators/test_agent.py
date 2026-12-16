@@ -741,6 +741,17 @@ class TestAgentOperatorToolsetTemplating:
 
         AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[NeedsWorkerKey()])
 
+    @pytest.mark.parametrize("durable", [False, True], ids=["default", "durable"])
+    @pytest.mark.parametrize("kind", ["template-string", "xcom-arg"])
+    def test_agent_params_that_is_not_a_mapping_does_not_fail_the_dag_load(self, kind, durable):
+        if kind == "template-string":
+            agent_params = "{{ ti.xcom_pull('build_params') }}"
+        else:
+            with DAG(dag_id="up", schedule=None):
+                agent_params = AgentOperator(task_id="up", prompt="p", llm_conn_id="llm").output
+
+        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", agent_params=agent_params, durable=durable)
+
     def test_literal_static_sandbox_inside_a_wrapper_capability_is_accepted(self):
         toolset = SandboxToolset(
             _NoopBackend(), spec=SandboxSpec(env={"PORT": "8080", "EMPTY": ""}, block_network=False)
