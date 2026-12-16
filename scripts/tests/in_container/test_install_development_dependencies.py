@@ -17,7 +17,11 @@
 from __future__ import annotations
 
 import pytest
-from install_development_dependencies import get_providers_devel_dependencies
+from install_development_dependencies import (
+    AIRFLOW_ROOT_PATH,
+    get_devel_common_dependencies,
+    get_providers_devel_dependencies,
+)
 
 PROVIDERS_DEPENDENCIES = {
     "common.ai": {"devel-deps": ["langchain>=1.0.0"], "excluded-python-versions": ["3.15"]},
@@ -59,3 +63,28 @@ PROVIDERS_DEPENDENCIES = {
 )
 def test_get_providers_devel_dependencies_skips_excluded_providers(python_version, expected):
     assert get_providers_devel_dependencies(PROVIDERS_DEPENDENCIES, python_version) == expected
+
+
+DEVEL_COMMON_PYPROJECT = """
+[project]
+name = "apache-airflow-devel-common"
+dependencies = [
+    "black>=26.1.0",
+    # a comment
+    "apache-airflow-devel-common[basic]",
+    "apache-airflow-shared-module-loading",
+    "apache-airflow-shared-secrets-masker",
+]
+
+[project.optional-dependencies]
+"coverage" = [
+    "coverage>=7.4.0",
+]
+"""
+
+
+def test_get_devel_common_dependencies_leaves_out_shared_distributions():
+    assert get_devel_common_dependencies(DEVEL_COMMON_PYPROJECT) == [
+        "black>=26.1.0",
+        f"{AIRFLOW_ROOT_PATH}/devel-common[basic]",
+    ]

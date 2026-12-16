@@ -57,6 +57,36 @@ def get_providers_devel_dependencies(
     return devel_dependencies
 
 
+def get_devel_common_dependencies(pyproject_toml: str) -> list[str]:
+    development_dependencies: list[str] = []
+    in_devel_common_dependencies = False
+    for line in pyproject_toml.splitlines():
+        stripped_line = line.strip()
+        if stripped_line.startswith("dependencies = ["):
+            in_devel_common_dependencies = True
+            continue
+        if in_devel_common_dependencies and stripped_line.startswith("]"):
+            break
+        if in_devel_common_dependencies:
+            if not stripped_line.startswith("#"):
+                dependency = stripped_line.strip('",')
+                requirement = Requirement(dependency)
+                marker = requirement.marker
+                if marker and not marker.evaluate():
+                    continue
+                dep = dependency.split(";")[0]
+                if dep.startswith("apache-airflow-shared-"):
+                    # Installed from shared/<name> by path below. As a bare name, uv keeps the
+                    # CI image's editable install, which the Compat and Lowest Deps jobs then
+                    # uninstall together with the other editable packages.
+                    continue
+                if dep.startswith("apache-airflow-devel-common"):
+                    local_dep = dep[len("apache-airflow-") :]
+                    dep = f"{AIRFLOW_ROOT_PATH}/{local_dep}"
+                development_dependencies.append(dep)
+    return development_dependencies
+
+
 @click.command()
 @click.option(
     "--constraint",
@@ -73,28 +103,9 @@ def get_providers_devel_dependencies(
     help="Running in GitHub Actions",
 )
 def install_development_dependencies(constraint: str, github_actions: bool):
-    pyproject_toml_of_devel_commons = (AIRFLOW_ROOT_PATH / "devel-common" / "pyproject.toml").read_text()
-    development_dependencies: list[str] = []
-    in_devel_common_dependencies = False
-    for line in pyproject_toml_of_devel_commons.splitlines():
-        stripped_line = line.strip()
-        if stripped_line.startswith("dependencies = ["):
-            in_devel_common_dependencies = True
-            continue
-        if in_devel_common_dependencies and stripped_line.startswith("]"):
-            break
-        if in_devel_common_dependencies:
-            if not stripped_line.startswith("#"):
-                dependency = stripped_line.strip('",')
-                requirement = Requirement(dependency)
-                marker = requirement.marker
-                if marker and not marker.evaluate():
-                    continue
-                dep = dependency.split(";")[0]
-                if dep.startswith("apache-airflow-devel-common"):
-                    local_dep = dep[len("apache-airflow-") :]
-                    dep = f"{AIRFLOW_ROOT_PATH}/{local_dep}"
-                development_dependencies.append(dep)
+    development_dependencies = get_devel_common_dependencies(
+        (AIRFLOW_ROOT_PATH / "devel-common" / "pyproject.toml").read_text()
+    )
     providers_dependencies = json.loads(
         (AIRFLOW_ROOT_PATH / "generated" / "provider_dependencies.json").read_text()
     )
