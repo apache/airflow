@@ -114,7 +114,9 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
   {
     accessorKey: "watchers",
     cell: ({ row: { original } }: AssetRow) =>
-      original.watchers.length ? <WatchersPopover watchers={original.watchers} /> : undefined,
+      original.watchers.length ? (
+        <WatchersPopover assetId={original.id} watchers={original.watchers} />
+      ) : undefined,
     enableSorting: false,
     header: () => translate("watchers"),
   },

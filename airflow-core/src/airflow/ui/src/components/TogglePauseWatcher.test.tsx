@@ -24,7 +24,9 @@ import { BaseWrapper } from "src/utils/Wrapper";
 
 import { TogglePauseWatcher } from "./TogglePauseWatcher";
 
-const mocks = vi.hoisted(() => ({ isPending: false, mutate: vi.fn() }));
+const mocks = vi.hoisted(() => ({ isPending: false, mutate: vi.fn(), requireConfirmation: false }));
+
+vi.mock("src/queries/useConfig", () => ({ useConfig: () => mocks.requireConfirmation }));
 
 vi.mock("src/queries/useTogglePauseWatcher", () => ({
   useTogglePauseWatcher: () => ({ isPending: mocks.isPending, mutate: mocks.mutate }),
@@ -34,6 +36,7 @@ afterEach(() => {
   cleanup();
   mocks.isPending = false;
   mocks.mutate.mockReset();
+  mocks.requireConfirmation = false;
 });
 
 describe("TogglePauseWatcher", () => {
@@ -68,6 +71,29 @@ describe("TogglePauseWatcher", () => {
       expect(mocks.mutate).toHaveBeenCalledWith({
         assetId: 1,
         requestBody: { is_paused: false },
+        triggerId: 42,
+      }),
+    );
+  });
+
+  it("asks to confirm first when an admin requires confirming Dag changes", async () => {
+    mocks.requireConfirmation = true;
+    render(<TogglePauseWatcher assetId={1} isPaused={false} triggerId={42} watcherName="my_watcher" />, {
+      wrapper: BaseWrapper,
+    });
+
+    fireEvent.click(screen.getByTestId("toggle-pause-watcher"));
+
+    const confirm = await screen.findByTestId("confirmation-confirm-button");
+
+    expect(mocks.mutate).not.toHaveBeenCalled();
+
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(mocks.mutate).toHaveBeenCalledWith({
+        assetId: 1,
+        requestBody: { is_paused: true },
         triggerId: 42,
       }),
     );
