@@ -195,6 +195,9 @@ holds the Go output for the same Dags, so that the Airflow core tests check that
 
 ## Calling a release vote
 
+SDK releases ship together with Airflow core, from its release branch: see
+[Release cycle](../dev/README_RELEASE_LANGUAGE_SDKS.md#release-cycle).
+
 Every release needs a `[VOTE]` on `dev@airflow.apache.org`. The vote is on the
 signed source package in `dist/dev`. Go has no binary artifacts: the module is
 fetched straight from the git tag, so the release candidate is installable for
