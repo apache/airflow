@@ -34,8 +34,8 @@ import { runInTaskScope, type TaskContext } from "../../src/sdk/task.js";
 
 function gatedDag(dagId = "d", holds: boolean | unknown = true) {
   const dag = new Dag(dagId);
-  const ifReady = dag.task("load_if_ready", async () => undefined)();
-  const fallback = dag.task("load_fallback", async () => undefined)();
+  const ifReady = dag.task("load_if_ready", async () => undefined);
+  const fallback = dag.task("load_fallback", async () => undefined);
   const gated = dag.if(async () => holds as boolean, undefined, { taskId: "has_rows" });
   return { dag, ifReady, fallback, gated };
 }
@@ -90,8 +90,8 @@ describe("dag.if", () => {
 
   it("keeps the condition's own arguments and its return value", async () => {
     const dag = new Dag("d");
-    const loaded = dag.task("load", async () => undefined)();
-    const extracted = dag.task("extract", async () => 3)();
+    const loaded = dag.task("load", async () => undefined);
+    const extracted = dag.task("extract", async () => 3);
     dag
       .if(
         async ({ rows }: { rows: number }) => rows > 0,
@@ -107,8 +107,8 @@ describe("dag.if", () => {
 
   it("takes its inputs without a task id", () => {
     const dag = new Dag("d");
-    const loaded = dag.task("load", async () => undefined)();
-    const extracted = dag.task("extract", async () => 3)();
+    const loaded = dag.task("load", async () => undefined);
+    const extracted = dag.task("extract", async () => 3);
     async function hasRows({ rows }: { rows: number }): Promise<boolean> {
       return rows > 0;
     }
@@ -129,7 +129,7 @@ describe("dag.if", () => {
 
   it("takes the condition's id from the handler's name", () => {
     const dag = new Dag("d");
-    const loaded = dag.task("load", async () => undefined)();
+    const loaded = dag.task("load", async () => undefined);
     async function hasRows(): Promise<boolean> {
       return true;
     }
@@ -199,7 +199,7 @@ describe("dag.if", () => {
 
   it("carries edges of its own, like any task", () => {
     const { dag, ifReady, gated } = gatedDag();
-    const extracted = dag.task("extract", async () => undefined)();
+    const extracted = dag.task("extract", async () => undefined);
     gated.then(ifReady);
 
     gated.after(extracted);
@@ -212,7 +212,7 @@ describe("dag.if", () => {
 
   it("stands at the other end of an edge, as Go's .After(gate) does", () => {
     const { dag, ifReady, gated } = gatedDag();
-    const notified = dag.task("notify", async () => undefined)();
+    const notified = dag.task("notify", async () => undefined);
     gated.then(ifReady);
 
     notified.after(gated);
@@ -222,8 +222,8 @@ describe("dag.if", () => {
 
   it("declares a condition in a task group, under the group's prefix", async () => {
     const dag = new Dag("d");
-    const ifReady = dag.task("load_if_ready", async () => undefined)();
-    const fallback = dag.task("load_fallback", async () => undefined)();
+    const ifReady = dag.task("load_if_ready", async () => undefined);
+    const fallback = dag.task("load_fallback", async () => undefined);
     const gate = dag.taskGroup("checks").if(async () => true, undefined, { taskId: "has_rows" });
     gate.then(ifReady).else(fallback);
 

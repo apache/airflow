@@ -139,7 +139,7 @@ const taskInstanceColumns = ({
     ),
     header: translate("subject"),
   },
-  ...(Boolean(dagId)
+  ...(dagId
     ? []
     : [
         {
@@ -168,7 +168,7 @@ const taskInstanceColumns = ({
             ]
           : []),
       ]),
-  ...(Boolean(runId)
+  ...(runId
     ? []
     : [
         {
@@ -184,7 +184,7 @@ const taskInstanceColumns = ({
           header: translate("common:dagRunId"),
         },
       ]),
-  ...(Boolean(runId)
+  ...(runId
     ? []
     : [
         {
@@ -193,7 +193,7 @@ const taskInstanceColumns = ({
           header: translate("common:dagRun.runAfter"),
         },
       ]),
-  ...(Boolean(taskId)
+  ...(taskId
     ? []
     : [
         {

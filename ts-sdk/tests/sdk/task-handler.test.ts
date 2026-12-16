@@ -66,7 +66,7 @@ describe("TaskHandler", () => {
 describe("a bundle of task handlers", () => {
   it("registers Dags and task handlers in one call", () => {
     const nativeDag = new Dag("native_etl");
-    nativeDag.task("extract", async () => undefined)();
+    nativeDag.task("extract", async () => undefined);
     const transform = async () => "transformed";
 
     const bundle = new Bundle();
@@ -96,7 +96,7 @@ describe("a bundle of task handlers", () => {
 
   it("lists every Dag it provides for, the ones declared in TypeScript first", () => {
     const nativeDag = new Dag("native_etl");
-    nativeDag.task("extract", async () => undefined)();
+    nativeDag.task("extract", async () => undefined);
 
     const bundle = new Bundle(
       new TaskHandler("py_etl", "transform", async () => undefined),
@@ -181,7 +181,7 @@ describe("a bundle of task handlers", () => {
     // too: writing the Dag entry would otherwise replace the handler map and
     // drop the handler, leaving its task with no body at run time.
     const dag = new Dag("py_etl");
-    dag.task("extract", async () => undefined)();
+    dag.task("extract", async () => undefined);
     expect(
       () => new Bundle(new TaskHandler("py_etl", "legacy", async () => undefined), dag),
     ).toThrowError(/already has registered task handlers/);
@@ -190,7 +190,7 @@ describe("a bundle of task handlers", () => {
   it("registers neither kind when a mixed call throws", () => {
     const bundle = new Bundle();
     const dag = new Dag("py_etl");
-    dag.task("extract", async () => undefined)();
+    dag.task("extract", async () => undefined);
     expect(() =>
       bundle.register(new TaskHandler("py_etl", "legacy", async () => undefined), dag),
     ).toThrowError(/already has registered task handlers/);

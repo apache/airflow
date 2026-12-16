@@ -74,7 +74,8 @@ Airflow supports two mutually exclusive signing modes:
 **Symmetric (shared secret)**
    Uses a pre-shared secret key (``[api_auth] jwt_secret``) with the **HS512** algorithm.
    All components that generate or validate tokens must share the same secret. If no secret
-   is configured, Airflow auto-generates a random 16-byte key at startup — but this key is
+   is configured, Airflow auto-generates a random 64-character key (48 random bytes,
+   base64-encoded) at startup — but this key is
    ephemeral and different across processes, which will cause authentication failures in
    multi-component deployments. Deployment Managers must explicitly configure this value.
 

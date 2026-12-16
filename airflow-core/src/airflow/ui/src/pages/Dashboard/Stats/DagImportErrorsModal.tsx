@@ -44,6 +44,7 @@ import { createErrorToaster } from "src/utils";
 
 type ImportDAGErrorModalProps = {
   readonly bundleName?: string;
+  readonly folder?: string;
   readonly onClose: () => void;
   readonly open: boolean;
 };
@@ -86,7 +87,7 @@ const ReparseButton = ({
   );
 };
 
-export const DagImportErrorsModal = ({ bundleName, onClose, open }: ImportDAGErrorModalProps) => {
+export const DagImportErrorsModal = ({ bundleName, folder, onClose, open }: ImportDAGErrorModalProps) => {
   const [page, setPage] = useState(1);
   const [searchQuery, setSearchQuery] = useState("");
   const [pollAfterReparse, setPollAfterReparse] = useState(false);
@@ -96,6 +97,7 @@ export const DagImportErrorsModal = ({ bundleName, onClose, open }: ImportDAGErr
   const { data } = useImportErrorServiceGetImportErrors(
     {
       bundleName,
+      filenameFolder: folder,
       filenamePattern: searchQuery || undefined,
       limit: PAGE_LIMIT,
       offset: PAGE_LIMIT * (page - 1),

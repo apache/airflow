@@ -510,6 +510,133 @@ def test_outside_caller_cannot_read_a_single_value_of_a_loop_task(client, outsid
     assert client.get(get_loop_url(dr, "body.step")).status_code == 400
 
 
+@pytest.mark.parametrize("iteration", [1, 2, 3])
+def test_outside_caller_reads_one_pass_of_a_loop_task_it_names(client, outside_loop_run, iteration):
+    """
+    A value pointing at other XComs of its producer (an iterated task's result) names the producer's
+    region and pass, so its reads resolve there whoever makes them, a caller outside the loop included.
+    """
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": iteration}
+    )
+
+    assert response.status_code == 200, response.json()
+    assert response.json() == {"key": "key", "value": f"step-{iteration}"}
+
+
+@pytest.mark.parametrize(
+    "region_index",
+    [
+        pytest.param(0, id="before-the-first-pass"),
+        pytest.param(4, id="after-the-last-pass"),
+        pytest.param(-1, id="negative"),
+    ],
+)
+def test_a_pass_the_loop_did_not_run_is_not_found(client, outside_loop_run, region_index):
+    """A pass outside the ones the loop ran is not found, rather than answered from another pass."""
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": region_index}
+    )
+
+    assert response.status_code == 404, response.json()
+    assert response.json()["detail"]["reason"] == "not_found"
+
+
+def test_a_pass_that_is_not_an_integer_is_refused(client, outside_loop_run):
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": "first"}
+    )
+
+    assert response.status_code == 422
+
+
+def test_loop_task_inside_the_loop_reads_another_pass_it_names(client, outside_loop_run):
+    dr, _, root, steps, authenticate_as = outside_loop_run
+    authenticate_as(steps[3])
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": 1}
+    )
+
+    assert response.status_code == 200, response.json()
+    assert response.json() == {"key": "key", "value": "step-1"}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({"include_prior_dates": True}, id="prior-dates"),
+        pytest.param({"previous_iteration": True}, id="previous-iteration"),
+    ],
+)
+def test_a_named_pass_cannot_be_combined_with_a_relative_scope(client, outside_loop_run, params):
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": 1, **params}
+    )
+
+    assert response.status_code == 400
+
+
+@pytest.fixture
+def plain_task_xcom_url(create_task_instance, session):
+    """The URL of an XCom pushed by a task outside any region."""
+    ti = create_task_instance()
+    session.add(XComModelV2(key="xcom_1", value="top-level", task_instance_id=ti.id))
+    session.commit()
+    return f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/xcom_1"
+
+
+@pytest.mark.parametrize(
+    ("params", "status_code"),
+    [
+        pytest.param({"region_id": str(uuid4()), "region_index": 1}, 404, id="unknown-region"),
+        pytest.param({"region_id": str(uuid4())}, 400, id="region-without-a-pass"),
+        pytest.param({"region_index": 1}, 400, id="pass-without-a-region"),
+    ],
+)
+def test_a_named_region_is_checked_for_a_task_without_regions(
+    client, plain_task_xcom_url, params, status_code
+):
+    """An explicit region is refused or not found for a plain task, rather than answered with its top-level value."""
+    response = client.get(plain_task_xcom_url, params=params)
+
+    assert response.status_code == status_code, response.json()
+
+
+def test_a_task_without_regions_is_read_in_its_own_region(client, plain_task_xcom_url):
+    response = client.get(plain_task_xcom_url, params={"region_id": str(SENTINEL_REGION_ID)})
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["value"] == "top-level"
+
+
+def test_a_region_without_its_pass_is_refused_for_a_loop_task(client, outside_loop_run):
+    """A region alone names every pass: a read of one value would answer with an arbitrary one."""
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(get_loop_url(dr, "body.step"), params={"region_id": str(root.id)})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "An explicit producer region_id requires its region_index"
+
+
+def test_a_region_with_prior_dates_is_refused_for_a_task_without_regions(client, plain_task_xcom_url):
+    response = client.get(
+        plain_task_xcom_url, params={"region_id": str(SENTINEL_REGION_ID), "include_prior_dates": True}
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "An explicit producer region cannot be combined with prior dates"
+
+
 def test_outside_caller_cannot_read_the_previous_iteration_of_a_loop_task(client, outside_loop_run):
     dr = outside_loop_run[0]
 
@@ -1514,6 +1641,18 @@ class TestXComsGetOmittedMapIndex:
     )
     def test_every_instance_is_redirected_to_the_slice(self, client, task_id, params):
         self.assert_redirected_to_slice(self.get(client, task_id, **params))
+
+    @pytest.mark.parametrize(
+        "region",
+        [{"region_id": str(uuid4()), "region_index": 0}, {"region_index": 0}],
+        ids=["region-and-pass", "pass-alone"],
+    )
+    def test_every_instance_of_a_mapped_task_cannot_be_read_for_a_region(self, client, region):
+        """The slice takes no region: redirected there, the read would be answered from another pass."""
+        response = self.get(client, "mapped", **region)
+
+        assert response.status_code == 400
+        assert "cannot be combined with a read of every instance" in response.json()["detail"]
 
     @pytest.mark.parametrize(
         ("sent_key", "expected"),

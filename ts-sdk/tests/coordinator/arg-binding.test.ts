@@ -82,10 +82,10 @@ describe("a native task's bound arguments", () => {
   it("reach a named handler as the object it destructures", async () => {
     const dag = new Dag("d");
     const seen: unknown[] = [];
-    const store = dag.task("store", async ({ rows }: { rows: number }) => {
+    const store = async ({ rows }: { rows: number }) => {
       seen.push(rows);
-    });
-    store({ rows: 1 });
+    };
+    dag.task("store", store, { rows: 1 });
     const handler = new Bundle(dag).getTaskHandler("d", "store")!;
 
     const { args } = await bind([literal("rows", 7)]);
@@ -320,7 +320,7 @@ describe("resolveArgs", () => {
     // An unbound argument reaches the handler as `undefined` and corrupts its
     // output rather than stopping it.
     await expect(bind([xcom("totals", "make_totals")])).rejects.toThrowError(
-      /Task argument "totals" takes the output of upstream task "make_totals", which pushed no return_value XCom/,
+      /Task argument "totals" takes the output of upstream task "make_totals", which pushed no return_value XCom; a task that returns nothing or sets doXcomPush to false pushes none/,
     );
   });
 
