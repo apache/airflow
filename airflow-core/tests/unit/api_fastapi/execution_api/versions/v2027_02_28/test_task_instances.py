@@ -52,6 +52,25 @@ def test_execution_timeout_schema_by_version(client, version):
     assert ("execution_timeout" in context) == (version == "2027-02-28")
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "TISuccessStatePayload",
+        "TIDeferredStatePayload",
+        "TIRescheduleStatePayload",
+        "TIAwaitingInputStatePayload",
+        "TIRetryStatePayload",
+    ],
+)
+@pytest.mark.parametrize("version", ["2026-12-01", "2027-02-28"])
+def test_state_update_process_identity_schema_by_version(client, version, payload):
+    response = client.get(f"/execution/openapi.json?version={version}")
+    assert response.status_code == 200
+    properties = response.json()["components"]["schemas"][payload]["properties"]
+    has_identity = version == "2027-02-28"
+    assert ("hostname" in properties, "pid" in properties) == (has_identity, has_identity)
+
+
 class TestExecutionTimeoutBackwardCompat:
     def setup_method(self):
         clear_db_runs()

@@ -502,6 +502,8 @@ def ti_update_state(
             raise HTTPException(status_code=409, detail={"reason": "invalid_state"})
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+    # Read before a rejected loop gate replaces the payload with one that has no identity.
+    sender = (ti_patch_payload.hostname, ti_patch_payload.pid)
     loop_group = None
     loop_gate = None
     if isinstance(ti_patch_payload, (TISuccessStatePayload, TITerminalStatePayload)):
@@ -553,6 +555,7 @@ def ti_update_state(
             TI.region_index,
             TI.region_id,
             TI.hostname,
+            TI.pid,
             DR.logical_date,
             DagModel.owners,
             TI.working_set,
@@ -565,7 +568,7 @@ def ti_update_state(
         .with_for_update(of=TI)
         .execution_options(include_all_attempts=True)
     )
-    # A 13-column select exceeds SQLAlchemy's typed ``select()`` overloads, so the row is untyped.
+    # A 14-column select exceeds SQLAlchemy's typed ``select()`` overloads, so the row is untyped.
     previous_state: str | None
     try_number: int
     max_tries: int
@@ -575,6 +578,7 @@ def ti_update_state(
     region_index: int
     region_id: UUID
     hostname: str | None
+    pid: int | None
     logical_date: datetime | None
     owners: str | None
     working_set: bool | None
@@ -590,6 +594,7 @@ def ti_update_state(
             region_index,
             region_id,
             hostname,
+            pid,
             logical_date,
             owners,
             working_set,
@@ -631,6 +636,25 @@ def ti_update_state(
                 "reason": "invalid_state",
                 "message": "TI was not in the running state so it cannot be updated",
                 "previous_state": previous_state,
+            },
+        )
+
+    # Task SDKs before AddProcessIdentityToStateUpdates send no identity, and are trusted as before.
+    if sender != (None, None) and sender != (hostname, pid):
+        log.warning(
+            "Rejecting state update from a process that no longer runs the task instance",
+            requested_hostname=ti_patch_payload.hostname,
+            requested_pid=ti_patch_payload.pid,
+            current_hostname=hostname,
+            current_pid=pid,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "reason": "running_elsewhere",
+                "message": "TI is already running elsewhere",
+                "current_hostname": hostname,
+                "current_pid": pid,
             },
         )
 
@@ -679,6 +703,8 @@ def ti_update_state(
             "retry_reason",
             "loop_decision",
             "external_clear_target",
+            "hostname",
+            "pid",
         },
         exclude_unset=True,
     )
@@ -1055,7 +1081,9 @@ def _create_ti_state_update_query_and_update_state(
                     payload=ti_patch_payload,
                     mysql_timestamp_max=_MYSQL_TIMESTAMP_MAX,
                 )
-                data = ti_patch_payload.model_dump(exclude={"reschedule_date"}, exclude_unset=True)
+                data = ti_patch_payload.model_dump(
+                    exclude={"reschedule_date", "hostname", "pid"}, exclude_unset=True
+                )
                 query = update(TI).where(TI.id == task_instance_id).values(data)
                 if session.bind is not None:
                     query = TI.duration_expression_update(timezone.utcnow(), query, session.bind)

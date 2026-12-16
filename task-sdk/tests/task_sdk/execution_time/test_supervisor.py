@@ -389,6 +389,7 @@ class TestSuperviseTaskLaunchError:
             when=mock.ANY,
             rendered_map_index=None,
             retry_reason="no jar for 'extract'",
+            pid=os.getpid(),
         )
         client.task_instances.retry.assert_not_called()
 
@@ -401,7 +402,11 @@ class TestSuperviseTaskLaunchError:
 
         assert exit_code == 1
         client.task_instances.retry.assert_called_once_with(
-            ti.id, end_date=mock.ANY, rendered_map_index=None, retry_reason="no jar for 'extract'"
+            ti.id,
+            end_date=mock.ANY,
+            rendered_map_index=None,
+            retry_reason="no jar for 'extract'",
+            pid=os.getpid(),
         )
         client.task_instances.finish.assert_not_called()
 
@@ -419,6 +424,7 @@ class TestSuperviseTaskLaunchError:
             when=mock.ANY,
             rendered_map_index=None,
             retry_reason="wrong coordinator",
+            pid=os.getpid(),
         )
         client.task_instances.retry.assert_not_called()
 
@@ -1149,6 +1155,7 @@ class TestWatchedSubprocess:
                 trigger_timeout=None,
                 next_kwargs={},
             ),
+            pid=mock_client.task_instances.start.call_args.args[1],
         )
 
         # We are asserting the log messages here to ensure the task ran successfully
@@ -2598,6 +2605,7 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="task_instances.defer",
             args=(TI_ID, DeferTask(next_method="execute_callback", classpath="my-classpath")),
+            kwargs={"pid": 12345},
         ),
     ),
     RequestTestCase(
@@ -2606,6 +2614,7 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="task_instances.await_input",
             args=(TI_ID, AwaitInputTask(next_method="execute_complete")),
+            kwargs={"pid": 12345},
         ),
     ),
     RequestTestCase(
@@ -2623,6 +2632,7 @@ REQUEST_TEST_CASES = [
                     end_date=timezone.parse("2024-10-31T12:00:00Z"),
                 ),
             ),
+            kwargs={"pid": 12345},
         ),
     ),
     RequestTestCase(
@@ -2873,6 +2883,7 @@ REQUEST_TEST_CASES = [
                     logical_date=timezone.parse("2024-10-31T00:00:00Z"),
                     recursion_depth=2,
                 ),
+                "pid": 12345,
             },
         ),
         test_id="succeed_task",
@@ -4371,6 +4382,7 @@ class TestHandleRequest:
             rendered_map_index="retrying",
             retry_delay_seconds=37,
             retry_reason="rate limited",
+            pid=12345,
         )
         process.client.task_instances.finish.assert_not_called()
 
@@ -5198,6 +5210,7 @@ class TestHandleRequest:
             state=TaskInstanceState.FAILED,
             when=mocker.ANY,
             rendered_map_index=None,
+            pid=watched_subprocess.pid,
             **{"retry_reason": None, "loop_decision": None, **extra},
         )
 
@@ -5404,6 +5417,7 @@ class TestInProcessTestSupervisor:
             rendered_map_index=None,
             retry_delay_seconds=None,
             retry_reason=None,
+            pid=os.getpid(),
         )
         client.task_instances.finish.assert_not_called()
 
@@ -5438,6 +5452,7 @@ class TestInProcessTestSupervisor:
             rendered_map_index=None,
             retry_delay_seconds=None,
             retry_reason=None,
+            pid=os.getpid(),
         )
         client.task_instances.finish.assert_not_called()
 

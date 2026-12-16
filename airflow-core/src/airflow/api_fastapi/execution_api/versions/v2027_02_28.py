@@ -28,7 +28,14 @@ from cadwyn import (
     schema,
 )
 
-from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext, TISuccessStatePayload
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+    TIAwaitingInputStatePayload,
+    TIDeferredStatePayload,
+    TIRescheduleStatePayload,
+    TIRetryStatePayload,
+    TIRunContext,
+    TISuccessStatePayload,
+)
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
 from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
 
@@ -148,4 +155,27 @@ class AddRegionToXComFilterParams(VersionChange):
     instructions_to_migrate_to_previous_version = (
         schema(GetXcomFilterParams).field("region_id").didnt_exist,
         schema(GetXcomFilterParams).field("region_index").didnt_exist,
+    )
+
+
+class AddProcessIdentityToStateUpdates(VersionChange):
+    """
+    Add ``hostname`` and ``pid`` to every task state update.
+
+    A state update whose process no longer runs the task instance, such as one from the
+    supervisor of the run before a deferral, is rejected with 409.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = tuple(
+        schema(payload).field(field).didnt_exist
+        for payload in (
+            TISuccessStatePayload,
+            TIDeferredStatePayload,
+            TIRescheduleStatePayload,
+            TIAwaitingInputStatePayload,
+            TIRetryStatePayload,
+        )
+        for field in ("hostname", "pid")
     )

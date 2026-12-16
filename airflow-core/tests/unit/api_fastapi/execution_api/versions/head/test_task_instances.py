@@ -2941,6 +2941,39 @@ class TestTIUpdateState:
         assert gate.state == State.FAILED
         assert [ti.region_index for ti in gate.dag_run.get_task_instances(session=session)] == [1, 1]
 
+    def test_loop_gate_missing_from_its_pinned_version_rejects_process_that_no_longer_runs_it(
+        self, client, session, running_loop_gate, dag_maker
+    ):
+        gate = running_loop_gate
+
+        def renamed_gate(loop):
+            return True
+
+        @task_group
+        def body():
+            PythonOperator(task_id="terminal", python_callable=list)
+
+        with dag_maker(serialized=True, session=session):
+            create_loop(body, max_iterations=3, until=renamed_gate)
+        gate.dag_version_id = DagVersion.get_latest_version(gate.dag_id, session=session).id
+        gate.hostname, gate.pid = "resumed-worker", 1789
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{gate.id}/state",
+            json={
+                "state": "success",
+                "end_date": DEFAULT_END_DATE.isoformat(),
+                "hostname": "first-worker",
+                "pid": 1054,
+            },
+        )
+
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"]["reason"] == "running_elsewhere"
+        session.expire_all()
+        assert gate.state == State.RUNNING
+
     def test_loop_gate_state_update_error_rolls_back_next_pass(
         self, client, session, running_loop_gate, mocker
     ):
@@ -3468,6 +3501,103 @@ class TestTIUpdateState:
         assert logs[0].logical_date == ti.dag_run.logical_date
         assert logs[0].owner == ti.task.owner
         assert logs[0].extra == '{"host_name": "random-hostname"}'
+
+    STATE_UPDATE_PAYLOADS = [
+        pytest.param(
+            {"state": "success", "end_date": DEFAULT_END_DATE.isoformat()}, State.SUCCESS, id="success"
+        ),
+        pytest.param(
+            {"state": "failed", "end_date": DEFAULT_END_DATE.isoformat()}, State.FAILED, id="failed"
+        ),
+        pytest.param(
+            {"state": "up_for_retry", "end_date": DEFAULT_END_DATE.isoformat()},
+            State.UP_FOR_RETRY,
+            id="up_for_retry",
+        ),
+        pytest.param(
+            {"state": "deferred", "classpath": "my-classpath", "next_method": "execute_callback"},
+            State.DEFERRED,
+            id="deferred",
+        ),
+        pytest.param(
+            {
+                "state": "up_for_reschedule",
+                "reschedule_date": "2026-02-18T11:03:00+00:00",
+                "end_date": DEFAULT_END_DATE.isoformat(),
+            },
+            State.UP_FOR_RESCHEDULE,
+            id="up_for_reschedule",
+        ),
+        pytest.param(
+            {"state": "awaiting_input", "next_method": "execute_complete"},
+            State.AWAITING_INPUT,
+            id="awaiting_input",
+        ),
+    ]
+
+    @pytest.mark.parametrize(("payload", "_expected_state"), STATE_UPDATE_PAYLOADS)
+    @pytest.mark.parametrize(
+        ("hostname", "pid"),
+        [
+            pytest.param("first-worker", 1054, id="other_host"),
+            pytest.param("resumed-worker", 1054, id="other_process"),
+        ],
+    )
+    def test_ti_update_state_rejects_process_that_no_longer_runs_the_ti(
+        self, client, session, create_task_instance, payload, _expected_state, hostname, pid
+    ):
+        """A late call from the supervisor of the run before a deferral must not change the resumed attempt."""
+        ti = create_task_instance(
+            task_id="test_ti_update_state_rejects_process_that_no_longer_runs_the_ti",
+            start_date=DEFAULT_START_DATE,
+            state=State.RUNNING,
+            hostname="resumed-worker",
+            pid=1789,
+            session=session,
+        )
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state", json={**payload, "hostname": hostname, "pid": pid}
+        )
+
+        assert response.status_code == 409
+        assert response.json()["detail"] == {
+            "reason": "running_elsewhere",
+            "message": "TI is already running elsewhere",
+            "current_hostname": "resumed-worker",
+            "current_pid": 1789,
+        }
+        session.expire_all()
+        ti = session.get(TaskInstance, ti.id)
+        assert (ti.state, ti.hostname, ti.pid) == (State.RUNNING, "resumed-worker", 1789)
+
+    @pytest.mark.parametrize(("payload", "expected_state"), STATE_UPDATE_PAYLOADS)
+    def test_ti_update_state_accepts_process_that_runs_the_ti(
+        self, client, session, create_task_instance, payload, expected_state
+    ):
+        ti = create_task_instance(
+            task_id="test_ti_update_state_accepts_process_that_runs_the_ti",
+            start_date=DEFAULT_START_DATE,
+            state=State.RUNNING,
+            hostname="resumed-worker",
+            pid=1789,
+            session=session,
+        )
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={**payload, "hostname": "resumed-worker", "pid": 1789},
+        )
+
+        assert response.status_code == 204, response.text
+        session.expire_all()
+        # A retry archives the attempt and keeps the task instance live under a new id.
+        current = session.scalar(
+            select(TaskInstance).filter_by(task_id=ti.task_id, run_id=ti.run_id, dag_id=ti.dag_id)
+        )
+        assert current.state == expected_state
 
     @pytest.mark.parametrize(
         ("state", "end_date", "expected_state", "rendered_map_index"),
