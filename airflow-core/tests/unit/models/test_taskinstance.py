@@ -6966,6 +6966,16 @@ class TestTaskInstanceStatsTagsTeamName:
             tags=expected_tags,
         )
 
+    def test_emit_state_change_metric_names_unsupported_state(self, dag_maker, session):
+        with dag_maker("test_dag"):
+            EmptyOperator(task_id="my_task")
+        ti = dag_maker.create_dagrun().get_task_instance("my_task", session=session)
+
+        with pytest.raises(NotImplementedError) as ctx:
+            ti.emit_state_change_metric(TaskInstanceState.SUCCESS)
+
+        assert str(ctx.value) == "no metric emission setup for state success"
+
 
 @pytest.mark.parametrize("retries", [0, 1])
 @pytest.mark.parametrize("listener_raises", [False, True])

@@ -374,6 +374,17 @@ class TestAgentOperatorToolsetTemplating:
         assert rendered is not toolset
         assert toolset._db_conn_id == "tenant_{{ params.customer }}"
 
+    def test_sql_toolset_hook_params_are_rendered_on_a_copy(self):
+        toolset = SQLToolset(db_conn_id="warehouse", hook_params={"database": "{{ params.customer }}"})
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._hook_params == {"database": "acme"}
+        assert rendered.id != toolset.id
+        assert toolset._hook_params == {"database": "{{ params.customer }}"}
+
     def test_shared_toolset_renders_independently_per_task(self):
         """Mapped task instances and dag.test() share one toolset object in a process;
         rendering it in place would hand the first customer's connection to the next."""
@@ -472,10 +483,10 @@ class TestAgentOperatorToolsetTemplating:
         assert rendered._export_conn_id == "s3_acme"
         assert toolset._exports == {"out/report.csv": "s3://reports/{{ params.customer }}/report.csv"}
 
-    def test_only_connection_ids_are_templated(self):
+    def test_only_what_picks_the_connection_is_templated(self):
         """allowed_tables is validated and canonicalised in __init__, so rendering it later
         would bypass the fail-closed empty-list check."""
-        assert SQLToolset.agent_template_fields == ("_db_conn_id",)
+        assert SQLToolset.agent_template_fields == ("_db_conn_id", "_hook_params")
         assert MCPToolset.agent_template_fields == ("_mcp_conn_id",)
         assert HookToolset.agent_template_fields == ("conn_id",)
 

@@ -58,7 +58,7 @@ export const useSelectedRunCeiling = ({
     noDateFilters &&
     ceilingSetFor !== dagId &&
     initialGridRuns !== undefined &&
-    !initialGridRuns.some((dr) => dr.run_id === runId);
+    !initialGridRuns.some((dagRun) => dagRun.run_id === runId);
 
   const { data: selectedDagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId ?? "" }, undefined, {
     enabled: runMissingFromGrid,
