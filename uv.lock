@@ -80,6 +80,7 @@ apache-airflow-providers-celery = false
 apache-airflow-providers-clickhousedb = false
 apache-airflow-providers-cloudant = false
 apache-airflow-providers-cncf-kubernetes = false
+apache-airflow-providers-cncf-oras = false
 apache-airflow-providers-cohere = false
 apache-airflow-providers-common-ai = false
 apache-airflow-providers-common-compat = false
@@ -130,7 +131,6 @@ apache-airflow-providers-openlineage = false
 apache-airflow-providers-opensearch = false
 apache-airflow-providers-opsgenie = false
 apache-airflow-providers-oracle = false
-apache-airflow-providers-oras = false
 apache-airflow-providers-pagerduty = false
 apache-airflow-providers-papermill = false
 apache-airflow-providers-pgvector = false
@@ -229,6 +229,7 @@ members = [
     "apache-airflow-providers-clickhousedb",
     "apache-airflow-providers-cloudant",
     "apache-airflow-providers-cncf-kubernetes",
+    "apache-airflow-providers-cncf-oras",
     "apache-airflow-providers-cohere",
     "apache-airflow-providers-common-ai",
     "apache-airflow-providers-common-compat",
@@ -279,7 +280,6 @@ members = [
     "apache-airflow-providers-opensearch",
     "apache-airflow-providers-opsgenie",
     "apache-airflow-providers-oracle",
-    "apache-airflow-providers-oras",
     "apache-airflow-providers-pagerduty",
     "apache-airflow-providers-papermill",
     "apache-airflow-providers-pgvector",
@@ -4739,6 +4739,41 @@ dev = [
 docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]
 
 [[package]]
+name = "apache-airflow-providers-cncf-oras"
+version = "0.1.0"
+source = { editable = "providers/cncf/oras" }
+dependencies = [
+    { name = "apache-airflow" },
+    { name = "apache-airflow-providers-common-compat" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "apache-airflow" },
+    { name = "apache-airflow-devel-common" },
+    { name = "apache-airflow-providers-common-compat" },
+    { name = "apache-airflow-task-sdk" },
+]
+docs = [
+    { name = "apache-airflow-devel-common", extra = ["docs"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "apache-airflow", editable = "." },
+    { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "apache-airflow", editable = "." },
+    { name = "apache-airflow-devel-common", editable = "devel-common" },
+    { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
+    { name = "apache-airflow-task-sdk", editable = "task-sdk" },
+]
+docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]
+
+[[package]]
 name = "apache-airflow-providers-cohere"
 version = "1.8.1"
 source = { editable = "providers/cohere" }
@@ -7758,41 +7793,6 @@ dev = [
     { name = "numpy", marker = "python_full_version == '3.12.*'", specifier = ">=1.26.0" },
     { name = "numpy", marker = "python_full_version == '3.13.*'", specifier = ">=2.1.0" },
     { name = "numpy", marker = "python_full_version >= '3.14'", specifier = ">=2.4.3" },
-]
-docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]
-
-[[package]]
-name = "apache-airflow-providers-oras"
-version = "0.1.0"
-source = { editable = "providers/oras" }
-dependencies = [
-    { name = "apache-airflow" },
-    { name = "apache-airflow-providers-common-compat" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "apache-airflow" },
-    { name = "apache-airflow-devel-common" },
-    { name = "apache-airflow-providers-common-compat" },
-    { name = "apache-airflow-task-sdk" },
-]
-docs = [
-    { name = "apache-airflow-devel-common", extra = ["docs"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "apache-airflow", editable = "." },
-    { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "apache-airflow", editable = "." },
-    { name = "apache-airflow-devel-common", editable = "devel-common" },
-    { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
-    { name = "apache-airflow-task-sdk", editable = "task-sdk" },
 ]
 docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]
 

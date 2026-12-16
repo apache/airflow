@@ -57,6 +57,7 @@ services:
       - ../../../empty:/opt/airflow/providers/clickhousedb/src
       - ../../../empty:/opt/airflow/providers/cloudant/src
       - ../../../empty:/opt/airflow/providers/cncf/kubernetes/src
+      - ../../../empty:/opt/airflow/providers/cncf/oras/src
       - ../../../empty:/opt/airflow/providers/cohere/src
       - ../../../empty:/opt/airflow/providers/common/ai/src
       - ../../../empty:/opt/airflow/providers/common/compat/src
@@ -107,7 +108,6 @@ services:
       - ../../../empty:/opt/airflow/providers/opensearch/src
       - ../../../empty:/opt/airflow/providers/opsgenie/src
       - ../../../empty:/opt/airflow/providers/oracle/src
-      - ../../../empty:/opt/airflow/providers/oras/src
       - ../../../empty:/opt/airflow/providers/pagerduty/src
       - ../../../empty:/opt/airflow/providers/papermill/src
       - ../../../empty:/opt/airflow/providers/pgvector/src

@@ -111,6 +111,9 @@ labelPRBasedOnFilePath:
   provider:cncf-kubernetes:
     - providers/cncf/kubernetes/**
 
+  provider:cncf-oras:
+    - providers/cncf/oras/**
+
   provider:cohere:
     - providers/cohere/**
 
@@ -259,9 +262,6 @@ labelPRBasedOnFilePath:
 
   provider:oracle:
     - providers/oracle/**
-
-  provider:oras:
-    - providers/oras/**
 
   provider:pagerduty:
     - providers/pagerduty/**

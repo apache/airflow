@@ -5033,7 +5033,7 @@ def test_opensearch_provider_integration_triggered_by_affected_provider():
 
 def test_oras_provider_selects_only_oras_integration():
     selective_checks = SelectiveChecks(
-        files=("providers/oras/src/airflow/providers/oras/hooks/oras.py",),
+        files=("providers/cncf/oras/src/airflow/providers/cncf/oras/hooks/oras.py",),
         commit_ref=NEUTRAL_COMMIT,
         github_event=GithubEvents.PULL_REQUEST,
         platform=CI_AMD_PLATFORM,

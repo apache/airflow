@@ -141,6 +141,7 @@ body:
         - clickhousedb
         - cloudant
         - cncf-kubernetes
+        - cncf-oras
         - cohere
         - common-ai
         - common-compat
@@ -191,7 +192,6 @@ body:
         - opensearch
         - opsgenie
         - oracle
-        - oras
         - pagerduty
         - papermill
         - pgvector
