@@ -79,7 +79,7 @@ export const AssetPanelButtons = ({ dependencyType, setDependencyType }: Props) 
                   overflowY="auto"
                   p={2}
                 >
-                  <DirectionDropdown graphId={assetId ?? ""} />
+                  <DirectionDropdown graphId={`asset:${assetId ?? ""}`} />
                 </Popover.Body>
               </Popover.Content>
             </Popover.Positioner>

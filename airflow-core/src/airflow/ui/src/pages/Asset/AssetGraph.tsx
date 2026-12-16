@@ -48,7 +48,7 @@ export const AssetGraph = ({
     dependencyType,
   });
 
-  const [direction] = useGraphDirection(assetId ?? "");
+  const [direction] = useGraphDirection(`asset:${assetId ?? ""}`);
 
   const { data: layoutData } = useGraphLayout({
     ...graphData,

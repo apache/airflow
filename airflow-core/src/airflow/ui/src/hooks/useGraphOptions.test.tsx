@@ -58,6 +58,20 @@ describe("useShowAllDependencies", () => {
 });
 
 describe("useGraphDirection", () => {
+  it("forgets the graph's direction once the default catches up with it", () => {
+    const { result } = renderHook(() => ({
+      graph: useGraphDirection("my_dag"),
+      setting: useDefaultGraphDirection(),
+    }));
+
+    act(() => result.current.graph[1]("DOWN"));
+    act(() => result.current.setting[1]("DOWN"));
+    expect(localStorage.getItem(directionKey("my_dag"))).toBeNull();
+
+    act(() => result.current.setting[1]("UP"));
+    expect(result.current.graph[0]).toBe("UP");
+  });
+
   it("forgets the graph's direction when it matches the default again", () => {
     const { result } = renderHook(() => ({
       graph: useGraphDirection("my_dag"),
