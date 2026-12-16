@@ -171,6 +171,42 @@ is added only where that language's library gives users something the Python pro
    | Dag definition in the same SDK | a dependency of the Dag project, built into its bundle. Workers need nothing more |
    | Python Dag, or another SDK's Dag | pip for the wrapper, plus the native package in the coordinator's providers path, set in `[sdk] coordinators` |
 
+11. **The Provider Registry lists a provider once, with one package per language.** Its data model has one PyPI
+    package per provider today, and each module has a Python import path. Lines marked `+` are new, and `~` is an
+    existing field with a new source. `binding` covers the Python wrapper and the SDK bindings:
+
+    ```
+      Provider                     one entry per provider, id "amazon" or "ts.playwright"
+    +   implementation_language    python | typescript | go | java
+    +   packages[]                 language, kind (native | binding), package name, index URL, version, install command
+        Module                     id is the Python class path
+          type                     operator | hook | sensor | ...
+    +     languages                import statement per language where the module is usable
+    ~     parameters               read from operator-spec.json, with types shown per language
+    ```
+
+    The extraction reads two new inputs next to `provider.yaml`. Every Lang SDK provider has a `provider.yaml` through
+    its Python wrapper, so `provider.yaml` stays the Registry's single source of providers:
+
+    ```
+    providers/*/provider.yaml           (Python providers and Python wrappers) ┐
+    providers/**/operator-spec.json                                            ├─> extract ─> providers.json   + implementation_language, packages[]
+    generated bindings in each SDK                                             ┘              modules.json     + languages
+                                                                                              versions/{id}/{version}/parameters.json
+    ```
+
+    The Registry changes in this order:
+
+    1. Add `implementation_language`, `packages[]` and `Module.languages` to the contract models.
+    2. Read `operator-spec.json` and the generated bindings in the extraction scripts, for per-language imports and
+       parameters.
+    3. Match the release filter, which keeps only versions with a `providers-<id>/<version>` tag, to the tags of
+       bindings and native packages, once their release process is decided.
+    4. Add a language filter to the provider list, and language tabs for install commands and imports to the
+       provider page.
+    5. Show download counts where the package index has a stats API, PyPI and npm. Maven Central and Go modules show
+       none.
+
 ## Spike results
 
 Each SDK ran a local check with a fake `amazon` provider and no cloud services:
