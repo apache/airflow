@@ -1220,7 +1220,7 @@ run.
   `pending`; once it has, the monitor posts
   `success` ("Project CI passed for this commit"). Adding the label does not start project CI (see
   "Override labels"): the pull request stays blocked until a maintainer starts it and it passes,
-  and then until the next monitor run posts the `success`, which can take about 5 minutes.
+  and then until the next scheduled monitor run posts the `success`, typically 10 to 15 minutes.
   Removing the label returns the pull request to the normal flow above: removing it updates the
   pull request, so discovery (open pull requests updated within the last 24 hours) labels it
   `fork ci required` again and the next run reports the fork result, replacing the waiting
@@ -1266,8 +1266,9 @@ run.
 Fork CI reports to the pull request only when the monitor runs, and until then a gated pull request
 shows only skipped checks. A push to a gated pull request starts a targeted run once the push's
 `Tests (AMD)` run is created in `apache/airflow` (see "Targeted runs"); the fork run's end, and its
-start when no targeted run sees it, wait for a scheduled run, about every 5 minutes and later when
-GitHub delays scheduled workflows. The gate cannot say more itself: it runs on the contributor's
+start when no targeted run sees it, wait for a scheduled run. Its cron is every 5 minutes, but GitHub
+starts scheduled workflows late: in mid-December 2026 the monitor's scheduled runs started a
+median of 13 minutes apart, 24 at the 90th percentile. The gate cannot say more itself: it runs on the contributor's
 `pull_request` event with a read-only token. Instead both CI rulesets in `.asf.yaml` also require a
 `CI run started` check, which nothing reports when a commit is pushed, so GitHub lists it on every
 pull request as expected and waiting for its status. The reconciler reports it, as a commit status
