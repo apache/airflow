@@ -357,6 +357,24 @@ class TestPause:
             with pytest.raises(UnsupportedToolDeferralError, match="need external execution"):
                 _operator(model, [FunctionToolset(tools=[slow_job])]).execute(_context(_FakeTaskStateStore()))
 
+    @pytest.mark.parametrize(("emit", "pushes"), [(True, True), (False, False)])
+    def test_a_refused_pause_pushes_the_transcript_it_got_to(self, emit, pushes):
+        def slow_job() -> str:
+            raise CallDeferred
+
+        def model(messages, info):
+            return ModelResponse(parts=[ToolCallPart("slow_job", {})])
+
+        ctx = _context(_FakeTaskStateStore())
+        with patch(UPSERT, autospec=True):
+            with pytest.raises(UnsupportedToolDeferralError, match="need external execution"):
+                _operator(model, [FunctionToolset(tools=[slow_job])], emit_message_history=emit).execute(ctx)
+
+        pushed = {c.kwargs["key"]: c.kwargs["value"] for c in ctx["task_instance"].xcom_push.call_args_list}
+        assert ("failed_message_history" in pushed) is pushes
+        if pushes:
+            assert "slow_job" in pushed["failed_message_history"]
+
 
 class TestResume:
     def test_approve_runs_the_call_once_and_finishes(self):
