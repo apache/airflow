@@ -1033,6 +1033,29 @@ def test_what_azure_blob_storage_could_not_read_is_shown(get_remote_task_log, tr
     assert shown[-1] in messages[0].sources
 
 
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize(
+    "list_failed",
+    [
+        pytest.param(
+            f"Could not list OSS objects under {TRY_LOG}.trigger.: Http Status Code: 403 AccessDenied",
+            id="oss",
+        ),
+        pytest.param(
+            "Could not list HDFS directory /logs/dag_id=d/run_id=r/task_id=t: Permission denied", id="hdfs"
+        ),
+    ],
+)
+def test_a_listing_a_handler_could_not_make_is_shown(task_trigger, no_remote, list_failed):
+    # OSSRemoteLogIO.read and HdfsRemoteLogIO.read say so in their sources, then look for the exact name.
+    no_remote.return_value = ([list_failed, f"{TRY_LOG}.trigger."], [])
+
+    messages = _read(trigger=task_trigger(None))
+
+    assert _events(messages) == ["No logs found.", list_failed]
+    assert list_failed in messages[0].sources
+
+
 def _blob_not_read(job_id: int, name: str) -> str:
     return f"Unable to read remote blob '{_dir(job_id)}/{name}' in container 'logs'\nBlobNotFound"
 
