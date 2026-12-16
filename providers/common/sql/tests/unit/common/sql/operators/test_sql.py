@@ -1766,6 +1766,18 @@ class TestSQLColumnCheckOperatorBuildCheckResults:
         op = self._make_operator({"col": {"min": check_values}}, accept_none=False)
         assert op._get_match(check_values, None, tolerance) is False
 
+    @pytest.mark.parametrize(
+        ("check_values", "expected"),
+        [
+            ({"geq_to": 0}, True),
+            ({"greater_than": 0}, False),
+            ({"equal_to": 0}, True),
+        ],
+    )
+    def test_get_match_converts_none_to_zero_when_accept_none_true(self, check_values, expected):
+        op = self._make_operator({"col": {"min": check_values}})
+        assert op._get_match(check_values, None) is expected
+
     def test_execute_records_check_results_when_none_with_accept_none_false(self):
         hook = mock.Mock(spec=DbApiHook)
         hook.get_records.return_value = [("col_a", "min", None), ("col_b", "max", 10)]

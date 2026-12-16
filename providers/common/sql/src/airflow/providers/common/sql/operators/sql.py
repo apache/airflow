@@ -653,7 +653,7 @@ class SQLColumnCheckOperator(BaseSQLOperator):
     :param conn_id: the connection ID used to connect to the database
     :param database: name of database which overwrite the defined one in connection
     :param accept_none: whether or not to accept None values returned by the query. If true, converts None
-        to 0.
+        to 0; if false, a None value fails the check.
 
     .. seealso::
         For more information on how to use this operator, take a look at the guide:
@@ -788,8 +788,6 @@ class SQLColumnCheckOperator(BaseSQLOperator):
         if "equal_to" in check_values:
             expected = check_values["equal_to"]
             if tolerance is None:
-                # Equality, not a degenerate range: a NULL result must fail the check rather
-                # than raise on an ordering comparison against None.
                 match_boolean = record == expected and match_boolean
             else:
                 match_boolean = (_lower(expected) <= record <= _upper(expected)) and match_boolean
