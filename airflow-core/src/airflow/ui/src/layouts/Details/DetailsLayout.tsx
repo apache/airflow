@@ -331,6 +331,20 @@ export const DetailsLayout = ({ error }: Props) => {
                           limit={limit}
                           offset={offset}
                           onJumpToLatest={handleJumpToLatest}
+                          renderGantt={(history) => (
+                            <Gantt
+                              dagRunState={dagRunStateFilter}
+                              history={history}
+                              limit={limit}
+                              offset={offset}
+                              runAfterGte={runAfterGte}
+                              runAfterLte={runAfterLte}
+                              runIdPattern={runIdPatternFilter}
+                              runType={runTypeFilter}
+                              sharedScrollContainerRef={sharedGridGanttScrollRef}
+                              triggeringUser={triggeringUserFilter}
+                            />
+                          )}
                           runAfterGte={runAfterGte}
                           runAfterLte={runAfterLte}
                           runIdPattern={runIdPatternFilter}
@@ -339,17 +353,6 @@ export const DetailsLayout = ({ error }: Props) => {
                           sharedScrollContainerRef={sharedGridGanttScrollRef}
                           showGantt
                           showVersionIndicatorMode={showVersionIndicatorMode}
-                          triggeringUser={triggeringUserFilter}
-                        />
-                        <Gantt
-                          dagRunState={dagRunStateFilter}
-                          limit={limit}
-                          offset={offset}
-                          runAfterGte={runAfterGte}
-                          runAfterLte={runAfterLte}
-                          runIdPattern={runIdPatternFilter}
-                          runType={runTypeFilter}
-                          sharedScrollContainerRef={sharedGridGanttScrollRef}
                           triggeringUser={triggeringUserFilter}
                         />
                       </Flex>

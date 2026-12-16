@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { MouseEvent, RefObject } from "react";
+import type { MouseEvent, ReactNode, RefObject } from "react";
 import { useCallback, useMemo, useRef } from "react";
 
 import { Box, Flex } from "@chakra-ui/react";
@@ -26,7 +26,7 @@ import dayjsDuration from "dayjs/plugin/duration";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import type { DagRunState, DagRunType, GridRunsResponse } from "openapi/requests";
+import type { DagRunState, DagRunType, GridRunsResponse, GridTISummaries } from "openapi/requests";
 
 import { TASK_STREAM_SEARCH_PARAMS } from "src/constants/persistentSearchParams";
 import type { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
@@ -67,6 +67,7 @@ type Props = {
   readonly limit: number;
   readonly offset: number;
   readonly onJumpToLatest: () => void;
+  readonly renderGantt?: (history: ReadonlyMap<string, GridTISummaries>) => ReactNode;
   readonly runAfterGte?: string;
   readonly runAfterLte?: string;
   readonly runIdPattern?: string | undefined;
@@ -89,6 +90,7 @@ export const Grid = ({
   limit,
   offset,
   onJumpToLatest,
+  renderGantt,
   runAfterGte,
   runAfterLte,
   runIdPattern,
@@ -384,7 +386,7 @@ export const Grid = ({
     </>
   );
 
-  return (
+  const grid = (
     <Flex
       bg="bg"
       flexDirection="column"
@@ -412,5 +414,12 @@ export const Grid = ({
         selection={selection}
       />
     </Flex>
+  );
+
+  return (
+    <>
+      {grid}
+      {renderGantt?.(summariesByRunId)}
+    </>
   );
 };
