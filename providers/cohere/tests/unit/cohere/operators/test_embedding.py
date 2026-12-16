@@ -25,8 +25,9 @@ from airflow.providers.cohere.operators.embedding import CohereEmbeddingOperator
 from airflow.providers.common.compat.sdk import BaseHook
 
 
+@patch.object(BaseHook, "get_connection", autospec=True)
 @patch("cohere.ClientV2", autospec=True)
-def test_cohere_embedding_operator(cohere_client):
+def test_cohere_embedding_operator(cohere_client, get_connection):
     """
     Test Cohere client is getting called with the correct key and that
     the execute method returns expected response.
@@ -41,7 +42,7 @@ def test_cohere_embedding_operator(cohere_client):
     texts = ["On Kernel-Target Alignment. We describe a family of global optimization procedures"]
     request_options = None
 
-    connection = Connection(conn_type="cohere", password=api_key, host=base_url)
+    get_connection.return_value = Connection(conn_type="cohere", password=api_key, host=base_url)
     client_obj = cohere_client.return_value
     client_obj.embed.return_value = mock_response
 
@@ -53,12 +54,8 @@ def test_cohere_embedding_operator(cohere_client):
         request_options=request_options,
     )
 
-    with patch.object(
-        CohereHook,
-        "get_connection",
-        new=staticmethod(create_autospec(BaseHook.get_connection, return_value=connection)),
-    ):
-        val = op.execute(context={})
+    val = op.execute(context={})
+    get_connection.assert_called_once_with("some_conn")
     cohere_client.assert_called_once_with(api_key=api_key, base_url=base_url, timeout=timeout)
     assert val == embedded_obj
 
