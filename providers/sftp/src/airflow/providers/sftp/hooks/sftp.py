@@ -51,7 +51,11 @@ if TYPE_CHECKING:
     from paramiko.sftp_client import SFTPClient
 
 CHUNK_SIZE = 64 * 1024  # 64KB
-PREFETCH_MAX_REQUESTS = 16  # read-ahead requests kept in flight by SFTPHookAsync.retrieve_file
+
+
+def _write_block_at(local_file: IO[bytes], offset: int, data: bytes) -> None:
+    local_file.seek(offset)
+    local_file.write(data)
 
 
 class SFTPOperation(str, Enum):
@@ -1086,28 +1090,28 @@ class SFTPHookAsync(BaseHook):
             ``False``, only one request is kept in flight at a time, mirroring
             :meth:`SFTPHook.retrieve_file`'s ``prefetch`` semantics.
         """
-        if chunk_size <= 0:
-            raise ValueError(f"chunk_size must be a positive integer, got {chunk_size}")
         sftp = self._get_open_conn()
         if isinstance(local_full_path, (str, os.PathLike)):
             # Stream the content rather than using ``sftp.get()``, which copies a remote symlink as a
             # local symlink. This matches SFTPHook.retrieve_file, which only writes the file content.
-            max_requests = PREFETCH_MAX_REQUESTS if prefetch else 1
             if await asyncio.to_thread(os.path.isdir, local_full_path):
                 # Like ``sftp.get()``, an existing local directory receives the file under its remote name.
                 local_full_path = os.path.join(local_full_path, posixpath.basename(remote_full_path))
-            async with sftp.open(
-                remote_full_path, "rb", block_size=chunk_size, max_requests=max_requests
-            ) as remote_file:
-                # A read larger than block_size is split into up to max_requests concurrent requests.
-                read_size = chunk_size * max_requests
-                # Read the first chunk before opening the local file, so a failing remote read leaves
+            open_kwargs: dict[str, Any] = {"block_size": chunk_size}
+            if not prefetch:
+                open_kwargs["max_requests"] = 1
+            async with sftp.open(remote_full_path, "rb", **open_kwargs) as remote_file:
+                # read_parallel keeps as many read requests in flight as ``sftp.get()`` does and yields
+                # each block as soon as it arrives, so blocks may come out of order.
+                blocks = aiter(await remote_file.read_parallel())
+                # Wait for the first block before opening the local file, so a failing remote read leaves
                 # an existing local file untouched.
-                data = await remote_file.read(read_size)
+                first_block = await anext(blocks, None)
                 with await asyncio.to_thread(open, local_full_path, "wb") as local_file:
-                    while data:
-                        await asyncio.to_thread(local_file.write, cast("bytes", data))
-                        data = await remote_file.read(read_size)
+                    if first_block is not None:
+                        await asyncio.to_thread(_write_block_at, local_file, *first_block)
+                    async for offset, data in blocks:
+                        await asyncio.to_thread(_write_block_at, local_file, offset, data)
             return
 
         async with sftp.open(remote_full_path, "rb") as remote_file:

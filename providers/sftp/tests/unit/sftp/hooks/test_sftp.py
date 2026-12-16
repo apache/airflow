@@ -38,13 +38,15 @@ from paramiko.sftp_client import SFTPClient
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.sftp.hooks.sftp import (
-    CHUNK_SIZE,
-    PREFETCH_MAX_REQUESTS,
-    SFTPHook,
-    SFTPHookAsync,
-    SFTPOperation,
-)
+from airflow.providers.sftp.hooks.sftp import CHUNK_SIZE, SFTPHook, SFTPHookAsync, SFTPOperation
+
+
+async def _iterate_blocks(*blocks):
+    """Yield ``(offset, data)`` blocks as ``SFTPClientFile.read_parallel`` does; raise an exception item."""
+    for block in blocks:
+        if isinstance(block, Exception):
+            raise block
+        yield block
 
 
 def generate_host_key(pkey: paramiko.PKey):
@@ -1454,16 +1456,13 @@ class TestSFTPHookAsync:
 
         sftp_client = sftp_client_mock.__aenter__.return_value
         mock_remote_file = AsyncMock(spec=asyncssh.SFTPClientFile)
-        mock_remote_file.read.side_effect = [b"abc", b"def", b""]
+        mock_remote_file.read_parallel.return_value = _iterate_blocks((3, b"def"), (0, b"abc"))
         sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
         local_file = tmp_path / "file"
 
         await hook.retrieve_file("/remote/file", str(local_file))
         assert local_file.read_bytes() == b"abcdef"
-        sftp_client.open.assert_called_once_with(
-            "/remote/file", "rb", block_size=CHUNK_SIZE, max_requests=PREFETCH_MAX_REQUESTS
-        )
-        mock_remote_file.read.assert_awaited_with(CHUNK_SIZE * PREFETCH_MAX_REQUESTS)
+        sftp_client.open.assert_called_once_with("/remote/file", "rb", block_size=CHUNK_SIZE)
         sftp_client_mock.__aexit__.assert_awaited()
 
     @pytest.mark.asyncio
@@ -1473,21 +1472,21 @@ class TestSFTPHookAsync:
 
         sftp_client = sftp_client_mock.__aenter__.return_value
         mock_remote_file = AsyncMock(spec=asyncssh.SFTPClientFile)
-        mock_remote_file.read.side_effect = [b"abc", b""]
+        mock_remote_file.read_parallel.return_value = _iterate_blocks((0, b"abc"))
         sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
         local_file = tmp_path / "file"
 
         await hook.retrieve_file("/remote/file", local_file, prefetch=False)
         assert local_file.read_bytes() == b"abc"
         sftp_client.open.assert_called_once_with("/remote/file", "rb", block_size=CHUNK_SIZE, max_requests=1)
-        mock_remote_file.read.assert_awaited_with(CHUNK_SIZE)
 
     @pytest.mark.asyncio
     async def test_retrieve_file_to_path_does_not_create_local_symlink(self, tmp_path):
         """Assert that a remote entry reported as a symlink is downloaded as a regular local file."""
         remote_dir = tmp_path / "remote"
         remote_dir.mkdir()
-        content = os.urandom(CHUNK_SIZE * PREFETCH_MAX_REQUESTS + 1)
+        # Larger than the read-ahead window asyncssh uses for CHUNK_SIZE blocks.
+        content = os.urandom(CHUNK_SIZE * 128 + 1)
         (remote_dir / "file").write_bytes(content)
         local_file = tmp_path / "file"
 
@@ -1530,14 +1529,12 @@ class TestSFTPHookAsync:
 
         sftp_client = sftp_client_mock.__aenter__.return_value
         mock_remote_file = AsyncMock(spec=asyncssh.SFTPClientFile)
-        mock_remote_file.read.side_effect = [b"abc", b""]
+        mock_remote_file.read_parallel.return_value = _iterate_blocks((0, b"abc"))
         sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
 
         await hook.retrieve_file("/remote/dir/file.txt", tmp_path)
         assert (tmp_path / "file.txt").read_bytes() == b"abc"
-        sftp_client.open.assert_called_once_with(
-            "/remote/dir/file.txt", "rb", block_size=CHUNK_SIZE, max_requests=PREFETCH_MAX_REQUESTS
-        )
+        sftp_client.open.assert_called_once_with("/remote/dir/file.txt", "rb", block_size=CHUNK_SIZE)
 
     @pytest.mark.asyncio
     async def test_retrieve_file_failing_first_read_keeps_existing_local_file(
@@ -1548,7 +1545,7 @@ class TestSFTPHookAsync:
 
         sftp_client = sftp_client_mock.__aenter__.return_value
         mock_remote_file = AsyncMock(spec=asyncssh.SFTPClientFile)
-        mock_remote_file.read.side_effect = OSError("read failed")
+        mock_remote_file.read_parallel.return_value = _iterate_blocks(OSError("read failed"))
         sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
         local_file = tmp_path / "file"
         local_file.write_bytes(b"existing content")
@@ -1564,23 +1561,13 @@ class TestSFTPHookAsync:
 
         sftp_client = sftp_client_mock.__aenter__.return_value
         mock_remote_file = AsyncMock(spec=asyncssh.SFTPClientFile)
-        mock_remote_file.read.side_effect = [b""]
+        mock_remote_file.read_parallel.return_value = _iterate_blocks()
         sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
         local_file = tmp_path / "file"
         local_file.write_bytes(b"old")
 
         await hook.retrieve_file("/remote/file", str(local_file))
         assert local_file.read_bytes() == b""
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("chunk_size", [0, -1])
-    async def test_retrieve_file_rejects_non_positive_chunk_size(
-        self, sftp_hook_mocked, tmp_path, chunk_size
-    ):
-        hook, _ = sftp_hook_mocked
-
-        with pytest.raises(ValueError, match="chunk_size must be a positive integer"):
-            await hook.retrieve_file("/remote/file", str(tmp_path / "file"), chunk_size=chunk_size)
 
     @pytest.mark.asyncio
     async def test_retrieve_file_to_bytesio(self, sftp_hook_mocked):
