@@ -24,6 +24,8 @@ import { http, HttpResponse } from "msw";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
+import type { TriggerDetailResponse } from "openapi/requests/types.gen";
+
 import { TimezoneProvider } from "src/context/timezone";
 import { alsoWatching, triggers } from "src/mocks/handlers/triggers";
 import { server } from "src/mocks/server";
@@ -108,6 +110,33 @@ describe("Triggers list", () => {
       "/dags/consumer_dag",
     );
     expect(screen.getByRole("link", { name: "report_dag" })).toHaveAttribute("href", "/dags/report_dag");
+  });
+
+  it("lists the first watchers of a shared trigger in its row and the rest behind a button", async () => {
+    const watcher = triggers[2] as TriggerDetailResponse;
+    const shared = {
+      ...watcher,
+      asset_watchers: Array.from({ length: 5 }, (_, index) => ({
+        ...watcher.asset_watchers[0],
+        asset_id: index + 1,
+        watcher_name: `watcher_${index}`,
+      })),
+    } as TriggerDetailResponse;
+
+    server.use(
+      http.get("/api/v2/triggers", () => HttpResponse.json({ total_entries: 1, triggers: [shared] })),
+    );
+    renderAt("/triggers");
+
+    const row = await screen.findByRole("row", { name: /^3\b/u }, { timeout: 5000 });
+
+    expect(within(row).getAllByTestId("toggle-pause-watcher")).toHaveLength(3);
+
+    fireEvent.click(within(row).getByRole("button", { name: "2 triggers.moreWatchers" }));
+
+    expect(
+      await screen.findByRole("link", { name: "asset_with_dependencies / watcher_4" }),
+    ).toBeInTheDocument();
   });
 
   it("says how long ago a trigger last failed under its last error", async () => {

@@ -16,11 +16,15 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
 import { Switch, Tooltip, type SwitchProps } from "src/system-components";
 
+import { useConfig } from "src/queries/useConfig";
 import { useTogglePauseWatcher } from "src/queries/useTogglePauseWatcher";
+
+import { ConfirmationModal } from "./ConfirmationModal";
 
 type Props = {
   readonly assetId: number;
@@ -37,10 +41,12 @@ export const TogglePauseWatcher = ({
   watcherName,
   ...rest
 }: Props) => {
+  const { onClose, onOpen, open } = useDisclosure();
   const { t: translate } = useTranslation(["common", "assets"]);
   const { isPending, mutate } = useTogglePauseWatcher();
+  const showConfirmation = Boolean(useConfig("require_confirmation_dag_change"));
 
-  const handleCheckedChange = () => {
+  const togglePause = () => {
     mutate({
       assetId,
       requestBody: { is_paused: !isPaused },
@@ -48,21 +54,31 @@ export const TogglePauseWatcher = ({
     });
   };
 
+  const handleCheckedChange = () => {
+    if (showConfirmation) {
+      onOpen();
+    } else {
+      togglePause();
+    }
+  };
+
   const action = isPaused ? translate("common:unpause") : translate("common:pause");
   const label = `${action} ${watcherName}`;
 
   return (
-    <Tooltip content={label}>
-      <Switch
-        aria-label={label}
-        checked={!isPaused}
-        colorPalette="success"
-        data-testid="toggle-pause-watcher"
-        disabled={isPending || disabled}
-        onCheckedChange={handleCheckedChange}
-        size="sm"
-        {...rest}
-      />
-    </Tooltip>
+    <>
+      <Tooltip content={label}>
+        <Switch
+          aria-label={label}
+          checked={!isPaused}
+          data-testid="toggle-pause-watcher"
+          disabled={isPending || disabled}
+          onCheckedChange={handleCheckedChange}
+          size="sm"
+          {...rest}
+        />
+      </Tooltip>
+      <ConfirmationModal header={`${label}?`} onConfirm={togglePause} onOpenChange={onClose} open={open} />
+    </>
   );
 };
