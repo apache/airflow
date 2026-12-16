@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -31,12 +31,11 @@ from airflow.providers.apache.hbase.sensors.hbase import (
 class TestHBaseTableSensor:
     """Test HBaseTableSensor."""
 
-    @patch("airflow.providers.apache.hbase.sensors.hbase.HBaseThriftHook")
+    @patch("airflow.providers.apache.hbase.sensors.hbase.HBaseThriftHook", autospec=True)
     def test_poke_table_exists(self, mock_hook_class):
         """Test poke method when table exists."""
-        mock_hook = MagicMock()
+        mock_hook = mock_hook_class.return_value
         mock_hook.table_exists.return_value = True
-        mock_hook_class.return_value = mock_hook
 
         sensor = HBaseTableSensor(task_id="test_table_sensor", table_name="test_table")
 
@@ -45,12 +44,11 @@ class TestHBaseTableSensor:
         assert result is True
         mock_hook.table_exists.assert_called_once_with("test_table")
 
-    @patch("airflow.providers.apache.hbase.sensors.hbase.HBaseThriftHook")
+    @patch("airflow.providers.apache.hbase.sensors.hbase.HBaseThriftHook", autospec=True)
     def test_poke_table_not_exists(self, mock_hook_class):
         """Test poke method when table doesn't exist."""
-        mock_hook = MagicMock()
+        mock_hook = mock_hook_class.return_value
         mock_hook.table_exists.return_value = False
-        mock_hook_class.return_value = mock_hook
 
         sensor = HBaseTableSensor(task_id="test_table_sensor", table_name="test_table")
 
@@ -62,12 +60,11 @@ class TestHBaseTableSensor:
 class TestHBaseRowSensor:
     """Test HBaseRowSensor."""
 
-    @patch("airflow.providers.apache.hbase.sensors.hbase.HBaseThriftHook")
+    @patch("airflow.providers.apache.hbase.sensors.hbase.HBaseThriftHook", autospec=True)
     def test_poke_row_exists(self, mock_hook_class):
         """Test poke method when row exists."""
-        mock_hook = MagicMock()
+        mock_hook = mock_hook_class.return_value
         mock_hook.get_row.return_value = {"cf1:col1": "value1"}
-        mock_hook_class.return_value = mock_hook
 
         sensor = HBaseRowSensor(task_id="test_row_sensor", table_name="test_table", row_key="row1")
 
@@ -76,12 +73,11 @@ class TestHBaseRowSensor:
         assert result is True
         mock_hook.get_row.assert_called_once_with("test_table", "row1")
 
-    @patch("airflow.providers.apache.hbase.sensors.hbase.HBaseThriftHook")
+    @patch("airflow.providers.apache.hbase.sensors.hbase.HBaseThriftHook", autospec=True)
     def test_poke_row_not_exists(self, mock_hook_class):
         """Test poke method when row doesn't exist."""
-        mock_hook = MagicMock()
+        mock_hook = mock_hook_class.return_value
         mock_hook.get_row.return_value = {}
-        mock_hook_class.return_value = mock_hook
 
         sensor = HBaseRowSensor(task_id="test_row_sensor", table_name="test_table", row_key="row1")
 
@@ -89,12 +85,11 @@ class TestHBaseRowSensor:
 
         assert result is False
 
-    @patch("airflow.providers.apache.hbase.sensors.hbase.HBaseThriftHook")
+    @patch("airflow.providers.apache.hbase.sensors.hbase.HBaseThriftHook", autospec=True)
     def test_poke_exception(self, mock_hook_class):
         """Test poke method when exception occurs."""
-        mock_hook = MagicMock()
+        mock_hook = mock_hook_class.return_value
         mock_hook.get_row.side_effect = Exception("Connection error")
-        mock_hook_class.return_value = mock_hook
 
         sensor = HBaseRowSensor(task_id="test_row_sensor", table_name="test_table", row_key="row1")
 
