@@ -1092,8 +1092,9 @@ class SFTPHookAsync(BaseHook):
         """
         sftp = self._get_open_conn()
         if isinstance(local_full_path, (str, os.PathLike)):
-            # Stream the content rather than using ``sftp.get()``, which copies a remote symlink as a
-            # local symlink. This matches SFTPHook.retrieve_file, which only writes the file content.
+            # Stream the content rather than using ``sftp.get()``. Even with ``follow_symlinks=True``,
+            # ``get()`` doesn't download the content when the server's ``stat()`` reports the file as a
+            # symlink. This matches SFTPHook.retrieve_file, which only writes the file content.
             if await asyncio.to_thread(os.path.isdir, local_full_path):
                 # Like ``sftp.get()``, an existing local directory receives the file under its remote name.
                 local_full_path = os.path.join(local_full_path, posixpath.basename(remote_full_path))
