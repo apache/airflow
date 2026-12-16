@@ -280,7 +280,7 @@ const flowEdge = (source: string, target: string) => ({
 
 const renderGraph = (
   status: ReturnType<typeof useAssetConditionStatus>,
-  dagRun: typeof mockDagRun | undefined = undefined,
+  dagRun?: typeof mockDagRun,
 ) => {
   mockParams = dagRun === undefined ? { dagId: "test_dag" } : { dagId: "test_dag", runId: dagRun.run_id };
   vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({
