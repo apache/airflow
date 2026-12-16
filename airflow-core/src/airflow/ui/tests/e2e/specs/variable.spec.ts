@@ -20,6 +20,12 @@ import { expect, test } from "tests/e2e/fixtures";
 import { apiCreateVariable, apiDeleteVariable } from "tests/e2e/utils/api/variables";
 import { uniqueRunId } from "tests/e2e/utils/shared";
 
+const bounds = (element: Element) => {
+  const { bottom, left, right, top } = element.getBoundingClientRect();
+
+  return { bottom, left, right, top };
+};
+
 test.describe("Variables Page", () => {
   test.describe.configure({ mode: "serial" });
 
@@ -59,6 +65,47 @@ test.describe("Variables Page", () => {
   test("verify variables table displays", async ({ variablePage }) => {
     await expect(variablePage.table).toBeVisible();
     await expect(variablePage.tableRows).not.toHaveCount(0);
+  });
+
+  test("keeps the Variables header usable on narrow screens", async ({ page, variablePage }) => {
+    const header = page.getByTestId("data-table-header");
+
+    for (const width of [320, 375, 768]) {
+      await page.setViewportSize({ height: 667, width });
+      await expect(header.getByRole("heading")).toBeInViewport({ ratio: 1 });
+      await expect(variablePage.importButton).toBeInViewport({ ratio: 1 });
+      await expect(variablePage.addButton).toBeInViewport({ ratio: 1 });
+      await expect(variablePage.searchInput).toBeInViewport({ ratio: 1 });
+      const menu = header.getByRole("button", { name: "Filter table columns" });
+
+      await expect(menu).toBeInViewport({ ratio: 1 });
+      const search = await variablePage.searchInput.evaluate(bounds);
+      const picker = await menu.evaluate(bounds);
+
+      expect(search.top).toBeLessThan(picker.bottom);
+      expect(picker.top).toBeLessThan(search.bottom);
+      expect(search.right).toBeLessThanOrEqual(picker.left);
+      if (width < 768) {
+        const add = await variablePage.addButton.evaluate(bounds);
+        const upload = await variablePage.importButton.evaluate(bounds);
+
+        const heading = await header.getByRole("heading").evaluate(bounds);
+        const expand = await header.getByTestId("expand-all-button").evaluate(bounds);
+
+        expect(heading.right).toBeLessThanOrEqual(expand.left);
+        expect(upload.top).toBeGreaterThanOrEqual(heading.bottom);
+        expect(add.top).toBeGreaterThanOrEqual(upload.bottom);
+        expect(search.top).toBeGreaterThanOrEqual(add.bottom);
+      }
+      expect(
+        await variablePage.table.evaluate(
+          (table) =>
+            (table.parentElement?.clientHeight ?? Infinity) <=
+            Math.ceil(table.getBoundingClientRect().height),
+        ),
+      ).toBe(true);
+      expect(await header.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    }
   });
 
   test("verify search filters", async ({ variablePage }) => {

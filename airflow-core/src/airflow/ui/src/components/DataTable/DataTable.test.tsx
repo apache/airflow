@@ -499,7 +499,7 @@ describe("DataTable", () => {
     expect(screen.getByText("slot content")).toBeInTheDocument();
   });
 
-  it("renders all three action slots together", () => {
+  it.each([false, true])("renders all three action slots with responsiveHeader=%s", (responsiveHeader) => {
     render(
       <DataTable
         columns={columns}
@@ -508,6 +508,7 @@ describe("DataTable", () => {
         modelName="task"
         presentationActions={<button type="button">presentation slot</button>}
         primaryActions={<button type="button">primary slot</button>}
+        responsiveHeader={responsiveHeader}
         total={2}
       />,
       { wrapper: ChakraWrapper },

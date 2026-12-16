@@ -244,6 +244,7 @@ export const Variables = () => {
             <AddVariableButton disabled={selectedRows.size > 0} />
           </>
         }
+        responsiveHeader
         total={data?.total_entries ?? 0}
       />
       <ActionBar.Root closeOnInteractOutside={false} open={Boolean(selectedRows.size)}>
