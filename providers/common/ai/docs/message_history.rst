@@ -41,8 +41,9 @@ When the run raises, such as with ``UsageLimitExceeded`` or ``UnexpectedModelBeh
 transcript it got to is pushed under ``failed_message_history`` instead, next to the ``run_id`` and
 ``usage`` a failed run already pushes. It shows where the run went wrong, for example an agent that
 kept calling tools until it hit ``request_limit``. Do not pass it as ``message_history`` to a new
-run: it can end on a tool call with no result, which pydantic-ai refuses as a history. The push is
-best-effort, so a failing XCom backend never hides the run's own exception.
+run: the run stopped mid-turn, and without a new prompt pydantic-ai resumes that turn. Like
+``message_history``, it is pushed whatever ``do_xcom_push`` says. The push is best-effort, so a
+failing XCom backend never hides the run's own exception.
 
 The operator does **not** decide *where* a session is stored -- that keying is
 deployment-specific. The pattern is three tasks: load the prior transcript for
@@ -64,7 +65,8 @@ fresh session instead of trying to parse the string ``"None"``.
 With ``enable_hitl_review``, the operator pushes the transcript once the reviewer
 approves. It includes the approved output as its last answer, and each feedback turn
 and the answer to it, so the next run resumes from what the reviewer saw. A review that ends
-without an approval pushes nothing.
+without an approval pushes no ``message_history``. A first generation that fails still pushes
+``failed_message_history``, with no review; a failed ``regenerate_with_feedback`` pushes no transcript.
 
 Message format, and limiting session size
 -----------------------------------------

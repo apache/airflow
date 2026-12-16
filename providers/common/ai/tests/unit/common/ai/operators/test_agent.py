@@ -2557,44 +2557,6 @@ class TestAgentOperatorDurable:
             prompt="hi",
             llm_conn_id="c",
             durable=True,
-            enable_tool_logging=False,
-            toolsets=[FunctionToolset(tools=[send_email, explode], id="tools")],
-        )
-        op.llm_hook = MagicMock(spec=["create_agent"])
-        op.llm_hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
-
-        with (
-            patch.object(AgentOperator, "_build_durable_storage", autospec=True, return_value=storage),
-            caplog.at_level("INFO"),
-            pytest.raises(RuntimeError, match="downstream failure"),
-        ):
-            op.execute(context=_make_context())
-
-        assert "recorded 2 new steps (2 model, 0 tool, 0 other)" in caplog.text
-        assert (
-            "1 tool results were not recorded, and a retry runs them again: "
-            "t__function_toolset__tools.call_tool:send_email" in caplog.text
-        )
-
-    def test_failed_durable_run_pushes_the_transcript_it_got_to(self):
-        """The capture sees the messages of a run that goes through the journal."""
-
-        def send_email() -> str:
-            return "sent"
-
-        def explode() -> str:
-            raise RuntimeError("downstream failure")
-
-        def model_fn(messages, info):
-            returned = [p.tool_name for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
-            name = "explode" if "send_email" in returned else "send_email"
-            return ModelResponse(parts=[ToolCallPart(tool_name=name, args={}, tool_call_id=name)])
-
-        op = AgentOperator(
-            task_id="t",
-            prompt="hi",
-            llm_conn_id="c",
-            durable=True,
             emit_message_history=True,
             enable_tool_logging=False,
             toolsets=[FunctionToolset(tools=[send_email, explode], id="tools")],
@@ -2604,13 +2566,19 @@ class TestAgentOperatorDurable:
         context = _make_context()
 
         with (
-            patch.object(
-                AgentOperator, "_build_durable_storage", autospec=True, return_value=MemoryStorage()
-            ),
+            patch.object(AgentOperator, "_build_durable_storage", autospec=True, return_value=storage),
+            caplog.at_level("INFO"),
             pytest.raises(RuntimeError, match="downstream failure"),
         ):
             op.execute(context=context)
 
+        assert "recorded 2 new steps (2 model, 0 tool, 0 other)" in caplog.text
+        assert (
+            "1 tool results were not recorded, and a retry runs them again: "
+            "t__function_toolset__tools.call_tool:send_email" in caplog.text
+        )
+
+        # The capture sees the messages of a run that goes through the journal.
         pushes = {
             c.kwargs["key"]: c.kwargs["value"] for c in context["task_instance"].xcom_push.call_args_list
         }
@@ -2841,18 +2809,20 @@ class TestAgentOperatorMessageHistory:
         ]
         assert messages[2].parts[0].content == "run"
 
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            pytest.param({}, id="not-requested"),
-            pytest.param({"emit_message_history": True, "do_xcom_push": False}, id="no-xcom-push"),
-        ],
-    )
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
-    def test_failed_run_pushes_no_transcript_unless_asked_to(self, mock_hook_cls, kwargs):
-        _, pushes = self._run_failing_agent(mock_hook_cls, failure=ConnectionError("db down"), **kwargs)
+    def test_failed_run_pushes_no_transcript_unless_asked_to(self, mock_hook_cls):
+        _, pushes = self._run_failing_agent(mock_hook_cls, failure=ConnectionError("db down"))
 
         assert "failed_message_history" not in pushes
+
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_failed_run_transcript_follows_emit_message_history_not_do_xcom_push(self, mock_hook_cls):
+        _, pushes = self._run_failing_agent(
+            mock_hook_cls, failure=ConnectionError("db down"), emit_message_history=True, do_xcom_push=False
+        )
+
+        assert "failed_message_history" in pushes
+        assert not {"run_id", "usage"} & pushes.keys()
 
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
     def test_failed_transcript_push_does_not_mask_the_run_error(self, mock_hook_cls):

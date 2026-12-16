@@ -74,7 +74,8 @@ How it works
   this attempt's own usage -- not the cross-attempt cumulative total described
   under ``usage_limits`` in :ref:`howto/operator:agent` -- and it is pushed on
   a failed attempt too, so a downstream ``all_done`` task or failure callback
-  can read what the last attempt spent. XCom is cleared at the start of every
+  can read what the last attempt spent. With ``emit_message_history``, a failed attempt also
+  pushes the transcript it got to under ``failed_message_history``. XCom is cleared at the start of every
   attempt, so only the most recent attempt's value survives, not each
   historical attempt's. A downstream task can then reference the
   run (``ti.xcom_pull(task_ids="my_task", key="run_id")``) and a trace

@@ -471,7 +471,9 @@ Parameters
   ``message_history``. Defaults to ``True`` when ``message_history`` is set and ``False``
   otherwise; ``True`` records a single-turn run without seeding it. A run that raises pushes the
   transcript it got to under ``failed_message_history`` instead. See :doc:`../message_history`.
-  With ``enable_hitl_review``, both push the transcript only once the reviewer approves.
+  With ``enable_hitl_review``, ``message_history`` is pushed only once the reviewer approves; a failed
+  first generation still pushes ``failed_message_history`` with no review, and a failed
+  ``regenerate_with_feedback`` leaves no transcript.
 - ``serialize_output``: If ``True``, an output that is itself a Pydantic ``BaseModel`` is dumped with
   ``model_dump()`` before being pushed to XCom, so ``date`` and ``Decimal`` fields keep their types.
   Default ``False``: a model whose class the worker registers from ``output_type`` flows through XCom

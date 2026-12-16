@@ -729,8 +729,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         to keep a seeded run from pushing it. With ``enable_hitl_review``, the transcript
         of the approved output is pushed, and nothing is pushed when the review ends
         without an approval. A run that raises pushes the transcript it got to under
-        ``failed_message_history`` instead, which can end on a tool call without a
-        result, so it is not a history to seed a new run with.
+        ``failed_message_history`` instead, whatever ``do_xcom_push`` says. The run
+        stopped mid-turn, so seeding a new run with it resumes that turn.
 
     **HITL Review parameters** (requires the ``hitl_review`` plugin):
 
@@ -1401,9 +1401,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         """
         Log and XCom-push the usage a failed attempt incurred before it raised.
 
-        ``messages`` is the transcript the run got to, pushed as ``failed_message_history``. It
-        is a separate key from ``message_history`` because a failed run can end on a tool call
-        that has no result, which pydantic-ai refuses as the history of a new run.
+        ``messages`` is the transcript the run got to, pushed as ``failed_message_history`` like
+        ``message_history``, whatever ``do_xcom_push`` says. It is a separate key because the run
+        stopped mid-turn: seeded into a new run, pydantic-ai resumes it rather than starting fresh.
 
         ``run_usage`` is the (possibly cross-attempt) cumulative total; the delta this
         attempt itself contributed is computed here, against ``self._run_usage_base`` --
@@ -1429,9 +1429,16 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 log_run_usage(self.log, attempt_usage, outcome="failed")
             except Exception:
                 self.log.warning("Failed to log partial usage for the failed run", exc_info=True)
+        ti = context["task_instance"]
+        if messages:
+            try:
+                ti.xcom_push(
+                    key="failed_message_history", value=ModelMessagesTypeAdapter.dump_json(messages).decode()
+                )
+            except Exception:
+                self.log.warning("Failed to push the transcript XCom for the failed run", exc_info=True)
         if not self.do_xcom_push:
             return
-        ti = context["task_instance"]
         try:
             # The id the agent ran with, which is the durable run's on a durable retry.
             ti.xcom_push(key="run_id", value=run_id or make_task_instance_run_key(ti))
@@ -1442,13 +1449,6 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 ti.xcom_push(key="usage", value=format_usage_for_xcom(attempt_usage))
             except Exception:
                 self.log.warning("Failed to push usage XCom for the failed run", exc_info=True)
-        if messages:
-            try:
-                ti.xcom_push(
-                    key="failed_message_history", value=ModelMessagesTypeAdapter.dump_json(messages).decode()
-                )
-            except Exception:
-                self.log.warning("Failed to push the transcript XCom for the failed run", exc_info=True)
 
     def _capture_failed_run_messages(self) -> AbstractContextManager[list[ModelMessage]]:
         """Collect the run's messages while it runs, when ``emit_message_history`` asks for the transcript."""
@@ -1733,7 +1733,12 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 # The run itself ended normally, after _run_and_report_on_failure, so a refusal
                 # here is the first point this attempt is known to have failed.
                 if (run_usage := self._run_usage) is not None and not _is_awaiting_input(e):
-                    self._report_failed_run(context, run_usage, run_id=result.run_id)
+                    self._report_failed_run(
+                        context,
+                        run_usage,
+                        run_id=result.run_id,
+                        messages=result.all_messages() if self.emit_message_history else None,
+                    )
                 raise
         self._emit_run_metadata(context, result, usage=attempt_usage)
         if self._usage_budget and (run_usage := self._run_usage) is not None:
