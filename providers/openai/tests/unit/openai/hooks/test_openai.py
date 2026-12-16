@@ -200,7 +200,8 @@ def mock_vector_file_store_list():
                 status="completed",
                 last_error=None,
             ),
-        ]
+        ],
+        has_more=False,
     )
 
 

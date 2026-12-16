@@ -583,7 +583,7 @@ class OpenAIHook(BaseHook):
         :param vector_store_id:
         """
         vector_store_files = self.conn.vector_stores.files.list(vector_store_id=vector_store_id)
-        return vector_store_files.data
+        return list(vector_store_files)
 
     def delete_vector_store_file(self, vector_store_id: str, file_id: str) -> VectorStoreFileDeleted:
         """
