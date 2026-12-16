@@ -689,7 +689,7 @@ def _stop_at_error(lines: Iterable[str], notices: list[str]) -> Generator[str, N
 
 
 def _is_unread(source: str) -> bool:
-    """Whether a source says that something could not be read."""
+    """Whether a source reports unreadable or missing logs to show the user."""
     unread = source.startswith(
         ("Could not read", _STORE_COULD_NOT_LIST, _STORE_BLOB_NOT_READ, _LAST_TRIGGERER_NO_LOGS_PREFIX)
     )

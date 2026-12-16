@@ -782,21 +782,17 @@ def test_stopped_last_triggerer_with_missing_stream_reads_jobless_and_reports_no
         ),
     ],
 )
+@mock.patch.object(trigger_log_reader, "get_remote_task_log", autospec=True)
 def test_stopped_last_triggerer_notice_is_only_shown_when_remote_has_no_lines(
-    no_remote, triggerer_jobs, remote_files, remote_enabled, expected
+    get_remote_task_log, no_remote, triggerer_jobs, remote_files, remote_enabled, expected
 ):
+    get_remote_task_log.return_value = mock.Mock(spec=object) if remote_enabled else None
     triggerer_jobs.return_value = [3]
     no_remote.side_effect = _remote(remote_files)
     trigger = _trigger(7, None, triggerer_id=3)
     trigger.triggerer_job = mock.Mock(spec=Job, id=3, hostname="trig-a", end_date=_at(10))
 
-    with mock.patch.object(
-        trigger_log_reader,
-        "get_remote_task_log",
-        autospec=True,
-        return_value=mock.Mock(spec=object) if remote_enabled else None,
-    ):
-        messages = _read(trigger=trigger, tail_lines=10)
+    messages = _read(trigger=trigger, tail_lines=10)
 
     assert _events(messages) == expected
 
