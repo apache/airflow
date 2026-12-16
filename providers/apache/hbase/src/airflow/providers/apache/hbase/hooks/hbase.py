@@ -24,11 +24,7 @@ import os
 from typing import Any
 
 from airflow.providers.apache.hbase.client import HBaseThrift2Client
-from airflow.providers.apache.hbase.hooks.hbase_strategy import (
-    HBaseStrategy,
-    PooledThrift2Strategy,
-    Thrift2Strategy,
-)
+from airflow.providers.apache.hbase.hooks.hbase_strategy import Thrift2Strategy
 from airflow.providers.apache.hbase.thrift2_pool import get_or_create_thrift2_pool
 from airflow.providers.common.compat.sdk import BaseHook
 
@@ -53,10 +49,10 @@ class HBaseThriftHook(BaseHook):
         """
         super().__init__()
         self.hbase_conn_id = hbase_conn_id
-        self._strategy: HBaseStrategy | None = None
+        self._strategy: Thrift2Strategy | None = None
 
-    def _get_strategy(self) -> HBaseStrategy:
-        """Get Thrift2 strategy (single or pooled)."""
+    def _get_strategy(self) -> Thrift2Strategy:
+        """Get Thrift2 operations with a single client or a pool."""
         if self._strategy is None:
             conn = self.get_connection(self.hbase_conn_id)
             host = conn.host or "localhost"
@@ -94,7 +90,7 @@ class HBaseThriftHook(BaseHook):
                     borrow_timeout=float(pool_config.get("timeout", 30)),
                     **retry_config,
                 )
-                self._strategy = PooledThrift2Strategy(pool, self.log)
+                self._strategy = Thrift2Strategy(logger=self.log, pool=pool)
             else:
                 # Use single connection
                 client = HBaseThrift2Client(
@@ -107,7 +103,7 @@ class HBaseThriftHook(BaseHook):
                     **retry_config,
                 )
                 client.open()
-                self._strategy = Thrift2Strategy(client, self.log)
+                self._strategy = Thrift2Strategy(logger=self.log, client=client)
         return self._strategy
 
     def _get_ssl_options(self, extra_config: dict[str, Any]) -> dict[str, Any] | None:
@@ -267,9 +263,7 @@ class HBaseThriftHook(BaseHook):
         }
 
     def close(self) -> None:
-        """Close the single connection or release this hook's reference to a shared pool"""
+        """Close the single connection or release this hook's reference to a shared pool."""
         if self._strategy:
-            if not isinstance(self._strategy, PooledThrift2Strategy) and hasattr(self._strategy, "client"):
-                if self._strategy.client:
-                    self._strategy.client.close()
+            self._strategy.close()
             self._strategy = None

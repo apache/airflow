@@ -25,7 +25,7 @@ import pytest
 
 from airflow.models import Connection
 from airflow.providers.apache.hbase.hooks.hbase import HBaseThriftHook
-from airflow.providers.apache.hbase.hooks.hbase_strategy import PooledThrift2Strategy
+from airflow.providers.apache.hbase.hooks.hbase_strategy import Thrift2Strategy
 from airflow.providers.apache.hbase.thrift2_pool import _pool_lock, _thrift2_pools
 
 
@@ -68,9 +68,9 @@ class TestHBaseThriftHook:
         strategy = hook._get_strategy()
 
         assert strategy is not None
-        from airflow.providers.apache.hbase.hooks.hbase_strategy import Thrift2Strategy
-
         assert isinstance(strategy, Thrift2Strategy)
+        assert strategy.client is not None
+        assert strategy.pool is None
         mock_open.assert_called_once()
 
     @patch("airflow.providers.apache.hbase.hooks.hbase.get_or_create_thrift2_pool")
@@ -91,7 +91,9 @@ class TestHBaseThriftHook:
         strategy = hook._get_strategy()
 
         assert strategy is not None
-        assert isinstance(strategy, PooledThrift2Strategy)
+        assert isinstance(strategy, Thrift2Strategy)
+        assert strategy.client is None
+        assert strategy.pool is mock_pool.return_value
         mock_pool.assert_called_once()
 
     @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
@@ -112,7 +114,7 @@ class TestHBaseThriftHook:
         try:
             assert first.table_exists("test_table") is True
             first_strategy = first._get_strategy()
-            assert isinstance(first_strategy, PooledThrift2Strategy)
+            assert isinstance(first_strategy, Thrift2Strategy)
             first_pool = first_strategy.pool
             first.close()
             assert first._strategy is None
@@ -121,11 +123,11 @@ class TestHBaseThriftHook:
             second = HBaseThriftHook(hbase_conn_id=conn_id)
             assert second.table_exists("test_table") is True
             second_strategy = second._get_strategy()
-            assert isinstance(second_strategy, PooledThrift2Strategy)
+            assert isinstance(second_strategy, Thrift2Strategy)
             assert second_strategy.pool is first_pool
             assert first.table_exists("test_table") is True
             reopened_strategy = first._get_strategy()
-            assert isinstance(reopened_strategy, PooledThrift2Strategy)
+            assert isinstance(reopened_strategy, Thrift2Strategy)
             assert reopened_strategy.pool is first_pool
             mock_client_class.assert_called_once()
             mock_client_class.return_value.close.assert_not_called()
@@ -156,22 +158,22 @@ class TestHBaseThriftHook:
             assert second.table_exists("test_table") is True
             first_strategy = first._get_strategy()
             second_strategy = second._get_strategy()
-            assert isinstance(first_strategy, PooledThrift2Strategy)
-            assert isinstance(second_strategy, PooledThrift2Strategy)
+            assert isinstance(first_strategy, Thrift2Strategy)
+            assert isinstance(second_strategy, Thrift2Strategy)
             assert second_strategy.pool is first_strategy.pool
 
             first.close()
             assert second.table_exists("test_table") is True
             assert third.table_exists("test_table") is True
             third_strategy = third._get_strategy()
-            assert isinstance(third_strategy, PooledThrift2Strategy)
+            assert isinstance(third_strategy, Thrift2Strategy)
             assert third_strategy.pool is second_strategy.pool
 
             second.close()
             assert third.table_exists("test_table") is True
             assert fourth.table_exists("test_table") is True
             fourth_strategy = fourth._get_strategy()
-            assert isinstance(fourth_strategy, PooledThrift2Strategy)
+            assert isinstance(fourth_strategy, Thrift2Strategy)
             assert fourth_strategy.pool is third_strategy.pool
             mock_client_class.assert_called_once()
             mock_client_class.return_value.close.assert_not_called()
@@ -197,12 +199,13 @@ class TestHBaseThriftHook:
 
         try:
             strategy = first._get_strategy()
-            assert isinstance(strategy, PooledThrift2Strategy)
+            assert isinstance(strategy, Thrift2Strategy)
+            assert strategy.pool is not None
             with strategy.pool.connection():
                 first.close()
                 mock_client_class.return_value.close.assert_not_called()
                 second_strategy = second._get_strategy()
-                assert isinstance(second_strategy, PooledThrift2Strategy)
+                assert isinstance(second_strategy, Thrift2Strategy)
                 assert second_strategy.pool is strategy.pool
 
             assert second.table_exists("test_table") is True
@@ -464,6 +467,7 @@ class TestHBaseThriftHookMethods:
         strategy = hook._get_strategy()
 
         # Mock client close
+        assert strategy.client is not None
         with patch.object(strategy.client, "close") as mock_close:
             hook.close()
             mock_close.assert_called_once()
@@ -489,6 +493,7 @@ class TestSSLConfiguration:
         strategy = hook._get_strategy()
 
         # Verify client was created with SSL options
+        assert strategy.client is not None
         assert strategy.client.config.ssl_options is not None
         assert strategy.client.config.ssl_options["ca_certs"] == "/path/to/ca.crt"
 
@@ -508,6 +513,7 @@ class TestSSLConfiguration:
         hook = HBaseThriftHook()
         strategy = hook._get_strategy()
 
+        assert strategy.client is not None
         assert strategy.client.config.ssl_options is not None
         assert strategy.client.config.ssl_options["ca_certs"] == "/path/to/ca.crt"
         assert strategy.client.config.ssl_options["cert_file"] == "/path/to/client.crt"
@@ -530,6 +536,7 @@ class TestSSLConfiguration:
         strategy = hook._get_strategy()
 
         # Verify client was created without SSL
+        assert strategy.client is not None
         assert strategy.client.config.ssl_options is None
 
 
