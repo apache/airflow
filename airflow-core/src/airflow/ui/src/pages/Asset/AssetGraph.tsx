@@ -29,7 +29,7 @@ import { getGatePathEdgeIdsForSelection, type CustomNodeProps } from "src/compon
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
 import { useColorMode } from "src/context/colorMode";
-import { useGraphDirection } from "src/hooks/useUserSettings";
+import { useGraphDirection } from "src/hooks/useGraphOptions";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { getReactFlowThemeStyle } from "src/theme";
 
@@ -48,7 +48,7 @@ export const AssetGraph = ({
     dependencyType,
   });
 
-  const [direction] = useGraphDirection();
+  const [direction] = useGraphDirection(assetId ?? "");
 
   const { data: layoutData } = useGraphLayout({
     ...graphData,

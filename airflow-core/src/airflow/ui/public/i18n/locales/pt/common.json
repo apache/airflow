@@ -347,6 +347,10 @@
       "title": "Geral"
     },
     "graph": {
+      "defaultDirection": {
+        "helper": "Direção do layout para grafos de Dag e de Asset que você ainda não definiu individualmente.",
+        "label": "Direção padrão do grafo"
+      },
       "taskGroupsExpanded": {
         "helper": "Expandir grupos de tarefas em Dags nos quais você não salvou uma seleção de grupo. As seleções existentes são mantidas.",
         "label": "Expandir grupos de tarefas por padrão"

@@ -324,6 +324,10 @@
       "title": "Algemeen"
     },
     "graph": {
+      "defaultDirection": {
+        "helper": "Layoutrichting voor Dag- en assetgrafieken die je niet individueel hebt ingesteld.",
+        "label": "Standaard grafiekrichting"
+      },
       "taskGroupsExpanded": {
         "helper": "Vouw taakgroepen uit in Dags waar je geen groepsselectie hebt opgeslagen. Bestaande selecties worden behouden.",
         "label": "Vouw taakgroepen standaard uit"

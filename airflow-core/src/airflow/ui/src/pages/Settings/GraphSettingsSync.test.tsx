@@ -20,18 +20,20 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PanelButtons } from "src/layouts/Details/PanelButtons";
 
 import { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
-import { Wrapper } from "src/utils/Wrapper";
+import { BaseWrapper } from "src/utils/Wrapper";
 
 import { Settings } from "./Settings";
 
-// Only the direction dropdown and the dependencies switch matter here; the rest fetch data or need a canvas.
+// Only the dependencies switch matters here; the rest fetch data or need a canvas.
 vi.mock("@xyflow/react", () => ({ useReactFlow: () => ({ fitView: vi.fn() }) }));
 vi.mock("src/components/DagVersionSelect", () => ({ DagVersionSelect: () => null }));
+vi.mock("src/components/Graph/DirectionDropdown", () => ({ DirectionDropdown: () => null }));
 vi.mock("src/components/GraphTaskFilters", () => ({ GraphTaskFilters: () => null }));
 vi.mock("src/layouts/Details/DagRunSelect", () => ({ DagRunSelect: () => null }));
 vi.mock("src/layouts/Details/Grid/RunTypeLegend", () => ({ RunTypeLegend: () => null }));
@@ -48,19 +50,10 @@ beforeAll(async () => {
     ns: ["common", "components", "dag"],
     resources: {
       en: {
-        components: {
-          graph: {
-            directionDown: "DOWN-LABEL",
-            directionLeft: "LEFT-LABEL",
-            directionRight: "RIGHT-LABEL",
-            directionUp: "UP-LABEL",
-          },
-        },
         dag: {
           panel: {
             buttons: { options: "Options" },
             dependencies: { allDagDependencies: "All Dag Dependencies" },
-            graphDirection: { label: "Graph Direction" },
           },
         },
       },
@@ -73,85 +66,43 @@ afterEach(() => {
   localStorage.clear();
 });
 
-const renderSettingsAndGraphPanel = () => {
-  render(
-    <>
-      <PanelButtons
-        containerWidth={1200}
-        dagView="graph"
-        limit={10}
-        panelGroupRef={{ current: null }}
-        setDagView={vi.fn()}
-        setLimit={vi.fn()}
-        setShowVersionIndicatorMode={vi.fn()}
-        showVersionIndicatorMode={VersionIndicatorOptions.ALL}
-      />
-      <Settings />
-    </>,
-    { wrapper: Wrapper },
-  );
-};
+describe("all Dag dependencies default", () => {
+  it("is set on the Settings page and used by a Dag graph without a choice of its own", async () => {
+    render(
+      <MemoryRouter initialEntries={["/dags/my_dag"]}>
+        <Routes>
+          <Route
+            element={
+              <>
+                <PanelButtons
+                  containerWidth={1200}
+                  dagView="graph"
+                  limit={10}
+                  panelGroupRef={{ current: null }}
+                  setDagView={vi.fn()}
+                  setLimit={vi.fn()}
+                  setShowVersionIndicatorMode={vi.fn()}
+                  showVersionIndicatorMode={VersionIndicatorOptions.ALL}
+                />
+                <Settings />
+              </>
+            }
+            path="/dags/:dagId"
+          />
+        </Routes>
+      </MemoryRouter>,
+      { wrapper: BaseWrapper },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Options" }));
 
-const openGraphOptions = () => fireEvent.click(screen.getByRole("button", { name: "Options" }));
+    const graphSwitch = screen.getByTestId("show-all-dependencies");
+    const settingsSwitch = screen.getByTestId("default-show-all-dependencies");
 
-// Settings and the Options popover share the direction label, and the open popover hides what lies
-// outside it from the accessibility tree, so look inside the popover's content.
-const getPanelDirection = () => {
-  const trigger = document.querySelector<HTMLElement>(
-    "[data-scope=popover][data-part=content] [role=combobox]",
-  );
+    expect(graphSwitch).toHaveAttribute("data-state", "unchecked");
 
-  if (trigger === null) {
-    throw new Error("No direction dropdown in the Graph panel");
-  }
-
-  return trigger;
-};
-
-const chooseOption = async (trigger: HTMLElement, label: string) => {
-  fireEvent.click(trigger);
-  const listbox = document.querySelector<HTMLElement>(
-    `#${CSS.escape(trigger.getAttribute("aria-controls") ?? "")}`,
-  );
-
-  if (listbox === null) {
-    throw new Error("The select has no listbox");
-  }
-  fireEvent.click(await within(listbox).findByRole("option", { name: label }));
-};
-
-describe("graph settings shared by the Settings page and the Graph panel", () => {
-  it("shows a direction picked in the Graph panel on the Settings page", async () => {
-    renderSettingsAndGraphPanel();
-    openGraphOptions();
-
-    await chooseOption(getPanelDirection(), "UP-LABEL");
-
-    await waitFor(() => expect(screen.getByTestId("default-graph-direction")).toHaveTextContent("UP-LABEL"));
-  });
-
-  it("shows a direction picked on the Settings page in the Graph panel", async () => {
-    renderSettingsAndGraphPanel();
-
-    await chooseOption(screen.getByTestId("default-graph-direction"), "LEFT-LABEL");
-    openGraphOptions();
-
-    await waitFor(() => expect(getPanelDirection()).toHaveTextContent("LEFT-LABEL"));
-  });
-
-  it("keeps the all-dependencies switch in step between the two", async () => {
-    renderSettingsAndGraphPanel();
-    openGraphOptions();
-
-    const panelSwitch = screen.getByTestId("show-all-dependencies");
-    const settingsSwitch = screen.getByTestId("graph-show-all-dependencies");
-
-    expect(settingsSwitch).toHaveAttribute("data-state", "unchecked");
-
-    fireEvent.click(within(panelSwitch).getByRole("checkbox", { hidden: true }));
-    await waitFor(() => expect(settingsSwitch).toHaveAttribute("data-state", "checked"));
-
+    // The open popover hides the Settings page from the accessibility tree.
     fireEvent.click(within(settingsSwitch).getByRole("checkbox", { hidden: true }));
-    await waitFor(() => expect(panelSwitch).toHaveAttribute("data-state", "unchecked"));
+
+    await waitFor(() => expect(graphSwitch).toHaveAttribute("data-state", "checked"));
   });
 });

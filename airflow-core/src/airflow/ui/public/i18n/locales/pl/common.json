@@ -350,6 +350,10 @@
       "title": "Ogólne"
     },
     "graph": {
+      "defaultDirection": {
+        "helper": "Kierunek układu grafów Dagów i zasobów, dla których nie ustawiono go indywidualnie.",
+        "label": "Domyślny kierunek grafu"
+      },
       "taskGroupsExpanded": {
         "helper": "Rozwijaj grupy zadań w Dagach, dla których nie zapisano wyboru grup. Istniejące wybory są zachowywane.",
         "label": "Domyślnie rozwijaj grupy zadań"

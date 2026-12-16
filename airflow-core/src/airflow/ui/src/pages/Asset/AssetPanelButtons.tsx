@@ -21,6 +21,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { Box, Button, ButtonGroup, Flex, Popover, Portal } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { MdSettings } from "react-icons/md";
+import { useParams } from "react-router-dom";
 
 import { IconButton, Tooltip } from "src/system-components";
 
@@ -33,6 +34,7 @@ type Props = {
 
 export const AssetPanelButtons = ({ dependencyType, setDependencyType }: Props) => {
   const { t: translate } = useTranslation(["assets"]);
+  const { assetId } = useParams();
 
   return (
     <Box left={0} p={2} position="absolute" right={0} top={0} zIndex={1}>
@@ -77,7 +79,7 @@ export const AssetPanelButtons = ({ dependencyType, setDependencyType }: Props) 
                   overflowY="auto"
                   p={2}
                 >
-                  <DirectionDropdown />
+                  <DirectionDropdown graphId={assetId ?? ""} />
                 </Popover.Body>
               </Popover.Content>
             </Popover.Positioner>

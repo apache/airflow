@@ -26,11 +26,7 @@ import { RouterProvider } from "react-router-dom";
 
 import type { HTTPExceptionResponse } from "openapi/requests/types.gen";
 
-import {
-  pruneLegacyDependencyKeys,
-  pruneLegacyDirectionKeys,
-  pruneLegacyTagFilterKeys,
-} from "src/constants/localStorage";
+import { pruneLegacyDependencyKeys, pruneLegacyTagFilterKeys } from "src/constants/localStorage";
 import { ChakraCustomProvider } from "src/context/ChakraCustomProvider";
 import { ColorModeProvider } from "src/context/colorMode";
 import { ShortcutRegistryProvider } from "src/context/keyboardShortcuts";
@@ -89,7 +85,6 @@ axios.interceptors.response.use(
 );
 
 pruneLegacyDependencyKeys();
-pruneLegacyDirectionKeys();
 pruneLegacyTagFilterKeys();
 
 createRoot(document.querySelector("#root") as HTMLDivElement).render(

@@ -23,8 +23,9 @@ import { useDagRunServiceGetDagRun, useStructureServiceStructureData } from "ope
 
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
-import { GRAPH_DIRECTION_KEY } from "src/constants/localStorage";
+import { SHOW_ALL_DEPENDENCIES_KEY, showAllDependenciesKey } from "src/constants/localStorage";
 import { useGroups } from "src/context/groups";
+import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
 import { Wrapper } from "src/utils/Wrapper";
@@ -122,15 +123,13 @@ describe("Graph", () => {
     localStorage.clear();
   });
 
-  it("lays out with the global direction, ignoring a legacy per-Dag direction", () => {
-    localStorage.setItem(GRAPH_DIRECTION_KEY, JSON.stringify("DOWN"));
-    localStorage.setItem("direction-test_dag", JSON.stringify("LEFT"));
+  it("uses the Dag's own dependencies choice over the default", () => {
+    localStorage.setItem(SHOW_ALL_DEPENDENCIES_KEY, "true");
+    localStorage.setItem(showAllDependenciesKey("test_dag"), "false");
     mockParams = { dagId: "test_dag" };
     render(<Graph />, { wrapper: Wrapper });
 
-    expect(vi.mocked(useGraphLayout)).toHaveBeenLastCalledWith(
-      expect.objectContaining({ direction: "DOWN" }),
-    );
+    expect(vi.mocked(useDependencyGraph)).toHaveBeenLastCalledWith("dag:test_dag", { enabled: false });
   });
 
   it("passes states to useGridTiSummariesStream when a runId is present", () => {

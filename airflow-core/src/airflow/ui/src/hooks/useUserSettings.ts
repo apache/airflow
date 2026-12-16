@@ -26,11 +26,11 @@ import {
   CLEAR_RUN_DEFAULT_OPTIONS_KEY,
   CLEAR_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
   DAGS_LIST_SHOW_RECENT_TASKS_KEY,
+  DEFAULT_GRAPH_DIRECTION_KEY,
   DEFAULT_MATCH_ANYWHERE_KEY,
   DEFAULT_TASK_GROUPS_EXPANDED_KEY,
   DEFAULT_LANDING_PAGE_KEY,
   DEFAULT_TASK_INSTANCE_TAB_KEY,
-  GRAPH_DIRECTION_KEY,
   MARK_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
   SHOW_ALL_DEPENDENCIES_KEY,
 } from "src/constants/localStorage";
@@ -46,11 +46,12 @@ export type LandingPageOption = "dags" | "dashboard";
  * browser's localStorage only — there is no server-side user profile.
  */
 
-/** Layout direction shared by every Dag and asset graph. */
-export const useGraphDirection = () => useLocalStorage<Direction>(GRAPH_DIRECTION_KEY, "RIGHT");
+/** Fallback graph layout direction used when a graph has no per-graph choice. */
+export const useDefaultGraphDirection = () =>
+  useLocalStorage<Direction>(DEFAULT_GRAPH_DIRECTION_KEY, "RIGHT");
 
-/** Whether Dag graphs also show the asset and Dag dependencies around the Dag's tasks. */
-export const useShowAllDependencies = () => useLocalStorage<boolean>(SHOW_ALL_DEPENDENCIES_KEY, false);
+/** Whether Dag graphs without a choice of their own show the Dag's asset and Dag dependencies. */
+export const useDefaultShowAllDependencies = () => useLocalStorage<boolean>(SHOW_ALL_DEPENDENCIES_KEY, false);
 
 export const useDefaultTaskGroupsExpanded = () =>
   useLocalStorage<boolean>(DEFAULT_TASK_GROUPS_EXPANDED_KEY, false);

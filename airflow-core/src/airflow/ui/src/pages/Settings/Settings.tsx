@@ -31,13 +31,13 @@ import {
   useClearPreventRunningTaskDefault,
   useClearRunDefaultOptions,
   useClearTaskInstanceDefaultOptions,
+  useDefaultGraphDirection,
   useDefaultLandingPage,
   useDefaultMatchAnywhere,
+  useDefaultShowAllDependencies,
   useDefaultTaskInstanceTab,
   useDefaultTaskGroupsExpanded,
-  useGraphDirection,
   useMarkTaskInstanceDefaultOptions,
-  useShowAllDependencies,
   useShowDagsListRecentTasks,
   type LandingPageOption,
 } from "src/hooks/useUserSettings";
@@ -174,9 +174,9 @@ export const Settings = () => {
 
   useDocumentTitle(translate("settings.title"));
 
-  const [graphDirection, setGraphDirection] = useGraphDirection();
-  const [showAllDependencies, setShowAllDependencies] = useShowAllDependencies();
+  const [graphDirection, setGraphDirection] = useDefaultGraphDirection();
   const [taskGroupsExpanded, setTaskGroupsExpanded] = useDefaultTaskGroupsExpanded();
+  const [showAllDependencies, setShowAllDependencies] = useDefaultShowAllDependencies();
   const [clearRunOptions, setClearRunOptions] = useClearRunDefaultOptions();
   const [clearTaskOptions, setClearTaskOptions] = useClearTaskInstanceDefaultOptions();
   const [preventRunningTask, setPreventRunningTask] = useClearPreventRunningTaskDefault();
@@ -283,7 +283,8 @@ export const Settings = () => {
             label={translate("settings.graph.taskGroupsExpanded.label")}
           />
           <SelectSetting
-            label={translate("dag:panel.graphDirection.label")}
+            helper={translate("settings.graph.defaultDirection.helper")}
+            label={translate("settings.graph.defaultDirection.label")}
             onChange={setGraphDirection}
             options={directionOptions}
             testId="default-graph-direction"
@@ -294,7 +295,7 @@ export const Settings = () => {
               <Switch
                 aria-label={translate("dag:panel.dependencies.allDagDependencies")}
                 checked={showAllDependencies}
-                data-testid="graph-show-all-dependencies"
+                data-testid="default-show-all-dependencies"
                 onCheckedChange={(event) => setShowAllDependencies(event.checked)}
               />
             }

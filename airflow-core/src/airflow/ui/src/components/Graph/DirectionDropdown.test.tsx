@@ -22,7 +22,7 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
-import { GRAPH_DIRECTION_KEY } from "src/constants/localStorage";
+import { DEFAULT_GRAPH_DIRECTION_KEY, directionKey } from "src/constants/localStorage";
 import { ChakraWrapper } from "src/utils/ChakraWrapper";
 
 import { DirectionDropdown } from "./DirectionDropdown";
@@ -55,11 +55,20 @@ afterEach(() => {
 });
 
 describe("DirectionDropdown", () => {
-  it("initializes from the stored graph direction", () => {
-    localStorage.setItem(GRAPH_DIRECTION_KEY, JSON.stringify("DOWN"));
+  it("initializes from the global default when no per-graph direction is stored", () => {
+    localStorage.setItem(DEFAULT_GRAPH_DIRECTION_KEY, JSON.stringify("DOWN"));
 
-    render(<DirectionDropdown />, { wrapper: ChakraWrapper });
+    render(<DirectionDropdown graphId="test-dag" />, { wrapper: ChakraWrapper });
 
     expect(screen.getByRole("combobox")).toHaveTextContent("DOWN-LABEL");
+  });
+
+  it("uses the stored per-graph direction over the global default", () => {
+    localStorage.setItem(DEFAULT_GRAPH_DIRECTION_KEY, JSON.stringify("DOWN"));
+    localStorage.setItem(directionKey("test-dag"), JSON.stringify("LEFT"));
+
+    render(<DirectionDropdown graphId="test-dag" />, { wrapper: ChakraWrapper });
+
+    expect(screen.getByRole("combobox")).toHaveTextContent("LEFT-LABEL");
   });
 });

@@ -42,8 +42,8 @@ import { GraphTaskFilters } from "src/components/GraphTaskFilters";
 import type { DagView } from "src/constants/dagView";
 import type { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
 import { SHORTCUTS } from "src/context/keyboardShortcuts";
+import { useShowAllDependencies } from "src/hooks/useGraphOptions";
 import { useShortcut } from "src/hooks/useShortcut";
-import { useShowAllDependencies } from "src/hooks/useUserSettings";
 
 import { DagRunSelect } from "./DagRunSelect";
 import { RunTypeLegend } from "./Grid/RunTypeLegend";
@@ -92,10 +92,10 @@ export const PanelButtons = ({
   showVersionIndicatorMode,
 }: Props) => {
   const { t: translate } = useTranslation(["common", "components", "dag"]);
-  const { runId } = useParams();
+  const { dagId = "", runId } = useParams();
   const { fitView } = useReactFlow();
   const shouldShowToggleButtons = Boolean(runId);
-  const [showAllDependencies, setShowAllDependencies] = useShowAllDependencies();
+  const [showAllDependencies, setShowAllDependencies] = useShowAllDependencies(dagId);
   const handleLimitChange = (event: SelectValueChangeDetails<{ label: string; value: Array<string> }>) => {
     const runLimit = Number(event.value[0]);
 
@@ -206,7 +206,7 @@ export const PanelButtons = ({
                           {translate("dag:panel.dependencies.allDagDependencies")}
                         </Switch>
 
-                        <DirectionDropdown />
+                        <DirectionDropdown graphId={dagId} />
                       </>
                     ) : (
                       <>

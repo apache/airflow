@@ -328,6 +328,10 @@
       "title": "一般"
     },
     "graph": {
+      "defaultDirection": {
+        "helper": "尚未個別設定的 Dag 與資源圖形版面配置方向。",
+        "label": "預設圖形方向"
+      },
       "taskGroupsExpanded": {
         "helper": "在尚未儲存群組選擇的 Dag 中展開任務群組。既有的選擇會保留。",
         "label": "預設展開任務群組"

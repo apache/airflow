@@ -35,9 +35,9 @@ import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
 import { useColorMode } from "src/context/colorMode";
 import { useGroups } from "src/context/groups";
+import { useGraphDirection, useShowAllDependencies } from "src/hooks/useGraphOptions";
 import { useClampMappedPages, useMappedExpansion } from "src/hooks/useMappedExpansion";
 import useSelectedVersion from "src/hooks/useSelectedVersion";
-import { useGraphDirection, useShowAllDependencies } from "src/hooks/useUserSettings";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
@@ -75,8 +75,8 @@ export const Graph = () => {
 
   const { allGroupIds, openGroupIds, setAllGroupIds } = useGroups();
 
-  const [showAllDependencies] = useShowAllDependencies();
-  const [direction] = useGraphDirection();
+  const [showAllDependencies] = useShowAllDependencies(dagId);
+  const [direction] = useGraphDirection(dagId);
 
   const selectedColor = colorMode === "dark" ? selectedDarkColor : selectedLightColor;
   const { data: graphData = { edges: [], nodes: [] } } = useStructureServiceStructureData(

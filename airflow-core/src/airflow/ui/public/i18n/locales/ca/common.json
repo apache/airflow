@@ -328,6 +328,10 @@
       "title": "General"
     },
     "graph": {
+      "defaultDirection": {
+        "helper": "Direcció de disposició dels gràfics de Dags i Assets que no hàgiu configurat individualment.",
+        "label": "Direcció predeterminada del gràfic"
+      },
       "taskGroupsExpanded": {
         "helper": "Expandir els grups de tasques dels Dags on no heu desat cap selecció de grups. Les seleccions existents es conserven.",
         "label": "Expandir els grups de tasques per defecte"

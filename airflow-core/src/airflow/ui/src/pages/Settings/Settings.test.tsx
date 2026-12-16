@@ -26,11 +26,11 @@ import {
   CLEAR_KEEP_TASK_STATE_KEY,
   CLEAR_PREVENT_RUNNING_TASK_KEY,
   DAGS_LIST_SHOW_RECENT_TASKS_KEY,
+  DEFAULT_GRAPH_DIRECTION_KEY,
   DEFAULT_MATCH_ANYWHERE_KEY,
   DEFAULT_TASK_GROUPS_EXPANDED_KEY,
   DEFAULT_LANDING_PAGE_KEY,
   DEFAULT_TASK_INSTANCE_TAB_KEY,
-  GRAPH_DIRECTION_KEY,
 } from "src/constants/localStorage";
 import { BaseWrapper } from "src/utils/Wrapper";
 
@@ -68,6 +68,7 @@ beforeAll(async () => {
               title: "General",
             },
             graph: {
+              defaultDirection: { helper: "helper", label: "Default graph direction" },
               taskGroupsExpanded: { helper: "helper", label: "Expand task groups by default" },
               title: "Graph",
             },
@@ -95,10 +96,6 @@ beforeAll(async () => {
           },
         },
         dag: {
-          panel: {
-            dependencies: { allDagDependencies: "All Dag Dependencies" },
-            graphDirection: { label: "Graph Direction" },
-          },
           tabs: {
             assetEvents: "Asset Events",
             auditLog: "Audit Log",
@@ -161,7 +158,7 @@ describe("Settings page", () => {
   });
 
   it("reflects stored values in the controls", () => {
-    localStorage.setItem(GRAPH_DIRECTION_KEY, JSON.stringify("DOWN"));
+    localStorage.setItem(DEFAULT_GRAPH_DIRECTION_KEY, JSON.stringify("DOWN"));
     localStorage.setItem(CLEAR_PREVENT_RUNNING_TASK_KEY, JSON.stringify(false));
     localStorage.setItem(CLEAR_KEEP_TASK_STATE_KEY, JSON.stringify(true));
 
