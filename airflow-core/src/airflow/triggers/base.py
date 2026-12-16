@@ -458,7 +458,8 @@ class TriggerEvent(BaseModel):
     """
     The payload for the event to send back to the task.
 
-    Must be natively JSON-serializable, or registered with the airflow serialization code.
+    Must be natively JSON-serializable, or registered with the airflow serialization code, and nested at most
+    190 levels deep.
     """
 
     def __init__(self, payload, **kwargs):

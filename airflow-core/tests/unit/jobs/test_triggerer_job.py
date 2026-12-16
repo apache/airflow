@@ -4478,6 +4478,27 @@ def test_log_upload_done_logs_unexpected_future_exception(jobless_supervisor, mo
     )
 
 
+def _nested_dict(depth: int) -> dict:
+    payload: dict = {}
+    for _ in range(depth - 1):
+        payload = {"n": payload}
+    return payload
+
+
+def _dict_that_contains_itself() -> dict:
+    payload: dict = {"seq": 1}
+    payload["self"] = payload
+    # Twice, so that following every path without remembering it would never end.
+    payload["list"] = [payload, payload]
+    return payload
+
+
+async def _encode_and_reply(msg: messages.TriggerStateChanges) -> messages.TriggerStateSync:
+    # Encodes as the real asend does before it writes.
+    _RequestFrame(id=1, body=msg.model_dump()).as_bytes()
+    return messages.TriggerStateSync(to_create=[], to_cancel=set())
+
+
 class TestTriggerRunner:
     @pytest.mark.asyncio
     @mock.patch("airflow.jobs.triggerer_job_runner.set_current_team_name", autospec=True)
@@ -5478,27 +5499,80 @@ class TestTriggerRunner:
         assert len(second_call.events) == 2
 
     @pytest.mark.asyncio
-    async def test_sync_state_to_supervisor_fails_a_trigger_whose_event_msgpack_refuses(self) -> None:
+    @pytest.mark.parametrize(
+        ("payload", "error"),
+        [
+            pytest.param("bad \udcff", "UnicodeEncodeError", id="surrogate"),
+            pytest.param({"id": 2**64}, "OverflowError", id="integer-over-64-bits"),
+        ],
+    )
+    async def test_sync_state_to_supervisor_fails_a_trigger_whose_event_msgpack_refuses(
+        self, payload, error
+    ) -> None:
         trigger_runner = TriggerRunner()
         trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
         trigger_runner.events.append(TriggerEventEntry(1, TriggerEvent("ok"), None))
-        trigger_runner.events.append(TriggerEventEntry(2, TriggerEvent("bad \udcff"), None))
+        trigger_runner.events.append(TriggerEventEntry(2, TriggerEvent(payload), None))
         trigger_runner.failed_triggers.append((3, ValueError("boom")))
-
-        async def encode_and_reply(msg):
-            # Encodes as the real asend does before it writes.
-            _RequestFrame(id=1, body=msg.model_dump()).as_bytes()
-            return messages.TriggerStateSync(to_create=[], to_cancel=set())
-
-        trigger_runner.comms_decoder.asend.side_effect = encode_and_reply
+        trigger_runner.comms_decoder.asend.side_effect = _encode_and_reply
 
         await trigger_runner.sync_state_to_supervisor(finished_ids=[2])
 
         sent = trigger_runner.comms_decoder.asend.call_args.args[0]
         assert [e.trigger_id for e in sent.events] == [1]
         assert (sent.finished, [trigger_id for trigger_id, _ in sent.failures]) == ([2, 3], [3, 2])
-        assert sent.failures[-1][1][-1].startswith("UnicodeEncodeError")
+        assert sent.failures[-1][1][-1].startswith(error)
         assert not trigger_runner.failed_triggers
+
+    @pytest.mark.asyncio
+    async def test_sync_state_to_supervisor_does_not_resend_after_another_error(self) -> None:
+        trigger_runner = TriggerRunner()
+        trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
+        trigger_runner.events.append(TriggerEventEntry(1, TriggerEvent("ok"), None))
+        trigger_runner.comms_decoder.asend.side_effect = RuntimeError("the supervisor's reply is an error")
+
+        with pytest.raises(RuntimeError, match="the supervisor's reply is an error"):
+            await trigger_runner.sync_state_to_supervisor(finished_ids=[])
+
+        assert trigger_runner.comms_decoder.asend.call_count == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("payload", "refused"),
+        [
+            pytest.param(_nested_dict(190), False, id="at-the-limit"),
+            pytest.param(_nested_dict(191), True, id="over-the-limit"),
+            pytest.param([({"n": _nested_dict(188)},)], True, id="over-the-limit-in-a-list-and-a-tuple"),
+            pytest.param(_dict_that_contains_itself(), True, id="contains-itself"),
+        ],
+    )
+    async def test_run_trigger_refuses_an_event_nested_too_deeply(
+        self, payload, refused, cap_structlog
+    ) -> None:
+        class FiresThreeEvents(BaseTrigger):
+            def serialize(self):
+                return "", {}
+
+            async def run(self):
+                yield TriggerEvent("first")
+                yield TriggerEvent(payload)
+                yield TriggerEvent("last")
+
+        trigger_runner = TriggerRunner()
+        trigger = FiresThreeEvents()
+        trigger.task_instance = None
+        task = asyncio.create_task(trigger_runner.run_trigger(1, trigger))
+        trigger_runner.triggers[1] = {"task": task, "is_watcher": False, "name": "ID 1", "events": 0}
+
+        await task
+        finished_ids = await trigger_runner.cleanup_finished_triggers()
+        sent = trigger_runner.process_trigger_events(finished_ids)
+
+        reason = "The event's payload is nested more than 190 levels deep"
+        expected = ["first", "last"] if refused else ["first", payload, "last"]
+        assert [entry.event.payload for entry in sent.events or ()] == expected
+        assert sent.failures == ([(1, [f"ValueError: {reason}\n"])] if refused else None)
+        assert ({"event": "Trigger event refused", "error": reason} in cap_structlog) is refused
 
     def test_process_trigger_events_escapes_what_msgpack_or_postgres_refuses(self) -> None:
         trigger_runner = TriggerRunner()
@@ -5703,11 +5777,15 @@ async def test_trigger_failing():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("is_asset_watcher", "expected_failure"),
-    [pytest.param(False, False, id="deferred_task"), pytest.param(True, True, id="asset_watcher")],
+    ("is_asset_watcher", "is_callback", "expected_failure"),
+    [
+        pytest.param(False, False, False, id="deferred_task"),
+        pytest.param(True, False, True, id="asset_watcher"),
+        pytest.param(False, True, True, id="callback"),
+    ],
 )
-async def test_trigger_failure_after_event(is_asset_watcher, expected_failure):
-    """A watcher failure after an event is recorded, but a deferred task failure is not."""
+async def test_trigger_failure_after_event(is_asset_watcher, is_callback, expected_failure):
+    """A watcher or callback failure after an event is recorded, but a deferred task failure is not."""
 
     async def fail_after_event():
         raise ValueError("Deliberate trigger failure")
@@ -5718,6 +5796,7 @@ async def test_trigger_failure_after_event(is_asset_watcher, expected_failure):
         "task": task,
         "is_watcher": True,
         "is_asset_watcher": is_asset_watcher,
+        "is_callback": is_callback,
         "name": "test_trigger",
         "events": 1,
     }

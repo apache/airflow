@@ -2082,12 +2082,29 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         TriggerRunner().run()
 
 
+# Deeper payloads could be stored, but not read: a task parses its run context with pydantic, which stops at
+# 200 nested levels for the whole document, and a watcher event's payload is already 5 levels into it.
+MAX_EVENT_PAYLOAD_DEPTH = 190
+
+
+def _is_nested_too_deeply(payload: Any) -> bool:
+    level = [payload]
+    for _ in range(MAX_EVENT_PAYLOAD_DEPTH + 1):
+        # By id, so that a payload that contains itself several times doesn't multiply on each level.
+        containers = {id(v): v for v in level if isinstance(v, (dict, list, tuple, set, frozenset))}
+        if not containers:
+            return False
+        level = [v for c in containers.values() for v in (c.values() if isinstance(c, dict) else c)]
+    return True
+
+
 class TriggerDetails(TypedDict):
     """Type class for the trigger details dictionary."""
 
     task: asyncio.Task
     is_watcher: bool
     is_asset_watcher: NotRequired[bool]
+    is_callback: NotRequired[bool]
     name: str
     events: int
 
@@ -2530,6 +2547,7 @@ class TriggerRunner:
                 ),
                 "is_watcher": isinstance(trigger_instance, BaseEventTrigger),
                 "is_asset_watcher": workload.watched_assets is not None,
+                "is_callback": isinstance(trigger_instance, CallbackTrigger),
                 "name": trigger_name,
                 "events": 0,
             }
@@ -2596,11 +2614,13 @@ class TriggerRunner:
                             trigger_id=trigger_id,
                         )
                 # See if this exited without sending an event, or if a watcher
-                # failed after sending an event. A deferred task is resumed by
-                # its first event, but a watcher is restarted and must still
-                # record a failure so repeated crashes are visible.
+                # or a callback failed after sending an event. A deferred task is
+                # resumed by its first event, but a watcher is restarted and must
+                # still record a failure so repeated crashes are visible, and a
+                # callback's first event only says that it is running.
                 if details["events"] == 0 or (
-                    details.get("is_asset_watcher", False) and saved_exc is not None
+                    (details.get("is_asset_watcher", False) or details.get("is_callback", False))
+                    and saved_exc is not None
                 ):
                     if details["events"] == 0:
                         self.log.error(
@@ -2610,7 +2630,7 @@ class TriggerRunner:
                         )
                     else:
                         self.log.error(
-                            "Watcher exited with an error after sending an event.",
+                            "Trigger exited with an error after sending an event.",
                             name=details["name"],
                             trigger_id=trigger_id,
                         )
@@ -2657,6 +2677,7 @@ class TriggerRunner:
                         "Trigger returned non-serializable result %r. Cancelling trigger.",
                         entry.event,
                         trigger_id=entry.trigger_id,
+                        error=f"{type(e).__name__}: {e}",
                     )
                     # The dropped event's seq (if any) is never confirmed, so
                     # the bound shared-stream advance times out as failed and
@@ -2680,9 +2701,14 @@ class TriggerRunner:
         # Tell the monitor that we've finished triggers so it can update things
         try:
             resp = await self.asend(msg)
-        except (NotImplementedError, UnicodeEncodeError):
-            # A trigger event msgpack cannot encode was detected, remove it and fail associated trigger
-            resp = await self.asend(self.sanitize_trigger_events(msg))
+        except Exception:
+            # Remove each trigger event msgpack cannot encode, and fail its trigger. The error's type depends
+            # on the value, e.g. OverflowError for an integer over 64 bits.
+            sanitized = self.sanitize_trigger_events(msg)
+            if sanitized.failures == (msg.failures or None):
+                # No event is at fault, and the supervisor may have handled the message: don't send it twice.
+                raise
+            resp = await self.asend(sanitized)
 
         if resp:
             self.to_create.extend(resp.to_create)
@@ -2817,11 +2843,20 @@ class TriggerRunner:
                     # inflate log storage on every execution. DEBUG is used instead so developers
                     # can still inspect the payload when needed without cluttering production logs.
                     await self.log.ainfo("Trigger fired event", name=self.triggers[trigger_id]["name"])
+                    self.triggers[trigger_id]["events"] += 1
+                    if _is_nested_too_deeply(event.payload):
+                        # Only the event is refused. Raising would end a watcher too, and a shared stream left
+                        # without subscribers redelivers the message, to be refused again.
+                        error = ValueError(
+                            f"The event's payload is nested more than {MAX_EVENT_PAYLOAD_DEPTH} levels deep"
+                        )
+                        await self.log.aerror("Trigger event refused", name=name, error=str(error))
+                        self.failed_triggers.append((trigger_id, error))
+                        continue
                     await self.log.adebug(
                         "Trigger fired event payload", name=self.triggers[trigger_id]["name"], result=event
                     )
 
-                    self.triggers[trigger_id]["events"] += 1
                     seq: int | None = None
                     if shared_key is not None:
                         # Bind and append back to back with no await in
