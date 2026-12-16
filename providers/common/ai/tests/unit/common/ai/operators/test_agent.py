@@ -3543,6 +3543,30 @@ class TestAgentOperatorSandboxContinuityGuards:
                 task_id="t", prompt="p", llm_conn_id="c", durable=True, toolsets=[_attached_sandbox_toolset()]
             )
 
+    def test_durable_is_refused_at_run_time_for_a_sandbox_that_a_templated_agent_params_renders_to(
+        self, task_state_store_accessor
+    ):
+        # The Dag loads with agent_params unrendered, so the load-time check cannot see the sandbox.
+        op = AgentOperator(
+            task_id="t", prompt="p", llm_conn_id="c", durable=True, agent_params="{{ params.agent }}"
+        )
+        op.agent_params = {"toolsets": [_sandbox_toolset()]}  # what rendering the template yields
+
+        with pytest.raises(ValueError, match="durable execution cannot be used with a SandboxToolset"):
+            op._decide_durable(_durable_context(task_state_store_accessor))
+
+    def test_durable_runs_when_a_templated_agent_params_renders_to_something_compatible(
+        self, task_state_store_accessor
+    ):
+        op = AgentOperator(
+            task_id="t", prompt="p", llm_conn_id="c", durable=True, agent_params="{{ params.agent }}"
+        )
+        op.agent_params = {"retries": 1}
+
+        op._decide_durable(_durable_context(task_state_store_accessor))
+
+        assert op._is_durable_run is True
+
 
 class TestAgentOperatorSandboxHandleTemplating:
     """
