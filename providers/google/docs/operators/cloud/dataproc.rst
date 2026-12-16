@@ -621,9 +621,8 @@ Durable execution requires Airflow 3.3 or newer and is a no-op on earlier versio
 to always create a new batch on retry. It does not apply to ``asynchronous=True`` or ``deferrable=True``.
 
 Reconnecting helps when the worker dies without a chance to clean up, such as an OOM kill or a lost
-node. On SIGTERM or ``execution_timeout``, ``on_kill`` cancels the create operation of the batch the
-current attempt created, so the retry creates a new batch. An attempt that reconnected to an existing
-batch did not create it, so its ``on_kill`` leaves that batch running.
+node. On SIGTERM or ``execution_timeout``, ``on_kill`` cancels the batch the attempt is waiting on,
+whether the attempt created it or reconnected to it, so the retry creates a new batch.
 
 Clearing a task can keep the stored batch id. On Airflow 3.3 every clear keeps it. On 3.4 only
 clearing task instances through the UI or REST API discards it. From Airflow 3.5 every clear discards

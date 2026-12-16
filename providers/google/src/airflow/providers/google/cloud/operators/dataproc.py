@@ -2536,6 +2536,8 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
         self.impersonation_chain = impersonation_chain
         self.operation: operation.Operation | None = None
         self._requested_batch_id: str | None = None
+        self._request_id: str | None = None
+        self._batch: Batch | None = None
         self.asynchronous = asynchronous
         self.deferrable = deferrable
         self.polling_interval_seconds = polling_interval_seconds
@@ -2639,6 +2641,7 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
             batch_id=batch_id,
         )
         self._requested_batch_id = requested_batch_id
+        self._request_id = request_id
         return batch_id
 
     def _get_stored_batch_id(self, context: Context) -> Any:
@@ -2690,16 +2693,16 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
                 attempt -= 1
                 batch, batch_id = self.retry_batch_creation(
                     previous_batch_id=batch_id,
-                    requested_batch_id=self._requested_batch_id,
+                    requested_batch_id=self._requested_batch_id or external_id,
+                    context=context,
                 )
-                self.persist_job_id(context, batch_id)
                 if not self.hook.check_error_for_resource_is_not_ready_msg(batch.state_message):
                     break
 
         self._batch = batch
         self.handle_batch_status(context, batch.state.name, batch_id, batch.state_message)
 
-    def get_job_result(self, external_id: Any, context: Context) -> Batch:
+    def get_job_result(self, external_id: Any, context: Context) -> Batch | None:
         return self._batch
 
     def _resolve_requested_batch_id(self) -> str | None:
@@ -2739,6 +2742,9 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
     def on_kill(self):
         if self.operation:
             self.operation.cancel()
+        elif self._batch is not None and self._batch.operation:
+            # A reconnected attempt never created an operation; cancel the stored batch's own one.
+            self.hook.get_operations_client(self.region).cancel_operation(name=self._batch.operation)
 
     def handle_batch_status(
         self, context: Context, state: str, batch_id: str, state_message: str | None = None
@@ -2761,6 +2767,7 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
         self,
         previous_batch_id: str,
         requested_batch_id: str | None = None,
+        context: Context | None = None,
     ):
         requested_batch_id = requested_batch_id or self.batch_id
         self.log.info("Retrying creation process for batch_id %s", previous_batch_id)
@@ -2781,7 +2788,7 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
                 project_id=self.project_id,
                 batch=self.batch,
                 batch_id=requested_batch_id,
-                request_id=self.request_id,
+                request_id=self._request_id,
                 retry=self.retry,
                 timeout=self.timeout,
                 metadata=self.metadata,
@@ -2796,6 +2803,10 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
             else:
                 raise AirflowException("Operation metadata is not available.")
 
+        if context is not None:
+            # Stored before the wait: the previous batch is already deleted, so a crash during the
+            # wait must reconnect to this one.
+            self.persist_job_id(context, batch_id)
         self.log.info("Waiting for the completion of batch job %s", batch_id)
         batch = self.hook.wait_for_batch(
             batch_id=batch_id,
