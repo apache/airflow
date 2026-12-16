@@ -342,6 +342,44 @@ class TestCloudSecretManagerBackend:
         assert secret_manager._client_lock is not held_lock
         assert not secret_manager._client_lock.locked()
 
+    @mock.patch(MODULE_NAME + ".get_credentials_and_project_id")
+    @mock.patch(CLIENT_MODULE_NAME + ".SecretManagerServiceClient")
+    def test_set_variable_adds_version_to_existing_secret(self, mock_client_callable, mock_get_creds):
+        mock_get_creds.return_value = CREDENTIALS, PROJECT_ID
+        mock_client = mock_client_callable.return_value
+        mock_client.secret_path.return_value = f"projects/{PROJECT_ID}/secrets/airflow-variables-my_key"
+
+        backend = CloudSecretManagerBackend()
+        backend.set_variable("my_key", "my_value")
+
+        mock_client.add_secret_version.assert_called_once_with(
+            request={
+                "parent": f"projects/{PROJECT_ID}/secrets/airflow-variables-my_key",
+                "payload": {"data": b"my_value"},
+            }
+        )
+        mock_client.create_secret.assert_not_called()
+
+    @mock.patch(MODULE_NAME + ".get_credentials_and_project_id")
+    @mock.patch(CLIENT_MODULE_NAME + ".SecretManagerServiceClient")
+    def test_set_variable_creates_secret_when_not_found(self, mock_client_callable, mock_get_creds):
+        mock_get_creds.return_value = CREDENTIALS, PROJECT_ID
+        mock_client = mock_client_callable.return_value
+        mock_client.secret_path.return_value = f"projects/{PROJECT_ID}/secrets/airflow-variables-new_key"
+        mock_client.add_secret_version.side_effect = [NotFound("not found"), mock.MagicMock()]
+
+        backend = CloudSecretManagerBackend()
+        backend.set_variable("new_key", "new_value")
+
+        mock_client.create_secret.assert_called_once_with(
+            request={
+                "parent": f"projects/{PROJECT_ID}",
+                "secret_id": "airflow-variables-new_key",
+                "secret": {"replication": {"automatic": {}}},
+            }
+        )
+        assert mock_client.add_secret_version.call_count == 2
+
 
 class TestCloudSecretManagerBackendTeamScope:
     """A team scoped secret must only be resolvable for the team it is stored for."""
