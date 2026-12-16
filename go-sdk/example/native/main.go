@@ -50,6 +50,8 @@ func main() {
 		newPipelineDag(),
 		newTriggerDag(),
 		newReportDag(),
+		newLoopDag(),
+		newCappedLoopDag(),
 	)
 
 	if err := bundle.Serve(); err != nil {

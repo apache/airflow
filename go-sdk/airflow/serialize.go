@@ -434,6 +434,9 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		writeTriggerDagRun(data, *task.triggerDagRun)
 	} else {
 		data["task_type"] = goTaskType
+		if _, ok := task.decider.(*LoopRef); ok {
+			data["task_type"] = loopGateTaskType
+		}
 		data["_task_module"] = goTaskModule
 		data["language"] = goLanguage
 		// Python writes template_fields for every operator. A Go task has no template fields, so the list
@@ -442,7 +445,7 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		if len(task.inputs) > 0 {
 			data["_arg_bindings"] = serializeArgBindings(task.inputs)
 		}
-		if task.decider != nil {
+		if _, isGate := task.decider.(*LoopRef); task.decider != nil && !isGate {
 			// Python writes _can_skip_downstream for a branch operator. Airflow reads the skipmixin_key XCom
 			// of the condition only when the flag is set, before it runs a task that comes after the
 			// condition.
@@ -687,6 +690,9 @@ func serializeTaskGroup(
 		// groups that hold it. It works the prefixes out again from the place of the group in the tree.
 		data["_group_id"] = group.groupID[strings.LastIndex(group.groupID, ".")+1:]
 		writeSpecFields(data, group.spec, taskGroupSpecRules)
+		if group.loop != nil {
+			data["loop"] = group.loop.serialize()
+		}
 	}
 	nodes := make(map[string]any, len(children))
 	for _, child := range children {

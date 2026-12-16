@@ -154,6 +154,11 @@ func appendEndpoints(set []nodeEndpoint, node Node, at position) []nodeEndpoint 
 			panic(at.String() + " is a nil *airflow.TaskGroupRef")
 		}
 		return append(set, nodeEndpoint{group: node})
+	case *LoopRef:
+		if node == nil || node.group == nil {
+			panic(at.String() + " is a *airflow.LoopRef that TaskGroupRef.Loop did not return")
+		}
+		return append(set, nodeEndpoint{group: node.group})
 	case nodeSet:
 		return append(set, node...)
 	case labelledSet:
@@ -403,6 +408,11 @@ func declareEdges(receiver Node, nodes []Node, dir edgeDir) Node {
 			}
 			checkGroupEdgeEnds(where, dag, upstream, downstream)
 			key := edgeKey{upstream: upstream.id(), downstream: downstream.id()}
+			_, exists := dag.edgeLabels[key]
+			if upstream.group != nil || downstream.group != nil {
+				_, exists = dag.groupEdgeLabels[key]
+			}
+			dag.checkLoopEdgeLocked(where, upstream, downstream, exists)
 			i, declared := at[key]
 			if !declared {
 				i = len(pending)

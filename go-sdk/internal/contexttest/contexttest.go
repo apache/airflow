@@ -27,6 +27,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/apache/airflow/go-sdk/pkg/sdkcontext"
 	"github.com/apache/airflow/go-sdk/sdk"
 )
 
@@ -58,3 +59,5 @@ func (c Context) Client() sdk.Client { return c.client }
 func (c Context) TaskInstance() sdk.TaskInstance { return c.ti }
 
 func (c Context) DagRun() sdk.DagRun { return c.dagRun }
+
+func (c Context) Loop() (sdk.Loop, error) { return sdkcontext.ReadLoop(c, c.ti.TaskID) }

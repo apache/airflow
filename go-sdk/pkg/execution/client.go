@@ -419,11 +419,16 @@ func (s taskStateStore) UnmarshalJSONValue(
 	if err != nil {
 		return err
 	}
-	// The value arrives already decoded from msgpack, not as JSON text, so it
-	// is re-marshaled before encoding/json can fill a typed pointer.
+	return unmarshalDecoded(val, pointer)
+}
+
+// unmarshalDecoded fills pointer from a value the supervisor sent. The value arrives already
+// decoded from msgpack, not as JSON text, so it is re-marshaled before encoding/json can fill a
+// typed pointer.
+func unmarshalDecoded(val, pointer any) error {
 	b, err := json.Marshal(val)
 	if err != nil {
-		return fmt.Errorf("marshaling task state value: %w", err)
+		return fmt.Errorf("marshaling the received value: %w", err)
 	}
 	return json.Unmarshal(b, pointer)
 }

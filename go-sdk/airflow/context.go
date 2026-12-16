@@ -32,6 +32,10 @@ type (
 	// DagRun identifies the Dag run the task instance belongs to,
 	// and carries its scheduling timestamps, run type, and configuration.
 	DagRun = sdk.DagRun
+
+	// XComSequence is every value a mapped task or a loop body task stored, fetched as it is
+	// read. See [sdk.XComSequence].
+	XComSequence = sdk.XComSequence
 )
 
 // Context is the first parameter of every task handler.

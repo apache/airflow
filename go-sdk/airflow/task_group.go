@@ -52,6 +52,8 @@ type TaskGroupRef struct {
 	// added. Each is a *TaskRef or a *TaskGroupRef. The groups of a Dag form a tree, which a
 	// serialized Dag carries in task_group.children.
 	children []Node
+	// loop is the task loop that TaskGroupRef.Loop made of the group, and nil for a plain group.
+	loop *LoopRef
 }
 
 // TaskGroup adds a task group to the Dag and returns it. Add the tasks of the group through the
@@ -268,6 +270,9 @@ func (d *DagRef) addGroup(
 		))
 	}
 	d.checkGroupLocked(method, parent)
+	if loop := parent.closedLoop(); loop != nil {
+		panic(closedLoopMessage(method, d.dagID, loop))
+	}
 	fullID := parent.childID(groupID)
 	for _, id := range []string{fullID, fullID + upstreamJoinSuffix, fullID + downstreamJoinSuffix} {
 		if taken := d.describeIDLocked(id); taken != "" {

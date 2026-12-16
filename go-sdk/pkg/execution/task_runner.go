@@ -100,6 +100,18 @@ func RunTask(
 	ctx = context.WithValue(ctx, sdkcontext.SdkClientContextKey, sdk.Client(client))
 	ctx = context.WithValue(ctx, sdkcontext.RuntimeContextKey, runtimeContext)
 	ctx = bundle.WithSkipDownstreamTasks(ctx, client.skipDownstreamTasks)
+	ctx = context.WithValue(ctx, sdkcontext.XComSequenceKey, sdkcontext.XComSequenceFunc(
+		func(ctx context.Context, taskID, key string) sdk.XComSequence {
+			return newXComSequence(ctx, client, xcomSequenceRef{
+				dagID: ti.DagID, runID: ti.RunID, taskID: taskID, key: key,
+			})
+		},
+	))
+	if loop := details.TIContext.Loop; loop != nil {
+		ctx = context.WithValue(
+			ctx, sdkcontext.LoopRunKey, newLoopRun(client, ti.DagID, ti.RunID, loop),
+		)
+	}
 
 	taskCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -153,6 +165,9 @@ func runTask(
 		return failTask(details.TIContext.ShouldRetry, err)
 	}
 
+	if gate, ok := task.(*bundle.LoopGate); ok {
+		return runLoopGate(ctx, gate, args, details, timeout, logger)
+	}
 	return executeTask(ctx, task, args, timeout, details.TIContext.ShouldRetry, logger)
 }
 
@@ -299,25 +314,7 @@ func executeTask(
 ) (result any) {
 	defer func() {
 		if r := recover(); r != nil {
-			stack := debug.Stack()
-			if p, ok := r.(*taskPanic); ok {
-				r, stack = p.value, p.stack
-			}
-			logger.Error("Recovered panic in task",
-				"error", r,
-				"stack", string(stack),
-			)
-			if shouldRetry {
-				result = genmodels.RetryTask{
-					EndDate:     genmodels.Time(time.Now().UTC()),
-					RetryReason: fmt.Sprintf("panic: %v", r),
-				}
-			} else {
-				result = genmodels.TaskState{
-					State:   genmodels.TaskStateStateFailed,
-					EndDate: genmodels.TimePtr(time.Now().UTC()),
-				}
-			}
+			result = failPanickedTask(r, shouldRetry, logger)
 		}
 	}()
 
@@ -326,6 +323,30 @@ func executeTask(
 	}
 
 	return succeedTask()
+}
+
+// failPanickedTask logs the value r that a task panicked with and returns the terminal body of the
+// task: RetryTask when ti_context.should_retry is set, otherwise a FAILED TaskState. It is called
+// from a deferred recover, so the stack it logs is that of the panic.
+func failPanickedTask(r any, shouldRetry bool, logger *slog.Logger) any {
+	stack := debug.Stack()
+	if p, ok := r.(*taskPanic); ok {
+		r, stack = p.value, p.stack
+	}
+	logger.Error("Recovered panic in task",
+		"error", r,
+		"stack", string(stack),
+	)
+	if shouldRetry {
+		return genmodels.RetryTask{
+			EndDate:     genmodels.Time(time.Now().UTC()),
+			RetryReason: fmt.Sprintf("panic: %v", r),
+		}
+	}
+	return genmodels.TaskState{
+		State:   genmodels.TaskStateStateFailed,
+		EndDate: genmodels.TimePtr(time.Now().UTC()),
+	}
 }
 
 // succeedTask returns the terminal body of a task that succeeded. task_outlets / outlet_events must

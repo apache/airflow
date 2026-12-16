@@ -289,6 +289,75 @@ Exactly one case runs, and the others are skipped. There is no default: a decide
 than a case fails, naming what it returned and the cases it could have returned. The deciding task's value is
 the id of the task it chose.
 
+Task loops
+~~~~~~~~~~
+
+``group.Loop`` runs a task group again and again, up to ``maxIterations``, until the function given to
+``airflow.Until`` says stop. That function runs after every iteration as the loop's gate task, and
+``actx.Loop()`` gives a task its iteration and the previous iteration's result:
+
+.. code-block:: go
+
+    type Metrics struct {
+        Estimate float64 `json:"estimate"`
+        Error    float64 `json:"error"`
+    }
+
+    func improve(actx airflow.Context) (float64, error) {
+        loop, err := actx.Loop()
+        if err != nil {
+            return 0, err
+        }
+        // UnmarshalPrevious leaves previous as it is in the first iteration.
+        previous := Metrics{Estimate: 1.0}
+        if err := loop.UnmarshalPrevious(&previous); err != nil {
+            return 0, err
+        }
+        return (previous.Estimate + 2.0/previous.Estimate) / 2.0, nil
+    }
+
+    func evaluate(_ airflow.Context, estimate float64) (Metrics, error) {
+        return Metrics{Estimate: estimate, Error: math.Abs(estimate*estimate - 2)}, nil
+    }
+
+    func accurateEnough(_ airflow.Context, result Metrics) (airflow.LoopDecision, error) {
+        return airflow.LoopDecision{
+            Stop:   result.Error < 1e-6,
+            Reason: fmt.Sprintf("error %.2g", result.Error),
+        }, nil
+    }
+
+    func report(actx airflow.Context, history airflow.XComSequence) error {
+        n, err := history.Len()
+        if err != nil {
+            return err
+        }
+        actx.Logger().Info("settled", "iterations", n)
+        return nil
+    }
+
+    refine := dag.TaskGroup("refine")
+    improved := refine.Task(improve)
+    evaluated := refine.Task(evaluate, airflow.Inputs(improved))
+    refinement := refine.Loop(10, airflow.Until(accurateEnough, airflow.Inputs(evaluated)))
+
+    dag.Task(report, airflow.Inputs(evaluated)) // every iteration's Metrics, as an XComSequence
+    refinement.Before(dag.Task(cleanup))        // after the whole loop
+
+The body of a loop ends in exactly one task, its terminal task, whose result is what an iteration answers, and the
+gate runs after it. ``Loop`` closes the group, so add every task of the body, and every edge between them, before
+it. An until function returns ``(airflow.LoopDecision, error)``, or ``(bool, error)`` for a decision with no reason.
+A decision to continue at the last iteration fails the gate without a retry, and an error the function returns
+fails it like any other task.
+
+Without ``airflow.Until``, ``poll.Loop(3)`` runs the group a fixed number of times, with a gate called
+``__loop_gate``. A task outside the loop runs after its last iteration. One that takes a body task's result through
+``airflow.Inputs`` reads every iteration of it, so it declares the parameter as ``airflow.XComSequence`` and reads
+an element with ``At`` or ``UnmarshalAt``. Registration rejects any other parameter type there. To order a task
+after the loop without passing data, call ``Before`` on the ``*airflow.LoopRef`` that ``Loop`` returns: an edge
+that only orders cannot leave a task of the body. Loops do not nest. See :ref:`loops-and-mapped-tasks` for when to
+use a loop.
+
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
 

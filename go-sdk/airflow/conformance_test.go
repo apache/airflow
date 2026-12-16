@@ -89,8 +89,17 @@ type conformanceDag struct {
 	DagID      string             `yaml:"dag_id"`
 	Spec       yaml.Node          `yaml:"spec"`
 	Groups     []conformanceGroup `yaml:"groups"`
+	Loops      []conformanceLoop  `yaml:"loops"`
 	Tasks      []conformanceTask  `yaml:"tasks"`
 	OrderEdges [][]string         `yaml:"order_edges"`
+}
+
+// conformanceLoop makes a group a task loop. Until names the gate, which takes no input. Without
+// it the loop runs a fixed count.
+type conformanceLoop struct {
+	Group         string `yaml:"group"`
+	MaxIterations int    `yaml:"max_iterations"`
+	Until         string `yaml:"until"`
 }
 
 // conformanceGroup is a task group of a Dag. test_dags.yaml writes a group with no options as its
@@ -157,9 +166,20 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 		groups[group.ID] = parent.TaskGroup(group.ID[cut+1:], groupSpec)
 	}
 
+	// loopOf returns the loop group that holds the group with the given id, or "" for none.
+	loopOf := func(groupID string) string {
+		for _, loop := range dagCase.Loops {
+			if groupID == loop.Group || strings.HasPrefix(groupID, loop.Group+".") {
+				return loop.Group
+			}
+		}
+		return ""
+	}
+
 	// A task is named by its group and its own id in test_dags.yaml, even when its group leaves the
 	// group id off the id that the task gets.
 	tasks := make(map[string]*airflow.TaskRef)
+	taskGroups := make(map[string]string)
 	var deciders []conformanceDecider
 	for _, task := range dagCase.Tasks {
 		var taskSpec airflow.TaskSpec
@@ -168,14 +188,23 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 		taskSpec.TaskID = task.TaskID
 		// Each upstream task passes its result to a parameter of the task, which gives the task the edge
 		// that test_dags.yaml asks for. A literal fills a parameter after those.
+		// A task outside a loop reads every iteration of a task in it, as an XComSequence.
 		var inputs []airflow.Input
+		var params []reflect.Type
 		for _, upstreamID := range task.Upstream {
 			upstream, ok := tasks[upstreamID]
 			require.True(t, ok, "%s: upstream %q comes after the task", label, upstreamID)
 			inputs = append(inputs, upstream)
+			param := reflect.TypeFor[any]()
+			if producer := loopOf(taskGroups[upstreamID]); producer != "" &&
+				producer != loopOf(task.Group) {
+				param = reflect.TypeFor[airflow.XComSequence]()
+			}
+			params = append(params, param)
 		}
 		for _, value := range task.Literals {
 			inputs = append(inputs, airflow.Literal(value))
+			params = append(params, reflect.TypeFor[any]())
 		}
 		opts := []airflow.TaskOption{taskSpec, airflow.Inputs(inputs...)}
 
@@ -187,23 +216,24 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 			adder = group
 			fullID = task.Group + "." + task.TaskID
 		}
+		taskGroups[fullID] = task.Group
 		switch {
 		case task.TriggerDagRun.Kind != 0:
 			// A task that triggers a Dag takes no Inputs.
 			trigger := conformanceTriggerDagRun(t, task.TriggerDagRun, label)
 			tasks[fullID] = adder.Task(airflow.TriggerDagRun(trigger), taskSpec)
 		case task.Branch != nil && len(task.Branch.Cases) > 0:
-			fn := conformanceTaskFunction(len(inputs), reflect.TypeFor[*airflow.TaskRef]())
+			fn := conformanceTaskFunction(params, reflect.TypeFor[*airflow.TaskRef]())
 			deciders = append(deciders, conformanceDecider{
 				switchRef: adder.Switch(fn, opts...), branch: *task.Branch,
 			})
 		case task.Branch != nil:
-			fn := conformanceTaskFunction(len(inputs), reflect.TypeFor[bool]())
+			fn := conformanceTaskFunction(params, reflect.TypeFor[bool]())
 			deciders = append(deciders, conformanceDecider{
 				ifRef: adder.If(fn, opts...), branch: *task.Branch,
 			})
 		default:
-			fn := conformanceTaskFunction(len(inputs), reflect.TypeFor[any]())
+			fn := conformanceTaskFunction(params, reflect.TypeFor[any]())
 			tasks[fullID] = adder.Task(fn, opts...)
 		}
 	}
@@ -238,6 +268,18 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 		for _, id := range decider.branch.Cases {
 			decider.switchRef.Case(task(id))
 		}
+	}
+	// test_dags.yaml makes a loop after the tasks and their upstream edges, and before the
+	// order_edges.
+	for _, loop := range dagCase.Loops {
+		group, ok := groups[loop.Group]
+		require.True(t, ok, "%s: no group %q for a loop", dagCase.DagID, loop.Group)
+		var opts []airflow.LoopOption
+		if loop.Until != "" {
+			until := conformanceTaskFunction(nil, reflect.TypeFor[bool]())
+			opts = append(opts, airflow.Until(until, airflow.TaskSpec{TaskID: loop.Until}))
+		}
+		group.Loop(loop.MaxIterations, opts...)
 	}
 	for _, edge := range dagCase.OrderEdges {
 		downstream := node(edge[1])
@@ -301,14 +343,11 @@ func conformanceTriggerDagRun(
 	return spec
 }
 
-// conformanceTaskFunction returns a task function that takes the given number of arguments after
-// the Context and returns a result of the given type with an error. So any task can pass its
-// result to any other, and a literal of any kind fills any parameter.
-func conformanceTaskFunction(params int, result reflect.Type) any {
-	in := []reflect.Type{reflect.TypeFor[airflow.Context]()}
-	for range params {
-		in = append(in, reflect.TypeFor[any]())
-	}
+// conformanceTaskFunction returns a task function that takes parameters of the given types after
+// the Context and returns a result of the given type with an error. With parameters of type any,
+// any task can pass its result to any other, and a literal of any kind fills any parameter.
+func conformanceTaskFunction(params []reflect.Type, result reflect.Type) any {
+	in := append([]reflect.Type{reflect.TypeFor[airflow.Context]()}, params...)
 	out := []reflect.Type{result, reflect.TypeFor[error]()}
 	fnType := reflect.FuncOf(in, out, false)
 	return reflect.MakeFunc(fnType, func([]reflect.Value) []reflect.Value {
