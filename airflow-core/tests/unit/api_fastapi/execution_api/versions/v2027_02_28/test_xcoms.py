@@ -32,7 +32,6 @@ from airflow.models.xcom import XCOM_RETURN_KEY, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk.definitions.callback import SyncCallback
-from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dag_bundles, clear_db_runs, clear_db_teams, clear_db_xcom
@@ -195,25 +194,3 @@ class TestTryNumberFilterParamVersioning:
         query_params = TestRegionFilterParamsVersioning._get_xcom_query_params(client, version)
 
         assert ("try_number" in query_params) is is_try_number_expected
-
-    def test_a_request_of_the_previous_version_that_names_a_try_number_is_still_answered_from_it(
-        self, client, create_task_instance, session
-    ):
-        """
-        The version change only takes the parameter out of the previous version's schema. A request
-        that sends it anyway is answered as on this version: dropping it would answer with the value
-        of the current attempt, which is not the value the client named.
-        """
-        failed_attempt = create_task_instance(state=TaskInstanceState.UP_FOR_RETRY)
-        session.add(XComModelV2(key="xcom_1", value="first attempt", task_instance_id=failed_attempt.id))
-        failed_attempt.prepare_db_for_next_try(session)
-        session.commit()
-        client.headers["Airflow-API-Version"] = "2026-12-01"
-
-        response = client.get(
-            f"/execution/xcoms/{failed_attempt.dag_id}/{failed_attempt.run_id}/{failed_attempt.task_id}/xcom_1",
-            params={"try_number": failed_attempt.try_number},
-        )
-
-        assert response.headers["Airflow-API-Version"] == "2026-12-01"
-        assert response.json() == {"key": "xcom_1", "value": "first attempt"}

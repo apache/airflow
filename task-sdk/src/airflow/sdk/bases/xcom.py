@@ -517,10 +517,8 @@ class BaseXCom:
         :param include_prior_dates: If *False* (default), only XCom from the
             specified Dag run is returned. If *True*, the latest matching XCom is
             returned regardless of the run it belongs to.
-        :param try_number: If set, pull the XCom the task pushed in that attempt,
-            current or earlier, instead of its current attempt. Only for a task
-            that is neither mapped nor inside a loop or a mapped task group, and
-            not together with *include_prior_dates*.
+        :param try_number: If set, pull the XCom the task pushed in that attempt
+            instead of its current attempt.
         """
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 
@@ -589,10 +587,8 @@ class BaseXCom:
         :param include_prior_dates: If *False* (default), only XCom from the
             specified Dag run is returned. If *True*, the latest matching XCom is
             returned regardless of the run it belongs to.
-        :param try_number: If set, pull the XCom the task pushed in that attempt,
-            current or earlier, instead of its current attempt. Only for a task
-            that is neither mapped nor inside a loop or a mapped task group, and
-            not together with *include_prior_dates*.
+        :param try_number: If set, pull the XCom the task pushed in that attempt
+            instead of its current attempt.
         """
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 

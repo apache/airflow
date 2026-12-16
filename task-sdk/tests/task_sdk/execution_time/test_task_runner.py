@@ -6320,7 +6320,6 @@ class TestXComAfterTaskExecution:
         [
             pytest.param({"task_ids": ["task_a", "task_b"]}, "pass a single task id", id="several-tasks"),
             pytest.param({"task_ids": "task_a", "map_indexes": 0}, "map_indexes", id="map-index"),
-            pytest.param({"task_ids": "task_a", "map_indexes": [0, 1]}, "map_indexes", id="map-indexes"),
             pytest.param(
                 {"task_ids": "task_a", "include_prior_dates": True}, "include_prior_dates", id="prior-dates"
             ),

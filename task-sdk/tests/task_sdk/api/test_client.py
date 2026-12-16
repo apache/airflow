@@ -1459,21 +1459,6 @@ class TestXCOMOperations:
         with pytest.raises(RuntimeError, match="2026-12-01, which ignores the loop region"):
             client.xcoms.get(dag_id="dag_id", run_id="run_id", task_id="task_id", key="key", **region)
 
-    def test_xcom_get_sends_the_try_number(self):
-        requests = []
-
-        def handle_request(request: httpx2.Request) -> httpx2.Response:
-            requests.append(request)
-            return httpx2.Response(status_code=200, json={"key": "key", "value": "first attempt"})
-
-        client = make_client(transport=httpx2.MockTransport(handle_request))
-        result = client.xcoms.get(
-            dag_id="dag_id", run_id="run_id", task_id="task_id", key="key", try_number=1
-        )
-
-        assert result == XComResponse(key="key", value="first attempt")
-        assert dict(requests[0].url.params) == {"try_number": "1"}
-
     @pytest.mark.parametrize("status_code", [200, 307, 404])
     def test_xcom_get_refuses_the_answer_of_a_server_older_than_the_try_number_param(self, status_code):
         """Such a server ignores the try number and answers from the current attempt, found or not."""

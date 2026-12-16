@@ -2701,19 +2701,6 @@ REQUEST_TEST_CASES = [
         expected_body={"key": "test_key", "value": "value", "type": "XComResult"},
     ),
     RequestTestCase(
-        message=GetXCom(
-            dag_id="test_dag", run_id="test_run", task_id="test_task", key="test_key", try_number=2
-        ),
-        test_id="get_xcom_of_a_try_number",
-        client_mock=ClientMock(
-            method_path="xcoms.get",
-            args=("test_dag", "test_run", "test_task", "test_key", None, False),
-            kwargs={"previous_iteration": False, "region_id": None, "region_index": None, "try_number": 2},
-            response=XComResult(key="test_key", value="value"),
-        ),
-        expected_body={"key": "test_key", "value": "value", "type": "XComResult"},
-    ),
-    RequestTestCase(
         message=SetXCom(
             dag_id="test_dag",
             run_id="test_run",

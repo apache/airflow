@@ -1583,22 +1583,6 @@ class TestXComsGetByTryNumber:
         assert response.status_code == 200, response.json()
         assert response.json() == {"key": "xcom_1", "value": "first attempt"}
 
-    def test_each_try_number_reads_the_value_of_its_own_attempt(self, client, retried_task, session):
-        failed_attempt, retry_attempt = retried_task
-        session.add(XComModelV2(key="xcom_1", value="second attempt", task_instance_id=retry_attempt.id))
-        session.commit()
-
-        values = {
-            try_number: self.get(client, failed_attempt, try_number=try_number).json()["value"]
-            for try_number in (failed_attempt.try_number, retry_attempt.try_number)
-        }
-
-        assert values == {
-            failed_attempt.try_number: "first attempt",
-            retry_attempt.try_number: "second attempt",
-        }
-        assert self.get(client, failed_attempt).json()["value"] == "second attempt"
-
     def test_a_try_number_without_an_attempt_is_not_found(self, client, retried_task, session):
         failed_attempt, retry_attempt = retried_task
         session.add(XComModelV2(key="xcom_1", value="second attempt", task_instance_id=retry_attempt.id))

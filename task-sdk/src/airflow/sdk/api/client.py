@@ -645,20 +645,12 @@ def _require_xcom_region_params(response: httpx2.Response) -> None:
 
 
 def _require_xcom_try_number_param(response: httpx2.Response) -> None:
-    """
-    Refuse the answer to an XCom read that named a try number when the server is older than that.
-
-    Such a server ignores the query parameter and answers from the task's current attempt, with a
-    200 or a 404 like any other read: the value of another attempt, or none, would be taken for
-    the one asked for. The server says in its response which version it matched.
-    """
+    """Refuse an XCom read by try number that a server older than the parameter answered."""
     server_version = response.headers.get("Airflow-API-Version", API_VERSION)
     if server_version < _XCOM_TRY_NUMBER_PARAM_VERSION:
         raise RuntimeError(
             f"The API server answered with Execution API version {server_version}, which ignores the "
-            f"try number of an XCom read. Reading the XCom of an earlier attempt needs an API server "
-            f"with version {_XCOM_TRY_NUMBER_PARAM_VERSION} or newer: upgrade the API server to the "
-            f"release of this worker."
+            f"try number of an XCom read: it needs version {_XCOM_TRY_NUMBER_PARAM_VERSION} or newer."
         )
 
 
