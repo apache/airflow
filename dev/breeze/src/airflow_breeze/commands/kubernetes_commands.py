@@ -684,6 +684,8 @@ USER airflow
 
 COPY --chown=airflow:0 airflow-core/src/airflow/example_dags/ /opt/airflow/dags/
 
+COPY --chown=airflow:0 providers/cncf/kubernetes/src/airflow/providers/cncf/kubernetes/example_dags/ /opt/airflow/dags/
+
 COPY --chown=airflow:0 providers/cncf/kubernetes/src/airflow/providers/cncf/kubernetes/kubernetes_executor_templates/ /opt/airflow/pod_templates/
 
 ENV GUNICORN_CMD_ARGS='--preload'
@@ -740,7 +742,7 @@ def _upload_k8s_image(
 # manifest; add to this list only if the image is also useful to the non-overlay
 # K8S tests.
 K8S_TEST_IMAGES_TO_PRELOAD: tuple[str, ...] = (
-    "alpine:3.24.4",  # xcom_sidecar default in providers/cncf/kubernetes
+    "alpine:3.25.0",  # xcom_sidecar default in providers/cncf/kubernetes
     "bitnamilegacy/postgresql:16.1.0-debian-11-r15",  # chart/values.yaml postgresql subchart
     "busybox:1.38.0",  # busybox-based system tests in kubernetes-tests/
     "ubuntu:24.04",  # ubuntu-based system tests in kubernetes-tests/

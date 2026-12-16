@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException, Request, Response, status
+from starlette.datastructures import Headers
 
 from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN
 from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
@@ -39,8 +40,7 @@ def middleware():
 @pytest.fixture
 def mock_request():
     request = MagicMock(spec=Request)
-    request.cookies = {}
-    request.headers = {}
+    request.headers = Headers()
     request.method = "GET"
     request.state = MagicMock()
     request.state.user = None
@@ -60,7 +60,7 @@ class TestTeamAuthorizationMiddleware:
     async def test_authorized_team_member_passes_through(
         self, mock_resolve_user, mock_get_auth_manager, middleware, mock_request, mock_user
     ):
-        mock_request.cookies = {COOKIE_NAME_JWT_TOKEN: "a_token"}
+        mock_request.headers = Headers({"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=a_token"})
         mock_resolve_user.return_value = mock_user
         mock_get_auth_manager.return_value.is_authorized_team.return_value = True
         expected = Response(status_code=200)
@@ -77,7 +77,7 @@ class TestTeamAuthorizationMiddleware:
     async def test_user_outside_team_is_forbidden(
         self, mock_resolve_user, mock_get_auth_manager, middleware, mock_request, mock_user
     ):
-        mock_request.cookies = {COOKIE_NAME_JWT_TOKEN: "a_token"}
+        mock_request.headers = Headers({"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=a_token"})
         mock_resolve_user.return_value = mock_user
         mock_get_auth_manager.return_value.is_authorized_team.return_value = False
         call_next = AsyncMock()
@@ -111,7 +111,7 @@ class TestTeamAuthorizationMiddleware:
     async def test_authorizes_against_the_mounted_team(
         self, mock_resolve_user, mock_get_auth_manager, middleware, mock_request, mock_user
     ):
-        mock_request.cookies = {COOKIE_NAME_JWT_TOKEN: "a_token"}
+        mock_request.headers = Headers({"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=a_token"})
         mock_resolve_user.return_value = mock_user
         mock_get_auth_manager.return_value.is_authorized_team.return_value = True
 
@@ -148,7 +148,7 @@ class TestTeamAuthorizationMiddleware:
         expected_resource_method,
     ):
         mock_request.method = http_method
-        mock_request.cookies = {COOKIE_NAME_JWT_TOKEN: "a_token"}
+        mock_request.headers = Headers({"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=a_token"})
         mock_resolve_user.return_value = mock_user
         mock_get_auth_manager.return_value.is_authorized_team.return_value = True
 
@@ -163,14 +163,32 @@ class TestTeamAuthorizationMiddleware:
     async def test_prefers_bearer_token_over_cookie(
         self, mock_resolve_user, mock_get_auth_manager, middleware, mock_request, mock_user
     ):
-        mock_request.headers = {"Authorization": "Bearer header_token"}
-        mock_request.cookies = {COOKIE_NAME_JWT_TOKEN: "cookie_token"}
+        mock_request.headers = Headers(
+            {"Authorization": "Bearer header_token", "Cookie": f"{COOKIE_NAME_JWT_TOKEN}=cookie_token"}
+        )
         mock_resolve_user.return_value = mock_user
         mock_get_auth_manager.return_value.is_authorized_team.return_value = True
 
         await middleware.dispatch(mock_request, AsyncMock(return_value=Response()))
 
         mock_resolve_user.assert_awaited_once_with("header_token")
+
+    @patch(f"{MIDDLEWARE_MODULE}.get_auth_manager")
+    @patch(f"{MIDDLEWARE_MODULE}.resolve_user_from_token")
+    @pytest.mark.asyncio
+    async def test_reads_the_most_specific_token_cookie(
+        self, mock_resolve_user, mock_get_auth_manager, middleware, mock_request, mock_user
+    ):
+        """A stale ``_token`` at ``/`` comes after the subpath one and must not be the one resolved."""
+        mock_request.headers = Headers(
+            {"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=subpath_token; {COOKIE_NAME_JWT_TOKEN}=root_token"}
+        )
+        mock_resolve_user.return_value = mock_user
+        mock_get_auth_manager.return_value.is_authorized_team.return_value = True
+
+        await middleware.dispatch(mock_request, AsyncMock(return_value=Response()))
+
+        mock_resolve_user.assert_awaited_once_with("subpath_token")
 
     @patch(f"{MIDDLEWARE_MODULE}.get_auth_manager")
     @patch(f"{MIDDLEWARE_MODULE}.resolve_user_from_token")
@@ -197,7 +215,7 @@ class TestTeamAuthorizationMiddleware:
         """A ``state.user`` without the trust sentinel must not bypass token validation."""
         mock_request.state.user = MagicMock(spec=BaseUser)
         mock_request.state.user_authenticated_via = None
-        mock_request.cookies = {COOKIE_NAME_JWT_TOKEN: "a_token"}
+        mock_request.headers = Headers({"Cookie": f"{COOKIE_NAME_JWT_TOKEN}=a_token"})
         mock_resolve_user.return_value = mock_user
         mock_get_auth_manager.return_value.is_authorized_team.return_value = True
 

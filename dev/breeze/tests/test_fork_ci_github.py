@@ -64,6 +64,7 @@ def test_gives_up_after_the_last_attempt_without_waiting(mock_run, mock_sleep):
         "gh: Server Error (HTTP 502)",
         'Post "https://api.github.com/graphql": read tcp 10.1.0.4:51234->140.82.112.6:443: read: connection reset by peer',
         'Post "https://api.github.com/graphql": unexpected EOF',
+        "gh: unexpected end of JSON input",
         'Post "https://api.github.com/graphql": net/http: TLS handshake timeout',
         'Post "https://api.github.com/graphql": dial tcp 140.82.112.6:443: i/o timeout',
     ],

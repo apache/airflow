@@ -35,6 +35,27 @@
 Changelog
 ---------
 
+1.22.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Variable deprecation warning from cached PythonVirtualenvOperator tasks (#76911)``
+
+Misc
+~~~~
+
+* ``Import 'determine_kwargs' from the common compat package in 'PythonSensor' to avoid a deprecated import (#77178)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 1.22.0
 ......
 
@@ -47,19 +68,25 @@ Changelog
 Features
 ~~~~~~~~
 
+* ``Restore clearing 'ExternalTaskMarker' targets in other Dags on Airflow 3.5+ (#75874)``
 * ``Add AssetEventSensor to standard provider (#70225)``
 * ``Allow asking for human input from inside a Python task on Airflow 3.4+ (#75358)``
 
 Bug Fixes
 ~~~~~~~~~
 
+* ``Fix ExternalTaskSensor link pointing to the wrong external Dag run (#74528)``
 * ``Render only the returned value in TaskFlow decorators that template it (#76244)``
 * ``Propagate OpenLineage parent and root job types to triggered Dags (#75303)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
-   * ``[main] Upgrade important CI environment (#76278)``
+   * ``Fix TimeSensor test failing when host time zone is ahead of UTC (#76901)``
+   * ``Prepare amazon provider RC2 for 2026-11-10 (#76789)``
+   * ``Revert "Remove deprecated TimeDeltaSensorAsync (#76131)" (#76732)``
    * ``Remove deprecated TimeDeltaSensorAsync (#76131)``
+   * ``Prepare providers release 2026-11-03 (#76490)``
+   * ``[main] Upgrade important CI environment (#76278)``
 
 1.21.0
 ......

@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import sqlite3
 from typing import Annotated, NoReturn
 
 from fastapi import Depends, HTTPException, status
@@ -33,7 +34,18 @@ from airflow.api_fastapi.common.db.common import (
     SessionDep,
     paginated_select,
 )
-from airflow.api_fastapi.common.parameters import QueryLimit, QueryOffset, SortParam
+from airflow.api_fastapi.common.parameters import (
+    FilterOptionEnum,
+    FilterParam,
+    QueryLimit,
+    QueryOffset,
+    RangeFilter,
+    SortParam,
+    datetime_range_filter_factory,
+    filter_param_factory,
+    float_range_filter_factory,
+    int_range_filter_factory,
+)
 from airflow.api_fastapi.common.router import AirflowRouter
 from airflow.api_fastapi.core_api.datamodels.backfills import (
     BackfillCollectionResponse,
@@ -49,6 +61,7 @@ from airflow.api_fastapi.core_api.openapi.exceptions import (
 from airflow.api_fastapi.core_api.security import (
     BACKFILL_NOT_FOUND,
     GetUserDep,
+    ReadableBackfillsFilterDep,
     requires_access_backfill,
 )
 from airflow.api_fastapi.logging.decorators import action_logging
@@ -65,6 +78,7 @@ from airflow.models.backfill import (
     InvalidBackfillDirection,
     InvalidReprocessBehavior,
     NoBackfillRunsToCreate,
+    ReprocessBehavior,
     _create_backfill,
     _do_dry_run,
 )
@@ -78,13 +92,13 @@ def _raise_locked_response_or_reraise(e: OperationalError, action: str) -> NoRet
     """Map a database lock OperationalError to HTTP 503, or re-raise if not a lock error."""
     if not is_lock_not_available_error(e):
         raise
-    raise HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail=(
-            f"Database is locked. Backfill {action} is not supported on SQLite "
-            "under concurrent access. Please use PostgreSQL or MySQL."
-        ),
+    detail = (
+        f"Backfill {action} could not acquire a database lock because another transaction holds it. "
+        "Retry the request."
     )
+    if isinstance(e.orig, sqlite3.OperationalError):
+        detail += " SQLite does not support concurrent writers; use PostgreSQL or MySQL."
+    raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
 
 
 @backfills_router.get(
@@ -94,17 +108,67 @@ def _raise_locked_response_or_reraise(e: OperationalError, action: str) -> NoRet
     ],
 )
 def list_backfills(
-    dag_id: str,
+    dag_id: Annotated[FilterParam[str | None], Depends(filter_param_factory(Backfill.dag_id, str | None))],
     limit: QueryLimit,
     offset: QueryOffset,
     order_by: Annotated[
         SortParam,
         Depends(SortParam(["id"], Backfill).dynamic_depends()),
     ],
+    start_date_range: Annotated[RangeFilter, Depends(datetime_range_filter_factory("from_date", Backfill))],
+    end_date_range: Annotated[RangeFilter, Depends(datetime_range_filter_factory("to_date", Backfill))],
+    created_at: Annotated[RangeFilter, Depends(datetime_range_filter_factory("created_at", Backfill))],
+    completed_at: Annotated[RangeFilter, Depends(datetime_range_filter_factory("completed_at", Backfill))],
+    max_active_runs: Annotated[RangeFilter, Depends(int_range_filter_factory("max_active_runs", Backfill))],
+    duration_range: Annotated[
+        RangeFilter,
+        Depends(
+            float_range_filter_factory(
+                "duration",
+                Backfill,
+                description="Seconds from creation to completion. Backfills that have not completed "
+                "have no duration and never match.",
+            )
+        ),
+    ],
+    reprocess_behavior: Annotated[
+        FilterParam, Depends(filter_param_factory(Backfill.reprocess_behavior, ReprocessBehavior | None))
+    ],
+    active: Annotated[
+        FilterParam[bool | None],
+        Depends(
+            filter_param_factory(
+                Backfill.completed_at,
+                bool | None,
+                FilterOptionEnum.IS_NONE,
+                "active",
+                description="`true` returns backfills that have not completed yet, "
+                "`false` returns completed or cancelled ones.",
+            )
+        ),
+    ],
+    readable_backfills_filter: ReadableBackfillsFilterDep,
     session: SessionDep,
 ) -> BackfillCollectionResponse:
+    """
+    List backfills.
+
+    Leave out `dag_id` to list backfills across all Dags the user can read.
+    """
     select_stmt, total_entries = paginated_select(
-        statement=select(Backfill).where(Backfill.dag_id == dag_id).options(joinedload(Backfill.dag_model)),
+        statement=select(Backfill).options(joinedload(Backfill.dag_model)),
+        filters=[
+            dag_id,
+            active,
+            readable_backfills_filter,
+            start_date_range,
+            end_date_range,
+            created_at,
+            completed_at,
+            max_active_runs,
+            duration_range,
+            reprocess_behavior,
+        ],
         order_by=order_by,
         offset=offset,
         limit=limit,

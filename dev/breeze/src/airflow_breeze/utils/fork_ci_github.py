@@ -41,7 +41,9 @@ MAX_ATTEMPTS = 4
 # GitHub answers with these while overloaded, and GraphQL searches that take too long end in HTTP 504;
 # the same call usually succeeds shortly after. A connection dropped mid-request is as transient, and as
 # unclear about whether the request took effect.
-SERVER_ERROR = re.compile(r"\bHTTP 5\d\d\b|connection reset by peer|unexpected EOF")
+SERVER_ERROR = re.compile(
+    r"\bHTTP 5\d\d\b|connection reset by peer|unexpected EOF|unexpected end of JSON input"
+)
 # Network failures before the request reached GitHub, so repeating it is safe for any call.
 CONNECTION_ERROR = re.compile(r"TLS handshake timeout|dial tcp")
 SERVER_ERROR_WAIT_SECONDS = 10
