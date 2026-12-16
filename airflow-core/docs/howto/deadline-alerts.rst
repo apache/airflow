@@ -283,9 +283,9 @@ Triggerer's system path.  **Synchronous callbacks** must be importable on the wo
     it is, and anything else as JSON, with a value JSON has no type for, such as a ``datetime``, written as a
     string. Dictionary keys must be ones JSON can write: strings, numbers, booleans or ``None``. A result
     with other keys, such as the ``tuple`` keys ``to_dict()`` returns after a pandas ``groupby`` on several
-    columns, can't be stored, so the callback fails with the reason. Convert such keys before returning, for
-    example with ``{str(key): value for key, value in result.items()}``. A synchronous callback's return
-    value is not stored.
+    columns, can't be stored, so the callback fails, with the reason in its log. Convert such keys before
+    returning, for example with ``{str(key): value for key, value in result.items()}``. A synchronous
+    callback's return value is not stored.
 
 
 A **custom synchronous callback** might look like this:

@@ -799,6 +799,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # Maps trigger IDs that we think are running in the sub process
     running_triggers: set[int] = attrs.field(factory=set, init=False)
 
+    # Finished triggers whose log stays open until handle_events() has stored their events, so that it can
+    # say there why one was refused
+    finished_with_queued_events: set[int] = attrs.field(factory=set, init=False)
+
     logger_cache: dict[int, TriggerLoggingFactory] = attrs.field(factory=dict, init=False)
     watcher_logs: WatcherLogs = attrs.field(
         default=attrs.Factory(
@@ -959,13 +963,17 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 for trigger_id, _ in msg.failures:
                     self.failure_tracker.record_failure(trigger_id, now)
                     self.recovered_triggers.discard(trigger_id)
+            ids_with_queued_events = {entry.trigger_id for entry in self.events}
             for id in msg.finished or ():
                 self.running_triggers.discard(id)
                 self.cancelling_triggers.discard(id)
                 self.releasing_triggers.discard(id)
                 self.pausing_triggers.discard(id)
                 self.held_discarded_seqs.pop(id, None)
-                self.finalize_trigger_log(id)
+                if id in ids_with_queued_events:
+                    self.finished_with_queued_events.add(id)
+                else:
+                    self.finalize_trigger_log(id)
 
             self.check_for_unhandled_triggers(msg.running_ids)
 
@@ -1409,6 +1417,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     self.held_discarded_seqs.setdefault(entry.trigger_id, []).append(entry.persist_seq)
                 else:
                     self.persisted_event_seqs.append(entry.persist_seq)
+        while self.finished_with_queued_events:
+            self.finalize_trigger_log(self.finished_with_queued_events.pop())
 
     def _fail_trigger_of_refused_event(
         self, trigger_id: int, error: DataError | UnstorableTriggerEventError
@@ -1425,6 +1435,13 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             reason = str(error)
         # Not log.exception: the error's text includes the refused values, which are logged only at DEBUG.
         log.error("Trigger event cannot be stored", trigger_id=trigger_id, reason=reason, statement=statement)
+        if factory := self.logger_cache.get(trigger_id):
+            from airflow.sdk.log import logging_processors  # noqa: SDK001
+
+            # The file only: the line is in the triggerer's output already.
+            factory(logging_processors(json_output=True)).log_to_file(
+                logging.ERROR, "Trigger event cannot be stored", reason=reason
+            )
         # The same intake as a failure the runner sends, so the success recorded when the event arrived
         # cannot clear it.
         self.failed_triggers.append((trigger_id, [f"{reason}\n"]))
