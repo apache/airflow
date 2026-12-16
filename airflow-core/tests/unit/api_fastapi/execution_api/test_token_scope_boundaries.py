@@ -43,6 +43,7 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 
 from airflow.api_fastapi.execution_api.routes import execution_api_router
+from airflow.api_fastapi.execution_api.routes.bundles import check_manifest_request
 from airflow.api_fastapi.execution_api.security import get_selected_dag_bundle, require_dag_in_granted_bundle
 from airflow.dag_processing.processor import ToManager
 
@@ -82,6 +83,13 @@ NON_DEFAULT_TOKEN_POLICY: dict[str, set[str]] = {
     "POST /jobs/{job_id}/bundles/{bundle_name:path}/inventory": {"dag_processor"},
     "POST /jobs/{job_id}/requested-work/{kind}/claim": {"dag_processor"},
     "POST /jobs/{job_id}/requested-work/{kind}/{work_id}/ack": {"dag_processor"},
+    # Tasks and callbacks read the manifest of the bundle they run from; the Dag processor reads and
+    # publishes manifests and release references under its Job.
+    "GET /bundles/{bundle_name:path}/manifests/{version}": {"execution"},
+    "GET /jobs/{job_id}/bundles/{bundle_name:path}/manifests/{version}": {"dag_processor"},
+    "PUT /jobs/{job_id}/bundles/{bundle_name:path}/manifests/{version}": {"dag_processor"},
+    "GET /jobs/{job_id}/bundles/{bundle_name:path}/ref": {"dag_processor"},
+    "PUT /jobs/{job_id}/bundles/{bundle_name:path}/ref": {"dag_processor"},
 }
 
 # Routes that check the Job of a dag_processor token themselves instead of requiring it to be open.
@@ -97,6 +105,14 @@ DAG_PROCESSOR_LIFECYCLE_ROUTES = {
     "POST /jobs/{job_id}/bundles/{bundle_name:path}/inventory",
     "POST /jobs/{job_id}/requested-work/{kind}/claim",
     "POST /jobs/{job_id}/requested-work/{kind}/{work_id}/ack",
+}
+
+# Routes the Dag processor manager calls to read and publish the manifests of the bundles it refreshes.
+DAG_PROCESSOR_BUNDLE_MANIFEST_ROUTES = {
+    "GET /jobs/{job_id}/bundles/{bundle_name:path}/manifests/{version}",
+    "PUT /jobs/{job_id}/bundles/{bundle_name:path}/manifests/{version}",
+    "GET /jobs/{job_id}/bundles/{bundle_name:path}/ref",
+    "PUT /jobs/{job_id}/bundles/{bundle_name:path}/ref",
 }
 
 # Every message a Dag file parsing process can send its supervisor, mapped to the Execution API
@@ -218,6 +234,7 @@ class TestDagProcessorMessageRoutes:
             admitting
             == {route for route in DAG_PROCESSOR_MESSAGE_ROUTES.values() if route}
             | DAG_PROCESSOR_LIFECYCLE_ROUTES
+            | DAG_PROCESSOR_BUNDLE_MANIFEST_ROUTES
         )
 
     def test_only_job_completion_skips_the_open_job_check(self):
@@ -236,3 +253,8 @@ class TestDagProcessorMessageRoutes:
         expected = require_dag_in_granted_bundle if takes_dag_id else get_selected_dag_bundle
 
         assert expected in _get_dependency_calls(route.dependant)
+
+    def test_worker_manifest_route_checks_the_bundle_and_version_the_caller_is_pinned_to(self):
+        route = _get_api_routes()["GET /bundles/{bundle_name:path}/manifests/{version}"]
+
+        assert check_manifest_request in _get_dependency_calls(route.dependant)
