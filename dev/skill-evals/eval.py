@@ -230,6 +230,12 @@ def create_arm(
         skill_dir = arm_dir / ".agents" / "skills" / skill_name
         skill_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(skill_file, skill_dir / "SKILL.md")
+        # Claude Code finds skills only in .claude/skills/, and a skill that is new in
+        # this checkout has no symlink there on the base branch yet.
+        claude_link = arm_dir / ".claude" / "skills" / skill_name
+        if not claude_link.exists():
+            claude_link.parent.mkdir(parents=True, exist_ok=True)
+            claude_link.symlink_to(Path("..", "..", ".agents", "skills", skill_name))
 
     return arm_dir
 
