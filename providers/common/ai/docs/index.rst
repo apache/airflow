@@ -119,6 +119,7 @@ waits for the result, use that vendor's provider.
     Agent frameworks <frameworks/index>
     Document and RAG pipelines <rag_pipelines>
     Reliability and operations <operations>
+    Agent-assisted failure diagnosis <failure_diagnosis>
 
 .. toctree::
     :titlesonly:
