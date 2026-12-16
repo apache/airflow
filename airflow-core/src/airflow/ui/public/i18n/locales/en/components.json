@@ -83,12 +83,15 @@
     }
   },
   "durationChart": {
+    "deadlineMissed": "Deadline missed",
     "duration": "Duration (seconds)",
     "lastDagRun_one": "Last Dag Run",
     "lastDagRun_other": "Last {{count, number}} Dag Runs",
     "lastTaskInstance_one": "Last Task Instance",
     "lastTaskInstance_other": "Last {{count, number}} Task Instances",
+    "latestDuration": "Duration of the latest attempt or loop iteration",
     "medianTotalDuration": "Total: {{duration}}",
+    "notStarted": "Not started",
     "queuedDuration": "Queued Duration",
     "runAfter": "Run After",
     "runDuration": "Run Duration"
