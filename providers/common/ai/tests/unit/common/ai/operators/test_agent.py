@@ -734,12 +734,17 @@ class TestAgentOperatorToolsetTemplating:
         with pytest.raises(ValueError, match="contributed by a ContributesToolset capability"):
             AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[ContributesToolset()])
 
-    def test_a_capability_whose_get_toolset_fails_does_not_fail_the_dag_load(self):
+    def test_a_capability_whose_get_toolset_fails_does_not_fail_the_dag_load(self, caplog):
         class NeedsWorkerKey(AbstractCapability):
             def get_toolset(self):
                 raise RuntimeError("only a worker has the key")
 
-        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[NeedsWorkerKey()])
+        with caplog.at_level(logging.WARNING):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[NeedsWorkerKey()])
+
+        (message,) = [m for m in caplog.messages if "NeedsWorkerKey" in m]
+        assert "not rendered" in message
+        assert "only a worker has the key" not in message
 
     @pytest.mark.parametrize("durable", [False, True], ids=["default", "durable"])
     @pytest.mark.parametrize("kind", ["template-string", "xcom-arg"])
