@@ -17,11 +17,11 @@
 # under the License.
 
 """
-Add is_pause_locked to DagModel.
+Add finished_at to trigger.
 
-Revision ID: a7d3c5e19b24
+Revision ID: 3f9a1c2b7d4e
 Revises: 0541ebdbf0e7
-Create Date: 2026-12-10 09:00:00.000000
+Create Date: 2026-11-14 00:00:00.000000
 
 """
 
@@ -31,8 +31,9 @@ import sqlalchemy as sa
 from alembic import op
 
 from airflow.migrations.utils import disable_sqlite_fkeys
+from airflow.utils.sqlalchemy import UtcDateTime
 
-revision = "a7d3c5e19b24"
+revision = "3f9a1c2b7d4e"
 down_revision = "0541ebdbf0e7"
 branch_labels = None
 depends_on = None
@@ -40,16 +41,14 @@ airflow_version = "3.5.0"
 
 
 def upgrade():
-    """Add the Dag is_pause_locked column."""
+    """Add nullable finished_at to trigger; it marks a failed, unreferenced trigger."""
     with disable_sqlite_fkeys(op):
-        with op.batch_alter_table("dag", schema=None) as batch_op:
-            batch_op.add_column(
-                sa.Column("is_pause_locked", sa.Boolean(), nullable=False, server_default="0")
-            )
+        with op.batch_alter_table("trigger", schema=None) as batch_op:
+            batch_op.add_column(sa.Column("finished_at", UtcDateTime(), nullable=True))
 
 
 def downgrade():
-    """Remove the Dag is_pause_locked column."""
+    """Remove finished_at from trigger."""
     with disable_sqlite_fkeys(op):
-        with op.batch_alter_table("dag", schema=None) as batch_op:
-            batch_op.drop_column("is_pause_locked")
+        with op.batch_alter_table("trigger", schema=None) as batch_op:
+            batch_op.drop_column("finished_at")

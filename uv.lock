@@ -2444,6 +2444,9 @@ version = "0.1.0"
 source = { editable = "devel-common" }
 dependencies = [
     { name = "apache-airflow-mypy" },
+    { name = "apache-airflow-shared-module-loading" },
+    { name = "apache-airflow-shared-observability" },
+    { name = "apache-airflow-shared-secrets-masker" },
     { name = "black" },
     { name = "coverage" },
     { name = "filelock" },
@@ -2795,6 +2798,9 @@ requires-dist = [
     { name = "apache-airflow-devel-common", extras = ["coverage", "duckdb", "debuggers", "devscripts", "docs", "docs-gen", "mypy", "pytest", "sentry", "sqlalchemy"], marker = "extra == 'all'", editable = "devel-common" },
     { name = "apache-airflow-devel-common", extras = ["coverage", "duckdb", "debuggers", "devscripts", "mypy", "pytest", "sentry"], marker = "extra == 'no-doc'", editable = "devel-common" },
     { name = "apache-airflow-mypy", marker = "extra == 'mypy'", editable = "dev/mypy" },
+    { name = "apache-airflow-shared-module-loading", editable = "shared/module_loading" },
+    { name = "apache-airflow-shared-observability", editable = "shared/observability" },
+    { name = "apache-airflow-shared-secrets-masker", editable = "shared/secrets_masker" },
     { name = "astroid", marker = "extra == 'docs'", specifier = ">=4" },
     { name = "beautifulsoup4", marker = "extra == 'sentry'", specifier = ">=4.7.1" },
     { name = "black", specifier = ">=26.1.0" },
@@ -5931,6 +5937,7 @@ source = { editable = "providers/ftp" }
 dependencies = [
     { name = "apache-airflow" },
     { name = "apache-airflow-providers-common-compat" },
+    { name = "fsspec" },
 ]
 
 [package.optional-dependencies]
@@ -5955,6 +5962,7 @@ requires-dist = [
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
     { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'", editable = "providers/openlineage" },
+    { name = "fsspec", specifier = ">=2023.10.0" },
 ]
 provides-extras = ["openlineage"]
 
@@ -6545,11 +6553,17 @@ dependencies = [
     { name = "multiprocess" },
 ]
 
+[package.optional-dependencies]
+openlineage = [
+    { name = "apache-airflow-providers-openlineage" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "apache-airflow" },
     { name = "apache-airflow-devel-common" },
     { name = "apache-airflow-providers-common-compat" },
+    { name = "apache-airflow-providers-openlineage" },
     { name = "apache-airflow-task-sdk" },
 ]
 docs = [
@@ -6560,17 +6574,20 @@ docs = [
 requires-dist = [
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
+    { name = "apache-airflow-providers-openlineage", marker = "extra == 'openlineage'", editable = "providers/openlineage" },
     { name = "datasets", specifier = ">=5.0.0" },
     { name = "dill", specifier = ">=0.3.8" },
     { name = "huggingface-hub", specifier = ">=0.24" },
     { name = "multiprocess", specifier = ">=0.70.16" },
 ]
+provides-extras = ["openlineage"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-devel-common", editable = "devel-common" },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
+    { name = "apache-airflow-providers-openlineage", editable = "providers/openlineage" },
     { name = "apache-airflow-task-sdk", editable = "task-sdk" },
 ]
 docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]
