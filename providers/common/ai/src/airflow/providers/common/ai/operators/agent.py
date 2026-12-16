@@ -1355,7 +1355,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         return [*(self.capabilities or ()), *(self.agent_params.get("capabilities") or ())]
 
     def _toolset_ids(self) -> list[str]:
-        """Ids of every leaf toolset, which for SQL and MCP toolsets name the connection."""
+        """Ids of every leaf toolset, which for SQL, MCP, Hook and Http toolsets name the connection."""
         # Declared order, not sorted: two toolsets that swapped connections must not compare equal.
         return [
             leaf.id
