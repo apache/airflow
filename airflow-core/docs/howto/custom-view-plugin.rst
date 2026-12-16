@@ -19,7 +19,7 @@
 Customize view of Apache from Airflow web UI
 ============================================
 
-Airflow has feature that allows to integrate a custom UI along with its
+Airflow has a feature that allows you to integrate a custom UI along with its
 core UI using the Plugin manager.
 
 Plugins integrate with the Airflow core RestAPI. In this plugin,
@@ -31,18 +31,18 @@ to support extra endpoints to serve custom static file or any other json/applica
 In this object reference, the list of dictionaries with FastAPI application and metadata information
 like the name and the url prefix are passed on.
 
-Using fastapi_root_middlewares in Airflow plugin, allows to register custom middleware at the root of
+Using fastapi_root_middlewares in Airflow plugin allows you to register custom middleware at the root of
 the FastAPI application. This middleware can be used to add custom headers, logging, or any other
 functionality to the entire FastAPI application, including core endpoints.
 In this object reference, the list of dictionaries with Middleware factories object,
 initialization parameters and some metadata information like the name are passed on.
 
-Using external_views in Airflow plugin, allows to register custom views that are rendered in iframes or external link
+Using external_views in Airflow plugin allows you to register custom views that are rendered in iframes or external link
 in the Airflow UI. This is useful for integrating external applications or custom dashboards into the Airflow UI.
 In this object reference, the list of dictionaries with the view name, href (templatable), destination and
 optional parameters like the icon and url_route are passed on.
 
-Using react_apps in Airflow plugin, allows to register custom React applications that can be rendered
+Using react_apps in Airflow plugin allows you to register custom React applications that can be rendered
 in the Airflow UI. This is useful for integrating custom React components or applications into the Airflow UI.
 In this object reference, the list of dictionaries with the app name, bundle_url (where to load the js assets, templatable), destination and
 optional parameters like the icon and url_route are passed on.
