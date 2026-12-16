@@ -1997,7 +1997,9 @@ class TestWatchedSubprocess:
         proc._monitor_subprocess()
         assert len(proc._open_sockets) == 0
         mock_socket.close.assert_called_once()
-        proc.selector.close.assert_called_once()
+        # The selector stays open until ``wait()`` ends, so a socket made later can reuse the fd.
+        proc.selector.unregister.assert_called_once_with(mock_socket)
+        proc.selector.close.assert_not_called()
         proc.stdin.close.assert_called_once()
 
     def test_task_runner_starts_in_new_process_group(self, client_with_ti_start):
