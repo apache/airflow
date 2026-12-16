@@ -223,8 +223,11 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             msg = copy.copy(event)
             created = None
             if ts := msg.get("timestamp"):
-                with contextlib.suppress(Exception):
-                    created = datetime.fromisoformat(ts)
+                if isinstance(ts, datetime):
+                    created = ts
+                else:
+                    with contextlib.suppress(Exception):
+                        created = datetime.fromisoformat(ts)
             record = logRecordFactory(
                 name, level, pathname="", lineno=0, msg=msg, args=(), exc_info=None, func=None, sinfo=None
             )

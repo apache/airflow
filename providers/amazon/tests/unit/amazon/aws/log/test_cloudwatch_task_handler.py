@@ -489,6 +489,34 @@ class TestCloudRemoteLogIO:
         )
         assert parsed["timestamp"] == expected_timestamp
 
+    @time_machine.travel(timezone.datetime(2025, 3, 27, 22, 0, 0), tick=False)
+    def test_datetime_timestamp_sets_cloudwatch_event_time(self, tmp_path):
+        import structlog
+
+        rel = "dag_id=d/run_id=r/task_id=t/attempt=1.log"
+        local_file = tmp_path / rel
+        local_file.parent.mkdir(parents=True)
+        event_dt = timezone.datetime(2025, 3, 27, 21, 58, 1, 2345)
+        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName="tasks")
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=tmp_path,
+            log_group_arn=TASKS_ARN,
+            delete_local_copy=False,
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            with local_file.open("w+") as fh:
+                proc(structlog.PrintLogger(file=fh), "info", {"event": "from task", "timestamp": event_dt})
+            subject.close()
+            subject.handler.close()
+
+        events = boto3.client("logs", region_name="us-west-2").get_log_events(
+            logGroupName="tasks", logStreamName=rel
+        )["events"]
+        assert len(events) == 1
+        assert events[0]["timestamp"] == datetime_to_epoch_utc_ms(event_dt)
+
     def test_handler_not_rebuilt_after_close(self):
         # Once the IO has been closed, a closed handler must NOT be rebuilt: a record arriving
         # after teardown should be dropped silently rather than spin up an orphan handler and its
