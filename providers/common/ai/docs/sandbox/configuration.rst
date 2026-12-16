@@ -284,6 +284,10 @@ credential.
 The error names the capability and the ``env`` keys. Move the toolset to ``toolsets`` or a
 top-level ``Toolset`` capability. A toolset in such a capability whose ``env`` has no
 templates and whose ``spec`` is a ``SandboxSpec`` is accepted.
+This check cannot see a capability whose ``get_toolset()`` raises when the Dag loads, such as
+one that needs the run context to build its toolset. The Dag loads, a warning names the
+capability, and a template in the ``env`` of a ``SandboxToolset`` it contributes is not
+rendered: it reaches the sandbox as text.
 
 What a template renders to: always text, whether or not the Dag sets
 ``render_template_as_native_obj``. The value is rendered with the Dag's own Jinja settings

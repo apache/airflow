@@ -1095,7 +1095,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         overrides it, once per operator: a capability that does not override it contributes no
         toolset and is not called. The cost is whatever those methods do, which is the same
         call ``_durable_sandbox_toolsets`` makes under ``durable=True``. A capability whose
-        ``get_toolset()`` fails here is skipped; the worker parses the Dag again.
+        ``get_toolset()`` fails here, such as one that needs the run context, is skipped with a
+        warning: nothing renders a toolset it contributes, so a template in its ``env`` reaches
+        the sandbox as text. The worker repeats this check when it parses the Dag and skips it
+        the same way.
         """
         for capability, top_level in _iter_capabilities(self._declared_capabilities):
             if top_level and isinstance(capability, Toolset):
@@ -1104,7 +1107,15 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 continue
             try:
                 toolset = capability.get_toolset()
-            except Exception:
+            except Exception as err:
+                # Only the exception type: its message can carry a credential.
+                self.log.warning(
+                    "get_toolset() of the %s capability raised %s, so a SandboxToolset it contributes "
+                    "cannot be checked when the Dag loads. If that toolset's SandboxSpec.env has "
+                    "templates, they are not rendered.",
+                    type(capability).__name__,
+                    type(err).__name__,
+                )
                 continue
             if not isinstance(toolset, AbstractToolset):
                 continue
