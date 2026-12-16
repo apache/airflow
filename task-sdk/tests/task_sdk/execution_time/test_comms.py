@@ -40,9 +40,12 @@ from airflow.sdk.execution_time.comms import (
     ErrorResponse,
     GetVariable,
     MaskSecret,
+    SdkCallUnsafeAfterForkError,
     SetXCom,
     StartupDetails,
     VariableResult,
+    _hold_decoders_for_fork,
+    _release_decoders_after_fork,
     _RequestFrame,
     _ResponseFrame,
 )
@@ -901,6 +904,80 @@ class TestCommsDecoder:
         assert os.waitpid(pid, 0)[1] == 0
         caller.join(timeout=5)
         assert answered == ["first", "second"]
+
+    @pytest.mark.execution_timeout(20)
+    @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+    def test_fork_in_the_middle_of_its_own_threads_call_keeps_the_child_off_the_socket(self, socket_pair):
+        """
+        A coroutine can fork while another on its loop awaits a call such as ``Variable.aget``. That
+        call cannot be waited for, as it goes on only once the fork returns, so the child must leave
+        the socket to the parent finishing it.
+        """
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        threading.Thread(target=self._serve, args=(w, 2), daemon=True).start()
+
+        with decoder.hold_off_forks():
+            assert decoder.send(GetVariable(key="first")).key == "first"
+            pid = os.fork()
+            if pid == 0:
+                # In the child: exit without running pytest's teardown, 0 only when the call raised
+                # before reaching the socket.
+                status = 1
+                try:
+                    signal.alarm(5)
+                    decoder.send(GetVariable(key="child"))
+                except SdkCallUnsafeAfterForkError:
+                    status = 0
+                finally:
+                    os._exit(status)
+            assert os.waitpid(pid, 0)[1] == 0
+            assert decoder.send(GetVariable(key="second")).key == "second"
+
+    @pytest.mark.execution_timeout(20)
+    # Only this test's decoder: the hook would otherwise also wait on those other tests left behind.
+    @mock.patch("airflow.sdk.execution_time.comms._live_decoders", new_callable=weakref.WeakValueDictionary)
+    def test_threads_forking_at_once_each_release_only_their_own_locks(self, _, socket_pair):
+        """
+        Two threads waiting in the fork hook for the same call: the first to finish its fork must not
+        release the other's locks, or the other's stay held after it is gone.
+        """
+        r, _ = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        in_call, end_call = threading.Event(), threading.Event()
+        errors: list[BaseException] = []
+
+        def call():
+            with decoder.hold_off_forks():
+                in_call.set()
+                end_call.wait(timeout=10)
+
+        def fork():
+            try:
+                _hold_decoders_for_fork()
+                _release_decoders_after_fork()
+            except BaseException as e:
+                errors.append(e)
+
+        caller = threading.Thread(target=call, daemon=True)
+        caller.start()
+        assert in_call.wait(timeout=5)
+        forkers = [threading.Thread(target=fork, daemon=True) for _ in range(2)]
+        for forker in forkers:
+            forker.start()
+        deadline = time.monotonic() + 5
+        while len(decoder._calls_lock._waiters) < 2:  # type: ignore[attr-defined]
+            assert time.monotonic() < deadline, "the forking threads never waited for the call"
+            time.sleep(0.01)
+        end_call.set()
+        for thread in (caller, *forkers):
+            thread.join(timeout=5)
+
+        assert errors == []
+        assert decoder._calls_lock.acquire(blocking=False)
+        decoder._calls_lock.release()
+        assert decoder._thread_lock.acquire(blocking=False)
+        decoder._thread_lock.release()
 
     def test_send_from_the_paused_loop_waits_for_an_asend_in_flight(self, socket_pair):
         """

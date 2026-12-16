@@ -129,6 +129,16 @@ SendMsgType = TypeVar("SendMsgType", bound=BaseModel)
 ReceiveMsgType = TypeVar("ReceiveMsgType", bound=BaseModel)
 
 
+class SdkCallUnsafeAfterForkError(RuntimeError):
+    """
+    Raised on an SDK call in a process forked while its forking thread was in the middle of one.
+
+    That call goes on in the parent, which still has to read its responses from the socket both
+    processes share, so the child must not send anything on it. This happens when one coroutine
+    forks while another, on the same event loop, awaits a call such as ``Variable.aget``.
+    """
+
+
 class DeadlockImminentError(BaseException):
     """
     Raised when ``send()`` is called on a thread that is itself in the middle of a request.
@@ -260,7 +270,8 @@ class _RequestWorker:
 
 # Keyed by id(): attrs compares decoders by value, which leaves them unhashable.
 _live_decoders: weakref.WeakValueDictionary[int, CommsDecoder] = weakref.WeakValueDictionary()
-_locks_held_for_fork: list[threading.Condition | threading.RLock] = []
+# Per forking thread: two threads can fork at once, as wait_for() lets go of _calls_lock.
+_held_for_fork = threading.local()
 
 
 def _hold_decoders_for_fork() -> None:
@@ -268,15 +279,21 @@ def _hold_decoders_for_fork() -> None:
     # the fork, and both processes would read its response from the one socket they share. The same
     # goes for the later requests of an SDK call that sends several.
     forking_thread = threading.get_ident()
+    held: list[threading.Condition | threading.RLock] = []
+    mid_call: list[CommsDecoder] = []
+    _held_for_fork.locks, _held_for_fork.mid_call = held, mid_call
     for decoder in list(_live_decoders.values()):
         decoder._calls_lock.acquire()
-        _locks_held_for_fork.append(decoder._calls_lock)
-        # A call this thread started cannot finish while the thread is forking.
+        held.append(decoder._calls_lock)
+        # A call this thread started can only go on once the fork returns, so it cannot be waited
+        # for; the child is kept off the socket instead (SdkCallUnsafeAfterForkError).
         decoder._calls_lock.wait_for(
             functools.partial(_has_calls_only_from, decoder._calls_in_progress, forking_thread)
         )
+        if decoder._calls_in_progress:
+            mid_call.append(decoder)
         decoder._thread_lock.acquire()
-        _locks_held_for_fork.append(decoder._thread_lock)
+        held.append(decoder._thread_lock)
 
 
 def _has_calls_only_from(calls: collections.Counter[int], thread: int) -> bool:
@@ -285,15 +302,23 @@ def _has_calls_only_from(calls: collections.Counter[int], thread: int) -> bool:
 
 def _release_decoders_after_fork() -> None:
     # The forking thread owns the locks in both processes, so each can release its own copy.
-    while _locks_held_for_fork:
-        _locks_held_for_fork.pop().release()
+    held: list[threading.Condition | threading.RLock] = getattr(_held_for_fork, "locks", [])
+    while held:
+        held.pop().release()
+    getattr(_held_for_fork, "mid_call", []).clear()
+
+
+def _release_decoders_in_child() -> None:
+    for decoder in getattr(_held_for_fork, "mid_call", []):
+        decoder._forked_mid_call = True
+    _release_decoders_after_fork()
 
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(
         before=_hold_decoders_for_fork,
         after_in_parent=_release_decoders_after_fork,
-        after_in_child=_release_decoders_after_fork,
+        after_in_child=_release_decoders_in_child,
     )
 
 
@@ -333,6 +358,7 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     _calls_in_progress: collections.Counter[int] = attrs.field(
         factory=collections.Counter, repr=False, init=False
     )
+    _forked_mid_call: bool = attrs.field(default=False, repr=False, init=False)
 
     def __attrs_post_init__(self) -> None:
         _live_decoders[id(self)] = self
@@ -383,6 +409,10 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         itself in the middle of a request raises :class:`DeadlockImminentError`, as waiting there
         would never end.
         """
+        if self._forked_mid_call:
+            raise SdkCallUnsafeAfterForkError(
+                f"{type(msg).__name__} not sent: this process was forked in the middle of an SDK call"
+            )
         request_frame = self._make_frame(msg)
         frame_bytes = request_frame.as_bytes()
         with self._thread_lock:
@@ -451,6 +481,10 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         sent has its response drained before the thread lets go of the channel, so the next request
         never reads a response that was not its own.
         """
+        if self._forked_mid_call:
+            raise SdkCallUnsafeAfterForkError(
+                f"{type(msg).__name__} not sent: this process was forked in the middle of an SDK call"
+            )
         request_frame = self._make_frame(msg)
         frame_bytes = request_frame.as_bytes()
         abandoned = threading.Event()
