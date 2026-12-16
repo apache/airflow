@@ -522,7 +522,7 @@ You can read more about creating custom Decorators in :doc:`howto/create-custom-
 Email notifications
 -------------------
 
-Airflow has a built-in way of sending email notifications and it allows to extend it by adding custom
+Airflow has a built-in way of sending email notifications and it allows you to extend it by adding custom
 email notification classes. You can read more about email notifications in :doc:`howto/email-config`.
 
 Notifications
