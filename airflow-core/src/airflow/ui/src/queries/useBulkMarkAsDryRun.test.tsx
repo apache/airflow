@@ -47,7 +47,7 @@ it("keeps two regional executions with identical public coordinates in the bulk 
     ({ requestBody }) =>
       new CancelablePromise((resolve) =>
         resolve({
-          task_instances: tasks.filter((ti) => ti.region_id === requestBody.region_id),
+          task_instances: tasks.filter((taskInstance) => taskInstance.region_id === requestBody.region_id),
           total_entries: 1,
         }),
       ),
@@ -69,8 +69,11 @@ it("keeps two regional executions with identical public coordinates in the bulk 
 
   await waitFor(() => expect(result.current.data.total_entries).toBe(2));
   expect(preview).toHaveBeenCalledTimes(2);
-  expect(result.current.data.task_instances.map((ti) => ti.id)).toEqual(["execution-0", "execution-1"]);
+  expect(result.current.data.task_instances.map((taskInstance) => taskInstance.id)).toEqual([
+    "execution-0",
+    "execution-1",
+  ]);
   expect(preview.mock.calls.map(([request]) => request.requestBody.region_id)).toEqual(
-    tasks.map((ti) => ti.region_id),
+    tasks.map((taskInstance) => taskInstance.region_id),
   );
 });

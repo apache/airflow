@@ -207,13 +207,14 @@ def file_name_from_test_type(test_type: str):
     return re.sub("[^a-z0-9_-]", "_", test_type_no_brackets)[:30]
 
 
-def test_paths(test_type: str, backend: str) -> tuple[str, str, str]:
+def test_paths(test_type: str, backend: str) -> tuple[str, str, str, str]:
     file_friendly_test_type = file_name_from_test_type(test_type)
     random_suffix = os.urandom(4).hex()
     result_log_file = f"/files/test_result-{file_friendly_test_type}-{backend}.xml"
     warnings_file = f"/files/warnings-{file_friendly_test_type}-{backend}.txt"
     coverage_file = f"/files/coverage-{file_friendly_test_type}-{backend}-{random_suffix}.xml"
-    return result_log_file, warnings_file, coverage_file
+    stall_report_file = f"/files/test-stalls-{file_friendly_test_type}-{backend}.txt"
+    return result_log_file, warnings_file, coverage_file, stall_report_file
 
 
 def get_ignore_switches_for_provider(provider_folders: list[str]) -> list[str]:
@@ -556,7 +557,7 @@ def generate_args_for_pytest(
     no_db_cleanup: bool,
     integration: tuple | None = None,
 ):
-    result_log_file, warnings_file, coverage_file = test_paths(test_type, backend)
+    result_log_file, warnings_file, coverage_file, stall_report_file = test_paths(test_type, backend)
     # Container-backed fixtures (e.g. the testcontainers MongoDB used by provider tests) pull their
     # image and boot the container in the *setup* phase of the first test that uses them. On slower
     # runners -- notably the GitHub-hosted ARM canary, where the image cache is cold -- that can exceed
@@ -616,6 +617,8 @@ def generate_args_for_pytest(
             args.append(f"--ignore-glob={group_folder}/*")
     if test_group not in IGNORE_WARNING_OUTPUT_FOR_TEST_GROUPS:
         args.append(f"--warning-output-path={warnings_file}")
+        # Only used when DIAGNOSE_TEST_STALLS=true turns the diagnosis on.
+        args.append(f"--diagnose-test-stalls-output={stall_report_file}")
         for group_folder in TEST_GROUP_TO_TEST_FOLDERS[GroupOfTests.HELM]:
             args.append(f"--ignore={group_folder}")
     if test_group not in IGNORE_DB_INIT_FOR_TEST_GROUPS:

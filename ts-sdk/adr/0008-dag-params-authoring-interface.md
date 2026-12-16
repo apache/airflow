@@ -1,0 +1,102 @@
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+ -->
+
+# ADR-0008: Dag Params TypeScript Authoring Interface
+
+## Status
+
+Proposed.
+
+## Context
+
+Under [`airflow-core/adr/lang-sdk/0018`](../../airflow-core/adr/lang-sdk/0018-task-execution-context-across-lang-sdks.md),
+a Dag definition serializes its params, and the worker resolves them for each task. TypeScript Dag
+serialization writes `params: []` today, so a Dag definition gets no trigger form and no validation.
+
+## Decision
+
+1. A param is a `Param` object, `{ value, description, schema }`. It is a plain object, the same shape
+   as `HITLParam`, and its name matches Python's `Param` class. `DagSpec.params` and
+   `TaskSpec.params` take a record of them. A param has either a `value`, where `null` is a default
+   like any other, or `required: true`, which means the run's conf must supply it. The type rejects
+   a param with neither or both.
+2. A task reads the resolved values from `getContext().ti.params`. `getParams<T>()` returns the same
+   object typed as `T`, the way `getLoop()` returns the loop context. Both work in a stub
+   TaskHandler too.
+
+## Signature
+
+```ts
+/** One Dag or task param, as Python's `Param` holds it. */
+export type Param = {
+  readonly description?: string;
+  /** JSON Schema keys, such as `type`, `enum` and `minimum`. */
+  readonly schema?: Readonly<Record<string, JsonValue>>;
+} & (
+  /** Default value; `null` is a default like any other. */
+  | { readonly value: JsonValue; readonly required?: never }
+  /** No default: the run's conf must supply it. */
+  | { readonly required: true; readonly value?: never }
+);
+export type Params = Readonly<Record<string, Param>>;
+
+export interface DagSpec extends GeneratedDagFields {
+  readonly params?: Params;
+}
+export interface TaskSpec extends GeneratedTaskFields {
+  readonly params?: Params;
+}
+export interface TaskInstance {
+  readonly params: Readonly<Record<string, JsonValue>>;
+}
+export declare function getParams<TParams extends object = Readonly<Record<string, JsonValue>>>(): TParams;
+```
+
+## Example
+
+```ts
+import { Dag, getParams } from "@apache-airflow/ts-sdk";
+
+interface ReportParams {
+  region: "us" | "eu";
+  days: number;
+}
+
+const dag = new Dag("report", {
+  params: {
+    region: { value: "us", schema: { enum: ["us", "eu"] } },
+    days: { value: 7, description: "Days to report", schema: { type: "integer", minimum: 1 } },
+    owner: { required: true, schema: { type: "string" } },
+  },
+});
+
+dag.task(
+  "report",
+  async () => {
+    const { region, days } = getParams<ReportParams>();
+    console.log(`Reporting ${days} days for ${region}`);
+  },
+  { params: { dryRun: { value: false } } },
+);
+```
+
+## Consequences
+
+The serializer writes params in Python's `[name, { __class, default, description, schema, source }]`
+shape, so the trigger form and conf validation work with no server change.

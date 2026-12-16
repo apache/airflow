@@ -229,6 +229,31 @@ class TestAwsAuthManagerAmazonVerifiedPermissionsFacade:
 
         assert result == expected
 
+    @pytest.mark.parametrize("entity_id", [None, ""])
+    def test_batch_is_authorized_defaults_empty_entity_id_to_wildcard(self, facade, entity_id):
+        mock_batch_is_authorized = Mock(
+            spec=facade.avp_client.batch_is_authorized,
+            return_value={"results": [{"decision": "ALLOW"}]},
+        )
+        facade.avp_client.batch_is_authorized = mock_batch_is_authorized
+
+        result = facade.batch_is_authorized(
+            requests=[
+                {"method": "GET", "entity_type": AvpEntities.DAG, "entity_id": entity_id},
+            ],
+            user=test_user,
+        )
+
+        assert result is True
+        sent_requests = mock_batch_is_authorized.call_args.kwargs["requests"]
+        assert sent_requests == [
+            {
+                "principal": {"entityType": "Airflow::User", "entityId": test_user.get_id()},
+                "action": {"actionType": "Airflow::Action", "actionId": "Dag.LIST"},
+                "resource": {"entityType": "Airflow::Dag", "entityId": "*"},
+            }
+        ]
+
     def test_batch_is_authorized_unsuccessful(self, facade):
         avp_response = {"results": [{}, {"errors": []}, {"errors": [{"errorDescription": "Error"}]}]}
         mock_batch_is_authorized = Mock(return_value=avp_response)

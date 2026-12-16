@@ -30,7 +30,7 @@ export const isStatePending = (state?: TaskInstanceState | null) =>
   state === "up_for_retry" ||
   state === "queued" ||
   state === "restarting" ||
-  !Boolean(state);
+  !state;
 
 // checkPendingRuns=false assumes that the component is already handling pending, setting to true will have useAutoRefresh handle it
 export const useAutoRefresh = ({
