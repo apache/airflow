@@ -622,6 +622,25 @@ class VariableOperations:
 
 
 _OMITTED_MAP_INDEX_RESOLVED_VERSION = "2027-02-28"
+_XCOM_REGION_PARAMS_VERSION = "2027-02-28"
+
+
+def _require_xcom_region_params(response: httpx2.Response) -> None:
+    """
+    Refuse the answer to an XCom read that named a loop region when the server is older than that.
+
+    Such a server ignores the two query parameters and answers from the reader's own pass of the
+    loop, with a 200 or a 404 like any other read: the value of another pass, or none, would be taken
+    for the one asked for. The server says in its response which version it matched.
+    """
+    server_version = response.headers.get("Airflow-API-Version", API_VERSION)
+    if server_version < _XCOM_REGION_PARAMS_VERSION:
+        raise RuntimeError(
+            f"The API server answered with Execution API version {server_version}, which ignores the "
+            f"loop region of an XCom read. Reading the result of an iterated task from inside a loop "
+            f"needs an API server with version {_XCOM_REGION_PARAMS_VERSION} or newer: upgrade the "
+            f"API server to the release of this worker."
+        )
 
 
 def _build_xcom_slice_path(xcom_path: str) -> str:
@@ -679,6 +698,8 @@ class XComOperations:
         include_prior_dates: bool = False,
         *,
         previous_iteration: bool = False,
+        region_id: uuid.UUID | None = None,
+        region_index: int | None = None,
     ) -> XComResponse | XComSequenceSliceResponse:
         """
         Get a XCom value from the API server.
@@ -691,6 +712,13 @@ class XComOperations:
         params: dict[str, str | int] = {}
         if previous_iteration:
             params["previous_iteration"] = True
+        # Sent only when set, so a read without them works with servers older than the parameters.
+        # A read with them does not: see _require_xcom_region_params.
+        in_region = region_id is not None or region_index is not None
+        if region_id is not None:
+            params["region_id"] = str(region_id)
+        if region_index is not None:
+            params["region_index"] = region_index
         if map_index is not None:
             params["map_index"] = map_index
         if include_prior_dates:
@@ -698,20 +726,29 @@ class XComOperations:
         try:
             resp = self.client.get(_path("xcoms", dag_id, run_id, task_id, tail=key), params=params)
         except ServerResponseError as e:
+            if in_region and e.response.status_code in (HTTPStatus.BAD_REQUEST, HTTPStatus.NOT_FOUND):
+                # The two refusals of a server that ignored the region: it refuses a reader outside
+                # the loop (400) and answers one inside it from its own pass (404 when it has none).
+                # Any other error (not allowed, a conflict, a server error) says nothing about
+                # the region and is raised as it is.
+                _require_xcom_region_params(e.response)
             if e.response.status_code != HTTPStatus.NOT_FOUND:
                 raise
-            mapped = self._get_mapped_slice_or_none(
-                dag_id,
-                run_id,
-                task_id,
-                key,
-                map_index,
-                include_prior_dates=include_prior_dates,
-                previous_iteration=previous_iteration,
-                server_version=e.response.headers.get("Airflow-API-Version", API_VERSION),
-            )
-            if mapped is not None:
-                return mapped
+            # No slice read for a region: that endpoint takes none, so inside a loop region it
+            # would mix iterations.
+            if not in_region:
+                mapped = self._get_mapped_slice_or_none(
+                    dag_id,
+                    run_id,
+                    task_id,
+                    key,
+                    map_index,
+                    include_prior_dates=include_prior_dates,
+                    previous_iteration=previous_iteration,
+                    server_version=e.response.headers.get("Airflow-API-Version", API_VERSION),
+                )
+                if mapped is not None:
+                    return mapped
             log.debug(
                 "XCom not found",
                 dag_id=dag_id,
@@ -730,6 +767,8 @@ class XComOperations:
             mapped = XComSequenceSliceResponse.model_validate_json(self.client.get(slice_url).read())
             # A mapped task with no values is not found not an empty slice.
             return mapped if mapped.root else XComResponse(key=key, value=None)
+        if in_region:
+            _require_xcom_region_params(resp)
         return XComResponse.model_validate_json(resp.read())
 
     def _get_mapped_slice_or_none(

@@ -64,6 +64,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagcode import DagCode
 from airflow.models.dagwarning import DagWarning, DagWarningType
 from airflow.models.errors import ParseImportError
+from airflow.models.pool import Pool
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.trigger import Trigger
 from airflow.partition_mappers.base import RollupMapper
@@ -72,6 +73,7 @@ from airflow.partition_mappers.identity import IdentityMapper
 from airflow.partition_mappers.temporal import StartOfDayMapper, StartOfMonthMapper
 from airflow.partition_mappers.window import DayWindow
 from airflow.plugins_manager import AirflowPlugin
+from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.triggers.file import FileDeleteTrigger
 from airflow.sdk import (
@@ -379,6 +381,130 @@ class TestAssetModelOperation:
 
         asset_model = session.scalars(select(AssetModel)).one()
         assert len(asset_model.triggers) == expected_num_triggers
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_trigger_references_records_the_asset_on_the_trigger(self, dag_maker, session):
+        asset = Asset(
+            "records_the_asset",
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))],
+        )
+
+        with dag_maker(dag_id="records_the_asset_dag", schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_stale = False
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        session.flush()
+        session.execute(delete(Trigger))
+        for asset_model in orm_assets.values():
+            asset_model.watchers = []
+        session.flush()
+
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        trigger = session.scalars(select(Trigger)).one()
+        assert trigger.used_by_ref == {
+            "kind": "asset_watcher",
+            "asset_id": orm_assets[(asset.name, asset.uri)].id,
+            "watcher_name": "watcher",
+        }
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_trigger_references_revives_a_finished_trigger(self, dag_maker, session):
+        asset = Asset(
+            "revives_finished",
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))],
+        )
+
+        with dag_maker(dag_id="revives_finished_dag", schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_stale = False
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        session.flush()
+        session.execute(delete(Trigger))
+        for asset_model in orm_assets.values():
+            asset_model.watchers = []
+        session.flush()
+
+        # A deterministic encryption makes the second sync find the trigger it created, not a new one.
+        real_encrypt = Trigger.encrypt_kwargs
+        encrypted: list[str] = []
+
+        def encrypt_once(kwargs):
+            if not encrypted:
+                encrypted.append(real_encrypt(kwargs))
+            return encrypted[0]
+
+        with mock.patch.object(Trigger, "encrypt_kwargs", autospec=True, side_effect=encrypt_once):
+            asset_op.add_asset_trigger_references(orm_assets, session=session)
+            session.flush()
+            trigger = session.scalars(select(Trigger)).one()
+            trigger.finished_at = tz.utcnow()
+            session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+            session.flush()
+            session.expire_all()
+
+            asset_op.add_asset_trigger_references(orm_assets, session=session)
+            session.flush()
+
+        session.expire_all()
+        assert session.get(Trigger, trigger.id).finished_at is None
+        assert session.scalar(select(func.count()).select_from(Trigger)) == 1
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_trigger_references_revives_a_finished_trigger_with_its_watcher_attached(
+        self, dag_maker, session
+    ):
+        asset = Asset(
+            "revives_finished_with_watcher",
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))],
+        )
+
+        with dag_maker(dag_id="revives_finished_with_watcher_dag", schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_stale = False
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        session.flush()
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        trigger = session.scalars(select(Trigger)).one()
+        # The cleanup marked it finished after the watcher attached, as when the two raced.
+        trigger.finished_at = tz.utcnow()
+        session.flush()
+        session.expire_all()
+
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        assert session.get(Trigger, trigger.id).finished_at is None
 
     @pytest.mark.usefixtures("testing_dag_bundle")
     @pytest.mark.parametrize(
@@ -1242,6 +1368,87 @@ class TestUpdateDagParsingResults:
         )
 
         assert session.scalar(select(DagWarning).where(DagWarning.dag_id == "fixed_dag")) is None
+
+    @pytest.mark.parametrize(
+        ("existing_pools", "expected_messages"),
+        [
+            pytest.param(["default_pool", "task_pool", "mapped_pool"], [], id="all-pools-exist"),
+            pytest.param(
+                ["default_pool"],
+                ["Dag 'pool_dag' references non-existent pools: ['mapped_pool', 'task_pool']"],
+                id="explicit-pools-missing",
+            ),
+            pytest.param(
+                ["task_pool", "mapped_pool"],
+                ["Dag 'pool_dag' references non-existent pools: ['default_pool']"],
+                id="default-pool-missing",
+            ),
+        ],
+    )
+    def test_nonexistent_pool_dag_warning(
+        self, testing_dag_bundle, session, existing_pools, expected_messages
+    ):
+        session.execute(delete(Pool))
+        session.add_all(Pool(pool=name, slots=1, include_deferred=False) for name in existing_pools)
+        session.flush()
+        with DAG(dag_id="pool_dag") as dag:
+            EmptyOperator(task_id="default")
+            EmptyOperator(task_id="task", pool="task_pool")
+            BashOperator.partial(task_id="mapped", pool="mapped_pool").expand(bash_command=["true"])
+
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[LazyDeserializedDAG.from_dag(dag)],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+
+        warnings = session.scalars(select(DagWarning).where(DagWarning.dag_id == "pool_dag")).all()
+        assert [warning.warning_type for warning in warnings] == [
+            DagWarningType.NONEXISTENT_POOL for _ in expected_messages
+        ]
+        assert [warning.message for warning in warnings] == expected_messages
+
+    def test_nonexistent_pool_dag_warning_uses_client_default_pool(self, testing_dag_bundle, session):
+        with DAG(dag_id="pool_dag") as dag:
+            EmptyOperator(task_id="default")
+        lazy_dag = LazyDeserializedDAG.from_dag(dag)
+        lazy_dag.data["client_defaults"] = {"tasks": {"pool": "client_pool"}}
+
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[lazy_dag],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+
+        assert session.scalars(select(DagWarning.message).where(DagWarning.dag_id == "pool_dag")).all() == [
+            "Dag 'pool_dag' references non-existent pools: ['client_pool']"
+        ]
+
+    def test_nonexistent_pool_dag_warning_from_processor_is_dropped(self, testing_dag_bundle, session):
+        session.add(Pool(pool="task_pool", slots=1, include_deferred=False))
+        session.flush()
+        with DAG(dag_id="pool_dag") as dag:
+            EmptyOperator(task_id="task", pool="task_pool")
+
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[LazyDeserializedDAG.from_dag(dag)],
+            import_errors={},
+            parse_duration=None,
+            warnings={DagWarning("pool_dag", DagWarningType.NONEXISTENT_POOL, "Reported by a processor")},
+            session=session,
+        )
+
+        assert session.scalar(select(DagWarning).where(DagWarning.dag_id == "pool_dag")) is None
 
     def test_parse_time_written_to_db_on_sync(self, testing_dag_bundle, session):
         """Test that the parse time is correctly written to the DB after parsing"""

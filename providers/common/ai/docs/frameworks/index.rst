@@ -76,14 +76,17 @@ is Airflow's and which part stays yours.
      - Included
    * - Pydantic AI, your own agent
      - A model from a connection through ``PydanticAIHook``, and every toolset, since they
-       are Pydantic AI toolsets. Guide: :doc:`pydantic_ai`.
+       are Pydantic AI toolsets. ``AirflowDurability`` adds durable replay
+       (:doc:`../durable_execution`). Guide: :doc:`pydantic_ai`.
      - You
      - Included
    * - Strands Agents
      - The :class:`~airflow.providers.common.ai.tools.strands.AirflowTools` plugin gives
        a Strands agent the tools of ``SQLToolset``, ``HookToolset``,
        ``ObjectStorageToolset`` and the other toolsets, with Airflow's secret masker
-       applied to every result. Guide: :doc:`strands`.
+       applied to every result. ``invoke_durably`` adds durable execution, with limits on
+       what a retry resumes (:ref:`howto/frameworks:strands-durable`). Guide:
+       :doc:`strands`.
      - You
      - ``strands-agents``
    * - Google ADK
@@ -100,7 +103,9 @@ is Airflow's and which part stays yours.
    * - OpenAI Agents SDK
      - :class:`~airflow.providers.common.ai.tools.openai_agents.AirflowTools` holds the
        same tools as ``FunctionTool`` objects for an ``Agent``, and makes a tool failure
-       the model cannot fix fail the task. Guide: :doc:`openai_agents`.
+       the model cannot fix fail the task. ``run_durably`` adds durable execution, with
+       limits on what a retry replays (:ref:`howto/frameworks:openai-agents-durable`).
+       Guide: :doc:`openai_agents`.
      - You
      - ``openai-agents``
    * - Claude Agent SDK
@@ -160,11 +165,6 @@ Tested versions
      - 0.20.0, 0.23.1 and 0.24.0
      - 0.21.0 and later require ``openai>=3``, so installing with a constraints file that
        pins ``openai`` below 3 gives 0.20.
-   * - LlamaIndex
-     - ``llama-index-core`` 0.14.25, ``llama-index-llms-openai`` 0.8.3
-     - ``llama-index-llms-openai`` caps ``openai`` below 3, so the ``[llamaindex]`` extra
-       cannot share an environment with the ``[openai]`` extra or with a constraints file
-       that pins ``openai`` 3. See :doc:`../hooks/llamaindex`.
    * - Claude Agent SDK
      - 0.2.168
      - Bundles the Claude Code CLI as the subprocess the SDK talks to.
@@ -176,16 +176,14 @@ Tested versions
        environment; later releases allow ``mcp`` 2.2.
 
 These are the versions the adapter tests have been run against. Strands and ADK cap
-packages below the versions in Airflow's dependency lock, LlamaIndex caps ``openai`` below
-the version in it, and no Airflow package depends on the OpenAI Agents SDK, so CI runs their
-tests in a job of their own, one framework at a time. The Claude Agent SDK and OpenAI Codex
-SDK adapters have no such conflict, so CI runs their tests.
+packages below the versions in Airflow's dependency lock, and no Airflow package depends on
+the OpenAI Agents SDK, so CI runs their tests in a job of their own, one framework at a time.
+The Claude Agent SDK and OpenAI Codex SDK adapters have no such conflict, so CI runs their
+tests.
 
 Outside canary runs, the job holds every package already in the CI image at its
 installed version with ``--override``, so Strands' and ADK's own dependency caps are
-overridden. LlamaIndex is the exception for ``openai``: the job lets its cap bring
-``openai`` down to 2.x, because a run on openai 3 would test a pairing no user gets. It
-installs the newest framework release that is older than the repository's
+overridden. It installs the newest framework release that is older than the repository's
 ``exclude-newer`` window, so it does not show that the versions in the table above work in
 the environment a user gets. Canary runs, which include
 scheduled and manual runs on ``main`` and pull requests labeled ``canary``, install each
@@ -213,8 +211,11 @@ Start from the agent you already have:
 - **An existing LangChain agent**: build its model with ``LangChainHook`` and add
   Airflow's toolsets with ``airflow_toolset_to_langchain_tools``.
 - **No agent yet, or no preference**: use ``AgentOperator`` or ``@task.agent``. That route
-  is the only one with step-level durable replay across task retries and a built-in
-  human review step, because both are implemented on top of Pydantic AI.
+  is the only one with durable replay on by default for a task that can retry, on Airflow
+  3.3 and later, and the only one with a built-in human review step, because both are
+  implemented on top of Pydantic AI. The Pydantic AI, OpenAI Agents SDK and Strands routes
+  can opt in instead, with ``AirflowDurability`` (:doc:`../durable_execution`) and the
+  experimental ``run_durably`` and ``invoke_durably``.
 
 .. _howto/frameworks:other:
 

@@ -28,7 +28,7 @@ import { TimezoneProvider } from "src/context/timezone";
 import { alsoWatching, triggers } from "src/mocks/handlers/triggers";
 import { server } from "src/mocks/server";
 import { routerConfig } from "src/router";
-import { preloadAppRoutes } from "src/utils/AppWrapper";
+import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
 beforeAll(() => preloadAppRoutes(["/triggers"]));
 
@@ -149,5 +149,91 @@ describe("Triggers list", () => {
     renderAt("/triggers");
 
     expect(await screen.findByTestId("triggers-forbidden")).toHaveTextContent("triggers.forbidden.title");
+  });
+
+  it("hides the team filter when multi-team is disabled", async () => {
+    renderAt("/triggers");
+
+    await screen.findByRole("link", { name: "deferring_dag / wait" }, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("add-filter-button"));
+
+    expect(await screen.findByTestId("add-filter-kind")).toBeInTheDocument();
+    expect(screen.queryByTestId("add-filter-teams")).not.toBeInTheDocument();
+  });
+
+  it("shows the team filter when multi-team is enabled", async () => {
+    server.use(
+      http.get("/ui/config", () =>
+        HttpResponse.json({ auto_refresh_interval: 3, multi_team: true, page_size: 15 }),
+      ),
+      http.get("/ui/teams", () =>
+        HttpResponse.json({ teams: [{ name: "team_a" }, { name: "team_b" }], total_entries: 2 }),
+      ),
+    );
+
+    renderAt("/triggers");
+
+    await screen.findByRole("link", { name: "deferring_dag / wait" }, { timeout: 5000 });
+    fireEvent.click(screen.getByTestId("add-filter-button"));
+
+    expect(await screen.findByTestId("add-filter-teams")).toBeInTheDocument();
+  });
+
+  it("sends the teams filter in the URL to the API when multi-team is enabled", async () => {
+    const requests: Array<Array<string>> = [];
+    const teamTriggers = [
+      { ...triggers[0], team_name: "team_a" },
+      { ...triggers[1], team_name: "team_b" },
+    ];
+
+    server.use(
+      http.get("/ui/config", () =>
+        HttpResponse.json({ auto_refresh_interval: 3, multi_team: true, page_size: 15 }),
+      ),
+      http.get("/ui/teams", () =>
+        HttpResponse.json({ teams: [{ name: "team_a" }, { name: "team_b" }], total_entries: 2 }),
+      ),
+      http.get("/api/v2/triggers", ({ request }) => {
+        const teams = new URL(request.url).searchParams.getAll("teams");
+
+        requests.push(teams);
+        const rows = [];
+
+        for (const trigger of teamTriggers) {
+          if (teams.length === 0 || teams.includes(trigger.team_name)) {
+            rows.push(trigger);
+          }
+        }
+
+        return HttpResponse.json({ total_entries: rows.length, triggers: rows });
+      }),
+    );
+
+    renderAt("/triggers?teams=team_a");
+
+    expect(
+      await screen.findByRole("link", { name: "deferring_dag / wait" }, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    expect(requests.at(-1)).toEqual(["team_a"]);
+    expect(screen.queryByRole("link", { name: "deadline_dag / scheduled_run" })).not.toBeInTheDocument();
+  });
+
+  it("does not send teams from the URL when multi-team is disabled", async () => {
+    const requests: Array<Array<string>> = [];
+
+    server.use(
+      http.get("/api/v2/triggers", ({ request }) => {
+        requests.push(new URL(request.url).searchParams.getAll("teams"));
+
+        return HttpResponse.json({ total_entries: triggers.length, triggers });
+      }),
+    );
+
+    renderAt("/triggers?teams=team_a");
+
+    expect(
+      await screen.findByRole("link", { name: "deferring_dag / wait" }, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    expect(requests.at(-1)).toEqual([]);
   });
 });

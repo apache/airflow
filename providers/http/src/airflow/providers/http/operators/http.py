@@ -30,6 +30,7 @@ from airflow.providers.common.compat.sdk import (
     conf,
     determine_kwargs,
 )
+from airflow.providers.http.exceptions import HttpErrorException
 from airflow.providers.http.triggers.http import HttpResponseSerializer, HttpTrigger, serialize_auth_type
 from airflow.utils.helpers import merge_dicts
 
@@ -325,7 +326,13 @@ class HttpOperator(BaseOperator):
             return self.paginate_async(
                 context=context, response=response, previous_responses=paginated_responses
             )
-        raise AirflowException(f"Unexpected error in the operation: {event['message']}")
+        message = f"Unexpected error in the operation: {event['message']}"
+        # No status: the failure had no response, or the trigger runs an older provider version.
+        if (http_status_code := event.get("http_status_code")) is not None:
+            raise HttpErrorException(
+                message, http_status_code=http_status_code, retry_after=event.get("retry_after")
+            )
+        raise AirflowException(message)
 
     def paginate_async(
         self, context: Context, response: Response, previous_responses: None | list[Response] = None
