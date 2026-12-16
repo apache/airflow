@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -125,3 +126,12 @@ def iter_api_routes(routes: Iterable[Any]) -> Iterator[Any]:
     for context in iter_route_contexts(list(routes)):
         if isinstance(context.original_route, APIRoute):
             yield context
+
+
+def is_on_event_loop() -> bool:
+    """Only the event loop thread has a running loop; threadpool workers have none."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True

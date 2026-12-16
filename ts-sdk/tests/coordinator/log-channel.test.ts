@@ -210,8 +210,10 @@ describe("LogChannel", () => {
   it("treats a level outside LogLevel as INFO instead of bypassing the filter", async () => {
     vi.stubEnv("AIRFLOW__LOGGING__LOGGING_LEVEL", "WARNING");
     const root = await connectChannel(`127.0.0.1:${fx.port}`);
-    root.send({ event: "unknown", level: "trace" as never });
-    root.send({ event: "non-string", level: 7 as never });
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    root.send({ event: "unknown", level: "trace" });
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    root.send({ event: "non-string", level: 7 });
     root.warning("kept");
     await root.close();
     await fx.sockClosed;

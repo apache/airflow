@@ -31,7 +31,7 @@ from collections.abc import Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import requests
-from flask import current_app, flash, g, has_app_context, has_request_context, session
+from flask import current_app, flash, g, has_app_context, has_request_context, request, session
 from flask_appbuilder import Model, const
 from flask_appbuilder.const import (
     AUTH_DB,
@@ -53,7 +53,6 @@ from flask_appbuilder.security.registerviews import (
     RegisterUserOAuthView,
 )
 from flask_appbuilder.security.views import (
-    AuthRemoteUserView,
     AuthView,
     RegisterUserModelView,
     UserGroupModelView,
@@ -63,6 +62,7 @@ from flask_babel import lazy_gettext
 from flask_jwt_extended import JWTManager
 from flask_login import LoginManager
 from itsdangerous import want_bytes
+from limits import RateLimitItem, parse_many
 from markupsafe import Markup, escape
 from packaging.version import Version
 from sqlalchemy import delete, exists, func, inspect, or_, select
@@ -85,7 +85,12 @@ from airflow.providers.fab.auth_manager.models import (
 )
 from airflow.providers.fab.auth_manager.models.anonymous_user import AnonymousUser
 from airflow.providers.fab.auth_manager.security_manager.constants import EXISTING_ROLES
-from airflow.providers.fab.auth_manager.views.auth_login import CustomAuthDBView, CustomAuthLDAPView
+from airflow.providers.fab.auth_manager.security_manager.passwords import is_empty_password
+from airflow.providers.fab.auth_manager.views.auth_login import (
+    CustomAuthDBView,
+    CustomAuthLDAPView,
+    CustomAuthRemoteUserView,
+)
 from airflow.providers.fab.auth_manager.views.auth_oauth import CustomAuthOAuthView
 from airflow.providers.fab.auth_manager.views.permissions import (
     ActionModelView,
@@ -112,6 +117,7 @@ from airflow.providers.fab.www.session import AirflowDatabaseSessionInterface
 
 if TYPE_CHECKING:
     from authlib.integrations.flask_client import OAuth
+    from flask_appbuilder.baseviews import AbstractViewApi
 
     from airflow.providers.fab.www.security.permissions import (
         RESOURCE_ASSET,
@@ -218,7 +224,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
     """ Override if you want your own Authentication LDAP view """
     authoauthview = CustomAuthOAuthView
     """ Custom Authentication OAuth view with session commit fix for #57981 """
-    authremoteuserview = AuthRemoteUserView
+    authremoteuserview = CustomAuthRemoteUserView
     """ Override if you want your own Authentication REMOTE_USER view """
     registeruserdbview = RegisterUserDBView
     """ Override if you want your own register user db view """
@@ -419,6 +425,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         # because of the view.datamodel hack that's done in the init there.
         super().__init__(appbuilder=appbuilder)
 
+        self._api_login_rate_limits = self._parse_auth_rate_limit()
+
         self._builtin_roles: dict = self.create_builtin_roles()
 
         self.create_db()
@@ -497,7 +505,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             return
 
         # Security APIs
-        self.appbuilder.add_api(self.security_api)
+        security_api = self.appbuilder.add_api(self.security_api)
+        self._rate_limit_logins(security_api, only_endpoint="login", count_only_failures=True)
 
         if self.auth_user_registration:
             if self.auth_type == AUTH_DB:
@@ -528,8 +537,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
         # this needs to be done after the view is added, otherwise the blueprint
         # is not initialized
-        if self.is_auth_limited and self.auth_view:
-            self.limiter.limit(self.auth_rate_limit, methods=["POST"])(self.auth_view.blueprint)
+        if self.auth_view:
+            self._rate_limit_logins(self.auth_view)
 
         self.user_view = self.appbuilder.add_view(
             self.user_view,
@@ -614,6 +623,17 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         method = current_app.config.get("FAB_PASSWORD_HASH_METHOD", "scrypt")
         return generate_password_hash(password, method=method)
 
+    def set_user_password(self, user: User, password: str) -> None:
+        """
+        Set a new password and invalidate the API tokens and Flask sessions issued under the old one.
+
+        Nothing is committed: the caller persists both changes together, normally with
+        ``update_user``.
+        """
+        user.password = None if is_empty_password(password) else self._hash_password(password)
+        # Incremented in SQL so that concurrent password changes cannot write the same value.
+        user.token_generation = self.user_model.token_generation + 1
+
     def reset_password(self, userid: int, password: str) -> bool:
         """
         Change/Reset a user's password for auth db.
@@ -626,7 +646,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         user = self.get_user_by_id(userid)
         if not user:
             return False
-        user.password = self._hash_password(password)
+        self.set_user_password(user, password)
         self.reset_user_sessions(user)
         return self.update_user(user)
 
@@ -660,17 +680,6 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
                     if session_user_id is not None and str(session_user_id) == str(user.id):
                         session.delete(s)
                 session.commit()
-        else:
-            safe_username = escape(user.username)
-            self._cli_safe_flash(
-                "Since you are using `securecookie` session backend mechanism, we cannot prevent "
-                f"some old sessions for user {safe_username} to be reused.<br> If you want to make sure "
-                "that the user is logged out from all sessions, you should consider using "
-                "`database` session backend mechanism.<br> You can also change the 'secret_key` "
-                "webserver configuration for all your webserver instances and restart the webserver. "
-                "This however will logout all users from all sessions.",
-                "warning",
-            )
 
     def load_user_jwt(self, _jwt_header, jwt_data) -> User | None:
         identity = jwt_data["sub"]
@@ -695,6 +704,82 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
     def auth_rate_limit(self) -> str:
         """Get the auth rate limit."""
         return current_app.config["AUTH_RATE_LIMIT"]
+
+    def _parse_auth_rate_limit(self) -> list[RateLimitItem]:
+        """
+        Parse ``[fab] auth_rate_limit`` once, so that an invalid value stops the app from starting.
+
+        Flask-Limiter parses the limit again for every request to a Flask view, which then cannot fail.
+        """
+        if not self.is_auth_limited:
+            return []
+        try:
+            return parse_many(self.auth_rate_limit)
+        except ValueError as e:
+            raise AirflowConfigException(
+                f"[fab] auth_rate_limit {self.auth_rate_limit!r} is not a valid rate limit: {e}"
+            ) from e
+
+    def _rate_limit_logins(
+        self, view: AbstractViewApi, only_endpoint: str | None = None, count_only_failures: bool = False
+    ) -> None:
+        """
+        Apply ``[fab] auth_rate_limit`` to the POST requests of a view that logs users in.
+
+        Each endpoint of the view gets its own counter. With ``only_endpoint``, the other endpoints of the
+        view are not limited. With ``count_only_failures``, only the requests answered with 401 are counted.
+        """
+        if not self.is_auth_limited:
+            return
+        exempt_when = None
+        if only_endpoint:
+            limited_endpoint = f"{view.blueprint.name}.{only_endpoint}"
+            exempt_when = lambda: request.endpoint != limited_endpoint
+        deduct_when = None
+        if count_only_failures:
+            deduct_when = lambda response: response.status_code == 401
+        self.limiter.limit(
+            self.auth_rate_limit, methods=["POST"], exempt_when=exempt_when, deduct_when=deduct_when
+        )(view.blueprint)
+
+    def is_api_login_allowed(self, client: str) -> bool:
+        """
+        Check whether ``client`` may log in to the API token endpoints under ``[fab] auth_rate_limit``.
+
+        Only failed logins count against the limit, see :meth:`count_failed_api_login`. Logins sent at the
+        same time are all checked before any of them fails, so together they can go over the limit.
+        """
+        return self._apply_api_login_rate_limit(client, count=False)
+
+    def count_failed_api_login(self, client: str) -> None:
+        """Count a failed login from ``client`` to the API token endpoints against ``[fab] auth_rate_limit``."""
+        self._apply_api_login_rate_limit(client, count=True)
+
+    def _apply_api_login_rate_limit(self, client: str, *, count: bool) -> bool:
+        """
+        Check, or with ``count`` also count, a login to the API token endpoints from ``client``.
+
+        Flask-Limiter only limits Flask views, so the login is checked directly in its storage, in a counter
+        that both token endpoints share, under ``RATELIMIT_KEY_PREFIX`` as Flask-Limiter does. As for the Flask
+        views, a storage error is raised unless ``RATELIMIT_SWALLOW_ERRORS`` is set. Such an error does not
+        switch Flask-Limiter to its in-memory fallback storage, but once a Flask view has switched it, the
+        login is checked there.
+
+        :return: whether the login is within the limit.
+        """
+        if not (self.is_auth_limited and self.limiter.enabled):
+            return True
+        key_prefix = current_app.config.get("RATELIMIT_KEY_PREFIX", "")
+        identifiers = [key_prefix, "fab_api_token", client] if key_prefix else ["fab_api_token", client]
+        apply_limit = self.limiter.limiter.hit if count else self.limiter.limiter.test
+        try:
+            # A list, not a generator: a failed login is counted against every limit, even one already reached.
+            return all([apply_limit(limit, *identifiers) for limit in self._api_login_rate_limits])
+        except Exception:
+            if not current_app.config.get("RATELIMIT_SWALLOW_ERRORS", False):
+                raise
+            log.exception("Failed to rate limit an API token login. Swallowing error")
+            return True
 
     @property
     def auth_role_public(self):
@@ -1067,10 +1152,27 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
              is a set() of action names (e.g., `{'DAG Runs': {'can_create'}, 'DAGs': {'can_read'}}`)
         :return:
         """
-        for resource_name, resource_values in self.RESOURCE_DETAILS_MAP.items():
-            dag_resource_name = permissions.resource_name(dag_id, resource_name)
-            for dag_action_name in resource_values["actions"]:
-                self.create_permission(dag_action_name, dag_resource_name)
+        expected = {
+            (action_name, permissions.resource_name(dag_id, resource_type))
+            for resource_type, resource_values in self.RESOURCE_DETAILS_MAP.items()
+            for action_name in resource_values["actions"]
+        }
+        existing = set(
+            self.session.execute(
+                select(self.action_model.name, self.resource_model.name)
+                .select_from(self.permission_model)
+                .join(self.permission_model.action)
+                .join(self.permission_model.resource)
+                .where(
+                    # Filtering on action names too lets SQLite use the UNIQUE (permission_id, view_menu_id)
+                    # index; with resource names alone it scans the whole ab_permission_view table.
+                    self.action_model.name.in_({action_name for action_name, _ in expected}),
+                    self.resource_model.name.in_({resource_name for _, resource_name in expected}),
+                )
+            ).all()
+        )
+        for action_name, resource_name in expected - existing:
+            self.create_permission(action_name, resource_name)
 
         if access_control is not None:
             self.log.debug("Syncing DAG-level permissions for DAG '%s'", dag_id)
@@ -1569,8 +1671,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         password: str = "",
         hashed_password: str = "",
         groups: list[Group] | None = None,
-    ) -> User:
-        """Create a user."""
+    ) -> User | None:
+        """Create a user; return ``None`` if it cannot be saved."""
         roles: list[Role] = []
         if role:
             roles = role if isinstance(role, list) else [role]
@@ -1587,6 +1689,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             user.groups = groups or []
             if hashed_password:
                 user.password = hashed_password
+            elif is_empty_password(password):
+                user.password = None
             else:
                 user.password = self._hash_password(password)
             self.session.commit()
@@ -1596,7 +1700,32 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         except Exception as e:
             log.error(const.LOGMSG_ERR_SEC_ADD_USER, e)
             self.session.rollback()
-            raise FabException(const.LOGMSG_ERR_SEC_ADD_USER) from e
+            return None
+
+    def _register_user_on_login(
+        self,
+        username: str,
+        first_name: str,
+        last_name: str,
+        email: str,
+        role: list[Role] | Role | None,
+    ) -> User | None:
+        """
+        Create a user on first login; return ``None`` if no active user can be used.
+
+        A parallel first login for the same username can win the insert, so the
+        user it created is used instead of denying this login.
+        """
+        user = self.add_user(
+            username=username, first_name=first_name, last_name=last_name, email=email, role=role
+        )
+        if user is None:
+            user = self.find_user(username=username)
+            if user is not None:
+                log.info("User %s was registered by a parallel login, using that user", username)
+        if user is None or not user.is_active:
+            return None
+        return user
 
     def load_user(self, pk: int) -> User | None:
         try:
@@ -1631,6 +1760,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         register_user.last_name = last_name
         if hashed_password:
             register_user.password = hashed_password
+        elif is_empty_password(password):
+            register_user.password = None
         else:
             register_user.password = self._hash_password(password)
         register_user.registration_hash = str(uuid.uuid4())
@@ -1687,6 +1818,9 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             log.error(const.LOGMSG_ERR_SEC_UPD_USER, e)
             self.session.rollback()
             return False
+        from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
+
+        FabAuthManager.evict_cached_user(user.id)
         return True
 
     @staticmethod
@@ -2219,7 +2353,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
             # If the user is new, register them
             if (not user) and user_attributes and self.auth_user_registration:
-                user = self.add_user(
+                user = self._register_user_on_login(
                     username=username,
                     first_name=self.ldap_extract(user_attributes, self.auth_ldap_firstname_field, ""),
                     last_name=self.ldap_extract(user_attributes, self.auth_ldap_lastname_field, ""),
@@ -2257,6 +2391,18 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             log.error(e)
             return None
 
+    def _verify_password(self, user: User, password: str) -> bool:
+        """
+        Return whether the password matches the user's stored password.
+
+        An empty password, or a user without a stored password, never matches, and still runs
+        the fake hash check.
+        """
+        if user.password is None or is_empty_password(password):
+            check_password_hash(current_app.config["AUTH_DB_FAKE_PASSWORD_HASH_CHECK"], "password")
+            return False
+        return check_password_hash(user.password, password)
+
     def check_password(self, username, password) -> bool:
         """
         Check if the password is correct for the username.
@@ -2267,9 +2413,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         user = self.find_user(username=username)
         if user is None:
             user = self.find_user(email=username)
-        if user is None or user.password is None:
-            return False
-        return check_password_hash(user.password, password)
+        return user is not None and self._verify_password(user, password)
 
     def auth_user_db(self, username, password, rotate_session_id=True) -> User | None:
         """
@@ -2295,14 +2439,16 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             )
             log.info(LOGMSG_WAR_SEC_LOGIN_FAILED, username)
             return None
-        if user.password is None:
-            return None
-        if check_password_hash(user.password, password):
+        if self._verify_password(user, password):
             if rotate_session_id:
                 self._rotate_session_id()
             self.update_user_auth_stat(user, True)
             return user
-        self.update_user_auth_stat(user, False)
+        # A user without a local password has nothing to guess here. When auth_user_db is a
+        # fallback after another method, as in basic_auth with LDAP, that method has already
+        # counted the failure.
+        if user.password is not None:
+            self.update_user_auth_stat(user, False)
         log.info(LOGMSG_WAR_SEC_LOGIN_FAILED, username)
         return None
 
@@ -2378,7 +2524,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
         # If the user is new, register them
         if (not user) and self.auth_user_registration:
-            user = self.add_user(
+            user = self._register_user_on_login(
                 username=username,
                 first_name=userinfo.get("first_name", ""),
                 last_name=userinfo.get("last_name", ""),
@@ -2550,7 +2696,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
         # User does not exist, create one if auto user registration.
         if user is None and self.auth_user_registration:
-            user = self.add_user(
+            user = self._register_user_on_login(
                 # All we have is REMOTE_USER, so we set
                 # the other fields to blank.
                 username=username,
@@ -2561,8 +2707,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             )
 
         # If user does not exist on the DB and not auto user registration,
-        # or user is inactive, go away.
-        elif user is None or (not user.is_active):
+        # registration failed, or user is inactive, go away.
+        if user is None or (not user.is_active):
             log.info(LOGMSG_WAR_SEC_LOGIN_FAILED, username)
             return None
 

@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from airflow.providers.common.compat.connection import get_async_connection
+from airflow.providers.common.compat.connection import get_async_connection, get_async_extra_dejson
 
 if TYPE_CHECKING:
     from aiobotocore.client import AioBaseClient
@@ -92,8 +92,11 @@ def provide_bucket_name(func: Callable) -> Callable:
             self = args[0]
             if self.aws_conn_id:
                 connection = await get_async_connection(self.aws_conn_id)
-                if connection.schema:
-                    bound_args.arguments["bucket_name"] = connection.schema
+                extra = await get_async_extra_dejson(connection)
+                service_config = extra.get("service_config", {}).get("s3", {})
+                bucket_name = service_config.get("bucket_name") or connection.schema
+                if bucket_name:
+                    bound_args.arguments["bucket_name"] = bucket_name
         return bound_args
 
     if inspect.iscoroutinefunction(func):
@@ -902,7 +905,8 @@ class S3Hook(AwsBaseHook):
 
                 return [k["Key"] for k in keys if _is_in_period(k["LastModified"])]
 
-        :return: a list of matched keys
+        :return: the matched keys as a list of strings, in the order S3 lists them, or an empty list
+            when nothing matches. With ``object_filter``, whatever that function returns.
         """
         _original_prefix = prefix or ""
         _apply_wildcard = bool(apply_wildcard and "*" in _original_prefix)
@@ -1091,7 +1095,8 @@ class S3Hook(AwsBaseHook):
 
         :param key: S3 key that will point to the file
         :param bucket_name: Name of the bucket in which the file is stored
-        :return: the content of the key
+        :return: the whole object as UTF-8 text, read into memory. Raises ``UnicodeDecodeError`` for
+            binary content such as gzip or Parquet files.
         """
         obj = self.get_key(key, bucket_name)
         return obj.get()["Body"].read().decode("utf-8")

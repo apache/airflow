@@ -379,6 +379,26 @@ type DagCallbackRequest struct {
 	VersionData *VersionData `msgpack:"version_data,omitempty"`
 }
 
+// The import found nothing to run for one request, and no failed Execution API
+// request could hide it.
+type DagCallbacksNotFound struct {
+	// RequestIndex corresponds to the JSON schema field "request_index".
+	RequestIndex int `msgpack:"request_index"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
+// Ask the manager for permission to start one request's callbacks, awaiting its
+// answer before execution.
+type DagCallbacksStarted struct {
+	// RequestIndex corresponds to the JSON schema field "request_index".
+	RequestIndex int `msgpack:"request_index"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
 // Request for DAG File Parsing.
 //
 // This is the request that the manager will send to the DAG parser with the dag
@@ -394,8 +414,15 @@ type DagFileParseRequest struct {
 	// CallbackRequests corresponds to the JSON schema field "callback_requests".
 	CallbackRequests []interface{} `msgpack:"callback_requests,omitempty"`
 
+	// CallbacksRequireAck corresponds to the JSON schema field
+	// "callbacks_require_ack".
+	CallbacksRequireAck bool `msgpack:"callbacks_require_ack,omitempty"`
+
 	// File corresponds to the JSON schema field "file".
 	File string `msgpack:"file"`
+
+	// TeamName corresponds to the JSON schema field "team_name".
+	TeamName interface{} `msgpack:"team_name,omitempty"`
 
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
@@ -1162,6 +1189,12 @@ type GetXCom struct {
 	// PreviousIteration corresponds to the JSON schema field "previous_iteration".
 	PreviousIteration bool `msgpack:"previous_iteration,omitempty"`
 
+	// RegionID corresponds to the JSON schema field "region_id".
+	RegionID interface{} `msgpack:"region_id,omitempty"`
+
+	// RegionIndex corresponds to the JSON schema field "region_index".
+	RegionIndex interface{} `msgpack:"region_index,omitempty"`
+
 	// RunID corresponds to the JSON schema field "run_id".
 	RunID string `msgpack:"run_id"`
 
@@ -1890,25 +1923,26 @@ type TriggerKwargs map[string]interface{}
 
 type VersionData map[string]interface{}
 
+type TaskInstanceState string
+
+const TaskInstanceStateRemoved TaskInstanceState = "removed"
+
 const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
 const TaskInstanceStateDeferred TaskInstanceState = "deferred"
 const TaskInstanceStateSkipped TaskInstanceState = "skipped"
 const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
 const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
+
 const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
 const TaskInstanceStateFailed TaskInstanceState = "failed"
-
 const TaskInstanceStateRestarting TaskInstanceState = "restarting"
 const TaskInstanceStateSuccess TaskInstanceState = "success"
-const TaskInstanceStateRunning TaskInstanceState = "running"
-const TaskInstanceStateQueued TaskInstanceState = "queued"
 
 type TaskOutlets []AssetProfile
 
+const TaskInstanceStateRunning TaskInstanceState = "running"
+const TaskInstanceStateQueued TaskInstanceState = "queued"
 const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
-const TaskInstanceStateRemoved TaskInstanceState = "removed"
-
-type TaskInstanceState string
 
 // Variable schema for responses with fields that are needed for Runtime.
 type VariableResponse struct {
