@@ -449,6 +449,20 @@ def test_get_vector_store_files(mock_openai_hook, mock_vector_file_store_list):
     assert isinstance(vector_file_store_list, list)
 
 
+@patch.object(SyncCursorPage, "get_next_page", autospec=True)
+def test_get_vector_store_files_returns_every_page(
+    mock_get_next_page, mock_openai_hook, mock_vector_file_store_list
+):
+    first_file, second_file = mock_vector_file_store_list.data
+    first_page = SyncCursorPage[VectorStoreFile](data=[first_file], has_more=True)
+    mock_get_next_page.return_value = SyncCursorPage[VectorStoreFile](data=[second_file], has_more=False)
+    mock_openai_hook.conn.vector_stores.files.list.return_value = first_page
+
+    files = mock_openai_hook.get_vector_store_files(vector_store_id=VECTOR_STORE_ID)
+
+    assert files == [first_file, second_file]
+
+
 def test_delete_vector_store_file(mock_openai_hook):
     delete_response = VectorStoreFileDeleted(
         id="test_file_abc123", object="vector_store.file.deleted", deleted=True
