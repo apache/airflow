@@ -107,13 +107,14 @@ def test_a_fixed_count_loop_runs_its_bound(completed_run):
 
 def test_a_task_outside_the_loop_reads_every_iteration(completed_run):
     client, run_id, *_ = completed_run
-    estimate = client.get_xcom_value(
+    report = client.get_xcom_value(
         dag_id=_DAG_ID, task_id="reportEstimates", run_id=run_id, key="return_value"
     )["value"]
 
-    # reportEstimates returns the estimate of the last of every iteration's metrics, and each
-    # iteration started from the previous one's, which actx.Loop() handed the body.
-    assert estimate == pytest.approx(2**0.5)
+    assert report["iterations"] == _REFINE_ITERATIONS
+    # The estimate of the last iteration, which started from the previous one's, as actx.Loop()
+    # handed the body.
+    assert report["estimate"] == pytest.approx(2**0.5)
 
 
 def test_a_loop_that_never_says_stop_fails_at_its_bound(capped_run):

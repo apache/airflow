@@ -456,6 +456,10 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 	// them is a stub. is_stub makes the API server send the task its arguments from _arg_bindings when
 	// the task runs, as it does for a @task.stub task of a Python Dag.
 	data["is_stub"] = true
+	// Airflow reads _needs_expansion as a strict bool when it builds a loop's context from the loop's
+	// terminal task, so a task that leaves it out fails every task of the loop as it starts. A Go task
+	// cannot be mapped yet.
+	data["_needs_expansion"] = false
 	// The worker picks a runtime by queue, so a task from TriggerDagRun takes the queue of the Dag too.
 	if spec.Queue == "" {
 		spec.Queue = d.spec.Queue

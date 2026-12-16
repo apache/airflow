@@ -77,17 +77,24 @@ func accurateEnough(_ airflow.Context, result estimateMetrics) (airflow.LoopDeci
 	}, nil
 }
 
-func reportEstimates(actx airflow.Context, history airflow.XComSequence) (float64, error) {
+func reportEstimates(actx airflow.Context, history airflow.XComSequence) (estimateReport, error) {
 	n, err := history.Len()
 	if err != nil {
-		return 0, err
+		return estimateReport{}, err
 	}
 	var last estimateMetrics
 	if err := history.UnmarshalAt(n-1, &last); err != nil {
-		return 0, err
+		return estimateReport{}, err
 	}
 	actx.Logger().Info("settled", "iterations", n, "error", last.Error)
-	return last.Estimate, nil
+	return estimateReport{Iterations: n, Estimate: last.Estimate}, nil
+}
+
+// estimateReport is what reportEstimates returns: how many iterations the refine loop ran, and the
+// estimate of the last.
+type estimateReport struct {
+	Iterations int     `json:"iterations"`
+	Estimate   float64 `json:"estimate"`
 }
 
 // checkOnce runs once in each of the three iterations of the poll loop.
