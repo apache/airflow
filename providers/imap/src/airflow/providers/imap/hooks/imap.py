@@ -30,6 +30,7 @@ import re
 import ssl
 from collections.abc import Iterable
 from email.header import decode_header, make_header
+from email.policy import Compat32
 from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook
@@ -274,16 +275,16 @@ class ImapHook(BaseHook):
 
         return reversed(mail_ids)
 
-    def _fetch_mail_body(self, mail_id: str) -> str:
+    def _fetch_mail_body(self, mail_id: str) -> bytes:
         if not self.mail_client:
             raise RuntimeError("The 'mail_client' should be initialized before!")
         _, data = self.mail_client.fetch(mail_id, "(RFC822)")
-        mail_body = data[0][1]  # type: ignore # The mail body is always in this specific location
-        mail_body_str = mail_body.decode("utf-8")  # type: ignore
-        return mail_body_str
+        # The mail body is always in this specific location. It stays as bytes because a mail
+        # is not necessarily UTF-8: each part declares its own charset and transfer encoding.
+        return data[0][1]  # type: ignore[index, return-value]
 
     def _check_mail_body(
-        self, response_mail_body: str, name: str, check_regex: bool, latest_only: bool
+        self, response_mail_body: bytes | str, name: str, check_regex: bool, latest_only: bool
     ) -> list[tuple[Any, Any]]:
         mail = Mail(response_mail_body)
         if mail.has_attachments():
@@ -350,6 +351,13 @@ class ImapHook(BaseHook):
         )
 
 
+class _RawUtf8HeaderPolicy(Compat32):
+    """Read non-ASCII header bytes that are not RFC 2047 encoded as UTF-8, e.g. a raw UTF-8 filename."""
+
+    def header_fetch_parse(self, name: str, value: str) -> str:
+        return value.encode("ascii", "surrogateescape").decode("utf-8", "replace")
+
+
 class Mail(LoggingMixin):
     """
     This class simplifies working with mails returned by the imaplib client.
@@ -357,9 +365,11 @@ class Mail(LoggingMixin):
     :param mail_body: The mail body of a mail received from imaplib client.
     """
 
-    def __init__(self, mail_body: str) -> None:
+    def __init__(self, mail_body: bytes | str) -> None:
         super().__init__()
-        self.mail = email.message_from_string(mail_body)
+        if isinstance(mail_body, str):
+            mail_body = mail_body.encode()
+        self.mail = email.message_from_bytes(mail_body, policy=_RawUtf8HeaderPolicy())
 
     def has_attachments(self) -> bool:
         """
