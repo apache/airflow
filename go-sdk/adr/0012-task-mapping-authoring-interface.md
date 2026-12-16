@@ -32,7 +32,7 @@ in [`airflow-core/adr/lang-sdk/0016`](../../airflow-core/adr/lang-sdk/0016-mappe
 This ADR records the Go spelling of them, for a Dag definition
 ([ADR 8](0008-native-dag-interface.md)): what an author writes, and what the compiler and `dag.MappedTask`
 check. What the SDK then writes for the Dag processor, and what its runtime exchanges with the
-supervisor, are in [ADR 14](https://github.com/apache/airflow/pull/78958), proposed alongside this one.
+supervisor, are in [ADR 22](0022-task-mapping-core-interface.md).
 
 A Python Dag whose stub task is mapped needs no new spelling from a Go task handler's author. The
 handler receives one finished value per parameter, bound as
@@ -87,7 +87,7 @@ as passing it to Python's `.expand(...)` does.
    later use of it, as ADR 9 does for a loop body task. A mapped `*TaskRef` goes on an edge (`Before`,
    `After`), into `IfRef.Then`, `IfRef.Else` and `SwitchRef.Case`, since a branch runs or skips a
    mapped task as a whole, and into `airflow.Expand` for one instance per upstream instance that pushed a
-   result, nil included (ADR 14, decision 14). Passed plainly to `airflow.Inputs`, it is a reduce, and
+   result, nil included (ADR 22, decision 9). Passed plainly to `airflow.Inputs`, it is a reduce, and
    it is accepted only for an `airflow.XComSequence` parameter.
 3. **What each instance receives is checked against its parameter when the task is added.** The
    element of an `Expand` is:
@@ -97,7 +97,7 @@ as passing it to Python's `.expand(...)` does.
    - a key and its value, for an unmapped task whose result type is a map with string keys
      (decision 4);
    - the result type, for a mapped task. A nil result reaches its downstream instance as null
-     (ADR 14, decision 14), so for a result type that can push null, a pointer, an interface or a type
+     (ADR 22, decision 9), so for a result type that can push null, a pointer, an interface or a type
      with its own `MarshalJSON` or `MarshalText`, the parameter must hold nil too. A nil slice or map
      pushes an empty one, not null, so it needs no such parameter. The SDK checks that when the task is added, as it checks `FillValue(nil)` (decision 7),
      rather than leave the binder to fail each instance that receives null;
@@ -110,7 +110,7 @@ as passing it to Python's `.expand(...)` does.
    Python rejects a value it cannot map when the Dag is parsed. A pointer to a slice, an array or a
    map is checked as the type it points to. A result type that is an interface,
    such as `any`, says nothing about its elements, so those are checked when the task runs, and the
-   supervisor fails a producer whose value is not a list or a dict (ADR 14, decision 8).
+   supervisor fails a producer whose value is not a list or a dict (ADR-0016, decision 3).
 
    Any other result type panics. For a string, a `[]byte` or a number, that is Python's rule:
    `is_mappable_value` rejects it. For a map whose keys are not strings, a struct, or a type with its
@@ -135,7 +135,7 @@ as passing it to Python's `.expand(...)` does.
    writes it, and `Entry` has no `MarshalJSON`, so the pair would be pushed as an object.
 
    A literal map's keys are written sorted, as `encoding/json` writes them, so every instance reads
-   one order (ADR 14, decision 7).
+   one order (ADR 22, decision 3).
 5. **`Map`, `Zip` and `Concat` are methods of the source `Expand` returns, each returning its own
    type**, so the shapes ADR-0016 decision 4 rejects do not compile:
    - **`Map` stays outermost.** A `*MapRef` offers only `Map`, and chained calls add callables to one
@@ -174,7 +174,7 @@ as passing it to Python's `.expand(...)` does.
    runs in the task's own runtime, found by the binding's name (ADR-0016, *map()*), so a function
    literal is fine. It skips its instance by returning `airflow.SkipTask`, or an error that wraps it,
    and fails the instance with any other error. How it is named in the Dag the SDK writes, and how a
-   failure or a panic in it ends the instance, are in ADR 14 (decisions 5 and 11).
+   failure or a panic in it ends the instance, are in ADR 22 (decisions 2 and 6).
 7. **A `Zip` element is a slice of the parts in zip order.** The parameter that takes it is a slice
    or an array whose element type every part's element can be assigned to, so `[]any` always works
    and `[]string` works for parts that are all strings. An array's length must equal the number of
@@ -182,7 +182,7 @@ as passing it to Python's `.expand(...)` does.
    the element is not a struct. A `Concat` element is one part's element, so the parameter's type must
    take every part's element. `FillValue(v)` makes the zip as long as its longest part, with `v`
    standing in for the missing items, as Python's `fillvalue` does; without it the zip is as long as
-   its shortest part. `v` is a JSON value, as for `airflow.Literal` (ADR 14, decision 6). When the
+   its shortest part. `v` is a JSON value, as for `airflow.Literal`, written bare (ADR-0016, *What the Dag serialization carries*). When the
    task is added, the SDK decodes `v` into the element type of the parameter, so
    `Expand(a).Zip(Expand(b)).FillValue(123)` into a `[]string` parameter panics there, rather than
    failing only the padded instances, and only when the parts differ in length. `FillValue(nil)` pads
@@ -202,12 +202,11 @@ as passing it to Python's `.expand(...)` does.
    as for any stub.
 9. **The instance label is a function, and `MapIndexTemplate` is deprecated until 2.0.**
    `airflow.SetRenderedMapIndex(actx, label)` labels the instance (ADR-0016, decision 7), and
-   ADR 14 (decision 15) keeps the label when the task ends. Nothing renders the Jinja
+   the supervisor keeps the label when the task ends (ADR 22, decision 10). Nothing renders the Jinja
    `map_index_template` holds, but `TaskSpec`, which is generated from the serialization schema (ADR 8,
    decision 12), shipped `MapIndexTemplate` in `go-sdk/v1.0.0`, so removing it would break
    compilation in a minor release. Until 2.0 it stays as a deprecated no-op: its doc comment starts
-   `Deprecated:` and names `SetRenderedMapIndex`, and the value is dropped with a warning (ADR 14,
-   decision 17). 2.0 adds `map_index_template` to the generate step's exclusion list. `TaskSpec`
+   `Deprecated:` and names `SetRenderedMapIndex`, and the value is dropped with a warning when the task is added. 2.0 adds `map_index_template` to the generate step's exclusion list. `TaskSpec`
    keeps `MaxActiveTisPerDagrun`, an ordinary task setting. The label is a package function, not a
    new method of `sdk.Client`, because `sdk.Client` is an interface that shipped in `go-sdk/v1.0.0`:
    a new method would break every type that implements it, test fakes included. The method goes in
@@ -231,9 +230,9 @@ as passing it to Python's `.expand(...)` does.
     that pushed no value is not one of them, and a nil result is one, read as null. `Slice` takes
     `stop` exclusive, as a slice expression does, but clamps a bound past the end, as a Python slice
     and the server do. `At` past the end, and a negative offset or bound, return an error rather than
-    panic (ADR 14, decision 13). It is valid only in the handler call that received it, because it
+    panic (ADR 22, decision 8). It is valid only in the handler call that received it, because it
     reads through that call's client.
-12. **A mapped instance whose result is nil is an element like any other** (ADR 14, decision 14).
+12. **A mapped instance whose result is nil is an element like any other** (ADR 22, decision 9).
     For a result type that can push null, the parameter a later `Expand` fills must hold nil too,
     which decision 3 checks. An unmapped task that a later `Expand` reads must return a slice, an array or a
     map (decision 3).
@@ -246,7 +245,7 @@ as passing it to Python's `.expand(...)` does.
     when the task is added, as Python rejects it when the Dag is read: `always` runs the task even
     when that upstream failed and left nothing to expand over.
 15. **Three things are not mapped, each behind its own capability flag** (ADR-0016, decision 4),
-    declared unsupported in `capabilities.yaml` from the start (ADR 14, decision 18):
+    declared unsupported in `capabilities.yaml` from the start (ADR 22, decision 11):
     - **Task groups.** ADR 8 has a mapped task group come through a method of its own, not through
       `TaskGroup`'s variadic, and `TaskGroup` takes no `Inputs` today. A later ADR designs it, with
       ADR-0016's rules for groups: no mapped task inside a mapped group, no loop inside one, and the
@@ -609,9 +608,9 @@ message that names the task and the parameter. The check of decision 4 runs in p
 which can recognize an `Entry` instantiation by asserting an unexported interface that `Entry`
 implements, and read its `V` through it. The same assertion is the test `airflow` registers with
 `pkg/binding`, which cannot import package `airflow`, so that the runtime decodes an `Entry` as one
-value (ADR 14, decision 12).
+value (ADR 22, decision 7).
 
-What the serializer writes for a mapped task, and what the runtime does with it, are in ADR 14.
+What the serializer writes for a mapped task, and what the runtime does with it, are in ADR 22.
 
 ## Consequences
 
