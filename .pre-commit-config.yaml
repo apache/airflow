@@ -719,8 +719,6 @@ repos:
           PYTHONPYCACHEPREFIX: .build/pycache
         exclude: >
           (?x)
-          ^airflow-core/docs/img/.*\.dot|
-          ^airflow-core/docs/img/.*\.sha256|
           .*/dist/.*|
           LICENSES-ui\.txt$|
           .*/openapi-gen/.*
@@ -745,7 +743,6 @@ repos:
           PYTHONPYCACHEPREFIX: .build/pycache
         exclude: >
           (?x)
-          ^airflow-core/docs/img/.*\.dot$|
           ^dev/breeze/doc/images/output.*$|
           ^.*/openapi-gen/.*$|
           ^airflow-ctl/docs/images/.*\.svg$
@@ -773,12 +770,9 @@ repos:
         types: [yaml]
         exclude: >
           (?x)
-          ^.*airflow\.template\.yaml$|
-          ^.*init_git_sync\.template\.yaml$|
           ^chart/(?:templates|files)/.*\.yaml$|
           ^chart/tests/chart_utils/keda.sh_scaledobjects\.yaml$|
           ^chart/tests/chart_utils/gateway.networking.k8s.io_httproutes\.yaml$|
-          .*/v1.*\.yaml$|
           ^.*openapi.*\.yaml$|
           ^\.pre-commit-config\.yaml$|
           ^.*reproducible_build\.yaml$|
@@ -818,10 +812,7 @@ repos:
         exclude: >
           (?x)
           material-icons\.css$|
-          ^images/.*$|
-          ^RELEASE_NOTES\.txt$|
           ^.*package-lock\.json$|
-          ^.*/kinglear\.txt$|
           ^.*pnpm-lock\.yaml$|
           ^java-sdk/gradle/verification-metadata\.xml$|
           .*/dist/.*|
@@ -985,8 +976,6 @@ repos:
         types: [file, text]
         exclude: >
           (?x)
-          ^clients/gen/go\.sh$|
-          ^\.gitmodules$|
           ^airflow-core/src/airflow/ui/openapi-gen/|
           ^airflow-core/src/airflow/api_fastapi/auth/managers/simple/ui/openapi-gen/|
           ^providers/edge3/src/airflow/providers/edge3/plugins/www/openapi-gen/|
@@ -1214,14 +1203,10 @@ repos:
           ^pyproject\.toml$|
           ^generated/PYPI_README\.md$|
           ^airflow-core/src/airflow/ui/public/i18n/README\.md$|
-          ^airflow-core/docs/.*commits\.rst$|
           ^airflow-core/src/airflow/api_fastapi/auth/managers/simple/ui/pnpm-lock\.yaml$|
           ^airflow-core/src/airflow/api_fastapi/gunicorn_config\.py$|
           ^airflow-core/src/airflow/cli/commands/api_server_command\.py$|
-          ^airflow-core/src/airflow/api_fastapi/gunicorn_monitor\.py$|
-          ^airflow-core/src/airflow/cli/commands/local_commands/fastapi_api_command\.py$|
           ^airflow-core/src/airflow/config_templates/|
-          ^airflow-core/src/airflow/models/baseoperator\.py$|
           ^airflow-core/src/airflow/operators/__init__\.py$|
           ^airflow-core/src/airflow/serialization/serialized_objects\.py$|
           ^airflow-core/src/airflow/ui/openapi-gen/|
@@ -1232,7 +1217,6 @@ repos:
           ^airflow-core/src/airflow/ui/src/i18n/dayjsLocale\.ts$|
           ^\.agents/skills/airflow-translations/|
           ^airflow-core/src/airflow/utils/db\.py$|
-          ^airflow-core/src/airflow/utils/trigger_rule\.py$|
           ^airflow-core/tests/|
           ^java-sdk/gradlew$|
           ^java-sdk/gradlew\.bat$|
@@ -1251,7 +1235,6 @@ repos:
           ^devel-common/src/sphinx_exts/removemarktransform\.py|
           ^devel-common/src/tests_common/test_utils/db\.py|
           .*/dist/.*|
-          ^docs/apache-airflow-providers-amazon/secrets-backends/aws-ssm-parameter-store\.rst$|
           git|
           ^chart/tests/chart_utils/helm_template_generator\.py$|
           package-lock\.json$|
@@ -1275,7 +1258,6 @@ repos:
           ^providers/apache/spark/src/airflow/providers/apache/spark/hooks/|
           ^providers/apache/spark/src/airflow/providers/apache/spark/operators/|
           ^providers/cncf/kubernetes/docs/operators\.rst$|
-          ^providers/common/sql/tests/provider_tests/common/sql/operators/test_sql_execute\.py$|
           ^providers/edge3/src/airflow/providers/edge3/plugins/www/pnpm-lock.yaml$|
           ^providers/exasol/src/airflow/providers/exasol/hooks/exasol\.py$|
           ^providers/fab/docs/auth-manager/webserver-authentication\.rst$|
@@ -1286,14 +1268,12 @@ repos:
           ^providers/google/src/airflow/providers/google/cloud/hooks/bigquery\.py$|
           ^providers/google/src/airflow/providers/google/cloud/operators/cloud_build\.py$|
           ^providers/google/src/airflow/providers/google/cloud/operators/dataproc\.py$|
-          ^providers/google/src/airflow/providers/google/cloud/operators/mlengine\.py$|
           ^providers/keycloak/src/airflow/providers/keycloak/cli/definition.py|
           ^providers/microsoft/azure/docs/connections/azure_cosmos\.rst$|
           ^providers/microsoft/azure/src/airflow/providers/microsoft/azure/hooks/cosmos\.py$|
           ^providers/microsoft/winrm/src/airflow/providers/microsoft/winrm/hooks/winrm\.py$|
           ^providers/microsoft/winrm/src/airflow/providers/microsoft/winrm/operators/winrm\.py$|
           ^providers/opsgenie/src/airflow/providers/opsgenie/hooks/opsgenie\.py$|
-          ^providers/redis/src/airflow/providers/redis/provider\.yaml$|
           ^providers/.*/tests/|
           .rat-excludes|
           ^.*RELEASE_NOTES\.rst$|
