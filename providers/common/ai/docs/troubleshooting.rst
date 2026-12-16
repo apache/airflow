@@ -152,6 +152,12 @@ as a task failure.
     ``AgentOperator(durable=True)`` adds the capability to the agent, so a second one in
     ``capabilities`` would record every step twice. Drop one of them.
 
+``... does not support an async function``
+    ``@task.agent`` and the ``@task.llm*`` decorators call the decorated function without
+    awaiting it. Write it as a plain ``def``. To run an agent on the task's event loop, use an
+    ``async def`` function under ``@task`` with ``PydanticAIHook.acreate_agent()``. See
+    :doc:`hooks/pydantic_ai`.
+
 ``... does not support decision_policy yet``
     Only ``LLMOperator`` and ``LLMBranchOperator`` honor a ``DecisionPolicy`` with a
     confidence bar. The SQL, schema-compare and file-analysis operators run their own
