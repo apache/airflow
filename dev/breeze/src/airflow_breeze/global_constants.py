@@ -264,6 +264,11 @@ ALLOWED_EXECUTORS = [
 
 SIMPLE_AUTH_MANAGER = "SimpleAuthManager"
 FAB_AUTH_MANAGER = "FabAuthManager"
+KEYCLOAK_AUTH_MANAGER = "KeycloakAuthManager"
+# The realm and client the keycloak integration creates, and KeycloakAuthManager uses.
+KEYCLOAK_AIRFLOW_REALM = "airflow"
+KEYCLOAK_AIRFLOW_CLIENT_ID = "airflow"
+KEYCLOAK_AIRFLOW_CLIENT_SECRET = "airflow-client-secret"
 
 JAVA_SDK = "java"
 TYPESCRIPT_SDK = "typescript"
@@ -278,7 +283,7 @@ JAVA_SDK_VERSION = "17"
 TYPESCRIPT_SDK_NODE_VERSION = "22"
 
 DEFAULT_ALLOWED_EXECUTOR = ALLOWED_EXECUTORS[0]
-ALLOWED_AUTH_MANAGERS = [SIMPLE_AUTH_MANAGER, FAB_AUTH_MANAGER]
+ALLOWED_AUTH_MANAGERS = [SIMPLE_AUTH_MANAGER, FAB_AUTH_MANAGER, KEYCLOAK_AUTH_MANAGER]
 START_AIRFLOW_ALLOWED_EXECUTORS = [LOCAL_EXECUTOR, CELERY_EXECUTOR, EDGE_EXECUTOR]
 START_AIRFLOW_DEFAULT_ALLOWED_EXECUTOR = START_AIRFLOW_ALLOWED_EXECUTORS[0]
 ALLOWED_CELERY_EXECUTORS = [CELERY_EXECUTOR, CELERY_K8S_EXECUTOR]
@@ -342,7 +347,7 @@ if MYSQL_INNOVATION_RELEASE:
 ALLOWED_INSTALL_MYSQL_CLIENT_TYPES = ["mariadb"]
 
 PIP_VERSION = "26.3"
-UV_VERSION = "0.13.7"
+UV_VERSION = "0.13.13"
 
 # packages that providers docs
 REGULAR_DOC_PACKAGES = [
@@ -547,6 +552,7 @@ DOCKER_BUILDKIT = 1
 DRILL_HOST_PORT = "28047"
 FLOWER_HOST_PORT = "25555"
 GREMLIN_HOST_PORT = "8182"
+KEYCLOAK_HOST_PORT = "48080"
 MSSQL_HOST_PORT = "21433"
 MYSQL_HOST_PORT = "23306"
 POSTGRES_HOST_PORT = "25433"
@@ -583,6 +589,10 @@ PRODUCTION_IMAGE = False
 #    of this list, so their CI and image builds are not affected.
 ALL_PYTHON_MAJOR_MINOR_VERSIONS = ["3.11", "3.12", "3.13", "3.14"]
 CURRENT_PYTHON_MAJOR_MINOR_VERSIONS = ALL_PYTHON_MAJOR_MINOR_VERSIONS
+# Mirrored as hardened base images before they join ALL_PYTHON_MAJOR_MINOR_VERSIONS, so the change that
+# adds one to Airflow can pin a mirrored image: the mirror only runs on main. Nothing builds on them yet,
+# so their patchlevel is the newest one Docker publishes, and a version Docker does not publish is skipped.
+PREVIEW_PYTHON_MAJOR_MINOR_VERSIONS = ["3.15"]
 # All versions we can run against (Need to include versions for main branch and the current release branch)
 ALLOWED_POSTGRES_VERSIONS = ["14", "15", "16", "17", "18", "19"]
 CURRENT_POSTGRES_VERSIONS = ["15", "16", "17", "18", "19"]
@@ -861,6 +871,9 @@ FILES_FOR_REBUILD_CHECK = [
 # Hash of FILES_FOR_REBUILD_CHECK contents, set on CI images so other checkouts can detect identical sources
 CI_IMAGE_SOURCES_HASH_LABEL = "org.apache.airflow.ci.sources-hash"
 
+AIRFLOW_CI_IMAGE_LABEL = "org.apache.airflow.image=airflow-ci"
+AIRFLOW_BUILD_IMAGE_LABEL = "org.apache.airflow.image=airflow-build"
+
 CURRENT_KUBERNETES_VERSIONS = ALLOWED_KUBERNETES_VERSIONS
 CURRENT_EXECUTORS = [KUBERNETES_EXECUTOR]
 
@@ -957,11 +970,13 @@ PROVIDERS_COMPATIBILITY_TESTS_MATRIX: list[dict[str, str | list[str]]] = [
     },
     {
         "python-version": "3.11",
-        "airflow-version": "3.4.0",
+        "airflow-version": "3.4.1",
         "remove-providers": "",
         "run-unit-tests": "true",
     },
 ]
+
+AIRFLOW_CTL_COMPAT_TESTS_MINOR_VERSION_COUNT = 2
 
 ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION: dict[str, str] = {
     "3.10": "3.10.22",

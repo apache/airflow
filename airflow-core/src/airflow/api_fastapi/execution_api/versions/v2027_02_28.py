@@ -34,7 +34,11 @@ from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParam
 
 
 class AddDagProcessorJobEndpoints(VersionChange):
-    """Add Dag processor lifecycle, inventory, shared-source publication, and requested-work endpoints."""
+    """
+    Add Dag processor lifecycle, inventory, shared-source publication, and requested-work endpoints.
+
+    A processor finishing a finite run can replay an unanswered claim without acquiring new work.
+    """
 
     description = __doc__
 
@@ -134,3 +138,14 @@ class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
 
     description = __doc__
     instructions_to_migrate_to_previous_version = ()
+
+
+class AddRegionToXComFilterParams(VersionChange):
+    """Add the `region_id` and `region_index` fields to GetXcomFilterParams, to name the producer's pass."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(GetXcomFilterParams).field("region_id").didnt_exist,
+        schema(GetXcomFilterParams).field("region_index").didnt_exist,
+    )

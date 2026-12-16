@@ -106,7 +106,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+# Keycloak policies can match the claims pushed with each authorization request by these names, so
+# do not rename them. They are documented in ``auth-manager/manage/permissions.rst``.
 RESOURCE_ID_ATTRIBUTE_NAME = "resource_id"
+DAG_ENTITY_ATTRIBUTE_NAME = "dag_entity"
 
 # ``AccessView`` values showing records beyond the Dags a caller can read. In multi-team mode they
 # are checked against ``AdminView``, which only ``SuperAdmin`` holds. Compared by value because
@@ -348,7 +351,7 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             user=user,
             resource_id=dag_id,
             team_name=team_name,
-            attributes={"dag_entity": access_entity_str},
+            attributes={DAG_ENTITY_ATTRIBUTE_NAME: access_entity_str},
         )
 
     def is_authorized_backfill(
@@ -1025,6 +1028,8 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
         # continue to show this one.
         if KeycloakAuthManager._token_subject(access_token) != user.get_id():
             raise InvalidTokenError("Keycloak access token does not belong to this Airflow session")
+        if refresh_token and KeycloakAuthManager._token_subject(refresh_token) != user.get_id():
+            raise InvalidTokenError("Keycloak refresh token does not belong to this Airflow session")
         user.access_token = access_token
         user.refresh_token = refresh_token
         return user

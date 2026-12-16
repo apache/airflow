@@ -54,10 +54,10 @@ digraph states {
       green              [label="ready for maintainer review\n(not a draft, or the bot's draft)", fillcolor="#e6f4ea", color="#3d8b57"];
       green_author_draft [label="the author's draft\nauthor marks it ready", fillcolor="#e6f4ea", color="#3d8b57"];
     }
-    subgraph cluster_green_unverified {
-      label="green_unverified: CI-defining change"; fontname="Helvetica"; fontsize=10; style="rounded,dashed"; color="#b38a1d";
-      green_unverified        [label="needs project ci\n(not a draft, or the bot's draft)", fillcolor="#fff6db", color="#b38a1d"];
-      unverified_author_draft [label="the author's draft\nauthor marks it ready", fillcolor="#fff6db", color="#b38a1d"];
+    subgraph cluster_needs_project_ci {
+      label="needs_project_ci: head commit changes CI-defining files,\nfork CI result not used"; fontname="Helvetica"; fontsize=10; style="rounded,dashed"; color="#b38a1d";
+      needs_project_ci              [label="needs project ci\n(not a draft, or the bot's draft)", fillcolor="#fff6db", color="#b38a1d"];
+      needs_project_ci_author_draft [label="the author's draft\nauthor marks it ready", fillcolor="#fff6db", color="#b38a1d"];
     }
   }
 
@@ -72,20 +72,20 @@ digraph states {
   awaiting_push -> running [label="author pushes"];
   running -> failed [label="run fails"];
   running -> green [label="run passes", lhead=cluster_green];
-  running -> green_unverified [label="run passes,\nCI files changed", lhead=cluster_green_unverified];
+  start -> needs_project_ci [label="a push changes\nCI-defining files,\nin any gated state", lhead=cluster_needs_project_ci];
   green -> green_author_draft [label="author converts\nto draft"];
   green_author_draft -> green [label="author marks\nit ready", style=dashed];
-  green_unverified -> unverified_author_draft [label="author converts\nto draft"];
-  unverified_author_draft -> green_unverified [label="author marks\nit ready", style=dashed];
+  needs_project_ci -> needs_project_ci_author_draft [label="author converts\nto draft"];
+  needs_project_ci_author_draft -> needs_project_ci [label="author marks\nit ready", style=dashed];
   failed -> running [label="author pushes", style=dashed];
   green -> running [label="author pushes", style=dashed, ltail=cluster_green];
-  green_unverified -> running [label="author pushes", style=dashed, ltail=cluster_green_unverified];
+  needs_project_ci -> running [label="author pushes without\nCI-defining changes", style=dashed, ltail=cluster_needs_project_ci];
   running -> setup_required [label="workflow disabled", style=dotted];
   awaiting_push -> setup_required [label="workflow disabled", style=dotted];
 
   awaiting_push -> closed [label="30 days", ltail=cluster_gated];
   closed -> awaiting_push [label="reopened", style=dashed, lhead=cluster_gated];
-  green_unverified -> released [label="maintainer adds\nuse project ci", ltail=cluster_gated];
+  needs_project_ci -> released [label="maintainer adds\nuse project ci", ltail=cluster_gated];
   green -> ungated [label="base without fork CI", ltail=cluster_gated];
   failed -> gate_modified [label="PR changes the gate", ltail=cluster_gated];
   running -> gate_bypassed [label="gate tampering", ltail=cluster_gated];
