@@ -630,6 +630,11 @@ class DataflowStartFlexTemplateOperator(ResumableJobMixin, GoogleCloudBaseOperat
             # A reconnect returns what poll_until_complete returns, so read the job from self.job instead.
             self.execute_resumable(context)
             job = cast("dict", self.job)
+            if job["currentState"] not in DataflowJobStatus.TERMINAL_STATES:
+                # The job outlives the task (streaming, or wait_until_finished=False). Forget it, so a
+                # later clear launches again instead of reattaching and succeeding with nothing launched.
+                if (store := context.get("task_state_store")) is not None:
+                    store.delete(self.external_id_key)
             context["task_instance"].xcom_push(key="job_id", value=self.hook.extract_job_id(job))
             return job
 
@@ -688,6 +693,7 @@ class DataflowStartFlexTemplateOperator(ResumableJobMixin, GoogleCloudBaseOperat
             DataflowJobStatus.JOB_STATE_RUNNING,
             DataflowJobStatus.JOB_STATE_PENDING,
             DataflowJobStatus.JOB_STATE_QUEUED,
+            DataflowJobStatus.JOB_STATE_STOPPED,
         )
 
     def is_job_succeeded(self, status: str) -> bool:
