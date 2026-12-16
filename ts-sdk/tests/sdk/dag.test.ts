@@ -586,6 +586,36 @@ describe("Dag", () => {
       return { dag, refs };
     }
 
+    it("reports a cycle through a task input and an order edge", () => {
+      const dag = new Dag("etl");
+      const extract = dag.task("extract", async () => 1);
+      const load = dag.task("load", async ({ rows }: { rows: number }) => rows, { rows: extract });
+      load.before(extract);
+
+      expect(() => finalizeDag(dag)).toThrowError(
+        'Dag "etl" contains a dependency cycle: "extract" -> "load" -> "extract"',
+      );
+    });
+
+    it("reports a cycle through a task group even after an unrelated task", () => {
+      const { dag, refs } = placedDag("etl", "start", "publish");
+      const group = dag.taskGroup("staging");
+      group.task("load", async () => undefined);
+      refs.start!.before(refs.publish!);
+      refs.publish!.before(group);
+      group.before(refs.publish!);
+
+      expect(() => finalizeDag(dag)).toThrowError('"publish" -> "staging.load" -> "publish"');
+    });
+
+    it("allows two paths to the same downstream task", () => {
+      const { dag, refs } = placedDag("etl", "start", "a", "b", "end");
+      refs.start!.before(refs.a!, refs.b!);
+      refs.end!.after(refs.a!, refs.b!);
+
+      expect(() => finalizeDag(dag)).not.toThrow();
+    });
+
     it("draws an edge with before, from the receiver to the argument", () => {
       const { dag, refs } = placedDag("d", "load", "cleanup");
 
@@ -1050,6 +1080,29 @@ describe("Dag", () => {
         const loaded = dag.task("load", async () => undefined);
 
         expect(staging.before(loaded)).toBe(staging);
+      });
+
+      it("rejects an edge between a group and a node inside it", () => {
+        const dag = new Dag("grouped");
+        const staging = dag.taskGroup("staging");
+        const staged = staging.task("stage", async () => undefined);
+        const checks = staging.taskGroup("checks");
+        const nulls = checks.task("nulls", async () => undefined);
+
+        expect(() => staging.before(staged)).toThrowError(
+          'before() cannot draw an edge between task group "staging" of Dag "grouped" and ' +
+            '"staging.stage" inside it',
+        );
+        expect(() => staged.before(staging)).toThrowError(
+          /before\(\) cannot draw an edge between task group "staging" .* "staging.stage"/,
+        );
+        expect(() => staging.after(checks)).toThrowError(
+          /after\(\) cannot draw an edge between task group "staging" .* "staging.checks"/,
+        );
+        expect(() => nulls.after(staging)).toThrowError(
+          /after\(\) cannot draw an edge between task group "staging" .* "staging.checks.nulls"/,
+        );
+        expect(getDagOrderEdges(dag)).toEqual([]);
       });
 
       it("rejects a group from another Dag object with the same ID", () => {

@@ -1588,14 +1588,19 @@ export class Dag {
   /** The loop holding `nodeId`, a task or a group nested in the loop, if any. */
   #findEnclosingLoop(nodeId: string): string | undefined {
     if (this.#loopDeclarations.size === 0) return undefined;
+    return this.#enclosingGroupIds(nodeId).find((groupId) => this.#loopDeclarations.has(groupId));
+  }
+
+  #enclosingGroupIds(nodeId: string): string[] {
+    const groupIds: string[] = [];
     let groupId = this.#groups.has(nodeId)
       ? this.#groups.get(nodeId)!.parentGroupId
       : this.#findTaskGroupId(nodeId);
     while (groupId !== undefined) {
-      if (this.#loopDeclarations.has(groupId)) return groupId;
+      groupIds.push(groupId);
       groupId = this.#groups.get(groupId)!.parentGroupId;
     }
-    return undefined;
+    return groupIds;
   }
 
   #findTaskGroupId(taskId: string): string | undefined {
@@ -1605,9 +1610,8 @@ export class Dag {
     return undefined;
   }
 
-  #checkLoops(): void {
+  #checkDependencies(): void {
     this.#checkLoopReads();
-    if (this.#loops.size === 0) return;
     for (const { groupId } of this.#loops.values()) {
       const outer = this.#findEnclosingLoop(groupId);
       if (outer !== undefined) {
@@ -1648,6 +1652,10 @@ export class Dag {
             "depend on it",
         );
       }
+    }
+    const cycle = findDependencyCycle(downstreamTaskIds);
+    if (cycle) {
+      throw new Error(`Dag "${this.dagId}" contains a dependency cycle: ${formatPath(cycle)}`);
     }
   }
 
@@ -1797,6 +1805,17 @@ export class Dag {
         `${verb}() cannot draw an edge from node "${upstreamId}" of Dag "${this.dagId}" to ` +
           "itself; an edge orders two different nodes",
       );
+    }
+    for (const [groupId, innerId] of [
+      [upstreamId, downstreamId],
+      [downstreamId, upstreamId],
+    ] as const) {
+      if (this.#enclosingGroupIds(innerId).includes(groupId)) {
+        throw new Error(
+          `${verb}() cannot draw an edge between task group "${groupId}" of Dag "${this.dagId}" ` +
+            `and "${innerId}" inside it; an edge connects a group to a task or a group outside it`,
+        );
+      }
     }
     return [upstreamId, downstreamId];
   }
@@ -1957,7 +1976,7 @@ export class Dag {
         );
       }
     }
-    this.#checkLoops();
+    this.#checkDependencies();
     // Last, so a Dag that failed the check reports that same failure again
     // rather than reporting itself as already read.
     this.#finalized = true;
@@ -1980,6 +1999,34 @@ const GROUP_TEXT_OPTIONS: ReadonlySet<string> = new Set([
   "uiColor",
   "uiFgColor",
 ]);
+
+function findDependencyCycle(
+  edges: ReadonlyMap<string, ReadonlySet<string>>,
+): string[] | undefined {
+  const done = new Set<string>();
+  const path = new Map<string, number>();
+  for (const start of edges.keys()) {
+    if (done.has(start)) continue;
+    const stack = [start];
+    while (stack.length) {
+      const task = stack.pop()!;
+      if (done.has(task)) continue;
+      if (path.has(task)) {
+        path.delete(task);
+        done.add(task);
+        continue;
+      }
+      path.set(task, path.size);
+      stack.push(task);
+      for (const next of edges.get(task) ?? []) {
+        const index = path.get(next);
+        if (index !== undefined) return [...path.keys()].slice(index).concat(next);
+        if (!done.has(next)) stack.push(next);
+      }
+    }
+  }
+  return undefined;
+}
 
 function formatPath(path: readonly string[]): string {
   return path.map((id) => `"${id}"`).join(" -> ");
