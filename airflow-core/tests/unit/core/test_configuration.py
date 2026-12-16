@@ -2306,6 +2306,21 @@ class TestWriteDefaultAirflowConfigurationIfNeeded:
             assert mock_mask_secret_sdk.call_count == 2
 
 
+@pytest.mark.parametrize("variant", ["core", "task-sdk"])
+def test_mask_secrets_tolerates_a_missing_bundle_command_only(variant, monkeypatch, tmp_path):
+    parser = create_fresh_airflow_config(variant)
+    monkeypatch.delenv("AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST", raising=False)
+    monkeypatch.setenv(
+        "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST_CMD", str(tmp_path / "missing-bundles")
+    )
+    parser.mask_secrets()
+
+    monkeypatch.delenv("AIRFLOW__CORE__FERNET_KEY", raising=False)
+    monkeypatch.setenv("AIRFLOW__CORE__FERNET_KEY_CMD", str(tmp_path / "missing-fernet-key"))
+    with pytest.raises(FileNotFoundError, match="missing-fernet-key"):
+        parser.mask_secrets()
+
+
 def test_default_api_secret_key_length():
     assert len(SECRET_KEY) >= 64
 

@@ -1465,6 +1465,31 @@ existing_list = one,two,three
             mock_run_command.assert_not_called()
 
     @pytest.mark.parametrize("location", ["environment", "config"])
+    def test_missing_command_is_redacted_only_for_dynamic_reads(self, monkeypatch, tmp_path, location):
+        test_conf = AirflowConfigParser()
+        test_conf.sensitive_config_values.add(("test", "sensitive_key"))
+        command = str(tmp_path / "missing-command")
+        if location == "environment":
+            monkeypatch.setenv("AIRFLOW__TEST__SENSITIVE_KEY_CMD", command)
+            with pytest.raises(FileNotFoundError) as error:
+                test_conf.get("test", "sensitive_key")
+            assert error.value.filename == command
+        else:
+            test_conf.add_section("test")
+            test_conf.set("test", "sensitive_key_cmd", command)
+            with pytest.raises(AirflowConfigException, match=r"\[test\]sensitive_key_cmd") as error:
+                test_conf.get("test", "sensitive_key")
+            assert isinstance(error.value.__cause__, FileNotFoundError)
+
+        reader = get_dynamic_option_reader(test_conf, "test", "sensitive_key")
+        with pytest.raises(
+            AirflowConfigException, match="Could not start the configured command"
+        ) as redacted:
+            reader()
+        assert command not in str(redacted.value)
+        assert redacted.value.__suppress_context__
+
+    @pytest.mark.parametrize("location", ["environment", "config"])
     def test_dynamic_option_reader_reports_only_the_command_exit_status(self, monkeypatch, location):
         test_conf = AirflowConfigParser()
         test_conf.sensitive_config_values.add(("test", "sensitive_key"))

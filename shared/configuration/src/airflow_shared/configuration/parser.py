@@ -164,6 +164,8 @@ def run_command(command: str, *, redact: bool = False) -> str:
             shlex.split(command), stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True
         )
     except OSError as e:
+        if not redact:
+            raise
         raise AirflowConfigException(f"Could not start the configured command: {e.strerror}") from None
     output, stderr = (stream.decode(sys.getdefaultencoding(), "ignore") for stream in process.communicate())
 
