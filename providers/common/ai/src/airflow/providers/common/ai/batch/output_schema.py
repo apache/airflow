@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, PydanticUserError, TypeAdapter, ValidationError
+from pydantic_core import PydanticSerializationError
 
 from airflow.providers.common.ai.exceptions import LLMBatchOutputTypeError
 
@@ -209,11 +210,12 @@ def validate_extracted_output(extracted: ExtractedOutput, spec: OutputSpec) -> V
                 raise ValueError("expected an object with a 'response' key")
             value = value["response"]
         validated = spec.type_adapter.validate_python(value)
-    except (ValidationError, json.JSONDecodeError, ValueError, TypeError) as e:
+        serialized = spec.type_adapter.dump_python(validated, mode="json")
+    except (ValidationError, PydanticSerializationError, json.JSONDecodeError, ValueError, TypeError) as e:
         raw_text = extracted.text if extracted.kind == "json_text" else _dump_raw_value(extracted.value)
         return ValidationOutcome(ok=False, raw_text=raw_text, error_message=_truncate_error(str(e)))
 
-    return ValidationOutcome(ok=True, value=spec.type_adapter.dump_python(validated, mode="json"))
+    return ValidationOutcome(ok=True, value=serialized)
 
 
 def _dump_raw_value(value: Any) -> str | None:
