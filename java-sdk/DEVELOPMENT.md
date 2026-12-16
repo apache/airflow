@@ -130,7 +130,7 @@ towncrier builds from the [newsfragments](#newsfragments) in
 `java-sdk/newsfragments/`:
 
 ```bash
-uv run --project devel-common towncrier build --draft --version <VERSION> \
+uv run --project devel-common --extra devscripts towncrier build --draft --version <VERSION> \
   --date <YYYY-MM-DD> --dir java-sdk --config java-sdk/newsfragments/config.toml
 ```
 
