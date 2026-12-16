@@ -210,3 +210,37 @@ class RdsDbStoppedTrigger(AwsBaseWaiterTrigger):
             verify=verify,
             botocore_config=botocore_config,
         )
+
+
+class RdsIntegrationResyncedTrigger(AwsBaseWaiterTrigger):
+    """Wait for an RDS integration to finish resynchronizing."""
+
+    aws_hook_class = RdsHook
+
+    def __init__(
+        self,
+        *,
+        integration_arn: str,
+        waiter_delay: int,
+        waiter_max_attempts: int,
+        aws_conn_id: str | None = "aws_default",
+        region_name: str | None = None,
+        verify: bool | str | None = None,
+        botocore_config: dict | None = None,
+    ) -> None:
+        super().__init__(
+            serialized_fields={"integration_arn": integration_arn},
+            waiter_name="integration_resynced",
+            waiter_args={"IntegrationIdentifier": integration_arn},
+            failure_message="RDS integration resync failed",
+            status_message="RDS integration resync in progress",
+            status_queries=["Integrations[].Status"],
+            return_key="integration_arn",
+            return_value=integration_arn,
+            waiter_delay=waiter_delay,
+            waiter_max_attempts=waiter_max_attempts,
+            aws_conn_id=aws_conn_id,
+            region_name=region_name,
+            verify=verify,
+            botocore_config=botocore_config,
+        )

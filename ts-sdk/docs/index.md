@@ -22,15 +22,15 @@
 Write Apache Airflow Dags in TypeScript, and run them on Node.js.
 
 > **Note**
-> This package is **1.0.0-beta2**: the API may change, it requires **Node 22+**, and
-> it is **ESM-only**.
+> Language SDK support is **experimental**: the API may change. The package requires
+> **Node 22.12+**. It is published as ES modules, and `require()` also works.
 
 ## Quick Start
 
-Install the beta package from npm, and `esbuild` to build the bundle:
+Install the package from npm, and `esbuild` to build the bundle:
 
 ```bash
-npm install @apache-airflow/ts-sdk@1.0.0-beta2
+npm install @apache-airflow/ts-sdk@1.0.0
 npm install --save-dev esbuild
 ```
 
@@ -41,12 +41,13 @@ import { Bundle, Dag } from "@apache-airflow/ts-sdk";
 
 const dag = new Dag("ts_hello", { schedule: "@daily", queue: "typescript" });
 
-const extract = dag.task("extract", async (): Promise<number> => 42);
-const report = dag.task("report", async ({ rows }: { rows: number }) => {
+const extract = async (): Promise<number> => 42;
+const report = async ({ rows }: { rows: number }) => {
   console.log(`extracted ${rows} rows`);
-});
+};
 
-report({ rows: extract() });
+const extracted = dag.task("extract", extract);
+dag.task("report", report, { rows: extracted });
 
 await new Bundle(dag).serve();
 ```

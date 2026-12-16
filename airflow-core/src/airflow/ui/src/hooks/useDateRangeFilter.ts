@@ -91,7 +91,7 @@ export const validateTimeInput = (timeStr: string): boolean => {
 };
 
 const validateDateRange = (startDate?: string, endDate?: string): boolean => {
-  if (!Boolean(startDate) || !Boolean(endDate)) {
+  if (!startDate || !endDate) {
     return true; // Incomplete ranges are valid
   }
 

@@ -39,6 +39,7 @@ from airflow.providers.common.ai.utils.tool_definition import (
     return_schema_kwargs,
     serialize_for_llm,
 )
+from airflow.providers.common.ai.utils.tool_prefix import validate_tool_prefix
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, validate_max_retries
 
 if TYPE_CHECKING:
@@ -156,10 +157,7 @@ class HookToolset(AirflowToolset):
         pinned_arguments: dict[str, Any] | None = None,
         max_retries: int | None = None,
     ) -> None:
-        if tool_prefix and not tool_prefix.isidentifier():
-            # The prefixed names are rendered as Python function signatures under
-            # code mode, so a name that is not an identifier breaks there.
-            raise ValueError(f"tool_prefix must be a valid Python identifier, got {tool_prefix!r}.")
+        validate_tool_prefix(tool_prefix)
         if tool_name_prefix is not None:
             if tool_prefix and f"{tool_prefix}_" != tool_name_prefix:
                 raise ValueError(
@@ -255,8 +253,15 @@ class HookToolset(AirflowToolset):
             tool_name = f"{self._name_prefix}{method_name}"
 
             json_schema, encoded_params = _introspect_signature(method)
-            description = _extract_description(method)
-            param_docs = _parse_param_docs(method.__doc__ or "")
+            doc = inspect.getdoc(method) or ""
+            description = _extract_description(method, doc)
+            if return_doc := _parse_return_doc(doc):
+                # Same shape pydantic-ai gives a function tool, so an agent mixing both sees one format.
+                description = (
+                    f"<summary>{description}</summary>\n"
+                    f"<returns>\n<description>{return_doc} {_SERIALIZED_RETURN_NOTE}</description>\n</returns>"
+                )
+            param_docs = _parse_param_docs(doc)
             properties = json_schema["properties"]
 
             # Enrich parameter descriptions from docstring.
@@ -484,15 +489,16 @@ def _introspect_signature(
     return schema, encoded_params
 
 
-def _extract_description(method: Callable[..., Any]) -> str:
-    """Return the first paragraph of a method's docstring."""
-    doc = inspect.getdoc(method)
+def _extract_description(method: Callable[..., Any], doc: str) -> str:
+    """Return the first paragraph of a method's docstring ``doc``, or its name when there is none."""
     if not doc:
         return method.__name__.replace("_", " ").capitalize()
 
-    # First paragraph = everything up to the first blank line.
+    # First paragraph = everything up to the first blank line or the first Sphinx field.
     lines: list[str] = []
     for line in doc.splitlines():
+        if _SPHINX_FIELD_RE.match(line):
+            break
         if not line.strip():
             if lines:
                 break
@@ -502,20 +508,35 @@ def _extract_description(method: Callable[..., Any]) -> str:
 
 
 # Matches Sphinx-style `:param name:` and Google-style `name:` under an ``Args:`` block.
-_SPHINX_PARAM_RE = re.compile(r":param\s+(\w+):\s*(.+?)(?=\n\s*:|$)", re.DOTALL)
+_SPHINX_PARAM_RE = re.compile(r"^(\s*):param\s+(\w+):(.*)$")
 _GOOGLE_ARGS_RE = re.compile(r"^\s{2,}(\w+)\s*(?:\(.+?\))?:\s*(.+)", re.MULTILINE)
+_SPHINX_FIELD_RE = re.compile(r"^\s*:(?:param|type|returns?|rtype|raises?|yields?)\b")
+# The tool result reaches the model as text through ``serialize_for_llm``, whatever the method returns.
+_SERIALIZED_RETURN_NOTE = "(Sent back as text.)"
+_SPHINX_RETURN_RE = re.compile(r"^(\s*):returns?:(.*)$")
+_GOOGLE_RETURNS_RE = re.compile(r"^\s*Returns:\s*$")
 
 
 def _parse_param_docs(docstring: str) -> dict[str, str]:
     """Parse parameter descriptions from Sphinx or Google-style docstrings."""
     params: dict[str, str] = {}
 
-    # Try Sphinx style first.
-    for match in _SPHINX_PARAM_RE.finditer(docstring):
-        name = match.group(1)
-        desc = " ".join(match.group(2).split())
-        params[name] = desc
+    # Try Sphinx style first. As in a reStructuredText field list, a description runs on
+    # through the lines indented deeper than its ``:param`` line, so neither a continuation
+    # line starting with a role such as ``:class:`` nor an example block after the last
+    # parameter changes where it ends.
+    name: str | None = None
+    indent = 0
+    for line in docstring.splitlines():
+        if match := _SPHINX_PARAM_RE.match(line):
+            name, indent = match.group(2), len(match.group(1))
+            params[name] = match.group(3)
+        elif name and (not line.strip() or len(line) - len(line.lstrip()) > indent):
+            params[name] += " " + line
+        else:
+            name = None
 
+    params = {param: desc for param, text in params.items() if (desc := " ".join(text.split()))}
     if params:
         return params
 
@@ -534,6 +555,27 @@ def _parse_param_docs(docstring: str) -> dict[str, str]:
                 params[m.group(1)] = " ".join(m.group(2).split())
 
     return params
+
+
+def _parse_return_doc(docstring: str) -> str:
+    """Parse the return description from a Sphinx ``:return:`` or Google ``Returns:`` section."""
+    # Same rule as ``_parse_param_docs``: the description runs on through the lines indented
+    # deeper than the field, so text after it at the docstring's own indentation is left out.
+    lines = docstring.splitlines()
+    for i, line in enumerate(lines):
+        if match := _SPHINX_RETURN_RE.match(line):
+            first, indent = match.group(2), len(match.group(1))
+        elif _GOOGLE_RETURNS_RE.match(line):
+            first, indent = "", len(line) - len(line.lstrip())
+        else:
+            continue
+        parts = [first]
+        for following in lines[i + 1 :]:
+            if following.strip() and len(following) - len(following.lstrip()) <= indent:
+                break
+            parts.append(following)
+        return " ".join(" ".join(parts).split())
+    return ""
 
 
 def _drop_properties(schema: dict[str, Any], names: Iterable[str]) -> None:

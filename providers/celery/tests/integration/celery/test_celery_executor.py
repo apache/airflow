@@ -171,7 +171,7 @@ class TestCeleryExecutor:
                                             "memory": "384Mi",
                                         },
                                         limits={
-                                            "cpu": 1,
+                                            "cpu": "1",
                                             "memory": "500Mi",
                                         },
                                     ),
@@ -426,9 +426,7 @@ class TestBulkStateFetcher:
             ):
                 caplog.clear()
                 mock_session = mock_backend.ResultSession.return_value
-                mock_session.scalars.return_value.all.return_value = [
-                    mock.MagicMock(**{"to_dict.return_value": {"status": "SUCCESS", "task_id": "123"}})
-                ]
+                mock_session.execute.return_value.all.return_value = [("123", "SUCCESS")]
 
                 fetcher = celery_executor_utils.BulkStateFetcher(1)
                 result = fetcher.get_many(
@@ -455,10 +453,8 @@ class TestBulkStateFetcher:
             ):
                 caplog.clear()
                 mock_session = mock_backend.ResultSession.return_value
-                mock_retry_db_result = mock_session.scalars.return_value.all
-                mock_retry_db_result.return_value = [
-                    mock.MagicMock(**{"to_dict.return_value": {"status": "SUCCESS", "task_id": "123"}})
-                ]
+                mock_retry_db_result = mock_session.execute.return_value.all
+                mock_retry_db_result.return_value = [("123", "SUCCESS")]
                 mock_retry_db_result.side_effect = [
                     DatabaseError("DatabaseError", "DatabaseError", "DatabaseError"),
                     mock_retry_db_result.return_value,
@@ -473,10 +469,9 @@ class TestBulkStateFetcher:
                 )
         assert mock_retry_db_result.call_count == 2
         assert result == {"123": ("SUCCESS", None), "456": ("PENDING", None)}
-        assert caplog.messages == [
-            "Failed operation _query_task_cls_from_db_backend.  Retrying 2 more times.",
-            "Fetched 2 state(s) for 2 task(s)",
-        ]
+        assert len(caplog.messages) == 2
+        assert "_query_task_cls_from_db_backend in 0 seconds as it raised DatabaseError" in caplog.messages[0]
+        assert caplog.messages[1] == "Fetched 2 state(s) for 2 task(s)"
 
     def test_should_support_base_backend(self, caplog):
         from airflow.providers.celery.executors import celery_executor_utils
@@ -492,8 +487,12 @@ class TestBulkStateFetcher:
                 fetcher = celery_executor_utils.BulkStateFetcher(1)
                 result = fetcher.get_many(
                     [
-                        ClassWithCustomAttributes(task_id="123", state="SUCCESS"),
-                        ClassWithCustomAttributes(task_id="456", state="PENDING"),
+                        ClassWithCustomAttributes(
+                            task_id="123", state="SUCCESS", backend=ClassWithCustomAttributes()
+                        ),
+                        ClassWithCustomAttributes(
+                            task_id="456", state="PENDING", backend=ClassWithCustomAttributes()
+                        ),
                     ]
                 )
 

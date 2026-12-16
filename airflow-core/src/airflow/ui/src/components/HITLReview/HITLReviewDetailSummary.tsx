@@ -46,20 +46,21 @@ export const HITLReviewDetailSummary = ({
 }) => {
   const { t: translate } = useTranslation(["hitl", "common"]);
   const { formatRelative } = useDurationFormat();
-  const ti = detail.task_instance;
-  const mappedIndex = ti.rendered_map_index ?? (ti.map_index >= 0 ? ti.map_index : undefined);
+  const taskInstance = detail.task_instance;
+  const mappedIndex =
+    taskInstance.rendered_map_index ?? (taskInstance.map_index >= 0 ? taskInstance.map_index : undefined);
 
   return (
     <Table.Root>
       <Table.Body>
-        <HITLReviewRow label={translate("common:dagId")} value={ti.dag_id} />
-        <HITLReviewRow label={translate("common:dagRunId")} value={ti.dag_run_id} />
+        <HITLReviewRow label={translate("common:dagId")} value={taskInstance.dag_id} />
+        <HITLReviewRow label={translate("common:dagRunId")} value={taskInstance.dag_run_id} />
         <HITLReviewRow label={translate("common:mapIndex")} value={mappedIndex ?? "-"} />
         <HITLReviewRow
           label={translate("common:taskId")}
           value={
-            <RouterLink onClick={onOpenTask} to={getTaskInstanceLink(ti, "required_actions")}>
-              {ti.task_id}
+            <RouterLink onClick={onOpenTask} to={getTaskInstanceLink(taskInstance, "required_actions")}>
+              {taskInstance.task_id}
             </RouterLink>
           }
         />
@@ -72,7 +73,7 @@ export const HITLReviewDetailSummary = ({
             </Text>
           }
         />
-        <HITLReviewRow label={translate("common:tryNumber")} value={ti.try_number} />
+        <HITLReviewRow label={translate("common:tryNumber")} value={taskInstance.try_number} />
       </Table.Body>
     </Table.Root>
   );

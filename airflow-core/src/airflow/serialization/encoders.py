@@ -27,6 +27,7 @@ import pendulum
 
 from airflow._shared.module_loading import qualname
 from airflow._shared.serialization import CLASSNAME, DATA, VERSION
+from airflow.models.deadline import DAGRUN_CREATED_TIMING, EVALUATION_TIMING_FIELD
 from airflow.partition_mappers.base import PartitionMapper as CorePartitionMapper
 from airflow.partition_mappers.wait_policy import WaitPolicy as CoreWaitPolicy
 from airflow.partition_mappers.window import Window as CoreWindow
@@ -290,8 +291,7 @@ def encode_stored_callback_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     Deadline callback kwargs travel in their encoded form from the serialized Dag to the
     component that runs the callback, and only that component decodes them. Kwargs stored by
     earlier versions in decoded form are serialized here, so the result is fully encoded either
-    way. This is only for the kwargs of the callback definition; values provided at runtime,
-    such as the callback ``context``, are serialized by :func:`encode_queued_callback_kwargs`.
+    way. This is only for the kwargs of the callback definition.
 
     :meta private:
     """
@@ -307,23 +307,6 @@ def encode_stored_callback_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
         return serialize(value)
 
     return {str(k): _encode(v) for k, v in kwargs.items()}
-
-
-def encode_queued_callback_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """
-    Serialize the kwargs of a queued callback: its stored kwargs plus the runtime ``context``.
-
-    Only the stored kwargs keep their encoded form. The ``context`` is provided at runtime and
-    is serialized strictly with serde, as any other value.
-
-    :meta private:
-    """
-    from airflow.sdk.serde import serialize
-
-    encoded = encode_stored_callback_kwargs({k: v for k, v in kwargs.items() if k != "context"})
-    if "context" in kwargs:
-        encoded["context"] = serialize(kwargs["context"])
-    return encoded
 
 
 _BUILTIN_DEADLINE_MODULES = (
@@ -348,6 +331,10 @@ def encode_deadline_reference(ref) -> dict[str, Any]:
     from airflow._shared.module_loading import qualname
 
     serialized = ref.serialize_reference()
+
+    # Added here rather than in serialize_reference() because custom references are expected to
+    # override that method, and an override would drop the timing.
+    serialized[EVALUATION_TIMING_FIELD] = getattr(ref, "evaluation_timing", DAGRUN_CREATED_TIMING)
 
     # Custom types (not built-in) need __class_path so the decoder can look them up.
     # Unlike built-in types which are looked up in SerializedReferenceModels,

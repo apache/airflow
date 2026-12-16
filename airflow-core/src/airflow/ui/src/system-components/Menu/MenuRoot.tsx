@@ -16,16 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { createContext, useId } from "react";
+import { useId } from "react";
 
 import { Menu as ChakraMenu } from "@chakra-ui/react";
 
-export type MenuContextValue = {
-  readonly tooltipLabel?: string;
-  readonly triggerId?: string;
-};
-
-export const MenuContext = createContext<MenuContextValue>({});
+import { MenuContext } from "./MenuContext";
 
 type MenuRootProps = {
   readonly tooltipLabel?: string;
@@ -33,7 +28,7 @@ type MenuRootProps = {
 
 export const Root = ({ children, ids, tooltipLabel, ...rest }: MenuRootProps) => {
   const generatedId = useId();
-  const triggerId = Boolean(tooltipLabel) ? generatedId : undefined;
+  const triggerId = tooltipLabel ? generatedId : undefined;
 
   return (
     <MenuContext.Provider value={{ tooltipLabel, triggerId }}>

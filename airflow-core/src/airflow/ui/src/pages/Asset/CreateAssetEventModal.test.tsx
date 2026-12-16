@@ -33,7 +33,7 @@ import type {
   DAGRunResponse,
 } from "openapi/requests/types.gen";
 
-import type * as Ui from "src/system-components";
+import type * as SystemComponents from "src/system-components";
 
 import type { DagRunTriggerParams } from "src/components/TriggerDag/types";
 
@@ -53,7 +53,7 @@ const materializeSubmitParams = vi.hoisted<DagRunTriggerParams>(() => ({
 }));
 
 vi.mock("src/system-components", async (importOriginal) => {
-  const actual = await importOriginal<typeof Ui>();
+  const actual = await importOriginal<typeof SystemComponents>();
 
   return {
     ...actual,
@@ -282,7 +282,8 @@ describe("CreateAssetEventModal", () => {
     render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
 
     const onSuccess = vi.mocked(useAssetServiceCreateAssetEvent).mock.calls.at(-1)?.[0]?.onSuccess as
-      ((data: AssetEventResponse) => Promise<void>) | undefined;
+      | ((data: AssetEventResponse) => Promise<void>)
+      | undefined;
 
     await onSuccess?.({ id: 1 } as unknown as AssetEventResponse);
 
@@ -358,7 +359,8 @@ describe("CreateAssetEventModal", () => {
     render(<CreateAssetEventModal asset={asset} onClose={vi.fn()} open />, { wrapper: Wrapper });
 
     const onSuccess = vi.mocked(useAssetServiceMaterializeAsset).mock.calls.at(-1)?.[0]?.onSuccess as
-      ((data: DAGRunResponse) => Promise<void>) | undefined;
+      | ((data: DAGRunResponse) => Promise<void>)
+      | undefined;
 
     expect(onSuccess).toBeTypeOf("function");
     await onSuccess?.({ dag_id: "upstream_dag", dag_run_id: "materialize__run" } as DAGRunResponse);

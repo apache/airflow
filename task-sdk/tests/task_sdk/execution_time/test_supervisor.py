@@ -27,6 +27,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -61,6 +62,7 @@ from airflow.sdk._shared.secrets_masker import mask_secret
 from airflow.sdk.api import client as sdk_client
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import (
+    API_VERSION,
     AssetEventResponse,
     AssetProfile,
     AssetResponse,
@@ -68,12 +70,14 @@ from airflow.sdk.api.datamodels._generated import (
     DagRun,
     DagRunState,
     DagRunType,
+    ExternalClearTargetPayload,
     HITLUser,
     LoopDecisionPayload,
     PreviousTIResponse,
     TaskInstance,
     TaskInstanceState,
     TIRunContext,
+    VariableResponse,
 )
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType, TaskAlreadyRunningError
@@ -173,6 +177,7 @@ from airflow.sdk.execution_time.comms import (
 )
 from airflow.sdk.execution_time.coordinator import BaseCoordinator, TaskLaunchError
 from airflow.sdk.execution_time.supervisor import (
+    _IN_PROCESS_RESPONSE_SINK,
     SERVER_TERMINATED,
     ActivitySubprocess,
     InProcessSupervisorComms,
@@ -1354,6 +1359,46 @@ class TestWatchedSubprocess:
         assert reports == [msg.state, SERVER_TERMINATED]
         upload_logs.assert_called_once_with(proc)
 
+    def test_a_listener_that_hangs_after_a_park_is_stopped_and_the_task_stays_parked(
+        self, test_dags_dir, mocker, monkeypatch, tmp_path, make_ti_context, captured_logs
+    ):
+        """A parked task's process gets the overtime limit; stopping it neither fails the task nor runs on_kill()."""
+        on_kill_marker = tmp_path / "on_kill_ran"
+        monkeypatch.setenv("ON_KILL_MARKER", str(on_kill_marker))
+        mocker.patch.object(supervisor, "MIN_HEARTBEAT_INTERVAL", 0.1)
+        mocker.patch.object(supervisor, "TASK_OVERTIME_THRESHOLD", 0.3)
+        ti = TaskInstance(
+            id=uuid7(),
+            task_id="park",
+            dag_id="awaiting_input_hanging_listener",
+            run_id="r",
+            try_number=1,
+            dag_version_id=uuid7(),
+            queue="default",
+        )
+        mock_client = mocker.Mock(spec=sdk_client.Client)
+        mock_client.task_instances.start.return_value = make_ti_context()
+        bundle_info = BundleInfo(name="my-bundle", version=None)
+
+        with patch.dict(os.environ, local_dag_bundle_cfg(test_dags_dir, bundle_info.name)):
+            exit_code = supervise_task(
+                ti=ti,
+                dag_rel_path="awaiting_input_hanging_listener.py",
+                token="",
+                client=mock_client,
+                bundle_info=bundle_info,
+            )
+
+        # The listener in the Dag file sleeps for 30 seconds; the supervisor ends the process.
+        (finished,) = [entry for entry in captured_logs if entry["event"] == "Workload finished"]
+        assert finished["exit_code"] == -signal.SIGKILL
+        mock_client.task_instances.await_input.assert_called_once()
+        # The park the server accepted stands: nothing reports the stopped process as a failure,
+        # to the server or through the exit code an executor reads.
+        mock_client.task_instances.finish.assert_not_called()
+        assert exit_code == 0
+        assert not on_kill_marker.exists()
+
     @pytest.mark.parametrize("ack_status", [204, 404, 409])
     def test_restarting_start_reports_stop_after_reaping(self, mocker, ack_status, captured_logs):
         ti_id = uuid7()
@@ -1625,6 +1670,7 @@ class TestWatchedSubprocess:
             pytest.param(TaskInstanceState.FAILED, 9.0, 10, True, id="above_threshold_failed_state"),
             pytest.param(TaskInstanceState.SKIPPED, 9.0, 10, True, id="above_threshold_skipped_state"),
             pytest.param(TaskInstanceState.SUCCESS, None, 20, False, id="task_end_datetime_none"),
+            pytest.param(SERVER_TERMINATED, 9.0, 10, True, id="above_threshold_server_terminated"),
         ],
     )
     def test_overtime_handling(
@@ -1637,10 +1683,6 @@ class TestWatchedSubprocess:
         monkeypatch,
     ):
         """Test handling of overtime under various conditions."""
-        # Mocking logger since we are only interested that it is called with the expected message
-        # and not the actual log output
-        mock_logger = mocker.patch("airflow.sdk.execution_time.supervisor.log")
-
         # Mock the kill method at the class level so we can assert it was called with the correct signal
         mock_kill = mocker.patch("airflow.sdk.execution_time.supervisor.WatchedSubprocess.kill")
 
@@ -1671,16 +1713,20 @@ class TestWatchedSubprocess:
 
         # Validate process kill behavior and log messages
         if expected_kill:
+            reported = terminal_state not in (None, SERVER_TERMINATED)
             mock_kill.assert_called_once_with(signal.SIGTERM, force=True)
-            mock_logger.warning.assert_called_once_with(
+            mock_watched_subprocess.process_log.warning.assert_called_once_with(
                 "Task success overtime reached; terminating process. "
-                "Modify `task_success_overtime` setting in [core] section of "
+                + ("The exit code from this kill does not change the reported state. " if reported else "")
+                + "Modify `task_success_overtime` setting in [core] section of "
                 "Airflow configuration to change this limit.",
                 ti_id=TI_ID,
+                reported_state=terminal_state if reported else None,
             )
+            assert mock_watched_subprocess._overtime_killed
         else:
             mock_kill.assert_not_called()
-            mock_logger.warning.assert_not_called()
+            mock_watched_subprocess.process_log.warning.assert_not_called()
 
     def test_server_terminated_task_gets_killed_task_cleanup_time(self, mocker):
         mocker.patch("airflow.sdk.execution_time.supervisor.KILLED_TASK_CLEANUP_TIME", 42.0)
@@ -1951,7 +1997,9 @@ class TestWatchedSubprocess:
         proc._monitor_subprocess()
         assert len(proc._open_sockets) == 0
         mock_socket.close.assert_called_once()
-        proc.selector.close.assert_called_once()
+        # The selector stays open until ``wait()`` ends, so a socket made later can reuse the fd.
+        proc.selector.unregister.assert_called_once_with(mock_socket)
+        proc.selector.close.assert_not_called()
         proc.stdin.close.assert_called_once()
 
     def test_task_runner_starts_in_new_process_group(self, client_with_ti_start):
@@ -2583,7 +2631,7 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", None, False),
-            kwargs={"previous_iteration": False},
+            kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
             response=XComResult(key="test_key", value="test_value"),
         ),
         expected_body={"key": "test_key", "value": "test_value", "type": "XComResult"},
@@ -2596,7 +2644,7 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", 2, False),
-            kwargs={"previous_iteration": False},
+            kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
             response=XComResult(key="test_key", value="test_value"),
         ),
         expected_body={"key": "test_key", "value": "test_value", "type": "XComResult"},
@@ -2607,7 +2655,7 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", None, False),
-            kwargs={"previous_iteration": False},
+            kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
             response=XComResult(key="test_key", value=None, type="XComResult"),
         ),
         expected_body={"key": "test_key", "value": None, "type": "XComResult"},
@@ -2624,10 +2672,28 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", None, True),
-            kwargs={"previous_iteration": False},
+            kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
             response=XComResult(key="test_key", value=None, type="XComResult"),
         ),
         expected_body={"key": "test_key", "value": None, "type": "XComResult"},
+    ),
+    RequestTestCase(
+        message=GetXCom(
+            dag_id="test_dag",
+            run_id="test_run",
+            task_id="test_task",
+            key="test_key",
+            region_id=UUID(int=7),
+            region_index=1,
+        ),
+        test_id="get_xcom_in_a_named_region",
+        client_mock=ClientMock(
+            method_path="xcoms.get",
+            args=("test_dag", "test_run", "test_task", "test_key", None, False),
+            kwargs={"previous_iteration": False, "region_id": UUID(int=7), "region_index": 1},
+            response=XComResult(key="test_key", value="value"),
+        ),
+        expected_body={"key": "test_key", "value": "value", "type": "XComResult"},
     ),
     RequestTestCase(
         message=SetXCom(
@@ -2785,6 +2851,12 @@ REQUEST_TEST_CASES = [
             end_date=timezone.parse("2024-10-31T12:00:00Z"),
             rendered_map_index="test success task",
             loop_decision=LoopDecisionPayload(stop=True, reason="converged"),
+            external_clear_target=ExternalClearTargetPayload(
+                dag_id="child",
+                task_id="wait",
+                logical_date=timezone.parse("2024-10-31T00:00:00Z"),
+                recursion_depth=2,
+            ),
         ),
         client_mock=ClientMock(
             method_path="task_instances.succeed",
@@ -2795,6 +2867,12 @@ REQUEST_TEST_CASES = [
                 "when": timezone.parse("2024-10-31T12:00:00Z"),
                 "rendered_map_index": "test success task",
                 "loop_decision": LoopDecisionPayload(stop=True, reason="converged"),
+                "external_clear_target": ExternalClearTargetPayload(
+                    dag_id="child",
+                    task_id="wait",
+                    logical_date=timezone.parse("2024-10-31T00:00:00Z"),
+                    recursion_depth=2,
+                ),
             },
         ),
         test_id="succeed_task",
@@ -4249,6 +4327,7 @@ class TestHandleRequest:
         assert process.client.task_instances.finish.call_args.kwargs["when"] == (end_date or report_time)
         assert process.client.task_instances.finish.call_args.kwargs["rendered_map_index"] == "label"
         assert process._pending_terminal_state_msg is None
+        assert process.final_state == state
 
     def test_failed_finish_retains_pending_report(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
@@ -4305,6 +4384,190 @@ class TestHandleRequest:
         process._handle_process_overtime_if_needed()
 
         kill.assert_called_once_with(process, signal.SIGTERM, force=True)
+
+    @pytest.mark.parametrize(
+        ("msg", "api_method", "report_error", "kill_signals"),
+        [
+            pytest.param(
+                AwaitInputTask(next_method="execute_complete"),
+                "await_input",
+                None,
+                [signal.SIGKILL],
+                id="park_the_server_accepted",
+            ),
+            pytest.param(
+                AwaitInputTask(next_method="execute_complete"),
+                "await_input",
+                httpx2.ConnectError("connection refused"),
+                [],
+                id="park_the_server_never_got",
+            ),
+            pytest.param(
+                DeferTask(next_method="execute_complete", classpath="test.Trigger", trigger_kwargs={}),
+                "defer",
+                None,
+                [],
+                id="deferral",
+            ),
+        ],
+    )
+    def test_only_a_park_the_server_accepted_is_bounded_by_overtime(
+        self, watched_subprocess, mocker, msg, api_method, report_error, kill_signals
+    ):
+        """An accepted park is stopped with SIGKILL, which cannot run on_kill(); nothing else is stopped."""
+        process, _ = watched_subprocess
+        kill = mocker.patch.object(ActivitySubprocess, "kill", autospec=True)
+        monotonic = mocker.patch("time.monotonic", autospec=True, return_value=1.0)
+        setattr(
+            process.client.task_instances,
+            api_method,
+            mocker.Mock(
+                spec=getattr(sdk_client.TaskInstanceOperations, api_method), side_effect=report_error
+            ),
+        )
+        with pytest.raises(httpx2.ConnectError) if report_error else nullcontext():
+            process._handle_request(msg, structlog.get_logger(), req_id=1)
+
+        monotonic.return_value += supervisor.TASK_OVERTIME_THRESHOLD + 1
+        process._handle_process_overtime_if_needed()
+
+        assert [call.args[1:] for call in kill.call_args_list] == [(sig,) for sig in kill_signals]
+        assert process._overtime_killed is bool(kill_signals)
+
+    def test_the_overtime_clock_starts_once_the_server_has_accepted_the_park(
+        self, watched_subprocess, mocker
+    ):
+        process, _ = watched_subprocess
+        kill = mocker.patch.object(ActivitySubprocess, "kill", autospec=True)
+        monotonic = mocker.patch("time.monotonic", autospec=True, return_value=1.0)
+
+        def accept_slowly(*args, **kwargs):
+            monotonic.return_value += supervisor.TASK_OVERTIME_THRESHOLD + 1
+
+        process.client.task_instances.await_input = mocker.Mock(
+            spec=sdk_client.TaskInstanceOperations.await_input, side_effect=accept_slowly
+        )
+        process._handle_request(
+            AwaitInputTask(next_method="execute_complete"), structlog.get_logger(), req_id=1
+        )
+
+        process._handle_process_overtime_if_needed()
+
+        kill.assert_not_called()
+        monotonic.return_value += supervisor.TASK_OVERTIME_THRESHOLD + 1
+        process._handle_process_overtime_if_needed()
+        kill.assert_called_once_with(process, signal.SIGKILL)
+
+    @pytest.mark.parametrize("should_retry", [False, True])
+    @pytest.mark.parametrize(
+        ("msg", "api_method", "expected_state"),
+        [
+            (
+                SucceedTask(end_date=timezone.parse("2024-10-31T12:00:00Z")),
+                "succeed",
+                TaskInstanceState.SUCCESS,
+            ),
+            (
+                DeferTask(next_method="execute_complete", classpath="test.Trigger", trigger_kwargs={}),
+                "defer",
+                TaskInstanceState.DEFERRED,
+            ),
+            (
+                RescheduleTask(
+                    end_date=timezone.parse("2024-10-31T12:00:00Z"),
+                    reschedule_date=timezone.parse("2024-10-31T12:01:00Z"),
+                ),
+                "reschedule",
+                TaskInstanceState.UP_FOR_RESCHEDULE,
+            ),
+            (AwaitInputTask(next_method="execute_complete"), "await_input", TaskInstanceState.AWAITING_INPUT),
+        ],
+    )
+    def test_reported_state_survives_nonzero_exit(
+        self, watched_subprocess, msg, api_method, expected_state, should_retry
+    ):
+        process, _ = watched_subprocess
+        process._handle_request(msg, structlog.get_logger(), req_id=1)
+        getattr(process.client.task_instances, api_method).assert_called_once()
+
+        process._exit_code = -signal.SIGTERM
+        process._should_retry = should_retry
+        process.update_task_state_if_needed()
+
+        process.client.task_instances.finish.assert_not_called()
+        assert process.final_state == expected_state
+
+    def test_success_survives_overtime_kill(self, watched_subprocess, mocker):
+        process, _ = watched_subprocess
+        process._handle_request(SucceedTask(end_date=timezone.utcnow()), structlog.get_logger(), req_id=1)
+
+        def terminate(self, signal_to_send, force):
+            self._exit_code = -signal_to_send
+
+        kill = mocker.patch.object(ActivitySubprocess, "kill", autospec=True, side_effect=terminate)
+        assert process._task_end_time_monotonic is not None
+        process._task_end_time_monotonic = time.monotonic() - supervisor.TASK_OVERTIME_THRESHOLD - 1
+        process._handle_process_overtime_if_needed()
+        process.update_task_state_if_needed()
+
+        kill.assert_called_once_with(process, signal.SIGTERM, force=True)
+        process.client.task_instances.succeed.assert_called_once()
+        process.client.task_instances.finish.assert_not_called()
+        assert process.final_state == TaskInstanceState.SUCCESS
+
+    @pytest.mark.parametrize(
+        ("exit_code", "msg", "overtime_killed", "expect_warning"),
+        [
+            pytest.param(
+                -signal.SIGTERM,
+                SucceedTask(end_date=timezone.utcnow()),
+                False,
+                True,
+                id="killed-after-success",
+            ),
+            pytest.param(
+                -signal.SIGTERM,
+                SucceedTask(end_date=timezone.utcnow()),
+                True,
+                False,
+                id="overtime-kill-already-logged",
+            ),
+            pytest.param(0, SucceedTask(end_date=timezone.utcnow()), False, False, id="clean-exit"),
+            pytest.param(1, None, False, False, id="no-reported-state"),
+            pytest.param(-signal.SIGTERM, SERVER_TERMINATED, False, False, id="server-terminated"),
+        ],
+    )
+    def test_wait_warns_on_nonzero_exit_after_report(
+        self, watched_subprocess, mocker, exit_code, msg, overtime_killed, expect_warning
+    ):
+        process, _ = watched_subprocess
+        mocker.patch.object(ActivitySubprocess, "_monitor_subprocess", autospec=True)
+        mocker.patch.object(ActivitySubprocess, "_upload_logs", autospec=True)
+        if msg is SERVER_TERMINATED:
+            process._terminal_state = SERVER_TERMINATED
+        elif msg is not None:
+            process._handle_request(msg, structlog.get_logger(), req_id=1)
+        process._overtime_killed = overtime_killed
+        process._exit_code = exit_code
+
+        process.wait()
+
+        warnings = [
+            c
+            for c in process.process_log.warning.call_args_list
+            if c.args and c.args[0].startswith("Task process exited with a non-zero code")
+        ]
+        if expect_warning:
+            assert warnings == [
+                mocker.call(
+                    "Task process exited with a non-zero code after reporting its state; "
+                    "the exit code does not change the reported state",
+                    exit_code=exit_code,
+                    reported_state=TaskInstanceState.SUCCESS,
+                )
+            ]
+        else:
+            assert warnings == []
 
     def test_wait_propagates_delayed_retry_report_failure(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
@@ -4694,6 +4957,48 @@ class TestHandleRequest:
         generator.send(req2)
 
     @pytest.mark.parametrize(
+        "invalid_body",
+        [
+            pytest.param({"type": "NonExistentMessageType"}, id="unknown_message_type"),
+            pytest.param({"type": "GetVariable"}, id="missing_required_field"),
+        ],
+    )
+    def test_handle_requests_decoding_error_sends_error_response(
+        self, watched_subprocess, mocker, invalid_body
+    ):
+        """Test that invalid request frames produce an error response rather than dropping the frame."""
+        watched_subprocess, read_socket = watched_subprocess
+
+        generator = watched_subprocess.handle_requests(log=mocker.Mock())
+        next(generator)
+
+        req_frame = _RequestFrame(id=randint(1, 2**32 - 1), body=invalid_body)
+        generator.send(req_frame)
+
+        read_socket.settimeout(0.5)
+        frame_len = int.from_bytes(read_socket.recv(4), "big")
+        bytes_ = read_socket.recv(frame_len)
+        frame = msgspec.msgpack.Decoder(_ResponseFrame).decode(bytes_)
+
+        assert frame.id == req_frame.id
+        assert frame.error is not None
+        assert frame.error["error"] == "GENERIC_ERROR"
+        assert "Unable to decode message" in frame.error["detail"]["message"]
+
+        comms = CommsDecoder(socket=None)
+        with pytest.raises(AirflowRuntimeError) as exc_info:
+            comms._from_frame(frame)
+
+        assert exc_info.value.error.error == ErrorType.GENERIC_ERROR
+        assert exc_info.value.error.detail["exception_type"] is not None
+
+        watched_subprocess.client.task_instances.succeed = mocker.Mock(return_value=None)
+        msg = SucceedTask(end_date=timezone.parse("2024-10-31T12:00:00Z"))
+        req_valid = _RequestFrame(id=randint(1, 2**32 - 1), body=msg.model_dump())
+        generator.send(req_valid)
+        watched_subprocess.client.task_instances.succeed.assert_called_once()
+
+    @pytest.mark.parametrize(
         ("msg", "api_method", "expected_state"),
         [
             pytest.param(
@@ -4895,6 +5200,81 @@ class TestHandleRequest:
             rendered_map_index=None,
             **{"retry_reason": None, "loop_decision": None, **extra},
         )
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            TaskState(state=TaskInstanceState.FAILED, end_date=timezone.parse("2024-10-31T12:00:00Z")),
+            SucceedTask(end_date=timezone.parse("2024-10-31T12:00:00Z")),
+        ],
+        ids=["task_state", "succeed_task"],
+    )
+    def test_loop_decision_reason_is_masked_before_it_is_sent(self, watched_subprocess, mocker, message):
+        """The supervisor masks a gate's reason for a runtime of every language."""
+        watched_subprocess, _ = watched_subprocess
+        mocker.patch(
+            "airflow.sdk.execution_time.supervisor.redact",
+            autospec=True,
+            side_effect=lambda value: value.replace("hunter2", "***"),
+        )
+        decision = LoopDecisionPayload(stop=False, reason="password hunter2 rejected")
+
+        watched_subprocess._send_terminal_state_msg(message.model_copy(update={"loop_decision": decision}))
+
+        method = "finish" if isinstance(message, TaskState) else "succeed"
+        sent = getattr(watched_subprocess.client.task_instances, method).call_args.kwargs["loop_decision"]
+        assert sent == LoopDecisionPayload(stop=False, reason="password *** rejected")
+
+    @pytest.mark.parametrize(
+        ("reason", "sent", "cut_from_bytes"),
+        [
+            pytest.param("a" * 513, "a" * 512, 513, id="over-limit"),
+            pytest.param("\u00e9" * 257, "\u00e9" * 256, 514, id="cut-on-a-character-boundary"),
+            pytest.param("a" * 512, "a" * 512, None, id="at-limit"),
+            pytest.param(None, None, None, id="no-reason"),
+        ],
+    )
+    def test_loop_decision_reason_is_cut_only_over_the_limit(
+        self, watched_subprocess, reason, sent, cut_from_bytes
+    ):
+        """
+        A language SDK runtime is not told the limit, so the supervisor cuts a longer reason to it and
+        warns in the task log. It leaves a reason at the limit, or no reason, as it is.
+        """
+        watched_subprocess, _ = watched_subprocess
+        process_log = watched_subprocess.process_log
+
+        watched_subprocess._send_terminal_state_msg(
+            SucceedTask(
+                end_date=timezone.parse("2024-10-31T12:00:00Z"),
+                loop_decision=LoopDecisionPayload(stop=True, reason=reason),
+            )
+        )
+
+        loop_decision = watched_subprocess.client.task_instances.succeed.call_args.kwargs["loop_decision"]
+        assert loop_decision == LoopDecisionPayload(stop=True, reason=sent)
+        if cut_from_bytes is None:
+            process_log.warning.assert_not_called()
+        else:
+            process_log.warning.assert_called_once_with(
+                "Loop decision reason exceeds the byte limit and is cut to it",
+                reason_bytes=cut_from_bytes,
+                max_reason_bytes=512,
+            )
+
+    @pytest.mark.enable_redact
+    def test_loop_decision_reason_is_masked_before_it_is_cut(self, watched_subprocess):
+        """A secret that crosses the byte limit is masked whole, not cut into an unmasked fragment."""
+        watched_subprocess, _ = watched_subprocess
+        mask_secret("s3cr3t-API-key-value")
+        decision = LoopDecisionPayload(stop=True, reason="x" * 500 + "s3cr3t-API-key-value" + "y" * 20)
+
+        watched_subprocess._send_terminal_state_msg(
+            SucceedTask(end_date=timezone.parse("2024-10-31T12:00:00Z"), loop_decision=decision)
+        )
+
+        sent = watched_subprocess.client.task_instances.succeed.call_args.kwargs["loop_decision"]
+        assert sent == LoopDecisionPayload(stop=True, reason="x" * 500 + "***" + "y" * 9)
 
 
 @pytest.mark.parametrize(
@@ -5098,6 +5478,170 @@ class TestInProcessTestSupervisor:
         assert isinstance(response, VariableResult)
         assert response.value == "value"
 
+    @pytest.fixture
+    def socket_supervisor(self, mocker, socket_pair):
+        """An in-process supervisor wired to a socket, as ``_setup_subprocess_socket`` leaves it."""
+        read_end, write_end = socket_pair
+
+        supervisor = InProcessTestSupervisor(
+            id=TI_ID,
+            pid=12345,
+            process=mocker.Mock(),
+            process_log=mocker.MagicMock(),
+            client=mocker.MagicMock(spec=sdk_client.Client),
+        )
+        supervisor.comms = InProcessSupervisorComms(supervisor=supervisor)
+        supervisor.stdin = write_end
+        supervisor.client.variables.get.return_value = VariableResult(key="test_key", value="test_value")
+
+        return supervisor, read_end
+
+    @patch("airflow.sdk.execution_time.request_handlers.mask_secret")
+    @pytest.mark.parametrize("req_id", [0, 42], ids=["first_request", "later_request"])
+    def test_socket_request_is_answered_over_the_socket(
+        self, mock_mask_secret, socket_supervisor, mocker, req_id
+    ):
+        """A virtualenv operator under ``dag.test()`` runs in a real child process that reconnects to
+        the supervisor over ``__AIRFLOW_SUPERVISOR_FD``, so its requests can only be answered with a
+        response frame on that socket. ``req_id=0`` is deliberate: the child's ``CommsDecoder``
+        numbers its requests from 0, so the id cannot tell the two paths apart.
+        """
+        supervisor, read_end = socket_supervisor
+
+        generator = supervisor.handle_requests(log=mocker.Mock())
+        next(generator)
+        generator.send(_RequestFrame(id=req_id, body=GetVariable(key="test_key").model_dump()))
+
+        read_end.settimeout(1)
+        frame_len = int.from_bytes(read_end.recv(4), "big")
+        frame = msgspec.msgpack.Decoder(_ResponseFrame).decode(read_end.recv(frame_len))
+
+        assert frame.id == req_id
+        assert frame.body == {"key": "test_key", "value": "test_value", "type": "VariableResult"}
+
+    @patch("airflow.sdk.execution_time.request_handlers.mask_secret")
+    def test_in_process_request_is_not_written_to_the_socket(self, mock_mask_secret, socket_supervisor):
+        """The task running in this process reads its response from the queue, not the socket."""
+        supervisor, read_end = socket_supervisor
+
+        response = supervisor.comms.send(GetVariable(key="test_key"))
+
+        assert response == VariableResult(key="test_key", value="test_value")
+        read_end.settimeout(0.1)
+        with pytest.raises(TimeoutError):
+            read_end.recv(1)
+
+    def test_concurrent_in_process_requests_get_their_own_response(self, mocker):
+        """In-process requests in flight at the same time must not be answered with each other's response.
+
+        Both requests go through ``comms.send`` from different threads, with the first one still
+        being handled when the second arrives, so each must read its response from its own sink.
+        """
+        first_queued = threading.Event()
+        second_answered = threading.Event()
+
+        class ConcurrentSupervisor(InProcessTestSupervisor):
+            def _handle_request(self, msg, log, req_id):
+                self.send_msg(VariableResult(key=msg.key, value=msg.key), req_id)
+                if msg.key == "first":
+                    first_queued.set()
+                    second_answered.wait(10)
+
+        supervisor = ConcurrentSupervisor(
+            id=TI_ID,
+            pid=12345,
+            process=mocker.Mock(),
+            process_log=mocker.MagicMock(),
+            client=mocker.MagicMock(spec=sdk_client.Client),
+        )
+        supervisor.comms = InProcessSupervisorComms(supervisor=supervisor)
+
+        answers: dict[str, Any] = {}
+
+        def ask(key):
+            answers[key] = supervisor.comms.send(GetVariable(key=key))
+
+        first = threading.Thread(target=ask, args=("first",), daemon=True)
+        first.start()
+        assert first_queued.wait(10)
+
+        ask("second")
+        second_answered.set()
+        first.join(10)
+        assert not first.is_alive(), "first in-process request never got its response"
+
+        assert answers == {
+            "first": VariableResult(key="first", value="first"),
+            "second": VariableResult(key="second", value="second"),
+        }
+
+    @patch("airflow.sdk.execution_time.request_handlers.mask_secret")
+    def test_child_process_gets_a_response_through_the_real_socket(self, mock_mask_secret, mocker):
+        """The same round trip, driven through the socket machinery a real child process uses."""
+        supervisor = InProcessTestSupervisor(
+            id=TI_ID,
+            pid=12345,
+            process=mocker.Mock(),
+            process_log=mocker.MagicMock(),
+            client=mocker.MagicMock(spec=sdk_client.Client),
+        )
+        supervisor.comms = InProcessSupervisorComms(supervisor=supervisor)
+        supervisor.client.variables.get.return_value = VariableResult(key="test_key", value="test_value")
+
+        received: list[Any] = []
+        with supervisor._setup_subprocess_socket() as child_sock:
+            comms = CommsDecoder(socket=child_sock)
+            # `CommsDecoder._read_frame` forces the socket back to blocking mode, so a lost response
+            # hangs forever -- read it from a thread we can give up on to get a failure instead.
+            reader = threading.Thread(
+                target=lambda: received.append(comms.send(GetVariable(key="test_key"))), daemon=True
+            )
+            reader.start()
+            reader.join(10)
+
+            assert not reader.is_alive(), "supervisor never answered the request sent on its socket"
+
+        assert received == [VariableResult(key="test_key", value="test_value")]
+
+    @patch("airflow.sdk.log._secrets_masker")
+    def test_child_request_masking_secret_on_socket_thread_gets_only_its_response(
+        self, mock_secrets_masker, mocker
+    ):
+        """Handling a child's ``GetVariable`` on the socket thread calls ``mask_secret``, which
+        re-enters ``comms.send`` on that same thread with a sink set; the nested ``MaskSecret`` reply
+        must stay in that sink and only the ``VariableResult`` may reach the child's socket.
+        """
+        supervisor = InProcessTestSupervisor(
+            id=TI_ID,
+            pid=12345,
+            process=mocker.Mock(),
+            process_log=mocker.MagicMock(),
+            client=mocker.MagicMock(spec=sdk_client.Client),
+        )
+        supervisor.comms = InProcessSupervisorComms(supervisor=supervisor)
+        supervisor.client.variables.get.return_value = VariableResponse(key="test_key", value="test_value")
+        comms_send = mocker.spy(InProcessSupervisorComms, "send")
+
+        received: list[Any] = []
+        with (
+            set_supervisor_comms(supervisor.comms),
+            supervisor._setup_subprocess_socket() as child_sock,
+        ):
+            comms = CommsDecoder(socket=child_sock)
+            reader = threading.Thread(
+                target=lambda: received.append(comms.send(GetVariable(key="test_key"))), daemon=True
+            )
+            reader.start()
+            reader.join(10)
+
+            assert not reader.is_alive(), "supervisor never answered the request sent on its socket"
+            child_sock.settimeout(0.1)
+            with pytest.raises(TimeoutError):
+                child_sock.recv(1)
+
+        assert received == [VariableResult(key="test_key", value="test_value")]
+        comms_send.assert_called_once_with(supervisor.comms, MaskSecret(value="test_value", name="test_key"))
+
     def test_inprocess_failure_callback_receives_exception(
         self,
         monkeypatch,
@@ -5151,6 +5695,105 @@ class TestInProcessTestSupervisor:
         # Ensure the task failed and the callback saw the exception
         assert isinstance(result.error, _Failure)
         assert isinstance(collected[0], _Failure)
+
+
+class TestInProcessSupervisorCommsAcrossThreads:
+    """
+    dag.test() serves a task's requests in the task's own process, possibly for several of the task's
+    threads at once. While a request is served, the code serving it stops seeing the comms, and only
+    that code: the task's other threads keep theirs. The in-process API server's side is covered in the
+    execution API's test_app.py.
+    """
+
+    @staticmethod
+    def _comms(serve):
+        """In-process comms whose supervisor answers each request with ``serve(msg)``."""
+        comms = InProcessSupervisorComms(supervisor=mock.Mock(spec=InProcessTestSupervisor))
+
+        def handle_request(msg, log, req_id):
+            sink = _IN_PROCESS_RESPONSE_SINK.get()
+            assert sink is not None
+            sink.append(serve(msg))
+
+        comms.supervisor._handle_request.side_effect = handle_request
+        return comms
+
+    def test_only_the_code_serving_a_request_stops_seeing_the_comms(self):
+        """
+        While one thread's request is served, the task's other threads must keep their comms: seeing
+        none, they would take their Variable and Connection lookups for the server side and find nothing.
+        """
+        seen: dict[str, object] = {}
+        serving = threading.Event()
+        sibling_read = threading.Event()
+
+        def serve(msg):
+            seen["serving"] = task_runner.get_supervisor_comms()
+            serving.set()
+            sibling_read.wait(5)
+            return "done"
+
+        def sibling():
+            serving.wait(5)
+            seen["sibling"] = task_runner.get_supervisor_comms()
+            sibling_read.set()
+
+        comms = self._comms(serve)
+        with patch.object(task_runner, "SUPERVISOR_COMMS", comms, create=True):
+            threads = [
+                threading.Thread(target=comms.send, args=("request",)),
+                threading.Thread(target=sibling),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(5)
+            # Once answered, the sender sees its comms again, and the module attribute never went
+            # away, which is what `from task_runner import SUPERVISOR_COMMS` needs.
+            seen["after"] = task_runner.get_supervisor_comms()
+            seen["attribute"] = hasattr(task_runner, "SUPERVISOR_COMMS")
+
+        assert seen == {"serving": None, "sibling": comms, "after": comms, "attribute": True}
+
+    def test_hide_supervisor_comms_restores_the_previous_state(self):
+        with patch.object(task_runner, "SUPERVISOR_COMMS", "comms", create=True):
+            with task_runner.hide_supervisor_comms():
+                with task_runner.hide_supervisor_comms():
+                    assert task_runner.get_supervisor_comms() is None
+                assert task_runner.get_supervisor_comms() is None
+            assert task_runner.get_supervisor_comms() == "comms"
+
+    @pytest.mark.parametrize("serving", [False, True], ids=["task-code", "serving-a-request"])
+    def test_mask_secret_is_forwarded_only_from_task_code(self, serving):
+        from airflow.sdk.log import mask_secret
+
+        comms = mock.Mock(spec=InProcessSupervisorComms)
+        with patch.object(task_runner, "SUPERVISOR_COMMS", comms, create=True):
+            with task_runner.hide_supervisor_comms() if serving else nullcontext():
+                mask_secret("s3cr3t-value", "key")
+
+        assert comms.send.called is not serving
+
+    def test_with_an_older_core_the_comms_are_removed_while_a_request_is_served(self):
+        """
+        An airflow-core without ``airflow.process_context`` only checks whether ``SUPERVISOR_COMMS``
+        exists, so its code serving the request must not find the attribute.
+        """
+        seen: dict[str, object] = {}
+
+        def serve(msg):
+            seen["serving"] = hasattr(task_runner, "SUPERVISOR_COMMS")
+            return "done"
+
+        comms = self._comms(serve)
+        with (
+            patch.object(task_runner, "SUPERVISOR_COMMS", comms, create=True),
+            patch.object(supervisor, "_has_per_request_server_context", autospec=True, return_value=False),
+        ):
+            assert comms.send("request") == "done"
+            seen["after"] = task_runner.get_supervisor_comms()
+
+        assert seen == {"serving": False, "after": comms}
 
 
 class TestInProcessClient:
@@ -5929,6 +6572,14 @@ def test_nondumpable_noop_on_non_linux():
     _make_process_nondumpable()
 
 
+def test_in_process_api_server_serves_only_this_sdk_api_version():
+    in_process_api_server.cache_clear()
+    try:
+        assert in_process_api_server().only_version == API_VERSION
+    finally:
+        in_process_api_server.cache_clear()
+
+
 def test_in_process_api_server_caches_instance():
     """in_process_api_server() returns the same instance on repeated calls."""
     in_process_api_server.cache_clear()
@@ -5940,6 +6591,15 @@ def test_in_process_api_server_caches_instance():
         in_process_api_server.cache_clear()
         third = in_process_api_server()
         assert third is not first
+    finally:
+        in_process_api_server.cache_clear()
+
+
+def test_in_process_api_server_serves_while_debugger_paused():
+    """dag.test() calls the API from the thread a debugger pauses, so the API's loop must keep running."""
+    in_process_api_server.cache_clear()
+    try:
+        assert in_process_api_server().serve_while_debugger_paused is True
     finally:
         in_process_api_server.cache_clear()
 
@@ -5975,7 +6635,7 @@ def test_api_client_clears_dag_bag_override_when_dag_is_none():
 )
 def test_activity_start_opts_into_fork_exec(monkeypatch, mocker, task_uses_exec, target, expected_use_exec):
     """ActivitySubprocess.start passes the task-process decision as use_exec, real entry point only."""
-    monkeypatch.setattr(supervisor, "_task_process_uses_exec", lambda: task_uses_exec)
+    monkeypatch.setattr(supervisor, "task_process_uses_exec", lambda: task_uses_exec)
     base_start = mocker.patch(
         "airflow.sdk.execution_time.supervisor.WatchedSubprocess.start", return_value=MagicMock()
     )
@@ -6019,7 +6679,7 @@ def test_activity_start_imports_task_runner_before_bare_fork(
         calls.append("fork")
         return MagicMock(spec=ActivitySubprocess)
 
-    monkeypatch.setattr(supervisor, "_task_process_uses_exec", lambda: task_uses_exec)
+    monkeypatch.setattr(supervisor, "task_process_uses_exec", lambda: task_uses_exec)
     mocker.patch.object(
         supervisor,
         "_import_task_runner_before_fork",
@@ -6071,7 +6731,7 @@ class TestTaskProcessUsesExec:
     def test_task_process_uses_exec(self, monkeypatch, platform, config_value, expected):
         monkeypatch.setattr(supervisor.sys, "platform", platform)
         with conf_vars({("core", "execute_tasks_new_python_interpreter"): config_value}):
-            assert supervisor._task_process_uses_exec() is expected
+            assert supervisor.task_process_uses_exec() is expected
 
 
 class TestResolveChildTarget:
@@ -6235,7 +6895,7 @@ def test_fork_exec_bootstrap_runs_an_importable_target_end_to_end(
     monkeypatch.setenv(
         "PYTHONPATH", os.pathsep.join(p for p in (tests_dir, os.environ.get("PYTHONPATH", "")) if p)
     )
-    monkeypatch.setattr(supervisor, "_task_process_uses_exec", lambda: True)
+    monkeypatch.setattr(supervisor, "task_process_uses_exec", lambda: True)
     # ActivitySubprocess.start only execs its own entry point; let the probe be that entry point.
     monkeypatch.setattr(supervisor, "_subprocess_main", exec_probe_target.exec_probe_main)
     time_machine.move_to(timezone.datetime(2024, 11, 7, 12, 34, 56, 78901), tick=False)
@@ -6493,6 +7153,20 @@ class TestMakeBufferedSocketReader:
         finally:
             r.close()
             w.close()
+
+    def test_unterminated_line_sent_once_when_eof_is_seen_twice(self):
+        received: list[bytes] = []
+        r, w = socket.socketpair()
+        try:
+            cb, _ = make_buffered_socket_reader(
+                self._collecting_gen(received), data=b"partial", on_close=lambda sock: None
+            )
+            w.close()
+            assert cb(r) is False
+            assert cb(r) is False
+            assert received == [b"partial"]
+        finally:
+            r.close()
 
 
 class TestLengthPrefixedFrameReader:

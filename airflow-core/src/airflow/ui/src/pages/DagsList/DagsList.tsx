@@ -16,9 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Flex, Skeleton, VStack, type SelectValueChangeDetails } from "@chakra-ui/react";
+import { Box, Flex, HStack, Skeleton, VStack, type SelectValueChangeDetails } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
-import { FiSidebar } from "react-icons/fi";
+import { LuFolderInput, LuFolderOutput } from "react-icons/lu";
 import { useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
@@ -29,15 +29,16 @@ import { ActionBar, IconButton, Tooltip } from "src/system-components";
 import { DagsLayout } from "src/layouts/DagsLayout";
 
 import { DataTable } from "src/components/DataTable";
+import { SelectionProvider } from "src/components/DataTable/RowSelection";
 import type { CardDef } from "src/components/DataTable/types";
-import { SelectionProvider, useRowSelection } from "src/components/DataTable/useRowSelection";
+import { useRowSelection } from "src/components/DataTable/useRowSelection";
 import { useTableURLState } from "src/components/DataTable/useTableUrlState";
 import { ErrorAlert } from "src/components/ErrorAlert";
 import {
   pausedStateFromSearchParams,
   pausedStateToQuery,
 } from "src/components/FilterBar/filters/pausedStateParams";
-import { PluginActionsProvider } from "src/components/PluginActions/PluginActionsContext";
+import { PluginActionsProvider } from "src/components/PluginActions/PluginActionsProvider";
 import { SearchBar } from "src/components/SearchBar";
 
 import { DAGS_LIST_DISPLAY_KEY, DAGS_LIST_SHOW_FOLDERS_KEY } from "src/constants/localStorage";
@@ -55,12 +56,15 @@ import { DagImportErrors } from "../Dashboard/Stats/DagImportErrors";
 import BulkPauseDrainDagsButton from "./BulkPauseDrainDagsButton";
 import BulkUnpauseDagsButton from "./BulkUnpauseDagsButton";
 import { DagCard } from "./DagCard";
-import { DagFolderTree, type FolderSelection } from "./DagFolderTree";
+import { buildFolderTreeNodes, DagFolderTree, type FolderSelection } from "./DagFolderTree";
 import { DagsFilters } from "./DagsFilters";
-import { createColumns, getRowKey } from "./DagsListColumns";
-import { DagsListCountsProvider, useDagsListCounts, type RunStateCounts } from "./DagsListCountsContext";
+import { createColumns } from "./DagsListColumns";
+import { useDagsListCounts, type RunStateCounts } from "./DagsListCountsContext";
+import { DagsListCountsProvider } from "./DagsListCountsProvider";
 import { SortSelect } from "./SortSelect";
+import { getRowKey } from "./dagsListRowKey";
 import { MAX_RECENT_RUNS } from "./recentRunsLayout";
+import { usePausedDefault } from "./usePausedDefault";
 
 const {
   DAG_BUNDLE,
@@ -137,6 +141,21 @@ const BulkActionBar = ({
   );
 };
 
+// While the folder drawer is open, the toggle reaches back across the gap to the drawer and shares
+// its background, so the drawer reads as opening out of the button.
+const OPEN_FOLDER_TOGGLE_PROPS = {
+  bg: "bg.muted",
+  borderEndRadius: "full",
+  borderStartRadius: 0,
+  flexShrink: 0,
+  marginStart: -4,
+  paddingStart: 4,
+  variant: "ghost",
+  width: "52px",
+} as const;
+
+const getNonEmptyParam = (value: string | null) => (value === null || value === "" ? undefined : value);
+
 export const DagsList = () => {
   const { t: translate } = useTranslation();
 
@@ -149,12 +168,14 @@ export const DagsList = () => {
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
 
   // Derived through the pill's own mapping so the query can never filter on more than the pill shows.
-  const { paused, schedulingState } = pausedStateToQuery(pausedStateFromSearchParams(searchParams));
+  const pausedDefault = usePausedDefault();
+  const pausedState = pausedStateFromSearchParams(searchParams) ?? pausedDefault;
+  const { paused, schedulingState } = pausedStateToQuery(pausedState);
   const showFavorites = searchParams.get(FAVORITE);
   const importErrors = searchParams.get(HAS_IMPORT_ERRORS);
 
   const lastDagRunState = searchParams.get(LAST_DAG_RUN_STATE) as DagRunState;
-  const dagRunState = searchParams.get(DAG_RUN_STATE) as DagRunState;
+  const dagRunState = (searchParams.get(DAG_RUN_STATE) ?? undefined) as DagRunState | undefined;
   const withinHoursParam = Number(searchParams.get(DAG_RUN_STATE_WITHIN_HOURS));
   const withinHours =
     Number.isFinite(withinHoursParam) && withinHoursParam > 0 ? withinHoursParam : undefined;
@@ -164,15 +185,18 @@ export const DagsList = () => {
   const owners = searchParams.getAll(OWNERS).filter((value) => value !== "");
   const teams = searchParams.getAll(TEAMS);
   const timetableType = searchParams.getAll(TIMETABLE_TYPE).filter((value) => value !== "");
-  const selectedFolder = searchParams.get(DAG_FOLDER) ?? undefined;
-  const selectedBundle = searchParams.get(DAG_BUNDLE) ?? undefined;
+  const selectedFolder = getNonEmptyParam(searchParams.get(DAG_FOLDER));
+  const selectedBundle = getNonEmptyParam(searchParams.get(DAG_BUNDLE));
 
   const { folders, isLoading: foldersLoading } = useDagFolders();
   const [showFolders, setShowFolders] = useLocalStorage<boolean>(DAGS_LIST_SHOW_FOLDERS_KEY, true);
   // Keep the panel out of the way for flat deployments (all Dags at the bundle root). Still offer it
   // while loading, or when a folder/bundle is selected so the user can always navigate back to "All Dags".
   const hasFolderTree =
-    foldersLoading || folders.length > 0 || Boolean(selectedFolder) || Boolean(selectedBundle);
+    foldersLoading ||
+    buildFolderTreeNodes(folders).length > 0 ||
+    Boolean(selectedFolder) ||
+    Boolean(selectedBundle);
   const showFolderTree = hasFolderTree && showFolders;
 
   const { setTableURLState, tableURLState } = useTableURLState();
@@ -243,10 +267,10 @@ export const DagsList = () => {
   const { data, error, isLoading } = useDags({
     advancedSearch: advancedSearch.enabled,
     bundleName: selectedBundle,
-    dagDisplayNamePattern: Boolean(dagDisplayNamePattern) ? dagDisplayNamePattern : undefined,
+    dagDisplayNamePattern: dagDisplayNamePattern || undefined,
     dagRunsLimit,
     dagRunState,
-    dagRunStateWithinHours: Boolean(dagRunState) ? withinHours : undefined,
+    dagRunStateWithinHours: dagRunState ? withinHours : undefined,
     excludeStale: hasImportErrors !== true,
     hasImportErrors,
     isFavorite,
@@ -320,7 +344,16 @@ export const DagsList = () => {
         {/* Only show the folder sidebar when there is something to navigate; deployments with all
             Dags at the bundle root would otherwise get an empty panel. */}
         {showFolderTree ? (
-          <Box flexShrink={0} overflowY="auto" position="sticky" top={0} width="280px">
+          <Box
+            bg="bg.muted"
+            borderRadius="md"
+            flexShrink={0}
+            overflowY="auto"
+            p={3}
+            position="sticky"
+            top={0}
+            width="280px"
+          >
             <DagFolderTree
               folders={folders}
               isLoading={foldersLoading}
@@ -354,18 +387,7 @@ export const DagsList = () => {
                         onChange={handleSearchChange}
                         placeholder={translate("dags:search.dags")}
                       />
-                      <DagsFilters />
-                    </VStack>
-                  }
-                  headingExtra={<DagImportErrors iconOnly />}
-                  initialState={tableURLState}
-                  isLoading={isLoading}
-                  modelName="common:dag"
-                  onDisplayToggleChange={handleDisplayToggleChange}
-                  onStateChange={setTableURLState}
-                  presentationActions={
-                    hasFolderTree || display === "card" ? (
-                      <>
+                      <HStack alignItems="flex-start" gap={1} w="100%">
                         {hasFolderTree ? (
                           <Tooltip
                             content={translate(showFolders ? "dags:folders.hide" : "dags:folders.show")}
@@ -374,18 +396,32 @@ export const DagsList = () => {
                           >
                             <IconButton
                               aria-label={translate(showFolders ? "dags:folders.hide" : "dags:folders.show")}
+                              aria-pressed={showFolders}
                               onClick={() => setShowFolders(!showFolders)}
-                              size="sm"
-                              variant={showFolders ? "solid" : "outline"}
+                              {...(showFolders
+                                ? OPEN_FOLDER_TOGGLE_PROPS
+                                : { borderRadius: "full", variant: "outline" })}
                             >
-                              <FiSidebar />
+                              {showFolders ? <LuFolderOutput /> : <LuFolderInput />}
                             </IconButton>
                           </Tooltip>
                         ) : undefined}
-                        {display === "card" ? (
-                          <SortSelect handleSortChange={handleSortChange} orderBy={orderBy[0]} />
-                        ) : undefined}
-                      </>
+                        <DagsFilters />
+                      </HStack>
+                    </VStack>
+                  }
+                  headingExtra={
+                    <DagImportErrors bundleName={selectedBundle} folder={selectedFolder} iconOnly />
+                  }
+                  initialState={tableURLState}
+                  isLoading={isLoading}
+                  modelName="common:dag"
+                  onDisplayToggleChange={handleDisplayToggleChange}
+                  onStateChange={setTableURLState}
+                  prefixSearch={dagDisplayNamePattern !== "" && !advancedSearch.enabled}
+                  presentationActions={
+                    display === "card" ? (
+                      <SortSelect handleSortChange={handleSortChange} orderBy={orderBy[0]} />
                     ) : undefined
                   }
                   showDisplayToggle

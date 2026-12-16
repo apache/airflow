@@ -16,18 +16,31 @@
 # under the License.
 from __future__ import annotations
 
+import json
+from contextlib import contextmanager
 from datetime import timedelta
 from unittest import mock
 
 import pytest
+import requests
 import time_machine
-from sqlalchemy import delete
+from itsdangerous import URLSafeSerializer
+from sqlalchemy import delete, event
+from sqlalchemy.engine import Engine
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
+from airflow.api_fastapi.core_api.routes.public import triggers as triggers_route
 from airflow.api_fastapi.core_api.routes.public.triggers import _get_public_map_indexes
 from airflow.jobs.job import Job
-from airflow.models.asset import AssetActive, AssetModel, AssetWatcherModel
+from airflow.models.asset import (
+    AssetActive,
+    AssetModel,
+    AssetWatcherModel,
+    DagScheduleAssetNameReference,
+    DagScheduleAssetReference,
+    DagScheduleAssetUriReference,
+)
 from airflow.models.deadline import Deadline
 from airflow.models.dynamic_region import DynamicRegion
 from airflow.models.taskinstance import TaskInstance
@@ -35,10 +48,16 @@ from airflow.models.team import Team
 from airflow.models.trigger import Trigger
 from airflow.sdk import task
 from airflow.sdk.definitions.callback import AsyncCallback
+from airflow.utils.log import trigger_log_reader
+from airflow.utils.log.file_task_handler import FileTaskHandler
+from airflow.utils.log.trigger_log import (
+    get_callback_trigger_log_relative_path,
+    get_trigger_log_relative_path,
+)
 from airflow.utils.session import create_session
 from airflow.utils.state import TaskInstanceState
 
-from tests_common.test_utils.asserts import assert_queries_count, count_queries
+from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects, count_queries
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_assets,
@@ -116,11 +135,35 @@ def _watcher(session, name, trigger):
     return asset
 
 
+def _schedule(session, dag_id, asset, ref):
+    """Schedule a Dag on the asset itself, or on ``Asset.ref(name=...)`` / ``Asset.ref(uri=...)`` of it."""
+    if ref == "direct":
+        session.add(DagScheduleAssetReference(dag_id=dag_id, asset_id=asset.id))
+    else:
+        model = DagScheduleAssetNameReference if ref == "name" else DagScheduleAssetUriReference
+        session.add(model(dag_id=dag_id, **{ref: getattr(asset, ref)}))
+
+
+@contextmanager
+def _capture_statements():
+    """Record each statement sent to the database, with its parameters."""
+    executed = []
+
+    def capture(conn, cursor, statement, params, context, executemany):
+        executed.append((statement, params))
+
+    event.listen(Engine, "before_cursor_execute", capture)
+    try:
+        yield executed
+    finally:
+        event.remove(Engine, "before_cursor_execute", capture)
+
+
 def _deferred_task(session, create_task_instance, name, trigger, *, resumed=False):
     state = TaskInstanceState.SCHEDULED if resumed else TaskInstanceState.DEFERRED
     ti = create_task_instance(dag_id=f"dag_{name}", task_id=f"{name}_task", state=state, session=session)
     trigger.dag_id = ti.dag_id
-    trigger.owner_ref = {"ti_id": str(ti.id)}
+    trigger.used_by_ref = {"ti_id": str(ti.id)}
     if not resumed:
         ti.trigger_id = trigger.id
     session.flush()
@@ -133,9 +176,10 @@ def _name(trigger_json):
 
 @pytest.fixture
 def triggers(session, create_task_instance):
-    """Triggers of each kind and status, on a live and a dead triggerer, and two whose owner let go."""
+    """Triggers of each kind and status, on a live and a dead triggerer, and two no longer in use."""
     live = _job(session, hostname="trig-a", heartbeat_age=1)
     dead = _job(session, hostname="trig-b", heartbeat_age=600)
+    dead.end_date = NOW
 
     sensor = _trigger(session, "sensor", job=live)
     sensor_ti = _deferred_task(session, create_task_instance, "sensor", sensor)
@@ -170,6 +214,7 @@ def triggers(session, create_task_instance):
         last_error="ConnectionError: token expired for user:***",
     )
     failing_asset = _watcher(session, "failing", failing)
+    session.add(DagScheduleAssetReference(dag_id="dag_sensor", asset_id=failing_asset.id))
     pending = _trigger(session, "pending")
     pending_asset = _watcher(session, "pending", pending)
     # Its watcher was removed: deleted on the next cleanup too.
@@ -223,7 +268,7 @@ def _mapped_task_triggers(session, dag_maker, job, mapped):
         ti.try_number, ti.state, ti.trigger_id = 1, TaskInstanceState.DEFERRED, trigger.id
         session.add(ti)
         session.flush()
-        trigger.dag_id, trigger.owner_ref = ti.dag_id, {"ti_id": str(ti.id)}
+        trigger.dag_id, trigger.used_by_ref = ti.dag_id, {"ti_id": str(ti.id)}
     session.commit()
 
 
@@ -248,7 +293,7 @@ class TestGetTriggers:
         ]
         assert response.json()["total_entries"] == 5
 
-    def test_names_the_owner_of_each_kind(self, test_client, triggers):
+    def test_names_what_each_kind_is_used_by(self, test_client, triggers):
         body = _by_id(test_client.get("/triggers").json())
         sensor_ti, callback = triggers["sensor_ti"], triggers["callback"]
 
@@ -272,6 +317,7 @@ class TestGetTriggers:
                 "asset_name": "to_failing_asset",
                 "asset_uri": "s3://bucket/failing",
                 "watcher_name": "failing_watcher",
+                "scheduled_dag_ids": ["dag_sensor"],
             }
         ]
 
@@ -413,7 +459,7 @@ class TestGetTriggers:
     )
     @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True)
     @mock.patch(f"{BASE_AUTH}.get_authorized_dag_ids", autospec=True)
-    def test_shows_a_trigger_to_whoever_can_see_its_owner(
+    def test_shows_a_trigger_to_whoever_can_see_what_it_is_used_by(
         self, mock_dag_ids, mock_assets, test_client, triggers, dag_ids, asset_ids, expected
     ):
         mock_dag_ids.return_value = dag_ids
@@ -441,7 +487,7 @@ class TestGetTriggers:
         ],
     )
     @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
-    def test_a_trigger_needs_read_on_its_owner_as_the_owner_routes_check_it(
+    def test_a_trigger_needs_read_on_what_it_is_used_by_as_those_routes_check_it(
         self, mock_is_authorized_dag, test_client, triggers, unreadable, expected
     ):
         mock_is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
@@ -509,6 +555,92 @@ class TestGetTriggers:
         assert [t["id"] for t in listed] == [failing_id]
         assert [w["watcher_name"] for w in listed[0]["asset_watchers"]] == expected
         assert [w["watcher_name"] for w in one["asset_watchers"]] == expected
+
+    @pytest.mark.parametrize(
+        ("readable", "expected"),
+        [
+            pytest.param({"dag_queued", "dag_sensor"}, ["dag_queued", "dag_sensor"], id="all"),
+            pytest.param({"dag_sensor"}, ["dag_sensor"], id="some"),
+        ],
+    )
+    @pytest.mark.parametrize("ref", ["direct", "name", "uri"])
+    @mock.patch(f"{BASE_AUTH}.get_authorized_dag_ids", autospec=True)
+    def test_a_watcher_is_named_and_found_by_only_the_scheduled_dags_the_caller_can_read(
+        self, mock_dag_ids, test_client, session, triggers, ref, readable, expected
+    ):
+        mock_dag_ids.return_value = readable
+        _schedule(session, "dag_queued", triggers["failing_asset"], ref)
+        session.commit()
+        failing_id = triggers["failing"].id
+
+        listed = _by_id(test_client.get("/triggers").json())[failing_id]
+        one = test_client.get(f"/triggers/{failing_id}").json()
+        # dag_queued also has a task trigger, which the filter leaves out: it is not a watcher's.
+        found = test_client.get("/triggers", params={"scheduled_dag_id": "dag_queued"}).json()
+
+        assert [w["scheduled_dag_ids"] for w in listed["asset_watchers"]] == [expected]
+        assert [w["scheduled_dag_ids"] for w in one["asset_watchers"]] == [expected]
+        # As scheduled_dag_ids names it: an unreadable Dag finds nothing, like a Dag that does not exist.
+        found_ids = [failing_id] if "dag_queued" in expected else []
+        assert ([t["id"] for t in found["triggers"]], found["total_entries"]) == (found_ids, len(found_ids))
+
+    @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True)
+    def test_filter_by_a_scheduled_dag_counts_only_assets_the_caller_can_read(
+        self, mock_assets, test_client, session, triggers
+    ):
+        # The pending watcher's trigger also watches a second asset, the only one dag_queued is scheduled on.
+        second = _watcher(session, "second", triggers["pending"])
+        session.add(DagScheduleAssetReference(dag_id="dag_queued", asset_id=second.id))
+        session.commit()
+        mock_assets.return_value = {triggers["failing_asset"].id, triggers["pending_asset"].id}
+
+        body = test_client.get("/triggers", params={"scheduled_dag_id": "dag_queued"}).json()
+
+        assert body == {"triggers": [], "total_entries": 0}
+
+    def test_filter_by_a_scheduled_dag_pages_its_own_watchers(self, test_client, session, triggers):
+        # Other Dags' failing watchers come between dag_sensor's by id, so they fill its page if left in.
+        expected = [triggers["failing"].id]
+        for i, dag_id in enumerate(["dag_queued"] * 3 + ["dag_sensor"] * 2):
+            trigger = _trigger(session, f"more{i}", job=triggers["live"], consecutive_failures=1)
+            _schedule(session, dag_id, _watcher(session, f"more{i}", trigger), "direct")
+            if dag_id == "dag_sensor":
+                expected.append(trigger.id)
+        session.commit()
+        params = {"kind": "asset_watcher", "status": "failing", "scheduled_dag_id": "dag_sensor"}
+
+        body = test_client.get("/triggers", params={**params, "limit": len(expected)}).json()
+
+        assert [t["id"] for t in body["triggers"]] == expected
+        assert body["total_entries"] == len(expected)
+
+    @pytest.mark.parametrize(
+        ("readable", "expected", "never_sent"),
+        [
+            # A deployment can have thousands of readable Dags, and the UI asks again on every auto-refresh.
+            pytest.param({"dag_sensor", "dag_not_scheduled"}, ["dag_sensor"], "dag_not_scheduled", id="some"),
+            # Each watched asset can be scheduled on by thousands of Dags, none of which this caller may see.
+            pytest.param(set(), [], "dag_schedule_asset_reference", id="none"),
+        ],
+    )
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True, return_value=False)
+    @mock.patch(f"{BASE_AUTH}.get_authorized_dag_ids", autospec=True)
+    def test_a_caller_who_reads_only_assets_looks_up_their_dags_only_to_name_them(
+        self, mock_dag_ids, _, test_client, triggers, readable, expected, never_sent
+    ):
+        mock_dag_ids.return_value = readable
+        # With some auth managers the lookup checks every Dag: a page without watchers needs none.
+        assert test_client.get("/triggers", params={"kind": "task"}).json()["total_entries"] == 0
+        assert mock_dag_ids.call_count == 0
+
+        with _capture_statements() as executed:
+            listed = _by_id(test_client.get("/triggers").json())
+
+        assert mock_dag_ids.call_count == 1
+        assert [w["scheduled_dag_ids"] for w in listed[triggers["failing"].id]["asset_watchers"]] == [
+            expected
+        ]
+        assert never_sent not in repr(executed)
 
     @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True)
     @mock.patch(f"{BASE_AUTH}.get_authorized_dag_ids", autospec=True)
@@ -592,8 +724,8 @@ class TestGetTriggers:
         session.commit()
 
         # readable Dags and assets, the count, the page and its eager loads of watchers, assets, callbacks
-        # and task instances, and the callbacks' Dag runs
-        with assert_queries_count(9):
+        # and task instances, the callbacks' Dag runs and the Dags scheduled on the watched assets
+        with assert_queries_count(10):
             response = test_client.get("/triggers")
 
         assert response.json()["total_entries"] == 5 + extra
@@ -633,7 +765,9 @@ class TestGetTriggers:
     def test_should_respond_401(self, unauthenticated_test_client):
         assert unauthenticated_test_client.get("/triggers").status_code == 401
 
-    def test_should_respond_403_to_a_user_who_can_read_no_owner(self, unauthorized_test_client, triggers):
+    def test_should_respond_403_to_a_user_who_can_read_nothing_a_trigger_is_used_by(
+        self, unauthorized_test_client, triggers
+    ):
         assert unauthorized_test_client.get("/triggers").status_code == 403
         assert unauthorized_test_client.get(f"/triggers/{triggers['sensor'].id}").status_code == 403
 
@@ -655,7 +789,7 @@ class TestGetTrigger:
         assert test_client.get(f"/triggers/{triggers['sensor'].id}").status_code == 200
 
     @pytest.mark.parametrize("name", ["fired", "removed"])
-    def test_a_trigger_its_owner_let_go_is_not_found(self, test_client, triggers, name):
+    def test_a_trigger_no_longer_in_use_is_not_found(self, test_client, triggers, name):
         response = test_client.get(f"/triggers/{triggers[name].id}")
 
         assert (response.status_code, response.json()["detail"]) == (
@@ -686,3 +820,317 @@ def test_get_asset_lists_its_watchers_with_their_status_and_trigger(test_client,
             "status": "failing",
         }
     ]
+
+
+class TestGetTriggerLogs:
+    @staticmethod
+    def _lines(name):
+        return "".join(
+            json.dumps({"timestamp": f"2026-10-21T11:59:{i:02d}Z", "event": f"{name} {i}", "level": "info"})
+            + "\n"
+            for i in range(5)
+        )
+
+    @pytest.fixture
+    def log_folder(self, tmp_path, triggers):
+        sensor_ti = triggers["sensor_ti"]
+        paths = {
+            "sensor": f"{FileTaskHandler(str(tmp_path))._render_filename(sensor_ti, sensor_ti.try_number)}"
+            ".trigger.9.log",
+            "callback": get_callback_trigger_log_relative_path(triggers["callback"]),
+            "failing": get_trigger_log_relative_path(triggers["failing"].id, 9),
+        }
+        for name, path in paths.items():
+            (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / path).write_text(self._lines(name))
+        # The task try's own lines are not the trigger's.
+        (tmp_path / paths["sensor"].removesuffix(".trigger.9.log")).write_text(self._lines("worker"))
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            yield
+
+    @staticmethod
+    def _events(response):
+        return [m["event"] for m in response.json()["content"] if not m["event"].startswith("::")]
+
+    @pytest.mark.parametrize(("name", "queries"), [("sensor", 9), ("callback", 8), ("failing", 10)])
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
+    def test_one_endpoint_reads_every_kind(self, _, test_client, triggers, name, queries):
+        trigger_id = triggers["callback"].trigger_id if name == "callback" else triggers[name].id
+
+        with assert_queries_count(queries):
+            response = test_client.get(f"/triggers/{trigger_id}/logs", params={"tail_lines": 2})
+
+        assert response.status_code == 200
+        assert self._events(response) == [f"{name} 3", f"{name} 4"]
+
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
+    def test_ndjson(self, _, test_client, triggers):
+        response = test_client.get(
+            f"/triggers/{triggers['sensor'].id}/logs",
+            params={"tail_lines": 1},
+            headers={"Accept": "application/x-ndjson"},
+        )
+
+        assert response.headers["content-type"] == "application/x-ndjson"
+        assert json.loads(response.text.splitlines()[-1])["event"] == "sensor 4"
+
+    @pytest.mark.parametrize(
+        ("name", "live_file"),
+        [
+            pytest.param("sensor", lambda trigger, job: f".trigger.{job}.log", id="task-on-a-live-triggerer"),
+            pytest.param("failing", get_trigger_log_relative_path, id="watcher-on-a-live-triggerer"),
+            pytest.param("callback", None, id="callback-on-a-stopped-triggerer"),
+        ],
+    )
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
+    def test_reads_the_live_file_only_from_a_live_triggerer(
+        self, read_live, test_client, triggers, name, live_file
+    ):
+        trigger_id = triggers["callback"].trigger_id if name == "callback" else triggers[name].id
+
+        assert test_client.get(f"/triggers/{trigger_id}/logs").status_code == 200
+        if live_file is None:
+            read_live.assert_not_called()
+        else:
+            path, hostname = read_live.call_args_list[0].args
+            assert path.endswith(live_file(trigger_id, triggers["live"].id))
+            assert hostname == "trig-a"
+
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch.object(trigger_log_reader, "fetch_logs_from_service", autospec=True)
+    def test_a_continuation_token_gets_only_the_lines_the_live_triggerer_logged_since(
+        self, fetch, test_client, triggers
+    ):
+        first_line = json.dumps({"timestamp": "2026-10-21T12:00:00Z", "event": "live 0"})
+        bodies = [
+            f"{first_line}\n",
+            f'{first_line}\n{{"timestamp": "2026-10-21T12:00:01Z", "event": "live 1"}}\n',
+        ]
+        fetch.side_effect = [
+            mock.Mock(
+                spec=requests.Response,
+                status_code=status_code,
+                text=body,
+                headers={},
+                iter_content=mock.Mock(return_value=iter([body.encode()])),
+            )
+            for status_code, body in zip([200, 206], bodies)
+        ]
+        url = f"/triggers/{triggers['sensor'].id}/logs"
+
+        first = test_client.get(url, params={"tail_lines": 2})
+        token = first.json()["continuation_token"]
+        with mock.patch.object(trigger_log_reader, "_read_remote_streams", autospec=True) as remote:
+            second = test_client.get(url, params={"token": token})
+
+        assert self._events(first) == ["sensor 4", "live 0"]
+        assert second.json()["content"] == [{"timestamp": "2026-10-21T12:00:01Z", "event": "live 1"}]
+        # From the line before the offset, which the read checks is still there.
+        end = len(first_line) + trigger_log_reader.READ_MAX_BYTES
+        assert fetch.call_args.kwargs["headers"] == {"Range": f"bytes=0-{end}"}
+        remote.assert_not_called()
+        assert second.json()["continuation_token"] not in (None, token)
+
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
+    def test_a_continuation_token_of_another_trigger_gets_no_lines_and_no_token(
+        self, _, test_client, triggers
+    ):
+        token = URLSafeSerializer(test_client.app.state.secret_key).dumps(
+            {"trigger_id": triggers["failing"].id, "job_id": triggers["live"].id, "path": "x", "offset": 0}
+        )
+
+        response = test_client.get(f"/triggers/{triggers['sensor'].id}/logs", params={"token": token})
+
+        assert response.json() == {"content": [], "continuation_token": None}
+
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
+    def test_reads_past_the_most_at_once_are_refused_at_once(self, _, test_client, triggers):
+        url = f"/triggers/{triggers['sensor'].id}/logs"
+        most = triggers_route.TRIGGER_LOG_MAX_READS
+
+        with (
+            mock.patch.object(triggers_route, "_trigger_log_reads", most),
+            capture_orm_selects("trigger") as selects,
+        ):
+            refused = test_client.get(url)
+        with mock.patch.object(triggers_route, "_trigger_log_reads", most - 1):
+            assert test_client.get(url).status_code == 200
+            assert triggers_route._trigger_log_reads == most - 1
+
+        assert refused.status_code == 429
+        assert refused.headers["Retry-After"] == "1"
+        assert not selects
+
+    @mock.patch.object(
+        triggers_route,
+        "read_trigger_logs_since",
+        autospec=True,
+        side_effect=trigger_log_reader.TriggerLogsBusyError,
+    )
+    def test_a_token_read_refused_while_as_big_a_read_runs_is_answered_429(self, _, test_client, triggers):
+        token = URLSafeSerializer(test_client.app.state.secret_key).dumps(
+            {"trigger_id": triggers["sensor"].id}
+        )
+
+        response = test_client.get(f"/triggers/{triggers['sensor'].id}/logs", params={"token": token})
+
+        assert response.status_code == 429
+        assert response.headers["Retry-After"] == "1"
+
+    def test_a_forged_continuation_token_is_refused(self, test_client, triggers):
+        response = test_client.get(f"/triggers/{triggers['sensor'].id}/logs", params={"token": "forged"})
+
+        assert response.status_code == 400
+
+    @pytest.mark.parametrize("tail_lines", [0, 10_001])
+    def test_tail_lines_is_bounded(self, test_client, triggers, tail_lines):
+        response = test_client.get(
+            f"/triggers/{triggers['sensor'].id}/logs", params={"tail_lines": tail_lines}
+        )
+
+        assert response.status_code == 422
+
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            pytest.param("sensor", 200, id="task-of-the-dag"),
+            pytest.param("queued", 403, id="task-of-another-dag"),
+            pytest.param("callback", 200, id="callback-of-the-dag"),
+            pytest.param("failing", 200, id="watcher-of-an-asset-the-dag-is-scheduled-on"),
+            pytest.param("pending", 403, id="watcher-no-dag-is-scheduled-on"),
+        ],
+    )
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
+    def test_needs_task_log_access_to_a_dag_the_trigger_runs_for(
+        self, is_authorized_dag, _, test_client, triggers, name, expected
+    ):
+        # Every trigger is visible; only dag_sensor's task logs are readable.
+        is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.TASK_LOGS or details.id == "dag_sensor"
+        )
+        trigger_id = triggers["callback"].trigger_id if name == "callback" else triggers[name].id
+
+        response = test_client.get(f"/triggers/{trigger_id}/logs")
+
+        assert response.status_code == expected
+        if expected == 403:
+            assert "task log access" in response.json()["detail"]
+        # The only per-Dag check is the owner's task logs; the kind's read rule is checked without a Dag.
+        assert {
+            c.kwargs.get("access_entity") for c in is_authorized_dag.call_args_list if c.kwargs.get("details")
+        } - {None} <= {DagAccessEntity.TASK_LOGS}
+
+    @pytest.mark.parametrize(
+        ("unreadable", "hidden"),
+        [
+            pytest.param({DagAccessEntity.TASK_INSTANCE}, {"sensor"}, id="no-task-instance-read"),
+            pytest.param({DagAccessEntity.RUN}, {"callback"}, id="no-dag-run-read"),
+        ],
+    )
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
+    def test_a_trigger_hidden_by_its_kinds_rule_is_not_found(
+        self, is_authorized_dag, _, test_client, triggers, unreadable, hidden
+    ):
+        # Task log access alone does not show a trigger: its kind's read rule does, as in GET /triggers.
+        is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity not in unreadable
+        )
+        codes = {
+            name: test_client.get(
+                f"/triggers/{triggers['callback'].trigger_id if name == 'callback' else triggers[name].id}/logs"
+            ).status_code
+            for name in ("sensor", "callback", "failing")
+        }
+
+        assert codes == {name: 404 if name in hidden else 200 for name in codes}
+
+    def test_should_respond_403(self, unauthorized_test_client, triggers):
+        assert unauthorized_test_client.get(f"/triggers/{triggers['sensor'].id}/logs").status_code == 403
+
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True)
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
+    def test_a_watchers_logs_count_only_dags_scheduled_on_assets_the_caller_can_read(
+        self, is_authorized_dag, get_authorized_assets, test_client, session, triggers
+    ):
+        # The failing watcher's trigger also watches a second asset, which only dag_queued is scheduled on.
+        second = _watcher(session, "second", triggers["failing"])
+        session.add(DagScheduleAssetReference(dag_id="dag_queued", asset_id=second.id))
+        session.commit()
+        get_authorized_assets.return_value = {triggers["failing_asset"].id}
+        is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.TASK_LOGS or details.id == "dag_queued"
+        )
+
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 403
+        get_authorized_assets.return_value = {triggers["failing_asset"].id, second.id}
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 200
+
+    @pytest.mark.parametrize("by", ["name", "uri"])
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True)
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
+    def test_a_watchers_logs_count_dags_scheduled_on_an_asset_reference(
+        self, is_authorized_dag, get_authorized_assets, test_client, session, triggers, by
+    ):
+        # Only dag_queued is scheduled on Asset.ref(name=...) / Asset.ref(uri=...) of the failing asset.
+        asset = triggers["failing_asset"]
+        if by == "name":
+            session.add(DagScheduleAssetNameReference(name=asset.name, dag_id="dag_queued"))
+        else:
+            session.add(DagScheduleAssetUriReference(uri=asset.uri, dag_id="dag_queued"))
+        session.commit()
+        is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.TASK_LOGS or details.id == "dag_queued"
+        )
+        get_authorized_assets.return_value = {asset.id}
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 200
+        # Not through an asset the caller cannot read.
+        get_authorized_assets.return_value = set()
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 404
+
+    @conf_vars({("core", "multi_team"): "True"})
+    @mock.patch("airflow.models.dag.DagModel.get_dag_id_to_team_name_mapping", autospec=True)
+    @pytest.mark.usefixtures("log_folder")
+    def test_a_watchers_logs_need_a_dag_in_the_triggers_team(self, team_mapping, test_client, triggers):
+        team_mapping.return_value = {"dag_sensor": "team_x"}
+
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 403
+
+    @mock.patch(f"{BASE_AUTH}.get_authorized_dag_ids", autospec=True)
+    @pytest.mark.usefixtures("log_folder")
+    def test_a_trigger_the_caller_cannot_see_is_not_found(self, mock_dag_ids, test_client, triggers):
+        mock_dag_ids.return_value = {"dag_sensor"}
+
+        assert test_client.get(f"/triggers/{triggers['queued'].id}/logs").status_code == 404
+
+    @mock.patch(
+        f"{BASE_AUTH}.get_authorized_dag_ids", autospec=True, return_value={"dag_sensor", "dag_other"}
+    )
+    @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
+    @pytest.mark.usefixtures("log_folder")
+    def test_reads_the_trigger_without_binding_every_readable_dag(self, _, __, test_client, triggers):
+        with capture_orm_selects("trigger") as selects:
+            response = test_client.get(f"/triggers/{triggers['sensor'].id}/logs")
+
+        assert response.status_code == 200
+        assert selects
+        assert not any("dag_other" in select for select in selects)
+
+    @pytest.mark.parametrize("name", ["fired", "removed", None], ids=["fired", "removed", "missing"])
+    def test_should_respond_404(self, test_client, triggers, name):
+        trigger_id = triggers[name].id if name else 999999
+
+        assert test_client.get(f"/triggers/{trigger_id}/logs").status_code == 404
+
+    def test_should_respond_401(self, unauthenticated_test_client):
+        assert unauthenticated_test_client.get("/triggers/1/logs").status_code == 401

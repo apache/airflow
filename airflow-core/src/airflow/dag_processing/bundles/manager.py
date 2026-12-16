@@ -22,12 +22,17 @@ import logging
 import os
 import warnings
 from collections import defaultdict
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from itsdangerous import URLSafeSerializer
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import and_, delete, exists, or_, select, update
+from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import selectinload
 
 from airflow._shared.module_loading import import_string
 from airflow.configuration import conf
@@ -38,9 +43,11 @@ from airflow.models.team import Team
 from airflow.providers_manager import ProvidersManager
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
+from airflow.utils.sqlalchemy import get_dialect_name
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Collection, Iterable
+    from contextlib import AbstractContextManager
 
     from sqlalchemy.engine import CursorResult
     from sqlalchemy.orm import Session
@@ -309,11 +316,37 @@ def _sign_bundle_url(url: str, bundle_name: str) -> str:
     return serializer.dumps(payload)
 
 
+def _insert_bundles_if_missing(names: list[str], *, session: Session) -> None:
+    """
+    Insert ``DagBundleModel`` rows for ``names``, skipping names another transaction already inserted.
+
+    Dag processors that start together with the same bundle config all find the same bundles
+    missing; a plain INSERT makes all but one fail on the primary key.
+    """
+    stmt: Any
+    if (dialect_name := get_dialect_name(session)) == "postgresql":
+        stmt = postgresql_insert(DagBundleModel).on_conflict_do_nothing()
+    elif dialect_name == "mysql":
+        # MySQL has no "do nothing"; setting the key to itself leaves the row unchanged.
+        stmt = mysql_insert(DagBundleModel).on_duplicate_key_update(name=DagBundleModel.name)
+    else:
+        stmt = sqlite_insert(DagBundleModel).on_conflict_do_nothing()
+    session.execute(stmt, [{"name": name} for name in names])
+
+
 class DagBundlesManager(LoggingMixin):
     """Manager for DAG bundles."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(
+        self,
+        *args,
+        bundle_names: Collection[str] | None = None,
+        bundle_context: Callable[[str], AbstractContextManager] | None = None,
+        **kwargs,
+    ):
         super().__init__(*args, **kwargs)
+        self._bundle_names = bundle_names
+        self._bundle_context = bundle_context or (lambda _: nullcontext())
         self._bundle_config: dict[str, _InternalBundleConfig] = {}
         self.parse_config()
 
@@ -333,6 +366,8 @@ class DagBundlesManager(LoggingMixin):
             return
 
         for bundle_config in bundle_config_list:
+            if self._bundle_names is not None and bundle_config.name not in self._bundle_names:
+                continue
             if bundle_config.team_name and not conf.getboolean("core", "multi_team"):
                 raise AirflowConfigException(
                     "Section `dag_processor` key `dag_bundle_config_list` "
@@ -370,7 +405,7 @@ class DagBundlesManager(LoggingMixin):
         self.log.debug("Syncing DAG bundles to the database")
 
         def _extract_and_sign_template(bundle_name: str) -> tuple[str | None, dict]:
-            bundle_instance = self.get_bundle(name)
+            bundle_instance = self.get_bundle(bundle_name)
             new_template_ = bundle_instance.view_url_template()
             new_params_ = self._extract_template_params(bundle_instance)
             if new_template_:
@@ -387,7 +422,48 @@ class DagBundlesManager(LoggingMixin):
                     self.log.debug("Signed URL template for bundle %s", bundle_name)
             return new_template_, new_params_
 
-        stored = {b.name: b for b in session.scalars(select(DagBundleModel)).all()}
+        # Bundle initialization and template generation can close the shared session,
+        # detaching loaded rows. Complete them before loading rows to update.
+        templates: dict[str, tuple[str | None, dict | None]] = {}
+        for name in self._bundle_config:
+            try:
+                with self._bundle_context(name):
+                    templates[name] = _extract_and_sign_template(name)
+            except Exception as e:
+                self.log.exception("Error creating bundle '%s': %s", name, e)
+
+        existing_names = set(session.scalars(select(DagBundleModel.name)))
+        # Sorted so that concurrent Dag processors take the key locks in the same order.
+        if new_names := sorted(set(templates) - existing_names):
+            _insert_bundles_if_missing(new_names, session=session)
+            for name in new_names:
+                self.log.info(
+                    "Dag bundle %s was missing from the database and has been added, possibly by another "
+                    "Dag processor",
+                    name,
+                )
+
+        stored = {
+            b.name: b
+            for b in session.scalars(select(DagBundleModel).options(selectinload(DagBundleModel.teams)))
+        }
+        # The database can treat a configured name as equal to a stored bundle spelled differently (MySQL
+        # ignores trailing spaces): the insert skips such a name, or its template failed and it has no row.
+        # The stored bundle would then be disabled below as no longer configured, and its import errors
+        # deleted. Comparing the names in the database finds it under any collation; a name it returns
+        # unchanged was inserted by another Dag processor since `stored` was read.
+        if missing := sorted(set(self._bundle_config) - stored.keys()):
+            if colliding := sorted(
+                name
+                for name in session.scalars(
+                    select(DagBundleModel.name).where(DagBundleModel.name.in_(missing))
+                )
+                if name not in missing
+            ):
+                raise _bundle_item_exc(
+                    f"Bundle names {missing} include a name the database treats as equal to the stored "
+                    f"Dag bundles {colliding}; MySQL, for example, ignores trailing spaces"
+                )
         bundle_to_team = {
             bundle.name: bundle.teams[0].name if len(bundle.teams) == 1 else None
             for bundle in stored.values()
@@ -400,27 +476,22 @@ class DagBundlesManager(LoggingMixin):
                 if not team:
                     raise _bundle_item_exc(f"Team '{config.team_name}' does not exist")
 
-            try:
-                new_template, new_params = _extract_and_sign_template(name)
-            except Exception as e:
-                self.log.exception("Error creating bundle '%s': %s", name, e)
+            if (bundle := stored.pop(name, None)) is None:
+                # Only a bundle whose template failed and that was never stored has no row.
                 continue
-
-            if bundle := stored.pop(name, None):
-                bundle.active = True
-                if new_template != bundle.signed_url_template:
-                    bundle.signed_url_template = new_template
-                    self.log.debug("Updated URL template for bundle %s", name)
-                if new_params != bundle.template_params:
-                    bundle.template_params = new_params
-                    self.log.debug("Updated template parameters for bundle %s", name)
+            if name in templates:
+                new_template, new_params = templates[name]
             else:
-                bundle = DagBundleModel(name=name)
-                bundle.signed_url_template = new_template
-                bundle.template_params = new_params
+                # Template failure does not mean the bundle was removed from configuration.
+                new_template, new_params = bundle.signed_url_template, bundle.template_params
 
-                session.add(bundle)
-                self.log.info("Added new DAG bundle %s to the database", name)
+            bundle.active = True
+            if new_template != bundle.signed_url_template:
+                bundle.signed_url_template = new_template
+                self.log.debug("Updated URL template for bundle %s", name)
+            if new_params != bundle.template_params:
+                bundle.template_params = new_params
+                self.log.debug("Updated template parameters for bundle %s", name)
 
             if team and bundle_to_team.get(name) != config.team_name:
                 # Change of team. It can be associating a team to a dag bundle that did not have one or
@@ -694,9 +765,10 @@ class DagBundlesManager(LoggingMixin):
         cfg_bundle = self._bundle_config.get(name)
         if not cfg_bundle:
             raise ValueError(f"Requested bundle '{name}' is not configured.")
-        return cfg_bundle.bundle_class(
-            name=name, version=version, version_data=version_data, **cfg_bundle.kwargs
-        )
+        with self._bundle_context(name):
+            return cfg_bundle.bundle_class(
+                name=name, version=version, version_data=version_data, **cfg_bundle.kwargs
+            )
 
     @classmethod
     def is_bundle_configured(cls, name: str) -> bool:
@@ -716,7 +788,9 @@ class DagBundlesManager(LoggingMixin):
         """
         for name, cfg in self._bundle_config.items():
             try:
-                yield cfg.bundle_class(name=name, version=None, **cfg.kwargs)
+                with self._bundle_context(name):
+                    bundle = cfg.bundle_class(name=name, version=None, **cfg.kwargs)
+                yield bundle
             except Exception as e:
                 self.log.exception("Error creating bundle '%s': %s", name, e)
                 # Skip this bundle and continue with others
