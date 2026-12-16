@@ -3023,6 +3023,8 @@ class TestPostAssetEventsTeamResolution(TestAssets):
             source_dag_id=None,
             source_run_id=None,
             partition_key=None,
+            source_trigger_id=None,
+            source_watcher_name=None,
             created_dagruns=[],
         )
         # MagicMock uses 'name' internally for repr, so it must be set separately.
