@@ -299,8 +299,13 @@ reach the sandbox as ``0x1F``, ``1_000`` and ``1``. A template that outputs noth
 ``{% if false %}x{% endif %}``, gives an empty string, and ``{{ 'None' }}`` gives the text
 ``None``. An expression in the value that evaluates to ``None``, such as the password of a
 connection that has none, fails the task before the sandbox is created, with an error that
-names the ``env`` key and no value. That also holds when the expression sits inside text, as
-in ``Bearer {{ conn.my_api.password }}``. ``{{ value | default('') }}`` does not help,
+names the ``env`` key and no value. The check covers an expression that is a ``{{ }}`` of
+its own, so ``Bearer {{ conn.my_api.password }}`` is refused. It does not cover one that is
+combined with other values inside a single ``{{ }}``: Jinja turns ``None`` into the text
+``None`` before the check sees it, so ``{{ 'Bearer ' ~ conn.my_api.password }}`` renders
+``Bearer None`` and ``{{ [user, password] | join(':') }}`` renders ``user:None``. Keep the
+expression in its own ``{{ }}``, or write ``{{ conn.my_api.password or '' }}`` inside the
+combination. ``{{ value | default('') }}`` does not help,
 because ``default`` replaces only an undefined name, not ``None``; write
 ``{{ value | default('', true) }}`` or ``{{ value or '' }}``, which give an empty string. A
 template Jinja cannot parse fails the task the same way, naming the key. Where you can, use the
