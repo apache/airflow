@@ -18,12 +18,12 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import create_autospec, patch
 
 import pytest
 
 from airflow.providers.apache.hbase.client.thrift2_client import HBaseThrift2Client
-from airflow.providers.apache.hbase.hbase_thrift2_generated import ttypes
+from airflow.providers.apache.hbase.hbase_thrift2_generated import THBaseService, ttypes
 
 
 class TestHBaseThrift2Client:
@@ -62,45 +62,33 @@ class TestHBaseThrift2Client:
         assert client.config.retry_delay == 2.0
         assert client.config.retry_backoff_factor == 3.0
 
-    @patch("airflow.providers.apache.hbase.client.thrift2_client.THBaseService")
-    @patch("airflow.providers.apache.hbase.client.thrift2_client.TBinaryProtocol")
-    @patch("airflow.providers.apache.hbase.client.thrift2_client.TTransport")
-    @patch("airflow.providers.apache.hbase.client.thrift2_client.TSocket")
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.THBaseService.Client", autospec=True)
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.TBinaryProtocol.TBinaryProtocol", autospec=True)
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.TTransport.TBufferedTransport", autospec=True)
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.TSocket.TSocket", autospec=True)
     def test_open_connection(self, mock_socket, mock_transport, mock_protocol, mock_service):
         """Test opening connection."""
-        mock_socket_inst = MagicMock()
-        mock_socket.TSocket.return_value = mock_socket_inst
-
-        mock_transport_inst = MagicMock()
-        mock_transport.TBufferedTransport.return_value = mock_transport_inst
-
-        mock_protocol_inst = MagicMock()
-        mock_protocol.TBinaryProtocol.return_value = mock_protocol_inst
-
-        mock_client = MagicMock()
-        mock_service.Client.return_value = mock_client
-
         client = HBaseThrift2Client(host="localhost", port=9090)
         client.open()
 
-        assert client._client == mock_client
-        mock_socket.TSocket.assert_called_once_with("localhost", 9090)
-        mock_transport_inst.open.assert_called_once()
+        assert client._client is mock_service.return_value
+        mock_socket.assert_called_once_with("localhost", 9090)
+        mock_transport.assert_called_once_with(mock_socket.return_value)
+        mock_protocol.assert_called_once_with(mock_transport.return_value)
+        mock_service.assert_called_once_with(mock_protocol.return_value)
+        mock_transport.return_value.open.assert_called_once()
 
-    @patch("airflow.providers.apache.hbase.client.thrift2_client.THBaseService")
-    @patch("airflow.providers.apache.hbase.client.thrift2_client.TBinaryProtocol")
-    @patch("airflow.providers.apache.hbase.client.thrift2_client.TTransport")
-    @patch("airflow.providers.apache.hbase.client.thrift2_client.TSocket")
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.THBaseService.Client", autospec=True)
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.TBinaryProtocol.TBinaryProtocol", autospec=True)
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.TTransport.TBufferedTransport", autospec=True)
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.TSocket.TSocket", autospec=True)
     def test_close_connection(self, mock_socket, mock_transport, mock_protocol, mock_service):
         """Test closing connection."""
-        mock_transport_inst = MagicMock()
-        mock_transport.TBufferedTransport.return_value = mock_transport_inst
-
         client = HBaseThrift2Client(host="localhost", port=9090)
         client.open()
         client.close()
 
-        mock_transport_inst.close.assert_called_once()
+        mock_transport.return_value.close.assert_called_once()
 
     def test_close_without_connection(self):
         """Test closing when no connection exists."""
@@ -109,15 +97,14 @@ class TestHBaseThrift2Client:
         # Should not raise exception
         client.close()
 
-    @patch("airflow.providers.apache.hbase.client.thrift2_client.THBaseService")
-    @patch("airflow.providers.apache.hbase.client.thrift2_client.TBinaryProtocol")
-    @patch("airflow.providers.apache.hbase.client.thrift2_client.TTransport")
-    @patch("airflow.providers.apache.hbase.client.thrift2_client.TSocket")
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.THBaseService.Client", autospec=True)
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.TBinaryProtocol.TBinaryProtocol", autospec=True)
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.TTransport.TBufferedTransport", autospec=True)
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.TSocket.TSocket", autospec=True)
     def test_table_exists(self, mock_socket, mock_transport, mock_protocol, mock_service):
         """Test table_exists method."""
-        mock_client = MagicMock()
+        mock_client = mock_service.return_value
         mock_client.tableExists.return_value = True
-        mock_service.Client.return_value = mock_client
 
         client = HBaseThrift2Client(host="localhost", port=9090)
         client.open()
@@ -133,7 +120,7 @@ class TestResolveTableName:
 
     def _make_client(self, namespace="default"):
         client = HBaseThrift2Client(host="localhost", port=9090, namespace=namespace)
-        client._client = MagicMock()
+        client._client = create_autospec(THBaseService.Client, instance=True)
         return client
 
     def test_default_namespace_no_prefix(self):
@@ -161,7 +148,7 @@ class TestResolveTableName:
     def test_get_uses_namespace(self):
         """get() should resolve table name with namespace."""
         client = self._make_client(namespace="production")
-        client._client.get.return_value = MagicMock(columnValues=[])
+        client._client.get.return_value = ttypes.TResult(columnValues=[])
         client.get("users", "row1")
         table_arg = client._client.get.call_args[0][0]
         assert table_arg == b"production:users"
@@ -186,7 +173,7 @@ class TestResolveTableName:
 class TestCreateTable:
     def test_sends_family_settings_and_preserves_defaults(self):
         client = HBaseThrift2Client(host="localhost", namespace="production")
-        client._client = MagicMock()
+        client._client = create_autospec(THBaseService.Client, instance=True)
 
         client.create_table(
             "table",
@@ -216,7 +203,7 @@ class TestCreateTable:
 
     def test_rejects_unknown_settings_before_creating_table(self):
         client = HBaseThrift2Client(host="localhost")
-        client._client = MagicMock()
+        client._client = create_autospec(THBaseService.Client, instance=True)
         with pytest.raises(ValueError, match="bad_family.*max_version"):
             client.create_table("table", {"good_family": {}, "bad_family": {"max_version": 3}})
         client._client.createTable.assert_not_called()
@@ -235,7 +222,7 @@ class TestCreateTable:
     )
     def test_rejects_invalid_values_before_creating_table(self, name, value):
         client = HBaseThrift2Client(host="localhost")
-        client._client = MagicMock()
+        client._client = create_autospec(THBaseService.Client, instance=True)
         with pytest.raises(ValueError, match=f"family.*{name}"):
             client.create_table("table", {"family": {name: value}})
         client._client.createTable.assert_not_called()
@@ -244,7 +231,7 @@ class TestCreateTable:
 class TestGetMultiple:
     def test_preserves_positions_keys_and_raw_values(self):
         client = HBaseThrift2Client(host="localhost", namespace="production")
-        client._client = MagicMock()
+        client._client = create_autospec(THBaseService.Client, instance=True)
         row = ttypes.TResult(
             row=b"b",
             columnValues=[ttypes.TColumnValue(family=b"cf", qualifier=b"col", value=b"value", timestamp=42)],
@@ -262,21 +249,21 @@ class TestGetMultiple:
 
     def test_null_result_and_empty_request(self):
         client = HBaseThrift2Client(host="localhost")
-        client._client = MagicMock()
+        client._client = create_autospec(THBaseService.Client, instance=True)
         client._client.getMultiple.side_effect = [[None], []]
         assert client.get_multiple("table", ["missing"]) == [("missing", None)]
         assert client.get_multiple("table", []) == []
 
     def test_rejects_mismatched_response_length(self):
         client = HBaseThrift2Client(host="localhost")
-        client._client = MagicMock()
+        client._client = create_autospec(THBaseService.Client, instance=True)
         client._client.getMultiple.return_value = []
         with pytest.raises(RuntimeError, match="different number"):
             client.get_multiple("table", ["row"])
 
     def test_rejects_mismatched_response_key(self):
         client = HBaseThrift2Client(host="localhost")
-        client._client = MagicMock()
+        client._client = create_autospec(THBaseService.Client, instance=True)
         client._client.getMultiple.return_value = [
             ttypes.TResult(
                 row=b"other",

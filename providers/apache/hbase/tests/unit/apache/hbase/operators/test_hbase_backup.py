@@ -20,7 +20,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -37,11 +37,10 @@ from airflow.providers.apache.hbase.operators.hbase import (
 class TestHBaseBackupSetOperator:
     """Test HBaseBackupSetOperator."""
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_backup_set_add(self, mock_hook_class):
         """Test backup set add operation."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
+        mock_hook = mock_hook_class.return_value
         mock_hook.create_backup_set.return_value = "Backup set created"
 
         operator = HBaseBackupSetOperator(
@@ -56,11 +55,10 @@ class TestHBaseBackupSetOperator:
         mock_hook.create_backup_set.assert_called_once_with("test_set", ["table1", "table2"])
         assert result == "Backup set created"
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_backup_set_list(self, mock_hook_class):
         """Test backup set list operation."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
+        mock_hook = mock_hook_class.return_value
         mock_hook.list_backup_sets.return_value = "test_set\nother_set"
 
         operator = HBaseBackupSetOperator(
@@ -87,11 +85,10 @@ class TestHBaseBackupSetOperator:
 class TestHBaseCreateBackupOperator:
     """Test HBaseCreateBackupOperator."""
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_create_full_backup_with_set(self, mock_hook_class):
         """Test creating full backup with backup set."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
+        mock_hook = mock_hook_class.return_value
         mock_hook.create_full_backup.return_value = "Backup created: backup_123"
 
         operator = HBaseCreateBackupOperator(
@@ -110,11 +107,10 @@ class TestHBaseCreateBackupOperator:
         # Operator extracts backup_id from output
         assert result == "backup_123"
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_create_incremental_backup_with_tables(self, mock_hook_class):
         """Test creating incremental backup with table list."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
+        mock_hook = mock_hook_class.return_value
         mock_hook.create_incremental_backup.return_value = "Incremental backup created"
 
         operator = HBaseCreateBackupOperator(
@@ -131,11 +127,10 @@ class TestHBaseCreateBackupOperator:
         )
         assert result == "Incremental backup created"
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_create_full_backup_with_string_type(self, mock_hook_class):
         """Test creating full backup with string backup_type (e.g. from dag_run.conf)."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
+        mock_hook = mock_hook_class.return_value
         mock_hook.create_full_backup.return_value = "Backup created: backup_789"
 
         operator = HBaseCreateBackupOperator(
@@ -150,11 +145,10 @@ class TestHBaseCreateBackupOperator:
         mock_hook.create_full_backup.assert_called_once()
         assert result == "backup_789"
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_create_incremental_backup_with_string_type(self, mock_hook_class):
         """Test creating incremental backup with string backup_type."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
+        mock_hook = mock_hook_class.return_value
         mock_hook.create_incremental_backup.return_value = "Incremental backup created"
 
         operator = HBaseCreateBackupOperator(
@@ -181,12 +175,9 @@ class TestHBaseCreateBackupOperator:
         with pytest.raises(ValueError, match="backup_type must be 'full' or 'incremental'"):
             operator.execute()
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_create_backup_no_tables_or_set(self, mock_hook_class):
         """Test creating backup without tables or backup set."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
-
         operator = HBaseCreateBackupOperator(
             task_id="test_task",
             backup_type=BackupType.FULL,
@@ -195,16 +186,16 @@ class TestHBaseCreateBackupOperator:
 
         with pytest.raises(ValueError, match="Either backup_set_name or tables must be specified"):
             operator.execute()
+        mock_hook_class.return_value.create_full_backup.assert_not_called()
 
 
 class TestHBaseRestoreOperator:
     """Test HBaseRestoreOperator."""
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_restore_with_backup_set(self, mock_hook_class):
         """Test restore with backup set passes backup_set_name to hook."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
+        mock_hook = mock_hook_class.return_value
         mock_hook.restore_backup.return_value = "Restore completed"
 
         operator = HBaseRestoreOperator(
@@ -226,11 +217,10 @@ class TestHBaseRestoreOperator:
         )
         assert result == "Restore completed"
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_restore_with_tables(self, mock_hook_class):
         """Test restore with table list."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
+        mock_hook = mock_hook_class.return_value
         mock_hook.restore_backup.return_value = "Restore completed"
 
         operator = HBaseRestoreOperator(
@@ -251,11 +241,10 @@ class TestHBaseRestoreOperator:
         )
         assert result == "Restore completed"
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_restore_without_set_or_tables(self, mock_hook_class):
         """Test restore without backup_set_name or tables restores entire backup."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
+        mock_hook = mock_hook_class.return_value
         mock_hook.restore_backup.return_value = "Restore completed"
 
         operator = HBaseRestoreOperator(
@@ -279,11 +268,10 @@ class TestHBaseRestoreOperator:
 class TestHBaseBackupHistoryOperator:
     """Test HBaseBackupHistoryOperator."""
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_backup_history_with_set(self, mock_hook_class):
         """Test backup history with backup set."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
+        mock_hook = mock_hook_class.return_value
         mock_hook.get_backup_history.return_value = "backup_123 COMPLETE"
 
         operator = HBaseBackupHistoryOperator(
@@ -296,11 +284,10 @@ class TestHBaseBackupHistoryOperator:
         mock_hook.get_backup_history.assert_called_once_with(backup_set_name="test_set", backup_path=None)
         assert result == "backup_123 COMPLETE"
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_backup_history_with_path(self, mock_hook_class):
         """Test backup history with backup path."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
+        mock_hook = mock_hook_class.return_value
         mock_hook.get_backup_history.return_value = "backup_456 COMPLETE"
 
         operator = HBaseBackupHistoryOperator(
@@ -313,11 +300,10 @@ class TestHBaseBackupHistoryOperator:
         mock_hook.get_backup_history.assert_called_once_with(backup_set_name=None, backup_path="/tmp/backup")
         assert result == "backup_456 COMPLETE"
 
-    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook")
+    @patch("airflow.providers.apache.hbase.operators.hbase.HBaseCLIHook", autospec=True)
     def test_backup_history_no_params(self, mock_hook_class):
         """Test backup history without parameters."""
-        mock_hook = MagicMock()
-        mock_hook_class.return_value = mock_hook
+        mock_hook = mock_hook_class.return_value
         mock_hook.get_backup_history.return_value = "All backups"
 
         operator = HBaseBackupHistoryOperator(

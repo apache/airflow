@@ -18,8 +18,10 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import create_autospec, patch
 
+from airflow.providers.apache.hbase.client import HBaseThrift2Client
+from airflow.providers.apache.hbase.hbase_thrift2_generated import THBaseService
 from airflow.providers.apache.hbase.thrift2_pool import (
     Thrift2ConnectionPool,
     _cleanup_pools,
@@ -30,8 +32,9 @@ from airflow.providers.apache.hbase.thrift2_pool import (
 class TestThrift2ConnectionPool:
     """Test Thrift2 connection pool."""
 
-    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
+    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client", autospec=True)
     def test_cleanup_closes_registered_pools(self, mock_client_class):
+        mock_client_class.return_value._client = create_autospec(THBaseService.Client, instance=True)
         with patch("airflow.providers.apache.hbase.thrift2_pool._thrift2_pools", new={}) as pools:
             pool = get_or_create_thrift2_pool("cleanup_test", pool_size=1, host="localhost")
             with pool.connection():
@@ -42,8 +45,7 @@ class TestThrift2ConnectionPool:
             mock_client_class.return_value.close.assert_called_once()
             assert not pools
 
-    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
-    def test_pool_initialization(self, mock_client_class):
+    def test_pool_initialization(self):
         """Test pool initialization."""
         pool = Thrift2ConnectionPool(size=5, host="localhost", port=9090, timeout=30000)
 
@@ -52,12 +54,11 @@ class TestThrift2ConnectionPool:
         assert pool.config.port == 9090
         assert pool.config.timeout == 30000
 
-    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
+    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client", autospec=True)
     def test_get_connection_lazy_creation(self, mock_client_class):
         """Test lazy connection creation."""
-        mock_client = MagicMock()
-        mock_client._client = MagicMock()  # Simulate alive connection
-        mock_client_class.return_value = mock_client
+        mock_client = mock_client_class.return_value
+        mock_client._client = create_autospec(THBaseService.Client, instance=True)
 
         pool = Thrift2ConnectionPool(size=2, host="localhost", port=9090)
 
@@ -66,13 +67,11 @@ class TestThrift2ConnectionPool:
             mock_client.open.assert_called()
             assert conn == mock_client
 
-    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
+    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client", autospec=True)
     def test_pool_with_ssl(self, mock_client_class):
         """Test pool with SSL options."""
         ssl_options = {"ca_certs": "/path/to/ca.crt", "validate": True}
-        mock_client = MagicMock()
-        mock_client._client = MagicMock()
-        mock_client_class.return_value = mock_client
+        mock_client_class.return_value._client = create_autospec(THBaseService.Client, instance=True)
 
         pool = Thrift2ConnectionPool(
             size=2, host="localhost", port=9090, ssl_options=ssl_options, use_http=True
@@ -92,12 +91,10 @@ class TestThrift2ConnectionPool:
                 use_http=True,
             )
 
-    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
+    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client", autospec=True)
     def test_pool_with_retry_config(self, mock_client_class):
         """Test pool with custom retry configuration."""
-        mock_client = MagicMock()
-        mock_client._client = MagicMock()
-        mock_client_class.return_value = mock_client
+        mock_client_class.return_value._client = create_autospec(THBaseService.Client, instance=True)
 
         pool = Thrift2ConnectionPool(
             size=2,
@@ -122,8 +119,7 @@ class TestThrift2ConnectionPool:
                 use_http=False,
             )
 
-    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
-    def test_borrow_timeout_from_config(self, mock_client_class):
+    def test_borrow_timeout_from_config(self):
         """Test that borrow_timeout is stored and used as default in connection()."""
         pool = Thrift2ConnectionPool(
             size=1,
@@ -134,8 +130,7 @@ class TestThrift2ConnectionPool:
 
         assert pool.borrow_timeout == 15.0
 
-    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
-    def test_borrow_timeout_defaults_to_global(self, mock_client_class):
+    def test_borrow_timeout_defaults_to_global(self):
         """Test that borrow_timeout falls back to POOL_CONNECTION_TIMEOUT when not set."""
         from airflow.providers.apache.hbase.thrift2_pool import POOL_CONNECTION_TIMEOUT
 
@@ -151,12 +146,10 @@ class TestThrift2ConnectionPool:
 class TestIsConnectionAlive:
     """Test _is_connection_alive uses correct Thrift2 API method"""
 
-    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
-    def test_calls_correct_thrift2_method(self, mock_client_class):
+    def test_calls_correct_thrift2_method(self):
         """Must use getTableNamesByPattern"""
-        mock_client = MagicMock()
-        mock_client._client = MagicMock()
-        mock_client_class.return_value = mock_client
+        mock_client = create_autospec(HBaseThrift2Client, instance=True)
+        mock_client._client = create_autospec(THBaseService.Client, instance=True)
 
         pool = Thrift2ConnectionPool(size=1, host="localhost", port=9090)
 
@@ -171,12 +164,11 @@ class TestIsConnectionAlive:
         mock_client._client = None
         assert pool._is_connection_alive(mock_client) is False
 
-    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
+    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client", autospec=True)
     def test_alive_skips_reconnect_dead_triggers_reconnect(self, mock_client_class):
         """Alive connection must not call open(), dead connection must call open() again"""
-        mock_client = MagicMock()
-        mock_client._client = MagicMock()
-        mock_client_class.return_value = mock_client
+        mock_client = mock_client_class.return_value
+        mock_client._client = create_autospec(THBaseService.Client, instance=True)
 
         pool = Thrift2ConnectionPool(size=1, host="localhost", port=9090)
 

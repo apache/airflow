@@ -20,17 +20,7 @@
 
 from __future__ import annotations
 
-import re
-
-import pytest
-
-
-def extract_backup_id(output: str) -> str:
-    """Extract backup_id from HBase backup command output."""
-    match = re.search(r"Backup (backup_\d+) started", output)
-    if match:
-        return match.group(1)
-    raise ValueError("No backup_id found in output")
+from airflow.providers.apache.hbase.utils.data_conversion import extract_backup_id
 
 
 class TestBackupIdExtraction:
@@ -57,11 +47,9 @@ class TestBackupIdExtraction:
     def test_extract_backup_id_no_match(self):
         """Test extraction when no backup_id is found."""
         output = "Some random log output without backup info"
-        with pytest.raises(ValueError, match="No backup_id found in output"):
-            extract_backup_id(output)
+        assert extract_backup_id(output) is None
 
     def test_extract_backup_id_empty_string(self):
         """Test extraction with empty string."""
         output = ""
-        with pytest.raises(ValueError, match="No backup_id found in output"):
-            extract_backup_id(output)
+        assert extract_backup_id(output) is None

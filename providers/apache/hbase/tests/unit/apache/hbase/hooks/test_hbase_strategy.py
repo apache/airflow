@@ -21,10 +21,12 @@ from __future__ import annotations
 import logging
 import threading
 from contextlib import contextmanager
-from unittest.mock import MagicMock, patch
+from unittest.mock import create_autospec, patch
 
 import pytest
 
+from airflow.providers.apache.hbase.client import HBaseThrift2Client
+from airflow.providers.apache.hbase.hbase_thrift2_generated import THBaseService
 from airflow.providers.apache.hbase.hbase_thrift2_generated.ttypes import TIllegalArgument, TIOError
 from airflow.providers.apache.hbase.hooks.hbase_strategy import Thrift2Strategy
 from airflow.providers.apache.hbase.thrift2_pool import Thrift2ConnectionPool
@@ -53,19 +55,19 @@ class TestParseRow:
 
 @pytest.mark.parametrize("pooled", [False, True])
 def test_batch_get_preserves_keys_order_and_values(pooled):
-    client = MagicMock()
+    client = create_autospec(HBaseThrift2Client, instance=True)
     parsed = {"row": "b", "columns": {"cf:col": {"value": b"value", "timestamp": 42}}}
     client.get_multiple.return_value = [("b", parsed), ("missing", None), ("b", parsed)]
 
     strategy: Thrift2Strategy
     if pooled:
-        pool = MagicMock()
+        pool = create_autospec(Thrift2ConnectionPool, instance=True)
 
         @contextmanager
         def connection():
             yield client
 
-        pool.connection = connection
+        pool.connection.side_effect = connection
         strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
     else:
         strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
@@ -80,18 +82,18 @@ def test_batch_get_preserves_keys_order_and_values(pooled):
 
 @pytest.mark.parametrize("pooled", [False, True])
 def test_common_operations_use_configured_client(pooled):
-    client = MagicMock()
+    client = create_autospec(HBaseThrift2Client, instance=True)
     client.table_exists.return_value = True
     client.get.return_value = {"columns": {"cf:c": {"value": b"value"}}}
     client.scan.return_value = [{"row": "r", "columns": {"cf:c": {"value": b"value"}}}]
     if pooled:
-        pool = MagicMock()
+        pool = create_autospec(Thrift2ConnectionPool, instance=True)
 
         @contextmanager
         def connection():
             yield client
 
-        pool.connection = connection
+        pool.connection.side_effect = connection
         strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
     else:
         strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
@@ -113,7 +115,7 @@ class TestThrift2StrategyBatchPutRows:
     """Test Thrift2Strategy.batch_put_rows handles both row formats"""
 
     def _make_strategy(self):
-        mock_client = MagicMock()
+        mock_client = create_autospec(HBaseThrift2Client, instance=True)
         strategy = Thrift2Strategy(client=mock_client, logger=logging.getLogger("test"))
         return strategy, mock_client
 
@@ -140,16 +142,16 @@ class TestPooledThrift2StrategyBatching:
     """Test that batch_size controls chunk size"""
 
     def _make_strategy(self, pool_size=8):
-        mock_pool = MagicMock()
+        mock_pool = create_autospec(Thrift2ConnectionPool, instance=True)
         mock_pool.size = pool_size
 
-        mock_client = MagicMock()
+        mock_client = create_autospec(HBaseThrift2Client, instance=True)
 
         @contextmanager
         def fake_connection():
             yield mock_client
 
-        mock_pool.connection = fake_connection
+        mock_pool.connection.side_effect = fake_connection
         strategy = Thrift2Strategy(pool=mock_pool, logger=logging.getLogger("test"))
         return strategy, mock_client
 
@@ -218,7 +220,7 @@ class TestPooledThrift2StrategyBatching:
 @pytest.mark.parametrize("operation", ["put", "delete"])
 @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
 def test_batch_with_single_client_is_sequential(operation):
-    client = MagicMock()
+    client = create_autospec(HBaseThrift2Client, instance=True)
     strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
     main_thread = threading.get_ident()
     threads = []
@@ -237,8 +239,8 @@ def test_batch_with_single_client_is_sequential(operation):
 @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
 def test_pooled_batch_processes_chunks_in_parallel(operation):
     barrier = threading.Barrier(2)
-    clients = [MagicMock(), MagicMock()]
-    pool = MagicMock()
+    clients = [create_autospec(HBaseThrift2Client, instance=True) for _ in range(2)]
+    pool = create_autospec(Thrift2ConnectionPool, instance=True)
     pool.size = 2
     lock = threading.Lock()
     available = iter(clients)
@@ -252,7 +254,7 @@ def test_pooled_batch_processes_chunks_in_parallel(operation):
     for client in clients:
         method = client.put_multiple if operation == "put" else client.delete_multiple
         method.side_effect = lambda *args: barrier.wait(timeout=5)
-    pool.connection = connection
+    pool.connection.side_effect = connection
     strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
 
     if operation == "put":
@@ -269,18 +271,18 @@ def test_pooled_batch_processes_chunks_in_parallel(operation):
 @pytest.mark.parametrize("pooled", [False, True])
 @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
 def test_batch_propagates_client_errors(pooled, operation):
-    client = MagicMock()
+    client = create_autospec(HBaseThrift2Client, instance=True)
     method = client.put_multiple if operation == "put" else client.delete_multiple
     method.side_effect = RuntimeError("batch failed")
     if pooled:
-        pool = MagicMock()
+        pool = create_autospec(Thrift2ConnectionPool, instance=True)
         pool.size = 2
 
         @contextmanager
         def connection():
             yield client
 
-        pool.connection = connection
+        pool.connection.side_effect = connection
         strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
     else:
         strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
@@ -296,7 +298,7 @@ def test_batch_propagates_client_errors(pooled, operation):
 @pytest.mark.parametrize("pooled", [False, True])
 @pytest.mark.parametrize("error_type", [TIOError, TIllegalArgument])
 def test_thrift_errors_are_wrapped(pooled, operation, error_type):
-    client = MagicMock()
+    client = create_autospec(HBaseThrift2Client, instance=True)
     error = error_type(message="thrift operation failed")
     if operation == "put":
         client.put_multiple.side_effect = error
@@ -307,8 +309,9 @@ def test_thrift_errors_are_wrapped(pooled, operation, error_type):
 
     pool = None
     if pooled:
+        client._client = create_autospec(THBaseService.Client, instance=True)
         pool = Thrift2ConnectionPool(size=1, host="localhost", borrow_timeout=0.1)
-        pool._create_connection = MagicMock(return_value=client)
+        pool._create_connection = create_autospec(pool._create_connection, return_value=client)
         strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
     else:
         strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
