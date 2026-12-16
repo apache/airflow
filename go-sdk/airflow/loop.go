@@ -101,6 +101,9 @@ type LoopRef struct {
 	gate *TaskRef
 	// terminal is the single last task of the body. Its result is each iteration's answer.
 	terminal *TaskRef
+	// bodyEdges are the edges between tasks that Loop added for the group edges inside the body,
+	// which a Loop that fails takes back.
+	bodyEdges []expandedEdge
 }
 
 // Loop turns g into a task loop, which runs the tasks of g again and again, up to maxIterations
@@ -178,13 +181,14 @@ func (g *TaskGroupRef) Loop(maxIterations int, opts ...LoopOption) *LoopRef {
 	loop := &LoopRef{group: g, maxIterations: maxIterations, hasUntil: cfg.hasUntil}
 	gateFn, gateOpts := d.prepareGate(method, loop, cfg)
 
-	// The gate is added through addTask, which takes the lock itself. While g.loop is set and the
-	// gate is not, addTask lets the gate into g; once the gate is bound, g is closed.
+	// The gate is added through addTask, which takes the lock itself. From the moment prepareGate
+	// sets g.loop, addTask and addGroup let nothing but the gate into g.
 	defer func() {
 		if r := recover(); r != nil {
 			d.mu.Lock()
 			if g.loop == loop {
 				g.loop = nil
+				d.removeEdgesLocked(loop.bodyEdges)
 			}
 			d.mu.Unlock()
 			panic(r)
@@ -240,7 +244,7 @@ func (d *DagRef) prepareGate(method string, loop *LoopRef, cfg loopConfig) (any,
 		))
 	}
 	d.checkLoopExitsLocked(method, g, members)
-	d.expandBodyEdgesLocked(g)
+	loop.bodyEdges = d.expandBodyEdgesLocked(g)
 
 	inside := make(map[*TaskRef]bool, len(members))
 	for _, task := range members {
@@ -253,6 +257,7 @@ func (d *DagRef) prepareGate(method string, loop *LoopRef, cfg loopConfig) (any,
 		}
 	}
 	if len(leaves) != 1 {
+		d.removeEdgesLocked(loop.bodyEdges)
 		panic(fmt.Sprintf(
 			"%s: the body of loop %q of Dag %q has to end in exactly one task, its terminal "+
 				"task, but it ends in %s; add an edge so that one task comes after the others",
@@ -387,9 +392,10 @@ func takesResultOf(task, upstream *TaskRef) bool {
 }
 
 // expandBodyEdgesLocked adds the edges between tasks that the group edges inside g stand for, so
-// that the terminal task of the loop can be found. Loop closes g, so no later edge changes what
-// they expand into, and registration finds the edges there already. The caller holds d.mu.
-func (d *DagRef) expandBodyEdgesLocked(g *TaskGroupRef) {
+// that the terminal task of the loop can be found, and returns the edges it added. Loop closes g,
+// so no later edge changes what they expand into, and registration finds the edges there already.
+// The caller holds d.mu.
+func (d *DagRef) expandBodyEdgesLocked(g *TaskGroupRef) []expandedEdge {
 	var inside []groupEdge
 	for _, edge := range d.groupEdges {
 		if g.holds(edge.upstream) && g.holds(edge.downstream) {
@@ -397,16 +403,19 @@ func (d *DagRef) expandBodyEdgesLocked(g *TaskGroupRef) {
 		}
 	}
 	expansion := newGroupExpansion(inside)
+	var added []expandedEdge
 	for _, edge := range inside {
 		for _, upstream := range expansion.tasksAt(edge.upstream, false) {
 			for _, downstream := range expansion.tasksAt(edge.downstream, true) {
 				key := edgeKey{upstream: upstream.taskID, downstream: downstream.taskID}
 				if _, exists := d.edgeLabels[key]; !exists {
 					d.addEdgeLocked(upstream, downstream, "")
+					added = append(added, expandedEdge{key: key})
 				}
 			}
 		}
 	}
+	return added
 }
 
 // members returns the tasks in g, nested groups included, in the order they were added.
@@ -555,6 +564,20 @@ func (d *DagRef) rewireLoopExitsLocked() (undo func()) {
 			d.addEdgeLocked(m.from, m.to, m.label)
 		}
 	}
+}
+
+// loopGatesOnLocked explains each loop gate on cycle, whose edges the author did not declare, as
+// a suffix for the message of the cycle. It returns "" when no gate is on it. The caller holds
+// d.mu.
+func (d *DagRef) loopGatesOnLocked(cycle []string) string {
+	var note strings.Builder
+	for _, g := range d.groups {
+		if g.loop != nil && slices.Contains(cycle, g.loop.gate.taskID) {
+			fmt.Fprintf(&note, "; %s is the gate of loop %q, which takes over every edge "+
+				"that leaves the loop's body", g.loop.gate.taskID, g.groupID)
+		}
+	}
+	return note.String()
 }
 
 // removeEdgeLocked removes the edge from upstream to downstream. The caller holds d.mu.

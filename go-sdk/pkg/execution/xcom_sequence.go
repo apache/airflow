@@ -120,7 +120,7 @@ func (s *xcomSequence) UnmarshalAt(offset int, out any) error {
 	if err != nil {
 		return err
 	}
-	return unmarshalDecoded(val, out)
+	return unmarshalDecoded(val, out, "XCom sequence item")
 }
 
 // MarshalJSON reads every value with one call, so a sequence returned from a handler or pushed

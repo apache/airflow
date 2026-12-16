@@ -279,6 +279,53 @@ func TestLoopThatPanicsOnItsGateLeavesTheGroupPlain(t *testing.T) {
 	assert.Equal(t, "body.__loop_gate", group.Loop(1).gate.taskID)
 }
 
+func TestLoopThatFailsTakesBackTheBodyEdgesItExpanded(t *testing.T) {
+	tests := []struct {
+		name string
+		loop func(group *TaskGroupRef)
+	}{
+		{
+			name: "gate that is not valid",
+			loop: func(group *TaskGroupRef) { group.Loop(1, Until(loopUntilAsInt)) },
+		},
+		{
+			name: "body that ends in two tasks",
+			loop: func(group *TaskGroupRef) {
+				group.Task(loopImprove)
+				group.Loop(1)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dag := Dag("etl")
+			group := dag.TaskGroup("body")
+			first := group.TaskGroup("first")
+			step := first.Task(loopStep)
+			second := group.TaskGroup("second")
+			second.Task(loopCleanup)
+			first.Before(second)
+			panicMessage(t, func() { tt.loop(group) })
+
+			assert.Nil(t, group.loop)
+			assert.Empty(t, step.downstreams)
+		})
+	}
+}
+
+func TestLoopLetsOnlyItsGateIntoTheGroupWhileAddingIt(t *testing.T) {
+	dag := Dag("etl")
+	group := dag.TaskGroup("body")
+	group.Task(loopStep)
+	// As prepareGate leaves the group, before Loop adds the gate.
+	group.loop = &LoopRef{group: group}
+
+	assert.Contains(t, panicMessage(t, func() { group.Task(loopCleanup) }),
+		`task group "body" is a loop, which TaskGroupRef.Loop has closed`)
+	assert.Contains(t, panicMessage(t, func() { group.TaskGroup("late") }),
+		`task group "body" is a loop, which TaskGroupRef.Loop has closed`)
+}
+
 func TestLoopClosesItsGroup(t *testing.T) {
 	setup := func() (*DagRef, *TaskGroupRef, *TaskRef, *TaskRef) {
 		dag := Dag("etl")
@@ -450,6 +497,12 @@ func TestRegisterThatFailsPutsTheEdgesOutOfALoopBack(t *testing.T) {
 
 	msg := panicMessage(t, func() { Bundle().Register(dag) })
 	assert.Contains(t, msg, "contain a cycle")
+	assert.Contains(
+		t,
+		msg,
+		`; body.__loop_gate is the gate of loop "body", which takes over every edge `+
+			`that leaves the loop's body`,
+	)
 	assert.False(t, dag.registered)
 	assert.Equal(t, []*TaskRef{dag.tasksByID["body.join"], outside}, side.downstreams)
 	assert.Empty(t, dag.tasksByID["body.__loop_gate"].downstreams)

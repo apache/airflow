@@ -265,7 +265,10 @@ func (d *DagRef) addTask(
 		))
 	}
 	d.checkGroupLocked(method, group)
-	if loop := group.closedLoop(); loop != nil {
+	// Loop is still adding the gate while loop.gate is nil, and the group is closed to every other
+	// task.
+	gate, _ := decider.(*LoopRef)
+	if loop := group.enclosingLoop(); loop != nil && (loop.gate != nil || gate != loop) {
 		panic(closedLoopMessage(method, d.dagID, loop))
 	}
 	var wrapped bundle.Task
@@ -453,9 +456,10 @@ func (d *DagRef) markRegistered() {
 	expanded := d.expandGroupEdgesLocked()
 	if cycle := d.cycleLocked(); cycle != nil {
 		through := groupEdgesOn(cycle, expanded)
+		gates := d.loopGatesOnLocked(cycle)
 		d.removeEdgesLocked(expanded)
 		undoLoops()
-		panic(cycleMessage(d.dagID, cycle, through))
+		panic(cycleMessage(d.dagID, cycle, through) + gates)
 	}
 	d.registered = true
 }

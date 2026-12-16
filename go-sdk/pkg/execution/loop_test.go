@@ -257,6 +257,28 @@ func TestLoopPrevious(t *testing.T) {
 	}
 }
 
+func TestLoopPreviousSequenceReadsWithEachCallersContext(t *testing.T) {
+	previous := &previousResult{
+		dagID: "test_dag", runID: "run1",
+		loop: &genmodels.LoopContext{
+			Index: 2, MaxIterations: 10, TerminalTaskID: "refine.evaluate",
+			TerminalIsMapped: true,
+		},
+	}
+	first, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := previous.read(first)
+	require.NoError(t, err)
+
+	type callerKey struct{}
+	second := context.WithValue(context.Background(), callerKey{}, "second")
+	value, err := previous.read(second)
+	require.NoError(t, err)
+	seq, ok := value.(*xcomSequence)
+	require.True(t, ok, "got %T", value)
+	assert.Equal(t, second, seq.ctx)
+}
+
 func TestLoopFailsOutsideALoop(t *testing.T) {
 	var loopErr error
 	runLoopBody(t, nil, func(actx contexttest.Context) error {

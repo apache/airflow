@@ -270,7 +270,7 @@ func (d *DagRef) addGroup(
 		))
 	}
 	d.checkGroupLocked(method, parent)
-	if loop := parent.closedLoop(); loop != nil {
+	if loop := parent.enclosingLoop(); loop != nil {
 		panic(closedLoopMessage(method, d.dagID, loop))
 	}
 	fullID := parent.childID(groupID)

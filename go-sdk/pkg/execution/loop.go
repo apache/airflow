@@ -48,7 +48,9 @@ func newLoopRun(
 	}
 }
 
-// previousResult reads the terminal result of the iteration before the caller's, once.
+// previousResult reads the terminal result of the iteration before the caller's. A plain value is
+// read once. A mapped terminal task's result is a sequence, built for each caller so that its
+// reads use that caller's context.
 type previousResult struct {
 	client       *CoordinatorClient
 	dagID, runID string
@@ -64,11 +66,6 @@ func (p *previousResult) read(ctx context.Context) (any, error) {
 	if p.loop.Index <= 1 {
 		return nil, nil
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.loaded {
-		return p.value, nil
-	}
 	ref := xcomSequenceRef{
 		dagID:             p.dagID,
 		runID:             p.runID,
@@ -77,14 +74,18 @@ func (p *previousResult) read(ctx context.Context) (any, error) {
 		previousIteration: true,
 	}
 	if p.loop.TerminalIsMapped {
-		p.value = newXComSequence(ctx, p.client, ref)
-	} else {
-		value, err := p.client.getPreviousIterationXCom(ctx, ref)
-		if err != nil {
-			return nil, err
-		}
-		p.value = value
+		return newXComSequence(ctx, p.client, ref), nil
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.loaded {
+		return p.value, nil
+	}
+	value, err := p.client.getPreviousIterationXCom(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	p.value = value
 	p.loaded = true
 	return p.value, nil
 }
