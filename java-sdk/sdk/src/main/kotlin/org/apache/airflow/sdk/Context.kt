@@ -196,6 +196,22 @@ data class Context(
   /** Registration of the executing task; resolves wired data inputs. */
   internal var taskDef: TaskDef? = null
 
+  // Set by the runtime for a task that runs in a task loop. A failed read is not kept, so a second call asks again.
+  internal var loopReader: Lazy<Loop<Any?>>? = null
+
+  /**
+   * The iteration of a task loop that this task runs in, for a task in a loop's
+   * body or its gate.
+   *
+   * From the second iteration on, the first call reads the previous iteration's
+   * result, and a gate's first call also reads this iteration's result, so it can
+   * fail as a read of an XCom can. Later calls return the same values without a
+   * request.
+   *
+   * @throws IllegalStateException if the task does not run in a task loop.
+   */
+  fun loop(): Loop<Any?> = loopReader?.value ?: throw IllegalStateException("Task '${ti.taskId}' does not run in a task loop")
+
   // Only from() sets this field. A context made in any other way, including with copy(), keeps it null.
   private var cancellation: Cancellation? = null
 

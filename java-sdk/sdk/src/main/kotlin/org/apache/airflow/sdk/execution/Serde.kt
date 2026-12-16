@@ -27,6 +27,7 @@ import org.apache.airflow.sdk.Endpoint
 import org.apache.airflow.sdk.GroupEdges
 import org.apache.airflow.sdk.GroupExpansion
 import org.apache.airflow.sdk.LiteralArg
+import org.apache.airflow.sdk.LoopRef
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
@@ -138,7 +139,8 @@ private fun serializeTask(
   if (trigger != null) {
     writeTriggerDagRun(data, trigger)
   } else {
-    data["task_type"] = JAVA_TASK_TYPE
+    // Core finds a loop's gate by this task type, whatever language runs it (ADR-0017 decision 2).
+    data["task_type"] = if (def.loopGate != null) LOOP_GATE_TASK_TYPE else JAVA_TASK_TYPE
     data["_task_module"] = JAVA_TASK_MODULE
     data["language"] = JAVA_LANGUAGE
     // Python's operator serializer always emits template_fields (its list
@@ -182,6 +184,7 @@ private fun serializeTask(
 private const val JAVA_TASK_TYPE = "JavaOperator"
 private const val JAVA_TASK_MODULE = "airflow.sdk.coordinators.java"
 private const val JAVA_LANGUAGE = "java"
+private const val LOOP_GATE_TASK_TYPE = "LoopGateOperator"
 
 /** What Python's serializer writes for a `TriggerDagRunOperator`. */
 private const val TRIGGER_TASK_TYPE = "TriggerDagRunOperator"
@@ -497,7 +500,7 @@ private fun taskGroupObject(
   children: List<TaskGroupRef>,
   expansion: GroupExpansion,
 ): Map<String, Any?> =
-  mapOf(
+  linkedMapOf(
     // The local segment: Python's TaskGroup stores the ID it was given, and
     // rebuilds the full one from where the group sits in the tree.
     "_group_id" to group?.id?.substringAfterLast('.'),
@@ -515,7 +518,18 @@ private fun taskGroupObject(
     "downstream_group_ids" to group.edges(expansion).downstreamGroupIds.sorted(),
     "upstream_task_ids" to group.edges(expansion).upstreamTaskIds.sorted(),
     "downstream_task_ids" to group.edges(expansion).downstreamTaskIds.sorted(),
+  ).also { data -> if (group is LoopRef) data["loop"] = serializeLoop(group) }
+
+/** The four fields that make a group a loop, as Python's `serialize_task_group` writes them. */
+private fun serializeLoop(loop: LoopRef): Map<String, Any?> {
+  val terminal = checkNotNull(loop.terminal) { "Loop '${loop.id}' is serialized before its Dag is registered" }
+  return mapOf(
+    "max_iterations" to loop.maxIterations,
+    "has_until" to loop.hasUntil,
+    "terminal_task_id" to terminal.id,
+    "gate_task_id" to loop.gate!!.id,
   )
+}
 
 /** The edges this group records for itself; the root group records none. */
 private fun TaskGroupRef?.edges(expansion: GroupExpansion): GroupEdges = this?.let { expansion.edgesOf(it.id) } ?: GroupEdges()

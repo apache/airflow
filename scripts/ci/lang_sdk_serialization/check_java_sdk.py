@@ -54,7 +54,7 @@ if __name__ == "__main__":
         "--sdk",
         "java",
         "--supports",
-        "all,-group_options,-loops",
+        "all,-group_options",
         "--",
         *serializer,
     ]

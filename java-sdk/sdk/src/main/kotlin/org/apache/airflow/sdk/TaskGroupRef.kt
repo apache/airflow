@@ -53,7 +53,7 @@ import org.apache.airflow.sdk.internal.deriveTaskId
  *
  * @property id Group ID, including any enclosing group's prefix.
  */
-class TaskGroupRef internal constructor(
+open class TaskGroupRef internal constructor(
   internal val dag: DagDef,
   val id: String,
   internal val parent: TaskGroupRef? = null,
@@ -177,6 +177,21 @@ class TaskGroupRef internal constructor(
    *    if a task already has the ID of a join node of the nested group.
    */
   fun taskGroup(id: String): TaskGroupRef = dag.addGroup(this, id)
+
+  /**
+   * Nests a task loop inside this group, as [DagDef.loop] does for the Dag.
+   *
+   * @param id Group ID of the loop within this group.
+   * @param maxIterations The most iterations the loop runs. At least 1.
+   * @return The loop, to add its tasks and its gate to.
+   * @throws IllegalArgumentException for the reasons [taskGroup] lists, if
+   *    [maxIterations] is less than 1, or if this group is a loop or is inside
+   *    one, since loops do not nest.
+   */
+  fun loop(
+    id: String,
+    maxIterations: Int,
+  ): LoopRef = dag.addGroup(this, id, maxIterations) as LoopRef
 
   /** Every task in this group, including those in nested groups. */
   override fun nodes(): List<TaskDef> = taskIds.map { dag.tasks.getValue(it) } + children.flatMap { it.nodes() }

@@ -40,12 +40,15 @@ import org.apache.airflow.sdk.Context
 import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.Deps
 import org.apache.airflow.sdk.Label
+import org.apache.airflow.sdk.LoopDecision
+import org.apache.airflow.sdk.LoopRef
 import org.apache.airflow.sdk.SwitchRef
 import org.apache.airflow.sdk.SwitchTask
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
 import org.apache.airflow.sdk.TriggerDagRun
+import org.apache.airflow.sdk.UntilTask
 import org.apache.airflow.sdk.execution.serializeDag
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.FieldType
@@ -164,6 +167,13 @@ class ConformanceCondition : ConditionTask {
 }
 
 // Never run, only serialized, so any task class will do.
+class ConformanceUntil : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ) = LoopDecision(true)
+}
+
 class ConformanceSwitch : SwitchTask {
   override fun choose(
     context: Context,
@@ -188,12 +198,22 @@ private fun buildDag(case: JsonNode): DagDef {
   case.path("spec").fields().forEach { (key, value) -> dag.config(key, toValue(SchemaFields.DAG, key, value)) }
 
   // A group ID is fully qualified, so its parent is whatever comes before the last dot.
+  // A loop is a group with a bound, so the group of each entry of `loops` is made as a loop.
+  val loops = case.path("loops").associateBy { it.path("group").asText() }
   val groups = linkedMapOf<String, TaskGroupRef>()
   case.path("groups").forEach { node ->
     val groupId = node.asText()
     val parentId = groupId.substringBeforeLast('.', "")
     val localId = groupId.substringAfterLast('.')
-    groups[groupId] = if (parentId.isEmpty()) dag.taskGroup(localId) else groups.getValue(parentId).taskGroup(localId)
+    val parent = groups[parentId]
+    val maxIterations = loops[groupId]?.path("max_iterations")?.asInt()
+    groups[groupId] =
+      when {
+        maxIterations == null && parent == null -> dag.taskGroup(localId)
+        maxIterations == null -> parent!!.taskGroup(localId)
+        parent == null -> dag.loop(localId, maxIterations)
+        else -> parent.loop(localId, maxIterations)
+      }
   }
 
   val tasks = linkedMapOf<String, TaskRef<*>>()
@@ -238,6 +258,13 @@ private fun buildDag(case: JsonNode): DagDef {
     inputs.filterIsInstance<TaskRef<*>>().forEach { ref.after(it) }
     ref.def.inputs += inputs
     ref.def.inputNames += inputs.indices.map { "arg$it" }
+    // A task outside a loop reads every iteration of a task in it, as an XComSequence parameter would.
+    val loopOf = { id: String -> loops.keys.firstOrNull { id == it || id.startsWith("$it.") } }
+    inputs.forEachIndexed { i, input ->
+      val upstream = (input as? TaskRef<*>)?.def?.id ?: return@forEachIndexed
+      val producer = loopOf(upstream.substringBeforeLast('.', ""))
+      if (producer != null && producer != loopOf(groupId)) ref.def.sequenceInputNames += "arg$i"
+    }
     tasks[ref.def.id] = ref
   }
 
@@ -249,6 +276,12 @@ private fun buildDag(case: JsonNode): DagDef {
         branch.path("else").takeIf { !it.isMissingNode }?.let { decider.Else(tasks.getValue(it.asText())) }
       }
       else -> throw IllegalStateException("Unknown decider: $decider")
+    }
+  }
+
+  loops.forEach { (groupId, loop) ->
+    loop.path("until").takeIf { !it.isMissingNode }?.let {
+      (groups.getValue(groupId) as LoopRef).until(it.asText(), ConformanceUntil::class.java)
     }
   }
 

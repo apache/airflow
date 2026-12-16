@@ -300,10 +300,33 @@ class DagDef(
    */
   fun taskGroup(id: String): TaskGroupRef = addGroup(null, id)
 
+  /**
+   * Creates a task loop: a task group whose tasks run again and again, up to
+   * [maxIterations] times, until its gate says stop. See [LoopRef].
+   *
+   * @param id Group ID of the loop. Must contain only ASCII letters, digits,
+   *    underscores, or dashes.
+   * @param maxIterations The most iterations the loop runs. At least 1.
+   * @return The loop, to add its tasks and its gate to.
+   * @throws IllegalArgumentException for the reasons [taskGroup] lists, or if
+   *    [maxIterations] is less than 1.
+   */
+  fun loop(
+    id: String,
+    maxIterations: Int,
+  ): LoopRef = addGroup(null, id, maxIterations) as LoopRef
+
   internal fun addGroup(
     parent: TaskGroupRef?,
     localId: String,
+    maxIterations: Int? = null,
   ): TaskGroupRef {
+    if (maxIterations != null) {
+      require(maxIterations >= 1) { "Loop '$localId' of Dag '$id' got maxIterations $maxIterations; a loop runs at least once" }
+      parent.enclosingLoop()?.let { outer ->
+        throw IllegalArgumentException("Loop '$localId' of Dag '$id' is inside loop '${outer.id}', and loops do not nest")
+      }
+    }
     require(GROUP_ID.matches(localId)) {
       "Task group ID '$localId' must contain only ASCII letters, digits, underscores, or dashes"
     }
@@ -323,7 +346,8 @@ class DagDef(
         "Dag '$id' already has a task with ID: $taken, which is the ID of a join node of task group '$groupId'",
       )
     }
-    return TaskGroupRef(this, groupId, parent).also {
+    val group = if (maxIterations == null) TaskGroupRef(this, groupId, parent) else LoopRef(this, groupId, parent, maxIterations)
+    return group.also {
       groups[groupId] = it
       parent?.children?.add(it)
     }
@@ -537,6 +561,18 @@ class TaskDef(
 
   /** What this task decides to run, for a condition or a switch; null otherwise. */
   internal var decider: DeciderDef? = null
+
+  /** The loop whose gate this task is, or `null` for any other task. */
+  internal var loopGate: LoopRef? = null
+
+  /** The [inputNames] whose parameters are [XComSequence]s, which read every iteration of a loop task. */
+  internal val sequenceInputNames = mutableSetOf<String>()
+
+  /** What the task method returns, when wiring recorded it. */
+  internal var resultClass: Class<*>? = null
+
+  /** The `T` of the task method's `Loop<T>` parameter, when wiring recorded one. */
+  internal var loopValueClass: Class<*>? = null
 
   /** The Dag run this task starts, for a task declared from a [TriggerDagRun]; null otherwise. */
   internal var trigger: TriggerDagRun? = null

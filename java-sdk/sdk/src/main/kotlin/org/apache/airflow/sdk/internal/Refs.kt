@@ -21,6 +21,7 @@ package org.apache.airflow.sdk.internal
 
 import org.apache.airflow.sdk.Arg
 import org.apache.airflow.sdk.DagDef
+import org.apache.airflow.sdk.LoopRef
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
@@ -63,9 +64,19 @@ object Refs {
     taskIds: List<String>,
     groupIds: List<String>,
     depends: Runnable,
+  ): DagDef = record(dag, taskIds, groupIds, emptyMap(), depends)
+
+  /** [record] for a Dag whose groups include loops: [loops] maps a loop's group ID to its bound. */
+  @JvmStatic
+  fun record(
+    dag: DagDef,
+    taskIds: List<String>,
+    groupIds: List<String>,
+    loops: Map<String, Int>,
+    depends: Runnable,
   ): DagDef {
     check(recording.get() == null) { "Dag wiring is already being recorded on this thread" }
-    groupIds.forEach { createGroup(dag, it) }
+    groupIds.forEach { createGroup(dag, it, loops[it]) }
     recording.set(Recording(dag))
     try {
       depends.run()
@@ -164,18 +175,72 @@ object Refs {
   }
 
   /**
-   * Creates the group with full ID [id] in [dag]. Its enclosing group already
-   * exists, because [record] takes parents before the groups nested in them.
+   * Wires the gate of the loop [groupId], as [call] wires a task. An
+   * `@Airflow.Until` method's wiring-view method calls it.
+   */
+  @JvmStatic
+  @Suppress("SpreadOperator")
+  fun <T> gate(
+    groupId: String,
+    def: TaskDef,
+    names: List<String>,
+    vararg args: Arg<*>?,
+  ): TaskRef<T> {
+    val ref = call<T>(groupId, def, names, *args)
+    val loop =
+      recording
+        .get()!!
+        .dag.groups
+        .getValue(groupId) as LoopRef
+    if (loop.gate !== def) {
+      loop.markGate(def)
+      loop.hasUntil = true
+    }
+    return ref
+  }
+
+  /**
+   * Records what the task method of [def], a task in a loop, returns, and the `T`
+   * of its `Loop<T>` parameter or null for none, so registration can check that
+   * `T` takes what the loop's terminal task returns. Returns [def].
+   */
+  @JvmStatic
+  fun loopTypes(
+    def: TaskDef,
+    returns: Class<*>,
+    loopValue: Class<*>?,
+  ): TaskDef {
+    def.resultClass = returns
+    def.loopValueClass = loopValue
+    return def
+  }
+
+  /** Marks the parameters [names] of [def] as [org.apache.airflow.sdk.XComSequence]s, and returns [def]. */
+  @JvmStatic
+  fun readsSequences(
+    def: TaskDef,
+    names: List<String>,
+  ): TaskDef {
+    def.sequenceInputNames += names
+    return def
+  }
+
+  /**
+   * Creates the group with full ID [id] in [dag], as a loop of [maxIterations]
+   * when that is set. Its enclosing group already exists, because [record]
+   * takes parents before the groups nested in them.
    */
   private fun createGroup(
     dag: DagDef,
     id: String,
+    maxIterations: Int?,
   ) {
     val parentId = id.substringBeforeLast('.', "")
-    if (parentId.isEmpty()) {
-      dag.taskGroup(id)
+    val parent = dag.groups[parentId]
+    if (parent == null) {
+      dag.addGroup(null, id, maxIterations)
     } else {
-      dag.groups.getValue(parentId).taskGroup(id.substringAfterLast('.'))
+      dag.addGroup(parent, id.substringAfterLast('.'), maxIterations)
     }
   }
 }

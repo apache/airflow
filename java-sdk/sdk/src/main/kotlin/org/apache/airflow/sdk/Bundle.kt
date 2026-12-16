@@ -77,7 +77,12 @@ class Bundle(
       "Dag '${dag.id}' already has registered task handlers; a Dag declared in Java owns its " +
         "own tasks, so one Dag ID cannot have both"
     }
+    settleLoops(dag)
     for ((taskId, def) in dag.tasks) {
+      require(UntilTask::class.java.isAssignableFrom(def.definition) == (def.loopGate != null)) {
+        "Task '${def.id}' runs '${def.definition.name}', which decides whether a task loop goes on, but it is not a " +
+          "loop's gate; declare it with LoopRef.until(...), in Dag '${dag.id}'"
+      }
       for (upstream in def.upstreams) {
         require(dag.tasks[upstream.id] === upstream) {
           "Task '$taskId' in Dag '${dag.id}' depends on task '${upstream.id}' " +

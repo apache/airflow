@@ -23,6 +23,7 @@ import org.apache.airflow.sdk.execution.ArgBinding
 import org.apache.airflow.sdk.execution.Client
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.decodeArgBindings
+import org.apache.airflow.sdk.internal.ArgValues
 import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
@@ -183,6 +184,45 @@ class Client internal constructor(
         mapIndex = mapIndex,
         includePriorDates = includePriorDates,
       ).value
+
+  /**
+   * Reads the return value of task [taskId] in the current Dag run, decoded into
+   * [type] as a task argument is.
+   *
+   * @param type The class to decode the value into.
+   * @param taskId Task that pushed the value.
+   * @return The value, or `null` if none was pushed.
+   * @throws ApiError if the API call fails.
+   */
+  fun <T> getXCom(
+    type: Class<T>,
+    taskId: String,
+  ): T? {
+    @Suppress("UNCHECKED_CAST")
+    return ArgValues.decode(getXCom(taskId = taskId), type) as T?
+  }
+
+  /**
+   * Every return value of task [taskId] in the current Dag run, each decoded into
+   * [elementType] when it is read: every iteration of a task in a loop's body,
+   * read from outside the loop. Nothing is fetched until the sequence is read.
+   *
+   * @param elementType The class to decode each value into.
+   * @param taskId Task that pushed the values.
+   */
+  fun <E> getXComSequence(
+    elementType: Class<E>,
+    taskId: String,
+  ): XComSequence<E> =
+    LazyXComSequence(
+      impl,
+      details.ti.dagId,
+      details.ti.runId,
+      taskId,
+      XCOM_RETURN_KEY,
+      previousIteration = false,
+      elementType = elementType,
+    )
 
   /**
    * Pushes an XCom value for downstream tasks to read.

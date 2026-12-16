@@ -803,6 +803,61 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  annotation class TaskGroup(
             |    val id: String = "",
             |  )
+            |
+            |  /**
+            |   * Marks a nested class as a task loop: a [TaskGroup] whose tasks run
+            |   * again and again, up to [maxIterations] times, until its [Until]
+            |   * method says stop:
+            |   *
+            |   * ```java
+            |   * @Airflow.Loop(id = "refine", maxIterations = 10)
+            |   * static class Refine {
+            |   *   @Airflow.Task(id = "improve")
+            |   *   public double improve(Loop<Metrics> loop) { ... }
+            |   *
+            |   *   @Airflow.Task(id = "evaluate")
+            |   *   public Metrics evaluate(double estimate) { ... }
+            |   *
+            |   *   @Airflow.Until(id = "accurate_enough")
+            |   *   public LoopDecision accurateEnough(Metrics result) { ... }
+            |   * }
+            |   * ```
+            |   *
+            |   * The loop's body ends in exactly one task, its terminal task, which
+            |   * the SDK orders before the gate. A loop with no [Until] method runs
+            |   * [maxIterations] times. A task method in the loop declares a
+            |   * `Loop<T>` parameter, where `T` is the type the terminal task returns,
+            |   * to read its iteration and the previous iteration's result. A task
+            |   * outside the loop reads every iteration of a body task through an
+            |   * `XComSequence<E>` parameter.
+            |   *
+            |   * @param id Group ID within its enclosing group. Empty derives it from
+            |   *    the annotated class's name.
+            |   * @param maxIterations The most iterations the loop runs. At least 1.
+            |   */
+            |  @Target(AnnotationTarget.CLASS)
+            |  @MustBeDocumented
+            |  annotation class Loop(
+            |    val id: String = "",
+            |    val maxIterations: Int,
+            |  )
+            |
+            |  /**
+            |   * Marks the gate of a [Loop]: the method that runs after each
+            |   * iteration and decides whether another follows. It returns a
+            |   * `LoopDecision`, or a `boolean` for a decision with no reason, and
+            |   * takes the loop's terminal result as a data parameter, bound in
+            |   * `depends()` like any other task's.
+            |   *
+            |   * Configuration attributes are [Task]'s, and apply to the gate task.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Until(
+            |    /** Task ID. Empty derives it from the annotated function's name. */
+            |    val id: String = "",
+            |${attrLines(taskFields)}
+            |  )
             |}
             |
             """.trimMargin(),
