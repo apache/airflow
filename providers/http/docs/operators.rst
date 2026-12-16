@@ -123,7 +123,8 @@ fail or skip the sensor. For a task inside a loop (Airflow 3.4+), only its lates
 Requests to the remote Airflow time out after 60 seconds, or after ``timeout`` from the connection extra
 (seconds, or a ``[connect, read]`` pair). Connection errors, read timeouts, 429 and 5xx answers are retried
 three times with a growing pause before the try fails, with the status and ``Retry-After`` of the last answer
-on the error for an ``HttpStatusRetryPolicy``; other errors (for example 403 when the user cannot read the
+on the error for an ``HttpStatusRetryPolicy``. These pauses do not follow ``Retry-After``, so a server asking for
+a long wait cannot hold the worker slot inside one request; other errors (for example 403 when the user cannot read the
 DAG) fail the task without retries.
 
 Set ``check_existence=True`` if the DAG id may be mistyped: otherwise a DAG that does not exist in the remote

@@ -26,6 +26,7 @@ from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from urllib3.response import HTTPResponse
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import (
@@ -817,6 +818,20 @@ class TestRemoteExternalTaskSensorErrors:
         # None retries every method: the v1 list endpoints are POSTs, which urllib3 skips by default.
         assert retry.allowed_methods is None
         assert retry.raise_on_status is False
+        # Retry-After is left to the error raised after the retries: honouring it here would sleep inside
+        # the request, holding the worker slot even in reschedule mode.
+        assert retry.respect_retry_after_header is False
+
+    def test_retries_do_not_sleep_for_retry_after(self):
+        sensor = make_sensor()
+        retry = sensor._get_remote_api_hook("GET").adapter.max_retries
+        response = HTTPResponse(status=503, headers={"Retry-After": "3600"})
+
+        with mock.patch("urllib3.util.retry.time.sleep", autospec=True) as sleep:
+            retry.sleep(response)
+
+        # Only the adapter's own backoff applies, which is 0 before the first retry.
+        sleep.assert_not_called()
 
     def test_requests_have_a_default_timeout(self, requests_mock):
         requests_mock.get(DAG_RUNS_V1, **total(1))

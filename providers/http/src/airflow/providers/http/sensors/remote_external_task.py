@@ -77,7 +77,9 @@ def _retrying_adapter() -> HTTPAdapter:
 
     A sensor polls across a network for hours, so one blip should not fail the try. ``allowed_methods=None``
     retries every method: the list endpoints of the v1 API are POSTs, which urllib3 does not retry by
-    default, and all requests of this sensor are reads. ``Retry`` honours ``Retry-After`` on 429 and 503.
+    default, and all requests of this sensor are reads. ``Retry-After`` is not honoured here: a server
+    asking for an hour would hold the worker slot inside one request for each retry, even in reschedule
+    mode. It is kept on the error raised after the retries instead, for an ``HttpStatusRetryPolicy``.
     """
     return HTTPAdapter(
         max_retries=Retry(
@@ -86,6 +88,7 @@ def _retrying_adapter() -> HTTPAdapter:
             status_forcelist=(429, 500, 502, 503, 504),
             allowed_methods=None,
             raise_on_status=False,
+            respect_retry_after_header=False,
         )
     )
 
