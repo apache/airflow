@@ -203,12 +203,19 @@ def validate_extracted_output(extracted: ExtractedOutput, spec: OutputSpec) -> V
         )
 
     try:
-        value = json.loads(extracted.text or "") if extracted.kind == "json_text" else extracted.value
-        if spec.wrapped:
-            if not isinstance(value, dict) or "response" not in value:
-                raise ValueError("expected an object with a 'response' key")
-            value = value["response"]
-        validated = spec.type_adapter.validate_python(value)
+        if extracted.kind == "json_text" and not spec.wrapped:
+            validated = spec.type_adapter.validate_json(extracted.text or "")
+        else:
+            value = json.loads(extracted.text or "") if extracted.kind == "json_text" else extracted.value
+            if spec.wrapped:
+                if not isinstance(value, dict) or "response" not in value:
+                    raise ValueError("expected an object with a 'response' key")
+                value = value["response"]
+            if extracted.kind == "json_text":
+                # Preserve JSON validation semantics after removing the provider wrapper.
+                validated = spec.type_adapter.validate_json(json.dumps(value))
+            else:
+                validated = spec.type_adapter.validate_python(value)
     except (ValidationError, json.JSONDecodeError, ValueError, TypeError) as e:
         raw_text = extracted.text if extracted.kind == "json_text" else _dump_raw_value(extracted.value)
         return ValidationOutcome(ok=False, raw_text=raw_text, error_message=_truncate_error(str(e)))
