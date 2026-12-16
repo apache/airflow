@@ -37,6 +37,7 @@ import { useGridRuns } from "src/queries/useGridRuns.ts";
 import { useGridStructure } from "src/queries/useGridStructure.ts";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 
+import { canCompare, type RunComparison } from "../Gantt/comparison";
 import { Bar } from "./Bar";
 import { DurationAxis } from "./DurationAxis";
 import { DurationTick } from "./DurationTick";
@@ -63,6 +64,7 @@ import { estimateTaskNameColumnWidthPx, findUnexpandedMappedTaskIds, flattenNode
 dayjs.extend(dayjsDuration);
 
 type Props = {
+  readonly comparison?: RunComparison | undefined;
   readonly dagRunState?: DagRunState | undefined;
   readonly limit: number;
   readonly offset: number;
@@ -85,6 +87,7 @@ const ScrollbarSpacer = ({ width }: { readonly width: string }) => (
 );
 
 export const Grid = ({
+  comparison,
   dagRunState,
   limit,
   offset,
@@ -317,9 +320,15 @@ export const Grid = ({
               {!showGantt && <ScrollbarSpacer width={scrollbarSpacerWidth} />}
               {runsWithVersionFlags?.map((dagRun) => (
                 <Bar
+                  isComparison={comparison?.runId === dagRun.run_id}
                   key={dagRun.run_id}
                   max={max}
                   onClick={handleColumnClick}
+                  onCompare={
+                    selectedRunId && comparison && canCompare(dagRun, selectedRunId)
+                      ? () => comparison.onChange(dagRun.run_id)
+                      : undefined
+                  }
                   run={dagRun}
                   showVersionIndicatorMode={showVersionIndicatorMode}
                 />
@@ -368,6 +377,7 @@ export const Grid = ({
           {!showGantt && <ScrollbarSpacer width={scrollbarSpacerWidth} />}
           {gridRuns?.map((dagRun: GridRunsResponse) => (
             <TaskInstancesColumn
+              isComparison={comparison?.runId === dagRun.run_id}
               key={dagRun.run_id}
               mappedCells={mappedCells}
               nodes={rows}

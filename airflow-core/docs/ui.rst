@@ -199,6 +199,23 @@ or click to drill down into logs and metadata.
         .. image:: img/ui-light/dag_overview_grid.png
            :alt: Grid View showing Dag run status matrix with varied task states (Light Mode)
 
+Compare two Dag runs in Gantt
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Open a Dag run in Gantt and choose another completed run from **Compare with another run**.
+You can also hold **Shift** and click a run bar above the Grid in Gantt. The highlighted column
+identifies the comparison run. Shift-clicking task cells still selects a range.
+
+The thin bar below a task or task group shows its elapsed time in the comparison run.
+By default the two bars start together. Clear **Align task starts** to see how far into
+each run the task started. For example, two equally long bars that start ten minutes
+apart indicate that the task started later but took the same time to finish.
+
+The comparison uses the interval from the first start to the last finish reported by Grid.
+Hover over the thin bar to see both durations and the difference (selected minus comparison).
+It skips incomplete intervals, mapped tasks and loop iterations. Clear the run picker to
+return to a single run.
+
 .. _ui-graph-view:
 
 Graph View

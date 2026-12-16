@@ -89,6 +89,13 @@
   "extraLinks": "Extra Links",
   "failingWatcherTriggers_one": "{{count, number}} failing watcher trigger",
   "failingWatcherTriggers_other": "{{count, number}} failing watcher triggers",
+  "gantt": {
+    "align": "Align task starts",
+    "compare": "Compare with another run",
+    "durations": "Selected run {{selected}} · Comparison run {{reference}} · Δ {{difference}}",
+    "noMatches": "No matching completed tasks",
+    "shortcut": "Shift-click a run bar in Grid to compare"
+  },
   "grid": {
     "buttons": {
       "newerRuns": "Newer runs",

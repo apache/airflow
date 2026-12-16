@@ -26,3 +26,10 @@
 [data-task-id].grid-hover-row:not([data-selected="true"]) {
   background-color: var(--chakra-colors-brand-muted);
 }
+
+[data-run-id][data-comparison="true"] {
+  background-color: var(--chakra-colors-brand-muted);
+  box-shadow:
+    inset 2px 0 var(--chakra-colors-brand-solid),
+    inset -2px 0 var(--chakra-colors-brand-solid);
+}

@@ -19,9 +19,9 @@
 import type { PropsWithChildren } from "react";
 
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as OpenapiQueries from "openapi/queries";
 
@@ -227,4 +227,37 @@ describe("Gantt mapped tasks", () => {
       expect.anything(),
     );
   });
+});
+
+it("requests a later comparison run with the selected run and allows aligning by Dag start", () => {
+  const [first] = mockUseGridRuns().data;
+
+  assert.isDefined(first);
+  const second = {
+    ...first,
+    end_date: "2024-03-15T10:10:00Z",
+    run_id: "run_2",
+    start_date: "2024-03-15T10:00:00Z",
+  };
+
+  mockUseGridRuns.mockReturnValue({ data: [second, first], isLoading: false });
+  try {
+    const { getByRole } = render(
+      <Gantt comparison={{ onChange: vi.fn(), runId: "run_2" }} limit={10} offset={0} />,
+      {
+        wrapper: createWrapper(["/dags/test_dag/runs/run_1"]),
+      },
+    );
+
+    expect(mockUseGridTiSummariesStream).toHaveBeenLastCalledWith(
+      expect.objectContaining({ runIds: ["run_1", "run_2"] }),
+    );
+    const checkbox = getByRole("checkbox");
+
+    expect(checkbox).toBeChecked();
+    fireEvent.click(checkbox);
+    expect(checkbox).not.toBeChecked();
+  } finally {
+    mockUseGridRuns.mockReturnValue({ data: [first], isLoading: false });
+  }
 });

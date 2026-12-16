@@ -37,6 +37,7 @@ import { getMappedCellKey } from "./useMappedRows";
 import { isMapRowListedFor, type GridTask } from "./utils";
 
 type Props = {
+  readonly isComparison?: boolean;
   /** Task instances of the listed map index rows, by `getMappedCellKey`. */
   readonly mappedCells?: Map<string, TaskInstanceResponse>;
   readonly nodes: Array<GridTask>;
@@ -61,6 +62,7 @@ const taskInstanceCellBorderProps = (hideRowBorders: boolean, rowIndex: number):
       };
 
 export const TaskInstancesColumn = ({
+  isComparison,
   mappedCells,
   nodes,
   onCellClick,
@@ -95,6 +97,7 @@ export const TaskInstancesColumn = ({
   return (
     <Box
       bg={isSelected ? "brand.emphasized" : undefined}
+      data-comparison={isComparison}
       data-run-id={run.run_id}
       data-selected={isSelected}
       position="relative"

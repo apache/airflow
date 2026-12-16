@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import type { RefObject } from "react";
 
 import { Box, Flex } from "@chakra-ui/react";
@@ -43,7 +43,9 @@ import { useGridStructure } from "src/queries/useGridStructure";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
+import { CompareRuns } from "./CompareRuns";
 import { GanttTimeline } from "./GanttTimeline";
+import { canCompare, comparisonSpans, type RunComparison } from "./comparison";
 import {
   buildGanttRowSegments,
   computeGanttTimeRangeMs,
@@ -54,6 +56,7 @@ import {
 const GANTT_STANDALONE_VIRTUALIZER_PADDING_START_PX = GANTT_TOP_PADDING_PX + GANTT_AXIS_HEIGHT_PX;
 
 type Props = {
+  readonly comparison?: RunComparison | undefined;
   readonly dagRunState?: DagRunState | undefined;
   readonly limit: number;
   readonly offset?: number;
@@ -66,6 +69,7 @@ type Props = {
 };
 
 export const Gantt = ({
+  comparison,
   dagRunState,
   limit,
   offset,
@@ -122,16 +126,20 @@ export const Gantt = ({
     triggeringUser,
   });
   const selectedRun = gridRuns?.find((run) => run.run_id === runId);
+  const [aligned, setAligned] = useState(true);
+  const candidates = gridRuns?.filter((run) => canCompare(run, runId)) ?? [];
+  const reference = candidates.find((run) => run.run_id === comparison?.runId);
+  const requested = selectedRun ? [selectedRun, ...(reference ? [reference] : [])] : [];
   const refetchInterval = useAutoRefresh({ dagId });
 
   const { summariesByRunId } = useGridTiSummariesStream({
     dagId,
     endDateGte,
     endDateLte,
-    runIds: runId && selectedRun ? [runId] : [],
+    runIds: requested.map((run) => run.run_id),
     startDateGte,
     startDateLte,
-    states: selectedRun ? [selectedRun.state] : [],
+    states: requested.map((run) => run.state),
   });
   const gridTiSummaries = summariesByRunId.get(runId);
   const summariesLoading = Boolean(runId && selectedRun && !summariesByRunId.has(runId));
@@ -194,8 +202,20 @@ export const Gantt = ({
   const allDataItems = [...ganttDataItems, ...mappedDataItems];
   const rowSegments = buildGanttRowSegments(rows, allDataItems);
 
+  const referenceSummaries = reference ? summariesByRunId.get(reference.run_id) : undefined;
+  const spans =
+    !isLoading && referenceSummaries && reference?.start_date && selectedRun?.start_date
+      ? comparisonSpans({
+          nodes: rows,
+          reference: referenceSummaries.task_instances,
+          runOffset: aligned
+            ? undefined
+            : Date.parse(selectedRun.start_date) - Date.parse(reference.start_date),
+          selected: gridSummaries,
+        })
+      : undefined;
   const { maxMs, minMs } = computeGanttTimeRangeMs({
-    ganttItems: allDataItems,
+    ganttItems: spans ? [...allDataItems, ...spans.values()] : allDataItems,
     selectedRun,
     selectedTimezone,
   });
@@ -211,9 +231,21 @@ export const Gantt = ({
   const timeline =
     Boolean(selectedRun) && dagId ? (
       <GanttTimeline
+        comparisonSpans={spans}
         dagId={dagId}
         flatNodes={rows}
         gridSummaries={gridSummaries}
+        header={
+          comparison && candidates.length > 0 ? (
+            <CompareRuns
+              aligned={aligned}
+              comparison={{ ...comparison, runId: reference?.run_id }}
+              empty={spans?.size === 0}
+              onAlign={setAligned}
+              runs={candidates}
+            />
+          ) : undefined
+        }
         maxMs={maxMs}
         minMs={minMs}
         onSegmentClick={() => setMode(NavigationModes.TI)}

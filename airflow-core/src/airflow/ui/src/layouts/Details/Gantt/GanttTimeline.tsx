@@ -16,12 +16,13 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 
-import { Badge, Box, Flex, Text } from "@chakra-ui/react";
+import { Badge, Box, Flex, Text, VisuallyHidden } from "@chakra-ui/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import dayjs from "dayjs";
+import { useTranslation } from "react-i18next";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 
 import type { LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
@@ -43,6 +44,7 @@ import { useColorMode } from "src/context/colorMode";
 import { useGroupMembers } from "src/queries/useIsLoopGroup";
 import { useDurationFormat } from "src/utils";
 
+import type { ComparisonSpan } from "./comparison";
 import {
   type GanttDataItem,
   GANTT_TIME_AXIS_TICK_COUNT,
@@ -71,9 +73,11 @@ const MIN_TICK_SPACING_PX = 110;
 const GANTT_AXIS_TICK_HEIGHT_PX = 6;
 
 type Props = {
+  readonly comparisonSpans?: ReadonlyMap<string, ComparisonSpan> | undefined;
   readonly dagId: string;
   readonly flatNodes: Array<GridTask>;
   readonly gridSummaries: Array<LightGridTaskInstanceSummary>;
+  readonly header?: ReactNode;
   readonly maxMs: number;
   readonly minMs: number;
   readonly onSegmentClick?: () => void;
@@ -112,9 +116,11 @@ const toTooltipSummary = (
 };
 
 export const GanttTimeline = ({
+  comparisonSpans,
   dagId,
   flatNodes,
   gridSummaries,
+  header,
   maxMs,
   minMs,
   onSegmentClick,
@@ -123,7 +129,8 @@ export const GanttTimeline = ({
   scrollContainerRef,
   virtualizerScrollPaddingStart,
 }: Props) => {
-  const { locale } = useDurationFormat();
+  const { locale, renderDuration } = useDurationFormat();
+  const { t: translate } = useTranslation("dag");
   const location = useLocation();
   const { groupId: selectedGroupId, mapIndex: selectedMapIndex, taskId: selectedTaskId } = useParams();
   const [searchParams] = useSearchParams();
@@ -222,7 +229,9 @@ export const GanttTimeline = ({
         top={0}
         zIndex={3}
       >
-        <Box aria-hidden flexShrink={0} h={`${GANTT_TOP_PADDING_PX}px`} />
+        <Box flexShrink={0} h={`${GANTT_TOP_PADDING_PX}px`}>
+          {header}
+        </Box>
         <Box
           borderBottomWidth={1}
           borderColor="border"
@@ -320,6 +329,16 @@ export const GanttTimeline = ({
             // Group ids are dotted paths, so a member is named for the group enclosing it.
             const inPinnedScope =
               selectedTaskId === undefined ? groupMembers.has(taskId) : taskId === selectedTaskId;
+            const span = comparisonSpans?.get(taskId);
+            const delta = span ? span.selectedDuration - span.duration : 0;
+            const sign = delta > 0 ? "+" : delta < 0 ? "−" : "";
+            const comparisonLabel = span
+              ? translate("gantt.durations", {
+                  difference: `${sign}${renderDuration(Math.abs(delta) / 1000)}`,
+                  reference: renderDuration(span.duration / 1000),
+                  selected: renderDuration(span.selectedDuration / 1000),
+                })
+              : undefined;
             const gridSummary = summaryByTaskId.get(taskId);
 
             return (
@@ -348,6 +367,21 @@ export const GanttTimeline = ({
                   transition="background-color 0.2s"
                   w="100%"
                 >
+                  {span ? (
+                    <Box
+                      bg="brand.solid"
+                      borderRadius="sm"
+                      bottom="1px"
+                      h="4px"
+                      left={`${((span.x[0] - minMs) / spanMs) * 100}%`}
+                      minW="2px"
+                      position="absolute"
+                      title={comparisonLabel}
+                      w={`${(span.duration / spanMs) * 100}%`}
+                    >
+                      <VisuallyHidden>{comparisonLabel}</VisuallyHidden>
+                    </Box>
+                  ) : undefined}
                   {segments.map((segment, segIndex) => {
                     const { leftPct, widthPct } = segmentLayout(segment);
                     const linkTo = getGanttSegmentTo({
@@ -403,12 +437,12 @@ export const GanttTimeline = ({
                         <Box
                           as="span"
                           display="block"
-                          h={`${TASK_BAR_HEIGHT_PX}px`}
+                          h={span ? "11px" : `${TASK_BAR_HEIGHT_PX}px`}
                           left={`${leftPct}%`}
                           maxW={`${100 - leftPct}%`}
                           minW={`${MIN_BAR_WIDTH_PX}px`}
                           position="absolute"
-                          top={`${(ROW_HEIGHT - TASK_BAR_HEIGHT_PX) / 2}px`}
+                          top={span ? "1px" : `${(ROW_HEIGHT - TASK_BAR_HEIGHT_PX) / 2}px`}
                           w={`${widthPct}%`}
                           zIndex={segIndex + 1}
                         >
