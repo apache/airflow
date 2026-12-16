@@ -1175,8 +1175,8 @@ class TestSpecEnv:
     async def test_a_rendered_env_that_is_not_strings_provisions_nothing(self, rendered, bad_value):
         backend = _RecordingBackend()
         ts = SandboxToolset(backend, spec=SandboxSpec(env={"PORT": "{{ params.port }}", "TOKEN": "x"}))
-        # A non-string value set on the toolset directly: render_env converts or refuses what a
-        # template yields, so this is the check that still stands between such a value and create.
+        # A non-string value set on the toolset directly: render_env yields text, so this is the
+        # check that still stands between such a value and create.
         ts._spec_env = cast("dict[str, str]", rendered)
 
         with pytest.raises(SandboxTerminalError, match="must map strings to strings") as exc_info:

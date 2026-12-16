@@ -252,11 +252,10 @@ If the model only needs to query a system, not hold its key, use a
 the task and return only the result.
 
 A value in ``SandboxSpec.env`` that contains ``{{``, ``{%`` or ``{#`` is a Jinja template
-that ``AgentOperator`` renders when the task runs, on the worker, the same way it renders
+that ``AgentOperator`` renders when the task runs, on the worker, at the same time as
 ``attach_to``. A secret from a connection or a parameter is read then, not when the Dag
 file is parsed. Any other value is passed to the sandbox as written, so ``"8080"`` and
-``""`` stay as they are even when the Dag renders templates natively
-(``render_template_as_native_obj=True``). This is for a
+``""`` stay as they are. This is for a
 sandbox the toolset provisions itself, so it works with every backend, including those
 that cannot be attached to; an attached toolset takes no spec. In this example, on
 ``sbx``, the sandbox reaches only the API's hostname. ``sbx`` writes ``env`` to a file
@@ -286,27 +285,21 @@ The error names the capability and the ``env`` keys. Move the toolset to ``tools
 top-level ``Toolset`` capability. A toolset in such a capability whose ``env`` has no
 templates and whose ``spec`` is a ``SandboxSpec`` is accepted.
 
-What a template may render to: a string is used as it is, and a number or bool (which
-native rendering can produce) is converted with ``str()``. An expression in the value that
-evaluates to ``None``, such as the password of a connection that has none, fails the task
-before the sandbox is created, with an error that names the ``env`` key and no value. That
-holds in both rendering modes and also when the expression sits inside text, as in
-``Bearer {{ conn.my_api.password }}``. ``{{ value | default('') }}`` does not help, because
-``default`` replaces only an undefined name, not ``None``; write
+What a template renders to: always text, whether or not the Dag sets
+``render_template_as_native_obj``. The value is rendered with the Dag's own Jinja settings
+(``jinja_environment_kwargs``, ``user_defined_filters`` and ``user_defined_macros``), except
+a ``finalize`` set in ``jinja_environment_kwargs``: it does not apply to ``env`` values,
+because they use their own ``finalize`` to refuse ``None``. The result is
+never read back as a Python object, so ``{{ '0x1F' }}``, ``{{ '1_000' }}`` and ``{{ 1 }}``
+reach the sandbox as ``0x1F``, ``1_000`` and ``1``. A template that outputs nothing, such as
+``{% if false %}x{% endif %}``, gives an empty string, and ``{{ 'None' }}`` gives the text
+``None``. An expression in the value that evaluates to ``None``, such as the password of a
+connection that has none, fails the task before the sandbox is created, with an error that
+names the ``env`` key and no value. That also holds when the expression sits inside text, as
+in ``Bearer {{ conn.my_api.password }}``. ``{{ value | default('') }}`` does not help,
+because ``default`` replaces only an undefined name, not ``None``; write
 ``{{ value | default('', true) }}`` or ``{{ value or '' }}``, which give an empty string. A
-template Jinja cannot parse fails the task the same way, naming the key.
-
-The two modes differ in two cases. A template that outputs nothing, such as
-``{% if false %}x{% endif %}``, gives an empty string on a default Dag and is refused on a
-native Dag. A value whose whole text is ``None`` (``{{ 'None' }}``) is the text on a
-default Dag and is read as ``None`` and refused on a native Dag. Under native rendering Jinja
-also reads a value that looks like a Python literal as that literal before the conversion,
-so a value such as ``"1_0"`` reaches the sandbox as ``"10"``; keep a secret whose text could
-be read that way out of a template, or render without ``render_template_as_native_obj``. A
-``{% raw %}`` block on a native Dag works for text such as ``{{ x }}``. When the whole value
-is text that Python reads as a set of literals, such as ``{{ 1 }}`` or ``{{ 'a' }}``,
-native rendering cannot hold it, and the task fails with an error that names the ``env``
-key; put other text around it, or render without ``render_template_as_native_obj``. Where you can, use the
+template Jinja cannot parse fails the task the same way, naming the key. Where you can, use the
 secret in a task to fetch the data, write the data into the sandbox, and give the
 sandbox no secret at all.
 
