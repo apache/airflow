@@ -17,7 +17,6 @@
  * under the License.
  */
 import type { QueryClient } from "@tanstack/react-query";
-import dayjs from "dayjs";
 import type { LoaderFunctionArgs, ShouldRevalidateFunctionArgs } from "react-router-dom";
 
 import { ensureUseTaskInstanceServiceGetMappedTaskInstanceData } from "openapi/queries/ensureQueryData";
@@ -49,6 +48,13 @@ import {
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { DEFAULT_TASK_INSTANCE_TAB_PATHS, type DefaultTaskInstanceTab } from "src/constants/tab";
 import { DEFAULT_LIMIT as DEFAULT_DAG_RUNS_LIMIT, readLimitParam } from "src/hooks/useDagRunsLimit";
+import {
+  FAVORITE_DAGS_PARAMS,
+  getDagImportErrorsSummaryParams,
+  getDashboardAssetEventsParams,
+  getDashboardRange,
+} from "src/queries/dashboardQueryParams";
+import { getGridRunsParams } from "src/queries/gridRunsQueryParams";
 
 // Route loaders run in parallel with the root loader (the UI config), so these requests start while the app
 // loads instead of after the page's first render. Each one uses the generated prefetch helpers, so its query
@@ -120,12 +126,10 @@ const prefetchGridFirstPage = (
   const limit =
     readLimitParam(searchParams) ?? Number(readStoredValue(dagRunsLimitKey(dagId), DEFAULT_DAG_RUNS_LIMIT));
 
-  void prefetchUseGridServiceGetGridRuns(queryClient, {
-    dagId,
-    limit: limit + 1,
-    offset: 0,
-    orderBy: ["-run_after"],
-  });
+  void prefetchUseGridServiceGetGridRuns(
+    queryClient,
+    getGridRunsParams({ dagId, limit: limit + 1, offset: 0 }),
+  );
 };
 
 export const createDagLoader =
@@ -136,7 +140,8 @@ export const createDagLoader =
     void prefetchUseDagServiceGetDag(queryClient, { dagId });
     void prefetchUseDagServiceGetDagDetails(queryClient, { dagId });
     void prefetchUseDagServiceGetLatestRunInfo(queryClient, { dagId });
-    // This loader is on the Dag route, so it also runs for the run and task pages below it.
+    // This loader is on the Dag route, so it also runs for the run and task pages below it, and it alone
+    // prefetches the Grid for all of them.
     prefetchGridFirstPage(queryClient, { dagId, onRunPage: params.runId !== undefined, request });
 
     return null;
@@ -144,11 +149,10 @@ export const createDagLoader =
 
 export const createRunLoader =
   (queryClient: QueryClient) =>
-  ({ params, request }: LoaderFunctionArgs) => {
+  ({ params }: LoaderFunctionArgs) => {
     const { dagId = "", runId = "" } = params;
 
     void prefetchUseDagRunServiceGetDagRun(queryClient, { dagId, dagRunId: runId });
-    prefetchGridFirstPage(queryClient, { dagId, onRunPage: true, request });
 
     return null;
   };
@@ -207,34 +211,6 @@ export const createTaskLogsLoader =
     return null;
   };
 
-// The Dashboard shows the last DASHBOARD_DEFAULT_HOURS hours, counted from when its range is created. Its
-// history and asset event queries carry that range, so the loader creates it and the Dashboard starts from the
-// same range, which makes the keys match. A range is reused for DASHBOARD_RANGE_REUSE_MS at most.
-export const DASHBOARD_DEFAULT_HOURS = 24;
-const DASHBOARD_RANGE_REUSE_MS = 10_000;
-
-let lastDashboardRange: { createdAt: number; endDate: string; startDate: string } | undefined;
-
-/** The Dashboard's initial range: the one created in the last few seconds (by its loader), else a new one. */
-export const getDashboardRange = () => {
-  if (lastDashboardRange !== undefined) {
-    const rangeAge = Date.now() - lastDashboardRange.createdAt;
-
-    if (rangeAge >= 0 && rangeAge < DASHBOARD_RANGE_REUSE_MS) {
-      return lastDashboardRange;
-    }
-  }
-  const now = dayjs();
-
-  lastDashboardRange = {
-    createdAt: now.valueOf(),
-    endDate: now.toISOString(),
-    startDate: now.subtract(DASHBOARD_DEFAULT_HOURS, "hour").toISOString(),
-  };
-
-  return lastDashboardRange;
-};
-
 // The Dashboard's queries. On the app root, only when the user's landing page is the Dashboard, which is what
 // the root renders unless the user chose the Dags list.
 export const createDashboardLoader =
@@ -246,16 +222,14 @@ export const createDashboardLoader =
     const { endDate, startDate } = getDashboardRange();
 
     void prefetchUseDashboardServiceHistoricalMetrics(queryClient, { startDate });
-    void prefetchUseAssetServiceGetAssetEvents(queryClient, {
-      limit: 6,
-      orderBy: ["-timestamp"],
-      timestampGte: startDate,
-      timestampLte: endDate,
-    });
+    void prefetchUseAssetServiceGetAssetEvents(
+      queryClient,
+      getDashboardAssetEventsParams({ endDate, startDate }),
+    );
     void prefetchUseDashboardServiceDagStats(queryClient);
     void prefetchUseMonitorServiceGetHealth(queryClient);
-    void prefetchUseDagServiceGetDagsUi(queryClient, { isFavorite: true, limit: 10 });
-    void prefetchUseImportErrorServiceGetImportErrors(queryClient, { limit: 1 });
+    void prefetchUseDagServiceGetDagsUi(queryClient, FAVORITE_DAGS_PARAMS);
+    void prefetchUseImportErrorServiceGetImportErrors(queryClient, getDagImportErrorsSummaryParams());
     void prefetchUsePluginServiceImportErrors(queryClient);
     void prefetchUsePoolServiceGetPools(queryClient);
     void prefetchUsePluginServiceGetPlugins(queryClient);

@@ -31,7 +31,7 @@ import { IconButton } from "src/system-components";
 import TimeRangeSelector from "src/components/TimeRangeSelector";
 
 import { COLLAPSED_UI_ALERTS_KEY } from "src/constants/localStorage";
-import { DASHBOARD_DEFAULT_HOURS, getDashboardRange } from "src/queries/routePrefetch";
+import { DASHBOARD_DEFAULT_HOURS, getDashboardRange } from "src/queries/dashboardQueryParams";
 import { useConfig } from "src/queries/useConfig";
 import { useDocumentTitle } from "src/utils";
 

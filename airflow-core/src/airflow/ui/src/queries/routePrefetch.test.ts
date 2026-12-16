@@ -54,12 +54,12 @@ import {
   DEFAULT_TASK_INSTANCE_TAB_KEY,
 } from "src/constants/localStorage";
 
+import { getDashboardRange } from "./dashboardQueryParams";
 import {
   createDagLoader,
   createDashboardLoader,
   createRunLoader,
   createTaskLogsLoader,
-  getDashboardRange,
 } from "./routePrefetch";
 
 const BASE = "http://localhost/dags/my_dag/runs/run_1/tasks/my_task";
@@ -126,6 +126,7 @@ describe("route prefetch loaders", () => {
     expect(DagService.getDag).not.toHaveBeenCalled();
     expect(DagService.getDagDetails).not.toHaveBeenCalled();
     expect(DagService.getLatestRunInfo).not.toHaveBeenCalled();
+    expect(GridService.getGridRuns).not.toHaveBeenCalled();
   });
 
   it("fetches the task instance, then the log of its current try under the Logs tab's key", async () => {
@@ -251,12 +252,12 @@ describe("route prefetch loaders", () => {
 
   it("uses the URL's limit, else the Dag's stored limit, for the Grid's first page", async () => {
     globalThis.localStorage.setItem(dagRunsLimitKey("my_dag"), JSON.stringify(25));
-    createRunLoader(queryClient)(
+    createDagLoader(queryClient)(
       args({ dagId: "my_dag", runId: "run_1" }, "http://localhost/dags/my_dag/runs/run_1"),
     );
     await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(26))).toBeDefined());
 
-    createRunLoader(queryClient)(
+    createDagLoader(queryClient)(
       args({ dagId: "my_dag", runId: "run_1" }, "http://localhost/dags/my_dag/runs/run_1?limit=5"),
     );
     await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(6))).toBeDefined());
@@ -308,7 +309,7 @@ describe("route prefetch loaders", () => {
   it("prefetches the Grid's first page on run pages in the graph view, which DetailsLayout requests", async () => {
     globalThis.localStorage.setItem(DEFAULT_DAG_VIEW_KEY, JSON.stringify("graph"));
 
-    createRunLoader(queryClient)(
+    createDagLoader(queryClient)(
       args({ dagId: "my_dag", runId: "run_1" }, "http://localhost/dags/my_dag/runs/run_1"),
     );
 
@@ -370,21 +371,21 @@ describe("Dashboard route prefetch", () => {
     expect(PluginService.getPlugins).toHaveBeenCalled();
   });
 
-  it("reuses only a recent range when the clock moves forwards or backwards", () => {
+  it("ends the range at the next full minute, so the loader and the Dashboard agree within a minute", () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2099-01-01T10:00:00Z"));
-    const first = getDashboardRange();
-
     vi.setSystemTime(new Date("2099-01-01T10:00:05Z"));
-    expect(getDashboardRange()).toEqual(first);
+    const range = getDashboardRange();
 
-    vi.setSystemTime(new Date("2099-01-01T10:00:30Z"));
-    expect(getDashboardRange().endDate).toBe("2099-01-01T10:00:30.000Z");
-    expect(getDashboardRange().startDate).toBe("2098-12-31T10:00:30.000Z");
+    expect(range).toEqual({
+      endDate: "2099-01-01T10:01:00.000Z",
+      startDate: "2098-12-31T10:01:00.000Z",
+    });
 
-    vi.setSystemTime(new Date("2099-01-01T09:00:00Z"));
-    expect(getDashboardRange().endDate).toBe("2099-01-01T09:00:00.000Z");
-    expect(getDashboardRange().startDate).toBe("2098-12-31T09:00:00.000Z");
+    vi.setSystemTime(new Date("2099-01-01T10:00:59.999Z"));
+    expect(getDashboardRange()).toEqual(range);
+
+    vi.setSystemTime(new Date("2099-01-01T10:01:00Z"));
+    expect(getDashboardRange().endDate).toBe("2099-01-01T10:02:00.000Z");
   });
 
   it("skips the app root when the user's landing page is the Dags list, but not /home", () => {
