@@ -1636,7 +1636,10 @@ class AssetModelOperation(NamedTuple):
             }
             reuse_query = select(Trigger).where(
                 Trigger.classpath.in_(all_trigger_classpaths),
-                Trigger.asset_watchers.any(),
+                or_(
+                    Trigger.asset_watchers.any(),
+                    Trigger.used_by_ref["kind"].as_string() == "asset_watcher",
+                ),
             )
             if multi_team:
                 reuse_query = reuse_query.where(Trigger.team_name == team_name)
