@@ -343,7 +343,12 @@ def _set_bundle_team(bundle: DagBundleModel, team_name: str | None, *, session: 
     finding no row to delete when removing it. The insert skips a row on any unique key: an
     upsert on ``dag_bundle_name`` alone still fails on PostgreSQL when the same row is inserted
     concurrently, because the primary key is not its conflict target.
+
+    Pending changes to the bundle are flushed first. On MySQL, inserting the team takes a shared
+    lock on the bundle row; updating the bundle only at commit, after another processor took the
+    same shared lock while waiting for this team row, deadlocks the two.
     """
+    session.flush()
     table = dag_bundle_team_association_table
     delete_stmt = delete(table).where(table.c.dag_bundle_name == bundle.name)
     if team_name:
