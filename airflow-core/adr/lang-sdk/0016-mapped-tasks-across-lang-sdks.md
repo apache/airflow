@@ -165,11 +165,10 @@ run.
     "fillvalue": ""}}}}}
 ```
 
-Three details an SDK emitter has to get right:
+Two details an SDK emitter has to get right:
 
 - The outer `type` is the expand input's: `expand()` writes `dict-of-lists`, and `expand_kwargs()` writes `list-of-dicts`, whose value can be an `xcomref`. The inner `type` is the XCom argument's, one of `map`, `zip` and `concat`; a plain argument omits it.
 - Only the outermost argument is wrapped in `xcomref`. A nested one, such as `map`'s `arg` or `zip`'s and `concat`'s `args`, is the bare dict, because [`serialize_xcom_arg`](https://github.com/apache/airflow/blob/0e615367203b91eb3e812e41e92f6b5237b1499c/task-sdk/src/airflow/sdk/definitions/xcom_arg.py#L587) recurses without re-wrapping.
-- `zip`'s `fillvalue` is written bare, never in `{__type, __var}` form, because core reads it with `data.get("fillvalue", NOTSET)`. Whether the key is present decides between the longest and the shortest zip, so a padded zip writes it even when the padding is null, as `"fillvalue": null`, and an unpadded zip leaves it out.
 
 A `map()` callable is stored as source text, one string per callable in call order: Python writes
 `inspect.getsource(f)`, an SDK writes its own equivalent — `fn.toString()` in TypeScript. Core never
@@ -400,7 +399,7 @@ The supervisor waits for the answer inside its usual loop, so heartbeats keep ru
 The Dag-file import is bounded by the file's import timeout, `[core] dagbag_import_timeout` or the `get_dagbag_import_timeout` policy, as a Python task's own parse is, since `execution_timeout` does not cover Dag parsing. The rest of the resolution is bounded by the 60 s limit on a backend call the supervisor makes before the task starts. Passing either limit stops the sidecar and fails the task, with retries, as `fail` does, and so does a sidecar that exits before it answers.
 
 Resolution reads key order from the Dag the worker runs, never from storage, where MySQL may sort JSON keys.
-So the order of a multi-key `expand()` and of a literal dict is the order the SDK writes, and an SDK writes one order, the same on every serialization: declaration or insertion order where the language keeps one, otherwise one fixed order of its own, such as sorted by key. The order only has to agree between instances of the same SDK.
+So the order of a multi-key `expand()` and of a literal dict is the order the SDK writes, and an SDK writes them in declaration or insertion order, the same on every serialization.
 Two instances that saw different orders could otherwise pick the same combination of a cross product.
 
 The sidecar turns each resolved value into a binding with the JSON rules of a `literal`: a tuple becomes an array, and a `LazyXComSequence` becomes a `sequence` binding.
@@ -749,7 +748,7 @@ What every SDK implements, in order. Nothing here is language-specific.
 2. For a Dag definition's task with a `map_index` of 0 or more and bindings, send `ResolveArgBindings` with the serialized Dag, and use the bindings it returns. On `ArgBindingsFailed`, end the task as its `outcome` says. A stub task of a Python Dag with stub TaskHandler gets its bindings already resolved, and never receives `param` or `kwargs`.
 3. Take each binding for this map index: a `literal`, or a `sequence` for a reduce. A kind from this ADR that the SDK does not implement, or a set field it does not know, such as `apply_map`, fails the task before the handler runs, without retry, since a retry would get the same binding.
 4. For a binding with `apply_map`, apply the Dag definition's own callables. Then take `kwarg`, or `fallback` when the key is missing, failing the instance when there is no `fallback` or when the dict has a key no `kwarg` binding names; with `spread`, merge the value's keys into the handler's arguments, failing the instance on one a `partial()` binding also sets. Run the callables once per instance, even when several parameters share them. A skip from them skips the instance. These failures follow the task's retries, as the same error does in a Python task.
-5. Optionally send `SetRenderedMapIndex` to label the instance. The supervisor keeps the last label it receives and reports it however the task ends, crash and timeout included; a terminal message replaces it only when it carries a label of its own.
+5. Optionally send `SetRenderedMapIndex` to label the instance.
 6. Run the handler with that one element.
 7. Push the return value. The supervisor adds the map length; the SDK sends none.
 
