@@ -183,7 +183,7 @@ export const AssetDeadlines = () => {
       <ProgressBar size="xs" visibility={isLoading ? "visible" : "hidden"} />
       <ErrorAlert error={error} />
 
-      {!isLoading && !Boolean(error) && alerts.length === 0 && deadlines.length === 0 ? (
+      {!isLoading && error === null && alerts.length === 0 && deadlines.length === 0 ? (
         <Text color="fg.muted" fontSize="sm">
           {translate("assets:deadlines.emptyState")}
         </Text>
@@ -200,7 +200,15 @@ export const AssetDeadlines = () => {
                 <HStack flex={1} gap={2} minW={0}>
                   <DagLink dagId={alert.dag_id} />
                   {hasText(alert.name) ? (
-                    <Text color="fg.muted" flexShrink={0} fontSize="xs">
+                    <Text
+                      color="fg.muted"
+                      fontSize="xs"
+                      minW={0}
+                      overflow="hidden"
+                      textOverflow="ellipsis"
+                      title={alert.name}
+                      whiteSpace="nowrap"
+                    >
                       ({alert.name})
                     </Text>
                   ) : null}
