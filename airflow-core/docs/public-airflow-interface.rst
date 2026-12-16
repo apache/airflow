@@ -56,7 +56,7 @@ Using Airflow Public Interfaces
 
    Related docs:
    - `Release Notes 3.0 <https://airflow.apache.org/docs/apache-airflow/stable/release_notes.html>`_
-   - `Task SDK Overview <https://airflow.apache.org/docs/apache-airflow/stable/concepts/taskflow.html>`_
+   - :doc:`Task SDK Overview <core-concepts/taskflow>`
 
 The following are some examples of the public interface of Airflow:
 
