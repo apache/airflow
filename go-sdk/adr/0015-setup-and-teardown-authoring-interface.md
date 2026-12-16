@@ -37,6 +37,8 @@ defines setup and teardown for every SDK. This ADR records the Go spelling.
    `*TaskGroupRef`.
 2. **`TaskSpec` gains the generated `OnFailureFailDagrun`.** `Task`, `Setup`, `If` and `Switch` panic when it is
    `true`, and `Teardown` panics on a `TaskSpec` that sets `TriggerRule`, as `Task` already panics on a bad option.
+   Go has no way to drop one field from a struct type, so making this a compile error would need a separate
+   `TeardownSpec`. Then one shared `TaskSpec` could no longer be passed to every task, teardowns included.
 3. **Pairing uses the edges that already exist.** A teardown that takes a setup's result through `Inputs`, or runs
    `After` it, is paired with it.
 
