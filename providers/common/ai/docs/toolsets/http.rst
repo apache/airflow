@@ -126,7 +126,7 @@ What comes back
 - The whole body is downloaded before it is cut, so ``max_response_bytes`` limits what the
   model receives, not the download.
 - Text is masked whole and then cut at ``max_response_bytes`` (64 KiB by default) on a UTF-8
-  character boundary, so a secret that straddles the cut leaves no recognisable part. The cut
+  character boundary, so a secret that straddles the cut leaves no recognizable part. The cut
   text ends with ``[... cut at 64.0KB]``. That note is added on top, so what the model gets is a
   few bytes longer than the limit.
 - A JSON body is judged by its size after it is serialized again, which can differ from the size
