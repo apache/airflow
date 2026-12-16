@@ -487,6 +487,16 @@ class TestIcebergHookAppend:
         [pa.field("id", pa.int64(), nullable=False), pa.field("name", pa.string(), nullable=True)]
     )
 
+    NESTED_SCHEMA = pa.schema(
+        [
+            pa.field("id", pa.int64(), nullable=False),
+            pa.field(
+                "addr",
+                pa.struct([pa.field("city", pa.string()), pa.field("zip", pa.int64(), nullable=False)]),
+            ),
+        ]
+    )
+
     def _hook(self, arrow_schema=None):
         mock_table = _make_mock_table()
         mock_table.schema.return_value = _make_mock_schema(arrow_schema or self.ARROW_SCHEMA)
@@ -588,6 +598,43 @@ class TestIcebergHookAppend:
 
         mock_table.append.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1, "addr": {"ctiy": "a", "zip": 1}}], id="list-of-dicts"),
+            pytest.param(
+                pa.Table.from_pylist(
+                    [{"id": 1, "addr": {"ctiy": "a", "zip": 1}}],
+                    schema=pa.schema(
+                        [
+                            ("id", pa.int64()),
+                            ("addr", pa.struct([("ctiy", pa.string()), ("zip", pa.int64())])),
+                        ]
+                    ),
+                ),
+                id="pa-table",
+            ),
+        ],
+    )
+    def test_append_unknown_nested_key_raises_by_default(self, records):
+        """A typo inside a struct raises and names the nested field."""
+        hook, _, mock_table = self._hook(self.NESTED_SCHEMA)
+
+        with pytest.raises(ValueError, match=r"not in the schema of demo\.events: \['addr\.ctiy'\]"):
+            hook.append("demo.events", records)
+
+        mock_table.append.assert_not_called()
+
+    def test_append_missing_optional_struct_with_required_child(self):
+        """An omitted optional struct column is written as null even if the struct has required fields."""
+        hook, _, mock_table = self._hook(self.NESTED_SCHEMA)
+
+        hook.append("demo.events", pa.table({"id": [1]}))
+
+        written = mock_table.append.call_args[0][0]
+        assert written.schema.equals(self.NESTED_SCHEMA)
+        assert written.to_pylist() == [{"id": 1, "addr": None}]
+
     def test_append_casts_compatible_types(self):
         """Columns are cast to the table's Arrow types."""
         hook, _, mock_table = self._hook()
@@ -595,6 +642,65 @@ class TestIcebergHookAppend:
         hook.append("demo.events", pa.table({"id": pa.array([1], pa.int32()), "name": ["a"]}))
 
         assert mock_table.append.call_args[0][0].schema.equals(self.ARROW_SCHEMA)
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param(({"id": i, "name": "x"} for i in range(3)), id="generator"),
+            pytest.param(({"id": 1, "name": "x"},), id="tuple"),
+            pytest.param(pa.table({"id": [1], "name": ["x"]}).to_reader(), id="record-batch-reader"),
+        ],
+    )
+    def test_append_rejects_non_list_input(self, records):
+        """Generators, tuples and RecordBatchReader raise TypeError instead of writing nothing."""
+        hook, mock_cat, mock_table = self._hook()
+
+        with pytest.raises(TypeError, match=f"got {type(records).__name__}$"):
+            hook.append("demo.events", records)
+
+        mock_cat.load_table.assert_not_called()
+        mock_table.append.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([], id="empty-list"),
+            pytest.param(pa.table({"id": pa.array([], pa.int64())}), id="empty-pa-table"),
+        ],
+    )
+    def test_append_empty_input_does_not_commit(self, records, caplog):
+        """Empty input returns without writing or committing."""
+        hook, _, mock_table = self._hook()
+
+        with caplog.at_level("INFO"):
+            hook.append("demo.events", records)
+
+        mock_table.append.assert_not_called()
+        assert "No rows to append to demo.events" in caplog.text
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1.5, "name": "a"}], id="list-of-dicts"),
+            pytest.param(pa.table({"id": [1.5], "name": ["a"]}), id="pa-table"),
+        ],
+    )
+    def test_append_fractional_float_for_integer_column_raises(self, records):
+        """A fractional float for an integer column is rejected for both input types."""
+        hook, _, mock_table = self._hook()
+
+        with pytest.raises((ValueError, pa.ArrowInvalid), match="1.5|fractional|Fractional|truncated"):
+            hook.append("demo.events", records)
+
+        mock_table.append.assert_not_called()
+
+    def test_append_integral_float_for_integer_column_is_written(self):
+        """A float without a fractional part is accepted for an integer column."""
+        hook, _, mock_table = self._hook()
+
+        hook.append("demo.events", [{"id": 2.0, "name": "a"}])
+
+        assert mock_table.append.call_args[0][0].to_pylist() == [{"id": 2, "name": "a"}]
 
     def test_append_rejects_unqualified_name(self):
         """append raises ValueError for names without a namespace."""
@@ -619,7 +725,10 @@ class TestIcebergHookAppendRealCatalog:
 
     @pytest.fixture
     def hook_and_catalog(self, tmp_path):
-        from pyiceberg.catalog.sql import SqlCatalog
+        sql = pytest.importorskip(
+            "pyiceberg.catalog.sql", exc_type=ImportError, reason="SqlCatalog needs SQLAlchemy 2"
+        )
+        SqlCatalog = sql.SqlCatalog
         from pyiceberg.schema import Schema
         from pyiceberg.types import LongType, NestedField, StringType
 
@@ -685,6 +794,37 @@ class TestIcebergHookAppendRealCatalog:
         hook.append("demo.events", [{"id": 2, "nme": "b"}], drop_unknown_columns=True)
         assert self._rows(catalog) == [{"id": 2, "name": None}]
 
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([], id="empty-list"),
+            pytest.param(pa.table({"id": pa.array([], pa.int64())}), id="empty-pa-table"),
+        ],
+    )
+    def test_empty_input_commits_no_snapshot(self, hook_and_catalog, records):
+        hook, catalog = hook_and_catalog
+        hook.append("demo.events", records)
+        assert catalog.load_table("demo.events").metadata.snapshots == []
+
+    def test_generator_input_raises(self, hook_and_catalog):
+        hook, catalog = hook_and_catalog
+        with pytest.raises(TypeError, match="got generator"):
+            hook.append("demo.events", ({"id": i, "name": "x"} for i in range(3)))
+        assert catalog.load_table("demo.events").metadata.snapshots == []
+
+    @pytest.mark.parametrize(
+        "records",
+        [
+            pytest.param([{"id": 1.5}], id="list-of-dicts"),
+            pytest.param(pa.table({"id": [1.5]}), id="pa-table"),
+        ],
+    )
+    def test_fractional_float_for_integer_column_writes_nothing(self, hook_and_catalog, records):
+        hook, catalog = hook_and_catalog
+        with pytest.raises((ValueError, pa.ArrowInvalid)):
+            hook.append("demo.events", records)
+        assert self._rows(catalog) == []
+
     def test_commit_conflict_raises_commit_failed_exception(self, hook_and_catalog):
         from pyiceberg.table import Table
 
@@ -692,6 +832,128 @@ class TestIcebergHookAppendRealCatalog:
         with patch.object(Table, "_do_commit", autospec=True, side_effect=CommitFailedException("conflict")):
             with pytest.raises(CommitFailedException):
                 hook.append("demo.events", [{"id": 1, "name": "a"}])
+
+
+class TestIcebergHookAppendRealCatalogNested:
+    """Run append against a SQLite-backed SqlCatalog with struct, list and map columns."""
+
+    ADDR_ARROW = pa.struct([("city", pa.string()), ("zip", pa.int64())])
+    TYPO_ARROW = pa.struct([("ctiy", pa.string()), ("zip", pa.int64())])
+
+    @pytest.fixture
+    def hook_and_catalog(self, tmp_path):
+        sql = pytest.importorskip(
+            "pyiceberg.catalog.sql", exc_type=ImportError, reason="SqlCatalog needs SQLAlchemy 2"
+        )
+        from pyiceberg.schema import Schema
+        from pyiceberg.types import ListType, LongType, MapType, NestedField, StringType, StructType
+
+        def addr(first_id):
+            return StructType(
+                NestedField(first_id, "city", StringType(), required=False),
+                NestedField(first_id + 1, "zip", LongType(), required=True),
+            )
+
+        catalog = sql.SqlCatalog(
+            "test", uri=f"sqlite:///{tmp_path}/catalog.db", warehouse=f"file://{tmp_path}/warehouse"
+        )
+        catalog.create_namespace("demo")
+        catalog.create_table(
+            "demo.places",
+            Schema(
+                NestedField(1, "id", LongType(), required=True),
+                NestedField(2, "addr", addr(3), required=False),
+                NestedField(10, "stops", ListType(11, addr(12), element_required=False), required=False),
+                NestedField(
+                    20,
+                    "by_name",
+                    MapType(21, StringType(), 22, addr(23), value_required=False),
+                    required=False,
+                ),
+            ),
+        )
+        return _make_hook_with_mock_catalog(catalog), catalog
+
+    def _table(self, catalog):
+        return catalog.load_table("demo.places")
+
+    @staticmethod
+    def _pa_table(rows, addr_type, column="addr"):
+        types = {"addr": addr_type, "stops": pa.list_(addr_type), "by_name": pa.map_(pa.string(), addr_type)}
+        return pa.Table.from_pylist(rows, schema=pa.schema([("id", pa.int64()), (column, types[column])]))
+
+    def test_missing_optional_struct_with_required_child(self, hook_and_catalog):
+        hook, catalog = hook_and_catalog
+        hook.append("demo.places", pa.table({"id": [1]}))
+        hook.append("demo.places", [{"id": 2}])
+        rows = sorted(self._table(catalog).scan().to_arrow().to_pylist(), key=lambda r: r["id"])
+        assert [r["addr"] for r in rows] == [None, None]
+
+    @pytest.mark.parametrize(
+        ("column", "as_pa_table"),
+        [
+            pytest.param("addr", False, id="struct-list-of-dicts"),
+            pytest.param("addr", True, id="struct-pa-table"),
+            pytest.param("stops", False, id="list-list-of-dicts"),
+            pytest.param("stops", True, id="list-pa-table"),
+            pytest.param("by_name", False, id="map-list-of-dicts"),
+            pytest.param("by_name", True, id="map-pa-table"),
+        ],
+    )
+    def test_typo_inside_nested_column_raises(self, hook_and_catalog, column, as_pa_table):
+        hook, catalog = hook_and_catalog
+        typo = {"ctiy": "a", "zip": 1}
+        value = {
+            "addr": typo,
+            "stops": [typo],
+            "by_name": {"home": typo} if not as_pa_table else [("home", typo)],
+        }
+        rows = [{"id": 1, column: value[column]}]
+        records = self._pa_table(rows, self.TYPO_ARROW, column) if as_pa_table else rows
+
+        with pytest.raises(ValueError, match=rf"{column}\.ctiy"):
+            hook.append("demo.places", records)
+
+        assert self._table(catalog).scan().to_arrow().num_rows == 0
+
+    def test_typo_inside_struct_dropped_when_allowed(self, hook_and_catalog, caplog):
+        hook, catalog = hook_and_catalog
+        records = self._pa_table(
+            [{"id": 1, "addr": {"ctiy": "x", "city": "a", "zip": 1}}],
+            pa.struct([("ctiy", pa.string()), ("city", pa.string()), ("zip", pa.int64())]),
+        )
+        with caplog.at_level("WARNING"):
+            hook.append("demo.places", records, drop_unknown_columns=True)
+            hook.append(
+                "demo.places",
+                [{"id": 2, "addr": {"ctiy": "x", "city": "b", "zip": 2}}],
+                drop_unknown_columns=True,
+            )
+
+        rows = sorted(self._table(catalog).scan().to_arrow().to_pylist(), key=lambda r: r["id"])
+        assert [r["addr"] for r in rows] == [{"city": "a", "zip": 1}, {"city": "b", "zip": 2}]
+        assert "addr.ctiy" in caplog.text
+
+    @pytest.mark.parametrize("as_pa_table", [False, True], ids=["list-of-dicts", "pa-table"])
+    def test_missing_required_struct_child_writes_nothing(self, hook_and_catalog, as_pa_table):
+        hook, catalog = hook_and_catalog
+        rows = [{"id": 1, "addr": {"city": "a"}}]
+        records = self._pa_table(rows, pa.struct([("city", pa.string())])) if as_pa_table else rows
+
+        with pytest.raises(pa.ArrowInvalid):
+            hook.append("demo.places", records)
+
+        assert self._table(catalog).scan().to_arrow().num_rows == 0
+
+    def test_struct_children_matched_by_name(self, hook_and_catalog):
+        hook, catalog = hook_and_catalog
+        records = self._pa_table(
+            [{"id": 1, "addr": {"zip": 1}}, {"id": 2, "addr": None}], pa.struct([("zip", pa.int64())])
+        )
+        hook.append("demo.places", records)
+        rows = sorted(self._table(catalog).scan().to_arrow().to_pylist(), key=lambda r: r["id"])
+        assert rows[0]["addr"] == {"city": None, "zip": 1}
+        assert rows[1]["addr"] is None
 
 
 class TestPyicebergAPICompatibility:

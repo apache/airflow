@@ -36,7 +36,9 @@ It is meant for small, in-memory batches, such as the result of a previous task.
 in memory and written as new data files in one commit. For large volumes use an engine such as
 Spark or Trino.
 
-Pass a ``list[dict]`` or a ``pyarrow.Table``. Do not pass a ``RecordBatchReader``.
+Pass a ``list[dict]`` or a ``pyarrow.Table``. Anything else, such as a generator, a tuple or a
+``RecordBatchReader``, raises ``TypeError``. If the input is empty, ``append`` logs a message and
+returns without writing data files or committing a snapshot.
 
 Schema alignment
 ----------------
@@ -50,6 +52,12 @@ Both input types are matched to the table schema by column name:
 * A key or column that is not in the table schema raises ``ValueError``, so a typo in a name is not
   turned into a column of nulls. Pass ``drop_unknown_columns=True`` to drop such keys instead; the
   dropped names are logged as a warning.
+* The same check applies to names inside nested columns: a field that is not part of a ``struct``,
+  including a struct inside a ``list`` or a ``map``, raises ``ValueError`` naming it (for example
+  ``addr.ctiy``), unless ``drop_unknown_columns=True``.
+* Struct fields are also matched by name, so reordered fields and omitted optional fields are fine.
+* A float or ``Decimal`` with a fractional part for an integer column raises ``ValueError`` for a
+  ``list[dict]``, and pyarrow raises for a ``pa.Table``, instead of truncating the value.
 
 Commit conflicts
 ----------------

@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import decimal
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
@@ -181,13 +182,18 @@ class IcebergHook(BaseHook):
         as new data files in a single commit. For large volumes use an engine such
         as Spark or Trino.
 
-        ``records`` may be a list of dicts or a ``pyarrow.Table``. Both are aligned to the
+        ``records`` must be a list of dicts or a ``pyarrow.Table``; anything else, such as a
+        generator or a ``RecordBatchReader``, raises ``TypeError``. Both are aligned to the
         table schema by column name: column order does not matter and optional columns
         that are left out are written as null. A required column that is missing or
         contains nulls raises ``ValueError``, on every supported pyiceberg and
         pyarrow version. Keys (or columns) that are not in the table schema also raise
         ``ValueError`` unless ``drop_unknown_columns`` is set, in which case they are
-        dropped and logged. Do not pass a ``RecordBatchReader``.
+        dropped and logged. This name check also applies inside structs, lists and maps.
+        A float or ``Decimal`` with a fractional part for an integer column raises instead of being
+        truncated, for both input types.
+
+        If ``records`` is empty, nothing is written and no snapshot is committed.
 
         The hook does not retry. Commit conflicts are retried by pyiceberg according to the
         table properties ``commit.retry.*`` (pyiceberg 0.12 and later); when they are still
@@ -199,11 +205,20 @@ class IcebergHook(BaseHook):
         :param records: Rows to append.
         :param drop_unknown_columns: Drop keys or columns that are not in the table schema
             instead of raising.
-        :raises ValueError: On unknown columns (unless dropped) or missing required values.
+        :raises TypeError: If ``records`` is neither a list nor a ``pyarrow.Table``.
+        :raises ValueError: On unknown columns (unless dropped), missing required values or
+            fractional values for integer columns.
         :raises pyiceberg.exceptions.CommitFailedException: If the commit conflicts with
             another writer after pyiceberg's own retries.
         """
+        if not isinstance(records, (list, pa.Table)):
+            raise TypeError(
+                f"records must be a list of dicts or a pyarrow.Table, got {type(records).__name__}"
+            )
         table = self.load_table(table_name)
+        if len(records) == 0:
+            self.log.info("No rows to append to %s, skipping commit", table_name)
+            return
         arrow_schema = table.schema().as_arrow()
         table.append(self._align_to_schema(table_name, records, arrow_schema, drop_unknown_columns))
 
@@ -214,24 +229,37 @@ class IcebergHook(BaseHook):
         arrow_schema: pa.Schema,
         drop_unknown_columns: bool,
     ) -> pa.Table:
-        if isinstance(records, pa.Table):
-            provided = set(records.column_names)
-        else:
-            provided = {key for row in records for key in row}
-        unknown = sorted(provided - set(arrow_schema.names))
-        if unknown:
-            if not drop_unknown_columns:
-                raise ValueError(
-                    f"Columns not in the schema of {table_name}: {unknown}. "
-                    "Fix the names or pass drop_unknown_columns=True."
-                )
-            self.log.warning("Dropping columns not in the schema of %s: %s", table_name, unknown)
-
+        unknown: set[str] = set()
+        fractional: set[str] = set()
         if isinstance(records, pa.Table):
             source = records
+            for field in source.schema:
+                if field.name in arrow_schema.names:
+                    target = arrow_schema.field(field.name).type
+                    _collect_unknown_names(field.type, target, field.name, unknown)
+                else:
+                    unknown.add(field.name)
         else:
+            fields = {field.name: field.type for field in arrow_schema}
+            for row in records:
+                for key, value in row.items():
+                    if key in fields:
+                        _check_values(value, fields[key], key, unknown, fractional)
+                    else:
+                        unknown.add(key)
             nullable = pa.schema([field.with_nullable(True) for field in arrow_schema])
             source = pa.Table.from_pylist(records, schema=nullable)
+
+        if unknown:
+            names = sorted(unknown)
+            if not drop_unknown_columns:
+                raise ValueError(
+                    f"Columns not in the schema of {table_name}: {names}. "
+                    "Fix the names or pass drop_unknown_columns=True."
+                )
+            self.log.warning("Dropping columns not in the schema of %s: %s", table_name, names)
+        if fractional:
+            raise ValueError(f"Fractional values for integer columns of {table_name}: {sorted(fractional)}")
 
         invalid = [
             field.name
@@ -243,9 +271,9 @@ class IcebergHook(BaseHook):
             raise ValueError(f"Required columns of {table_name} are missing or contain nulls: {invalid}")
 
         columns = [
-            source.column(field.name).cast(field.type)
+            _align_array(source.column(field.name), field.type)
             if field.name in source.column_names
-            else pa.nulls(source.num_rows, field.type)
+            else pa.array([None] * source.num_rows, type=field.type)
             for field in arrow_schema
         ]
         return pa.Table.from_arrays(columns, schema=arrow_schema)
@@ -333,3 +361,87 @@ class IcebergHook(BaseHook):
             rows = arrow_table.slice(offset=num_rows - limit, length=limit).to_pylist()
         rows.reverse()
         return rows
+
+
+def _is_list_type(dtype: pa.DataType) -> bool:
+    return pa.types.is_list(dtype) or pa.types.is_large_list(dtype) or pa.types.is_fixed_size_list(dtype)
+
+
+def _is_fractional(value: Any) -> bool:
+    if isinstance(value, float):
+        return not value.is_integer()
+    if isinstance(value, decimal.Decimal):
+        return not value.is_finite() or value != value.to_integral_value()
+    return False
+
+
+def _check_values(value: Any, dtype: pa.DataType, path: str, unknown: set[str], fractional: set[str]) -> None:
+    if value is None:
+        return
+    if pa.types.is_struct(dtype) and isinstance(value, dict):
+        fields = {dtype.field(i).name: dtype.field(i).type for i in range(dtype.num_fields)}
+        for key, child in value.items():
+            if key in fields:
+                _check_values(child, fields[key], f"{path}.{key}", unknown, fractional)
+            else:
+                unknown.add(f"{path}.{key}")
+    elif _is_list_type(dtype) and isinstance(value, (list, tuple)):
+        for child in value:
+            _check_values(child, dtype.value_type, path, unknown, fractional)
+    elif pa.types.is_map(dtype):
+        pairs = value.items() if isinstance(value, dict) else value
+        for key, child in pairs:
+            _check_values(key, dtype.key_type, path, unknown, fractional)
+            _check_values(child, dtype.item_type, path, unknown, fractional)
+    elif pa.types.is_integer(dtype) and _is_fractional(value):
+        fractional.add(path)
+
+
+def _collect_unknown_names(source: pa.DataType, target: pa.DataType, path: str, unknown: set[str]) -> None:
+    if pa.types.is_struct(source) and pa.types.is_struct(target):
+        names = {target.field(i).name for i in range(target.num_fields)}
+        for i in range(source.num_fields):
+            child = source.field(i)
+            if child.name in names:
+                target_child = target.field(target.get_field_index(child.name)).type
+                _collect_unknown_names(child.type, target_child, f"{path}.{child.name}", unknown)
+            else:
+                unknown.add(f"{path}.{child.name}")
+    elif _is_list_type(source) and _is_list_type(target):
+        _collect_unknown_names(source.value_type, target.value_type, path, unknown)
+    elif pa.types.is_map(source) and pa.types.is_map(target):
+        _collect_unknown_names(source.key_type, target.key_type, path, unknown)
+        _collect_unknown_names(source.item_type, target.item_type, path, unknown)
+
+
+def _align_array(column: pa.ChunkedArray, dtype: pa.DataType) -> pa.Array:
+    array = column.combine_chunks()
+    source = array.type
+    if pa.types.is_struct(source) and pa.types.is_struct(dtype):
+        children = []
+        for i in range(dtype.num_fields):
+            field = dtype.field(i)
+            index = source.get_field_index(field.name)
+            if index >= 0:
+                children.append(_align_array(pa.chunked_array([array.field(index)]), field.type))
+            else:
+                children.append(pa.array([None] * len(array), type=field.type))
+        return pa.StructArray.from_arrays(children, fields=list(dtype), mask=array.is_null()).cast(dtype)
+    if _is_list_type(source) and (pa.types.is_list(dtype) or pa.types.is_large_list(dtype)):
+        values = _align_array(pa.chunked_array([array.values]), dtype.value_type)
+        offsets = array.offsets
+        if pa.types.is_fixed_size_list(source):
+            offsets = pa.array(range(0, (len(array) + 1) * source.list_size, source.list_size))
+        if pa.types.is_large_list(dtype):
+            return pa.LargeListArray.from_arrays(offsets.cast(pa.int64()), values, mask=array.is_null())
+        return pa.ListArray.from_arrays(offsets.cast(pa.int32()), values, mask=array.is_null())
+    if pa.types.is_map(source) and pa.types.is_map(dtype):
+        keys = _align_array(pa.chunked_array([array.keys]), dtype.key_type)
+        items = _align_array(pa.chunked_array([array.items]), dtype.item_type)
+        entries = pa.struct([pa.field("key", keys.type, nullable=False), pa.field("value", items.type)])
+        values = pa.StructArray.from_arrays([keys, items], fields=list(entries))
+        lists = pa.ListArray.from_arrays(array.offsets, values, type=pa.list_(entries), mask=array.is_null())
+        return pa.Array.from_buffers(
+            dtype, len(lists), [lists.buffers()[0], lists.buffers()[1]], children=[values]
+        )
+    return array.cast(dtype)
