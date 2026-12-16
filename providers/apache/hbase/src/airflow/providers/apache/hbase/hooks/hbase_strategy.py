@@ -26,6 +26,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from airflow.providers.apache.hbase.hbase_thrift2_generated.ttypes import TIllegalArgument, TIOError
+
 if TYPE_CHECKING:
     from logging import Logger
 
@@ -58,7 +60,10 @@ class Thrift2Strategy:
             with self.pool.connection() as client:
                 yield client
         elif self.client is not None:
-            yield self.client
+            try:
+                yield self.client
+            except (TIOError, TIllegalArgument) as e:
+                raise RuntimeError(f"HBase Thrift error: {e}") from e
         else:
             raise RuntimeError("No Thrift2 client or pool configured")
 

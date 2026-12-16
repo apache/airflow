@@ -25,7 +25,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from airflow.providers.apache.hbase.hbase_thrift2_generated.ttypes import TIllegalArgument, TIOError
 from airflow.providers.apache.hbase.hooks.hbase_strategy import Thrift2Strategy
+from airflow.providers.apache.hbase.thrift2_pool import Thrift2ConnectionPool
 
 
 class TestParseRow:
@@ -288,3 +290,41 @@ def test_batch_propagates_client_errors(pooled, operation):
             strategy.batch_put_rows("table", [{"row_key": "a"}], 1, max_workers=2)
         else:
             strategy.batch_delete_rows("table", ["a"], 1, max_workers=2)
+
+
+@pytest.mark.parametrize("operation", ["put", "delete", "get"])
+@pytest.mark.parametrize("pooled", [False, True])
+@pytest.mark.parametrize("error_type", [TIOError, TIllegalArgument])
+def test_thrift_errors_are_wrapped(pooled, operation, error_type):
+    client = MagicMock()
+    error = error_type(message="thrift operation failed")
+    if operation == "put":
+        client.put_multiple.side_effect = error
+    elif operation == "delete":
+        client.delete_multiple.side_effect = error
+    else:
+        client.table_exists.side_effect = error
+
+    pool = None
+    if pooled:
+        pool = Thrift2ConnectionPool(size=1, host="localhost", borrow_timeout=0.1)
+        pool._create_connection = MagicMock(return_value=client)
+        strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
+    else:
+        strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
+
+    with pytest.raises(RuntimeError, match="HBase Thrift error") as exc_info:
+        if operation == "put":
+            strategy.batch_put_rows("table", [{"row_key": "a"}], 1, max_workers=2)
+        elif operation == "delete":
+            strategy.batch_delete_rows("table", ["a"], 1, max_workers=2)
+        else:
+            strategy.table_exists("table")
+
+    assert exc_info.value.__cause__ is error
+    assert str(error) in str(exc_info.value)
+    if pool is not None:
+        client.close.assert_called_once()
+        with pool.connection() as borrowed:
+            assert borrowed is client
+        pool.close_all()
