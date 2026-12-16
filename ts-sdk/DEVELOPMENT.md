@@ -123,16 +123,6 @@ time for cache invalidation) and that `/docs/ts-sdk/` redirects to it.
 
 ## Publishing
 
-Release management common to every language SDK (which branch to release from, how the cycle
-follows Airflow core, and what a release candidate has to satisfy) lives in
-[`dev/README_RELEASE_LANG_SDKS.md`](../dev/README_RELEASE_LANG_SDKS.md). Read it first. This
-section covers only what is specific to publishing to npm.
-
-The npm package is a convenience binary. A general-availability release also needs a signed
-source package in `dist/dev`, a `[VOTE]` on `dev@airflow.apache.org`, and promotion of that
-package to `dist/release` before the package is published to npm. The TypeScript SDK has no
-source-packaging or signing tooling yet, and needs it before its first GA.
-
 The manually dispatched `Release TypeScript SDK` workflow first builds, tests,
 and hashes one package tarball without OIDC permissions. Its protected publish
 job then either uses [npm's staged-publishing flow](https://docs.npmjs.com/staged-publishing/)
@@ -174,10 +164,10 @@ git tag ts-sdk/1.0.0 <commit-sha>
 git push upstream ts-sdk/1.0.0
 ```
 
-The commit you tag must be on `main` or on a core release branch (`vX-Y-test`
-or `vX-Y-stable`); the workflow rejects anything else. Releasing from a release
-branch is the normal path once a core minor has branched: cherry-pick the SDK
-change there first, then tag that branch's commit.
+Tag a commit on the core release branch (`vX-Y-test` or `vX-Y-stable`):
+cherry-pick the SDK change there first, then tag that branch's commit. See
+[Release branch](../dev/README_RELEASE_LANGUAGE_SDKS.md#release-branch). The
+workflow also accepts a commit on `main`, but releases are not cut from it.
 
 To submit the package to npm's private staging area for review, run:
 
@@ -233,6 +223,9 @@ publish provenance. After verifying the trusted-publisher setup, disable
 token-based publishing and revoke obsolete npm automation tokens.
 
 ## Calling a release vote
+
+SDK releases ship together with Airflow core, from its release branch: see
+[Release cycle](../dev/README_RELEASE_LANGUAGE_SDKS.md#release-cycle).
 
 Every release needs a `[VOTE]` on `dev@airflow.apache.org`. The vote is
 formally on the signed source package in `dist/dev`; the npm package is the

@@ -112,14 +112,14 @@ Detailed instruction of releasing provider distributions can be found in the
 ## Language SDK distributions
 
 The language SDKs (`ts-sdk`, `java-sdk`, `go-sdk`) let you write Airflow tasks in TypeScript,
-Java or Go. They are released on their own versions but follow the Airflow core release cycle and
-are cut from the same `vX-Y-test` / `vX-Y-stable` release branches.
+Java or Go. Each has its own version, but they are released on the same dates as Airflow core,
+from the core `vX-Y-test` release branch.
 
 The source releases in SVN are the "official source releases"; the npm package, the Maven Central
 artifacts and the Go module are convenience binaries built from them.
 
 Release management common to all three can be found in
-[README_RELEASE_LANG_SDKS.md](README_RELEASE_LANG_SDKS.md), which links to each SDK's own
+[README_RELEASE_LANGUAGE_SDKS.md](README_RELEASE_LANGUAGE_SDKS.md), which links to each SDK's own
 publishing instructions.
 
 # Preinstalled providers

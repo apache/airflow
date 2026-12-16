@@ -21,6 +21,10 @@
 **Table of contents**
 
 - [The language SDKs](#the-language-sdks)
+- [Release cycle](#release-cycle)
+- [Release branch](#release-branch)
+- [Versioning](#versioning)
+- [Prepare the release candidate](#prepare-the-release-candidate)
 - [Verify the release candidate by PMC members](#verify-the-release-candidate-by-pmc-members)
 - [Verify the release candidate by Contributors](#verify-the-release-candidate-by-contributors)
 - [Check the release candidate commit](#check-the-release-candidate-commit)
@@ -30,7 +34,8 @@
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
 This document describes the release steps shared by the Airflow language SDKs:
-verifying a release candidate, and what to do after the vote. How to build,
+when to release and from which branch, preparing and verifying a release
+candidate, and what to do after the vote. How to build,
 stage and call the vote for each release, including building its release
 notes, and the SDK-specific publishing steps, are described in the SDK's own
 `DEVELOPMENT.md`:
@@ -53,6 +58,111 @@ below use these values; substitute the row for the SDK being verified.
 The source package is
 `https://dist.apache.org/repos/dist/dev/airflow/<SDK>/<VERSION>-rc<N>/apache-airflow-<SDK>-<VERSION>-src.tar.gz`,
 with its `.asc` signature and `.sha512` checksum next to it.
+
+## Release cycle
+
+The language SDKs are released together with Airflow core. Each SDK has its
+own version and its own vote, but the dates follow core:
+
+```text
+main       ──●──●──●──●──●──●──●──●──
+                \
+vX-Y-test        ●──●──●──────●──────●──    cherry-picks after core rc1
+                       │             │
+                       │             └─ core X.Y.0 final: publish the SDK final
+                       └─ core X.Y.0rc1: tag the SDK RC, send its vote
+```
+
+* **Feature releases.** Tag the SDK release candidate and send its vote on the
+  same day as the vote for core's first release candidate (`X.Y.0rc1`).
+  Publish the SDK final release on the same day as core's final release, even
+  if the SDK vote passes earlier. If core cuts another RC, cut another SDK RC
+  only if the SDK or the schemas it vendors changed.
+* **Patch releases.** An SDK with fixes on `vX-Y-test` is released alongside
+  the core patch release, the same way. An urgent SDK-only fix can be released
+  between core releases, from the same branch.
+* An SDK without user-visible changes since its last release skips the cycle.
+
+If the SDK vote fails, core still releases on schedule. Fix the SDK and publish
+it once a later SDK RC passes.
+
+## Release branch
+
+SDK releases are cut from the core release branch of the core version they ship
+with, never from `main`. Language SDKs have no release branches of their own.
+
+* Land every change on `main` first, together with its newsfragment if it has
+  one.
+* Until core's first RC, `vX-Y-test` is fast-forwarded to `main`, so SDK changes
+  reach it without extra work (see
+  ["Beta releases: fast-forwarding `vX-Y-test` to `main`"](README_RELEASE_AIRFLOW.md#beta-releases-fast-forwarding-vx-y-test-to-main)).
+  After that, cherry-pick them to `vX-Y-test`, the way core fixes are
+  cherry-picked. Never make a code change on a release branch first.
+* Tag release candidates and final releases on a commit of `vX-Y-test` or
+  `vX-Y-stable`.
+
+The branch matters because an SDK and the supervisor it talks to are versioned
+together. An SDK built from `main` can declare a supervisor schema that the
+released core rejects, and its tasks then fail before they start.
+
+## Versioning
+
+Each SDK has its own version and its own SemVer promise, independent of the
+Airflow version: Java SDK `1.0.0` says nothing about which core minor it was
+released with. The SDK's own `DEVELOPMENT.md` gives the version format.
+
+`<SDK>/capabilities.yaml` records the minimum Airflow version and the
+supervisor schema the SDK supports, and the SDK's published compatibility
+matrix is generated from it (see the
+[Language SDK conformance spec](../contributing-docs/30_new_language_sdk.rst)).
+A release that raises the minimum Airflow version or moves to a new supervisor
+schema breaks users on older core versions; version it accordingly.
+
+## Prepare the release candidate
+
+Run these on `vX-Y-test` before tagging the first RC.
+
+### Build the release notes
+
+The release notes are built from the `significant` newsfragments in
+`<SDK>/newsfragments/`, as described under "Building the release notes" in the
+SDK's `DEVELOPMENT.md`. A newsfragment reaches the release branch only with
+the change it belongs to, so check that every significant change you ship has
+its newsfragment on the branch. Commit the new `<SDK>/RELEASE_NOTES.rst`
+section and the removed newsfragments to `vX-Y-test` through a PR.
+
+### Check for schema drift
+
+Each SDK vendors two schemas that airflow-core and the Task SDK own, the
+supervisor schema and the Dag serialization schema, and generates code from
+them. Prek keeps them in step on `main`, but it only checks the files a commit
+touches. A release branch is assembled from cherry-picks, so an SDK change can
+land without the core schema change it was written against, and no hook
+notices. Run the hooks over the whole tree:
+
+```bash
+prek run --all-files \
+  sync-ts-sdk-schemas \
+  sync-java-sdk-supervisor-schema \
+  sync-java-sdk-dag-schema \
+  sync-go-sdk-schemas \
+  check-go-sdk-generated-drift \
+  ts-sdk:check-ts-sdk-supervisor-schema \
+  ts-sdk:check-ts-sdk-dag-schema
+```
+
+Then run the serialization conformance check for the SDK, which compares the
+SDK's serialization of the shared test Dags with Airflow's on this branch. It
+needs the SDK's toolchain and `uv`:
+
+```bash
+python3 scripts/ci/lang_sdk_serialization/check_<go|java|ts>_sdk.py
+```
+
+If a vendored schema changed, check whether the branch is missing the core
+commit the SDK change depends on, and cherry-pick it if so. Then make sure
+`<SDK>/capabilities.yaml` and the compatibility matrix match the schema and the
+minimum Airflow version this release supports.
 
 ## Verify the release candidate by PMC members
 
@@ -219,8 +329,9 @@ npm install @apache-airflow/ts-sdk@<VERSION>-rc<N>
 
 ## Check the release candidate commit
 
-The RC tag must point at a commit that is on `main` or on the core release
-branch the SDK is released from (`vX-Y-test` or `vX-Y-stable`). Core release
+The RC tag must point at a commit that is on the core release branch the SDK
+is released from (`vX-Y-test` or `vX-Y-stable`, see
+[Release branch](#release-branch)). Core release
 branches are occasionally rewritten. A rewrite after the RC is tagged leaves
 the voted commit reachable only through the tag, and the TypeScript release
 workflow then refuses to publish from it.
@@ -419,6 +530,14 @@ Add the release (version and date) in the ASF Committee Report Helper:
 <https://reporter.apache.org/addrelease.html?airflow>. Name it
 `<SDK-NAME> <VERSION>`, for example `Java SDK 1.0.0`, to match earlier entries
 such as `Java SDK 1.0.0-beta1` and `Task SDK x.y.z`.
+
+### Sync the release notes to `main`
+
+Open a PR to `main` that adds the version's section of `<SDK>/RELEASE_NOTES.rst`
+and removes the newsfragments towncrier used on `vX-Y-test`. Otherwise `main`
+still has them, and the next release lists those changes again. Core does the
+same in
+["Update `main` with the latest release details"](README_RELEASE_AIRFLOW.md#update-main-with-the-latest-release-details).
 
 ## If the vote fails
 
