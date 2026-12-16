@@ -1631,11 +1631,16 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         """
         Decide whether this run is durable, and log why when the default turned it off.
 
-        ``durable=True`` and ``durable=False`` decide it themselves. The default turns it on
+        ``durable=True`` and ``durable=False`` decide it themselves; ``durable=True`` is checked again
+        here, since a templated ``agent_params`` is only known once rendered. The default turns it on
         where a retry can replay the journal and every step can be recorded, and off, with the
         reason in the task log, everywhere else.
         """
         if self.durable is not None:
+            # A templated ``agent_params`` hid its toolsets and capabilities from the check made
+            # when the Dag loaded; it is rendered by now.
+            if self.durable and (problem := self._durable_problem()) is not None:
+                raise ValueError(f"{problem} Or drop durable=True.")
             self._is_durable_run = self.durable
             return
         if _contains_capability(self._declared_capabilities, AirflowDurability):
