@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import pytest
 
-from airflow.providers.apache.hbase.hooks.hbase_strategy import HBaseStrategy
+from airflow.providers.apache.hbase.hooks.hbase_strategy import Thrift2Strategy
 
 
 class TestChunking:
@@ -30,47 +30,47 @@ class TestChunking:
     def test_create_chunks_normal(self):
         """Test normal chunking."""
         rows = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-        chunks = HBaseStrategy._create_chunks(rows, 3)
+        chunks = Thrift2Strategy._create_chunks(rows, 3)
         assert chunks == [[1, 2, 3], [4, 5, 6], [7, 8, 9], [10]]
 
     def test_create_chunks_exact_division(self):
         """Test chunking with exact division."""
         rows = [1, 2, 3, 4, 5, 6]
-        chunks = HBaseStrategy._create_chunks(rows, 2)
+        chunks = Thrift2Strategy._create_chunks(rows, 2)
         assert chunks == [[1, 2], [3, 4], [5, 6]]
 
     def test_create_chunks_empty_list(self):
         """Test chunking empty list."""
         rows = []
-        chunks = HBaseStrategy._create_chunks(rows, 3)
+        chunks = Thrift2Strategy._create_chunks(rows, 3)
         assert chunks == []
 
     def test_create_chunks_single_item(self):
         """Test chunking single item."""
         rows = [1]
-        chunks = HBaseStrategy._create_chunks(rows, 3)
+        chunks = Thrift2Strategy._create_chunks(rows, 3)
         assert chunks == [[1]]
 
     def test_create_chunks_chunk_size_larger_than_list(self):
         """Test chunk size larger than list."""
         rows = [1, 2, 3]
-        chunks = HBaseStrategy._create_chunks(rows, 10)
+        chunks = Thrift2Strategy._create_chunks(rows, 10)
         assert chunks == [[1, 2, 3]]
 
     def test_create_chunks_chunk_size_one(self):
         """Test chunk size of 1."""
         rows = [1, 2, 3]
-        chunks = HBaseStrategy._create_chunks(rows, 1)
+        chunks = Thrift2Strategy._create_chunks(rows, 1)
         assert chunks == [[1], [2], [3]]
 
     def test_create_chunks_invalid_chunk_size_zero(self):
         """Test invalid chunk size of 0."""
         rows = [1, 2, 3]
         with pytest.raises(ValueError, match="chunk_size must be positive"):
-            HBaseStrategy._create_chunks(rows, 0)
+            Thrift2Strategy._create_chunks(rows, 0)
 
     def test_create_chunks_invalid_chunk_size_negative(self):
         """Test invalid negative chunk size."""
         rows = [1, 2, 3]
         with pytest.raises(ValueError, match="chunk_size must be positive"):
-            HBaseStrategy._create_chunks(rows, -1)
+            Thrift2Strategy._create_chunks(rows, -1)

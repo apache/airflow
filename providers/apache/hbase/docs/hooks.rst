@@ -51,13 +51,10 @@ request order, including repeated keys. ``data`` maps column names to
 values, or is ``None`` if no columns are visible (for example, the row is
 missing or the column filter matches nothing).
 
-**Connection strategy**
+**Connection mode**
 
-The hook uses a :class:`~airflow.providers.apache.hbase.hooks.hbase_strategy.HBaseStrategy`
-pattern to select the connection mode:
-
-* ``Thrift2Strategy`` - single persistent connection (default)
-* ``PooledThrift2Strategy`` - connection pool for high-throughput scenarios
+The hook uses either a single persistent connection (the default) or a
+connection pool for high-throughput scenarios.
 
 To enable the connection pool, set ``connection_pool.enabled: true`` in the
 connection extra.

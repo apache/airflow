@@ -19,37 +19,34 @@
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from airflow.providers.apache.hbase.hooks.hbase_strategy import (
-    HBaseStrategy,
-    PooledThrift2Strategy,
-    Thrift2Strategy,
-)
+from airflow.providers.apache.hbase.hooks.hbase_strategy import Thrift2Strategy
 
 
 class TestParseRow:
-    """Test HBaseStrategy._parse_row handles both row formats"""
+    """Test Thrift2Strategy._parse_row handles both row formats"""
 
     def test_tuple_format(self):
-        assert HBaseStrategy._parse_row(("key1", {"cf:col": "val"})) == ("key1", {"cf:col": "val"})
+        assert Thrift2Strategy._parse_row(("key1", {"cf:col": "val"})) == ("key1", {"cf:col": "val"})
 
     def test_dict_format(self):
-        assert HBaseStrategy._parse_row({"row_key": "key1", "cf:col": "val"}) == ("key1", {"cf:col": "val"})
+        assert Thrift2Strategy._parse_row({"row_key": "key1", "cf:col": "val"}) == ("key1", {"cf:col": "val"})
 
     def test_dict_format_strips_row_key(self):
-        key, data = HBaseStrategy._parse_row({"row_key": "key1", "cf:a": "1", "cf:b": "2"})
+        key, data = Thrift2Strategy._parse_row({"row_key": "key1", "cf:a": "1", "cf:b": "2"})
         assert key == "key1"
         assert "row_key" not in data
         assert data == {"cf:a": "1", "cf:b": "2"}
 
     def test_unknown_format_returns_none(self):
-        assert HBaseStrategy._parse_row("bad") is None
-        assert HBaseStrategy._parse_row({"no_row_key": "x"}) is None
-        assert HBaseStrategy._parse_row(("only_one",)) is None
+        assert Thrift2Strategy._parse_row("bad") is None
+        assert Thrift2Strategy._parse_row({"no_row_key": "x"}) is None
+        assert Thrift2Strategy._parse_row(("only_one",)) is None
 
 
 @pytest.mark.parametrize("pooled", [False, True])
@@ -58,7 +55,7 @@ def test_batch_get_preserves_keys_order_and_values(pooled):
     parsed = {"row": "b", "columns": {"cf:col": {"value": b"value", "timestamp": 42}}}
     client.get_multiple.return_value = [("b", parsed), ("missing", None), ("b", parsed)]
 
-    strategy: HBaseStrategy
+    strategy: Thrift2Strategy
     if pooled:
         pool = MagicMock()
 
@@ -67,9 +64,9 @@ def test_batch_get_preserves_keys_order_and_values(pooled):
             yield client
 
         pool.connection = connection
-        strategy = PooledThrift2Strategy(pool, logging.getLogger("test"))
+        strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
     else:
-        strategy = Thrift2Strategy(client, logging.getLogger("test"))
+        strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
 
     assert strategy.batch_get_rows("table", ["b", "missing", "b"], ["cf:col"]) == [
         ("b", {"cf:col": b"value"}),
@@ -77,6 +74,37 @@ def test_batch_get_preserves_keys_order_and_values(pooled):
         ("b", {"cf:col": b"value"}),
     ]
     client.get_multiple.assert_called_once_with("table", ["b", "missing", "b"], ["cf:col"])
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_common_operations_use_configured_client(pooled):
+    client = MagicMock()
+    client.table_exists.return_value = True
+    client.get.return_value = {"columns": {"cf:c": {"value": b"value"}}}
+    client.scan.return_value = [{"row": "r", "columns": {"cf:c": {"value": b"value"}}}]
+    if pooled:
+        pool = MagicMock()
+
+        @contextmanager
+        def connection():
+            yield client
+
+        pool.connection = connection
+        strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
+    else:
+        strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
+
+    assert strategy.table_exists("t") is True
+    strategy.create_table("t", {"cf": {}})
+    strategy.delete_table("t")
+    strategy.put_row("t", "r", {"cf:c": "v"})
+    assert strategy.get_row("t", "r") == {"cf:c": b"value"}
+    strategy.delete_row("t", "r")
+    assert strategy.scan_table("t") == [("r", {"cf:c": b"value"})]
+    client.create_table.assert_called_once_with("t", {"cf": {}})
+    client.delete_table.assert_called_once_with("t")
+    client.put.assert_called_once_with("t", "r", {"cf:c": "v"})
+    client.delete.assert_called_once_with("t", "r", None)
 
 
 class TestThrift2StrategyBatchPutRows:
@@ -120,7 +148,7 @@ class TestPooledThrift2StrategyBatching:
             yield mock_client
 
         mock_pool.connection = fake_connection
-        strategy = PooledThrift2Strategy(pool=mock_pool, logger=logging.getLogger("test"))
+        strategy = Thrift2Strategy(pool=mock_pool, logger=logging.getLogger("test"))
         return strategy, mock_client
 
     @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
@@ -140,7 +168,7 @@ class TestPooledThrift2StrategyBatching:
 
     @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
     def test_batch_put_rows_tuple_format(self):
-        """PooledThrift2Strategy must accept tuple (row_key, data) format"""
+        """Thrift2Strategy must accept tuple (row_key, data) format"""
 
         strategy, mock_client = self._make_strategy()
         rows = [("k1", {"cf:col": "v1"}), ("k2", {"cf:col": "v2"})]
@@ -151,7 +179,7 @@ class TestPooledThrift2StrategyBatching:
 
     @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
     def test_batch_put_rows_mixed_formats(self):
-        """PooledThrift2Strategy must handle mix of tuple and dict rows"""
+        """Thrift2Strategy must handle mix of tuple and dict rows"""
 
         strategy, mock_client = self._make_strategy()
         rows = [("k1", {"cf:col": "v1"}), {"row_key": "k2", "cf:col": "v2"}]
@@ -162,7 +190,7 @@ class TestPooledThrift2StrategyBatching:
 
     @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
     def test_batch_put_rows_unknown_format_skipped(self):
-        """PooledThrift2Strategy must skip unknown row formats without crashing"""
+        """Thrift2Strategy must skip unknown row formats without crashing"""
 
         strategy, mock_client = self._make_strategy()
         rows = ["bad_row", ("k1", {"cf:col": "v1"})]
@@ -183,3 +211,80 @@ class TestPooledThrift2StrategyBatching:
         for call in calls:
             _, deletes = call[0]  # (table_name, deletes)
             assert len(deletes) <= 200
+
+
+@pytest.mark.parametrize("operation", ["put", "delete"])
+@patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+def test_batch_with_single_client_is_sequential(operation):
+    client = MagicMock()
+    strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
+    main_thread = threading.get_ident()
+    threads = []
+    method = client.put_multiple if operation == "put" else client.delete_multiple
+    method.side_effect = lambda *args: threads.append(threading.get_ident())
+
+    if operation == "put":
+        strategy.batch_put_rows("table", [{"row_key": "a"}, {"row_key": "b"}], 1, max_workers=2)
+    else:
+        strategy.batch_delete_rows("table", ["a", "b"], 1, max_workers=2)
+
+    assert threads == [main_thread, main_thread]
+
+
+@pytest.mark.parametrize("operation", ["put", "delete"])
+@patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+def test_pooled_batch_processes_chunks_in_parallel(operation):
+    barrier = threading.Barrier(2)
+    clients = [MagicMock(), MagicMock()]
+    pool = MagicMock()
+    pool.size = 2
+    lock = threading.Lock()
+    available = iter(clients)
+
+    @contextmanager
+    def connection():
+        with lock:
+            client = next(available)
+        yield client
+
+    for client in clients:
+        method = client.put_multiple if operation == "put" else client.delete_multiple
+        method.side_effect = lambda *args: barrier.wait(timeout=5)
+    pool.connection = connection
+    strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
+
+    if operation == "put":
+        strategy.batch_put_rows("table", [{"row_key": "a"}, {"row_key": "b"}], 1, max_workers=2)
+    else:
+        strategy.batch_delete_rows("table", ["a", "b"], 1, max_workers=2)
+
+    for client in clients:
+        method = client.put_multiple if operation == "put" else client.delete_multiple
+        method.assert_called_once()
+
+
+@pytest.mark.parametrize("operation", ["put", "delete"])
+@pytest.mark.parametrize("pooled", [False, True])
+@patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+def test_batch_propagates_client_errors(pooled, operation):
+    client = MagicMock()
+    method = client.put_multiple if operation == "put" else client.delete_multiple
+    method.side_effect = RuntimeError("batch failed")
+    if pooled:
+        pool = MagicMock()
+        pool.size = 2
+
+        @contextmanager
+        def connection():
+            yield client
+
+        pool.connection = connection
+        strategy = Thrift2Strategy(pool=pool, logger=logging.getLogger("test"))
+    else:
+        strategy = Thrift2Strategy(client=client, logger=logging.getLogger("test"))
+
+    with pytest.raises(RuntimeError, match="batch failed"):
+        if operation == "put":
+            strategy.batch_put_rows("table", [{"row_key": "a"}], 1, max_workers=2)
+        else:
+            strategy.batch_delete_rows("table", ["a"], 1, max_workers=2)

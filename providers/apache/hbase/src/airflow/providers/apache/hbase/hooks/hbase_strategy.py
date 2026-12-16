@@ -15,29 +15,57 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""HBase connection strategies."""
+"""HBase operations with an optional connection pool"""
 
 from __future__ import annotations
 
 import concurrent.futures
 import os
 import time
-from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from logging import Logger
+
     from airflow.providers.apache.hbase.client import HBaseThrift2Client
     from airflow.providers.apache.hbase.thrift2_pool import Thrift2ConnectionPool
 
-# Delay between batch operations to avoid overwhelming HBase
 BATCH_DELAY = float(os.getenv("HBASE_BATCH_DELAY", "0.1"))
-
-# Maximum chunk payload size in bytes (default 64 MB)
 MAX_CHUNK_BYTES = int(os.getenv("HBASE_MAX_CHUNK_BYTES", str(64 * 1024 * 1024)))
 
 
-class HBaseStrategy(ABC):
-    """Abstract base class for HBase connection strategies."""
+class Thrift2Strategy:
+    """Execute HBase operations with a single client or a shared pool"""
+
+    def __init__(
+        self,
+        logger: Logger,
+        *,
+        client: HBaseThrift2Client | None = None,
+        pool: Thrift2ConnectionPool | None = None,
+    ) -> None:
+        if (client is None) == (pool is None):
+            raise ValueError("Provide exactly one of client or pool")
+        self.client = client
+        self.pool = pool
+        self.log = logger
+
+    @contextmanager
+    def _connection(self) -> Iterator[HBaseThrift2Client]:
+        if self.pool is not None:
+            with self.pool.connection() as client:
+                yield client
+        elif self.client is not None:
+            yield self.client
+        else:
+            raise RuntimeError("No Thrift2 client or pool configured")
+
+    def close(self) -> None:
+        """Close the single client; shared pools remain available to other hooks."""
+        if self.client is not None:
+            self.client.close()
 
     @staticmethod
     def _create_chunks(rows: list, chunk_size: int) -> list[list]:
@@ -77,232 +105,47 @@ class HBaseStrategy(ABC):
             return row["row_key"], {k: v for k, v in row.items() if k != "row_key"}
         return None
 
-    @abstractmethod
     def table_exists(self, table_name: str) -> bool:
-        """Check if table exists."""
-
-    @abstractmethod
-    def create_table(self, table_name: str, families: dict[str, dict[str, int]]) -> None:
-        """Create table."""
-
-    @abstractmethod
-    def delete_table(self, table_name: str) -> None:
-        """Delete table."""
-
-    @abstractmethod
-    def put_row(self, table_name: str, row_key: str, data: dict[str, Any]) -> None:
-        """Put row data."""
-
-    @abstractmethod
-    def get_row(self, table_name: str, row_key: str, columns: list[str] | None = None) -> dict[str, Any]:
-        """Get row data."""
-
-    @abstractmethod
-    def delete_row(self, table_name: str, row_key: str, columns: list[str] | None = None) -> None:
-        """Delete row or specific columns."""
-
-    @abstractmethod
-    def batch_get_rows(
-        self, table_name: str, row_keys: list[str], columns: list[str] | None = None
-    ) -> list[tuple[str, dict[str, Any] | None]]:
-        """Get one (row key, column data or None) tuple per requested key, in order."""
-
-    @abstractmethod
-    def batch_put_rows(
-        self,
-        table_name: str,
-        rows: list[dict[str, Any]],
-        batch_size: int = 200,
-        max_workers: int | None = None,
-    ) -> None:
-        """Insert multiple rows in batch with chunking and parallel processing."""
-
-    @abstractmethod
-    def batch_delete_rows(self, table_name: str, row_keys: list[str], batch_size: int = 200) -> None:
-        """Delete multiple rows in batch."""
-
-    @abstractmethod
-    def scan_table(
-        self,
-        table_name: str,
-        row_start: str | None = None,
-        row_stop: str | None = None,
-        columns: list[str] | None = None,
-        limit: int | None = None,
-    ) -> list[tuple[str, dict[str, Any]]]:
-        """Scan table."""
-
-
-class Thrift2Strategy(HBaseStrategy):
-    """HBase strategy using Thrift2 protocol."""
-
-    def __init__(self, client: HBaseThrift2Client, logger):
-        self.client = client
-        self.log = logger
-
-    def table_exists(self, table_name: str) -> bool:
-        """Check if table exists via Thrift2."""
-        return self.client.table_exists(table_name)
-
-    def create_table(self, table_name: str, families: dict[str, dict[str, int]]) -> None:
-        """Create table via Thrift2."""
-        self.client.create_table(table_name, families)
-
-    def delete_table(self, table_name: str) -> None:
-        """Delete table via Thrift2."""
-        self.client.delete_table(table_name)
-
-    def put_row(self, table_name: str, row_key: str, data: dict[str, Any]) -> None:
-        """Put row via Thrift2."""
-        self.client.put(table_name, row_key, data)
-
-    def get_row(self, table_name: str, row_key: str, columns: list[str] | None = None) -> dict[str, Any]:
-        """Get row via Thrift2."""
-        result = self.client.get(table_name, row_key, columns)
-        return self._convert_get_result(result)
-
-    def delete_row(self, table_name: str, row_key: str, columns: list[str] | None = None) -> None:
-        """Delete row via Thrift2."""
-        self.client.delete(table_name, row_key, columns)
-
-    def batch_get_rows(
-        self, table_name: str, row_keys: list[str], columns: list[str] | None = None
-    ) -> list[tuple[str, dict[str, Any] | None]]:
-        """Get multiple rows via Thrift2 using batch API."""
-        return self._convert_batch_get_results(self.client.get_multiple(table_name, row_keys, columns))
-
-    def batch_put_rows(
-        self,
-        table_name: str,
-        rows: list[dict[str, Any]],
-        batch_size: int = 200,
-        max_workers: int | None = None,
-    ) -> None:
-        """Insert multiple rows via Thrift2 with batch API (single-threaded)."""
-        # Thrift2 doesn't support parallel processing
-        if max_workers and max_workers > 1:
-            self.log.warning(
-                "Thrift2 doesn't support parallel processing (no connection pool). Ignoring max_workers."
-            )
-
-        def process_chunk(chunk):
-            """Process chunk using batch API."""
-            chunk_bytes = sum(len(str(row)) for row in chunk)
-            if chunk_bytes > MAX_CHUNK_BYTES:
-                self.log.warning(
-                    "Chunk payload ~%d bytes exceeds limit %d bytes. Consider reducing batch_size.",
-                    chunk_bytes,
-                    MAX_CHUNK_BYTES,
-                )
-            self.log.info("Processing chunk: %d rows, ~%d bytes", len(chunk), chunk_bytes)
-
-            try:
-                puts = []
-                skipped = 0
-                for row in chunk:
-                    parsed = self._parse_row(row)
-                    if parsed is None:
-                        self.log.warning("Unknown row format: %s, %s", type(row), row)
-                        skipped += 1
-                    else:
-                        puts.append(parsed)
-
-                if skipped:
-                    self.log.warning("Skipped %d rows with unknown format", skipped)
-                if puts:
-                    self.client.put_multiple(table_name, puts)
-                else:
-                    self.log.warning("No puts prepared - check row format")
-
-                time.sleep(BATCH_DELAY)
-            except Exception as e:
-                self.log.error("Chunk processing failed: %s", e)
-                raise
-
-        chunks = self._create_chunks(rows, batch_size)
-        self.log.info("Processing %d rows in %d chunks (batch_size=%d)", len(rows), len(chunks), batch_size)
-
-        for chunk in chunks:
-            process_chunk(chunk)
-
-    def scan_table(
-        self,
-        table_name: str,
-        row_start: str | None = None,
-        row_stop: str | None = None,
-        columns: list[str] | None = None,
-        limit: int | None = None,
-    ) -> list[tuple[str, dict[str, Any]]]:
-        """Scan table via Thrift2."""
-        results = self.client.scan(table_name, row_start, row_stop, columns, limit)
-        return [self._convert_scan_result(r) for r in results]
-
-    def batch_delete_rows(self, table_name: str, row_keys: list[str], batch_size: int = 200) -> None:
-        """Delete multiple rows in batch via Thrift2."""
-
-        def process_chunk(chunk):
-            """Process chunk using batch delete API."""
-            self.log.info("Deleting chunk: %d rows", len(chunk))
-            try:
-                # Convert row_keys to (row_key, None) tuples for delete_multiple
-                deletes = [(row_key, None) for row_key in chunk]
-                self.client.delete_multiple(table_name, deletes)
-                time.sleep(BATCH_DELAY)
-            except Exception as e:
-                self.log.error("Chunk deletion failed: %s", e)
-                raise
-
-        chunks = self._create_chunks(row_keys, batch_size)
-        self.log.info("Deleting %d rows in %d chunks (batch_size=%d)", len(row_keys), len(chunks), batch_size)
-
-        for chunk in chunks:
-            process_chunk(chunk)
-
-
-class PooledThrift2Strategy(HBaseStrategy):
-    """HBase strategy using Thrift2 connection pool."""
-
-    def __init__(self, pool: Thrift2ConnectionPool, logger):
-        self.pool = pool
-        self.log = logger
-
-    def table_exists(self, table_name: str) -> bool:
-        """Check if table exists via pooled Thrift2."""
-        with self.pool.connection() as client:
+        with self._connection() as client:
             return client.table_exists(table_name)
 
     def create_table(self, table_name: str, families: dict[str, dict[str, int]]) -> None:
-        """Create table via pooled Thrift2."""
-        with self.pool.connection() as client:
+        with self._connection() as client:
             client.create_table(table_name, families)
 
     def delete_table(self, table_name: str) -> None:
-        """Delete table via pooled Thrift2."""
-        with self.pool.connection() as client:
+        with self._connection() as client:
             client.delete_table(table_name)
 
     def put_row(self, table_name: str, row_key: str, data: dict[str, Any]) -> None:
-        """Put row via pooled Thrift2."""
-        with self.pool.connection() as client:
+        with self._connection() as client:
             client.put(table_name, row_key, data)
 
     def get_row(self, table_name: str, row_key: str, columns: list[str] | None = None) -> dict[str, Any]:
-        """Get row via pooled Thrift2."""
-        with self.pool.connection() as client:
-            result = client.get(table_name, row_key, columns)
-            return self._convert_get_result(result)
+        with self._connection() as client:
+            return self._convert_get_result(client.get(table_name, row_key, columns))
 
     def delete_row(self, table_name: str, row_key: str, columns: list[str] | None = None) -> None:
-        """Delete row via pooled Thrift2."""
-        with self.pool.connection() as client:
+        with self._connection() as client:
             client.delete(table_name, row_key, columns)
 
     def batch_get_rows(
         self, table_name: str, row_keys: list[str], columns: list[str] | None = None
     ) -> list[tuple[str, dict[str, Any] | None]]:
-        """Get multiple rows via pooled Thrift2."""
-        with self.pool.connection() as client:
+        with self._connection() as client:
             return self._convert_batch_get_results(client.get_multiple(table_name, row_keys, columns))
+
+    def _run_chunks(
+        self, chunks: list[list[Any]], process_chunk: Callable[[list[Any]], None], max_workers: int
+    ) -> None:
+        if self.pool is not None and max_workers > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = [executor.submit(process_chunk, chunk) for chunk in chunks]
+                for future in futures:
+                    future.result()
+        else:
+            for chunk in chunks:
+                process_chunk(chunk)
 
     def batch_put_rows(
         self,
@@ -311,17 +154,23 @@ class PooledThrift2Strategy(HBaseStrategy):
         batch_size: int = 200,
         max_workers: int | None = None,
     ) -> None:
-        """Insert multiple rows via pooled Thrift2 with parallel processing."""
-        max_workers = max_workers or 4
-        if hasattr(self.pool, "size") and self.pool.size < max_workers:
-            self.log.warning(
-                "Pool size (%d) < max_workers (%d). Consider increasing pool size.",
-                self.pool.size,
-                max_workers,
-            )
+        if self.pool is None:
+            if max_workers and max_workers > 1:
+                self.log.warning(
+                    "Thrift2 doesn't support parallel processing (no connection pool). Ignoring max_workers."
+                )
+            workers = 1
+        else:
+            workers = max_workers or 4
+            if self.pool.size < workers:
+                self.log.warning(
+                    "Pool size (%d) < max_workers (%d). Consider increasing pool size.",
+                    self.pool.size,
+                    workers,
+                )
 
         def process_chunk(chunk):
-            """Process chunk using pooled connection."""
+            """Prepare valid rows and write the chunk using the Thrift2 batch API"""
             chunk_bytes = sum(len(str(row)) for row in chunk)
             if chunk_bytes > MAX_CHUNK_BYTES:
                 self.log.warning(
@@ -330,9 +179,8 @@ class PooledThrift2Strategy(HBaseStrategy):
                     MAX_CHUNK_BYTES,
                 )
             self.log.info("Processing chunk: %d rows, ~%d bytes", len(chunk), chunk_bytes)
-
             try:
-                with self.pool.connection() as client:
+                with self._connection() as client:
                     puts = []
                     skipped = 0
                     for row in chunk:
@@ -342,35 +190,20 @@ class PooledThrift2Strategy(HBaseStrategy):
                             skipped += 1
                         else:
                             puts.append(parsed)
-
                     if skipped:
                         self.log.warning("Skipped %d rows with unknown format", skipped)
                     if puts:
                         client.put_multiple(table_name, puts)
-
+                    else:
+                        self.log.warning("No puts prepared, check row format")
                 time.sleep(BATCH_DELAY)
             except Exception as e:
                 self.log.error("Chunk processing failed: %s", e)
                 raise
 
         chunks = self._create_chunks(rows, batch_size)
-
-        self.log.info(
-            "Processing %d rows in %d chunks with %d workers (batch_size=%d)",
-            len(rows),
-            len(chunks),
-            max_workers,
-            batch_size,
-        )
-
-        if max_workers > 1:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-                futures = [executor.submit(process_chunk, chunk) for chunk in chunks]
-                for future in futures:
-                    future.result()
-        else:
-            for chunk in chunks:
-                process_chunk(chunk)
+        self.log.info("Processing %d rows in %d chunks (batch_size=%d)", len(rows), len(chunks), batch_size)
+        self._run_chunks(chunks, process_chunk, workers)
 
     def scan_table(
         self,
@@ -380,16 +213,16 @@ class PooledThrift2Strategy(HBaseStrategy):
         columns: list[str] | None = None,
         limit: int | None = None,
     ) -> list[tuple[str, dict[str, Any]]]:
-        """Scan table via pooled Thrift2."""
-        with self.pool.connection() as client:
+        """Scan a table and return row keys with their column values"""
+        with self._connection() as client:
             results = client.scan(table_name, row_start, row_stop, columns, limit)
             return [self._convert_scan_result(r) for r in results]
 
     def batch_delete_rows(
         self, table_name: str, row_keys: list[str], batch_size: int = 200, max_workers: int = 4
     ) -> None:
-        """Delete multiple rows in batch via pooled Thrift2 with parallel processing."""
-        if hasattr(self.pool, "size") and self.pool.size < max_workers:
+        """Delete rows in chunks, using parallel workers when a pool is available"""
+        if self.pool is not None and self.pool.size < max_workers:
             self.log.warning(
                 "Pool size (%d) < max_workers (%d). Consider increasing pool size.",
                 self.pool.size,
@@ -397,32 +230,16 @@ class PooledThrift2Strategy(HBaseStrategy):
             )
 
         def process_chunk(chunk):
-            """Process chunk using pooled connection."""
+            """Delete one chunk of row keys using the Thrift2 batch API."""
             self.log.info("Deleting chunk: %d rows", len(chunk))
             try:
-                with self.pool.connection() as client:
-                    deletes = [(row_key, None) for row_key in chunk]
-                    client.delete_multiple(table_name, deletes)
+                with self._connection() as client:
+                    client.delete_multiple(table_name, [(row_key, None) for row_key in chunk])
                 time.sleep(BATCH_DELAY)
             except Exception as e:
                 self.log.error("Chunk deletion failed: %s", e)
                 raise
 
         chunks = self._create_chunks(row_keys, batch_size)
-
-        self.log.info(
-            "Deleting %d rows in %d chunks with %d workers (batch_size=%d)",
-            len(row_keys),
-            len(chunks),
-            max_workers,
-            batch_size,
-        )
-
-        if max_workers > 1:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-                futures = [executor.submit(process_chunk, chunk) for chunk in chunks]
-                for future in futures:
-                    future.result()
-        else:
-            for chunk in chunks:
-                process_chunk(chunk)
+        self.log.info("Deleting %d rows in %d chunks (batch_size=%d)", len(row_keys), len(chunks), batch_size)
+        self._run_chunks(chunks, process_chunk, max_workers)
