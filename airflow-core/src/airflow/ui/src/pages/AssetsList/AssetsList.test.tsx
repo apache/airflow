@@ -21,6 +21,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { delay, http, HttpResponse } from "msw";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import { assetWithDependencies } from "src/mocks/handlers/assets";
 import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
@@ -53,6 +54,42 @@ describe("AssetsList columns", () => {
 
     expect(await screen.findByTestId("toggle-pause-watcher")).toBeInTheDocument();
   });
+});
+
+const assetWithWatcherStatus = (status: string) => ({
+  ...assetWithDependencies,
+  watchers: assetWithDependencies.watchers.map((watcher) => ({ ...watcher, status })),
+});
+
+describe("AssetsList refresh", () => {
+  it.each([
+    { expectedRequests: 2, status: "pending" },
+    { expectedRequests: 1, status: "running" },
+  ])(
+    "polls the assets while a watcher is $status: $expectedRequests request(s) in 4 seconds",
+    async ({ expectedRequests, status }) => {
+      let requests = 0;
+
+      server.use(
+        http.get("/ui/assets", () => {
+          requests += 1;
+
+          return HttpResponse.json({ assets: [assetWithWatcherStatus(status)], total_entries: 1 });
+        }),
+      );
+
+      render(<AppWrapper initialEntries={["/assets"]} />);
+
+      await screen.findByText("asset_with_dependencies");
+      // The mocked auto_refresh_interval is 3 seconds.
+      await new Promise((resolve) => {
+        setTimeout(resolve, 4000);
+      });
+
+      expect(requests).toBe(expectedRequests);
+    },
+    10_000,
+  );
 });
 
 describe("AssetsList filtering", () => {
