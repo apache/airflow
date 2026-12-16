@@ -138,4 +138,5 @@ Operator guides
     Detect schema drift <llm_schema_compare>
     Batch processing <llm_batch>
     Agents with tools <agent>
+    Evaluate agent configurations <agent_evaluation>
     Call one MCP tool <mcp>
