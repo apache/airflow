@@ -77,12 +77,7 @@ class HttpSensor(BaseSensorOperator):
         It should return True for 'pass' and False otherwise.
     :param extra_options: Extra options for the 'requests' library, see the
         'requests' documentation (options to modify timeout, ssl, etc.)
-    :param auth_type: The ``requests`` auth class every poke authenticates with, as for
-        :class:`~airflow.providers.http.operators.http.HttpOperator`. Each poke builds a new
-        instance, from the connection's login and password when it has a login and without
-        arguments otherwise. A sensor with an ``auth_type`` pokes on the worker even when
-        ``deferrable=True``: the trigger sends its requests with ``aiohttp``, which cannot use
-        a ``requests`` auth class.
+    :param auth_type: The ``requests`` auth class every poke authenticates with.
     :param tcp_keep_alive: Enable TCP Keep Alive for the connection.
     :param tcp_keep_alive_idle: The TCP Keep Alive Idle parameter (corresponds to ``socket.TCP_KEEPIDLE``).
     :param tcp_keep_alive_count: The TCP Keep Alive count parameter (corresponds to ``socket.TCP_KEEPCNT``)
