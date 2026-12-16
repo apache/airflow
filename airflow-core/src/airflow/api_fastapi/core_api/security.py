@@ -395,7 +395,10 @@ def in_filter(column: ColumnElement[Any], values: Iterable[Any] | None) -> Colum
     """Build a scalable membership filter safe for >65,535 values on PostgreSQL."""
     if not values:
         return false()
-    return _InFilter(column, values)
+    values_list = list(values)
+    if len(values_list) <= 1000:
+        return column.in_(values_list)
+    return _InFilter(column, values_list)
 
 
 class PermittedDagFilter(OrmClause[set[str]]):

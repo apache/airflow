@@ -1964,13 +1964,13 @@ class TestInFilterPostgreSQLParamLimit:
 
         dag_stmt = PermittedDagFilter(many_dag_ids).to_orm(sa_select(DagModel))
         pg_dag = dag_stmt.compile(dialect=postgresql.dialect())
-        assert "ANY(" in str(pg_dag).upper()
+        assert "ANY (" in str(pg_dag).upper()
         assert len(pg_dag.params) == 1
         assert len(next(iter(pg_dag.params.values()))) == 70_000
 
         event_stmt = PermittedAssetEventFilter(many_dag_ids).to_orm(sa_select(AssetEvent))
         pg_event = event_stmt.compile(dialect=postgresql.dialect())
-        assert "ANY(" in str(pg_event).upper()
+        assert "ANY (" in str(pg_event).upper()
         assert len(pg_event.params) == 1
 
         small_stmt = PermittedDagFilter({"dag_1", "dag_2"}).to_orm(sa_select(DagModel))
