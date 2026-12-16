@@ -20,13 +20,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { serializeDag } from "../../src/coordinator/serde.js";
 import { Bundle, finalizeBundleDags, getBundleTask } from "../../src/sdk/bundle.js";
-import {
-  Dag,
-  finalizeDag,
-  getDagOrderEdges,
-  getDagTaskRecords,
-  type TaskRecord,
-} from "../../src/sdk/dag.js";
+import { Dag, getDagOrderEdges, getDagTaskRecords, type TaskRecord } from "../../src/sdk/dag.js";
 import { triggerDagRun, type TriggerDagRunSpec } from "../../src/sdk/trigger-dag-run.js";
 
 type Json = Record<string, unknown>;
@@ -44,8 +38,9 @@ function triggered(spec: Partial<TriggerDagRunSpec> = {}, taskSpec = {}) {
   const dag = new Dag("d");
   const trigger = dag.task(
     triggerDagRun({ dagId: "downstream_etl", ...spec } as TriggerDagRunSpec),
+    undefined,
     { taskId: "trigger_downstream", ...taskSpec },
-  )();
+  );
   return { dag, trigger };
 }
 
@@ -54,10 +49,10 @@ describe("triggerDagRun", () => {
     vi.unstubAllEnvs();
   });
 
-  it("is placed by calling the factory dag.task returns, like any task", () => {
+  it("is placed by dag.task, like any task", () => {
     const { dag, trigger } = triggered();
 
-    expect(trigger).toMatchObject({ dagId: "d", taskId: "trigger_downstream" });
+    expect(trigger).toEqual(expect.objectContaining({ dagId: "d", taskId: "trigger_downstream" }));
     expect(dag.taskIds).toEqual(["trigger_downstream"]);
   });
 
@@ -117,7 +112,7 @@ describe("triggerDagRun", () => {
     },
   );
 
-  it("is complete once the factory is called", () => {
+  it("is complete once dag.task places it", () => {
     const { dag } = triggered();
 
     expect(() => finalizeBundleDags(new Bundle(dag))).not.toThrow();
@@ -135,7 +130,7 @@ describe("triggerDagRun", () => {
 
   it("takes its id positionally too", () => {
     const dag = new Dag("d");
-    dag.task("trigger_downstream", triggerDagRun({ dagId: "downstream_etl" }))();
+    dag.task("trigger_downstream", triggerDagRun({ dagId: "downstream_etl" }));
 
     expect(dag.taskIds).toEqual(["trigger_downstream"]);
   });
@@ -190,8 +185,10 @@ describe("triggerDagRun", () => {
 
   it("inherits the Dag's queue, so it runs where the Dag's other tasks run", () => {
     const dag = new Dag("d", { queue: "typescript" });
-    dag.task("extract", async () => undefined)();
-    dag.task(triggerDagRun({ dagId: "downstream_etl" }), { taskId: "trigger_downstream" })();
+    dag.task("extract", async () => undefined);
+    dag.task(triggerDagRun({ dagId: "downstream_etl" }), undefined, {
+      taskId: "trigger_downstream",
+    });
 
     const { tasks } = serialize(dag);
     expect(tasks.get("extract")?.["queue"]).toBe("typescript");
@@ -209,10 +206,10 @@ describe("triggerDagRun", () => {
 
   it("participates in before and after like any task", () => {
     const dag = new Dag("d");
-    const loaded = dag.task("load", async () => undefined)();
-    const trigger = dag.task(triggerDagRun({ dagId: "downstream_etl" }), {
+    const loaded = dag.task("load", async () => undefined);
+    const trigger = dag.task(triggerDagRun({ dagId: "downstream_etl" }), undefined, {
       taskId: "trigger_downstream",
-    })();
+    });
 
     trigger.after(loaded);
 
@@ -226,7 +223,7 @@ describe("triggerDagRun", () => {
     const dag = new Dag("d");
     dag
       .taskGroup("publish")
-      .task(triggerDagRun({ dagId: "downstream_etl" }), { taskId: "trigger" })();
+      .task(triggerDagRun({ dagId: "downstream_etl" }), undefined, { taskId: "trigger" });
 
     expect(dag.taskIds).toEqual(["publish.trigger"]);
   });
@@ -235,18 +232,22 @@ describe("triggerDagRun", () => {
     it("no taskId", () => {
       const dag = new Dag("d");
 
-      expect(() => dag.task(triggerDagRun({ dagId: "downstream_etl" }), {})).toThrowError(
-        /A triggerDagRun task of Dag "d" has no taskId/,
-      );
+      expect(() =>
+        dag.task(triggerDagRun({ dagId: "downstream_etl" }), undefined, {}),
+      ).toThrowError(/A triggerDagRun task of Dag "d" has no taskId/);
     });
 
     it("inputs given to a trigger task", () => {
       const dag = new Dag("d");
-      const factory = dag.task(triggerDagRun({ dagId: "downstream_etl" }), {
-        taskId: "trigger_downstream",
-      }) as unknown as (inputs: unknown) => unknown;
+      const declare = dag.task.bind(dag) as (...args: unknown[]) => unknown;
 
-      expect(() => factory({ rows: 1 })).toThrowError(
+      expect(() =>
+        declare(
+          triggerDagRun({ dagId: "downstream_etl" }),
+          { rows: 1 },
+          { taskId: "trigger_downstream" },
+        ),
+      ).toThrowError(
         /Task "trigger_downstream" of Dag "d" is a triggerDagRun task, which takes no inputs/,
       );
     });
@@ -275,13 +276,6 @@ describe("triggerDagRun", () => {
       ).toThrowError(
         `A triggerDagRun task of Dag "d" was given to taskGroup("routing").${decider}, which needs`,
       );
-    });
-
-    it("a trigger task left uncalled, when the Dag is read", () => {
-      const dag = new Dag("d");
-      dag.task(triggerDagRun({ dagId: "downstream_etl" }), { taskId: "trigger_downstream" });
-
-      expect(() => finalizeDag(dag)).toThrowError(/trigger_downstream/);
     });
 
     it.each([
