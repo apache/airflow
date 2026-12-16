@@ -49,6 +49,7 @@ from datalab_sdk import (
 from fsspec.implementations.memory import MemoryFileSystem
 
 from airflow.providers.common.compat.sdk import (
+    AirflowException,
     AirflowFailException,
     ObjectStoragePath,
     ResumableJobMixin,
@@ -61,6 +62,7 @@ from airflow.providers.datalab.exceptions import (
 )
 from airflow.providers.datalab.hooks.datalab import DEFAULT_BASE_URL, DatalabClientSettings, DatalabHook
 from airflow.providers.datalab.operators.datalab import (
+    _DEFERRAL_TIMEOUT_ERRORS,
     DatalabConvertOperator,
     DatalabExtractOperator,
     DatalabRunPipelineOperator,
@@ -934,6 +936,27 @@ class TestDeferrable:
 
         with pytest.raises(expected, match="deferral timeout fired") as info:
             operator.resume_execution("__fail__", {"error": error}, {})
+
+        assert isinstance(info.value, AirflowFailException) is not durable
+        client.get_result.assert_not_called()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Airflow 2.11 sends a literal string")
+    def test_deferral_timeout_errors_include_the_one_core_sends(self):
+        from airflow.sdk.bases.operator import TriggerFailureReason
+
+        assert TriggerFailureReason.TRIGGER_TIMEOUT in _DEFERRAL_TIMEOUT_ERRORS
+
+    @pytest.mark.parametrize(
+        "durable", [pytest.param(True, id="retry-reconnects"), pytest.param(False, id="retry-would-resubmit")]
+    )
+    def test_trigger_failure_is_retried_only_when_a_retry_reconnects(self, durable):
+        operator, client = with_client(
+            DatalabConvertOperator(task_id="t", file_url="https://x", deferrable=True)
+        )
+        operator.durable = durable
+
+        with pytest.raises(AirflowException, match="Trigger failure") as info:
+            operator.resume_execution("__fail__", {"error": "Trigger failure", "traceback": ["boom"]}, {})
 
         assert isinstance(info.value, AirflowFailException) is not durable
         client.get_result.assert_not_called()

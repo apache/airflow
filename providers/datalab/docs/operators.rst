@@ -82,9 +82,9 @@ with the SDK's ``delete_file()``:
 * Submitting the job failed in a way that means the API may have accepted it. The task logs a
   warning with the file's ID.
 * The triggerer couldn't finish the wait, and Airflow's backstop deferral timeout
-  (``wait_timeout`` plus one hour) fired. The task fails as it does for a wait timeout, but it no
-  longer knows about the file: its ID is in the task's earlier log line ``Uploaded <name> to
-  Datalab storage as file <id>``.
+  (``wait_timeout`` plus one hour) fired, or the trigger itself failed. The task no longer knows
+  about the file: its ID is in the task's earlier log line ``Uploaded <name> to Datalab storage as
+  file <id>``.
 * The task was killed, or its worker crashed, before the job finished. A retry that reconnects
   to the job doesn't know about the file. The file's ID is in the same earlier log line.
 * The upload itself failed partway and the SDK couldn't delete the unfinished file. The task logs
@@ -142,9 +142,10 @@ used rather than timed out. The document operators round ``wait_timeout`` up to 
 With ``deferrable=True``, the task hands the wait to the triggerer and frees its worker slot. The
 trigger only checks the job's status; when the job finishes, the task resumes on a worker and
 downloads the result once. The trigger measures ``wait_timeout`` from when the task defers,
-time spent in checks included. It checks once more at that deadline, even when ``poll_interval``
-is longer, and uses a job that check finds finished; otherwise the task handles the timeout as it
-does on a worker. Airflow's own
+time spent in checks included, and never sleeps past that deadline, even when ``poll_interval`` is
+longer. Its final check is the one that wakes at the deadline, or one already running when the
+deadline passes; a job that check finds finished is used, and otherwise the task handles the
+timeout as it does on a worker. Airflow's own
 deferral timeout is set an hour later, as a backstop for a triggerer that can't finish the wait;
 if it fires, the task fails the same way. ``deferrable`` defaults to the
 ``[operators] default_deferrable`` option.
@@ -175,6 +176,9 @@ How each outcome fails the task:
   the next try reconnects to the job. Without durable execution, the task fails without using its
   retries instead. Deferred tasks behave the same way, including when Airflow's backstop deferral
   timeout fires.
+* **The trigger itself fails,** for example on an unexpected error: Airflow's ``TaskDeferralError``,
+  so the retries apply and the next try reconnects to the job. Without durable execution, the task
+  fails without using its retries instead.
 * **An error another try cannot fix,** such as an invalid API key or a rejected request: without
   using the retries.
 * **An error that may pass,** such as a rate limit, a timeout or a server error: while the task
