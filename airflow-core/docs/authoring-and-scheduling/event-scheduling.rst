@@ -482,9 +482,9 @@ event, the producer holds the offset and the event is redelivered;
 otherwise, if another subscriber rejected it, it still goes to
 ``dlq_topic``. The failure is recorded on the subscriber's trigger
 instead, as its last error with the reason, and the triggerer
-writes it to its own log, not to the watcher's log file. Other trigger
-events from the same raw event, from this subscriber or others, are stored
-as usual.
+writes the reason to its own log and to the watcher's log file. Other
+trigger events from the same raw event, from this subscriber or others,
+are stored as usual.
 
 **``shared_stream_subscriber_queue_size`` in ack mode**: the config bound
 still governs unprocessed raw events per subscriber. The manager does
