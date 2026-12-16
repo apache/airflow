@@ -283,8 +283,7 @@ export const Settings = () => {
             label={translate("settings.graph.taskGroupsExpanded.label")}
           />
           <SelectSetting
-            helper={translate("settings.graph.direction.helper")}
-            label={translate("settings.graph.direction.label")}
+            label={translate("dag:panel.graphDirection.label")}
             onChange={setGraphDirection}
             options={directionOptions}
             testId="default-graph-direction"
@@ -293,14 +292,13 @@ export const Settings = () => {
           <SettingRow
             control={
               <Switch
-                aria-label={translate("settings.graph.showAllDependencies.label")}
+                aria-label={translate("dag:panel.dependencies.allDagDependencies")}
                 checked={showAllDependencies}
                 data-testid="graph-show-all-dependencies"
                 onCheckedChange={(event) => setShowAllDependencies(event.checked)}
               />
             }
-            helper={translate("settings.graph.showAllDependencies.helper")}
-            label={translate("settings.graph.showAllDependencies.label")}
+            label={translate("dag:panel.dependencies.allDagDependencies")}
           />
         </Section>
         <Section title={translate("settings.clearing.title")}>

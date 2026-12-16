@@ -60,7 +60,7 @@ beforeAll(async () => {
           panel: {
             buttons: { options: "Options" },
             dependencies: { allDagDependencies: "All Dag Dependencies" },
-            graphDirection: { label: "Panel direction" },
+            graphDirection: { label: "Graph Direction" },
           },
         },
       },
@@ -94,14 +94,14 @@ const renderSettingsAndGraphPanel = () => {
 
 const openGraphOptions = () => fireEvent.click(screen.getByRole("button", { name: "Options" }));
 
-// The Options popover hides what lies outside it from the accessibility tree, so look up by label.
+// Settings and the Options popover share the direction label, and the open popover hides what lies
+// outside it from the accessibility tree, so look inside the popover's content.
 const getPanelDirection = () => {
-  const trigger = screen
-    .getByText("Panel direction")
-    .closest("[data-scope=select][data-part=root]")
-    ?.querySelector<HTMLElement>("[role=combobox]");
+  const trigger = document.querySelector<HTMLElement>(
+    "[data-scope=popover][data-part=content] [role=combobox]",
+  );
 
-  if (trigger === null || trigger === undefined) {
+  if (trigger === null) {
     throw new Error("No direction dropdown in the Graph panel");
   }
 

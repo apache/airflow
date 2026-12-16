@@ -330,14 +330,6 @@
       "title": "General"
     },
     "graph": {
-      "direction": {
-        "helper": "Layout direction for every Dag and asset graph. Changing it in a graph changes it here too.",
-        "label": "Graph direction"
-      },
-      "showAllDependencies": {
-        "helper": "Show the assets and Dags each Dag depends on, or that depend on it, around its tasks in the graph.",
-        "label": "Show all Dag dependencies"
-      },
       "taskGroupsExpanded": {
         "helper": "Expand task groups in Dags where you haven't saved a group selection. Existing selections are kept.",
         "label": "Expand task groups by default"

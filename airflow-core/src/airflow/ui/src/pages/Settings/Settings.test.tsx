@@ -68,8 +68,6 @@ beforeAll(async () => {
               title: "General",
             },
             graph: {
-              direction: { helper: "helper", label: "Graph direction" },
-              showAllDependencies: { helper: "helper", label: "Show all Dag dependencies" },
               taskGroupsExpanded: { helper: "helper", label: "Expand task groups by default" },
               title: "Graph",
             },
@@ -97,6 +95,10 @@ beforeAll(async () => {
           },
         },
         dag: {
+          panel: {
+            dependencies: { allDagDependencies: "All Dag Dependencies" },
+            graphDirection: { label: "Graph Direction" },
+          },
           tabs: {
             assetEvents: "Asset Events",
             auditLog: "Audit Log",
