@@ -34,6 +34,7 @@ from airflow.api_fastapi.auth.tokens import JWTValidator
 from airflow.api_fastapi.execution_api.datamodels.token import ExecutionToken, TIClaims, TIToken
 from airflow.api_fastapi.execution_api.datamodels.xcom import XComResponse
 from airflow.api_fastapi.execution_api.in_process import TRIGGER_TI_ID_HEADER, InProcessExecutionAPI
+from airflow.api_fastapi.execution_api.routes.xcoms import TRY_NUMBER_OF_REGIONAL_TASK_MESSAGE
 from airflow.api_fastapi.execution_api.security import _jwt_bearer, require_auth
 from airflow.exceptions import TaskNotFound
 from airflow.models.callback import CallbackFetchMethod, ExecutorCallback
@@ -1556,6 +1557,83 @@ class TestXComsGetEndpoint:
         assert "XCom" in response.json()["detail"]["message"]
 
 
+class TestXComsGetByTryNumber:
+    """``try_number`` reads the XCom an attempt of a task pushed, current or archived."""
+
+    @pytest.fixture
+    def retried_task(self, create_task_instance, session):
+        """Return the failed attempt of a task, which pushed an XCom, and the attempt that retries it."""
+        failed_attempt = create_task_instance(state=TaskInstanceState.UP_FOR_RETRY)
+        session.add(XComModelV2(key="xcom_1", value="first attempt", task_instance_id=failed_attempt.id))
+        retry_attempt = failed_attempt.prepare_db_for_next_try(session)
+        session.commit()
+        return failed_attempt, retry_attempt
+
+    @staticmethod
+    def get(client, ti, **params):
+        return client.get(f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/xcom_1", params=params)
+
+    def test_another_task_reads_the_archived_attempt_of_a_task_up_for_retry(self, client, retried_task):
+        failed_attempt, retry_attempt = retried_task
+        assert retry_attempt.state == TaskInstanceState.UP_FOR_RETRY
+
+        assert self.get(client, failed_attempt).status_code == 404
+        response = self.get(client, failed_attempt, try_number=failed_attempt.try_number)
+
+        assert response.status_code == 200, response.json()
+        assert response.json() == {"key": "xcom_1", "value": "first attempt"}
+
+    def test_each_try_number_reads_the_value_of_its_own_attempt(self, client, retried_task, session):
+        failed_attempt, retry_attempt = retried_task
+        session.add(XComModelV2(key="xcom_1", value="second attempt", task_instance_id=retry_attempt.id))
+        session.commit()
+
+        values = {
+            try_number: self.get(client, failed_attempt, try_number=try_number).json()["value"]
+            for try_number in (failed_attempt.try_number, retry_attempt.try_number)
+        }
+
+        assert values == {
+            failed_attempt.try_number: "first attempt",
+            retry_attempt.try_number: "second attempt",
+        }
+        assert self.get(client, failed_attempt).json()["value"] == "second attempt"
+
+    def test_a_try_number_without_an_attempt_is_not_found(self, client, retried_task, session):
+        failed_attempt, retry_attempt = retried_task
+        session.add(XComModelV2(key="xcom_1", value="second attempt", task_instance_id=retry_attempt.id))
+        session.commit()
+
+        response = self.get(client, failed_attempt, try_number=retry_attempt.try_number + 1)
+
+        assert response.status_code == 404
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            pytest.param({"include_prior_dates": True}, id="prior-dates"),
+            pytest.param({"previous_iteration": True}, id="previous-iteration"),
+            pytest.param({"offset": 0}, id="offset"),
+            pytest.param({"region_id": str(SENTINEL_REGION_ID), "region_index": -1}, id="region"),
+        ],
+    )
+    def test_a_try_number_cannot_be_combined_with_another_scope(self, client, retried_task, params):
+        failed_attempt, _ = retried_task
+
+        response = self.get(client, failed_attempt, try_number=failed_attempt.try_number, **params)
+
+        assert response.status_code == 400, response.json()
+        assert response.json()["detail"].startswith("try_number cannot be combined with")
+
+    def test_a_try_number_is_refused_for_a_task_inside_a_loop(self, client, outside_loop_run):
+        dr = outside_loop_run[0]
+
+        response = client.get(get_loop_url(dr, "body.step"), params={"try_number": 1})
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == TRY_NUMBER_OF_REGIONAL_TASK_MESSAGE
+
+
 class TestXComsGetOmittedMapIndex:
     """An omitted map index reads a task's value by how the task is defined."""
 
@@ -1629,6 +1707,20 @@ class TestXComsGetOmittedMapIndex:
         else:
             assert response.status_code == 200
             assert response.json() == {"key": XCOM_RETURN_KEY, "value": expected}
+
+    @pytest.mark.parametrize(
+        ("task_id", "params"),
+        [
+            pytest.param("mapped", {}, id="every-instance"),
+            pytest.param("mapped", {"map_index": 0}, id="one-instance"),
+            pytest.param("group.inner", {"map_index": 1}, id="one-instance-of-a-mapped-group"),
+        ],
+    )
+    def test_a_try_number_is_refused_for_a_mapped_task(self, client, task_id, params):
+        response = self.get(client, task_id, try_number=1, **params)
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == TRY_NUMBER_OF_REGIONAL_TASK_MESSAGE
 
     @pytest.mark.parametrize(
         ("task_id", "params"),

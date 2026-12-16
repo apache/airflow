@@ -2990,6 +2990,18 @@
           "default": null,
           "title": "Region Index"
         },
+        "try_number": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Try Number"
+        },
         "type": {
           "const": "GetXCom",
           "default": "GetXCom",

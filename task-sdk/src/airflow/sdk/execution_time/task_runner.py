@@ -481,6 +481,19 @@ class RuntimeTaskInstance(TaskInstance):
         self.is_mapped = original_task.is_mapped
         return original_task
 
+    @staticmethod
+    def _validate_xcom_pull_of_try(
+        single_task_requested: bool,
+        map_indexes: int | Iterable[int] | None | ArgNotSet,
+        include_prior_dates: bool,
+    ) -> None:
+        if not single_task_requested:
+            raise ValueError("try_number pulls the XCom of one task: pass a single task id")
+        if is_arg_set(map_indexes) and map_indexes is not None:
+            raise ValueError("try_number cannot be combined with map_indexes")
+        if include_prior_dates:
+            raise ValueError("try_number cannot be combined with include_prior_dates")
+
     def _normalize_xcom_pull_params(
         self,
         task_ids: str | Iterable[str] | None,
@@ -570,6 +583,7 @@ class RuntimeTaskInstance(TaskInstance):
         map_indexes: int | Iterable[int] | None | ArgNotSet = NOTSET,
         default: Any = None,
         run_id: str | None = None,
+        try_number: int | None = None,
     ) -> Any:
         """
         Pull XComs either from the API server (BaseXCom) or from the custom XCOM backend if configured.
@@ -593,6 +607,10 @@ class RuntimeTaskInstance(TaskInstance):
             are returned as well.
         :param run_id: If provided, only pulls XComs from a DagRun w/a matching run_id.
             If *None* (default), the run_id of the calling task is used.
+        :param try_number: If provided, pull the XCom the task pushed in that attempt,
+            current or earlier, instead of its current attempt. It takes one task
+            that is neither mapped nor inside a loop or a mapped task group, and
+            cannot be combined with ``map_indexes`` or ``include_prior_dates``.
 
         When pulling one single task (``task_id`` is *None* or a str) without
         specifying ``map_indexes``, the XComs of all its instances are pulled. If
@@ -615,6 +633,13 @@ class RuntimeTaskInstance(TaskInstance):
         dag_id, run_id, task_ids, single_task_requested, single_map_index_requested, map_indexes_iterable = (
             self._normalize_xcom_pull_params(task_ids, dag_id, map_indexes, run_id)
         )
+
+        if try_number is not None:
+            self._validate_xcom_pull_of_try(single_task_requested, map_indexes, include_prior_dates)
+            value = XCom.get_one(
+                run_id=run_id, key=key, task_id=task_ids[0], dag_id=dag_id, try_number=try_number
+            )
+            return default if value is None else value
 
         xcoms: list[Any] = []
 
@@ -675,11 +700,19 @@ class RuntimeTaskInstance(TaskInstance):
         map_indexes: int | Iterable[int] | None | ArgNotSet = NOTSET,
         default: Any = None,
         run_id: str | None = None,
+        try_number: int | None = None,
     ) -> Any:
         """Async version of :meth:`xcom_pull`; see that method for full documentation."""
         dag_id, run_id, task_ids, single_task_requested, single_map_index_requested, map_indexes_iterable = (
             self._normalize_xcom_pull_params(task_ids, dag_id, map_indexes, run_id)
         )
+
+        if try_number is not None:
+            self._validate_xcom_pull_of_try(single_task_requested, map_indexes, include_prior_dates)
+            value = await XCom.aget_one(
+                run_id=run_id, key=key, task_id=task_ids[0], dag_id=dag_id, try_number=try_number
+            )
+            return default if value is None else value
 
         xcoms: list[Any] = []
 
@@ -1387,6 +1420,7 @@ class IndexedTaskInstance(RuntimeTaskInstance):
         map_indexes: int | Iterable[int] | None | ArgNotSet = NOTSET,
         default: Any = None,
         run_id: str | None = None,
+        try_number: int | None = None,
     ) -> Any:
         return super().xcom_pull(
             task_ids=task_ids,
@@ -1396,6 +1430,7 @@ class IndexedTaskInstance(RuntimeTaskInstance):
             map_indexes=map_indexes,
             default=default,
             run_id=run_id,
+            try_number=try_number,
         )
 
     async def axcom_pull(
@@ -1408,6 +1443,7 @@ class IndexedTaskInstance(RuntimeTaskInstance):
         map_indexes: int | Iterable[int] | None | ArgNotSet = NOTSET,
         default: Any = None,
         run_id: str | None = None,
+        try_number: int | None = None,
     ) -> Any:
         return await super().axcom_pull(
             task_ids=task_ids,
@@ -1417,6 +1453,7 @@ class IndexedTaskInstance(RuntimeTaskInstance):
             map_indexes=map_indexes,
             default=default,
             run_id=run_id,
+            try_number=try_number,
         )
 
     @cached_property

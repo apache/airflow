@@ -6273,6 +6273,69 @@ class TestXComAfterTaskExecution:
             ),
         )
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pull_method", "send_method"),
+        [
+            pytest.param("xcom_pull", "send", id="sync"),
+            pytest.param("axcom_pull", "asend", id="async"),
+        ],
+    )
+    async def test_xcom_pull_with_try_number_reads_that_attempt(
+        self, create_runtime_ti, mock_supervisor_comms, pull_method, send_method
+    ):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+        send = getattr(mock_supervisor_comms, send_method)
+        send.return_value = XComResult(key="test_key", value=BaseXCom.serialize_value("first attempt"))
+
+        result = getattr(runtime_ti, pull_method)(key="test_key", task_ids="retried_task", try_number=1)
+        if inspect.isawaitable(result):
+            result = await result
+
+        assert result == "first attempt"
+        send.assert_called_once_with(
+            GetXCom(
+                key="test_key",
+                dag_id=runtime_ti.dag_id,
+                run_id=runtime_ti.run_id,
+                task_id="retried_task",
+                try_number=1,
+            )
+        )
+
+    def test_xcom_pull_with_try_number_uses_default_when_that_attempt_pushed_nothing(
+        self, create_runtime_ti, mock_supervisor_comms
+    ):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+        mock_supervisor_comms.send.return_value = XComResult(key="test_key", value=None)
+
+        result = runtime_ti.xcom_pull(
+            key="test_key", task_ids="retried_task", try_number=1, default="fallback_value"
+        )
+
+        assert result == "fallback_value"
+
+    @pytest.mark.parametrize(
+        ("pull_kwargs", "message"),
+        [
+            pytest.param({"task_ids": ["task_a", "task_b"]}, "pass a single task id", id="several-tasks"),
+            pytest.param({"task_ids": "task_a", "map_indexes": 0}, "map_indexes", id="map-index"),
+            pytest.param({"task_ids": "task_a", "map_indexes": [0, 1]}, "map_indexes", id="map-indexes"),
+            pytest.param(
+                {"task_ids": "task_a", "include_prior_dates": True}, "include_prior_dates", id="prior-dates"
+            ),
+        ],
+    )
+    def test_xcom_pull_with_try_number_refuses_another_scope(
+        self, create_runtime_ti, mock_supervisor_comms, pull_kwargs, message
+    ):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+
+        with pytest.raises(ValueError, match=message):
+            runtime_ti.xcom_pull(key="test_key", try_number=1, **pull_kwargs)
+
+        mock_supervisor_comms.send.assert_not_called()
+
 
 def _recording_email_backend(
     to: list[str] | Iterable[str],

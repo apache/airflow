@@ -171,6 +171,10 @@ router = APIRouter(
 
 log = logging.getLogger(__name__)
 
+TRY_NUMBER_OF_REGIONAL_TASK_MESSAGE = (
+    "try_number is not supported for a mapped task or a task inside a loop or a mapped task group"
+)
+
 _ResolverDep = Annotated[TaskCoordinateResolver, Depends(_get_resolver)]
 
 
@@ -212,6 +216,7 @@ def _build_xcom_read(
     sequence: bool = False,
     region_id: UUID | None = None,
     region_index: int | None = None,
+    try_number: int | None = None,
     session: Session,
 ) -> _XComRead:
     """
@@ -223,6 +228,9 @@ def _build_xcom_read(
     ``region_id`` and ``region_index`` name the producer's region and pass explicitly, whatever the
     caller's own: a value that points at other XComs of its producer (an iterated task's result) reads
     them from the pass it was pushed in, by a reader outside the loop or in a later pass alike.
+
+    ``try_number`` reads the attempt with that try number, current or archived, of a task that is
+    neither mapped nor inside a loop or a mapped task group. It cannot be combined with another scope.
     """
     read = partial(
         XComModel.get_many,
@@ -238,6 +246,15 @@ def _build_xcom_read(
         scoped = region_id is not None or region_index is not None
         if scoped and include_prior_dates:
             raise ValueError("An explicit producer region cannot be combined with prior dates")
+        if try_number is not None:
+            if previous_iteration or include_prior_dates or scoped or sequence:
+                raise ValueError(
+                    "try_number cannot be combined with previous_iteration, include_prior_dates, "
+                    "offset or an explicit producer region"
+                )
+            if resolver.has_regions(dag_id, run_id, task_id):
+                raise ValueError(TRY_NUMBER_OF_REGIONAL_TASK_MESSAGE)
+            return _XComRead(read(region_id=SENTINEL_REGION_ID, map_indexes=map_index, try_number=try_number))
         if region_id not in (None, SENTINEL_REGION_ID) and region_index is None:
             # A region alone names every pass of it, and a read of one value would answer with
             # whichever the database returns first.
@@ -711,6 +728,8 @@ def get_xcom(
             },
         )
     if map_index is None:
+        if params.try_number is not None:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, TRY_NUMBER_OF_REGIONAL_TASK_MESSAGE)
         if params.region_id is not None or params.region_index is not None:
             # The slice endpoint takes no region: redirected there, the read would be answered
             # from the caller's own pass, or from every pass.
@@ -736,6 +755,7 @@ def get_xcom(
         sequence=params.offset is not None,
         region_id=params.region_id,
         region_index=params.region_index,
+        try_number=params.try_number,
     )
     entity = xcom_entity(xcom_read.statement)
     xcom_query = xcom_read.statement

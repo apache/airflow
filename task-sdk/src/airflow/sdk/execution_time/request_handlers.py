@@ -326,6 +326,7 @@ def handle_get_xcom(client: Client, msg: GetXCom) -> tuple[BaseModel | None, dic
         previous_iteration=msg.previous_iteration,
         region_id=msg.region_id,
         region_index=msg.region_index,
+        try_number=msg.try_number,
     )
     if isinstance(xcom, XComResponse):
         xcom_result = XComResult.from_xcom_response(xcom)

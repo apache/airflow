@@ -623,6 +623,7 @@ class VariableOperations:
 
 _OMITTED_MAP_INDEX_RESOLVED_VERSION = "2027-02-28"
 _XCOM_REGION_PARAMS_VERSION = "2027-02-28"
+_XCOM_TRY_NUMBER_PARAM_VERSION = "2027-02-28"
 
 
 def _require_xcom_region_params(response: httpx2.Response) -> None:
@@ -640,6 +641,24 @@ def _require_xcom_region_params(response: httpx2.Response) -> None:
             f"loop region of an XCom read. Reading the result of an iterated task from inside a loop "
             f"needs an API server with version {_XCOM_REGION_PARAMS_VERSION} or newer: upgrade the "
             f"API server to the release of this worker."
+        )
+
+
+def _require_xcom_try_number_param(response: httpx2.Response) -> None:
+    """
+    Refuse the answer to an XCom read that named a try number when the server is older than that.
+
+    Such a server ignores the query parameter and answers from the task's current attempt, with a
+    200 or a 404 like any other read: the value of another attempt, or none, would be taken for
+    the one asked for. The server says in its response which version it matched.
+    """
+    server_version = response.headers.get("Airflow-API-Version", API_VERSION)
+    if server_version < _XCOM_TRY_NUMBER_PARAM_VERSION:
+        raise RuntimeError(
+            f"The API server answered with Execution API version {server_version}, which ignores the "
+            f"try number of an XCom read. Reading the XCom of an earlier attempt needs an API server "
+            f"with version {_XCOM_TRY_NUMBER_PARAM_VERSION} or newer: upgrade the API server to the "
+            f"release of this worker."
         )
 
 
@@ -700,6 +719,7 @@ class XComOperations:
         previous_iteration: bool = False,
         region_id: uuid.UUID | None = None,
         region_index: int | None = None,
+        try_number: int | None = None,
     ) -> XComResponse | XComSequenceSliceResponse:
         """
         Get a XCom value from the API server.
@@ -708,6 +728,9 @@ class XComOperations:
         result: its value, or for a mapped task the values of all its
         instances, as a slice response. A mapped task with no values, or one
         read with *include_prior_dates*, reads as not found.
+
+        *try_number* reads the value the task pushed in that attempt, current
+        or archived, instead of its current attempt.
         """
         params: dict[str, str | int] = {}
         if previous_iteration:
@@ -719,6 +742,8 @@ class XComOperations:
             params["region_id"] = str(region_id)
         if region_index is not None:
             params["region_index"] = region_index
+        if try_number is not None:
+            params["try_number"] = try_number
         if map_index is not None:
             params["map_index"] = map_index
         if include_prior_dates:
@@ -734,9 +759,11 @@ class XComOperations:
                 _require_xcom_region_params(e.response)
             if e.response.status_code != HTTPStatus.NOT_FOUND:
                 raise
-            # No slice read for a region: that endpoint takes none, so inside a loop region it
-            # would mix iterations.
-            if not in_region:
+            if try_number is not None:
+                _require_xcom_try_number_param(e.response)
+            # No slice read for a region or a try number: that endpoint takes neither, so it would
+            # mix iterations, or answer from the current attempt.
+            if not in_region and try_number is None:
                 mapped = self._get_mapped_slice_or_none(
                     dag_id,
                     run_id,
@@ -764,11 +791,15 @@ class XComOperations:
         except httpx2.HTTPStatusError as e:  # require_2xx raises for the redirect too.
             if (slice_url := _find_slice_redirect(e.response)) is None:
                 raise
+            if try_number is not None:
+                _require_xcom_try_number_param(e.response)
             mapped = XComSequenceSliceResponse.model_validate_json(self.client.get(slice_url).read())
             # A mapped task with no values is not found not an empty slice.
             return mapped if mapped.root else XComResponse(key=key, value=None)
         if in_region:
             _require_xcom_region_params(resp)
+        if try_number is not None:
+            _require_xcom_try_number_param(resp)
         return XComResponse.model_validate_json(resp.read())
 
     def _get_mapped_slice_or_none(

@@ -53,6 +53,9 @@ class GetXcomFilterParams(BaseModel):
 
     With ``include_prior_dates``, an omitted ``map_index`` reads -1 instead,
     since the slice mixes earlier runs' values.
+
+    ``try_number`` reads the value the task pushed in that attempt, current or
+    archived, instead of its current attempt.
     """
 
     map_index: int | None = None
@@ -62,6 +65,7 @@ class GetXcomFilterParams(BaseModel):
     # The producer's region and pass, named explicitly instead of resolved from the reader's.
     region_id: UUID | None = None
     region_index: int | None = None
+    try_number: int | None = None
 
 
 class XComSequenceIndexResponse(RootModel):

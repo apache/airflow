@@ -1416,6 +1416,7 @@ class TestXCOMOperations:
             pytest.param({}, {"Airflow-API-Version": "2027-02-28"}, id="server-resolves-map-index"),
             pytest.param({"region_id": uuid7()}, {}, id="region-id"),
             pytest.param({"region_index": 0}, {}, id="region-index"),
+            pytest.param({"try_number": 1}, {}, id="try-number"),
         ],
     )
     def test_xcom_get_does_not_read_the_slice(self, kwargs, headers):
@@ -1457,6 +1458,40 @@ class TestXCOMOperations:
 
         with pytest.raises(RuntimeError, match="2026-12-01, which ignores the loop region"):
             client.xcoms.get(dag_id="dag_id", run_id="run_id", task_id="task_id", key="key", **region)
+
+    def test_xcom_get_sends_the_try_number(self):
+        requests = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            requests.append(request)
+            return httpx2.Response(status_code=200, json={"key": "key", "value": "first attempt"})
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        result = client.xcoms.get(
+            dag_id="dag_id", run_id="run_id", task_id="task_id", key="key", try_number=1
+        )
+
+        assert result == XComResponse(key="key", value="first attempt")
+        assert dict(requests[0].url.params) == {"try_number": "1"}
+
+    @pytest.mark.parametrize("status_code", [200, 307, 404])
+    def test_xcom_get_refuses_the_answer_of_a_server_older_than_the_try_number_param(self, status_code):
+        """Such a server ignores the try number and answers from the current attempt, found or not."""
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                status_code=status_code,
+                headers={
+                    "Airflow-API-Version": "2026-12-01",
+                    "Location": str(request.url.copy_with(path=f"{request.url.path}/slice")),
+                },
+                json={"key": "key", "value": "the current attempt", "detail": "XCom not found"},
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        with pytest.raises(RuntimeError, match="2026-12-01, which ignores the try number"):
+            client.xcoms.get(dag_id="dag_id", run_id="run_id", task_id="task_id", key="key", try_number=1)
 
     @pytest.mark.parametrize("status_code", [401, 403, 409, 500])
     def test_xcom_get_raises_other_errors_of_an_older_server_as_they_are(self, status_code):

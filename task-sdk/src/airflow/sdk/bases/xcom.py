@@ -488,6 +488,7 @@ class BaseXCom:
         run_id: str,
         map_index: int | None = None,
         include_prior_dates: bool = False,
+        try_number: int | None = None,
         _previous_iteration: bool = False,
         _region_id: UUID | None = None,
         _region_index: int | None = None,
@@ -516,6 +517,10 @@ class BaseXCom:
         :param include_prior_dates: If *False* (default), only XCom from the
             specified Dag run is returned. If *True*, the latest matching XCom is
             returned regardless of the run it belongs to.
+        :param try_number: If set, pull the XCom the task pushed in that attempt,
+            current or earlier, instead of its current attempt. Only for a task
+            that is neither mapped nor inside a loop or a mapped task group, and
+            not together with *include_prior_dates*.
         """
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 
@@ -530,6 +535,7 @@ class BaseXCom:
                 previous_iteration=_previous_iteration,
                 region_id=_region_id,
                 region_index=_region_index,
+                try_number=try_number,
             ),
         )
 
@@ -554,6 +560,7 @@ class BaseXCom:
         run_id: str,
         map_index: int | None = None,
         include_prior_dates: bool = False,
+        try_number: int | None = None,
         _previous_iteration: bool = False,
         _region_id: UUID | None = None,
         _region_index: int | None = None,
@@ -582,6 +589,10 @@ class BaseXCom:
         :param include_prior_dates: If *False* (default), only XCom from the
             specified Dag run is returned. If *True*, the latest matching XCom is
             returned regardless of the run it belongs to.
+        :param try_number: If set, pull the XCom the task pushed in that attempt,
+            current or earlier, instead of its current attempt. Only for a task
+            that is neither mapped nor inside a loop or a mapped task group, and
+            not together with *include_prior_dates*.
         """
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 
@@ -596,6 +607,7 @@ class BaseXCom:
                 previous_iteration=_previous_iteration,
                 region_id=_region_id,
                 region_index=_region_index,
+                try_number=try_number,
             ),
         )
 

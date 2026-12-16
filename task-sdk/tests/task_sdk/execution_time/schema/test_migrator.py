@@ -147,6 +147,14 @@ def test_xcom_region_follows_supervisor_version():
     assert current["region_index"] == 3
 
 
+def test_xcom_try_number_follows_supervisor_version():
+    message = GetXCom(dag_id="dag", run_id="run", task_id="task", key="key", try_number=2)
+    migrator = get_schema_version_migrator()
+
+    assert "try_number" not in migrator.downgrade(message, "2026-12-01").model_dump()
+    assert migrator.downgrade(message, "2027-02-28").model_dump()["try_number"] == 2
+
+
 def test_put_variable_null_from_older_runtime_is_stored_as_none_string():
     body = {"type": "PutVariable", "key": "key", "value": None, "description": None}
 
