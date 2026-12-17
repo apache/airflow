@@ -282,11 +282,10 @@ def _is_backend_failure(error: Exception) -> bool:
     if "sqlalchemy" not in sys.modules:
         return False
     try:
-        from sqlalchemy.exc import DBAPIError
-        from sqlalchemy.orm.exc import StaleDataError
+        from sqlalchemy.exc import SQLAlchemyError
     except ImportError:
         return False
-    return isinstance(error, (DBAPIError, StaleDataError))
+    return isinstance(error, SQLAlchemyError)
 
 
 def _get_connection(conn_id: str) -> Connection:

@@ -27,24 +27,7 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from airflow.sdk import Connection
-    from airflow.sdk.api.client import ServerResponseError
     from airflow.sdk.execution_time.comms import GetConnection, GetVariable
-
-
-def _api_server_error(error: ServerResponseError) -> AirflowRuntimeError:
-    """Report an Execution API failure raised in-process (``dag.test()``) like the subprocess supervisor does."""
-    from airflow.sdk.execution_time.comms import ErrorResponse
-
-    return AirflowRuntimeError(
-        ErrorResponse(
-            error=ErrorType.API_SERVER_ERROR,
-            detail={
-                "status_code": error.response.status_code,
-                "message": str(error),
-                "detail": error.detail,
-            },
-        )
-    )
 
 
 class ExecutionAPISecretsBackend(BaseSecretsBackend):
@@ -85,23 +68,27 @@ class ExecutionAPISecretsBackend(BaseSecretsBackend):
 
     @staticmethod
     def _send(request: GetConnection | GetVariable) -> BaseModel | None:
-        from airflow.sdk.api.client import ServerResponseError
+        from httpx2 import HTTPError
+
+        from airflow.sdk.execution_time.comms import ErrorResponse
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 
         try:
             return SUPERVISOR_COMMS.send(request)
-        except ServerResponseError as error:
-            raise _api_server_error(error) from error
+        except HTTPError as error:
+            raise AirflowRuntimeError(ErrorResponse.from_request_error(error)) from error
 
     @staticmethod
     async def _asend(request: GetConnection | GetVariable) -> BaseModel | None:
-        from airflow.sdk.api.client import ServerResponseError
+        from httpx2 import HTTPError
+
+        from airflow.sdk.execution_time.comms import ErrorResponse
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 
         try:
             return await SUPERVISOR_COMMS.asend(request)
-        except ServerResponseError as error:
-            raise _api_server_error(error) from error
+        except HTTPError as error:
+            raise AirflowRuntimeError(ErrorResponse.from_request_error(error)) from error
 
     def get_connection(self, conn_id: str, team_name: str | None = None) -> Connection | None:
         """

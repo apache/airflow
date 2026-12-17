@@ -24,7 +24,7 @@ from unittest import mock
 
 import httpx2
 import pytest
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm.exc import StaleDataError
 
 from airflow.sdk import Connection, SecretCache
@@ -284,6 +284,8 @@ class TestDispatcherBackendErrors:
             detail = error.value.error.detail
             assert detail is not None
             assert detail["status_code"] == 500
+            if delivery == "in-process":
+                assert detail["detail"] == {"detail": {"reason": "Database error"}}
         # A failing Execution API must not stop a later backend from answering.
         assert later.calls == 1
 
@@ -295,6 +297,7 @@ class TestDispatcherBackendErrors:
         [
             OperationalError("SELECT", {}, RuntimeError("database unavailable")),
             StaleDataError("stale secret"),
+            pytest.param(SQLAlchemyTimeoutError("pool checkout timed out"), id="pool-timeout"),
         ],
     )
     @pytest.mark.asyncio
@@ -304,7 +307,7 @@ class TestDispatcherBackendErrors:
         kind: str,
         is_async: bool,
         found_later: bool,
-        error: OperationalError | StaleDataError,
+        error: SQLAlchemyError,
     ) -> None:
         value = (
             Connection(conn_id="target", conn_type="http", host="fallback") if kind == "connection" else "v"

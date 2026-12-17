@@ -48,7 +48,6 @@ import structlog
 
 from airflow.dag_processing.bundles.base import BundleVersionLock  # noqa: SDK002
 from airflow.sdk._shared.module_loading import import_string
-from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstanceState
 from airflow.sdk.bases.xcom import (
     XComCoordinate,
@@ -777,7 +776,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                     request_id=req_id,
                     call=type(call).__name__,
                 )
-                answer(None, _build_request_error(e, call.error_code))
+                answer(None, ErrorResponse.from_request_error(e, call.error_code))
             else:
                 answer(resp, None, **dump_opts)
 
@@ -838,7 +837,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # A loop iteration has map index -1. A mapped task in a loop is not caught here, since the
         # supervisor does not parse the Dag.
         if coordinate.region_id is not None and msg.resolved_map_index == -1 and is_legacy_xcom_backend(xcom):
-            error = _build_request_error(
+            error = ErrorResponse.from_request_error(
                 build_loop_error(xcom, f"Task {msg.task_id!r}"), ErrorType.XCOM_BACKEND_ERROR
             )
             self.send_msg(None, request_id=req_id, error=error)
@@ -943,16 +942,6 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             ]
         ),
     }
-
-
-def _build_request_error(exc: Exception, error_code: ErrorType) -> ErrorResponse:
-    """Report ``exc`` to the runtime as ``error_code``, unless the API server rejected the request."""
-    if isinstance(exc, ServerResponseError):
-        return ErrorResponse.from_server_error(exc)
-    return ErrorResponse(
-        error=error_code,
-        detail={"status_code": None, "message": str(exc), "exception_type": type(exc).__name__},
-    )
 
 
 def _get_xcom_backend() -> type[BaseXCom]:

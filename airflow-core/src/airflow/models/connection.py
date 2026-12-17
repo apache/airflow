@@ -27,9 +27,8 @@ from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 from sqlalchemy import ForeignKey, Integer, String, Text, select
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Mapped, mapped_column, reconstructor, validates
-from sqlalchemy.orm.exc import StaleDataError
 
 from airflow._shared.module_loading import import_string
 from airflow._shared.secrets_backend.base import call_secrets_backend_method
@@ -578,7 +577,7 @@ class Connection(Base, FernetFieldsMixin, LoggingMixin):
         except SecretCache.NotPresentException:
             pass  # continue business
 
-        database_error: DBAPIError | StaleDataError | None = None
+        database_error: SQLAlchemyError | None = None
         # iterate over backends if not in cache (or expired)
         for secrets_backend in ensure_secrets_loaded():
             try:
@@ -592,7 +591,7 @@ class Connection(Base, FernetFieldsMixin, LoggingMixin):
                 # Authoritative deny — must NOT fall through to a less-restrictive backend.
                 raise
             except Exception as error:
-                if isinstance(error, (DBAPIError, StaleDataError)):
+                if isinstance(error, SQLAlchemyError):
                     database_error = error
                 log.debug(
                     "Unable to retrieve connection from secrets backend (%s). "
