@@ -4754,6 +4754,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 task_instance.set_state(TaskInstanceState.SKIPPED, session=session)
             session.flush()
             self.log.info("Run %s of %s has timed-out", dag_run.run_id, dag_run.dag_id)
+            try:
+                dag_run._emit_dagrun_span(state=DagRunState.FAILED)
+            except Exception:
+                self.log.warning("Failed to emit dag run span", exc_info=True)
 
             if dag_run.state in State.finished_dr_states and dag_run.run_type != DagRunType.BACKFILL_JOB:
                 self._set_exceeds_max_active_runs(dag_model=dag_model, session=session)

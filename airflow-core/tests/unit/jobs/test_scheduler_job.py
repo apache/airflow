@@ -6840,6 +6840,28 @@ class TestSchedulerJob:
         session.rollback()
         session.close()
 
+    def test_dagrun_timeout_emits_dagrun_span(self, dag_maker):
+        session = settings.Session()
+        with dag_maker(
+            dag_id="test_scheduler_dagrun_timeout_span",
+            dagrun_timeout=datetime.timedelta(seconds=60),
+            session=session,
+        ):
+            EmptyOperator(task_id="dummy")
+
+        dr = dag_maker.create_dagrun(start_date=timezone.utcnow() - datetime.timedelta(days=1))
+
+        scheduler_job = Job()
+        self.job_runner = SchedulerJobRunner(job=scheduler_job)
+
+        with mock.patch.object(DagRun, "_emit_dagrun_span") as mock_emit:
+            self.job_runner._schedule_dag_run(dr, session)
+
+        mock_emit.assert_called_once_with(state=DagRunState.FAILED)
+
+        session.rollback()
+        session.close()
+
     def test_dagrun_timeout_skips_running_task_with_end_date_and_duration(self, dag_maker):
         """A task still running when its Dag run times out must be skipped with an end_date and duration."""
         session = settings.Session()
