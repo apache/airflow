@@ -116,25 +116,27 @@ class TestSqsTriggers:
         mock_client.delete_message_batch.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_poke_deletes_each_batch_after_all_batches_are_received(self):
+    async def test_poke_deletes_unique_messages_with_latest_receipt_handles(self):
         self.sqs_trigger.num_batches = 2
         self.sqs_trigger.delete_message_on_reception = True
         self.sqs_trigger.message_filtering = None
         mock_client = AsyncMock()
         first = {"MessageId": "1", "ReceiptHandle": "handle-1", "Body": "a"}
         second = {"MessageId": "2", "ReceiptHandle": "handle-2", "Body": "b"}
-        mock_client.receive_message.side_effect = [{"Messages": [first]}, {"Messages": [second]}]
+        redelivered = {**first, "ReceiptHandle": "handle-1-new"}
+        mock_client.receive_message.side_effect = [{"Messages": [first]}, {"Messages": [redelivered, second]}]
         mock_client.delete_message_batch.return_value = {"Successful": [{"Id": "1"}]}
 
         messages = await self.sqs_trigger.poke(client=mock_client)
 
-        assert messages == [first, second]
-        assert mock_client.delete_message_batch.await_args_list[0].kwargs["Entries"] == [
-            {"Id": "1", "ReceiptHandle": "handle-1"}
-        ]
-        assert mock_client.delete_message_batch.await_args_list[1].kwargs["Entries"] == [
-            {"Id": "2", "ReceiptHandle": "handle-2"}
-        ]
+        assert messages == [redelivered, second]
+        mock_client.delete_message_batch.assert_awaited_once_with(
+            QueueUrl=self.sqs_trigger.sqs_queue,
+            Entries=[
+                {"Id": "1", "ReceiptHandle": "handle-1-new"},
+                {"Id": "2", "ReceiptHandle": "handle-2"},
+            ],
+        )
 
 
 @mark_common_msg_queue_test
