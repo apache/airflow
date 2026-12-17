@@ -26,8 +26,6 @@ from collections import defaultdict
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-from google.cloud.dataproc_v1 import Batch, RuntimeConfig
-
 from airflow.providers.common.compat.openlineage.facet import (
     ColumnLineageDatasetFacet,
     DatasetFacet,
@@ -47,6 +45,7 @@ from airflow.providers.google.cloud.hooks.gcs import _parse_gcs_url
 
 if TYPE_CHECKING:
     from google.cloud.bigquery.table import Table
+    from google.cloud.dataproc_v1 import Batch
 
     from airflow.providers.common.compat.openlineage.facet import Dataset
     from airflow.providers.common.compat.sdk import Context
@@ -523,6 +522,8 @@ def _is_dataproc_batch_of_supported_type(batch: dict | Batch) -> bool:
         True if the batch is of a supported type (`spark_batch` or
         `pyspark_batch`), otherwise False.
     """
+    from google.cloud.dataproc_v1 import Batch
+
     supported_job_types = ("spark_batch", "pyspark_batch")
     if isinstance(batch, Batch):
         if any(getattr(batch, job_type) for job_type in supported_job_types):
@@ -548,6 +549,8 @@ def _extract_dataproc_batch_properties(batch: dict | Batch) -> dict:
     Returns:
         Extracted `properties` if found, otherwise an empty dictionary.
     """
+    from google.cloud.dataproc_v1 import Batch, RuntimeConfig
+
     if isinstance(batch, Batch):
         return dict(batch.runtime_config.properties)
 
@@ -569,6 +572,8 @@ def _replace_dataproc_batch_properties(batch: dict | Batch, new_properties: dict
     Returns:
         A modified copy of the Dataproc batch definition with updated properties.
     """
+    from google.cloud.dataproc_v1 import Batch, RuntimeConfig
+
     batch = copy.deepcopy(batch)
     if isinstance(batch, Batch):
         if not batch.runtime_config:
