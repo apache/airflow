@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, HStack } from "@chakra-ui/react";
+import { Box, HStack, Text } from "@chakra-ui/react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useReactFlow } from "@xyflow/react";
 import type { TFunction } from "i18next";
@@ -59,6 +59,7 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
   },
   {
     accessorKey: "uri",
+    cell: ({ row: { original } }: AssetRow) => <Text overflowWrap="anywhere">{original.uri}</Text>,
     header: () => translate("uri"),
   },
   {

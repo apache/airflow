@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { VStack } from "@chakra-ui/react";
+import { Text, VStack } from "@chakra-ui/react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -68,6 +68,7 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
   },
   {
     accessorKey: "uri",
+    cell: ({ row: { original } }: AssetRow) => <Text overflowWrap="anywhere">{original.uri}</Text>,
     header: () => translate("uri"),
   },
   {
