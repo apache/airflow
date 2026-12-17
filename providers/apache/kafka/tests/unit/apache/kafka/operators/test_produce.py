@@ -24,7 +24,7 @@ from unittest import mock
 
 import pendulum
 import pytest
-from confluent_kafka import KafkaError
+from confluent_kafka import KafkaError, Message
 
 from airflow.models import Connection
 from airflow.models.dag import DAG
@@ -188,7 +188,7 @@ class TestProduceToTopic:
         expected_exception,
     ):
         mock_producer = mock_get_producer.return_value
-        delivery_arg = None if delivery_error is not None else mock.MagicMock()
+        delivery_arg = None if delivery_error is not None else mock.MagicMock(spec=Message)
         _setup_delivery_mock(mock_producer, delivery_error, delivery_arg)
 
         operator = ProduceToTopicOperator(
