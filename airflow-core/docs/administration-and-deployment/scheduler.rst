@@ -249,11 +249,14 @@ However, you can also look at other non-performance-related scheduler configurat
 
 - :ref:`config:scheduler__max_dagruns_with_finished_tis_per_loop`
 
-  How many more running DagRuns, with a task instance that finished since the
-  DagRun was last examined, should a scheduler examine (and lock) in each loop.
-  These DagRuns have new work, so their next tasks start without waiting for
-  the DagRun's turn. One loop can examine up to the sum of this setting and
-  ``max_dagruns_per_loop_to_schedule`` DagRuns. Set to 0 to turn this off.
+  When the normal batch is full, the scheduler can lock and examine this many
+  additional Dag runs with tasks that finished since the last scheduling decision.
+  This lets downstream tasks start sooner. Set this to 0 to skip the extra query.
+
+  The query can check every running Dag run even when it finds no matches.
+  After an empty result, the scheduler skips the extra query for 100 ms.
+  It still examines the normal batch every loop. If the query finds a match,
+  it can run again on the next loop.
 
 - :ref:`config:scheduler__use_row_level_locking`
 
