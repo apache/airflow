@@ -21,6 +21,7 @@ import { useTranslation } from "react-i18next";
 
 import type { ParamValue } from "src/queries/useDagParams";
 import { paramPlaceholder, useParamStore } from "src/queries/useParamStore";
+import { getParamOptions } from "src/utils/paramOptions";
 
 import type { FlexibleFormElementProps } from ".";
 import { getEnumValueKey, lookupValuesDisplay } from "./getEnumValueKey";
@@ -40,16 +41,29 @@ const labelLookup = (key: ParamValue, valuesDisplay: Record<string, string> | un
 
 export const FieldDropdown = ({ name, namespace = "default", onUpdate }: FlexibleFormElementProps) => {
   const { t: translate } = useTranslation("components");
-  const { disabled, paramsDict, setParamsDict } = useParamStore(namespace);
+  const { disabled, initialParamDict, paramsDict, setParamsDict } = useParamStore(namespace);
   const param = paramsDict[name] ?? paramPlaceholder;
 
+  const enumValues = getParamOptions(param, paramsDict, initialParamDict);
+
   const options =
-    param.schema.enum?.map((value) => ({
+    enumValues?.map((value) => ({
       label: labelLookup(value, param.schema.values_display),
       value: toOptionValue(value),
     })) ?? [];
 
   const currentValue = options.find((opt) => opt.value === toOptionValue(param.value)) ?? null;
+
+  const { depends_on: dependsOn } = param.schema;
+  const parent = dependsOn === undefined ? undefined : (paramsDict[dependsOn] ?? initialParamDict[dependsOn]);
+  const noOptionsMessage =
+    parent === undefined
+      ? undefined
+      : () =>
+          translate(
+            parent.value === null ? "flexibleForm.selectParentFirst" : "flexibleForm.noOptionsForParent",
+            { parent: parent.schema.title ?? dependsOn },
+          );
 
   const handleChange = (
     selected: SingleValue<{
@@ -63,7 +77,7 @@ export const FieldDropdown = ({ name, namespace = "default", onUpdate }: Flexibl
       } else {
         // Map the string value back to the original typed enum value (e.g. number, object)
         // so that backend validation receives the correct type.
-        const originalValue = param.schema.enum?.find((enumVal) => toOptionValue(enumVal) === selected.value);
+        const originalValue = enumValues?.find((enumVal) => toOptionValue(enumVal) === selected.value);
 
         paramsDict[name].value = originalValue ?? selected.value;
       }
@@ -81,6 +95,7 @@ export const FieldDropdown = ({ name, namespace = "default", onUpdate }: Flexibl
       isDisabled={disabled}
       menuPosition="fixed"
       name={`element_${name}`}
+      noOptionsMessage={noOptionsMessage}
       onChange={handleChange}
       options={options}
       placeholder={translate("flexibleForm.placeholder")}

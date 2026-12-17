@@ -16,12 +16,16 @@
 # under the License.
 from __future__ import annotations
 
+import json
 from unittest import mock
 
 import pytest
 from jsonschema import FormatChecker
 
-from airflow.serialization.definitions.param import SerializedParam
+from airflow.exceptions import ParamValidationError
+from airflow.sdk import Param
+from airflow.serialization.definitions.param import SerializedParam, SerializedParamsDict
+from airflow.serialization.serialized_objects import BaseSerialization
 
 
 class TestSerializedParam:
@@ -74,3 +78,63 @@ class TestSerializedParam:
     def test_string_iso8601_datetime_accepted_unchanged(self, value, recwarn):
         assert SerializedParam(value, type="string", format="date-time").resolve(raises=True) == value
         assert not recwarn.list
+
+
+def _reserialize(params: dict) -> SerializedParamsDict:
+    encoded = json.loads(json.dumps(BaseSerialization._serialize_params_dict(params)))
+    return BaseSerialization._deserialize_params_dict(encoded)
+
+
+class TestSerializedParamsDictDependentOptions:
+    @staticmethod
+    def _build_params(country, city):
+        return _reserialize(
+            {
+                "country": Param(country, type=["null", "string"], enum=[None, "de", "fr"]),
+                "city": Param(
+                    city,
+                    type=["null", "string"],
+                    depends_on="country",
+                    options_map={"de": ["berlin", "munich"], "fr": ["paris"]},
+                ),
+            }
+        )
+
+    @pytest.mark.parametrize(
+        ("country", "valid_city", "invalid_city", "match"),
+        [
+            pytest.param(
+                "de",
+                "berlin",
+                "paris",
+                "Invalid input for param city: 'paris' is not an option for country='de'",
+                id="option-of-other-parent-value",
+            ),
+            pytest.param("fr", None, "berlin", "'berlin' is not an option for country='fr'", id="null-child"),
+            pytest.param(
+                None, None, "berlin", "'berlin' is not an option for country=None", id="null-parent"
+            ),
+        ],
+    )
+    def test_validate_dependent_option(self, country, valid_city, invalid_city, match):
+        assert self._build_params(country, valid_city).validate() == {"country": country, "city": valid_city}
+        with pytest.raises(ParamValidationError, match=match):
+            self._build_params(country, invalid_city).validate()
+
+    def test_validate_non_string_keys_after_serialization(self):
+        def build_params(level):
+            return _reserialize(
+                {
+                    "level": Param(level, type="integer"),
+                    "item": Param("a", type="string", depends_on="level", options_map={1: ["a"], 2: ["b"]}),
+                }
+            )
+
+        assert build_params(1).validate() == {"level": 1, "item": "a"}
+        with pytest.raises(ParamValidationError, match="'a' is not an option for level=2"):
+            build_params(2).validate()
+
+    def test_validate_unknown_parent(self):
+        params = _reserialize({"city": Param("berlin", depends_on="nope", options_map={})})
+        with pytest.raises(ParamValidationError, match="depends_on names 'nope', which is not a param"):
+            params.validate()
