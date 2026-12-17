@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import io
 from collections.abc import Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
@@ -56,8 +57,9 @@ class IcebergWriteOperator(BaseOperator):
     that a missing filter can never truncate the table, and so is a source with rows outside
     the filter, which would otherwise be appended again on every rerun.
 
-    Every commit records ``airflow.dag_id``, ``airflow.run_id``, ``airflow.task_id`` and
-    ``airflow.try_number`` in the snapshot summary.
+    Every commit records ``airflow.dag_id``, ``airflow.run_id``, ``airflow.task_id``,
+    ``airflow.map_index``, ``airflow.try_number`` and a unique ``airflow.write_id`` in the
+    snapshot summary.
 
     The whole source is loaded into memory as one Arrow table, so keep each run's input within
     what a worker can hold.
@@ -73,19 +75,22 @@ class IcebergWriteOperator(BaseOperator):
         matches no files fails the task unless ``allow_unmatched_globs`` is set. (templated)
     :param source_conn_id: Connection used by ``ObjectStoragePath`` to read the source. When
         unset, a connection given in the URI itself (``s3://my_conn@bucket/key``) is used.
-    :param source_format: ``parquet`` (default), ``csv`` or ``json`` (newline-delimited).
+    :param source_format: ``parquet`` (default), ``csv`` or ``json`` (newline-delimited). In CSV an
+        empty unquoted field is null and ``""`` is an empty string. In JSON a missing key is null.
     :param mode: ``append`` (default), ``overwrite``, ``dynamic_partition_overwrite`` or
         ``upsert``.
     :param overwrite_filter: Rows to replace in ``overwrite`` mode, in pyiceberg's filter
         syntax, such as ``"booking_date = '2026-11-30'"``. Required for ``overwrite``.
         Also used to delete rows when the source is empty. (templated)
     :param upsert_keys: Columns that identify a row in ``upsert`` mode. Defaults to the table's
-        identifier fields. An upsert replaces whole rows, so the source (with ``extra_columns``)
-        must have every column of the table. (templated)
+        identifier fields. An upsert replaces whole rows, so every source file (with
+        ``extra_columns``) must have every top-level column of the table. (templated)
     :param extra_columns: Constant columns added to every row before writing, such as
         ``{"_batch_id": "{{ run_id }}"}``. (templated)
     :param cast_to_table_schema: Select the table's columns and cast them to the table schema
-        before writing. A missing required column fails the task before any commit.
+        before writing. A missing required column, or a null in one, fails the task before any
+        commit. When off, the source's own types must already match the table, which in practice
+        means Parquet.
     :param on_empty_source: What to do when the source has no rows. ``delete_filtered``
         (default) deletes the rows matching ``overwrite_filter``, so an empty day replaces the
         previous data for that day with nothing; without a filter it leaves the table untouched.
@@ -173,12 +178,16 @@ class IcebergWriteOperator(BaseOperator):
         return IcebergHook(iceberg_conn_id=self.iceberg_conn_id, aws_conn_id=self.aws_conn_id)
 
     def execute(self, context: Context) -> dict[str, Any]:
+        if self.mode == "overwrite":
+            # Check the rendered filter before reading anything, so that a template that renders
+            # to an empty string fails even when the source turns out to be empty.
+            IcebergHook.parse_filter(self.overwrite_filter, purpose="overwrite")
         paths = self._resolve_source_paths()
         self._source_uris = [_lineage_uri(path) for path in paths]
-        column_types = None
-        if self.cast_to_table_schema and self.source_format != "parquet":
-            column_types = self.hook.load_table(self.table_name).schema().as_arrow()
-        data = self._read_source(paths, column_types)
+        table_schema = None
+        if self.mode == "upsert" or (self.cast_to_table_schema and self.source_format != "parquet"):
+            table_schema = self.hook.load_table(self.table_name).schema().as_arrow()
+        data = self._read_source(paths, table_schema)
         snapshot_properties = self._build_snapshot_properties(context)
 
         if data.num_rows == 0:
@@ -230,36 +239,74 @@ class IcebergWriteOperator(BaseOperator):
             )
         return paths
 
-    def _read_source(self, paths: list[ObjectStoragePath], column_types: pa.Schema | None) -> pa.Table:
-        tables = [self._read_file(path, column_types) for path in paths]
-        tables = [table for table in tables if table.num_rows]
+    def _read_source(self, paths: list[ObjectStoragePath], table_schema: pa.Schema | None) -> pa.Table:
+        column_types = None
+        if table_schema is not None and self.cast_to_table_schema and self.source_format != "parquet":
+            column_types = pa.schema(
+                [field.with_type(_reader_type(field.type, self.source_format)) for field in table_schema]
+            )
+        tables = []
+        for path in paths:
+            table, supplied = self._read_file(path, column_types)
+            if not table.num_rows:
+                continue
+            if self.mode == "upsert" and table_schema is not None:
+                self._check_upsert_columns(path, supplied, table_schema)
+            tables.append(table)
         if not tables:
             return pa.table({})
-        return pa.concat_tables(tables, promote_options="default")
+        # "permissive" also widens types that differ between files, such as int32 and int64.
+        return pa.concat_tables(tables, promote_options="permissive")
 
-    def _read_file(self, path: ObjectStoragePath, column_types: pa.Schema | None) -> pa.Table:
+    def _read_file(
+        self, path: ObjectStoragePath, column_types: pa.Schema | None
+    ) -> tuple[pa.Table, set[str]]:
         """
-        Read one file into an Arrow table.
+        Read one file into an Arrow table, and return it with the names of the columns it supplied.
 
         CSV and JSON carry no types, and pyarrow's inference turns values such as
         ``2026-11-30`` into timestamps, so when ``column_types`` is given the table's own
-        types are used to parse the columns it knows.
+        types are used to parse the columns it knows. Types the readers cannot parse are read
+        as strings and converted by ``IcebergHook.cast_to_schema``.
         """
         with path.open("rb") as file:
             if self.source_format == "parquet":
-                return pq.read_table(file)
+                table = pq.read_table(file)
+                return table, set(table.column_names)
             if self.source_format == "csv":
                 convert_options = pa_csv.ConvertOptions(
-                    column_types={field.name: field.type for field in column_types or []}
+                    column_types={field.name: field.type for field in column_types or []},
+                    # An empty field is null, as in JSON, while a quoted "" stays an empty string.
+                    strings_can_be_null=True,
+                    quoted_strings_can_be_null=False,
                 )
-                return pa_csv.read_csv(file, convert_options=convert_options)
-            parse_options = pa_json.ParseOptions(
-                explicit_schema=pa.schema([field.with_nullable(True) for field in column_types])
-                if column_types
-                else None,
-                unexpected_field_behavior="infer",
+                table = pa_csv.read_csv(file, convert_options=convert_options)
+                return table, set(table.column_names)
+            content = file.read()
+        parse_options = pa_json.ParseOptions(
+            explicit_schema=pa.schema([field.with_nullable(True) for field in column_types])
+            if column_types
+            else None,
+            unexpected_field_behavior="infer",
+        )
+        table = pa_json.read_json(io.BytesIO(content), parse_options=parse_options)
+        if not column_types or self.mode != "upsert":
+            return table, set(table.column_names)
+        # The explicit schema emits every table column, null when the file lacks it, so read the
+        # keys the file actually has without it.
+        return table, set(pa_json.read_json(io.BytesIO(content)).column_names)
+
+    def _check_upsert_columns(
+        self, path: ObjectStoragePath, supplied: set[str], table_schema: pa.Schema
+    ) -> None:
+        """Raise if a file lacks a table column, which an upsert would set to null on matched rows."""
+        provided = supplied | set(self.extra_columns or {})
+        missing = [name for name in table_schema.names if name not in provided]
+        if missing:
+            raise ValueError(
+                f"upsert replaces whole rows, but {_lineage_uri(path)} is missing column(s) of "
+                f"{self.table_name}: {', '.join(missing)}. Matched rows would have them set to null."
             )
-            return pa_json.read_json(file, parse_options=parse_options)
 
     @staticmethod
     def _add_extra_columns(data: pa.Table, extra_columns: dict[str, Any]) -> pa.Table:
@@ -278,13 +325,19 @@ class IcebergWriteOperator(BaseOperator):
             "airflow.dag_id": str(ti.dag_id),
             "airflow.run_id": str(ti.run_id),
             "airflow.task_id": str(ti.task_id),
+            "airflow.map_index": str(ti.map_index),
             "airflow.try_number": str(ti.try_number),
         }
 
     def _handle_empty_source(self, snapshot_properties: dict[str, str]) -> dict[str, Any]:
         if self.on_empty_source == "fail":
             raise ValueError(f"Source {self.source!r} has no rows to write to {self.table_name}.")
-        if self.on_empty_source == "delete_filtered" and self.overwrite_filter:
+        # In overwrite mode the filter is set, and execute() has already refused a blank one.
+        if (
+            self.on_empty_source == "delete_filtered"
+            and self.mode == "overwrite"
+            and self.overwrite_filter is not None
+        ):
             self.log.info(
                 "Source is empty; deleting rows matching %r from %s.", self.overwrite_filter, self.table_name
             )
@@ -303,6 +356,19 @@ class IcebergWriteOperator(BaseOperator):
         inputs = [Dataset(*_split_uri(uri)) for uri in self._source_uris]
         location = self.hook.load_table(self.table_name).location()
         return OperatorLineage(inputs=inputs, outputs=[Dataset(*_split_uri(location))])
+
+
+def _reader_type(arrow_type: pa.DataType, source_format: str) -> pa.DataType:
+    """Return the type to parse a column as: the table's type, or a string the hook converts later."""
+    as_string = (
+        isinstance(arrow_type, pa.BaseExtensionType)  # uuid
+        or pa.types.is_fixed_size_binary(arrow_type)
+        # The CSV reader needs an offset in every value of a zoned timestamp; JSON takes naive as UTC.
+        or (source_format == "csv" and pa.types.is_timestamp(arrow_type) and arrow_type.tz is not None)
+        # The JSON reader expects numbers, not strings, for date and time columns.
+        or (source_format == "json" and (pa.types.is_date(arrow_type) or pa.types.is_time(arrow_type)))
+    )
+    return pa.string() if as_string else arrow_type
 
 
 def _storage_path(uri: str, conn_id: str | None) -> ObjectStoragePath:

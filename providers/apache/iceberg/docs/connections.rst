@@ -80,6 +80,14 @@ Extra (Optional)
     The Catalog URI, Client ID and Client Secret fields apply to REST catalogs; leave them empty
     for Glue. Other catalog types take their settings from extra as documented by pyiceberg.
 
+    Catalog types other than REST need a package that the provider does not install by default.
+    Without it, ``load_catalog`` raises ``NotInstalledError``:
+
+    * ``glue``: ``boto3``, which the ``amazon`` extra installs (see below).
+    * ``hive``: ``pyiceberg[hive]``.
+    * ``sql``: ``pyiceberg[sql-sqlite]`` or ``pyiceberg[sql-postgres]``.
+    * ``dynamodb``: ``pyiceberg[dynamodb]``.
+
 Using credentials from an AWS connection
 ----------------------------------------
 
