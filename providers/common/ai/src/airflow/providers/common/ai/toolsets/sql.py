@@ -30,10 +30,9 @@ try:
 
     from airflow.providers.common.ai.utils.sql_validation import (
         SQLSafetyError,
-        _reject_unicode_escapes,
+        _reject_comments_and_unicode_escapes,
         collect_table_references,
         parse_sql as _parse_sql,
-        reject_sql_comments as _reject_sql_comments,
         resolve_sqlglot_dialect,
         validate_sql as _validate_sql,
     )
@@ -847,8 +846,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             )
             if self._allowed_canonical is not None:
                 # The table check only sees the comments sqlglot keeps on the AST.
-                _reject_sql_comments(sql, dialect=dialect)
-                _reject_unicode_escapes(sql, dialect=dialect)
+                _reject_comments_and_unicode_escapes(sql, dialect=dialect)
         if statements is not None:
             self._enforce_allowed_tables(statements)
 

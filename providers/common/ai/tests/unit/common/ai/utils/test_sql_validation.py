@@ -23,9 +23,9 @@ from airflow.providers.common.ai.utils.sql_validation import (
     _DATA_MODIFYING_NODES,
     DEFAULT_ALLOWED_TYPES,
     SQLSafetyError,
+    _reject_comments_and_unicode_escapes,
     collect_table_references,
     parse_sql,
-    reject_sql_comments,
     resolve_sqlglot_dialect,
     validate_sql,
 )
@@ -331,10 +331,17 @@ class TestValidateSQLComments:
         )
         assert isinstance(parsed[0], exp.Command)
 
-    def test_reject_sql_comments_does_not_apply_type_checks(self):
-        reject_sql_comments("DROP TABLE users")
+    def test_comment_check_does_not_apply_type_checks(self):
+        _reject_comments_and_unicode_escapes("DROP TABLE users")
         with pytest.raises(SQLSafetyError, match="SQL comments"):
-            reject_sql_comments("DROP TABLE users -- note")
+            _reject_comments_and_unicode_escapes("DROP TABLE users -- note")
+
+    def test_comment_hidden_by_backslash_escape_blocked_without_dialect(self):
+        """The default tokenizer reads ``'\\''`` as a string ending at the second quote; MySQL does not."""
+        sql = "SELECT '\\'' AS a -- x\n, password FROM users -- '\nAS b"
+        assert len(validate_sql(sql, dialect="postgres")) == 1
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            validate_sql(sql)
 
 
 class TestValidateSQLUnicodeEscapes:
@@ -401,6 +408,9 @@ class TestValidateSQLUnicodeEscapes:
     )
     def test_unicode_prefix_text_allowed(self, sql):
         assert len(validate_sql(sql, dialect="postgres")) == 1
+
+    def test_bitwise_and_with_backtick_identifier_allowed_in_mysql(self):
+        assert len(validate_sql("SELECT u&`mask` FROM t", dialect="mysql")) == 1
 
 
 class TestReadOnlyMetadata:

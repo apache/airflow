@@ -429,10 +429,11 @@ def validate_sql(
     SQL (separated by semicolons) is rejected unless ``allow_multiple_statements=True``,
     because multi-statement inputs can hide dangerous operations after a benign SELECT.
 
-    SQL that contains a comment (see :func:`reject_sql_comments`) or a Unicode-escaped
-    identifier or string such as ``U&"..."`` is rejected: callers execute ``sql`` itself
-    rather than the parsed statements, so the checks only hold while the engine and
-    sqlglot read the same statement.
+    SQL that contains a comment or a Unicode-escaped identifier or string such as
+    ``U&"..."`` is rejected: callers execute ``sql`` itself rather than the parsed
+    statements, so the checks only hold while the engine and sqlglot read the same
+    statement. Without a ``dialect``, the SQL is also read as MySQL and PostgreSQL would
+    read it.
 
     Returns parsed statements on success, raises :class:`SQLSafetyError` on violation.
 
@@ -474,8 +475,7 @@ def validate_sql(
     )
 
     parsed = parse_sql(sql, dialect=dialect, allow_multiple_statements=allow_multiple_statements)
-    reject_sql_comments(sql, dialect=dialect)
-    _reject_unicode_escapes(sql, dialect=dialect)
+    _reject_comments_and_unicode_escapes(sql, dialect=dialect)
 
     for stmt in parsed:
         if not isinstance(stmt, types):
@@ -492,78 +492,66 @@ def validate_sql(
     return parsed
 
 
-def reject_sql_comments(sql: str, *, dialect: str | None = None) -> None:
-    """
-    Reject SQL that contains a comment, including ``/*+ ... */`` hints.
-
-    The checks in this module see the statement sqlglot parsed, in which a comment is
-    inert, while callers send the original text to the engine. Engines do not all agree
-    with sqlglot on what a comment is or where it ends (MySQL runs the body of
-    ``/*! ... */``; a carriage return ends a ``--`` comment for sqlglot but not for every
-    engine), so text that is a comment to the check can be part of the executed statement.
-
-    This reads sqlglot's tokens rather than the AST, because the parser drops comments it
-    has no node for and turns ``/*+ ... */`` into a hint. It also reads the body of a
-    statement sqlglot keeps as raw text (``exp.Command``, e.g. ``EXPLAIN SELECT ...`` in
-    most dialects). A ``--`` or ``/*`` inside a string literal or a quoted identifier is
-    not a comment and passes.
-
-    :param sql: SQL string to check. It must tokenize (run :func:`parse_sql` first).
-    :param dialect: SQL dialect used to parse the statement (``postgres``, ``mysql``, etc.).
-    :raises SQLSafetyError: If the SQL contains a comment.
-    """
-    if any(token.comments for _, tokens in _token_runs(sql, dialect) for token in tokens):
-        raise SQLSafetyError(
-            "SQL comments (including /*+ ... */ optimizer hints) are not allowed. Remove them and try again."
-        )
-
+# Tokenizers that also read SQL given without a dialect. The default tokenizer treats a
+# backslash in a string as a plain character and has no ``$$`` quoting, so text that is
+# inside a string for it can be a comment for MySQL (``'\''``) or PostgreSQL (``$$``).
+_UNKNOWN_DIALECT_READINGS: tuple[str | None, ...] = (None, "mysql", "postgres")
 
 # Source text that opens a Unicode-escaped identifier or string (compared casefolded).
 _UNICODE_ESCAPE_PREFIXES: frozenset[str] = frozenset({'u&"', "u&'"})
 
 
-def _reject_unicode_escapes(sql: str, *, dialect: str | None = None) -> None:
+def _reject_comments_and_unicode_escapes(sql: str, *, dialect: str | None = None) -> None:
     r"""
-    Reject Unicode-escaped identifiers and strings (``U&"..."``, ``U&'...'``).
+    Reject SQL that contains a comment or a Unicode-escaped identifier or string.
 
-    PostgreSQL decodes the escapes, so ``U&"n\0065xtval"`` names ``nextval``. sqlglot
-    keeps the escape sequence as the name (or, outside the postgres dialect, reads
-    ``U & "..."`` as a bitwise AND), so the name the checks see is not the one the engine
-    runs. The prefix only counts when ``U&`` and the opening quote touch, as PostgreSQL
-    requires; ``U&`` inside a string literal is part of the literal and passes. Like
-    :func:`reject_sql_comments`, this also reads the raw body of an ``exp.Command``.
+    The checks in this module see the statement sqlglot parsed, while callers send the
+    original text to the engine, so the two have to read the same statement:
+
+    * A comment, including a ``/*+ ... */`` hint, is inert in the parsed statement, but
+      engines do not all agree with sqlglot on what a comment is or where it ends (MySQL
+      runs the body of ``/*! ... */``; a carriage return ends a ``--`` comment for sqlglot
+      but not for every engine).
+    * PostgreSQL decodes ``U&"..."`` and ``U&'...'``, so ``U&"n\0065xtval"`` names
+      ``nextval``, while sqlglot keeps the escape sequence as the name (or, outside the
+      postgres dialect, reads ``U & "..."`` as a bitwise AND). The prefix only counts when
+      ``U&`` and the opening quote touch, as PostgreSQL requires.
+
+    This reads sqlglot's tokens rather than the AST, because the parser drops comments it
+    has no node for and turns ``/*+ ... */`` into a hint. It also reads the body of a
+    statement sqlglot keeps as raw text (``exp.Command``, e.g. ``EXPLAIN SELECT ...`` in
+    most dialects). A ``--``, ``/*`` or ``U&`` inside a string literal or a quoted
+    identifier is part of it and passes.
+
+    Without a ``dialect`` the engine is unknown, so the SQL is also read as MySQL and
+    PostgreSQL would read it, and rejected if any reading finds a comment or an escape or
+    cannot tokenize it.
 
     :param sql: SQL string to check. It must tokenize (run :func:`parse_sql` first).
     :param dialect: SQL dialect used to parse the statement (``postgres``, ``mysql``, etc.).
-    :raises SQLSafetyError: If the SQL contains a Unicode-escaped identifier or string.
+    :raises SQLSafetyError: If the SQL contains a comment or a Unicode escape.
     """
-    # How the prefix is tokenized depends on the dialect and the sqlglot release: some
-    # emit one UNICODE_STRING token, newer postgres tokenizers fold ``U&"..."`` into an
-    # IDENTIFIER token whose text is already decoded, and the rest split it into ``U``,
-    # ``&`` and a quoted token that touch each other. So this reads the source text each
-    # token was cut from rather than relying on the token type or its (decoded) text.
-    found = any(
-        any(
-            token.token_type == TokenType.UNICODE_STRING
-            or text[token.start : token.start + 3].casefold() in _UNICODE_ESCAPE_PREFIXES
-            for token in tokens
-        )
-        or any(
-            prefix.token_type == TokenType.VAR
-            and prefix.text.casefold() == "u"
-            and amp.token_type == TokenType.AMP
-            and amp.start == prefix.end + 1
-            and quoted.token_type in (TokenType.IDENTIFIER, TokenType.STRING)
-            and quoted.start == amp.end + 1
-            for prefix, amp, quoted in zip(tokens, tokens[1:], tokens[2:])
-        )
-        for text, tokens in _token_runs(sql, dialect)
-    )
-    if found:
-        raise SQLSafetyError(
-            "Unicode-escaped identifiers and strings (U&\"...\", U&'...') are not allowed. "
-            "Write the name or text directly."
-        )
+    readings = _UNKNOWN_DIALECT_READINGS if dialect is None else (dialect,)
+    for reading in readings:
+        for text, tokens in _token_runs(sql, reading):
+            if any(token.comments for token in tokens):
+                raise SQLSafetyError(
+                    "SQL comments (including /*+ ... */ optimizer hints) are not allowed. "
+                    "Remove them and try again."
+                )
+            # How the prefix is tokenized depends on the dialect and the sqlglot release
+            # (one UNICODE_STRING token, an IDENTIFIER whose text is already decoded, or
+            # ``U``, ``&`` and a quoted token), so this reads the source text each token
+            # was cut from.
+            if any(
+                token.token_type == TokenType.UNICODE_STRING
+                or text[token.start : token.start + 3].casefold() in _UNICODE_ESCAPE_PREFIXES
+                for token in tokens
+            ):
+                raise SQLSafetyError(
+                    "Unicode-escaped identifiers and strings (U&\"...\", U&'...') are not allowed. "
+                    "Write the name or text directly."
+                )
 
 
 def _token_runs(sql: str, dialect: str | None) -> list[tuple[str, list[Token]]]:
