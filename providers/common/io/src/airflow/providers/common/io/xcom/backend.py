@@ -186,7 +186,7 @@ class XComObjectStorageBackend(BaseXCom):
         if ".." in p.parts:
             raise ValueError(
                 f"Cannot store XCom value at {p}: the path has a '..' segment. "
-                "Make sure the DAG, run, task and key IDs are not '..'."
+                "Make sure the Dag, run, task and key IDs are not '..'."
             )
         p.parent.mkdir(parents=True, exist_ok=True)
 
