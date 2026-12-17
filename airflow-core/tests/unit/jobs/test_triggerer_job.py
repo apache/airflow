@@ -159,7 +159,11 @@ from airflow.triggers.base import (
 from airflow.triggers.callback import CallbackTrigger
 from airflow.triggers.shared_stream import SharedStreamProducer
 from airflow.triggers.testing import FailureTrigger, SuccessTrigger
-from airflow.utils.log.trigger_log import get_trigger_log_dir, get_trigger_log_relative_path
+from airflow.utils.log.trigger_log import (
+    get_callback_log_relative_path,
+    get_trigger_log_dir,
+    get_trigger_log_relative_path,
+)
 from airflow.utils.log.watcher_log import WatcherLogs
 from airflow.utils.session import create_session
 from airflow.utils.state import CallbackState, State, TaskInstanceState
@@ -1396,7 +1400,9 @@ def test_create_workload_sets_up_logging_for_callback_trigger(jobless_supervisor
 
     assert workload is not None
     factory = jobless_supervisor.logger_cache[trigger.id]
-    assert factory.log_path == f"triggerer_callbacks/test_dag/manual__2024-01-01/{callback_id}/callback.log"
+    assert factory.log_path == get_callback_log_relative_path(
+        "test_dag", "manual__2024-01-01", callback_id, jobless_supervisor.id
+    )
     assert factory.ti is None
     assert workload.dag_run_data is None
     assert workload.dag_data is None
@@ -1623,7 +1629,9 @@ class TestCreateWorkloadCallbackContext:
         assert (data["team_name"], data["triggering_user_name"]) == ("team_a", "alice")
         assert workload.deadline_data == {"id": "abc-123", "deadline_time": "2024-01-01T01:00:00+00:00"}
         log_path = jobless_supervisor.logger_cache[trigger.id].log_path
-        assert log_path == f"triggerer_callbacks/{dr.dag_id}/{dr.run_id}/{trigger.callback.id}/callback.log"
+        assert log_path == get_callback_log_relative_path(
+            dr.dag_id, dr.run_id, trigger.callback.id, jobless_supervisor.id
+        )
 
     def test_workload_dag_run_has_the_note(self, jobless_supervisor, session, dag_maker):
         with dag_maker(dag_id="deadline_dag", session=session):
@@ -2518,7 +2526,12 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert (factory.trigger_id, factory.max_bytes) == (42, 1234)
         assert jobless_supervisor.logger_cache[42] is factory
 
-    def test_a_callback_trigger_logs_to_the_callback_log_only(self, jobless_supervisor, mocker):
+    @pytest.mark.parametrize("job_id", [None, 5], ids=["without-job", "with-job"])
+    def test_a_callback_trigger_logs_to_its_own_file_on_this_triggerer(
+        self, jobless_supervisor, mocker, job_id
+    ):
+        if job_id is not None:
+            jobless_supervisor.job = mocker.Mock(spec=Job, id=job_id)
         trigger = self._watcher_trigger(mocker, 42)
         trigger.assets = []
         trigger.callback = mocker.Mock(data={"dag_id": "d"}, id=uuid.uuid4())
@@ -2527,7 +2540,10 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
 
         factory = jobless_supervisor.logger_cache[42]
         assert not isinstance(factory, WatcherLoggingFactory)
-        assert factory.log_path == f"triggerer_callbacks/d/unknown/{trigger.callback.id}/callback.log"
+        producer_id = jobless_supervisor.id if job_id is None else job_id
+        assert factory.log_path == (
+            f"triggerer_callbacks/d/unknown/{trigger.callback.id}/triggerer_job_id={producer_id}/callback.log"
+        )
 
     @pytest.mark.parametrize(
         "changes",
@@ -3986,7 +4002,9 @@ def test_create_workload_defers_while_previous_log_upload_pending(jobless_superv
     gets a new trigger row but writes to the same log path.
     """
     callback_id = uuid.uuid4()
-    log_path = f"triggerer_callbacks/test_dag/manual__2024-01-01/{callback_id}/callback.log"
+    log_path = get_callback_log_relative_path(
+        "test_dag", "manual__2024-01-01", callback_id, jobless_supervisor.id
+    )
 
     factory = MagicMock(spec=TriggerLoggingFactory)
     factory.log_path = log_path
@@ -4039,7 +4057,9 @@ def test_create_workload_defers_until_all_uploads_of_a_path_finish(jobless_super
     single-future implementation wrongly stopped deferring.
     """
     callback_id = uuid.uuid4()
-    log_path = f"triggerer_callbacks/test_dag/manual__2024-01-01/{callback_id}/callback.log"
+    log_path = get_callback_log_relative_path(
+        "test_dag", "manual__2024-01-01", callback_id, jobless_supervisor.id
+    )
 
     def make_blocked_factory() -> tuple[MagicMock, threading.Event, threading.Event]:
         factory = MagicMock(spec=TriggerLoggingFactory)

@@ -93,6 +93,21 @@ def _read_remote_logs(relative_path: str) -> StreamingLogResponse:
 
 
 def read_local_logs(relative_path: str) -> StreamingLogResponse:
-    """Read with the task handler's symlink-safe local reader."""
+    """
+    Read with the task handler's symlink-safe local reader.
+
+    As remote handlers do, a path ending in ``/`` reads every file under that directory.
+    """
     base_log_folder = os.path.realpath(conf.get("logging", "base_log_folder"))
-    return FileTaskHandler(base_log_folder)._read_from_local(Path(base_log_folder, relative_path))
+    handler = FileTaskHandler(base_log_folder)
+    if not relative_path.endswith("/"):
+        return handler._read_from_local(Path(base_log_folder, relative_path))
+    sources: LogSourceInfo = []
+    log_streams: list[RawLogStream] = []
+    for path in sorted(Path(base_log_folder, relative_path).rglob("*")):
+        # A read also reads the files whose names start with this one's.
+        if path.is_file() and os.fspath(path) not in sources:
+            found_sources, found_streams = handler._read_from_local(path)
+            sources.extend(found_sources)
+            log_streams.extend(found_streams)
+    return sources, log_streams

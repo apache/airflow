@@ -1523,7 +1523,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             dag_run_data = dag_data = deadline_data = None
             if callback := getattr(trigger, "callback", None):
                 # Log callback triggers to a file the UI callback logs endpoint can read.
-                callback_log_path = get_callback_trigger_log_relative_path(callback)
+                callback_log_path = get_callback_trigger_log_relative_path(
+                    callback, self.job.id if self.job else self.id
+                )
                 if self._is_log_upload_pending(callback_log_path):
                     return None
                 callback_data = callback.data or {}

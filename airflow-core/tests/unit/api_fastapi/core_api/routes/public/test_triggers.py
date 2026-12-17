@@ -993,7 +993,7 @@ class TestGetTriggerLogs:
         paths = {
             "sensor": f"{FileTaskHandler(str(tmp_path))._render_filename(sensor_ti, sensor_ti.try_number)}"
             ".trigger.9.log",
-            "callback": get_callback_trigger_log_relative_path(triggers["callback"]),
+            "callback": get_callback_trigger_log_relative_path(triggers["callback"], 9),
             "failing": get_trigger_log_relative_path(triggers["failing"].id, 9),
         }
         for name, path in paths.items():
