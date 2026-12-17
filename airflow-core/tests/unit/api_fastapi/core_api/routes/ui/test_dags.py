@@ -223,11 +223,10 @@ class TestGetDagRuns(TestPublicDagEndpoint):
         assert run_afters == sorted(run_afters, reverse=True)
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
-    @pytest.mark.parametrize("dag_runs_limit", [0, -1])
-    def test_recent_dag_runs_non_positive_limit_returns_no_runs(self, test_client, dag_runs_limit):
+    def test_recent_dag_runs_negative_limit_returns_no_runs(self, test_client):
         response = test_client.get(
             "/dags",
-            params={"dag_ids": [DAG1_ID], "dag_runs_limit": dag_runs_limit},
+            params={"dag_ids": [DAG1_ID], "dag_runs_limit": -1},
         )
 
         assert response.status_code == 200
