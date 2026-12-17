@@ -23,6 +23,7 @@ Internal classes for management of dag backfills.
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import datetime
 from enum import StrEnum
@@ -51,6 +52,7 @@ from airflow._shared.timezones import timezone
 from airflow.exceptions import AirflowException, DagNotFound, DagRunTypeNotAllowed
 from airflow.models.base import Base, StringID
 from airflow.utils.db import get_dialect_name
+from airflow.utils.helpers import chunks
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
 from airflow.utils.sqlalchemy import (
     UtcDateTime,
@@ -319,14 +321,14 @@ def _get_latest_dag_run_row_query(*, dag_id: str, info: DagRunInfo):
     return stmt.limit(1)
 
 
-def _get_dag_run_no_create_reason(dr, reprocess_behavior: ReprocessBehavior) -> str | None:
+def _get_dag_run_no_create_reason(state: str | None, reprocess_behavior: ReprocessBehavior) -> str | None:
     non_create_reason = None
-    if dr.state not in (DagRunState.SUCCESS, DagRunState.FAILED):
+    if state not in (DagRunState.SUCCESS, DagRunState.FAILED):
         non_create_reason = BackfillDagRunExceptionReason.IN_FLIGHT
     elif reprocess_behavior is ReprocessBehavior.NONE:
         non_create_reason = BackfillDagRunExceptionReason.ALREADY_EXISTS
     elif reprocess_behavior is ReprocessBehavior.FAILED:
-        if dr.state != DagRunState.FAILED:
+        if state != DagRunState.FAILED:
             non_create_reason = BackfillDagRunExceptionReason.ALREADY_EXISTS
     return non_create_reason
 
@@ -364,6 +366,98 @@ def _validate_backfill_params(
         dag.params.deep_merge(dag_run_conf).validate()
     except ValueError as e:
         raise InvalidBackfillConf(str(e)) from e
+
+
+_RUN_BATCH_SIZE = 500
+
+
+def _iter_no_create_reasons(
+    dag_id: str,
+    infos: list[DagRunInfo],
+    reprocess_behavior: ReprocessBehavior,
+    *,
+    session: Session,
+) -> Iterable[tuple[DagRunInfo, str | None]]:
+    from airflow.models.dagrun import DagRun
+
+    for batch in chunks(infos, _RUN_BATCH_SIZE):
+        dates: list[datetime | None]
+        if all(i.logical_date is not None and i.partition_date is None for i in batch):
+            column = DagRun.logical_date
+            dates = [i.logical_date for i in batch]
+        elif all(i.partition_date is not None and i.logical_date is None for i in batch):
+            column = DagRun.partition_date
+            dates = [i.partition_date for i in batch]
+        else:
+            column = None
+            dates = [None] * len(batch)
+
+        # A partition can have several Dag runs; their order only matters if their reasons differ.
+        reasons: dict[datetime, set[str | None]] = defaultdict(set)
+        if column is not None:
+            stmt = (
+                select(column.label("tick"), DagRun.state)
+                .where(DagRun.dag_id == dag_id, column.in_(dates))
+                .distinct()
+            )
+            for row in session.execute(stmt):
+                reasons[row.tick].add(_get_dag_run_no_create_reason(row.state, reprocess_behavior))
+            # Bind first to reject naive dates, then normalize folds to match UTC result keys.
+            dates = [timezone.convert_to_utc(tick) for tick in dates]
+        decisions = []
+        for info, tick in zip(batch, dates, strict=True):
+            if tick is None or ((choices := reasons.get(tick)) and len(choices) > 1):
+                dr = session.scalar(_get_latest_dag_run_row_query(dag_id=dag_id, info=info))
+                decisions.append(
+                    (info, _get_dag_run_no_create_reason(dr.state, reprocess_behavior) if dr else None)
+                )
+            elif choices:
+                decisions.append((info, next(iter(choices))))
+            else:
+                decisions.append((info, None))
+        yield from decisions
+
+
+def _add_skipped_backfill_dag_run(
+    *, backfill_id: int, info: DagRunInfo, reason: str, sort_ordinal: int, session: Session
+) -> None:
+    session.add(
+        BackfillDagRun(
+            backfill_id=backfill_id,
+            dag_run_id=None,
+            logical_date=info.logical_date,
+            partition_key=info.partition_key,
+            exception_reason=reason,
+            sort_ordinal=sort_ordinal,
+        )
+    )
+
+
+def _record_skips_and_iter_candidates(
+    backfill: Backfill, infos: list[DagRunInfo], *, session: Session
+) -> Iterable[tuple[int, DagRunInfo]]:
+    """Record batch skip decisions and yield candidates for the per-run creation checks."""
+    if backfill.reprocess_behavior != ReprocessBehavior.NONE:
+        yield from enumerate(infos, start=1)
+        return
+
+    skip_counts: Counter[str] = Counter()
+    decisions = _iter_no_create_reasons(backfill.dag_id, infos, ReprocessBehavior.NONE, session=session)
+    for ordinal, (info, reason) in enumerate(decisions, start=1):
+        if reason is None:
+            yield ordinal, info
+        else:
+            _add_skipped_backfill_dag_run(
+                backfill_id=backfill.id, info=info, reason=reason, sort_ordinal=ordinal, session=session
+            )
+            skip_counts[reason] += 1
+    if skip_counts:
+        log.info(
+            "Skipped backfill Dag runs from batch history.",
+            dag_id=backfill.dag_id,
+            backfill_id=backfill.id,
+            skip_reasons=dict(skip_counts),
+        )
 
 
 def _do_dry_run(
@@ -405,17 +499,10 @@ def _do_dry_run(
         reverse=reverse,
     )
 
-    for info in dagrun_info_list:
-        if TYPE_CHECKING:
-            assert info.logical_date
-        dr = session.scalar(
-            statement=_get_latest_dag_run_row_query(dag_id=dag_id, info=info),
-        )
-        if dr:
-            non_create_reason = _get_dag_run_no_create_reason(dr, reprocess_behavior)
-            if not non_create_reason:
-                yield info
-        else:
+    for info, reason in _iter_no_create_reasons(
+        dag_id, dagrun_info_list, reprocess_behavior, session=session
+    ):
+        if reason is None:
             yield info
 
 
@@ -436,17 +523,14 @@ def _create_backfill_dag_run_non_partitioned(
     with session.begin_nested() as nested:
         dr = session.scalar(_get_latest_dag_run_row_query(dag_id=dag.dag_id, info=info))
         if dr:
-            non_create_reason = _get_dag_run_no_create_reason(dr, reprocess_behavior)
+            non_create_reason = _get_dag_run_no_create_reason(dr.state, reprocess_behavior)
             if non_create_reason:
-                session.add(
-                    BackfillDagRun(
-                        backfill_id=backfill_id,
-                        dag_run_id=None,
-                        logical_date=info.logical_date,
-                        partition_key=info.partition_key,
-                        exception_reason=non_create_reason,
-                        sort_ordinal=backfill_sort_ordinal,
-                    )
+                _add_skipped_backfill_dag_run(
+                    backfill_id=backfill_id,
+                    info=info,
+                    reason=non_create_reason,
+                    sort_ordinal=backfill_sort_ordinal,
+                    session=session,
                 )
                 return
             lock = session.execute(
@@ -471,15 +555,12 @@ def _create_backfill_dag_run_non_partitioned(
                     dag_run_conf=dag_run_conf,
                 )
             else:
-                session.add(
-                    BackfillDagRun(
-                        backfill_id=backfill_id,
-                        dag_run_id=None,
-                        logical_date=info.logical_date,
-                        partition_key=info.partition_key,
-                        exception_reason=BackfillDagRunExceptionReason.IN_FLIGHT,
-                        sort_ordinal=backfill_sort_ordinal,
-                    )
+                _add_skipped_backfill_dag_run(
+                    backfill_id=backfill_id,
+                    info=info,
+                    reason=BackfillDagRunExceptionReason.IN_FLIGHT,
+                    sort_ordinal=backfill_sort_ordinal,
+                    session=session,
                 )
             return
 
@@ -519,15 +600,12 @@ def _create_backfill_dag_run_non_partitioned(
             )
             nested.rollback()
 
-            session.add(
-                BackfillDagRun(
-                    backfill_id=backfill_id,
-                    dag_run_id=None,
-                    logical_date=info.logical_date,
-                    partition_key=info.partition_key,
-                    exception_reason=BackfillDagRunExceptionReason.IN_FLIGHT,
-                    sort_ordinal=backfill_sort_ordinal,
-                )
+            _add_skipped_backfill_dag_run(
+                backfill_id=backfill_id,
+                info=info,
+                reason=BackfillDagRunExceptionReason.IN_FLIGHT,
+                sort_ordinal=backfill_sort_ordinal,
+                session=session,
             )
 
 
@@ -545,17 +623,14 @@ def _create_backfill_dag_run_partitioned(
     stmt = _get_latest_dag_run_row_query(dag_id=dag.dag_id, info=info)
     dr = session.scalar(stmt)
     if dr:
-        non_create_reason = _get_dag_run_no_create_reason(dr, reprocess_behavior)
+        non_create_reason = _get_dag_run_no_create_reason(dr.state, reprocess_behavior)
         if non_create_reason:
-            session.add(
-                BackfillDagRun(
-                    backfill_id=backfill_id,
-                    dag_run_id=None,
-                    logical_date=info.logical_date,
-                    partition_key=info.partition_key,
-                    exception_reason=non_create_reason,
-                    sort_ordinal=backfill_sort_ordinal,
-                )
+            _add_skipped_backfill_dag_run(
+                backfill_id=backfill_id,
+                info=info,
+                reason=non_create_reason,
+                sort_ordinal=backfill_sort_ordinal,
+                session=session,
             )
             log.warning(
                 "Skipping dag run creation.", non_create_reason=non_create_reason, backfill_id=backfill_id
@@ -806,7 +881,9 @@ def _create_runs_partitioned(
     for info in dagrun_info_list:
         if not info.partition_key:
             raise RuntimeError("Expected all Dag run infos to have partition key and no logical date.")
-    for backfill_sort_ordinal, info in enumerate(dagrun_info_list, start=1):
+    for backfill_sort_ordinal, info in _record_skips_and_iter_candidates(
+        backfill, dagrun_info_list, session=session
+    ):
         _create_backfill_dag_run_partitioned(
             dag=dag,
             info=info,
@@ -837,7 +914,9 @@ def _create_runs_non_partitioned(
         if info.partition_key or not info.logical_date:
             raise RuntimeError("Expected all Dag run infos to have logical date and no partition key.")
 
-    for backfill_sort_ordinal, info in enumerate(dagrun_info_list, start=1):
+    for backfill_sort_ordinal, info in _record_skips_and_iter_candidates(
+        backfill, dagrun_info_list, session=session
+    ):
         _create_backfill_dag_run_non_partitioned(
             dag=dag,
             info=info,
