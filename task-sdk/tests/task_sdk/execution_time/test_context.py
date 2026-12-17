@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -67,6 +68,7 @@ from airflow.sdk.exceptions import (
     AirflowSecretsBackendAccessDenied,
     ErrorType,
 )
+from airflow.sdk.execution_time import context as context_module
 from airflow.sdk.execution_time.comms import (
     AssetEventDagRunReferenceResult,
     AssetEventResult,
@@ -137,8 +139,10 @@ from airflow.sdk.execution_time.context import (
     build_dag_run_context,
     build_deadline_callback_context,
     context_to_airflow_vars,
+    current_team_name,
     render_callback_kwargs,
     set_current_context,
+    set_current_team_name,
     set_indexed_context,
 )
 from airflow.sdk.execution_time.secrets import ExecutionAPISecretsBackend
@@ -3910,3 +3914,29 @@ class TestRenderCallbackKwargs:
             "error": "UndefinedError: 'no_such_key' is undefined",
             "level": "warning",
         }.items() <= captured_logs[0].items()
+
+
+class TestCurrentTeamName:
+    @mock.patch.dict(os.environ)
+    def test_scopes_the_team_and_restores_the_previous_one(self, monkeypatch):
+        monkeypatch.setattr(context_module, "_current_team_name", None)
+        set_current_team_name("outer")
+
+        with current_team_name("inner"):
+            assert context_module._current_team_name == "inner"
+            assert os.environ["_AIRFLOW__CURRENT_TEAM_NAME"] == "inner"
+
+        assert context_module._current_team_name == "outer"
+        assert os.environ["_AIRFLOW__CURRENT_TEAM_NAME"] == "outer"
+
+    @mock.patch.dict(os.environ)
+    def test_restores_no_team_even_when_the_body_raises(self, monkeypatch):
+        monkeypatch.setattr(context_module, "_current_team_name", None)
+        os.environ.pop("_AIRFLOW__CURRENT_TEAM_NAME", None)
+
+        with pytest.raises(RuntimeError, match="boom"):
+            with current_team_name("team_a"):
+                raise RuntimeError("boom")
+
+        assert context_module._current_team_name is None
+        assert "_AIRFLOW__CURRENT_TEAM_NAME" not in os.environ

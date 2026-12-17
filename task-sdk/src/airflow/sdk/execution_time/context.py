@@ -274,6 +274,17 @@ def set_current_team_name(team_name: str | None) -> None:
         os.environ.pop(_CURRENT_TEAM_NAME_ENV_VAR, None)
 
 
+@contextlib.contextmanager
+def current_team_name(team_name: str | None) -> Iterator[None]:
+    """Scope Connection and Variable lookups in this process to ``team_name``, restoring the previous team on exit."""
+    previous = _current_team_name
+    set_current_team_name(team_name)
+    try:
+        yield
+    finally:
+        set_current_team_name(previous)
+
+
 def _get_connection(conn_id: str) -> Connection:
     preset = _preset_connections.get()
     if preset is not None and conn_id in preset:
