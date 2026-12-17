@@ -321,8 +321,8 @@ class ClickHouseHook(DbApiHook):
                 "password": conn.password or "",
                 "database": self.database or conn.schema or "default",
                 "secure": bool(extra.get("secure", False)),
-                # A null ``verify`` (untouched connection form field) keeps the default of True.
-                "verify": extra.get("verify") is None or bool(extra["verify"]),
+                # A null or empty ``verify`` (untouched connection form field) keeps the default of True.
+                "verify": extra.get("verify") in (None, "") or bool(extra["verify"]),
             }
         )
 
@@ -472,7 +472,7 @@ class ClickHouseHook(DbApiHook):
         params: dict[str, str] = {}
         if extra.get("secure", False):
             params["secure"] = "true"
-        if extra.get("verify") is not None and not extra["verify"]:
+        if extra.get("verify") not in (None, "") and not extra["verify"]:
             params["verify"] = "false"
         for key in _OPTIONAL_CLIENT_KWARGS:
             if extra.get(key) is not None:

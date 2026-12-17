@@ -368,9 +368,10 @@ class TestClickHouseHookGetUri:
         uri = ClickHouseHook(clickhouse_conn_id="ch_tuning_null").get_uri()
         assert uri == "clickhousedb://user@host:8123/db?secure=true"
 
+    @pytest.mark.parametrize("verify", [None, ""], ids=["null", "empty"])
     @patch.object(BaseHook, "get_connection", autospec=True)
-    def test_get_uri_null_verify_keeps_verification(self, mock_get_connection):
-        """A verify extra stored as null must not add verify=false to the URI."""
+    def test_get_uri_null_or_empty_verify_keeps_verification(self, mock_get_connection, verify):
+        """A verify extra stored as null or empty must not add verify=false to the URI."""
         conn = Connection(
             conn_id="ch_verify_null",
             conn_type="clickhouse",
@@ -378,7 +379,7 @@ class TestClickHouseHookGetUri:
             port=8123,
             login="user",
             schema="db",
-            extra=json.dumps({"secure": True, "verify": None}),
+            extra=json.dumps({"secure": True, "verify": verify}),
         )
         mock_get_connection.return_value = conn
         uri = ClickHouseHook(clickhouse_conn_id="ch_verify_null").get_uri()
@@ -566,14 +567,15 @@ class TestClickHouseHookClientKwargs:
         assert "connect_timeout" not in kwargs
         assert "compress" not in kwargs
 
+    @pytest.mark.parametrize("verify", [None, ""], ids=["null", "empty"])
     @patch.object(BaseHook, "get_connection", autospec=True)
-    def test_null_verify_defaults_to_true(self, mock_get_connection):
-        """A verify extra stored as null must keep certificate verification on."""
+    def test_null_or_empty_verify_defaults_to_true(self, mock_get_connection, verify):
+        """A verify extra stored as null or empty must keep certificate verification on."""
         conn = Connection(
             conn_id="ch_verify_null",
             conn_type="clickhouse",
             host="host",
-            extra=json.dumps({"secure": True, "verify": None}),
+            extra=json.dumps({"secure": True, "verify": verify}),
         )
         mock_get_connection.return_value = conn
         kwargs = ClickHouseHook(clickhouse_conn_id="ch_verify_null")._get_client_kwargs()
