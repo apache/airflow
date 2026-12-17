@@ -837,6 +837,43 @@ class TestAssetModelOperation:
         assert len(orm_assets) == 1
         assert next(iter(orm_assets.values())).extra == {"foo": "new"}
 
+    @pytest.mark.parametrize(
+        ("new_description", "expected"),
+        [
+            pytest.param("One row per paid order", "One row per paid order", id="changed"),
+            pytest.param("", None, id="emptied"),
+            pytest.param(None, "One row per order", id="left-out-keeps-the-stored-one"),
+        ],
+    )
+    def test_change_asset_property_sync_description(self, dag_maker, session, new_description, expected):
+        asset = Asset("myasset", description="One row per order")
+        with dag_maker(schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        asset_op = AssetModelOperation.collect({dag.dag_id: LazyDeserializedDAG.from_dag(dag)})
+        orm_assets = asset_op.sync_assets(session=session)
+        assert [model.description for model in orm_assets.values()] == ["One row per order"]
+
+        asset.description = new_description
+        asset_op = AssetModelOperation.collect({dag.dag_id: LazyDeserializedDAG.from_dag(dag)})
+        orm_assets = asset_op.sync_assets(session=session)
+        assert [model.description for model in orm_assets.values()] == [expected]
+
+    @pytest.mark.parametrize("described_first", [True, False])
+    def test_asset_description_is_kept_when_another_definition_leaves_it_out(
+        self, dag_maker, session, described_first
+    ):
+        described = Asset("myasset", description="One row per order")
+        bare = Asset("myasset")
+        outlets = [described, bare] if described_first else [bare, described]
+        with dag_maker(schedule=None) as dag:
+            EmptyOperator(task_id="mytask", outlets=outlets)
+
+        asset_op = AssetModelOperation.collect({dag.dag_id: LazyDeserializedDAG.from_dag(dag)})
+        orm_assets = asset_op.sync_assets(session=session)
+
+        assert [model.description for model in orm_assets.values()] == ["One row per order"]
+
     def test_change_asset_alias_property_sync_group(self, dag_maker, session):
         alias = AssetAlias("myalias", group="old_group")
         with dag_maker(schedule=alias) as dag:
