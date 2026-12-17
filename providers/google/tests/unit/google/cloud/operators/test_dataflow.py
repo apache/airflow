@@ -130,6 +130,16 @@ TEST_PIPELINE_BODY = {
 CONFLICTING_DEFERRABLE_WAIT_UNTIL_FINISHED = "Conflict between deferrable and wait_until_finished parameters because it makes operator as blocking when it requires to be deferred. It should be True as deferrable parameter or True as wait_until_finished."
 
 
+def _build_flex_template_context(operator, task_store):
+    # Airflow 2.x BaseGoogleLink.persist reads context["task"].
+    return {
+        "ti": mock.MagicMock(spec_set=["stats_tags", "xcom_push"], stats_tags={}),
+        "task_instance": mock.MagicMock(spec_set=["xcom_push"]),
+        "task": operator,
+        "task_state_store": task_store,
+    }
+
+
 class TestDataflowTemplatedJobStartOperator:
     @pytest.fixture
     def sync_operator(self):
@@ -333,13 +343,7 @@ class TestDataflowStartFlexTemplateOperator:
         task_store = mock.MagicMock(spec_set=["get", "set", "delete"])
         task_store.get.return_value = None
 
-        sync_operator.execute(
-            {
-                "ti": mock.MagicMock(spec_set=["stats_tags", "xcom_push"], stats_tags={}),
-                "task_instance": mock.MagicMock(spec_set=["xcom_push"]),
-                "task_state_store": task_store,
-            }
-        )
+        sync_operator.execute(_build_flex_template_context(sync_operator, task_store))
         mock_dataflow.assert_called_once_with(
             gcp_conn_id="google_cloud_default",
             drain_pipeline=False,
@@ -390,11 +394,7 @@ class TestDataflowStartFlexTemplateOperator:
         hook.extract_job_id.side_effect = lambda job: job["id"]
         task_store = mock.MagicMock(spec_set=["get", "set"])
         task_store.get.return_value = JOB_ID
-        context = {
-            "ti": mock.MagicMock(spec_set=["stats_tags", "xcom_push"], stats_tags={}),
-            "task_instance": mock.MagicMock(spec_set=["xcom_push"]),
-            "task_state_store": task_store,
-        }
+        context = _build_flex_template_context(sync_operator, task_store)
 
         result = sync_operator.execute(context)
 
@@ -426,13 +426,7 @@ class TestDataflowStartFlexTemplateOperator:
             durable=False,
         )
 
-        result = operator.execute(
-            {
-                "ti": mock.MagicMock(spec_set=["stats_tags", "xcom_push"], stats_tags={}),
-                "task_instance": mock.MagicMock(spec_set=["xcom_push"]),
-                "task_state_store": task_store,
-            }
-        )
+        result = operator.execute(_build_flex_template_context(operator, task_store))
 
         assert result["id"] == "new-job-id"
         hook.launch_job_with_flex_template.assert_called_once()
@@ -458,13 +452,7 @@ class TestDataflowStartFlexTemplateOperator:
         task_store = mock.MagicMock(spec_set=["get", "set", "delete"])
         task_store.get.return_value = None
 
-        sync_operator.execute(
-            {
-                "ti": mock.MagicMock(spec_set=["stats_tags", "xcom_push"], stats_tags={}),
-                "task_instance": mock.MagicMock(spec_set=["xcom_push"]),
-                "task_state_store": task_store,
-            }
-        )
+        sync_operator.execute(_build_flex_template_context(sync_operator, task_store))
 
         assert task_store.delete.call_args_list == ([mock.call("dataflow_job_id")] if forgets_id else [])
 
