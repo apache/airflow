@@ -223,7 +223,9 @@ class TestTaskDoneTrigger:
         await trigger.on_kill()
 
         ecs_client.stop_task.assert_awaited_once()
-        assert "Failed to stop ECS task task_arn on cluster cluster. It may still be running." in caplog.text
+        assert (
+            "Failed to stop ECS task task_arn on cluster cluster. It may still be running." in caplog.messages
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
