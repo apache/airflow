@@ -31,6 +31,7 @@ import traceback
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
+import attrs
 import structlog
 from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
 from sqlalchemy.exc import OperationalError
@@ -1178,6 +1179,23 @@ def _find_all_assets(dags: Iterable[LazyDeserializedDAG]) -> Iterator[Serialized
             yield asset
 
 
+def _collect_assets(dags: Iterable[LazyDeserializedDAG]) -> dict[tuple[str, str], SerializedAsset]:
+    """
+    Collect one definition per asset: the last one found, with the description of an earlier one if it has none.
+
+    See ``AssetModelOperation.sync_assets`` for why a definition without a description does not erase one.
+    """
+    assets: dict[tuple[str, str], SerializedAsset] = {}
+    for asset in _find_all_assets(dags):
+        key = (asset.name, asset.uri)
+        seen = assets.get(key)
+        if asset.description is None and seen is not None and seen.description is not None:
+            assets[key] = attrs.evolve(asset, description=seen.description)
+        else:
+            assets[key] = asset
+    return assets
+
+
 def _find_all_asset_aliases(dags: Iterable[LazyDeserializedDAG]) -> Iterator[SerializedAssetAlias]:
     for dag in dags:
         for _, alias in dag.timetable.asset_condition.iter_asset_aliases():
@@ -1244,7 +1262,7 @@ class AssetModelOperation(NamedTuple):
                 dag_id: list(_get_dag_assets(dag, SerializedAsset, inlets=False, outlets=True))
                 for dag_id, dag in dags.items()
             },
-            assets={(asset.name, asset.uri): asset for asset in _find_all_assets(dags.values())},
+            assets=_collect_assets(dags.values()),
             asset_aliases={alias.name: alias for alias in _find_all_asset_aliases(dags.values())},
         )
         return coll
@@ -1263,6 +1281,12 @@ class AssetModelOperation(NamedTuple):
             asset = self.assets[key]
             model.group = asset.group
             model.extra = asset.extra
+            # An asset is usually described where it is produced and named again, without a description,
+            # where it is consumed. Dag files are parsed one at a time, so the bare definition cannot
+            # tell "never described" from "described in another file" and must not erase the stored one.
+            # An empty description clears it, and is stored as NULL so the API has one "no description".
+            if asset.description is not None:
+                model.description = asset.description or None
         orm_assets.update(
             ((model.name, model.uri), model)
             for model in asset_manager.create_assets(
