@@ -141,6 +141,7 @@ PIP package                                 Version required
 ``sqlalchemy-spanner``                      ``>=1.6.2``
 ``tenacity``                                ``>=8.3.0``
 ``immutabledict``                           ``>=4.2.0``
+``deprecated``                              ``>=1.2.13``
 ==========================================  ==================================================================
 
 Optional cross provider package dependencies

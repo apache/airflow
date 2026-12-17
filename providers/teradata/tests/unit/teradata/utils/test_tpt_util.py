@@ -812,6 +812,28 @@ class TestTptUtil:
         assert "SourceSelectStmt='SELECT * FROM source_table WHERE id > 100'" in result
         assert "SourceTable=" not in result
 
+    def test_prepare_tdload_job_var_file_escapes_single_quotes(self):
+        """Single quotes inside values are doubled so each value stays one quoted string."""
+        source_conn = {"host": "source_host", "login": "source_user", "password": "pa'ss"}
+
+        result = prepare_tdload_job_var_file(
+            mode="table_to_file",
+            source_table=None,
+            select_stmt="SELECT * FROM source_table WHERE name = 'abc'",
+            insert_stmt=None,
+            target_table=None,
+            source_file_name=None,
+            target_file_name="/path/to/target.txt",
+            source_format="",
+            target_format="TEXT",
+            source_text_delimiter="",
+            target_text_delimiter=",",
+            source_conn=source_conn,
+        )
+
+        assert "SourceUserPassword='pa''ss'" in result
+        assert "SourceSelectStmt='SELECT * FROM source_table WHERE name = ''abc'''" in result
+
     def test_prepare_tdload_job_var_file_table_to_table(self):
         """Test prepare_tdload_job_var_file for table_to_table mode."""
         source_conn = {"host": "source_host", "login": "source_user", "password": "source_pass"}

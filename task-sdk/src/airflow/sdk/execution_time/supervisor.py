@@ -1288,6 +1288,9 @@ class WatchedSubprocess:
             fileno = "unknown"
             with suppress(Exception):
                 fileno = sock.fileno()
+                # The selector stays open until ``wait()`` ends, and a new socket may reuse this fd.
+                self.selector.unregister(sock)
+            with suppress(Exception):
                 sock.close()
             stuck_sockets.append(f"{socket_type}(fd={fileno})")
 
@@ -1295,7 +1298,6 @@ class WatchedSubprocess:
             log.warning("Force-closed stuck sockets", pid=self.pid, sockets=stuck_sockets)
 
         self._open_sockets.clear()
-        self.selector.close()
         self.stdin.close()
 
     def _signal_subprocess(self, sig: signal.Signals) -> None:

@@ -26,7 +26,6 @@ from unittest import mock
 
 import pytest
 
-from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import (
     BranchPythonOperator,
     PythonOperator,
@@ -35,7 +34,6 @@ from airflow.providers.standard.operators.python import (
 from airflow.sdk import DAG, BaseOperator, TaskGroup, TaskInstanceState, task
 from airflow.sdk.bases.sensor import BaseSensorOperator
 from airflow.sdk.bases.xcom import BaseXCom
-from airflow.sdk.definitions._internal.expandinput import DictOfListsExpandInput
 from airflow.sdk.execution_time.comms import (
     GetTICount,
     GetXCom,
@@ -136,8 +134,8 @@ class TestIterate:
         partial and its resulting operator are garbage collected."""
 
         with DAG(dag_id="test_iterate_expand_called"):
-            partial = EmptyOperator.partial(task_id="test_task")
-            partial._iterate(DictOfListsExpandInput({"retry_delay": [1, 2]}), strict=False)
+            partial = TakesAValue.partial(task_id="test_task")
+            partial.iterate(value=[1, 2])
 
             assert partial._expand_called is True
 
