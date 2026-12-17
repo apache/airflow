@@ -16,7 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useDisclosure } from "@chakra-ui/react";
+import { useState } from "react";
+
 import { useTranslation } from "react-i18next";
 
 import { Switch, Tooltip, type SwitchProps } from "src/system-components";
@@ -41,29 +42,25 @@ export const TogglePauseWatcher = ({
   watcherName,
   ...rest
 }: Props) => {
-  const { onClose, onOpen, open } = useDisclosure();
   const { t: translate } = useTranslation(["common", "assets"]);
   const { isPending, mutate } = useTogglePauseWatcher();
   const showConfirmation = Boolean(useConfig("require_confirmation_dag_change"));
 
-  const togglePause = () => {
-    mutate({
-      assetId,
-      requestBody: { is_paused: !isPaused },
-      triggerId,
-    });
-  };
+  const action = isPaused ? translate("common:unpause") : translate("common:pause");
+  const label = `${action} ${watcherName}`;
+  const request = { assetId, requestBody: { is_paused: !isPaused }, triggerId };
+
+  // Kept from when the switch was clicked: a refresh while the modal is open can give this component
+  // another watcher, or the watcher another pause state, and Confirm must still do what the modal asked.
+  const [toConfirm, setToConfirm] = useState<{ label: string; request: typeof request } | undefined>();
 
   const handleCheckedChange = () => {
     if (showConfirmation) {
-      onOpen();
+      setToConfirm({ label, request });
     } else {
-      togglePause();
+      mutate(request);
     }
   };
-
-  const action = isPaused ? translate("common:unpause") : translate("common:pause");
-  const label = `${action} ${watcherName}`;
 
   return (
     <>
@@ -78,7 +75,16 @@ export const TogglePauseWatcher = ({
           {...rest}
         />
       </Tooltip>
-      <ConfirmationModal header={`${label}?`} onConfirm={togglePause} onOpenChange={onClose} open={open} />
+      <ConfirmationModal
+        header={`${toConfirm?.label ?? label}?`}
+        onConfirm={() => {
+          if (toConfirm !== undefined) {
+            mutate(toConfirm.request);
+          }
+        }}
+        onOpenChange={() => setToConfirm(undefined)}
+        open={toConfirm !== undefined}
+      />
     </>
   );
 };

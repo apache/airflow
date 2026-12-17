@@ -139,6 +139,25 @@ describe("Triggers list", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps each row on its own trigger when a refresh adds a newer trigger above it", async () => {
+    const shown = [triggers[2] as TriggerDetailResponse];
+
+    server.use(
+      http.get("/ui/config", () => HttpResponse.json({ auto_refresh_interval: 0.05 })),
+      http.get("/api/v2/triggers", () => HttpResponse.json({ total_entries: shown.length, triggers: shown })),
+    );
+    renderAt("/triggers");
+
+    const row = await screen.findByRole("row", { name: /^3\b/u }, { timeout: 5000 });
+
+    shown.unshift({ ...(triggers[0] as TriggerDetailResponse), id: 4 });
+    await screen.findByRole("row", { name: /^4\b/u });
+
+    // The same row element, so a modal open in it still belongs to the same trigger.
+    expect(row).toBeInTheDocument();
+    expect(row).toHaveAccessibleName(/^3\b/u);
+  });
+
   it("says how long ago a trigger last failed under its last error", async () => {
     vi.useFakeTimers({ now: new Date("2026-10-01T03:04:00Z"), toFake: ["Date"] });
     renderAt("/triggers");
