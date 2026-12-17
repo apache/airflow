@@ -882,6 +882,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         self.num_runs = num_runs
         self.only_idle = only_idle
         self._scheduler_idle_sleep_time = scheduler_idle_sleep_time
+        self._next_finished_ti_check = 0.0
 
         # Note:
         # We need to fetch all conf values before the `prohibit_commit` block; otherwise the Core conf may
@@ -3270,6 +3271,30 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 )
                 break
 
+    def _get_dag_runs_to_examine(self, *, session: Session) -> list[DagRun]:
+        """Lock the normal batch first, then look for more runs with newly finished tasks."""
+        dag_runs = list(
+            DagRun.get_running_dag_runs_to_examine(
+                session=session, eagerly_load_dag_tags=self._dag_tags_in_metrics
+            )
+        )
+        if (
+            DagRun.DEFAULT_DAGRUNS_WITH_FINISHED_TIS_TO_EXAMINE > 0
+            and 0 < len(dag_runs) == DagRun.DEFAULT_DAGRUNS_TO_EXAMINE
+            and time.monotonic() >= self._next_finished_ti_check
+        ):
+            extra = DagRun.get_running_dag_runs_with_finished_tis(
+                session=session,
+                exclude_ids=[dag_run.id for dag_run in dag_runs],
+                eagerly_load_dag_tags=self._dag_tags_in_metrics,
+            ).all()
+            if extra:
+                dag_runs.extend(extra)
+            else:
+                # An empty search can still probe every running Dag run while sensors are deferring.
+                self._next_finished_ti_check = time.monotonic() + 0.1
+        return dag_runs
+
     def _do_scheduling(self, session: Session) -> int:
         """
         Make the main scheduling decisions.
@@ -3288,9 +3313,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
           By "next oldest", we mean hasn't been examined/scheduled in the most time.
 
-          It also examines up to ``scheduler.max_dagruns_with_finished_tis_per_loop`` more running Dag Runs
-          with a task instance that finished since they were last examined, so their downstream tasks do
-          not wait for their turn.
+          When the batch is full, the scheduler can check up to
+          ``scheduler.max_dagruns_with_finished_tis_per_loop`` more Dag runs with newly finished tasks.
 
           We don't select all dagruns at once, because the rows are selected with row locks, meaning
           that only one scheduler can "process them", even it is waiting behind other dags. Increasing this
@@ -3312,20 +3336,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self._start_queued_dagruns(session)
             guard.commit()
 
-            # Bulk fetch the currently active dag runs for the dags we are
-            # examining, rather than making one query per DagRun.
-            # Materialize into a list because the multi-team block below iterates
-            # the result and ScalarResult is a one-pass iterator.
-            dag_runs = list(
-                DagRun.get_running_dag_runs_to_examine(
-                    session=session, eagerly_load_dag_tags=self._dag_tags_in_metrics
-                )
-            )
-            dag_runs += DagRun.get_running_dag_runs_with_finished_tis(
-                session=session,
-                exclude_ids=[dag_run.id for dag_run in dag_runs],
-                eagerly_load_dag_tags=self._dag_tags_in_metrics,
-            )
+            dag_runs = self._get_dag_runs_to_examine(session=session)
 
             # Team name should be added before listeners are called in _schedule_all_dag_runs()
             self._stamp_team_names(dag_runs, session)

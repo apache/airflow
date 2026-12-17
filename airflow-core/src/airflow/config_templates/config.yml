@@ -3007,11 +3007,10 @@ scheduler:
       see_also: ":ref:`scheduler:ha:tunables`"
     max_dagruns_with_finished_tis_per_loop:
       description: |
-        How many more running DagRuns, with a task instance that finished since
-        the DagRun was last examined, a scheduler should examine (and lock) in
-        each loop, in addition to ``max_dagruns_per_loop_to_schedule``. This lets
-        the tasks after a finished task start without waiting for the DagRun's
-        turn. Set to 0 to turn this off.
+        Maximum number of additional Dag runs to examine for newly finished tasks
+        when the scheduler fills its ``max_dagruns_per_loop_to_schedule`` batch.
+        After an empty result, the scheduler skips the extra query for 100 ms.
+        Set to 0 to disable the extra query.
       example: ~
       version_added: 3.5.0
       type: integer
