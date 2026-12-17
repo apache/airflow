@@ -1282,6 +1282,21 @@ class TestGKEStartPodOperator:
             timeout=None,
         )
 
+    @mock.patch(GKE_OPERATORS_PATH.format("GKEStartPodOperator.defer"))
+    @mock.patch(GKE_OPERATORS_PATH.format("GKEClusterAuthDetails.fetch_cluster_info"))
+    @mock.patch(GKE_OPERATORS_PATH.format("GKEHook"))
+    @mock.patch(GKE_OPERATORS_PATH.format("GKEStartPodTrigger"))
+    def test_invoke_defer_method_passes_init_container_logs_when_set(
+        self, mock_trigger, mock_cluster_hook, mock_fetch_cluster_info, mock_defer
+    ):
+        self.operator.pod = make_pod()
+        mock_fetch_cluster_info.return_value = GKE_CLUSTER_URL, GKE_SSL_CA_CERT
+        self.operator.init_container_logs = ["init-a"]
+
+        self.operator.invoke_defer_method()
+
+        assert mock_trigger.call_args.kwargs["init_container_logs"] == ["init-a"]
+
     @pytest.mark.parametrize(
         (
             "execution_timeout",

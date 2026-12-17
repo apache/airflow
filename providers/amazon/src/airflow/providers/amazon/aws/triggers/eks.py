@@ -17,8 +17,9 @@
 from __future__ import annotations
 
 import datetime
+from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import tenacity
 from botocore.exceptions import ClientError
@@ -139,6 +140,7 @@ class EksPodTrigger(KubernetesPodTrigger):
         config_dict: dict | None = None,
         in_cluster: bool | None = None,
         get_logs: bool = True,
+        init_container_logs: Iterable[str] | str | Literal[True] | None = None,
         startup_timeout: int = 120,
         startup_check_interval: float = 5,
         schedule_timeout: int = 120,
@@ -149,6 +151,8 @@ class EksPodTrigger(KubernetesPodTrigger):
         logging_interval: int | None = None,
         trigger_kwargs: dict | None = None,
     ):
+        # Older cncf-kubernetes releases do not accept init_container_logs, so only forward it when set.
+        optional_kwargs = {"init_container_logs": init_container_logs} if init_container_logs else {}
         super().__init__(
             pod_name=pod_name,
             pod_namespace=pod_namespace,
@@ -170,6 +174,7 @@ class EksPodTrigger(KubernetesPodTrigger):
             last_log_time=last_log_time,
             logging_interval=logging_interval,
             trigger_kwargs=trigger_kwargs,
+            **optional_kwargs,
         )
         self.eks_cluster_name = eks_cluster_name
         self._aws_conn_id = aws_conn_id

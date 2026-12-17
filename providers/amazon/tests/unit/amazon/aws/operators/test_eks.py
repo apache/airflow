@@ -1524,6 +1524,31 @@ class TestEksPodOperator:
         assert trigger.pod_name == "test-pod-abc123"
         assert trigger.pod_namespace == "default"
 
+    @pytest.mark.parametrize("operator_has_init_container_logs", [True, False])
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.convert_config_file_to_dict"
+    )
+    def test_invoke_defer_method_tolerates_missing_init_container_logs_attribute(
+        self, mock_convert_config, operator_has_init_container_logs
+    ):
+        op = EksPodOperator(
+            task_id="run_pod",
+            pod_name="run_pod",
+            cluster_name=CLUSTER_NAME,
+            image="amazon/aws-cli:latest",
+            init_container_logs=["init-a"] if operator_has_init_container_logs else None,
+        )
+        if not operator_has_init_container_logs:
+            del op.init_container_logs
+        op.pod = mock.MagicMock()
+        op.pod.status = None
+
+        with pytest.raises(TaskDeferred) as exc:
+            op.invoke_defer_method()
+
+        expected = ["init-a"] if operator_has_init_container_logs else None
+        assert exc.value.trigger.init_container_logs == expected
+
     @mock.patch(
         "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.convert_config_file_to_dict"
     )

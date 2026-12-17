@@ -439,6 +439,24 @@ class TestEksPodTrigger:
         assert classpath == classpath2
         assert kwargs == kwargs2
 
+    @patch("airflow.providers.cncf.kubernetes.triggers.pod.KubernetesPodTrigger.__init__", autospec=True)
+    @pytest.mark.parametrize("init_container_logs", [None, [], ""])
+    def test_init_container_logs_not_forwarded_when_unset(self, mock_parent_init, init_container_logs):
+        mock_parent_init.return_value = None
+
+        self._create_trigger(init_container_logs=init_container_logs)
+
+        assert "init_container_logs" not in mock_parent_init.call_args.kwargs
+
+    @patch("airflow.providers.cncf.kubernetes.triggers.pod.KubernetesPodTrigger.__init__", autospec=True)
+    @pytest.mark.parametrize("init_container_logs", [True, "init-a", ["init-a"]])
+    def test_init_container_logs_forwarded_when_set(self, mock_parent_init, init_container_logs):
+        mock_parent_init.return_value = None
+
+        self._create_trigger(init_container_logs=init_container_logs)
+
+        assert mock_parent_init.call_args.kwargs["init_container_logs"] == init_container_logs
+
     @pytest.mark.asyncio
     @patch("airflow.providers.cncf.kubernetes.triggers.pod.KubernetesPodTrigger.run")
     @patch("airflow.providers.amazon.aws.hooks.eks.EksHook.generate_config_file")
