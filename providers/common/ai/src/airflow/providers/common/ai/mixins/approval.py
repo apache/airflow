@@ -193,15 +193,22 @@ class LLMApprovalMixin:
     - ``require_approval`` (``bool``)
     - ``allow_modifications`` (``bool``)
     - ``approval_timeout`` (``timedelta | None``)
-    - ``on_approval_timeout`` (``Literal["fail", "approve", "reject"]``)
-    - ``approval_notifiers`` (``Sequence[BaseNotifier]``)
-    - ``approval_assigned_users`` (``list[HITLUser]``)
     - ``prompt`` (``str`` or ``Sequence[UserContent]``)
+
+    These attributes are optional:
+
+    - ``on_approval_timeout`` (``Literal["fail", "approve", "reject"]``), default ``"fail"``
+    - ``approval_notifiers`` (``Sequence[BaseNotifier]``), default empty
+    - ``approval_assigned_users`` (``list[HITLUser]``), default empty
     """
 
     APPROVE = "Approve"
     REJECT = "Reject"
     TIMEOUT_DEFAULTS: ClassVar[dict[str, list[str]]] = {"approve": [APPROVE], "reject": [REJECT]}
+
+    on_approval_timeout: Literal["fail", "approve", "reject"] = "fail"
+    approval_notifiers: Sequence[BaseNotifier] = ()
+    approval_assigned_users: list[HITLUser] = []
 
     def validate_approval_prompt(self: DeferForApprovalProtocol) -> None:
         """Check the prompt before the review opens; the default accepts every prompt."""

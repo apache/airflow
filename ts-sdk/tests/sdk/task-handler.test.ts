@@ -49,7 +49,8 @@ describe("TaskHandler", () => {
 
   it("rejects a handler that is not a function", () => {
     expect(
-      () => new TaskHandler("etl", "transform", "not a function" as unknown as () => void),
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      () => new TaskHandler("etl", "transform", "not a function"),
     ).toThrowError(/handler for Dag "etl" task "transform" must be a function/);
   });
 
@@ -66,7 +67,7 @@ describe("TaskHandler", () => {
 describe("a bundle of task handlers", () => {
   it("registers Dags and task handlers in one call", () => {
     const nativeDag = new Dag("native_etl");
-    nativeDag.task("extract", async () => undefined)();
+    nativeDag.task("extract", async () => undefined);
     const transform = async () => "transformed";
 
     const bundle = new Bundle();
@@ -96,7 +97,7 @@ describe("a bundle of task handlers", () => {
 
   it("lists every Dag it provides for, the ones declared in TypeScript first", () => {
     const nativeDag = new Dag("native_etl");
-    nativeDag.task("extract", async () => undefined)();
+    nativeDag.task("extract", async () => undefined);
 
     const bundle = new Bundle(
       new TaskHandler("py_etl", "transform", async () => undefined),
@@ -181,7 +182,7 @@ describe("a bundle of task handlers", () => {
     // too: writing the Dag entry would otherwise replace the handler map and
     // drop the handler, leaving its task with no body at run time.
     const dag = new Dag("py_etl");
-    dag.task("extract", async () => undefined)();
+    dag.task("extract", async () => undefined);
     expect(
       () => new Bundle(new TaskHandler("py_etl", "legacy", async () => undefined), dag),
     ).toThrowError(/already has registered task handlers/);
@@ -190,7 +191,7 @@ describe("a bundle of task handlers", () => {
   it("registers neither kind when a mixed call throws", () => {
     const bundle = new Bundle();
     const dag = new Dag("py_etl");
-    dag.task("extract", async () => undefined)();
+    dag.task("extract", async () => undefined);
     expect(() =>
       bundle.register(new TaskHandler("py_etl", "legacy", async () => undefined), dag),
     ).toThrowError(/already has registered task handlers/);
@@ -218,7 +219,8 @@ describe("a bundle of task handlers", () => {
     // only that it says why.
     const foreign = { dagId: "etl", taskId: "transform" };
     Object.defineProperty(foreign, Symbol.for("airflow.ts-sdk.TaskHandler"), { value: true });
-    expect(() => new Bundle(foreign as unknown as TaskHandler)).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => new Bundle(foreign)).toThrowError(
       /Task handler for Dag "etl" task "transform" comes from a different copy/,
     );
   });

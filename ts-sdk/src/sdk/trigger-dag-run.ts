@@ -123,7 +123,7 @@ function checkType(name: string, value: unknown, type: "string" | "boolean"): vo
  * A task that triggers another Dag's run, passed to `dag.task` in place of a handler.
  *
  * ```ts
- * dag.task(triggerDagRun({ dagId: "downstream_etl" }), { taskId: "trigger_downstream" })();
+ * dag.task(triggerDagRun({ dagId: "downstream_etl" }), undefined, { taskId: "trigger_downstream" });
  * ```
  */
 export function triggerDagRun(spec: TriggerDagRunSpec): TriggerDagRunTask {
@@ -177,7 +177,8 @@ export function triggerDagRun(spec: TriggerDagRunSpec): TriggerDagRunTask {
     operatorName: "TriggerDagRunOperator",
     requiresTaskId: true,
     label: "triggerDagRun",
-    taskIdExample: 'dag.task(triggerDagRun({ dagId: "..." }), { taskId: "trigger_downstream" })',
+    taskIdExample:
+      'dag.task(triggerDagRun({ dagId: "..." }), undefined, { taskId: "trigger_downstream" })',
     takesNoInputs: true,
     serialize: (label) => {
       if (task.conf !== undefined) toPlainJson(task.conf, `conf of ${label}`);

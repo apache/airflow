@@ -16,14 +16,17 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import create_autospec, patch
 
 from airflow.models import Connection
+from airflow.providers.cohere.hooks.cohere import CohereHook
 from airflow.providers.cohere.operators.embedding import CohereEmbeddingOperator
+from airflow.providers.common.compat.sdk import BaseHook
 
 
-@patch("airflow.providers.cohere.hooks.cohere.CohereHook.get_connection")
-@patch("cohere.ClientV2")
+@patch.object(BaseHook, "get_connection", autospec=True)
+@patch("cohere.ClientV2", autospec=True)
 def test_cohere_embedding_operator(cohere_client, get_connection):
     """
     Test Cohere client is getting called with the correct key and that
@@ -31,8 +34,7 @@ def test_cohere_embedding_operator(cohere_client, get_connection):
     """
     embedded_obj = [[1.0, 2.0, 3.0]]
 
-    mock_response = MagicMock()
-    mock_response.embeddings.float_ = embedded_obj
+    mock_response = SimpleNamespace(embeddings=SimpleNamespace(float_=embedded_obj))
 
     api_key = "test"
     base_url = "http://some_host.com"
@@ -41,8 +43,7 @@ def test_cohere_embedding_operator(cohere_client, get_connection):
     request_options = None
 
     get_connection.return_value = Connection(conn_type="cohere", password=api_key, host=base_url)
-    client_obj = MagicMock()
-    cohere_client.return_value = client_obj
+    client_obj = cohere_client.return_value
     client_obj.embed.return_value = mock_response
 
     op = CohereEmbeddingOperator(
@@ -54,12 +55,12 @@ def test_cohere_embedding_operator(cohere_client, get_connection):
     )
 
     val = op.execute(context={})
+    get_connection.assert_called_once_with("some_conn")
     cohere_client.assert_called_once_with(api_key=api_key, base_url=base_url, timeout=timeout)
     assert val == embedded_obj
 
 
-@patch("airflow.providers.cohere.operators.embedding.CohereEmbeddingOperator.hook")
-def test_single_string_input_text_normalized_at_execute(mock_hook):
+def test_single_string_input_text_normalized_at_execute():
     """
     A single-string ``input_text`` is wrapped into a list in ``execute()`` (after templating),
     not in ``__init__``. ``input_text`` is a template field, so wrapping it in the constructor
@@ -70,15 +71,18 @@ def test_single_string_input_text_normalized_at_execute(mock_hook):
     # __init__ keeps the value verbatim; the list normalization is deferred to execute().
     assert op.input_text == "single text"
 
-    op.execute(context={})
+    mock_hook = create_autospec(CohereHook, instance=True)
+    with patch.object(CohereEmbeddingOperator, "hook", mock_hook):
+        op.execute(context={})
     mock_hook.create_embeddings.assert_called_once_with(["single text"])
 
 
-@patch("airflow.providers.cohere.operators.embedding.CohereEmbeddingOperator.hook")
-def test_list_input_text_passed_through_at_execute(mock_hook):
+def test_list_input_text_passed_through_at_execute():
     """A list ``input_text`` is passed to the hook unchanged."""
     texts = ["first", "second"]
     op = CohereEmbeddingOperator(task_id="embed", conn_id="some_conn", input_text=texts)
 
-    op.execute(context={})
+    mock_hook = create_autospec(CohereHook, instance=True)
+    with patch.object(CohereEmbeddingOperator, "hook", mock_hook):
+        op.execute(context={})
     mock_hook.create_embeddings.assert_called_once_with(texts)
