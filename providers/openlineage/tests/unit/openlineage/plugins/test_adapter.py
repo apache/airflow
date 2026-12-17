@@ -2061,3 +2061,37 @@ def test_task_events_preserve_tags_beside_none(tmp_path, failed, none_side):
         else [{"key": workload_tag.key, "value": workload_tag.value, "source": workload_tag.source}]
     )
     assert (task.run_facets, custom_facets) == before
+
+
+@patch.dict(os.environ, {}, clear=True)
+def test_emit_start_event_without_task_preserves_tags_beside_none(tmp_path):
+    config_path = tmp_path / "openlineage.json"
+    config_path.write_text("{}")
+    os.environ["OPENLINEAGE_CONFIG"] = str(config_path)
+    events_path = tmp_path / "events.jsonl"
+    client = OpenLineageClient(
+        transport=FileTransport(FileConfig(log_file_path=str(events_path), append=True)),
+        config={"tags": {"run": {"configured": "present"}}},
+    )
+    run_facets = {"tags": None}
+    try:
+        OpenLineageAdapter(client).start_task(
+            run_id=str(uuid.uuid4()),
+            job_name="job",
+            event_time="2024-01-01T00:00:00+00:00",
+            nominal_start_time=None,
+            nominal_end_time=None,
+            owners=None,
+            tags=None,
+            task=None,
+            job_description=None,
+            run_facets=run_facets,
+        )
+    finally:
+        client.close()
+
+    events = [json.loads(line) for line in events_path.read_text().splitlines()]
+    assert [event["eventType"] for event in events] == ["START"]
+    emitted_tags = events[0]["run"]["facets"]["tags"]["tags"]
+    assert {"key": "configured", "value": "present", "source": "USER"} in emitted_tags
+    assert run_facets == {"tags": None}
