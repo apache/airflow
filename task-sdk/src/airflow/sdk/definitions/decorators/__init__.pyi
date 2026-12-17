@@ -27,6 +27,7 @@ from typing import Any, Literal, TypeVar, overload
 from docker.types import Mount
 from kubernetes.client import models as k8s
 
+from airflow.providers.cncf.kubernetes.callbacks import KubernetesPodOperatorCallback
 from airflow.providers.cncf.kubernetes.secret import Secret
 from airflow.sdk.bases.decorator import FParams, FReturn, Task, TaskDecorator, _TaskDecorator
 from airflow.sdk.definitions.dag import dag
@@ -517,19 +518,24 @@ class TaskDecoratorCollection:
         in_cluster: bool | None = None,
         cluster_context: str | None = None,
         labels: dict | None = None,
-        reattach_on_restart: bool = ...,
+        reattach_on_restart: bool | None = None,
+        durable: bool | None = None,
         startup_timeout_seconds: int = ...,
         startup_check_interval_seconds: int = ...,
+        schedule_timeout_seconds: int | None = None,
         get_logs: bool = True,
-        container_logs: Iterable[str] | str | Literal[True] = ...,
+        init_container_logs: Iterable[str] | str | Literal[True] | None = None,
+        container_logs: Iterable[str] | str | Literal[True] | None = ...,
         image_pull_policy: str | None = None,
         annotations: dict | None = None,
         container_resources: k8s.V1ResourceRequirements | None = None,
         affinity: k8s.V1Affinity | None = None,
         config_file: str | None = None,
+        runtime_class_name: str | None = None,
         node_selector: dict | None = None,
         image_pull_secrets: list[k8s.V1LocalObjectReference] | None = None,
         service_account_name: str | None = None,
+        automount_service_account_token: bool | None = None,
         hostnetwork: bool = False,
         host_aliases: list[k8s.V1HostAlias] | None = None,
         tolerations: list[k8s.V1Toleration] | None = None,
@@ -559,9 +565,18 @@ class TaskDecoratorCollection:
         poll_interval: float = ...,
         log_pod_spec_on_failure: bool = ...,
         on_finish_action: str = ...,
+        on_kill_action: str = ...,
+        is_delete_operator_pod: bool | None = None,
         termination_message_policy: str = ...,
         active_deadline_seconds: int | None = None,
+        callbacks: (
+            list[type[KubernetesPodOperatorCallback]] | type[KubernetesPodOperatorCallback] | None
+        ) = None,
         progress_callback: Callable[[str], None] | None = None,
+        logging_interval: int | None = None,
+        trigger_kwargs: dict | None = None,
+        container_name_log_prefix_enabled: bool = True,
+        log_formatter: Callable[[str, str], str] | None = None,
         **kwargs,
     ) -> TaskDecorator:
         """Create a decorator to convert a callable to a Kubernetes Pod task.
@@ -673,6 +688,18 @@ class TaskDecoratorCollection:
         :param active_deadline_seconds: The active_deadline_seconds which matches to active_deadline_seconds
             in V1PodSpec.
         :param progress_callback: Callback function for receiving k8s container logs.
+        :param durable: Whether the task can reattach to a running pod on retry.
+        :param schedule_timeout_seconds: Timeout in seconds for the pod to be scheduled.
+        :param init_container_logs: Init containers whose logs should be fetched.
+        :param runtime_class_name: Runtime class name for the launched pod.
+        :param automount_service_account_token: Whether to automount the service account token.
+        :param on_kill_action: What to do when the task is killed by the user.
+        :param is_delete_operator_pod: Whether to delete the pod when the task finishes.
+        :param callbacks: KubernetesPodOperatorCallback classes for pod lifecycle steps.
+        :param logging_interval: Max time in seconds in deferred state before fetching logs.
+        :param trigger_kwargs: Additional keyword parameters passed to the trigger.
+        :param container_name_log_prefix_enabled: Prefix container name to each log line.
+        :param log_formatter: Custom log formatter taking container name and message.
         """
     @overload
     def kubernetes(self, python_callable: Callable[FParams, FReturn]) -> Task[FParams, FReturn]: ...
@@ -697,19 +724,24 @@ class TaskDecoratorCollection:
         in_cluster: bool | None = None,
         cluster_context: str | None = None,
         labels: dict | None = None,
-        reattach_on_restart: bool = ...,
+        reattach_on_restart: bool | None = None,
+        durable: bool | None = None,
         startup_timeout_seconds: int = ...,
         startup_check_interval_seconds: int = ...,
+        schedule_timeout_seconds: int | None = None,
         get_logs: bool = True,
-        container_logs: Iterable[str] | str | Literal[True] = ...,
+        init_container_logs: Iterable[str] | str | Literal[True] | None = None,
+        container_logs: Iterable[str] | str | Literal[True] | None = ...,
         image_pull_policy: str | None = None,
         annotations: dict | None = None,
         container_resources: k8s.V1ResourceRequirements | None = None,
         affinity: k8s.V1Affinity | None = None,
         config_file: str | None = None,
+        runtime_class_name: str | None = None,
         node_selector: dict | None = None,
         image_pull_secrets: list[k8s.V1LocalObjectReference] | None = None,
         service_account_name: str | None = None,
+        automount_service_account_token: bool | None = None,
         hostnetwork: bool = False,
         host_aliases: list[k8s.V1HostAlias] | None = None,
         tolerations: list[k8s.V1Toleration] | None = None,
@@ -739,9 +771,18 @@ class TaskDecoratorCollection:
         poll_interval: float = ...,
         log_pod_spec_on_failure: bool = ...,
         on_finish_action: str = ...,
+        on_kill_action: str = ...,
+        is_delete_operator_pod: bool | None = None,
         termination_message_policy: str = ...,
         active_deadline_seconds: int | None = None,
+        callbacks: (
+            list[type[KubernetesPodOperatorCallback]] | type[KubernetesPodOperatorCallback] | None
+        ) = None,
         progress_callback: Callable[[str], None] | None = None,
+        logging_interval: int | None = None,
+        trigger_kwargs: dict | None = None,
+        container_name_log_prefix_enabled: bool = True,
+        log_formatter: Callable[[str, str], str] | None = None,
         **kwargs,
     ) -> TaskDecorator:
         """Create a decorator to run a command returned by callable in a Kubernetes pod.
@@ -850,6 +891,18 @@ class TaskDecoratorCollection:
         :param active_deadline_seconds: The active_deadline_seconds which matches to active_deadline_seconds
             in V1PodSpec.
         :param progress_callback: Callback function for receiving k8s container logs.
+        :param durable: Whether the task can reattach to a running pod on retry.
+        :param schedule_timeout_seconds: Timeout in seconds for the pod to be scheduled.
+        :param init_container_logs: Init containers whose logs should be fetched.
+        :param runtime_class_name: Runtime class name for the launched pod.
+        :param automount_service_account_token: Whether to automount the service account token.
+        :param on_kill_action: What to do when the task is killed by the user.
+        :param is_delete_operator_pod: Whether to delete the pod when the task finishes.
+        :param callbacks: KubernetesPodOperatorCallback classes for pod lifecycle steps.
+        :param logging_interval: Max time in seconds in deferred state before fetching logs.
+        :param trigger_kwargs: Additional keyword parameters passed to the trigger.
+        :param container_name_log_prefix_enabled: Prefix container name to each log line.
+        :param log_formatter: Custom log formatter taking container name and message.
         """
     @overload
     def kubernetes_cmd(self, python_callable: Callable[FParams, FReturn]) -> Task[FParams, FReturn]: ...

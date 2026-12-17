@@ -312,3 +312,37 @@ class TestKubernetesDecoratorsCommons(TestKubernetesDecoratorsBase):
 
         pod_name = check_op_name(name)
         check_pod_name(pod_name)
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="The decorator stub lives in the Task SDK")
+@pytest.mark.parametrize(
+    ("decorator_name", "decorator_only", "filled_by_decorator"),
+    [
+        ("kubernetes", {"multiple_outputs", "use_dill"}, {"cmds"}),
+        ("kubernetes_cmd", {"args_only"}, {"cmds", "arguments"}),
+    ],
+)
+def test_kubernetes_decorator_stub_matches_operator(decorator_name, decorator_only, filled_by_decorator):
+    """The @task.kubernetes[_cmd] stub must accept every KubernetesPodOperator argument.
+
+    The stub is hand-maintained in the Task SDK, so a new operator argument that is
+    not added there makes type checkers reject valid decorator calls.
+    """
+    import ast
+    import inspect
+    from pathlib import Path
+
+    import airflow.sdk.definitions.decorators as decorators_package
+    from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
+
+    stub_path = Path(decorators_package.__file__).with_suffix(".pyi")
+    stub_tree = ast.parse(stub_path.read_text())
+    stub_params = None
+    for node in ast.walk(stub_tree):
+        if isinstance(node, ast.FunctionDef) and node.name == decorator_name and node.args.kwonlyargs:
+            stub_params = {arg.arg for arg in node.args.kwonlyargs}
+    assert stub_params is not None, f"No {decorator_name} overload found in {stub_path}"
+
+    operator_params = set(inspect.signature(KubernetesPodOperator.__init__).parameters) - {"self", "kwargs"}
+
+    assert stub_params - decorator_only == operator_params - filled_by_decorator

@@ -293,7 +293,7 @@ class KubernetesPodOperator(BaseOperator):
     """
 
     # !!! Changes in KubernetesPodOperator's arguments should be also reflected in !!!
-    #  - airflow-core/src/airflow/decorators/__init__.pyi  (by a separate PR)
+    #  - task-sdk/src/airflow/sdk/definitions/decorators/__init__.pyi
 
     # This operator supports durable execution directly, without ResumableJobMixin --
     # it reconnects via task_state_store on retry instead of resubmitting.
