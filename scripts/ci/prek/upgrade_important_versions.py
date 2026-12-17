@@ -62,7 +62,7 @@ _github_token: str | None = None
 
 # List of files to update and whether to keep total length of the original value when replacing.
 FILES_TO_UPDATE: list[tuple[Path, bool]] = [
-    (AIRFLOW_ROOT_PATH / "Dockerfile", False),
+    (AIRFLOW_ROOT_PATH / "Dockerfile.PROD", False),
     (AIRFLOW_ROOT_PATH / "Dockerfile.ci", False),
     (AIRFLOW_ROOT_PATH / "scripts" / "ci" / "prek" / "check_imports_in_providers.py", False),
     (AIRFLOW_ROOT_PATH / "scripts" / "ci" / "prek" / "ruff_format.py", False),

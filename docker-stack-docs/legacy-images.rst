@@ -26,21 +26,24 @@ Legacy images
    images described in :doc:`build` instead.
 
 Since Airflow 3.4.0 the images are built on the Docker Hardened Image for Python on Debian 13 "trixie"
-(see :ref:`image-hardened-base`). For the 3.4.x line the ``Dockerfile`` can still build ``legacy``
-images, the way they were built before 3.4.0: Python downloaded from python.org, verified with its
+(see :ref:`image-hardened-base`). For the 3.4.x line ``Dockerfile.PROD`` - the source of truth of the
+``Dockerfile`` in the Airflow sources - can still build ``legacy`` images, the way they were built before 3.4.0: Python downloaded from python.org, verified with its
 sigstore signature and compiled from sources on ``debian:bookworm-slim``.
 
 .. note::
 
    The community does not publish ``legacy`` images - there are no ``-legacy`` tags in the
    `DockerHub of Apache Airflow <https://hub.docker.com/r/apache/airflow>`_. If you need one,
-   build it yourself from the ``Dockerfile`` of your Airflow version.
+   build it yourself from the ``Dockerfile.PROD`` of your Airflow version. The ``Dockerfile`` builds
+   only the default, ``hardened`` flavor.
 
-You can build one with the ``AIRFLOW_IMAGE_FLAVOR`` build argument:
+Download ``Dockerfile.PROD`` of your Airflow version (for example
+`from GitHub <https://raw.githubusercontent.com/apache/airflow/|airflow-version|/Dockerfile.PROD>`_) and
+build one with the ``AIRFLOW_IMAGE_FLAVOR`` build argument. Like the ``Dockerfile``, it needs no other file:
 
 .. code-block:: bash
 
-    docker build . \
+    docker build . -f Dockerfile.PROD \
       --build-arg AIRFLOW_IMAGE_FLAVOR="legacy" \
       --build-arg BASE_IMAGE="debian:bookworm-slim" \
       --build-arg AIRFLOW_PYTHON_VERSION="3.13" \

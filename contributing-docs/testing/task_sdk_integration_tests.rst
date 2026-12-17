@@ -274,7 +274,7 @@ when using breeze. Using custom image is only supported when you are running tes
 
    # Build your custom Airflow image first
    cd /path/to/airflow
-   docker build -t my-custom-airflow:latest -f Dockerfile .
+   docker build -t my-custom-airflow:latest -f Dockerfile.PROD .
 
    # Use custom image for integration tests
    export DOCKER_IMAGE=my-custom-airflow:latest

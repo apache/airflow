@@ -23,7 +23,7 @@
 # ]
 # ///
 """
-Check if extras and the dependency cache epoch in Dockerfile are reflected in docker build-arg-ref.rst
+Check if extras and the dependency cache epoch in Dockerfile.PROD are reflected in docker build-arg-ref.rst
 and global constants.
 """
 
@@ -87,7 +87,7 @@ def get_replaced_content(
 
 
 def check_dockerfile():
-    lines = (AIRFLOW_ROOT_PATH / "Dockerfile").read_text().splitlines()
+    lines = (AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text().splitlines()
     extras_list = None
     for line in lines:
         if line.startswith("ARG AIRFLOW_EXTRAS="):
@@ -139,7 +139,7 @@ def get_synced_cache_epoch_content(dockerfile_content: str, build_args_ref_conte
 def sync_dependency_cache_epoch():
     try:
         content = get_synced_cache_epoch_content(
-            (AIRFLOW_ROOT_PATH / "Dockerfile").read_text(), BUILD_ARGS_REF_PATH.read_text()
+            (AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text(), BUILD_ARGS_REF_PATH.read_text()
         )
     except ValueError as e:
         errors.append(str(e))

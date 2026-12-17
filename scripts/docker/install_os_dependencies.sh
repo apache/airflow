@@ -25,6 +25,7 @@ if [[ "$#" != 1 ]]; then
     exit 1
 fi
 
+# [START user-dockerfile-skip]
 # The images built on a pinned OS-dependencies image (see "breeze release-management
 # build-os-deps-images") start from a layer this script already ran in. The marker records what it
 # ran with: this script, the database client scripts it runs with common.sh and the keys they use, the
@@ -33,7 +34,9 @@ fi
 # is among them, so bumping it reinstalls on a pinned image too. When nothing differs there is nothing
 # left to install. When anything does - a PR changing one of the scripts, the apt dependencies or the
 # database clients - all of the installation runs again on top, so the change is exercised.
+# [END user-dockerfile-skip]
 OS_DEPENDENCIES_SCRIPTS_DIR="$(dirname "${BASH_SOURCE[0]}")"
+# [START user-dockerfile-skip]
 OS_DEPENDENCIES_MARKER=/usr/share/airflow/os-dependencies.sha256
 OS_DEPENDENCIES_INPUTS_HASH=$(
     {
@@ -68,6 +71,7 @@ NODEJS_VERSION=${NODEJS_VERSION:-22.23.1}
 # Keep in sync with the "packageManager" pin in ts-sdk/package.json so the version corepack
 # resolves for ts-sdk is the one baked into the image.
 PNPM_VERSION=${PNPM_VERSION:-10.28.1}
+# [END user-dockerfile-skip]
 RUSTUP_DEFAULT_TOOLCHAIN=${RUSTUP_DEFAULT_TOOLCHAIN:-stable}
 RUSTUP_VERSION=${RUSTUP_VERSION:-1.29.0}
 # "hardened" images get Python from a Docker Hardened Image base, "legacy" ones compile it from
@@ -76,7 +80,9 @@ AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR:-hardened}
 # Empty by default: the hardened flavor takes Python from the base image, and the legacy flavor
 # needs it named (MAJOR.MINOR builds the latest release of that line).
 AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION:-}
+# [START user-dockerfile-skip]
 COSIGN_VERSION=${COSIGN_VERSION:-3.0.5}
+# [END user-dockerfile-skip]
 if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
     if ! command -v python3 >/dev/null; then
         echo
@@ -97,8 +103,10 @@ if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         echo
         exit 1
     fi
+# [START user-dockerfile-skip]
 elif [[ "${AIRFLOW_IMAGE_FLAVOR}" == "legacy" ]]; then
     PYTHON_HOME=${PYTHON_HOME:-/usr/python}
+# [END user-dockerfile-skip]
 else
     echo
     echo "ERROR! AIRFLOW_IMAGE_FLAVOR should be 'hardened' or 'legacy', not '${AIRFLOW_IMAGE_FLAVOR}'."
@@ -110,8 +118,10 @@ if [[ "${1}" == "runtime" ]]; then
     INSTALLATION_TYPE="RUNTIME"
 elif   [[ "${1}" == "dev" ]]; then
     INSTALLATION_TYPE="DEV"
+# [START user-dockerfile-skip]
 elif   [[ "${1}" == "ci" ]]; then
     INSTALLATION_TYPE="CI"
+# [END user-dockerfile-skip]
 else
     echo
     echo "ERROR! Wrong argument. Passed ${1} and it should be one of 'runtime', 'ci' or 'dev'.".
@@ -595,6 +605,7 @@ function check_no_system_python() {
     fi
 }
 
+# [START user-dockerfile-skip]
 function install_cosign() {
     local arch
     arch="$(dpkg --print-architecture)"
@@ -724,6 +735,7 @@ function install_python() {
     \) -exec rm -rf '{}' +
     link_python
 }
+# [END user-dockerfile-skip]
 
 function install_debian_runtime_dependencies() {
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
@@ -764,6 +776,7 @@ function install_debian_runtime_dependencies() {
     rm -rf /var/lib/apt/lists/* /var/log/*
 }
 
+# [START user-dockerfile-skip]
 function install_golang() {
     curl --retry 3 --retry-delay 5 "https://dl.google.com/go/go${GOLANG_MAJOR_MINOR_VERSION}.linux-$(dpkg --print-architecture).tar.gz" -o "go${GOLANG_MAJOR_MINOR_VERSION}.linux.tar.gz"
     rm -rf /usr/local/go && tar -C /usr/local -xzf go"${GOLANG_MAJOR_MINOR_VERSION}".linux.tar.gz
@@ -817,6 +830,7 @@ function install_nodejs() {
     # image so it is available offline and matches the version ts-sdk pins.
     corepack prepare "pnpm@${PNPM_VERSION}" --activate
 }
+# [END user-dockerfile-skip]
 
 function install_rustup() {
     local arch
@@ -862,10 +876,12 @@ function install_database_clients() {
         bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" prod
         return
     fi
+# [START user-dockerfile-skip]
     # The CI image runs Airflow from the sources as well, so it also gets the MySQL runtime client.
     if [[ "${INSTALLATION_TYPE}" == "CI" ]]; then
         bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" prod
     fi
+# [END user-dockerfile-skip]
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" dev
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" dev
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" dev
@@ -895,16 +911,20 @@ function install_dev_os_dependencies() {
         hold_hardened_python
         restore_thread_stack_size
         compile_python_stdlib
+# [START user-dockerfile-skip]
     else
         install_python
+# [END user-dockerfile-skip]
     fi
     install_additional_dev_dependencies
     install_rustup
+# [START user-dockerfile-skip]
     if [[ "${INSTALLATION_TYPE}" == "CI" ]]; then
         install_golang
         install_jdk
         install_nodejs
     fi
+# [END user-dockerfile-skip]
     install_docker_cli
     # On a pinned OS-dependencies image this runs again over packages an earlier run installed, so a
     # package since dropped from the dependencies - and a system libpython it pulled in - is still
@@ -931,6 +951,7 @@ else
 fi
 install_database_clients
 
+# [START user-dockerfile-skip]
 mkdir -p "$(dirname "${OS_DEPENDENCIES_MARKER}")"
 echo "${OS_DEPENDENCIES_INPUTS_HASH}" > "${OS_DEPENDENCIES_MARKER}"
 # The base image the OS dependencies were first installed on. An image built on a pinned OS-dependencies
@@ -940,3 +961,4 @@ OS_DEPENDENCIES_BASE_IMAGE_FILE="$(dirname "${OS_DEPENDENCIES_MARKER}")/os-depen
 if [[ ! -f "${OS_DEPENDENCIES_BASE_IMAGE_FILE}" ]]; then
     echo "${BASE_IMAGE:-unknown}" > "${OS_DEPENDENCIES_BASE_IMAGE_FILE}"
 fi
+# [END user-dockerfile-skip]

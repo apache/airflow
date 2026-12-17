@@ -33,7 +33,7 @@ EOF
 
 export DOCKER_BUILDKIT=1
 docker build . \
-    --build-arg DOCKER_CONTEXT_FILES=./docker-context-files \
+    --build-context docker-context-files=./docker-context-files \
     --tag "my-custom-pip-verbose-airflow:0.0.1"
 # [END build]
 docker rmi --force "my-custom-pip-verbose-airflow:0.0.1"

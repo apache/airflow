@@ -20,6 +20,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from common_prek_utils import AIRFLOW_ROOT_PATH
+from generate_user_dockerfile import is_marker_line
 
 
 def insert_content(file_path: Path, content: list[str], header: str, footer: str, file_name: str):
@@ -39,7 +40,7 @@ def insert_content(file_path: Path, content: list[str], header: str, footer: str
 
 
 if __name__ == "__main__":
-    DOCKERFILE_FILE = AIRFLOW_ROOT_PATH / "Dockerfile"
+    DOCKERFILE_FILE = AIRFLOW_ROOT_PATH / "Dockerfile.PROD"
     DOCKERFILE_CI_FILE = AIRFLOW_ROOT_PATH / "Dockerfile.ci"
     SCRIPTS_DOCKER_DIR = AIRFLOW_ROOT_PATH / "scripts" / "docker"
 
@@ -48,8 +49,11 @@ if __name__ == "__main__":
             if not script.is_file():
                 continue
             script_content = script.read_text().splitlines(keepends=True)
+            # The user-dockerfile markers are kept: generate_user_dockerfile.py reads them from Dockerfile.PROD.
             no_comments_script_content = [
-                line for line in script_content if not line.startswith("#") or line.startswith("#!")
+                line
+                for line in script_content
+                if not line.startswith("#") or line.startswith("#!") or is_marker_line(line)
             ]
             no_comments_script_content.insert(0, f'COPY <<"EOF" /{script.name}\n')
             insert_content(

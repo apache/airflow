@@ -41,6 +41,7 @@
 # shellcheck source=scripts/docker/common.sh
 . "$( dirname "${BASH_SOURCE[0]}" )/common.sh"
 
+# [START user-dockerfile-skip]
 function has_providers_excluded_for_python() {
     local status
     # The helper evaluates the providers' requires-python against the interpreter running it, which is
@@ -254,6 +255,7 @@ function install_from_sources() {
         fi
     fi
 }
+# [END user-dockerfile-skip]
 
 function install_from_external_spec() {
      local installation_command_flags
@@ -318,16 +320,22 @@ function install_airflow_when_building_images() {
         echo "${COLOR_YELLOW}Postgres client installation is disabled. Extra 'postgres' installations were therefore omitted.${COLOR_RESET}"
     fi
     # Determine the installation_command_flags based on AIRFLOW_INSTALLATION_METHOD method
+# [START user-dockerfile-skip]
     if [[ ${AIRFLOW_INSTALLATION_METHOD} == "." ]]; then
         install_from_sources
     else
+# [END user-dockerfile-skip]
         install_from_external_spec
+# [START user-dockerfile-skip]
     fi
+# [END user-dockerfile-skip]
     set +x
+# [START user-dockerfile-skip]
     if [[ ${INSTALL_LOCKED_THIRD_PARTY_ONLY=} == "true" ]]; then
         # Packaging tools and 'pip check' are handled by the installation that adds the workspace packages
         return
     fi
+# [END user-dockerfile-skip]
     common::install_packaging_tools
     echo
     echo "${COLOR_BLUE}Running 'pip check'${COLOR_RESET}"
