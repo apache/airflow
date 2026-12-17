@@ -318,6 +318,19 @@ class _AccessDenied(oss_exceptions.BaseError):
     fmt = "AccessDenied"
 
 
+def _refused(request_id, timestamp):
+    denied = oss_exceptions.ServiceError(
+        status_code=403,
+        code="AccessDenied",
+        message="You have no right to access this object.",
+        request_id=request_id,
+        ec="0026-00000001",
+        timestamp=timestamp,
+        request_target="GET http://oss/bucket/?list-type=2",
+    )
+    return oss_exceptions.OperationError(name="ListObjectsV2", error=denied)
+
+
 class TestOSSRemoteLogIORead:
     STORED = {
         "airflow/logs/dag/1.log": "task\n",
@@ -353,6 +366,21 @@ class TestOSSRemoteLogIORead:
         assert messages == ["Could not list OSS objects under dag/1.log: AccessDenied", "dag/1.log"]
         assert logs == ["task\n"]
 
+    def test_a_refused_listing_reads_the_same_on_every_read(self, tmp_path):
+        # The request id and time change with every request: the UI sees an unchanged answer as nothing new.
+        first, _ = self._read_stored(tmp_path, self.STORED, list_error=_refused("1", "2026-12-02 00:00:01"))
+        second, _ = self._read_stored(tmp_path, self.STORED, list_error=_refused("2", "2026-12-02 00:00:06"))
+
+        assert (
+            first
+            == second
+            == [
+                "Could not list OSS objects under dag/1.log: Http Status Code: 403, Error Code: AccessDenied, "
+                "EC: 0026-00000001, You have no right to access this object.",
+                "dag/1.log",
+            ]
+        )
+
     @pytest.mark.parametrize("list_error", [None, _AccessDenied()])
     def test_read_of_nothing_stored(self, tmp_path, list_error):
         _, logs = self._read_stored(tmp_path, {}, list_error=list_error)
@@ -371,7 +399,7 @@ class TestOSSRemoteLogIOReadFolder:
         "airflow/logs/triggers/trigger_id=70/triggerer_job_id=3/trigger.log": "another trigger\n",
     }
 
-    def _read_stored(self, tmp_path, path):
+    def _read_stored(self, tmp_path, path, list_error=None):
         io = OSSRemoteLogIO(
             base_log_folder=tmp_path,
             remote_base=f"oss://{MOCK_BUCKET_NAME}/airflow/logs",
@@ -379,9 +407,9 @@ class TestOSSRemoteLogIOReadFolder:
         )
         hook = mock.create_autospec(OSSHook, instance=True)
         hook.key_exist.side_effect = lambda bucket, key: key in self.STORED
-        hook.list_keys.side_effect = lambda bucket, prefix: [
-            k for k in reversed(self.STORED) if k.startswith(prefix)
-        ]
+        hook.list_keys.side_effect = list_error or (
+            lambda bucket, prefix: [k for k in reversed(self.STORED) if k.startswith(prefix)]
+        )
         hook.read_key.side_effect = lambda bucket, key: self.STORED[key]
         with mock.patch.object(OSSRemoteLogIO, "hook", new_callable=PropertyMock, return_value=hook):
             return io.read(path, None)
@@ -400,3 +428,19 @@ class TestOSSRemoteLogIOReadFolder:
 
         assert messages == ["triggers/trigger_id=8/"]
         assert logs is None
+
+    def test_a_refused_folder_listing_raises_the_same_error_on_every_read(self, tmp_path):
+        errors = []
+        for request_id, timestamp in (("1", "2026-12-02 00:00:01"), ("2", "2026-12-02 00:00:06")):
+            with pytest.raises(RuntimeError) as error:
+                self._read_stored(
+                    tmp_path, "triggers/trigger_id=7/", list_error=_refused(request_id, timestamp)
+                )
+            errors.append(str(error.value))
+
+        assert (
+            errors[0]
+            == errors[1]
+            == "Could not list OSS objects under triggers/trigger_id=7/: Http Status Code: 403, "
+            "Error Code: AccessDenied, EC: 0026-00000001, You have no right to access this object."
+        )

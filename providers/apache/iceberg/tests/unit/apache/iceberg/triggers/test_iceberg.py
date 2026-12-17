@@ -303,3 +303,23 @@ async def test_fires_once_the_table_appears():
         payloads = await _collect(trigger, 1)
 
     assert [p["snapshot_id"] for p in payloads] == [111]
+
+
+def test_logs_each_waiting_reason_once():
+    """A missing table or branch is reported at info, once per change of reason, not every poll."""
+    trigger = IcebergTableSnapshotTrigger(table="db.tbl", branch="audit")
+    absent = NoSuchTableError("Table does not exist: db.tbl")
+    polls = [absent, absent, _table_at(None), _table_at(None), _table_at(7, branch="audit"), absent]
+
+    with (
+        patch(LOAD_TABLE, autospec=True, side_effect=polls),
+        patch.object(trigger.log, "info", autospec=True) as info,
+    ):
+        heads = [trigger._head_snapshot_id() for _ in polls]
+
+    assert heads == [None, None, None, None, 7, None]
+    assert [c.args for c in info.call_args_list] == [
+        ("Table %s does not exist yet; waiting for it", "db.tbl"),
+        ("Table %s has no snapshot on branch %r yet; waiting for a commit", "db.tbl", "audit"),
+        ("Table %s does not exist yet; waiting for it", "db.tbl"),
+    ]
