@@ -48,8 +48,8 @@ by the attempt before it. Durable execution is the outcome; the task state store
 
 Operator documentation across the provider ecosystem uses the same term for the operator-level
 feature built on this mechanism, normally exposed as a ``durable`` parameter. Spark, Kubernetes,
-Databricks, Snowflake, BigQuery, Redshift and Glue operators each have a "Durable execution"
-section describing what they persist and how they reconnect on retry.
+Databricks, Snowflake, BigQuery, Dataflow, Redshift and Glue operators each have a "Durable
+execution" section describing what they persist and how they reconnect on retry.
 
 Airflow recommends three approaches for achieving this with long-running external work.
 Understanding the trade-offs between them helps you choose the right one for your situation.

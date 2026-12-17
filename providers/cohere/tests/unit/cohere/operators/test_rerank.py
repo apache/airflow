@@ -23,11 +23,9 @@ from airflow.providers.cohere.hooks.cohere import CohereHook
 from airflow.providers.cohere.operators.rerank import CohereRerankOperator
 
 
-@mock.patch.object(CohereRerankOperator, "hook", new_callable=mock.PropertyMock)
-def test_execute_coerces_templated_limits_and_forwards_model(mock_hook_property):
+def test_execute_coerces_templated_limits_and_forwards_model():
     expected = {"id": "rerank-id", "results": [{"index": 1, "relevance_score": 0.9}]}
     mock_hook = mock.create_autospec(CohereHook, instance=True)
-    mock_hook_property.return_value = mock_hook
     mock_hook.rerank.return_value = expected
     documents = ["first", "second"]
     operator = CohereRerankOperator(
@@ -39,7 +37,8 @@ def test_execute_coerces_templated_limits_and_forwards_model(mock_hook_property)
         max_tokens_per_doc="512",
     )
 
-    result = operator.execute(context={})
+    with mock.patch.object(CohereRerankOperator, "hook", mock_hook):
+        result = operator.execute(context={})
 
     mock_hook.rerank.assert_called_once_with(
         query="Where is the capital?",
@@ -51,17 +50,16 @@ def test_execute_coerces_templated_limits_and_forwards_model(mock_hook_property)
     assert result == expected
 
 
-@mock.patch.object(CohereRerankOperator, "hook", new_callable=mock.PropertyMock)
-def test_execute_omits_unset_optional_arguments(mock_hook_property):
+def test_execute_omits_unset_optional_arguments():
     mock_hook = mock.create_autospec(CohereHook, instance=True)
-    mock_hook_property.return_value = mock_hook
     operator = CohereRerankOperator(
         task_id="rerank",
         query="Where is the capital?",
         documents=["first", "second"],
     )
 
-    operator.execute(context={})
+    with mock.patch.object(CohereRerankOperator, "hook", mock_hook):
+        operator.execute(context={})
 
     mock_hook.rerank.assert_called_once_with(query="Where is the capital?", documents=["first", "second"])
 

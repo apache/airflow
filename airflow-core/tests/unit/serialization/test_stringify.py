@@ -264,7 +264,10 @@ class TestStringify:
         "value",
         [
             pytest.param(AssetAlias("x"), id="asset-alias"),
-            pytest.param(Asset("s3://bucket/key", extra={"a": [1, "b"]}), id="asset-with-nested-class"),
+            pytest.param(
+                Asset("s3://bucket/key", extra={"a": [1, "b"]}, description="One row per order"),
+                id="asset-with-nested-class",
+            ),
         ],
     )
     def test_stringify_airflow_class_reads_like_repr(self, value):

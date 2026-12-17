@@ -43,6 +43,22 @@ This sensor can also be used in deferrable mode
     :start-after: [START howto_operator_http_http_sensor_check_deferrable]
     :end-before: [END howto_operator_http_http_sensor_check_deferrable]
 
+By default the sensor authenticates with basic auth built from the login and password of the connection.
+To authenticate another way, pass a ``requests`` auth class as ``auth_type``, as for ``HttpOperator``.
+Every poke builds a new instance of it, from the login and password of the connection when it has a login
+and without arguments otherwise, so an auth class that obtains a session or a token does so for each
+request and nothing is carried over from one poke to the next.
+
+.. exampleinclude:: /../../http/tests/system/http/example_http.py
+    :language: python
+    :start-after: [START howto_operator_http_http_sensor_check_auth_type]
+    :end-before: [END howto_operator_http_http_sensor_check_auth_type]
+
+.. note::
+    A sensor with an ``auth_type`` pokes on the worker even when ``deferrable=True``, as a sensor with
+    a ``response_check`` does: the trigger sends its requests with ``aiohttp``, which cannot use a
+    ``requests`` auth class.
+
 .. _howto/operator:HttpOperator:
 
 HttpOperator
