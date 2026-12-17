@@ -488,10 +488,6 @@ class TestAgentSkillsRun:
         assert len([event for event in caplog.messages if "inherit_env" in event]) == 1
         assert "secret-value" not in str(caplog.messages)
 
-    @pytest.mark.skipif(
-        not AIRFLOW_V_3_1_PLUS,
-        reason="caplog only supports structured assertions under structlog, from Airflow 3.1+",
-    )
     @pytest.mark.asyncio
     @pytest.mark.parametrize("nested", ["group/beta/SKILL.md", "a/b/c/SKILL.md"])
     async def test_a_skill_nested_below_one_level_is_warned_about_once_and_its_sibling_still_loads(
@@ -513,10 +509,6 @@ class TestAgentSkillsRun:
         assert nested in warnings[0]
         assert get_tool_returns(result)["load_capability"]["message"].startswith("Capability 'alpha' loaded")
 
-    @pytest.mark.skipif(
-        not AIRFLOW_V_3_1_PLUS,
-        reason="caplog only supports structured assertions under structlog, from Airflow 3.1+",
-    )
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "extra",
@@ -542,10 +534,6 @@ class TestAgentSkillsRun:
 
         assert not [message for message in caplog.messages if "nested more than one level" in message]
 
-    @pytest.mark.skipif(
-        not AIRFLOW_V_3_1_PLUS,
-        reason="caplog only supports structured assertions under structlog, from Airflow 3.1+",
-    )
     @pytest.mark.asyncio
     @pytest.mark.parametrize("count", [5, 6])
     async def test_the_nested_skill_warning_lists_five_paths_and_counts_the_rest(
