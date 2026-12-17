@@ -484,7 +484,7 @@ class TestEmrAddStepsOperatorDurable:
     NEW = {"job_flow_id": "j-8989898989", "step_ids": ["s-NEW"]}
 
     @staticmethod
-    def _run(mocked_hook_client, stored, step_states=(), describe_error=None):
+    def _run(mocked_hook_client, stored, step_states=(), describe_error=None, wait_for_completion=True):
         if describe_error:
             mocked_hook_client.describe_step.side_effect = describe_error
         else:
@@ -498,10 +498,24 @@ class TestEmrAddStepsOperatorDurable:
             job_flow_id="j-8989898989",
             aws_conn_id="aws_default",
             steps=[],
-            wait_for_completion=True,
+            wait_for_completion=wait_for_completion,
         )
         result = operator.execute(_build_context(task_state_store=task_store))
         return result, task_store
+
+    def test_adds_steps_without_reading_stored_ids_when_not_waiting(
+        self, mock_log_uri, mock_add_steps, mock_wait, mocked_hook_client
+    ):
+        mock_add_steps.return_value = self.NEW["step_ids"]
+
+        result, task_store = self._run(
+            mocked_hook_client, self.STORED, ["COMPLETED", "COMPLETED"], wait_for_completion=False
+        )
+
+        assert result == self.NEW["step_ids"]
+        task_store.get.assert_not_called()
+        assert get_non_reserved_task_state_writes(task_store) == []
+        mock_wait.assert_not_called()
 
     def test_persists_cluster_and_step_ids_on_fresh_submit(
         self, mock_log_uri, mock_add_steps, mock_wait, mocked_hook_client

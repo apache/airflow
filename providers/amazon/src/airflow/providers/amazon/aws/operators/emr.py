@@ -115,9 +115,9 @@ class EmrAddStepsOperator(ResumableJobMixin, AwsBaseOperator[EmrHook]):
         into Spark steps so the Spark job emits a ``parentRunFacet`` linking back to the Airflow task.
         Defaults to the ``openlineage.spark_inject_parent_job_info`` config value.
     :param durable: If True (the default), the cluster id and step ids are persisted to the task state
-        store before waiting, and a retry reconnects to those steps instead of adding them again. Only
-        applies to the synchronous path; a deferrable run is unaffected. Needs Airflow 3.3 or later,
-        below it the operator behaves as with ``durable=False``.
+        store before waiting, and a retry reconnects to those steps instead of adding them again. It
+        applies only with ``wait_for_completion=True`` in synchronous mode, not to a deferrable run. It
+        needs Airflow 3.3 or later. On older versions the operator behaves as if ``durable=False``.
     """
 
     aws_hook_class = EmrHook
@@ -232,6 +232,9 @@ class EmrAddStepsOperator(ResumableJobMixin, AwsBaseOperator[EmrHook]):
 
         self._job_flow_id = job_flow_id
         if not should_defer(deferrable=self.deferrable, wait_for_completion=self.wait_for_completion):
+            if not self.wait_for_completion:
+                # Durable needs the wait: without it, a clear that keeps task state returns the old step ids.
+                return self._add_steps(job_flow_id, context)
             self.execute_resumable(context)
             return self._step_ids
 

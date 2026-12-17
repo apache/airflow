@@ -138,9 +138,10 @@ for configuration details and an example.
 Durable execution
 """""""""""""""""
 
-By default, in synchronous mode ``EmrAddStepsOperator`` is *durable*: after adding the steps, it saves the
-cluster id and step ids to the :doc:`task state store <apache-airflow:core-concepts/task-state-store>` before
-waiting for them. If the task is retried, the operator checks the saved steps:
+When ``wait_for_completion=True`` in synchronous mode, ``EmrAddStepsOperator`` is *durable* by default.
+After adding the steps, it saves the cluster id and step ids to the
+:doc:`task state store <apache-airflow:core-concepts/task-state-store>` before waiting for them. If the task
+is retried, the operator checks the saved steps:
 
 * if the saved steps belong to a different cluster than the one this try targets, for example because an
   upstream task created a new cluster, the operator adds the steps to the current cluster
@@ -150,8 +151,8 @@ waiting for them. If the task is retried, the operator checks the saved steps:
   instead of adding them again
 * if every step completed, the operator returns their ids without adding them again
 
-This also applies with ``wait_for_completion=False``: a retry returns the saved step ids while they are still
-running or completed, instead of adding them again.
+With ``wait_for_completion=False``, the operator returns as soon as the steps are added. It saves nothing,
+so a retry or clear adds the steps again.
 
 Set ``durable=False`` to always add the steps again on retry. Durable execution requires Airflow 3.3 or newer
 and does not apply to ``deferrable=True``.
