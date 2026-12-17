@@ -3780,14 +3780,13 @@ def test_task_is_stub_fails_closed_on_non_boolean(raw):
 
 
 @pytest.fixture
-def dag_processor_execution_timeout(monkeypatch):
+def dag_processor_execution_timeout(monkeypatch, operator_defaults):
     """Give tasks a default execution_timeout, as the Dag processor's config does at import time."""
     default = timedelta(seconds=300)
-    monkeypatch.setitem(OPERATOR_DEFAULTS, "execution_timeout", default)
+    # BaseOperator.__init__ binds its default at import, so operator_defaults does not reach new operators.
     monkeypatch.setitem(inspect.unwrap(BaseOperator.__init__).__kwdefaults__, "execution_timeout", default)
-    OperatorSerialization.generate_client_defaults.cache_clear()
-    yield default
-    OperatorSerialization.generate_client_defaults.cache_clear()
+    with operator_defaults({"execution_timeout": default}):
+        yield default
 
 
 @pytest.mark.usefixtures("dag_processor_execution_timeout")
@@ -3803,6 +3802,7 @@ def test_client_defaults_leave_out_execution_timeout():
         pytest.param({}, {}, None, None, id="unset"),
         pytest.param({"execution_timeout": None}, {}, None, 0.0, id="none"),
         pytest.param({}, {"execution_timeout": timedelta(seconds=120)}, None, 120.0, id="default-args"),
+        pytest.param({}, {"execution_timeout": None}, None, 0.0, id="default-args-none"),
         # As a cluster policy does, which leaves the init kwargs as they are.
         pytest.param({}, {}, timedelta(seconds=90), 90.0, id="set-after-init"),
     ],
@@ -3843,6 +3843,13 @@ def test_stub_execution_timeout_leaves_unset_to_worker(stub_kwargs, default_args
             {Encoding.TYPE: DagAttributeTypes.TIMEDELTA, Encoding.VAR: 120.0},
             120.0,
             id="default-args",
+        ),
+        pytest.param(
+            {},
+            {"execution_timeout": None},
+            {Encoding.TYPE: DagAttributeTypes.TIMEDELTA, Encoding.VAR: 0.0},
+            0.0,
+            id="default-args-none",
         ),
     ],
 )

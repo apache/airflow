@@ -1038,10 +1038,9 @@ class OperatorSerialization(DAGNode, BaseSerialization):
             )
             del serialized_op["partial_kwargs"]["python_callable"]
 
-        if op.is_stub and (execution_timeout := cls._get_stub_execution_timeout_to_store(op)) is not None:
-            serialized_op.setdefault("partial_kwargs", {})["execution_timeout"] = cls.serialize(
-                execution_timeout
-            )
+        # The loop above drops None, which a stub stores as 0 (see _get_stub_execution_timeout_to_store).
+        if op.is_stub and "execution_timeout" in op.partial_kwargs and op.execution_timeout is None:
+            serialized_op["partial_kwargs"]["execution_timeout"] = cls.serialize(datetime.timedelta(0))
 
         serialized_op["_is_mapped"] = True
         return serialized_op
@@ -1051,20 +1050,17 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         return cls._serialize_node(op)
 
     @staticmethod
-    def _get_stub_execution_timeout_to_store(op: SdkOperator | MappedOperator) -> datetime.timedelta | None:
+    def _get_stub_execution_timeout_to_store(op: SdkOperator) -> datetime.timedelta | None:
         """
-        Return the ``execution_timeout`` to store for a stub, or ``None`` if it sets none.
+        Return the ``execution_timeout`` to store for an unmapped stub, or ``None`` if it sets none.
 
         The coordinator fills in the worker's default only when none is stored, so a ``None`` the Dag
-        sets is stored as 0, meaning no timeout. A value set after init, as a cluster policy does, is
-        not in the init kwargs, so the identity check keeps it.
+        sets is stored as 0, meaning no timeout. The identity check keeps a value set after init, as a
+        cluster policy does. It cannot see a ``None`` set that way when the Dag processor has no
+        default, so a policy should set ``timedelta(0)`` to turn the timeout off.
         """
-        if isinstance(op, MappedOperator):
-            is_set = "execution_timeout" in op.partial_kwargs
-        else:
-            passed = "execution_timeout" in getattr(op, "_BaseOperator__init_kwargs", {})
-            is_set = passed or op.execution_timeout is not OPERATOR_DEFAULTS["execution_timeout"]
-        if not is_set:
+        passed = "execution_timeout" in getattr(op, "_BaseOperator__init_kwargs", {})
+        if not passed and op.execution_timeout is OPERATOR_DEFAULTS["execution_timeout"]:
             return None
         return op.execution_timeout or datetime.timedelta(0)
 
@@ -1109,13 +1105,9 @@ class OperatorSerialization(DAGNode, BaseSerialization):
             from airflow.serialization.stub_arg_bindings import build_arg_bindings
 
             serialize_op["is_stub"] = True
-            if (
-                not op.is_mapped
-                and isinstance(op, DecoratedOperator)
-                and (arg_bindings := build_arg_bindings(op))
-            ):
-                serialize_op["_arg_bindings"] = arg_bindings
             if not op.is_mapped:
+                if isinstance(op, DecoratedOperator) and (arg_bindings := build_arg_bindings(op)):
+                    serialize_op["_arg_bindings"] = arg_bindings
                 serialize_op.pop("execution_timeout", None)
                 if (execution_timeout := cls._get_stub_execution_timeout_to_store(op)) is not None:
                     serialize_op["execution_timeout"] = execution_timeout.total_seconds()
@@ -1621,11 +1613,6 @@ class OperatorSerialization(DAGNode, BaseSerialization):
     def deserialize(cls, encoded_var: Any) -> Any:
         return BaseSerialization.deserialize(encoded_var=encoded_var)
 
-    @staticmethod
-    def _is_filled_by_worker(field: str) -> bool:
-        """Whether the worker, not the Dag processor, fills in the default of task *field*."""
-        return field == "execution_timeout"
-
     @classmethod
     @lru_cache(maxsize=1)
     def generate_client_defaults(cls) -> dict[str, Any]:
@@ -1646,7 +1633,8 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         for k, v in OPERATOR_DEFAULTS.items():
             if k not in SerializedBaseOperator.get_serialized_fields():
                 continue
-            if cls._is_filled_by_worker(k):
+            # The worker enforces it, so the worker fills in its own default.
+            if k == "execution_timeout":
                 continue
 
             # Exclude values that are None or empty collections
