@@ -1125,7 +1125,11 @@ def uuid7() -> UUID:
 
 
 def _get_successor_overrides(
-    *, try_number: int, state: TaskInstanceState | str | None, retry_at: datetime | None
+    *,
+    try_number: int,
+    state: TaskInstanceState | str | None,
+    retry_at: datetime | None,
+    dag_run_context_carrier: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     """Return the columns of a successor attempt that are not copied from the attempt it succeeds."""
     return {
@@ -1138,6 +1142,7 @@ def _get_successor_overrides(
         "external_executor_id": None,
         "state": state,
         "retry_at": retry_at,
+        "context_carrier": new_task_run_carrier(dag_run_context_carrier),
     }
 
 
@@ -1893,13 +1898,19 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             retry_at = self._compute_retry_deadline(
                 failed_try_number=self.try_number, failed_end_date=self.end_date
             )
+        dag_run_context_carrier = self.get_dagrun(session=session).context_carrier
         self.archive(reason="retry", session=session)
         values = {
             attribute.columns[0].name: getattr(self, attribute.key)
             for attribute in inspect(TaskInstance).column_attrs
         }
         values.update(
-            _get_successor_overrides(try_number=self.try_number, state=successor_state, retry_at=retry_at),
+            _get_successor_overrides(
+                try_number=self.try_number,
+                state=successor_state,
+                retry_at=retry_at,
+                dag_run_context_carrier=dag_run_context_carrier,
+            ),
             dag_version_id=dag_version_id,
         )
         session.execute(insert(TaskInstance.__table__).values(values))
@@ -1997,7 +2008,12 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                 {
                     **{attr.columns[0].name: getattr(ti, attr.key) for attr in copied_attributes},
                     "executor_config": current[ti.id].executor_config,
-                    **_get_successor_overrides(try_number=ti.try_number, state=None, retry_at=None),
+                    **_get_successor_overrides(
+                        try_number=ti.try_number,
+                        state=None,
+                        retry_at=None,
+                        dag_run_context_carrier=ti.get_dagrun(session=session).context_carrier,
+                    ),
                     "next_method": None,
                     "next_kwargs": None,
                     "updated_at": now,

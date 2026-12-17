@@ -6733,6 +6733,120 @@ def test_clear_task_instances_keeps_external_parent_trace(dag_maker, session):
     assert format(span_ctx.trace_id, "032x") == external_trace_id
 
 
+def _extract_span_context(carrier: dict | None):
+    ctx = TraceContextTextMapPropagator().extract(carrier or {})
+    return trace.get_current_span(ctx).get_span_context()
+
+
+@pytest.mark.db_test
+class TestRetryRenewsContextCarrier:
+    """Tests that retry / orphan-reset successor creation renews TaskInstance.context_carrier."""
+
+    @pytest.fixture(autouse=True)
+    def sdk_tracer_provider(self):
+        provider = TracerProvider()
+        real_tracer = provider.get_tracer("airflow._shared.observability.traces")
+        with (
+            mock.patch("airflow._shared.observability.traces.tracer", real_tracer),
+            mock.patch(
+                "airflow._shared.observability.traces.trace.get_tracer_provider",
+                return_value=provider,
+                autospec=True,
+            ),
+        ):
+            yield
+
+    def test_prepare_db_for_next_try_renews_context_carrier(self, dag_maker, session):
+        """prepare_db_for_next_try preserves the archived try's carrier and gives the successor a new span_id."""
+        with dag_maker("test_prepare_next_try_carrier", session=session):
+            BashOperator(task_id="retry", bash_command="exit 1", retries=2)
+        dag_run = dag_maker.create_dagrun(session=session)
+        ti = dag_run.get_task_instance("retry", session=session)
+        ti.state = TaskInstanceState.UP_FOR_RETRY
+        ti.try_number = 1
+        old_id = ti.id
+        original_carrier = dict(ti.context_carrier)
+        session.flush()
+
+        successor = ti.prepare_db_for_next_try(session)
+        session.flush()
+        session.expire_all()
+
+        archived = session.get(TI, old_id)
+        archived_ctx = _extract_span_context(archived.context_carrier)
+        successor_ctx = _extract_span_context(successor.context_carrier)
+        dr_ctx = _extract_span_context(dag_run.context_carrier)
+
+        assert archived.context_carrier == original_carrier
+        assert archived_ctx.trace_id == dr_ctx.trace_id
+        assert successor_ctx.is_valid
+        assert successor_ctx.trace_id == dr_ctx.trace_id
+        assert successor_ctx.span_id != archived_ctx.span_id
+
+    @pytest.mark.parametrize(
+        "initial_state",
+        [
+            pytest.param(TaskInstanceState.RUNNING, id="in-bulk"),
+            pytest.param(TaskInstanceState.UP_FOR_RETRY, id="one-by-one"),
+        ],
+    )
+    def test_reset_orphaned_attempts_renews_context_carrier(self, dag_maker, session, initial_state):
+        """_reset_orphaned_attempts preserves the archived try's carrier and renews the successor's span_id."""
+        with dag_maker("test_reset_orphaned_carrier", session=session):
+            EmptyOperator(task_id="orphan")
+        dag_run = dag_maker.create_dagrun(session=session)
+        ti = dag_run.get_task_instance("orphan", session=session)
+        ti.state = initial_state
+        ti.try_number = 1
+        old_id = ti.id
+        original_carrier = dict(ti.context_carrier)
+        session.flush()
+
+        TaskInstance._reset_orphaned_attempts([ti], session=session)
+        session.expire_all()
+
+        archived = session.get(TI, old_id)
+        successor = dag_run.get_task_instance("orphan", session=session)
+        archived_ctx = _extract_span_context(archived.context_carrier)
+        successor_ctx = _extract_span_context(successor.context_carrier)
+        dr_ctx = _extract_span_context(dag_run.context_carrier)
+
+        assert archived.working_set is None
+        assert archived.context_carrier == original_carrier
+        assert successor.id != old_id
+        assert successor_ctx.is_valid
+        assert successor_ctx.trace_id == dr_ctx.trace_id
+        assert successor_ctx.span_id != archived_ctx.span_id
+
+    @pytest.mark.parametrize("dr_carrier", [None, {}], ids=["none", "empty"])
+    @pytest.mark.parametrize("path", ["prepare_db_for_next_try", "reset_orphaned_attempts"])
+    def test_retry_with_missing_dag_run_carrier(self, dag_maker, session, dr_carrier, path):
+        """Renewing context_carrier does not crash when dag_run.context_carrier is None or empty."""
+        with dag_maker("test_retry_missing_dr_carrier", session=session):
+            EmptyOperator(task_id="t1")
+        dag_run = dag_maker.create_dagrun(session=session)
+        dag_run.context_carrier = dr_carrier
+        ti = dag_run.get_task_instance("t1", session=session)
+        ti.state = (
+            TaskInstanceState.UP_FOR_RETRY if path == "prepare_db_for_next_try" else TaskInstanceState.RUNNING
+        )
+        ti.context_carrier = {"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}
+        original_ctx = _extract_span_context(ti.context_carrier)
+        session.flush()
+
+        if path == "prepare_db_for_next_try":
+            successor = ti.prepare_db_for_next_try(session)
+        else:
+            TaskInstance._reset_orphaned_attempts([ti], session=session)
+            successor = dag_run.get_task_instance("t1", session=session)
+
+        assert isinstance(successor.context_carrier, dict)
+        assert "traceparent" in successor.context_carrier
+        successor_ctx = _extract_span_context(successor.context_carrier)
+        assert successor_ctx.is_valid
+        assert successor_ctx.span_id != original_ctx.span_id
+
+
 @pytest.mark.db_test
 def test_task_instance_repr_does_not_raise_for_deferred_columns(dag_maker, session):
     """``TaskInstance.__repr__`` must survive *any* deferred column it reads.

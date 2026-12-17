@@ -7505,6 +7505,62 @@ class TestEmitTaskSpan:
         assert "airflow.task_instance.region_id" not in span.attributes
         assert "airflow.task_instance.region_index" not in span.attributes
 
+    @mock.patch(
+        "airflow._shared.observability.traces.tracer",
+        TracerProvider().get_tracer("airflow._shared.observability.traces"),
+    )
+    def test_retried_task_emits_distinct_span_ids(self, client, session, create_task_instance):
+        ti = create_task_instance(task_id="retried_span", state=State.RUNNING)
+        dr_carrier, ti_carrier = self._make_carriers()
+        ti.dag_run.context_carrier = dr_carrier
+        ti.context_carrier = ti_carrier
+        ti.try_number = 1
+        try1_id = ti.id
+        session.commit()
+
+        dr_span_ctx = otel_trace.get_current_span(
+            TraceContextTextMapPropagator().extract(dr_carrier)
+        ).get_span_context()
+
+        resp1 = client.patch(
+            f"/execution/task-instances/{try1_id}/state",
+            json={"state": State.UP_FOR_RETRY, "end_date": DEFAULT_END_DATE.isoformat()},
+        )
+        assert resp1.status_code == 204
+
+        session.expire_all()
+        successor = session.scalar(
+            select(TaskInstance).where(
+                TaskInstance.dag_id == ti.dag_id,
+                TaskInstance.task_id == ti.task_id,
+                TaskInstance.run_id == ti.run_id,
+                TaskInstance.working_set.is_(True),
+            )
+        )
+        assert successor is not None
+        assert successor.id != try1_id
+        successor.state = State.RUNNING
+        session.commit()
+
+        resp2 = client.patch(
+            f"/execution/task-instances/{successor.id}/state",
+            json={"state": "success", "end_date": DEFAULT_END_DATE.isoformat()},
+        )
+        assert resp2.status_code == 204
+
+        spans = [s for s in self.exporter.get_finished_spans() if s.name == "task_run.retried_span"]
+        assert len(spans) == 2
+        try1_span, try2_span = spans
+        assert try1_span.attributes["airflow.task_instance.try_number"] == 1
+        assert try2_span.attributes["airflow.task_instance.try_number"] == 2
+        assert try1_span.context.trace_id == dr_span_ctx.trace_id
+        assert try2_span.context.trace_id == dr_span_ctx.trace_id
+        assert try1_span.parent is not None
+        assert try1_span.parent.span_id == dr_span_ctx.span_id
+        assert try2_span.parent is not None
+        assert try2_span.parent.span_id == dr_span_ctx.span_id
+        assert try1_span.context.span_id != try2_span.context.span_id
+
     def test_loop_span_keeps_public_index_and_exact_region(self, client, session, loop_reader_tis):
         ti, _ = loop_reader_tis
         ti.state = State.RUNNING

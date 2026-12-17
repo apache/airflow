@@ -5258,8 +5258,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                             # Deferred: trigger payloads can be large, and the successor of a reset clears them.
                             defer(TI.next_method),
                             defer(TI.next_kwargs),
-                            # Its JSON columns would be repeated for each of the run's task instances.
-                            contains_eager(TI.dag_run).defer(DagRun.conf).defer(DagRun.context_carrier),
+                            # Its JSON conf column would be repeated for each of the run's task instances.
+                            contains_eager(TI.dag_run).defer(DagRun.conf),
                         )
                     )
 
