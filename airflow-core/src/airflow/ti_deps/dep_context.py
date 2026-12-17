@@ -194,14 +194,12 @@ class DepContext:
 
     finished_tis_lookup: _FinishedTIsLookup = attr.ib(factory=_FinishedTIsLookup, repr=False)
     """
-    Per-pass lookup of :attr:`finished_tis` by task id, read through :meth:`get_finished_tis_by_task_id`,
-    so a dependency reads the finished task instances of its own upstream task ids instead of
-    scanning the whole list for every task instance it evaluates.
+    Per-pass lookup of :attr:`finished_tis` by task id, so a dependency reads only its upstream task ids
+    instead of scanning the whole list.
 
-    The lookup is rebuilt whenever the list it was built from is not the current ``finished_tis``. A
-    context created without ``finished_tis`` relies on that: each ``UP_FOR_RESCHEDULE`` copy of it
-    fetches its own list. ``init=True`` for the same reasons as :attr:`upstream_task_id_counts`. Code
-    that changes ``finished_tis`` in place must call :meth:`invalidate_finished_tis_lookup`.
+    ``attrs.evolve`` copies share it (``init=True``, see :attr:`upstream_task_id_counts`). It is rebuilt
+    when ``finished_tis`` is a different list, such as one a copy fetched for itself. Code that changes
+    the list in place must call :meth:`invalidate_finished_tis_lookup`.
     """
 
     def _ensure_finished_tis(self, dag_run: DagRun, session: Session) -> list[SchedulingTI]:
