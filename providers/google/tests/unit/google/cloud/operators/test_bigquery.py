@@ -1460,6 +1460,11 @@ class TestBigQueryInsertJobOperator:
         )
 
     @staticmethod
+    def _execute_query_job_operator(op):
+        ti = MagicMock(spec_set=["try_number", "xcom_push"], try_number=1)
+        return op.execute({"ti": ti, "task": op})
+
+    @staticmethod
     def _make_done_query_job():
         return MagicMock(
             spec=QueryJob,
@@ -1474,9 +1479,7 @@ class TestBigQueryInsertJobOperator:
         job = self._make_done_query_job()
         job.result.side_effect = [TimeoutError(), TimeoutError(), None]
 
-        result = self._make_query_job_operator(mock_hook, job).execute(
-            {"ti": MagicMock(stats_tags={}, try_number=1)}
-        )
+        result = self._execute_query_job_operator(self._make_query_job_operator(mock_hook, job))
 
         assert job.result.call_args_list == [mock.call(timeout=_RESULT_POLL_TIMEOUT, retry=DEFAULT_RETRY)] * 3
         assert result == "generated-job-id"
@@ -1487,8 +1490,8 @@ class TestBigQueryInsertJobOperator:
         job.result.side_effect = [TimeoutError(), None]
 
         with pytest.raises(TimeoutError):
-            self._make_query_job_operator(mock_hook, job, result_timeout=30.0).execute(
-                {"ti": MagicMock(stats_tags={}, try_number=1)}
+            self._execute_query_job_operator(
+                self._make_query_job_operator(mock_hook, job, result_timeout=30.0)
             )
 
         job.result.assert_called_once_with(timeout=30.0, retry=DEFAULT_RETRY)
@@ -1502,9 +1505,7 @@ class TestBigQueryInsertJobOperator:
         job.result.side_effect = [transport_timeout, None]
 
         with pytest.raises(TimeoutError):
-            self._make_query_job_operator(mock_hook, job, result_retry=None).execute(
-                {"ti": MagicMock(stats_tags={}, try_number=1)}
-            )
+            self._execute_query_job_operator(self._make_query_job_operator(mock_hook, job, result_retry=None))
 
         job.result.assert_called_once_with(timeout=_RESULT_POLL_TIMEOUT, retry=None)
 
