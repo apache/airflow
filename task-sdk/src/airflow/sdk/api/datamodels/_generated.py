@@ -958,6 +958,7 @@ class AssetResponse(BaseModel):
     uri: Annotated[str, Field(title="Uri")]
     group: Annotated[str, Field(title="Group")]
     extra: Annotated[dict[str, JsonValue | None] | None, Field(title="Extra")] = None
+    description: Annotated[str | None, Field(title="Description")] = None
 
 
 class AssetStateStorePutBody(BaseModel):

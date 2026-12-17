@@ -35,6 +35,13 @@ Changelog
   parsed raises the parser's error as before; the new ``on_file_error`` option can fail
   without retrying (``"fail"``) or leave such files out (``"skip"``).
 
+.. note::
+  ``invoke_durably()`` for Strands Agents no longer returns the result of an agent that stopped at an interrupt;
+  the task fails with ``UnsupportedToolDeferralError`` instead. The saved state is kept, so clearing
+  the task with its task state kept resumes from the last pause. Earlier versions returned the
+  result with its ``result.interrupts`` and deleted the saved state. Code that answered them after
+  ``invoke_durably()`` should call the agent itself and handle ``result.interrupts``.
+
 1.3.0
 .....
 

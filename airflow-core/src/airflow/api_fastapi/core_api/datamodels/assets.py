@@ -98,6 +98,7 @@ class AssetResponse(BaseModel):
     uri: str
     group: str
     extra: dict[str, JsonValue] | None = None
+    description: str | None = None
     created_at: datetime
     updated_at: datetime
     scheduled_dags: list[DagScheduleAssetReference]
@@ -110,7 +111,8 @@ class AssetResponse(BaseModel):
     @field_validator("extra", mode="after")
     @classmethod
     def redact_extra(cls, v: dict):
-        return redact(v)
+        # Masked by key name only, like the asset event extra.
+        return _redact_sensitive_keys(v)
 
     @classmethod
     def from_asset_row(

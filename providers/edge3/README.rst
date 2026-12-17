@@ -71,6 +71,7 @@ PIP package                                 Version required
 ``retryhttp``                               ``>=1.4.0``
 ``aiofiles``                                ``>=23.2.0``
 ``aiohttp``                                 ``>=3.14.0``
+``lockfile``                                ``>=0.12.2``
 ==========================================  ===================
 
 The changelog for the provider package can be found in the

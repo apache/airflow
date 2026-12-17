@@ -31,6 +31,11 @@ Changelog
   after it finishes. Reading logs needs the ``logs:DescribeLogStreams`` permission on the log group; without
   it, a task's log is read from its own stream alone.
 
+.. note::
+  In deferrable mode, ``EcsRunTaskOperator`` now stops the ECS task when a user marks the deferred
+  task as failed or success, or clears it, on Airflow 3.4 or later. This includes tasks already
+  deferred when the provider is upgraded. Pass ``cancel_on_kill=False`` to keep the ECS task running.
+
 9.42.0
 ......
 

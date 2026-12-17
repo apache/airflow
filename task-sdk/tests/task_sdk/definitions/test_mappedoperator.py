@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import gc
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -186,6 +187,26 @@ def test_mapped_operator_reads_inherits_from_empty_operator(operator_class, expe
 def test_map_unknown_arg_raises():
     with pytest.raises(TypeError, match=r"argument 'file'"):
         BaseOperator.partial(task_id="a").expand(file=[1, 2, {"a": "b"}])
+
+
+@pytest.mark.parametrize(
+    "consume",
+    [
+        pytest.param(lambda partial: partial.expand(file=[1]), id="expand"),
+        pytest.param(lambda partial: partial.expand_kwargs(1), id="expand_kwargs"),
+        pytest.param(lambda partial: partial.iterate(file=[1]), id="iterate"),
+        pytest.param(lambda partial: partial.iterate_kwargs(1), id="iterate_kwargs"),
+    ],
+)
+def test_partial_whose_mapping_is_rejected_does_not_warn_never_mapped(consume, recwarn):
+    partial = BaseOperator.partial(task_id="a")
+    with pytest.raises(TypeError):
+        consume(partial)
+
+    del partial
+    gc.collect()
+
+    assert not [w for w in recwarn.list if "was never mapped" in str(w.message)]
 
 
 def test_map_xcom_arg():

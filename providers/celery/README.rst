@@ -57,6 +57,7 @@ PIP package                                 Version required
 ``apache-airflow-providers-common-compat``  ``>=1.15.0``
 ``celery[redis]``                           ``>=5.5.0,<6``
 ``flower``                                  ``>=1.0.0``
+``lockfile``                                ``>=0.12.2``
 ==========================================  ==================
 
 Optional cross provider package dependencies

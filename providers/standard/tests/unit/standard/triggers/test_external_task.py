@@ -269,7 +269,12 @@ class TestWorkflowTrigger:
         self, mock_get_task_states, mock_sleep, task_ids, polls, expected_status
     ):
         # Each poll reads the task states once, for the failed, skipped and allowed checks.
-        mock_get_task_states.side_effect = [{self.RUN_ID: poll} for poll in polls]
+        mock_get_task_states.side_effect = [
+            *({self.RUN_ID: poll} for poll in polls),
+            # Fail fast instead of hanging if the trigger polls again: a StopIteration from an exhausted
+            # side_effect cannot be set on the future of sync_to_async, so the await would never return.
+            AssertionError("polled again after the last expected poll"),
+        ]
 
         trigger = WorkflowTrigger(
             external_dag_id=self.DAG_ID,
@@ -324,6 +329,56 @@ class TestWorkflowTrigger:
             ["load"],
             ["load_1"],
         ] * 2
+
+    @pytest.mark.parametrize(
+        ("polls", "expected_status"),
+        [
+            pytest.param(
+                [{"group.a": "running", "group.b": "running"}, {"group.a": "failed", "group.b": "running"}],
+                "failed",
+                id="one-task-failed-while-another-runs",
+            ),
+            pytest.param(
+                [{"group.m_0": "success", "group.m_1": "skipped"}],
+                "skipped",
+                id="one-map-index-skipped",
+            ),
+            pytest.param(
+                [{"group.m_0": "success", "group.m_1": "success", "group.m_2": "removed"}],
+                "success",
+                id="removed-map-index-after-a-shorter-rerun",
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.standard.triggers.external_task.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
+    @pytest.mark.asyncio
+    async def test_task_workflow_trigger_with_task_group_partial_outcomes(
+        self, mock_get_task_states, mock_sleep, polls, expected_status
+    ):
+        # Each poll reads the task states once, for the failed, skipped and allowed checks.
+        mock_get_task_states.side_effect = [
+            *({self.RUN_ID: poll} for poll in polls),
+            # Fail fast instead of hanging if the trigger polls again: a StopIteration from an exhausted
+            # side_effect cannot be set on the future of sync_to_async, so the await would never return.
+            AssertionError("polled again after the last expected poll"),
+        ]
+
+        trigger = WorkflowTrigger(
+            external_dag_id=self.DAG_ID,
+            run_ids=[self.RUN_ID],
+            external_task_group_id="group",
+            allowed_states=["success"],
+            failed_states=["failed"],
+            skipped_states=["skipped"],
+            poke_interval=0.2,
+        )
+
+        event = await trigger.run().__anext__()
+
+        assert event == TriggerEvent({"status": expected_status})
+        assert mock_sleep.await_count == len(polls) - 1
+        assert mock_get_task_states.call_count == len(polls)
 
     @pytest.mark.parametrize(
         (

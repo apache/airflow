@@ -1879,7 +1879,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
             id="Skip the YAML Dag e2e tests for a go-sdk change outside the Dag's handler",
         ),
         pytest.param(
-            ("task-sdk/src/airflow/sdk/coordinators/_xcom_backend.py",),
+            ("task-sdk/src/airflow/sdk/coordinators/_sidecar/jobs/xcom.py",),
             {
                 "run-lang-sdk-xcom-e2e-tests": "true",
                 "run-java-sdk-e2e-tests": "false",
@@ -1887,10 +1887,10 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                 "run-ts-sdk-e2e-tests": "false",
                 "prod-image-build": "true",
             },
-            id="Run only the Lang-SDK XCom e2e tests when the coordinator XCom backend changes",
+            id="Run only the Lang-SDK XCom e2e tests when the XCom backend job of the Python sidecar changes",
         ),
         pytest.param(
-            ("task-sdk/src/airflow/sdk/coordinators/_sidecar.py",),
+            ("task-sdk/src/airflow/sdk/coordinators/_sidecar/process.py",),
             {
                 "run-lang-sdk-xcom-e2e-tests": "true",
                 "run-java-sdk-e2e-tests": "false",
@@ -1898,18 +1898,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                 "run-ts-sdk-e2e-tests": "false",
                 "prod-image-build": "true",
             },
-            id="Run only the Lang-SDK XCom e2e tests when the Python sidecar changes",
-        ),
-        pytest.param(
-            ("task-sdk/src/airflow/sdk/coordinators/_sidecar_comms.py",),
-            {
-                "run-lang-sdk-xcom-e2e-tests": "true",
-                "run-java-sdk-e2e-tests": "false",
-                "run-go-sdk-e2e-tests": "false",
-                "run-ts-sdk-e2e-tests": "false",
-                "prod-image-build": "true",
-            },
-            id="Run only the Lang-SDK XCom e2e tests when the Python sidecar messages change",
+            id="Run only the Lang-SDK XCom e2e tests when the Python sidecar process changes",
         ),
         pytest.param(
             ("task-sdk/src/airflow/sdk/coordinators/_subprocess.py",),
@@ -2348,6 +2337,24 @@ def test_disable_image_cache_label_also_stops_using_the_pinned_os_deps_images(
     outputs = get_outputs_from_stderr(str(stderr))
     assert outputs["docker-cache"] == docker_cache
     assert outputs["use-pinned-os-deps-images"] == use_pinned_os_deps_images
+
+
+@pytest.mark.parametrize(
+    ("pr_labels", "expected"),
+    [
+        pytest.param((), "false", id="default"),
+        pytest.param(("diagnose test stalls",), "true", id="diagnose-test-stalls-label"),
+    ],
+)
+def test_diagnose_test_stalls_label(pr_labels, expected):
+    stderr = SelectiveChecks(
+        files=("airflow-core/src/airflow/models/dag.py",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        pr_labels=pr_labels,
+        default_branch="main",
+    )
+    assert get_outputs_from_stderr(str(stderr))["diagnose-test-stalls"] == expected
 
 
 @pytest.mark.parametrize(
@@ -3660,7 +3667,7 @@ def test_expected_output_fork_push(
             ),
             {
                 "selected-providers-list-as-string": "amazon common.compat common.io common.sql "
-                "databricks dbt.cloud ftp google jdbc microsoft.azure microsoft.mssql mysql "
+                "databricks dbt.cloud ftp google huggingface jdbc microsoft.azure microsoft.mssql mysql "
                 "openlineage oracle postgres sftp snowflake standard trino",
                 "all-python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
                 "all-python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
@@ -3679,7 +3686,7 @@ def test_expected_output_fork_push(
                         {
                             "description": "amazon...standard",
                             "test_types": "Providers[amazon] Providers[common.compat,common.io,common.sql,"
-                            "databricks,dbt.cloud,ftp,jdbc,microsoft.azure,microsoft.mssql,mysql,openlineage,oracle,"
+                            "databricks,dbt.cloud,ftp,huggingface,jdbc,microsoft.azure,microsoft.mssql,mysql,openlineage,oracle,"
                             "postgres,sftp,snowflake,trino] Providers[google] Providers[standard]",
                         }
                     ]
@@ -4828,6 +4835,29 @@ def test_testable_providers_integrations_excludes_arm_disabled_on_arm():
         pytest.param("airflow-core/tests/integration/otel/test_otel.py", "otel", id="otel-integration-tests"),
         pytest.param("task-sdk/src/airflow/sdk/execution_time/task_runner.py", "otel", id="otel-task-runner"),
         pytest.param("airflow-core/src/airflow/executors/executor_loader.py", "redis", id="celery-source"),
+        pytest.param(
+            "airflow-core/tests/unit/api_fastapi/execution_api/test_dag_processor_client.py",
+            "redis",
+            id="dag-processor-isolation-fixtures",
+        ),
+        pytest.param(
+            "airflow-core/tests/integration/dag_processing/test_api_isolation.py",
+            "redis",
+            id="dag-processor-isolation-tests",
+        ),
+        pytest.param(
+            "airflow-core/src/airflow/dag_processing/manager.py", "redis", id="dag-processing-source"
+        ),
+        pytest.param(
+            "airflow-core/src/airflow/api_fastapi/execution_api/routes/jobs.py",
+            "redis",
+            id="dag-processor-job-routes",
+        ),
+        pytest.param(
+            "airflow-core/docs/security/dag-processor-api/docker-compose.yaml",
+            "redis",
+            id="dag-processor-isolation-compose-example",
+        ),
     ],
 )
 def test_testable_core_integrations_gated_by_source(changed_file, expected_integration):
@@ -4839,6 +4869,18 @@ def test_testable_core_integrations_gated_by_source(changed_file, expected_integ
         platform=CI_AMD_PLATFORM,
     )
     assert selective_checks.testable_core_integrations == [expected_integration]
+    assert selective_checks.ci_image_build
+
+
+def test_testable_core_integrations_empty_for_compose_example_on_component_branch():
+    selective_checks = SelectiveChecks(
+        files=("airflow-core/docs/security/dag-processor-api/docker-compose.yaml",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        github_context_dict={"base_ref": "chart/v1-2x-test"},
+        platform=CI_AMD_PLATFORM,
+    )
+    assert selective_checks.testable_core_integrations == []
 
 
 def test_testable_core_integrations_empty_when_unrelated_source():

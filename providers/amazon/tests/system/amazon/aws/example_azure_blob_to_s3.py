@@ -43,10 +43,10 @@ with DAG(
     test_context = sys_test_context_task()
     env_id = test_context["ENV_ID"]
 
-    s3_bucket = f"{env_id}-azure_blob-to-s3-bucket"
-    s3_key = f"{env_id}-azure_blob-to-s3-key"
+    s3_bucket = f"{env_id}-azure-blob-to-s3-bucket"
+    s3_key = f"{env_id}-azure-blob-to-s3-key"
     s3_key_url = f"s3://{s3_bucket}/{s3_key}"
-    azure_container_name = f"{env_id}-azure_blob-to-s3-container"
+    azure_container_name = f"{env_id}-azure-blob-to-s3-container"
 
     create_s3_bucket = S3CreateBucketOperator(task_id="create_s3_bucket", bucket_name=s3_bucket)
 

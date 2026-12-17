@@ -63,7 +63,7 @@ const ESM_REQUIRE_BANNER =
   'import{createRequire as __airflowCreateRequire}from"node:module";' +
   "const require=__airflowCreateRequire(import.meta.url);";
 
-const USAGE = `Usage: airflow-ts-pack <entry> [--outdir <dir> | --outfile <path>]
+const USAGE = `Usage: airflow-ts-pack <entry> [--outdir <dir> | --outfile <path>] [--print-manifest]
 
 Bundles <entry> into a minified ${BUNDLE_FILENAME} with esbuild and embeds the
 airflow metadata generated from the bundle's served Dags, plus each Dag-defining
@@ -72,6 +72,7 @@ source file verbatim so Airflow has readable text to display per Dag.
 Options:
   --outdir <dir>    Output directory, holding ${BUNDLE_FILENAME} (default: dist)
   --outfile <path>  Exact output path; its name must end in .min.mjs
+  --print-manifest  Also print the Dag and task ids the bundle serves, as JSON on stdout
 `;
 
 /** A bundle written without this suffix is invisible to NodeCoordinator. */
@@ -80,6 +81,7 @@ const REQUIRED_OUTFILE_SUFFIX = ".min.mjs";
 export interface PackArgs {
   entry: string;
   outfile: string;
+  printManifest?: boolean;
 }
 
 function usageError(message: string): Error {
@@ -90,9 +92,12 @@ export function parsePackArgs(argv: readonly string[]): PackArgs {
   let entry: string | null = null;
   let outdir: string | null = null;
   let outfile: string | null = null;
+  let printManifest = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
-    if (arg === "--outdir" || arg === "--outfile") {
+    if (arg === "--print-manifest") {
+      printManifest = true;
+    } else if (arg === "--outdir" || arg === "--outfile") {
       const value = argv[i + 1];
       if (!value) throw usageError(`${arg} requires a value`);
       if (arg === "--outdir") outdir = value;
@@ -119,6 +124,7 @@ export function parsePackArgs(argv: readonly string[]): PackArgs {
   return {
     entry,
     outfile: outfile ?? path.join(outdir ?? "dist", BUNDLE_FILENAME),
+    ...(printManifest && { printManifest }),
   };
 }
 
@@ -358,6 +364,7 @@ export async function runPack(argv: readonly string[]): Promise<void> {
   const { build } = await loadEsbuild();
   const cwd = process.cwd();
 
+  let manifest: BundleManifest;
   try {
     await build({
       entryPoints: [args.entry],
@@ -382,7 +389,7 @@ export async function runPack(argv: readonly string[]): Promise<void> {
       outfile: stagingPath,
     });
 
-    const manifest = readBundleManifest(stagingPath);
+    manifest = readBundleManifest(stagingPath);
     const dagEntries = Object.entries(manifest.task_handlers);
     if (dagEntries.length === 0) {
       throw new Error(
@@ -419,5 +426,12 @@ export async function runPack(argv: readonly string[]): Promise<void> {
     rmSync(stagingPath, { force: true });
   }
 
-  console.log(`Wrote ${bundlePath} (airflow metadata, source, and integrity embedded)`);
+  const written = `Wrote ${bundlePath} (airflow metadata, source, and integrity embedded)`;
+  if (args.printManifest) {
+    // Only the manifest goes to stdout, so the output can be read as JSON.
+    process.stderr.write(`${written}\n`);
+    process.stdout.write(`${JSON.stringify(manifest, null, 2)}\n`);
+  } else {
+    console.log(written);
+  }
 }

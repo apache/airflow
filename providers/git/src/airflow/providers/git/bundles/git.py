@@ -238,6 +238,7 @@ class GitDagBundle(BaseDagBundle):
                 raise RuntimeError("Error cloning repository") from e
             except InvalidGitRepositoryError as e:
                 raise RuntimeError(f"Invalid git repository at {self.repo_path}") from e
+            # A fresh clone is already on tracking_ref, so this only moves a reused repo_path.
             # If tracking_ref was just repointed to a SHA that predates this working clone's
             # last fetch, this checkout fails until the clone is fetched or storage is cleared;
             # tracked at https://github.com/apache/airflow/issues/71388
@@ -284,17 +285,7 @@ class GitDagBundle(BaseDagBundle):
                 self._log.info(
                     "Cloning repository", repo_path=self.repo_path, bare_repo_path=self.bare_repo_path
                 )
-                Repo.clone_from(
-                    url=self.bare_repo_path,
-                    to_path=self.repo_path,
-                    multi_options=["--sparse", "--no-checkout"] if self.sparse_dirs else None,
-                )
-                if self.sparse_dirs:
-                    self._log.info("Setting up sparse checkout")
-                    repo = Repo(self.repo_path)
-                    repo.git.sparse_checkout("init", "--cone")
-                    repo.git.sparse_checkout("set", *self.sparse_dirs)
-                    repo.git.checkout(self.tracking_ref)
+                self._clone_working_repo()
             else:
                 self._log.debug("repo exists", repo_path=self.repo_path)
             self.repo = Repo(self.repo_path)
@@ -313,6 +304,58 @@ class GitDagBundle(BaseDagBundle):
 
     def _uses_github_app_auth(self) -> bool:
         return self.hook is not None and self.hook.uses_github_app_auth
+
+    @property
+    def _staging_repo_path(self) -> Path:
+        """
+        Where a working clone is assembled before it is moved onto ``repo_path``.
+
+        One path serves the tracking repo and every version. A killed clone skips its own cleanup,
+        so the next clone of any version has to find what it left. Sharing the path is safe because
+        every clone runs under ``lock()``, which is taken per bundle name.
+        """
+        return self.base_dir / ".staging"
+
+    def _clone_working_repo(self) -> None:
+        """
+        Assemble the working clone in a staging directory and move it onto ``repo_path``.
+
+        ``Repo.clone_from`` writes into its target as it goes, so a process killed part way
+        through a clone leaves behind a directory that git can open but that cannot check out
+        the tracking ref, and nothing removes it. Cloning into a sibling directory and renaming
+        it means an interrupted clone never leaves a half-written ``repo_path``, so the next
+        initialization clones again rather than reusing a repository that can never recover.
+        The tracking ref is checked out here too, before the rename, because an interrupted
+        checkout leaves the same unrecoverable state as an interrupted clone.
+        """
+        staging_path = self._staging_repo_path
+        # Left behind by an attempt that did not survive long enough to clean up after itself.
+        if os.path.exists(staging_path):
+            self._log.info("Discarding staging directory from an earlier clone", path=staging_path)
+            shutil.rmtree(staging_path)
+        try:
+            Repo.clone_from(
+                url=self.bare_repo_path,
+                to_path=staging_path,
+                multi_options=["--sparse", "--no-checkout"] if self.sparse_dirs else ["--no-checkout"],
+            )
+            repo = Repo(staging_path)
+            try:
+                if self.sparse_dirs:
+                    self._log.info("Setting up sparse checkout")
+                    repo.git.sparse_checkout("init", "--cone")
+                    repo.git.sparse_checkout("set", *self.sparse_dirs)
+                repo.git.checkout(self.tracking_ref)
+            finally:
+                # The rename below moves this repository's working directory, so let go of
+                # the git processes it is holding open first.
+                repo.close()
+            # git clone used to create this for us when it wrote straight into repo_path.
+            self.repo_path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staging_path, self.repo_path)
+        finally:
+            if os.path.exists(staging_path):
+                shutil.rmtree(staging_path, ignore_errors=True)
 
     @retry(
         retry=retry_if_exception_type((InvalidGitRepositoryError, GitCommandError)),

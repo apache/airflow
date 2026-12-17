@@ -21,7 +21,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import Depends, Query
-from sqlalchemy import select as sql_select, union_all
+from sqlalchemy import and_, or_, select as sql_select, union_all
 
 from airflow.api_fastapi.common.db.common import SessionDep
 from airflow.api_fastapi.common.parameters.base import BaseParam
@@ -114,8 +114,14 @@ class _TriggerAssetIdFilter(BaseParam[int]):
         if self.value is None:
             return select
         return select.where(
-            Trigger.id.in_(
-                sql_select(AssetWatcherModel.trigger_id).where(AssetWatcherModel.asset_id == self.value)
+            or_(
+                Trigger.id.in_(
+                    sql_select(AssetWatcherModel.trigger_id).where(AssetWatcherModel.asset_id == self.value)
+                ),
+                and_(
+                    Trigger.finished_at.is_not(None),
+                    Trigger.used_by_ref["asset_id"].as_integer() == self.value,
+                ),
             )
         )
 
@@ -140,8 +146,16 @@ class _TriggerScheduledDagIdFilter(BaseParam[str]):
         if self.value is None:
             return select
         return select.where(
-            Trigger.id.in_(
-                sql_select(AssetWatcherModel.trigger_id).where(AssetWatcherModel.asset_id.in_(self.asset_ids))
+            or_(
+                Trigger.id.in_(
+                    sql_select(AssetWatcherModel.trigger_id).where(
+                        AssetWatcherModel.asset_id.in_(self.asset_ids)
+                    )
+                ),
+                and_(
+                    Trigger.finished_at.is_not(None),
+                    Trigger.used_by_ref["asset_id"].as_integer().in_(self.asset_ids),
+                ),
             )
         )
 
