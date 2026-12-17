@@ -164,7 +164,7 @@ def init_views(app: FastAPI) -> None:
     """Init views by registering the different routers."""
     from airflow.api_fastapi.core_api.routes.public import public_router
     from airflow.api_fastapi.core_api.routes.ui import ui_router
-    from airflow.api_fastapi.core_api.security import get_optional_user
+    from airflow.api_fastapi.core_api.security import page_requires_login
 
     app.include_router(ui_router)
     app.include_router(public_router)
@@ -226,8 +226,8 @@ def init_views(app: FastAPI) -> None:
         return JSONResponse(status_code=404, content={"error": "API route not found"})
 
     @app.get("/{rest_of_path:path}", response_class=HTMLResponse, include_in_schema=False)
-    def webapp(request: Request, rest_of_path: str, user=Depends(get_optional_user)):
-        if user is None and "text/html" in request.headers.get("accept", "").lower():
+    def webapp(request: Request, rest_of_path: str, requires_login: bool = Depends(page_requires_login)):
+        if requires_login and "text/html" in request.headers.get("accept", "").lower():
             next_url = request.url.path
             if request.url.query:
                 next_url += f"?{request.url.query}"

@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import posixpath
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
@@ -86,6 +87,8 @@ from airflow.models.team import Team, dag_bundle_team_association_table
 from airflow.models.trigger import Trigger, TriggerKind
 from airflow.models.xcom import XComModel
 from airflow.utils.session import create_session_async
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from sqlalchemy.sql import Select
@@ -202,6 +205,14 @@ async def get_user(
     return await resolve_user_from_token(get_token_cookie(request))
 
 
+def _is_unauthenticated(error: HTTPException) -> bool:
+    # The UI's own login redirect rule (ui/src/main.tsx): a missing or expired token is a 401, and
+    # an invalid one is a 403 with this detail. Any other 403 is a signed-in user without access.
+    return error.status_code == status.HTTP_401_UNAUTHORIZED or (
+        error.status_code == status.HTTP_403_FORBIDDEN and error.detail == "Invalid JWT token"
+    )
+
+
 async def get_optional_user(
     request: Request,
     bearer_credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
@@ -210,11 +221,22 @@ async def get_optional_user(
     try:
         return await get_user(request, _oauth_token=None, bearer_credentials=bearer_credentials)
     except HTTPException as error:
-        # Missing or expired credentials raise 401, while an invalid JWT raises 403; both
-        # are unauthenticated here so invalid cookies are redirected and cleared.
-        if error.status_code not in {status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN}:
+        if not _is_unauthenticated(error):
             raise
         return None
+
+
+async def page_requires_login(
+    request: Request,
+    bearer_credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> bool:
+    """Whether a UI page load should be sent to login; any other failure serves the UI, as before."""
+    try:
+        return await get_optional_user(request, bearer_credentials) is None
+    except Exception:
+        # The UI's own API calls report the real error; a page load is no stricter than they are.
+        log.warning("Could not resolve the user of a UI page load, serving the UI", exc_info=True)
+        return False
 
 
 def collect_request_tokens(

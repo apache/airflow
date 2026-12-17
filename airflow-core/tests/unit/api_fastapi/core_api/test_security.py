@@ -55,6 +55,7 @@ from airflow.api_fastapi.core_api.security import (
     get_optional_user,
     get_user,
     is_safe_url,
+    page_requires_login,
     permitted_asset_filter_factory,
     requires_access_asset,
     requires_access_backfill,
@@ -317,10 +318,15 @@ class TestFastApiSecurity:
         assert await get_optional_user(request, None) == user
         mock_get_user.assert_awaited_once_with(request, _oauth_token=None, bearer_credentials=None)
 
-    @pytest.mark.parametrize("status_code", [401, 403])
+    @pytest.mark.parametrize(
+        ("status_code", "detail"),
+        [(401, "Not authenticated"), (401, "Token Expired"), (403, "Invalid JWT token")],
+    )
     @patch("airflow.api_fastapi.core_api.security.get_user", autospec=True)
-    async def test_get_optional_user_returns_none_for_authentication_errors(self, mock_get_user, status_code):
-        mock_get_user.side_effect = HTTPException(status_code=status_code)
+    async def test_get_optional_user_returns_none_for_authentication_errors(
+        self, mock_get_user, status_code, detail
+    ):
+        mock_get_user.side_effect = HTTPException(status_code=status_code, detail=detail)
 
         assert await get_optional_user(Mock(spec=Request), None) is None
 
@@ -332,6 +338,37 @@ class TestFastApiSecurity:
             await get_optional_user(Mock(spec=Request), None)
 
         assert error.value.status_code == 500
+
+    @patch("airflow.api_fastapi.core_api.security.get_user", autospec=True)
+    async def test_get_optional_user_propagates_forbidden_for_signed_in_user(self, mock_get_user):
+        mock_get_user.side_effect = HTTPException(status_code=403, detail="Forbidden")
+
+        with pytest.raises(HTTPException) as error:
+            await get_optional_user(Mock(spec=Request), None)
+
+        assert error.value.detail == "Forbidden"
+
+    @pytest.mark.parametrize(
+        ("user", "expected"),
+        [(None, True), (SimpleAuthManagerUser(username="username", role="admin"), False)],
+    )
+    @patch("airflow.api_fastapi.core_api.security.get_optional_user", autospec=True)
+    async def test_page_requires_login_when_no_user(self, mock_get_optional_user, user, expected):
+        mock_get_optional_user.return_value = user
+
+        assert await page_requires_login(Mock(spec=Request), None) is expected
+
+    @pytest.mark.parametrize(
+        "error",
+        [RuntimeError("auth backend unavailable"), HTTPException(status_code=403, detail="Forbidden")],
+    )
+    @patch("airflow.api_fastapi.core_api.security.get_optional_user", autospec=True)
+    async def test_page_requires_login_is_false_when_user_cannot_be_resolved(
+        self, mock_get_optional_user, error
+    ):
+        mock_get_optional_user.side_effect = error
+
+        assert await page_requires_login(Mock(spec=Request), None) is False
 
     @pytest.mark.db_test
     @pytest.mark.parametrize(
