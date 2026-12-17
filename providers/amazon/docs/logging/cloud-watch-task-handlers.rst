@@ -45,3 +45,12 @@ quota of ``DescribeLogStreams`` requests per second, shared with every other cal
 call is throttled, the log shows a notice and only the task's own stream. A running task that hasn't deferred
 is read without the call. Other tasks list their streams when their state or triggerer changes, and at most
 once a minute otherwise, rather than on every refresh.
+
+By default, each CloudWatch log handler checks that the log group exists, with a ``DescribeLogGroups`` call, and
+creates it if it doesn't. If the log group is managed elsewhere, for example by infrastructure as code, turn this off
+with the ``[aws] cloudwatch_task_handler_create_log_group`` option, so the handlers skip both calls:
+
+.. code-block:: ini
+
+    [aws]
+    cloudwatch_task_handler_create_log_group = False
