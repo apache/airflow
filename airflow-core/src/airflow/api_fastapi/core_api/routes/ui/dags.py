@@ -250,7 +250,7 @@ def get_dags(
             # instead of walking idx_dag_run_run_after across other Dags' newer runs.
             .where(DagRun.dag_id.between(dag.dag_id, dag.dag_id))
             .order_by(DagRun.dag_id.desc(), DagRun.run_after.desc(), DagRun.id.desc())
-            .limit(dag_runs_limit)
+            .limit(max(dag_runs_limit, 0))
             .subquery()
             for dag in dags
         ]

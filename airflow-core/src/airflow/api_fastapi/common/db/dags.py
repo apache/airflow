@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import aliased, joinedload, selectinload
 
 from airflow.api_fastapi.common.db.common import (
@@ -87,7 +87,7 @@ def generate_dag_with_latest_run_query(
     }
 
     if has_max_run_filter or (requested_order_by_set & dag_run_order_by_set):
-        query = query.outerjoin(DagRun, DagRun.id == latest_run_id)
+        query = query.outerjoin(DagRun, and_(DagRun.dag_id == DagModel.dag_id, DagRun.id == latest_run_id))
 
     if has_max_run_filter:
         query = apply_filters_to_select(

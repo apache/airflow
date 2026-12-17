@@ -223,6 +223,17 @@ class TestGetDagRuns(TestPublicDagEndpoint):
         assert run_afters == sorted(run_afters, reverse=True)
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    @pytest.mark.parametrize("dag_runs_limit", [0, -1])
+    def test_recent_dag_runs_non_positive_limit_returns_no_runs(self, test_client, dag_runs_limit):
+        response = test_client.get(
+            "/dags",
+            params={"dag_ids": [DAG1_ID], "dag_runs_limit": dag_runs_limit},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["dags"][0]["latest_dag_runs"] == []
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_recent_dag_runs_tie_breaks_on_id_desc(self, test_client, session):
         """Two runs tied on run_after: the later-inserted one (higher id) wins, deterministically."""
         tie_run_after = pendulum.datetime(2030, 6, 1, tz="UTC")

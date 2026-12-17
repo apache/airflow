@@ -17,7 +17,7 @@
 # under the License.
 
 """
-Add index on dag_run (dag_id, id).
+Replace dag_run dag_id index with (dag_id, id).
 
 Revision ID: 9c4f2a7b1e6d
 Revises: 000829a451e8
@@ -38,12 +38,14 @@ airflow_version = "3.5.0"
 
 
 def upgrade():
-    """Add index on dag_run (dag_id, id)."""
+    """Replace dag_run dag_id index with (dag_id, id)."""
     with op.batch_alter_table("dag_run", schema=None) as batch_op:
         batch_op.create_index("idx_dag_run_dag_id_id", ["dag_id", "id"], unique=False)
+        batch_op.drop_index("idx_dag_run_dag_id")
 
 
 def downgrade():
-    """Remove index on dag_run (dag_id, id)."""
+    """Replace dag_run (dag_id, id) index with dag_id index."""
     with op.batch_alter_table("dag_run", schema=None) as batch_op:
+        batch_op.create_index("idx_dag_run_dag_id", ["dag_id"], unique=False)
         batch_op.drop_index("idx_dag_run_dag_id_id")
