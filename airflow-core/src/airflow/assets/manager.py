@@ -150,6 +150,7 @@ class AssetManager(LoggingMixin):
         session: Session,
         allow_consumer_teams: list[str] | None = None,
         allow_global_consumers: bool = True,
+        source_asset_watcher: AssetWatcherModel | None = None,
     ) -> set[DagModel]:
         """
         Filter consuming DAGs based on team membership when multi_team is enabled.
@@ -189,9 +190,25 @@ class AssetManager(LoggingMixin):
 
         has_consumer_team_filter = allow_consumer_teams is not None or not allow_global_consumers
 
+        source_watcher_owner: str | None = None
+        watcher_owners: set[str | None] = set()
+        if source_asset_watcher is not None:
+            source_watcher_owner = (
+                source_asset_watcher.trigger.team_name if source_asset_watcher.trigger is not None else None
+            )
+            watcher_owners = {w.trigger.team_name for w in asset_model.watchers if w.trigger is not None}
+
         filtered = set()
         for dag in dags_to_queue:
             consumer_team = dag_id_to_team.get(dag.dag_id)
+
+            if (
+                source_asset_watcher is not None
+                and consumer_team != source_watcher_owner
+                and consumer_team in watcher_owners
+            ):
+                # Consumer's owner (team or teamless) has its own watcher copy on this asset.
+                continue
 
             # --- Producer-team filtering (consumer-side control) ---
             producer_pass = False
@@ -448,6 +465,7 @@ class AssetManager(LoggingMixin):
                 session=session,
                 allow_consumer_teams=resolved_consumer_teams,
                 allow_global_consumers=resolved_global_consumers,
+                source_asset_watcher=source_asset_watcher,
             )
 
         log.debug("asset event added", asset_event=asset_event, dags_to_queue=dags_to_queue)
