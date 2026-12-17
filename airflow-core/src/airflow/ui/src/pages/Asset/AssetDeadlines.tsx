@@ -60,40 +60,24 @@ const formatSeconds = (totalSeconds: number): string => {
   return parts.length > 0 ? parts.join(" ") : "0s";
 };
 
-const formatInterval = (interval: Record<string, unknown>, translate: TFunction): string => {
-  if (typeof interval.__data__ === "number") {
-    return formatSeconds(interval.__data__);
+const formatAlertRule = (alert: AssetDeadlineAlertResponse, translate: TFunction): string | null => {
+  if (hasText(alert.cron)) {
+    return translate("assets:deadlines.cronLabel", { cron: alert.cron });
   }
 
-  if (
-    typeof interval.__classname__ === "string" &&
-    interval.__classname__.includes("VariableInterval") &&
-    typeof interval.__data__ === "object" &&
-    interval.__data__ !== null &&
-    "key" in interval.__data__ &&
-    typeof interval.__data__.key === "string" &&
-    hasText(interval.__data__.key)
-  ) {
-    return translate("assets:deadlines.variableInterval", { key: interval.__data__.key });
+  if (hasText(alert.interval_variable_key)) {
+    return translate("assets:deadlines.intervalLabel", {
+      interval: translate("assets:deadlines.variableInterval", { key: alert.interval_variable_key }),
+    });
   }
 
-  const parts: Array<string> = [];
-  const units: Array<[string, string]> = [
-    ["days", "d"],
-    ["hours", "h"],
-    ["minutes", "m"],
-    ["seconds", "s"],
-  ];
-
-  for (const [key, suffix] of units) {
-    const val = interval[key];
-
-    if (typeof val === "number" && val !== 0) {
-      parts.push(`${val}${suffix}`);
-    }
+  if (typeof alert.interval === "number" && Number.isFinite(alert.interval)) {
+    return translate("assets:deadlines.intervalLabel", {
+      interval: formatSeconds(alert.interval),
+    });
   }
 
-  return parts.length > 0 ? parts.join(" ") : JSON.stringify(interval);
+  return null;
 };
 
 const compareDeadlineTimeDesc = (
@@ -216,13 +200,7 @@ export const AssetDeadlines = () => {
                 <AlertRoleBadge isProducer={alert.is_producer} />
               </Flex>
               <Text color="fg.muted" fontSize="xs">
-                {hasText(alert.cron)
-                  ? translate("assets:deadlines.cronLabel", { cron: alert.cron })
-                  : alert.interval !== null && alert.interval !== undefined
-                    ? translate("assets:deadlines.intervalLabel", {
-                        interval: formatInterval(alert.interval, translate),
-                      })
-                    : null}
+                {formatAlertRule(alert, translate)}
               </Text>
             </Box>
           ))}
