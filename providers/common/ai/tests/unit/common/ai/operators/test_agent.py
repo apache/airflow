@@ -79,6 +79,9 @@ from pydantic_ai.toolsets.combined import CombinedToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
+from pydantic_evals.evaluators import Evaluator, IsInstance
+from pydantic_evals.online import OnlineEvalConfig, wait_for_evaluations
+from pydantic_evals.online_capability import OnlineEvaluation
 from typing_extensions import TypeAliasType
 
 from airflow.providers.common.ai.durable import AirflowDurability
@@ -106,6 +109,7 @@ from airflow.providers.common.ai.toolsets.mcp import MCPToolset
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
 from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY
+from airflow.providers.common.ai.utils.online_evaluation import WaitForOnlineEvaluations
 from airflow.providers.common.ai.utils.prompt_cache import PromptCaching
 from airflow.providers.common.ai.utils.toolset_base import MaskingToolset
 from airflow.providers.common.ai.utils.toolsets import find_toolset
@@ -5156,3 +5160,92 @@ class TestAgentOperatorMasksToolOutput:
         op._build_agent()
 
         assert hook.create_agent.call_args.kwargs["toolsets"] == [sql]
+
+
+async def _collect_results_into(results: list[tuple[str, Any]], evaluation_results, failures, ctx) -> None:
+    results.extend((result.name, result.value) for result in evaluation_results)
+
+
+def _online_evaluation(results: list[tuple[str, Any]], *evaluators, **kwargs) -> OnlineEvaluation:
+    config = OnlineEvalConfig(
+        default_sink=functools.partial(_collect_results_into, results),
+        default_sample_rate=1.0,
+        emit_otel_events=False,
+    )
+    return OnlineEvaluation(
+        evaluators=list(evaluators or [IsInstance(type_name="str")]), config=config, **kwargs
+    )
+
+
+@dataclasses.dataclass
+class _WaitsForRelease(Evaluator):
+    release: asyncio.Event = dataclasses.field(default_factory=asyncio.Event)
+
+    async def evaluate(self, ctx) -> bool:
+        await self.release.wait()
+        return True
+
+
+class TestAgentOperatorOnlineEvaluation:
+    def test_results_reach_the_sink_before_the_task_ends(self):
+        results: list[tuple[str, Any]] = []
+        op = _agent_op(_answer, capabilities=[_online_evaluation(results)])
+
+        assert op.execute(context=_make_context()) == "done"
+
+        assert results == [("IsInstance", True)]
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS, reason="durable execution is on by default only from Airflow 3.3"
+    )
+    def test_durable_execution_stays_on(self, task_state_store_accessor):
+        results: list[tuple[str, Any]] = []
+        op = _agent_op(_answer, retries=2, capabilities=[_online_evaluation(results)])
+
+        assert op.execute(context=_durable_context(task_state_store_accessor)) == "done"
+
+        assert op._is_durable_run is True
+        assert results == [("IsInstance", True)]
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS, reason="durable execution is on by default only from Airflow 3.3"
+    )
+    @pytest.mark.parametrize(
+        ("given", "expected"),
+        [
+            ([None], ["online_evaluation_0"]),
+            ([None, "mine", None], ["online_evaluation_0", "mine", "online_evaluation_1"]),
+        ],
+    )
+    def test_each_online_evaluation_has_an_id_under_durable_execution(
+        self, task_state_store_accessor, given, expected
+    ):
+        capabilities = [
+            _online_evaluation([], **({} if capability_id is None else {"id": capability_id}))
+            for capability_id in given
+        ]
+        op = _agent_op(_answer, retries=2, capabilities=capabilities)
+
+        op.execute(context=_durable_context(task_state_store_accessor))
+
+        built = op.llm_hook.create_agent.call_args.kwargs["capabilities"]
+        assert [c.id for c in built if isinstance(c, OnlineEvaluation)] == expected
+        assert [c.id for c in capabilities] == given
+
+    def test_evaluations_that_outlast_the_wait_are_logged_and_the_task_succeeds(self, caplog):
+        results: list[tuple[str, Any]] = []
+        evaluator = _WaitsForRelease()
+        waiter = WaitForOnlineEvaluations(timeout=0.01)
+        op = _agent_op(_answer, capabilities=[_online_evaluation(results, evaluator), waiter])
+
+        with caplog.at_level(logging.WARNING):
+            assert op.execute(context=_make_context()) == "done"
+
+        built = op.llm_hook.create_agent.call_args.kwargs["capabilities"]
+        assert [c for c in built if isinstance(c, WaitForOnlineEvaluations)] == [waiter]
+        assert "Online evaluations did not finish within 0.01s and were left unfinished" in caplog.messages
+        assert results == []
+        # The evaluation is still pending on run_sync's loop; finish it so no later test waits on it.
+        evaluator.release.set()
+        asyncio.get_event_loop().run_until_complete(wait_for_evaluations())
+        assert results == [("_WaitsForRelease", True)]

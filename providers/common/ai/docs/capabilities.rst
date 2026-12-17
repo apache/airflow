@@ -94,6 +94,46 @@ covered. See :doc:`toolsets/logging` for configuration details and the complete
 limitations. Put a toolset in the capability list when you need to order it
 against another capability, such as a guardrail.
 
+Online evaluation
+-----------------
+
+pydantic-evals' ``OnlineEvaluation`` scores each agent run with evaluators, such as a format
+check or an LLM judge, and sends the results to a sink and as OpenTelemetry events. Install
+``pydantic-evals`` in the worker environment and pass it in ``capabilities=``:
+
+.. code-block:: python
+
+    from pydantic_evals.evaluators import IsInstance, LLMJudge
+    from pydantic_evals.online import OnlineEvalConfig
+    from pydantic_evals.online_capability import OnlineEvaluation
+
+    AgentOperator(
+        task_id="summarize",
+        prompt="Summarize yesterday's incidents.",
+        llm_conn_id="pydanticai_default",
+        capabilities=[
+            OnlineEvaluation(
+                evaluators=[IsInstance(type_name="str"), LLMJudge(rubric="Names every incident")],
+                config=OnlineEvalConfig(default_sink=send_to_metrics_store),
+            )
+        ],
+    )
+
+The evaluators run after the agent's run, in the background. ``AgentOperator`` waits up to 30
+seconds for them before the task finishes; evaluations still running then are left unfinished
+and the task log says so. For a longer wait, pass your own
+:class:`~airflow.providers.common.ai.utils.online_evaluation.WaitForOnlineEvaluations`:
+
+.. code-block:: python
+
+    from airflow.providers.common.ai.utils.online_evaluation import WaitForOnlineEvaluations
+
+    capabilities = [OnlineEvaluation(evaluators=[...]), WaitForOnlineEvaluations(timeout=120)]
+
+Under durable execution, an ``OnlineEvaluation`` without an ``id`` gets one, numbered in the
+order the evaluations are listed, so durable execution stays on. An ``OnlineEvaluation`` inside a
+``CombinedCapability`` gets no ``id``: set one yourself.
+
 With durable execution
 ----------------------
 
@@ -118,6 +158,8 @@ again. Whether a capability's work is replayed depends on where it runs:
         names the toolset when the agent is built, and the default leaves durable execution
         off for the task and logs why. An ``id`` on a ``Toolset`` capability does not reach the toolset inside it, so
         set it on that toolset.
+    * - pydantic-evals ``OnlineEvaluation``
+      - Not recorded in the journal: each attempt that finishes the run runs the evaluators.
     * - pydantic-ai-harness ``CodeMode``
       - Each ``run_code`` snippet runs again, and the tool calls it makes are replayed; see
         :ref:`durable-code-mode`.
