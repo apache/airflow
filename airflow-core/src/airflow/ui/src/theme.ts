@@ -484,12 +484,14 @@ export const createTheme = (userTheme?: Theme) => {
 
   const userConfig = userTheme
     ? defineConfig({
-        ...(userTheme.tokens !== undefined && {
-          theme: { tokens: userTheme.tokens as Record<string, unknown> },
-        }),
-        ...(userTheme.globalCss !== undefined && {
-          globalCss: userTheme.globalCss as Record<string, SystemStyleObject>,
-        }),
+        ...(userTheme.tokens !== undefined &&
+          userTheme.tokens !== null && {
+            theme: { tokens: userTheme.tokens },
+          }),
+        ...(userTheme.globalCss !== undefined &&
+          userTheme.globalCss !== null && {
+            globalCss: userTheme.globalCss as Record<string, SystemStyleObject>,
+          }),
       })
     : undefined;
 
