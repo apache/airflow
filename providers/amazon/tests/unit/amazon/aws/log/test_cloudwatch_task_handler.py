@@ -37,7 +37,7 @@ from moto import mock_aws
 from pydantic import TypeAdapter
 from watchtower import CloudWatchLogHandler
 
-from airflow.jobs.job import Job
+from airflow.jobs.job import Job, JobState
 from airflow.models import DAG, DagRun, TaskInstance
 from airflow.providers.amazon.aws.hooks.logs import AwsLogsHook
 from airflow.providers.amazon.aws.log.cloudwatch_task_handler import (
@@ -393,7 +393,7 @@ class TestCloudRemoteLogIO:
                 f"Reading remote log from Cloudwatch log_group: log_group_name log_stream: {stream_name}"
             ]
             assert logs == [
-                '{"foo": "bar", "event": "Hi", "level": "info", "timestamp": "2025-03-27T21:58:01.002000+00:00"}\n'
+                '{"foo": "bar", "event": "Hi", "timestamp": "2025-03-27T21:58:01.002345Z", "level": "info"}\n'
             ]
 
     @time_machine.travel(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345), tick=False)
@@ -421,8 +421,101 @@ class TestCloudRemoteLogIO:
             stream_name = self.task_log_path.replace(":", "_")
             _, logs = self.subject.read(stream_name, self.ti)
             assert logs == [
-                '{"foo": "bar", "event": "Hi", "level": "info", "timestamp": "2025-03-27T21:58:01.002000+00:00"}\n'
+                '{"foo": "bar", "event": "Hi", "timestamp": "2025-03-27T21:58:01.002345Z", "level": "info"}\n'
             ]
+
+    @time_machine.travel(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345), tick=False)
+    def test_interleave_logs_dedupes_local_and_cloudwatch_lines(self, tmp_path):
+        import structlog
+
+        from airflow.utils.log.file_task_handler import _interleave_logs
+
+        rel = "dag_id=d/run_id=r/task_id=t/attempt=1.log"
+        local_file = tmp_path / rel
+        local_file.parent.mkdir(parents=True)
+        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName="tasks")
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=tmp_path,
+            log_group_arn=TASKS_ARN,
+            delete_local_copy=False,
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            with local_file.open("w+") as fh:
+                logger = structlog.wrap_logger(
+                    structlog.PrintLogger(file=fh),
+                    processors=[
+                        structlog.processors.add_log_level,
+                        structlog.processors.TimeStamper(fmt="iso", utc=True),
+                        subject.processors[0],
+                        structlog.processors.JSONRenderer(),
+                    ],
+                )
+                logger.info("before defer")
+            subject.close()
+            subject.handler.close()
+
+            local_lines = local_file.read_text().splitlines()
+            _, cw_streams = subject.stream(rel, None)
+            merged = list(_interleave_logs(iter(local_lines), cw_streams[0]))
+
+        assert len(merged) == 1
+        assert merged[0].event == "before defer"
+
+    @pytest.mark.parametrize(
+        ("raw_message", "expected_timestamp"),
+        [
+            pytest.param(
+                json.dumps({"event": "stored-ts", "timestamp": "2025-03-27T21:58:01.002345Z"}),
+                "2025-03-27T21:58:01.002345Z",
+                id="preserves-stored-timestamp",
+            ),
+            pytest.param(
+                json.dumps({"event": "legacy-no-ts"}),
+                "2025-03-27T21:58:01.002000+00:00",
+                id="falls-back-when-missing",
+            ),
+            pytest.param(
+                "plain text line",
+                "2025-03-27T21:58:01.002000+00:00",
+                id="falls-back-for-non-json",
+            ),
+        ],
+    )
+    def test_parse_log_event_preserves_stored_timestamp(self, raw_message, expected_timestamp):
+        ts_ms = datetime_to_epoch_utc_ms(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345))
+        parsed = json.loads(
+            _subject()._parse_log_event_as_dumped_json({"timestamp": ts_ms, "message": raw_message})
+        )
+        assert parsed["timestamp"] == expected_timestamp
+
+    @time_machine.travel(timezone.datetime(2025, 3, 27, 22, 0, 0), tick=False)
+    def test_datetime_timestamp_sets_cloudwatch_event_time(self, tmp_path):
+        import structlog
+
+        rel = "dag_id=d/run_id=r/task_id=t/attempt=1.log"
+        local_file = tmp_path / rel
+        local_file.parent.mkdir(parents=True)
+        event_dt = timezone.datetime(2025, 3, 27, 21, 58, 1, 2345)
+        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName="tasks")
+        subject = CloudWatchRemoteLogIO(
+            base_log_folder=tmp_path,
+            log_group_arn=TASKS_ARN,
+            delete_local_copy=False,
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            with local_file.open("w+") as fh:
+                proc(structlog.PrintLogger(file=fh), "info", {"event": "from task", "timestamp": event_dt})
+            subject.close()
+            subject.handler.close()
+
+        events = boto3.client("logs", region_name="us-west-2").get_log_events(
+            logGroupName="tasks", logStreamName=rel
+        )["events"]
+        assert len(events) == 1
+        assert events[0]["timestamp"] == datetime_to_epoch_utc_ms(event_dt)
 
     def test_handler_not_rebuilt_after_close(self):
         # Once the IO has been closed, a closed handler must NOT be rebuilt: a record arriving
@@ -537,7 +630,7 @@ class TestCloudRemoteLogIO:
                 instance=True,
                 state=state,
                 next_method=next_method,
-                triggerer_job=mock.Mock(spec=Job, id=4),
+                triggerer_job=mock.Mock(spec=Job, id=4, is_alive=lambda: True),
                 end_date=None,
             )
         )
@@ -567,14 +660,14 @@ class TestCloudRemoteLogIO:
         assert _events(logs) == ["w"]
 
     @staticmethod
-    def _deferred_ti(state=State.DEFERRED, job_id=4):
+    def _deferred_ti(state=State.DEFERRED, job_id=4, triggerer_job=None):
         return mock.create_autospec(
             TaskInstance,
             instance=True,
             state=state,
             next_method="resume",
             try_number=1,
-            triggerer_job=mock.Mock(spec=Job, id=job_id),
+            triggerer_job=triggerer_job or mock.Mock(spec=Job, id=job_id, is_alive=lambda: True),
             end_date=None,
         )
 
@@ -599,6 +692,30 @@ class TestCloudRemoteLogIO:
 
         assert mock_list.call_count == 1
         assert _events(logs) == [names[0], names[1], "new"]
+
+    @pytest.mark.parametrize(
+        "job_state",
+        [
+            pytest.param(JobState.SUCCESS, id="graceful-stop"),
+            pytest.param(JobState.RUNNING, id="stale-heartbeat"),
+        ],
+    )
+    def test_stream_reads_the_triggerer_stream_when_its_job_is_not_alive(self, job_state):
+        names = self._put_trigger_streams()
+        subject = _subject()
+        job = Job(
+            id=4,
+            job_type="TriggererJob",
+            state=job_state,
+            latest_heartbeat=pendulum.datetime(2020, 1, 1, tz="UTC"),
+        )
+        ti = self._deferred_ti(triggerer_job=job)
+
+        assert not job.is_alive()
+
+        _, logs = subject.stream("dag_id=a/attempt=1.log", ti)
+
+        assert _events(logs) == names
 
     @pytest.mark.parametrize(
         "second_ti",

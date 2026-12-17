@@ -1003,6 +1003,45 @@ class TestSnowflakeSqlApiOperatorDurable:
 
         assert operator.get_job_status(["uuid1"], context={}) == "not_found"
 
+    @pytest.mark.parametrize(
+        "external_id",
+        [
+            ["uuid1#' OR '1'='1"],
+            ["uuid1", "uuid2'; SELECT '"],
+            ["../users?"],
+            ["uuid1/cancel"],
+            ["uuid1\n"],
+            [""],
+            [None],
+            [["uuid1"]],
+            "uuid1",
+            {"uuid1": "uuid2"},
+            123,
+            None,
+        ],
+    )
+    def test_get_job_status_rejects_malformed_stored_value(self, mock_get_sql_api_query_status, external_id):
+        operator = self._make_operator()
+
+        with pytest.raises(ValueError, match="is not a list of Snowflake statement handles"):
+            operator.get_job_status(external_id, context={})
+        mock_get_sql_api_query_status.assert_not_called()
+
+    def test_execute_fails_without_resubmitting_on_malformed_stored_value(
+        self, mock_execute_query, mock_get_sql_api_query_status, mock_check_query_output
+    ):
+        operator = self._make_operator()
+        task_store = MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = ["uuid1/../other"]
+
+        with pytest.raises(ValueError, match="is not a list of Snowflake statement handles"):
+            operator.execute(self._context(task_store))
+
+        mock_execute_query.assert_not_called()
+        mock_get_sql_api_query_status.assert_not_called()
+        mock_check_query_output.assert_not_called()
+        assert operator._hook.query_ids == []
+
     def test_get_job_status_reraises_non_404_http_error(self, mock_get_sql_api_query_status):
         operator = self._make_operator()
         response = MagicMock()

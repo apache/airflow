@@ -544,7 +544,7 @@ class DAG:
     on_success_callback: None | DagStateChangeCallback | list[DagStateChangeCallback] = None
     on_failure_callback: None | DagStateChangeCallback | list[DagStateChangeCallback] = None
     doc_md: str | None = attrs.field(default=None, converter=_convert_doc_md)
-    params: ParamsDict = attrs.field(
+    params: ParamsDict | dict[str, Any] = attrs.field(
         # mypy doesn't really like passing the Converter object
         default=None,
         converter=attrs.Converter(_convert_params, takes_self=True),  # type: ignore[misc, call-overload]
