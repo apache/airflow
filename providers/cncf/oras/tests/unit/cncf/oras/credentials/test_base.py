@@ -88,17 +88,19 @@ def test_rejects_invalid_credentials(kwargs: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize(
-    ("registry", "repository"),
+    "kwargs",
     [
-        ("", "registry.test/example/dags"),
-        (None, "registry.test/example/dags"),
-        ("registry.test", ""),
-        ("registry.test", None),
+        {"registry": "", "repository": "registry.test/example/dags"},
+        {"registry": None, "repository": "registry.test/example/dags"},
+        {"registry": "registry.test", "repository": ""},
+        {"registry": "registry.test", "repository": None},
+        {"registry": "registry.test", "repository": "registry.test/example/dags", "ca_file": ""},
+        {"registry": "registry.test", "repository": "registry.test/example/dags", "ca_file": 1},
     ],
 )
-def test_rejects_invalid_request(registry: Any, repository: Any) -> None:
+def test_rejects_invalid_request(kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="registry credential request"):
-        RegistryCredentialRequest(registry=registry, repository=repository)
+        RegistryCredentialRequest(**kwargs)
 
 
 def test_build_returns_none_or_instance_unchanged() -> None:

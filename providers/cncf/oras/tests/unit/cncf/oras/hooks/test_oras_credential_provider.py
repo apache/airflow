@@ -88,10 +88,22 @@ def test_fresh_identity_token_is_requested_for_every_command_without_connection_
 
 def test_basic_auth_credentials_use_password_stdin(captured_runs: list[dict[str, Any]]) -> None:
     provider = SequenceProvider(RegistryCredentials(username="robot", password="robot-secret"))
-    hook = OrasHook(repository=REPOSITORY, oras_conn_id=None, credential_provider=provider)
+    hook = OrasHook(
+        repository=REPOSITORY,
+        oras_conn_id=None,
+        ca_file="/etc/airflow/registry-ca.pem",
+        credential_provider=provider,
+    )
 
     hook.resolve("latest")
 
+    assert provider.requests == [
+        RegistryCredentialRequest(
+            registry="registry.test",
+            repository=REPOSITORY,
+            ca_file="/etc/airflow/registry-ca.pem",
+        )
+    ]
     command = captured_runs[0]["command"]
     assert command[command.index("--username") + 1] == "robot"
     assert "--password-stdin" in command

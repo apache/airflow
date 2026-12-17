@@ -31,20 +31,24 @@ from airflow.providers.common.compat.module_loading import import_string
 @dataclass(frozen=True, kw_only=True)
 class RegistryCredentialRequest:
     """
-    Target registry and repository for a credential lookup.
+    Target registry, repository, and TLS CA bundle for a credential lookup.
 
     :param registry: Normalized registry authority, such as ``example.azurecr.io``.
     :param repository: Tagless OCI repository including its registry authority.
+    :param ca_file: Optional path to a custom certificate authority bundle configured on the hook.
     """
 
     registry: str
     repository: str
+    ca_file: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.registry, str) or not self.registry:
             raise ValueError("registry credential request registry must be a non-empty string")
         if not isinstance(self.repository, str) or not self.repository:
             raise ValueError("registry credential request repository must be a non-empty string")
+        if self.ca_file is not None and (not isinstance(self.ca_file, str) or not self.ca_file):
+            raise ValueError("registry credential request ca_file must be a non-empty string")
 
 
 @dataclass(frozen=True, kw_only=True)

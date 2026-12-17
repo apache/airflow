@@ -237,7 +237,11 @@ class OrasHook(BaseHook):
         if self.credential_provider is None:
             return self.username, self.password
         credentials = self.credential_provider.get_credentials(
-            RegistryCredentialRequest(registry=self.registry, repository=self.repository)
+            RegistryCredentialRequest(
+                registry=self.registry,
+                repository=self.repository,
+                ca_file=self.ca_file,
+            )
         )
         if not isinstance(credentials, RegistryCredentials):
             raise TypeError("credential_provider must return RegistryCredentials")
