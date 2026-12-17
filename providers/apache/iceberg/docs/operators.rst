@@ -57,23 +57,41 @@ Write modes
     row falls outside it.
 
 ``dynamic_partition_overwrite``
-    Replaces every partition that the new rows touch.
+    Replaces every partition that the new rows touch. This needs a partitioned table whose partition
+    fields all use the identity transform: pyiceberg refuses a table without partitions, and a table
+    partitioned by a transform such as ``day(ts)`` or ``bucket(16, id)``. Use ``overwrite`` with a filter
+    on such tables.
 
 ``upsert``
     Updates rows that match on ``upsert_keys`` (by default the table's identifier fields) and inserts the
-    rest. Matched rows are replaced as a whole, so the source, together with ``extra_columns``, must have
-    every column of the table. A missing column fails the task instead of setting that column to null on
-    every matched row.
+    rest. Matched rows are replaced as a whole, so every source file, together with ``extra_columns``,
+    must have every top-level column of the table. A file missing a column fails the task instead of
+    setting that column to null on every matched row. In JSON a key missing from a single row cannot be
+    told apart from a null, so it sets that column to null on the matched row.
 
 Schema handling
 """""""""""""""
 
 ``extra_columns`` adds constant columns to every row, such as ``{"_batch_id": "{{ run_id }}"}``.
 With ``cast_to_table_schema=True`` (the default) the operator then keeps only the table's columns, fills
-missing optional columns with nulls and casts every column to the table's type. Source columns that are not
-in the table are dropped and logged as a warning, which catches a misspelled column name. A missing required
-column fails the task before anything is committed. CSV and JSON files are parsed with the table's column types,
-so values such as ``2026-11-30`` stay strings when the column is a string.
+missing optional top-level columns with nulls and casts every column to the table's type. Nested fields are
+not filled: a struct missing a child field fails the cast. Source columns that are not in the table are
+dropped and logged as a warning, which catches a misspelled column name. A missing required column, or a
+null in one, fails the task before anything is committed. Files of a glob whose types differ, such as
+``int32`` in one Parquet file and ``int64`` in another, are widened to a common type first.
+
+CSV and JSON files are parsed with the table's column types, so values such as ``2026-11-30`` stay strings
+when the column is a string. Columns that pyarrow's readers cannot parse directly are read as strings and
+converted: ``date``, ``time``, ``uuid`` and ``fixed`` columns, and in CSV ``timestamptz`` columns. A
+``timestamptz`` value without an offset is taken as UTC in both formats. In CSV an empty unquoted field is
+null, as a missing key or ``null`` is in JSON, while a quoted ``""`` stays an empty string.
+
+Nanosecond timestamps are written as microseconds only when pyiceberg's
+``PYICEBERG_DOWNCAST_NS_TIMESTAMP_TO_US_ON_WRITE`` setting is on, which truncates them as pyiceberg does.
+Otherwise a value with sub-microsecond digits fails the task rather than losing precision.
+
+With ``cast_to_table_schema=False`` the source's own types must already match the table. CSV and JSON
+carry no types, so in practice this is only useful with Parquet.
 
 Empty sources
 """""""""""""
@@ -85,8 +103,9 @@ matches is then logged as a warning and contributes no rows. ``on_empty_source``
 when the source has no rows:
 
 ``delete_filtered`` (default)
-    Deletes the rows matching ``overwrite_filter``, so an empty day replaces the day's earlier data with
-    nothing. Without a filter, for example in ``append`` mode, the table is left untouched.
+    In ``overwrite`` mode, deletes the rows matching ``overwrite_filter``, so an empty day replaces the
+    day's earlier data with nothing. A filter that renders to an empty string fails the task, as it does
+    when the source has rows. In other modes the table is left untouched.
 
 ``skip``
     Leaves the table untouched.
@@ -97,11 +116,12 @@ when the source has no rows:
 Reruns, concurrency and limits
 """"""""""""""""""""""""""""""
 
-Every commit stores ``airflow.dag_id``, ``airflow.run_id``, ``airflow.task_id`` and
-``airflow.try_number`` in the snapshot summary, so each snapshot can be traced to the task try that
-wrote it. The ``snapshot_id`` in XCom is the snapshot this task try created, found by those
-properties, and is ``None`` when the try committed nothing, for example a delete that matched no rows
-or an upsert that changed nothing.
+Every commit stores ``airflow.dag_id``, ``airflow.run_id``, ``airflow.task_id``, ``airflow.map_index``
+and ``airflow.try_number`` in the snapshot summary, so each snapshot can be traced to the task try that
+wrote it, along with an ``airflow.write_id`` unique to each write. The ``snapshot_id`` in XCom is the
+snapshot this write created, found by its ``airflow.write_id`` so that a concurrent writer, such as another
+mapped instance of the task, is never mistaken for it. It is ``None`` when the write committed nothing,
+for example a delete that matched no rows or an upsert that changed nothing.
 
 A commit that conflicts with a concurrent writer is retried by pyiceberg, as configured by the table's
 ``commit.retry.*`` properties (``commit.retry.num-retries`` defaults to 4). The operator takes no lock, so runs that write the same slice at the same time

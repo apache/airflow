@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import os
 import tempfile
-from datetime import datetime
 
 from airflow.providers.apache.iceberg.hooks.iceberg import IcebergHook
 from airflow.providers.apache.iceberg.operators.iceberg import IcebergWriteOperator
@@ -39,7 +38,7 @@ TABLE_NAME = f"{NAMESPACE}.transactions"
 BOOKING_DATE = "2026-11-30"
 STAGING = os.environ.get("ICEBERG_SYSTEM_TEST_STAGING", f"file://{tempfile.gettempdir()}/{DAG_ID}")
 
-with DAG(dag_id=DAG_ID, schedule=None, start_date=datetime(2026, 1, 1), catchup=False) as dag:
+with DAG(dag_id=DAG_ID, schedule=None) as dag:
 
     @task
     def create_table_and_stage_file() -> str:
