@@ -138,8 +138,44 @@ class TestHBaseThrift2Client:
         mock_client.tableExists.assert_called_with(ttypes.TTableName(ns=b"default", qualifier=b"test_table"))
 
 
+class TestListTables:
+    def test_returns_qualified_names_for_all_namespaces(self):
+        client = HBaseThrift2Client(host="localhost", namespace="sales")
+        client._client = create_autospec(THBaseService.Client, instance=True)
+        client._client.getTableNamesByPattern.return_value = [
+            ttypes.TTableName(ns=b"sales", qualifier=b"orders"),
+            ttypes.TTableName(ns=b"archive", qualifier=b"orders"),
+            ttypes.TTableName(ns=b"default", qualifier=b"orders"),
+        ]
+
+        assert client.list_tables() == ["sales:orders", "archive:orders", "default:orders"]
+        client._client.getTableNamesByPattern.assert_called_once_with(regex=None, includeSysTables=False)
+
+    @pytest.mark.parametrize(
+        "table_name",
+        [
+            ttypes.TTableName(ns=None, qualifier=b"orders"),
+            ttypes.TTableName(ns=b"", qualifier=b"orders"),
+            ttypes.TTableName(ns=b"default", qualifier=None),
+            ttypes.TTableName(ns=b"default", qualifier=b""),
+        ],
+    )
+    def test_rejects_incomplete_names(self, table_name):
+        client = HBaseThrift2Client(host="localhost")
+        client._client = create_autospec(THBaseService.Client, instance=True)
+        client._client.getTableNamesByPattern.return_value = [table_name]
+
+        with pytest.raises(RuntimeError, match="without a namespace or qualifier"):
+            client.list_tables()
+
+    def test_requires_connection(self):
+        client = HBaseThrift2Client(host="localhost")
+        with pytest.raises(RuntimeError, match="Client not connected"):
+            client.list_tables()
+
+
 class TestResolveTableName:
-    """Test namespace resolution for data-plane operations."""
+    """Test namespace resolution for table operations."""
 
     def _make_client(self, namespace="default"):
         client = HBaseThrift2Client(host="localhost", port=9090, namespace=namespace)
@@ -191,6 +227,50 @@ class TestResolveTableName:
         client.scan("users")
         table_arg = client._client.openScanner.call_args[0][0]
         assert table_arg == b"production:users"
+
+    @pytest.mark.parametrize(
+        ("namespace", "table_name", "expected_namespace", "expected_qualifier"),
+        [
+            ("default", "users", b"default", b"users"),
+            ("production", "users", b"production", b"users"),
+            ("production", "staging:users", b"staging", b"users"),
+            ("production", "default:users", b"default", b"users"),
+            ("default", "staging:users", b"staging", b"users"),
+        ],
+    )
+    @pytest.mark.parametrize("operation", ["exists", "create", "delete"])
+    def test_admin_operations_resolve_namespace(
+        self, namespace, table_name, expected_namespace, expected_qualifier, operation
+    ):
+        client = self._make_client(namespace)
+        thrift_client = client._client
+        expected = ttypes.TTableName(ns=expected_namespace, qualifier=expected_qualifier)
+
+        if operation == "exists":
+            client.table_exists(table_name)
+            thrift_client.tableExists.assert_called_once_with(expected)
+        elif operation == "create":
+            client.create_table(table_name, {"cf": {}})
+            descriptor, splits = thrift_client.createTable.call_args.args
+            assert descriptor.tableName == expected
+            assert splits is None
+        else:
+            thrift_client.isTableEnabled.return_value = True
+            client.delete_table(table_name)
+            thrift_client.isTableEnabled.assert_called_once_with(expected)
+            thrift_client.disableTable.assert_called_once_with(expected)
+            thrift_client.deleteTable.assert_called_once_with(expected)
+
+    def test_delete_qualified_table_already_disabled(self):
+        client = self._make_client("production")
+        client._client.isTableEnabled.return_value = False
+
+        client.delete_table("staging:users")
+
+        expected = ttypes.TTableName(ns=b"staging", qualifier=b"users")
+        client._client.isTableEnabled.assert_called_once_with(expected)
+        client._client.disableTable.assert_not_called()
+        client._client.deleteTable.assert_called_once_with(expected)
 
 
 class TestCreateTable:
