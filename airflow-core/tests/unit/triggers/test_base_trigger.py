@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import create_autospec
 
 import pytest
@@ -24,6 +25,7 @@ from pydantic import ValidationError
 
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.execution_time.context import AssetStateStoreAccessors
+from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.triggers.base import (
     AssetTriggerEvent,
     BaseEventTrigger,
@@ -154,6 +156,33 @@ def test_render_template_fields_empty_when_no_trigger_kwargs(create_task_instanc
     # Rendering with empty template_fields is a no-op
     trigger.render_template_fields(context={"name": "world"})
     assert trigger.name == "Hello {{ name }}"
+
+
+def test_render_template_fields_uses_serialized_dag_macros():
+    """A trigger rendering from the serialized Dag gets its JSON-safe user macros.
+
+    Tasks that start in the triggerer render trigger_kwargs without the Dag file,
+    so the macros have to come from the serialized Dag attached to the task.
+    """
+    dag = SerializedDAG(dag_id="test_trigger_macros")
+    dag.user_defined_macros = {"team": "data-eng", "n": 41}
+    task = SimpleNamespace(
+        task_id="dummy_task",
+        template_fields=("name",),
+        template_ext=(),
+        start_trigger_args=StartTriggerArgs(
+            trigger_cls=f"{DummyTrigger.__module__}.{DummyTrigger.__qualname__}",
+            next_method="resume_method",
+            trigger_kwargs={"name": "{{ team }} {{ n + 1 }}"},
+        ),
+        dag=dag,
+    )
+    trigger = DummyTrigger(name="{{ team }} {{ n + 1 }}")
+    trigger.task_instance = SimpleNamespace(task_id="dummy_task", task=task)
+
+    trigger.render_template_fields(context={})
+
+    assert trigger.name == "data-eng 42"
 
 
 class _TriggerWithoutSuperInit(BaseTrigger):

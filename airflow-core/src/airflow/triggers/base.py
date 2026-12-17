@@ -163,7 +163,7 @@ class BaseTrigger(abc.ABC, Templater, LoggingMixin):
         :param jinja_env: Jinja's environment to use for rendering.
         """
         if not jinja_env:
-            jinja_env = self.get_template_env()
+            jinja_env = self.get_template_env(dag=self.task.dag if self.task else None)
         # self.template_fields is already filtered (in the task_instance setter) to only
         # include fields present in start_trigger_args.trigger_kwargs and on this trigger.
         self._do_render_template_fields(self, self.template_fields, context, jinja_env, set())
