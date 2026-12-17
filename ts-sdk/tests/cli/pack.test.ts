@@ -543,7 +543,7 @@ describe("runPack", () => {
     expect(JSON.parse(stdout.join(""))).toEqual({
       supervisor_schema_version: SUPERVISOR_API_VERSION,
       dag_source_paths: {
-        other_dag: expect.stringMatching(/entry\.ts$/) as unknown as string,
+        other_dag: expect.stringMatching(/entry\.ts$/),
       },
       task_handlers: {
         fixture_dag: { tasks: ["extract", "transform"] },
