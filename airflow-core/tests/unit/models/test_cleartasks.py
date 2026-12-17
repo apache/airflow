@@ -2274,6 +2274,44 @@ def test_running_clear_rejection_does_not_allocate_fork(loop_run, session):
     )
 
 
+@pytest.mark.parametrize("state", [State.QUEUED, State.SCHEDULED])
+def test_triggering_clear_rejection_does_not_allocate_fork(loop_run, session, state):
+    dr, dag, loop, root, tis, iteration = loop_run
+    gate = next(ti for ti in tis if ti.task_id == loop.gate_task_id and ti.region_index == 2)
+    gate.state = state
+    session.flush()
+    scope = select_loop_clear_scope([gate], downstream=False, session=session)
+
+    with pytest.raises(AirflowClearRunningTaskException):
+        apply_loop_clear_scope(scope, session=session, prevent_running_task=True)
+
+    assert not session.scalar(
+        select(DynamicRegion.id).where(DynamicRegion.forked_from_region_id.is_not(None))
+    )
+
+
+@pytest.mark.parametrize("state", [State.QUEUED, State.SCHEDULED])
+def test_triggering_clear_is_allowed_when_prevention_is_disabled(loop_run, session, state):
+    dr, dag, loop, root, tis, iteration = loop_run
+    gate = next(ti for ti in tis if ti.task_id == loop.gate_task_id and ti.region_index == 2)
+    gate.state = state
+    session.flush()
+    scope = select_loop_clear_scope([gate], downstream=False, session=session)
+
+    cleared = apply_loop_clear_scope(
+        scope,
+        session=session,
+        prevent_running_task=False,
+    )
+
+    assert cleared
+    assert gate.working_set is None
+    assert any(
+        ti.working_set is True and ti.task_id == gate.task_id and ti.region_index == gate.region_index
+        for ti in cleared
+    )
+
+
 @pytest.mark.parametrize("downstream", [False, True])
 def test_loop_upstream_scope_stays_in_iteration_before_downstream_expansion(loop_run, session, downstream):
     dr, dag, loop, root, tis, iteration = loop_run

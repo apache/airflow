@@ -66,12 +66,18 @@ const ClearTaskInstanceConfirmationDialog = ({
   const [isReady, setIsReady] = useState(false);
 
   const taskInstances = data?.task_instances ?? [];
-  const [firstInstance] = taskInstances;
-  const taskCurrentState = firstInstance?.state;
+  const triggeringInstance = taskInstances.find(
+    (instance) =>
+      instance.state === "queued" ||
+      instance.state === "scheduled" ||
+      instance.state === "running" ||
+      instance.state === "restarting",
+  );
+  const taskCurrentState = triggeringInstance?.state;
 
   useEffect(() => {
     if (!isFetching && !error && open && data) {
-      const isInTriggeringState = taskCurrentState === "queued" || taskCurrentState === "scheduled";
+      const isInTriggeringState = Boolean(triggeringInstance);
 
       if (!preventRunningTask || !isInTriggeringState) {
         onConfirm?.();
@@ -80,7 +86,7 @@ const ClearTaskInstanceConfirmationDialog = ({
         setIsReady(true);
       }
     }
-  }, [isFetching, error, data, open, taskCurrentState, preventRunningTask, onConfirm, onClose]);
+  }, [isFetching, error, data, open, triggeringInstance, preventRunningTask, onConfirm, onClose]);
 
   // This dialog opens as the clear dialog closes beneath it, and that close would dismiss it
   // twice over: removing a dialog layer dismisses the layers stacked above it, and the clear
@@ -125,21 +131,21 @@ const ClearTaskInstanceConfirmationDialog = ({
                   {translate("dags:runAndTaskActions.confirmationDialog.title")}
                 </Dialog.Title>
                 <Dialog.Description>
-                  {taskInstances.length > 0 && (
+                  {triggeringInstance ? (
                     <>
                       {translate("dags:runAndTaskActions.confirmationDialog.description", {
                         state: taskCurrentState,
                         time:
-                          firstInstance?.start_date !== null && firstInstance?.start_date !== undefined
-                            ? formatRelative(firstInstance.start_date)
-                            : undefined,
+                          triggeringInstance.start_date === null
+                            ? undefined
+                            : formatRelative(triggeringInstance.start_date),
                         user:
-                          (firstInstance?.unixname?.trim().length ?? 0) > 0
-                            ? firstInstance?.unixname
+                          (triggeringInstance.unixname?.trim().length ?? 0) > 0
+                            ? triggeringInstance.unixname
                             : "unknown user",
                       })}
                     </>
-                  )}
+                  ) : null}
                 </Dialog.Description>
               </VStack>
             </Dialog.Header>

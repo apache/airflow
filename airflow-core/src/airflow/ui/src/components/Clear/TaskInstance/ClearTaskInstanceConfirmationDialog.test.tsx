@@ -147,12 +147,51 @@ it.each(["network", "server"] as const)(
 
     expect(error).toHaveTextContent(failure === "network" ? /network error/iu : "Preview unavailable");
     expect(confirmationRequests).toEqual([
-      expect.objectContaining({ dry_run: true, task_instance_ids: ["task-a", "task-c"] }),
+      expect.objectContaining({
+        dry_run: true,
+        task_instance_ids: ["task-a", "task-c"],
+      }),
     ]);
     expect(mutateMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: /modal\.cancel/iu }));
     await waitFor(() => expect(screen.queryByTestId("error-alert")).not.toBeInTheDocument());
     expect(mutateMock).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["queued", "scheduled", "running", "restarting"] as const)(
+  "warns when a later affected task is %s instead of only inspecting the first task",
+  async (state) => {
+    const onConfirm = vi.fn();
+    const onClose = vi.fn();
+    const requestBody = { dag_run_id: DAG_RUN_ID, task_ids: ["A", "B"] };
+    const queuedTask = {
+      ...affectedTasks.task_instances[1],
+      state,
+    } as TaskInstanceResponse;
+
+    server.use(
+      http.post(ENDPOINT, () =>
+        HttpResponse.json({
+          task_instances: [taskInstance, queuedTask],
+          total_entries: 2,
+        }),
+      ),
+    );
+    render(
+      <ClearTaskInstanceConfirmationDialog
+        dryRun={{ dagId: DAG_ID, requestBody }}
+        onClose={onClose}
+        onConfirm={onConfirm}
+        open
+        preventRunningTask
+      />,
+      { wrapper: createWrapper(createQueryClient()) },
+    );
+
+    expect(await screen.findByText(/confirmationDialog\.title/iu)).toBeInTheDocument();
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   },
 );
 
