@@ -4584,6 +4584,43 @@ class TestHandleRequest:
         process.client.task_instances.finish.assert_not_called()
         assert process.final_state == expected_state
 
+    @pytest.mark.parametrize(
+        "report_error", [None, httpx2.ReadTimeout("response lost")], ids=["accepted", "lost"]
+    )
+    def test_the_overtime_clock_starts_once_the_success_call_returns(
+        self, watched_subprocess, mocker, report_error
+    ):
+        """Time spent in a slow success call must not count against the callbacks that run after it."""
+        process, _ = watched_subprocess
+        kill = mocker.patch.object(ActivitySubprocess, "kill", autospec=True)
+        monotonic = mocker.patch("time.monotonic", autospec=True, return_value=1.0)
+        clock_during_call = []
+
+        def slow_succeed(*args, **kwargs):
+            clock_during_call.append(process._task_end_time_monotonic)
+            monotonic.return_value += supervisor.TASK_OVERTIME_THRESHOLD + 1
+            if report_error is not None:
+                raise report_error
+
+        process.client.task_instances.succeed = mocker.Mock(
+            spec=sdk_client.TaskInstanceOperations.succeed, side_effect=slow_succeed
+        )
+        with pytest.raises(httpx2.ReadTimeout) if report_error else nullcontext():
+            process._handle_request(
+                SucceedTask(end_date=timezone.parse("2024-10-31T12:00:00Z")), structlog.get_logger(), req_id=1
+            )
+
+        # The clock is not running while the call is in flight, and starts when it returns.
+        assert clock_during_call == [None]
+        assert process._task_end_time_monotonic == monotonic.return_value
+
+        process._handle_process_overtime_if_needed()
+        kill.assert_not_called()
+
+        monotonic.return_value += supervisor.TASK_OVERTIME_THRESHOLD + 1
+        process._handle_process_overtime_if_needed()
+        kill.assert_called_once_with(process, signal.SIGTERM, force=True)
+
     def test_success_survives_overtime_kill(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
         process._handle_request(SucceedTask(end_date=timezone.utcnow()), structlog.get_logger(), req_id=1)

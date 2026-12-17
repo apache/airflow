@@ -2208,9 +2208,13 @@ class ActivitySubprocess(WatchedSubprocess):
     def _handle_finished_task(
         self, msg: SucceedTask, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
-        self._task_end_time_monotonic = time.monotonic()
         self._rendered_map_index = msg.rendered_map_index
-        self._send_terminal_state_msg(msg)
+        try:
+            self._send_terminal_state_msg(msg)
+        finally:
+            # Start the overtime clock only once the success call has returned. A slow call would
+            # otherwise use up ``task_success_overtime`` before the task starts its callbacks.
+            self._task_end_time_monotonic = time.monotonic()
         return None, {}
 
     def _handle_suspended_task(
