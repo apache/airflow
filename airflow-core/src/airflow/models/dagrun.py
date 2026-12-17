@@ -398,7 +398,7 @@ class DagRun(Base, LoggingMixin):
         Index("dag_id_state", dag_id, _state),
         UniqueConstraint("dag_id", "run_id", name="dag_run_dag_id_run_id_key"),
         UniqueConstraint("dag_id", "logical_date", name="dag_run_dag_id_logical_date_key"),
-        Index("idx_dag_run_dag_id", dag_id),
+        Index("idx_dag_run_dag_id_id", dag_id, id),
         Index("idx_dag_run_run_after", run_after),
         Index("idx_dag_run_dag_id_run_after", dag_id, run_after),
         Index("idx_dag_run_created_dag_version_id", created_dag_version_id),

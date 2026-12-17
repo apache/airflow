@@ -188,7 +188,6 @@ def get_dags(
             tags,
             owners,
             teams,
-            last_dag_run_state,
             dag_run_state,
             is_favorite,
             has_asset_schedule,
@@ -236,7 +235,7 @@ def get_dags(
 
     recent_dag_runs: list = []
     if dags:
-        ranked = (
+        recent_runs_branches = [
             select(
                 DagRun.id,
                 DagRun.dag_id,
@@ -246,30 +245,28 @@ def get_dags(
                 DagRun.run_after,
                 DagRun.start_date,
                 DagRun.state,
-                func.row_number()
-                .over(
-                    partition_by=DagRun.dag_id,
-                    order_by=(DagRun.run_after.desc(), DagRun.id.desc()),
-                )
-                .label("rn"),
             )
-            .where(DagRun.dag_id.in_([dag.dag_id for dag in dags]))
+            # The range and leading dag_id sort keep the planner on a Dag's own index
+            # instead of walking idx_dag_run_run_after across other Dags' newer runs.
+            .where(DagRun.dag_id.between(dag.dag_id, dag.dag_id))
+            .order_by(DagRun.dag_id.desc(), DagRun.run_after.desc(), DagRun.id.desc())
+            .limit(max(dag_runs_limit, 0))
             .subquery()
-        )
+            for dag in dags
+        ]
+        recent_runs_union = union_all(*(select(branch) for branch in recent_runs_branches)).subquery()
         recent_dag_runs = list(
             session.execute(
                 select(
-                    ranked.c.id,
-                    ranked.c.dag_id,
-                    ranked.c.run_id,
-                    ranked.c.end_date,
-                    ranked.c.logical_date,
-                    ranked.c.run_after,
-                    ranked.c.start_date,
-                    ranked.c.state,
-                )
-                .where(ranked.c.rn <= dag_runs_limit)
-                .order_by(ranked.c.run_after.desc())
+                    recent_runs_union.c.id,
+                    recent_runs_union.c.dag_id,
+                    recent_runs_union.c.run_id,
+                    recent_runs_union.c.end_date,
+                    recent_runs_union.c.logical_date,
+                    recent_runs_union.c.run_after,
+                    recent_runs_union.c.start_date,
+                    recent_runs_union.c.state,
+                ).order_by(recent_runs_union.c.run_after.desc(), recent_runs_union.c.id.desc())
             )
         )
 
