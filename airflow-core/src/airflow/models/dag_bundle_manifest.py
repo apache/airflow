@@ -95,12 +95,6 @@ def get_bundle_manifests(keys: Iterable[tuple[str, str]], *, session: Session) -
     return {(bundle_name, bundle_version): manifest for bundle_name, bundle_version, manifest in rows}
 
 
-def get_bundle_ref_version(payload: dict[str, Any]) -> str | None:
-    """Return the version a release reference payload names, if it names one."""
-    version = payload.get("version")
-    return version if isinstance(version, str) else None
-
-
 def insert_bundle_manifest(
     bundle_name: str, manifest: dict[str, Any], *, session: Session
 ) -> tuple[dict[str, Any], bool]:
@@ -143,8 +137,8 @@ def replace_bundle_manifest_ref(
     the reference table makes a ``db clean`` that runs meanwhile fail instead of deleting it.
     """
     new_revision = 1 if expected_revision is None else expected_revision + 1
-    version = get_bundle_ref_version(payload)
-    if version is not None and (
+    version = payload["version"]
+    if (
         session.scalar(
             with_row_locks(
                 select(DagBundleManifest.bundle_version).where(
