@@ -52,12 +52,17 @@ export interface GeneratedTaskFields {
 // src/sdk/dag.ts, unchanged
 export type TaskOptions = TaskSpec;
 
+export type TaskArgs<TArgs extends object | void> = [TArgs] extends [void]
+  ? [inputs?: undefined, options?: TaskOptions]
+  : [inputs: TaskInputs<TArgs>, options?: TaskOptions];
+
 export declare class Dag {
   task<TArgs extends object | void = void, TReturn = unknown>(
     taskId: string,
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
-    options?: TaskOptions,
-  ): TaskFactory<TArgs, TReturn>;
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TReturn>;
+  // ...the overload that takes the id from the handler's name
 }
 ```
 
@@ -66,14 +71,13 @@ export declare class Dag {
 ```ts
 const dag = new Dag("ts_sales", { schedule: "@daily" });
 
-const extract = dag.task("extract", async (): Promise<number[]> => [3, 5, 8]);
-const total = dag.task(
+const extracted = dag.task("extract", async (): Promise<number[]> => [3, 5, 8]);
+dag.task(
   "total",
   async ({ rows }: { rows: number[] }) => rows.reduce((a, b) => a + b, 0),
+  { rows: extracted },
   { returnsDagResult: true },
 );
-
-total({ rows: extract() });
 ```
 
 `/wait` then returns `{"state": "success", "results": {"total": 16}}`.
