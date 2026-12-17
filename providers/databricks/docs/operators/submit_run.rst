@@ -187,9 +187,9 @@ Durable execution
 ``DatabricksSubmitRunOperator`` submits a run and then polls it to completion on the worker.
 By default the operator runs in a *durable* mode that makes the runs crash-safe: the Databricks
 run id is persisted to :doc:`task state store <apache-airflow:core-concepts/task-state-store>`
-before polling begins, so if the worker crashes or is preempted and the task is retried, the
-operator reconnects to the run that is already executing on Databricks instead of submitting a
-duplicate.
+before polling or deferring begins, so if the worker crashes or is preempted and the task is
+retried, the operator reconnects to the run that is already executing on Databricks instead of
+submitting a duplicate.
 
 On retry the operator checks the prior run's state:
 
@@ -215,8 +215,8 @@ id by default from Airflow 3.4. Every other clear, such as ``airflow tasks clear
 whole Dag run, does so from Airflow 3.5. To keep it, tick **Keep task state and resume** in the
 Clear dialog, or send ``"keep_task_state": true`` in the request. The **Keep task state on clear**
 UI setting ticks that box by default. From Airflow 3.5, ``airflow tasks clear --keep-task-state``
-keeps it too. The next attempt then reads the stored run id back. In synchronous mode, what the next
-attempt does depends on the state of the Databricks run at that point:
+keeps it too. The next attempt then reads the stored run id back. What the next attempt does
+depends on the state of the Databricks run at that point:
 
 .. list-table::
    :header-rows: 1
@@ -234,9 +234,6 @@ attempt does depends on the state of the Databricks run at that point:
    * - Failed or canceled
      - Submits a new run.
      - Submits a new run.
-
-With ``deferrable=True``, the operator does not store the run id, so the next attempt submits a new
-run whether or not task state was kept.
 
 With ``[state_store] clear_on_success`` on, the stored run id is deleted when the task succeeds, so
 clearing a succeeded task submits again even when task state is kept.
@@ -260,9 +257,9 @@ To opt out and always submit a fresh run on retry, set ``durable=False``:
       durable=False,
   )
 
-Durable execution applies to the synchronous path. When ``deferrable=True`` is set, the
-Triggerer already tracks the run across the wait, so deferrable mode takes precedence and
-``durable`` has no effect.
+Durable execution works the same way with ``deferrable=True``, on Airflow 3.3 and later. The run
+id is stored before the task defers, so a retry after the worker or the trigger fails reconnects to
+the run instead of submitting another.
 
 Durable execution requires Airflow 3.3 or newer, since it relies on the task state store. Below
 3.3, ``durable`` has no effect either way: setting it explicitly only emits a warning, and the
