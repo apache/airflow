@@ -522,66 +522,9 @@ def _check_bundle_grant(bundle_name: str, token: DagProcessorToken) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"reason": "bundle_not_granted"})
 
 
-@router.get(
-    "/{job_id}/bundles/{bundle_name:path}/manifests/{version}",
-    responses=create_openapi_http_exception_doc(
-        [
-            (status.HTTP_403_FORBIDDEN, "The bundle is not granted, or the Job has ended"),
-            status.HTTP_404_NOT_FOUND,
-        ]
-    ),
-    dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
-)
-def get_bundle_manifest(
-    job_id: int,
-    bundle_name: str,
-    version: Annotated[str, Path(min_length=1)],
-    *,
-    session: SessionDep,
-    token: DagProcessorToken = CurrentDagProcessorToken,
-) -> BundleManifestResponse:
-    """Get the manifest of a published bundle version."""
-    _check_bundle_grant(bundle_name, token)
-    _validate_job(job_id, token, session=session, for_update=False)
-    return get_published_manifest(bundle_name, version, session=session)
-
-
-@router.put(
-    "/{job_id}/bundles/{bundle_name:path}/manifests/{version}",
-    responses=create_openapi_http_exception_doc(
-        [
-            (status.HTTP_403_FORBIDDEN, "The bundle is not granted, or the Job has ended"),
-            status.HTTP_404_NOT_FOUND,
-            (status.HTTP_422_UNPROCESSABLE_CONTENT, "The manifest is not valid for this bundle and version"),
-            status.HTTP_413_CONTENT_TOO_LARGE,
-        ]
-    ),
-    dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
-)
-def put_bundle_manifest(
-    job_id: int,
-    bundle_name: str,
-    version: Annotated[str, Path(min_length=1)],
-    body: BundleManifestPutBody,
-    *,
-    session: SessionDep,
-    token: DagProcessorToken = CurrentDagProcessorToken,
-) -> BundleManifestPutResponse:
-    """Store the manifest of a bundle version, keeping the stored one if the version is already published."""
-    _check_bundle_grant(bundle_name, token)
-    _validate_job(job_id, token, session=session)
-    try:
-        validate_bundle_version_manifest_structure(
-            body.manifest, expected_version=version, expected_bundle_name=bundle_name
-        )
-    except BundleManifestError as e:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT, detail={"reason": "invalid_manifest", "message": str(e)}
-        )
-    manifest, created = insert_bundle_manifest(bundle_name, body.manifest, session=session)
-    return BundleManifestPutResponse(manifest=manifest, created=created)
-
-
+# The ref routes must come before the bundle routes.  ``{bundle_name:path}`` is greedy, so for a
+# bundle named ``team/manifests`` the path ``.../team/manifests/ref`` would otherwise match the
+# manifest routes with version ``ref``, which is never a valid version.
 @router.get(
     "/{job_id}/bundles/{bundle_name:path}/ref",
     responses=create_openapi_http_exception_doc(
@@ -662,6 +605,66 @@ def put_bundle_ref(
             },
         )
     return BundleRefResponse(payload=row.payload, revision=row.revision)
+
+
+@router.get(
+    "/{job_id}/bundles/{bundle_name:path}/manifests/{version}",
+    responses=create_openapi_http_exception_doc(
+        [
+            (status.HTTP_403_FORBIDDEN, "The bundle is not granted, or the Job has ended"),
+            status.HTTP_404_NOT_FOUND,
+        ]
+    ),
+    dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
+)
+def get_bundle_manifest(
+    job_id: int,
+    bundle_name: str,
+    version: Annotated[str, Path(min_length=1)],
+    *,
+    session: SessionDep,
+    token: DagProcessorToken = CurrentDagProcessorToken,
+) -> BundleManifestResponse:
+    """Get the manifest of a published bundle version."""
+    _check_bundle_grant(bundle_name, token)
+    _validate_job(job_id, token, session=session, for_update=False)
+    return get_published_manifest(bundle_name, version, session=session)
+
+
+@router.put(
+    "/{job_id}/bundles/{bundle_name:path}/manifests/{version}",
+    responses=create_openapi_http_exception_doc(
+        [
+            (status.HTTP_403_FORBIDDEN, "The bundle is not granted, or the Job has ended"),
+            status.HTTP_404_NOT_FOUND,
+            (status.HTTP_422_UNPROCESSABLE_CONTENT, "The manifest is not valid for this bundle and version"),
+            status.HTTP_413_CONTENT_TOO_LARGE,
+        ]
+    ),
+    dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
+)
+def put_bundle_manifest(
+    job_id: int,
+    bundle_name: str,
+    version: Annotated[str, Path(min_length=1)],
+    body: BundleManifestPutBody,
+    *,
+    session: SessionDep,
+    token: DagProcessorToken = CurrentDagProcessorToken,
+) -> BundleManifestPutResponse:
+    """Store the manifest of a bundle version, keeping the stored one if the version is already published."""
+    _check_bundle_grant(bundle_name, token)
+    _validate_job(job_id, token, session=session)
+    try:
+        validate_bundle_version_manifest_structure(
+            body.manifest, expected_version=version, expected_bundle_name=bundle_name
+        )
+    except BundleManifestError as e:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, detail={"reason": "invalid_manifest", "message": str(e)}
+        )
+    manifest, created = insert_bundle_manifest(bundle_name, body.manifest, session=session)
+    return BundleManifestPutResponse(manifest=manifest, created=created)
 
 
 @router.post(

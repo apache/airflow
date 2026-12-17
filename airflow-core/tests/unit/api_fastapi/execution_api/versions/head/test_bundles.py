@@ -80,9 +80,11 @@ def authenticate(exec_app):
     return set_token
 
 
-def _build_manifest(bundle_name: str, root, *, version_id: str = "v1") -> dict[str, Any]:
+def _build_manifest(
+    bundle_name: str, root, *, version_id: str = "v1", content: str = "print('dag')"
+) -> dict[str, Any]:
     (root / DAG_FILE).parent.mkdir(parents=True, exist_ok=True)
-    (root / DAG_FILE).write_text("print('dag')")
+    (root / DAG_FILE).write_text(content)
     return build_bundle_version_manifest(
         bundle_name=bundle_name,
         root=root,
@@ -385,3 +387,106 @@ class TestBundleRoutesOfADagProcessor:
         )
 
         assert response.status_code == 409
+
+    def test_put_creates_a_reference(self, client, as_processor, job, session, stored_manifest):
+        payload = {"bundle_name": "bundle", "version": stored_manifest["version"]}
+        as_processor("bundle")
+
+        response = client.put(self._ref_url(job), json={"payload": payload, "expected_revision": None})
+
+        assert response.status_code == 200
+        assert response.json() == {"payload": payload, "revision": 1}
+        assert session.execute(
+            select(DagBundleManifestRef.bundle_version, DagBundleManifestRef.revision)
+        ).one() == (stored_manifest["version"], 1)
+
+    def test_put_replaces_a_reference_at_the_expected_revision(
+        self, client, as_processor, job, session, stored_manifest, tmp_path
+    ):
+        second = _build_manifest("bundle", tmp_path, content="print('second')")
+        assert second["version"] != stored_manifest["version"]
+        session.add(
+            DagBundleManifest(bundle_name="bundle", bundle_version=second["version"], manifest=second)
+        )
+        session.add(
+            DagBundleManifestRef(
+                bundle_name="bundle",
+                bundle_version=stored_manifest["version"],
+                payload={"bundle_name": "bundle", "version": stored_manifest["version"]},
+                revision=1,
+            )
+        )
+        session.commit()
+        payload = {"bundle_name": "bundle", "version": second["version"]}
+        as_processor("bundle")
+
+        response = client.put(self._ref_url(job), json={"payload": payload, "expected_revision": 1})
+
+        assert response.status_code == 200
+        assert response.json() == {"payload": payload, "revision": 2}
+        assert session.execute(
+            select(DagBundleManifestRef.bundle_version, DagBundleManifestRef.revision)
+        ).one() == (second["version"], 2)
+
+    def test_put_conflicts_when_another_publisher_replaced_the_reference(
+        self, client, as_processor, job, session, stored_manifest, tmp_path
+    ):
+        second = _build_manifest("bundle", tmp_path, content="print('second')")
+        other_payload = {"bundle_name": "bundle", "version": second["version"]}
+        session.add(
+            DagBundleManifest(bundle_name="bundle", bundle_version=second["version"], manifest=second)
+        )
+        session.add(
+            DagBundleManifestRef(
+                bundle_name="bundle", bundle_version=second["version"], payload=other_payload, revision=2
+            )
+        )
+        session.commit()
+        as_processor("bundle")
+
+        response = client.put(
+            self._ref_url(job),
+            json={
+                "payload": {"bundle_name": "bundle", "version": stored_manifest["version"]},
+                "expected_revision": 1,
+            },
+        )
+
+        assert response.status_code == 409
+        assert response.json()["detail"]["reason"] == "ref_conflict"
+        assert session.scalar(select(DagBundleManifestRef.payload)) == other_payload
+
+    def test_put_of_a_manifest_reports_whether_it_created_it(
+        self, client, as_processor, job, session, manifest
+    ):
+        as_processor("bundle")
+        url = self._manifest_url(job, "bundle", manifest["version"])
+
+        first = client.put(url, json={"manifest": manifest})
+        repeat = client.put(url, json={"manifest": manifest})
+
+        assert first.status_code == repeat.status_code == 200
+        assert first.json() == {"manifest": manifest, "created": True}
+        assert repeat.json() == {"manifest": manifest, "created": False}
+        assert session.scalar(select(DagBundleManifest.manifest)) == manifest
+
+    def test_a_ref_route_wins_for_a_bundle_named_like_a_manifests_path(
+        self, client, as_processor, job, session, tmp_path
+    ):
+        manifest = _build_manifest("team/manifests", tmp_path)
+        session.add(
+            DagBundleManifest(
+                bundle_name="team/manifests", bundle_version=manifest["version"], manifest=manifest
+            )
+        )
+        session.commit()
+        payload = {"bundle_name": "team/manifests", "version": manifest["version"]}
+        as_processor("team/manifests")
+        url = self._ref_url(job, "team/manifests")
+
+        put = client.put(url, json={"payload": payload, "expected_revision": None})
+        get = client.get(url)
+
+        assert put.status_code == 200
+        assert get.status_code == 200
+        assert get.json() == {"payload": payload, "revision": 1}
