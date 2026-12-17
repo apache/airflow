@@ -1625,7 +1625,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             version_id=trigger.task_instance.dag_version_id, session=session
         )
 
+        dag_tags = None
         if serialized_dag_model:
+            if tags := serialized_dag_model.dag.tags:
+                dag_tags = sorted(tags)
             task = None
             try:
                 task = serialized_dag_model.dag.get_task(trigger.task_instance.task_id)
@@ -1651,6 +1654,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     timeout_after=trigger.task_instance.trigger_timeout,
                     dag_data=serialized_dag_model.data,
                     dag_run_data=dag_run.dag_run_data.model_dump(exclude_unset=True),
+                    dag_tags=dag_tags,
                 )
         return workloads.RunTrigger(
             id=trigger.id,
@@ -1658,6 +1662,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             encrypted_kwargs=trigger.encrypted_kwargs,
             ti=ser_ti,
             timeout_after=trigger.task_instance.trigger_timeout,
+            dag_tags=dag_tags,
         )
 
     def fetch_trigger_details(self, trigger_ids: set[int], *, session: Session) -> dict[int, Trigger]:
@@ -2274,7 +2279,9 @@ class TriggerRunner:
 
             self.triggers[trigger_id] = {
                 "task": asyncio.create_task(
-                    self.run_trigger(trigger_id, trigger_instance, workload.timeout_after, context),
+                    self.run_trigger(
+                        trigger_id, trigger_instance, workload.timeout_after, context, workload.dag_tags
+                    ),
                     name=trigger_name,
                 ),
                 "is_watcher": isinstance(trigger_instance, BaseEventTrigger),
@@ -2489,6 +2496,7 @@ class TriggerRunner:
         trigger: BaseTrigger,
         timeout_after: datetime | None = None,
         context: Context | None = None,
+        dag_tags: list[str] | None = None,
     ):
         """Run a trigger (they are async generators) and push their events into our outbound event deque."""
         if not os.environ.get("AIRFLOW_DISABLE_GREENBACK_PORTAL", "").lower() == "true":
@@ -2506,6 +2514,8 @@ class TriggerRunner:
             try_number=ti.try_number if ti else None,
             map_index=ti.map_index if ti else None,
         )
+        if dag_tags:
+            bind_log_contextvars(dag_tags=dag_tags)
 
         name = self.triggers[trigger_id]["name"]
         self.log.info("trigger %s starting", name)

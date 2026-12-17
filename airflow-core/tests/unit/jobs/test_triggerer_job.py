@@ -1261,6 +1261,7 @@ def test_create_workload_uses_supervisor_id_without_job(jobless_supervisor, mock
 
     dag_bag = mocker.Mock()
     serialized_dag_model = mocker.Mock()
+    serialized_dag_model.dag.tags = set()
     task = mocker.Mock(start_from_trigger=False)
     serialized_dag_model.dag.get_task.return_value = task
     dag_bag.get_serialized_dag_model_for_run.return_value = serialized_dag_model
@@ -1318,6 +1319,7 @@ def test_create_workload_resolves_serialized_dag_from_run(jobless_supervisor, mo
 
     dag_bag = DBDagBag()
     serialized_dag_model = mocker.Mock()
+    serialized_dag_model.dag.tags = set()
     task = mocker.Mock(start_from_trigger=True)
     serialized_dag_model.dag.get_task.return_value = task
     serialized_dag_model.data = {}
@@ -1333,6 +1335,47 @@ def test_create_workload_resolves_serialized_dag_from_run(jobless_supervisor, mo
 
     expected_version = run_created_version if pinned else latest_version
     dag_bag.get_serialized_dag_model.assert_called_once_with(version_id=expected_version, session=session)
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [({"team:b", "env:prod", "team:a"}, ["env:prod", "team:a", "team:b"]), (set(), None)],
+    ids=["sorted", "no-tags"],
+)
+@pytest.mark.parametrize("start_from_trigger", [True, False])
+def test_create_workload_sets_dag_tags(jobless_supervisor, mocker, tags, expected, start_from_trigger):
+    trigger = mocker.Mock(spec=Trigger)
+    trigger.id = 8
+    trigger.classpath = "some.path.Trigger"
+    trigger.encrypted_kwargs = ""
+    trigger.consecutive_failures = None
+    trigger.task_instance.trigger_timeout = None
+    trigger.task_instance.get_dagrun.return_value.dag_run_data.model_dump.return_value = {}
+    mocker.patch(
+        "airflow.jobs.triggerer_job_runner.task_instance_to_runtime",
+        autospec=True,
+        return_value=mocker.Mock(spec=TaskInstanceDTO),
+    )
+
+    dag_bag = DBDagBag()
+    serialized_dag_model = mocker.Mock(spec=SerializedDagModel)
+    serialized_dag_model.dag.tags = tags
+    serialized_dag_model.dag.get_task.return_value = mocker.Mock(
+        spec=["start_from_trigger", "task_id"], start_from_trigger=start_from_trigger
+    )
+    serialized_dag_model.data = {}
+    mocker.patch.object(
+        dag_bag, "get_serialized_dag_model_for_run", autospec=True, return_value=serialized_dag_model
+    )
+
+    workload = jobless_supervisor._create_workload(
+        trigger=trigger,
+        dag_bag=dag_bag,
+        render_log_fname=lambda **_: "/logs/ti",
+        session=mocker.Mock(spec=Session),
+    )
+
+    assert workload.dag_tags == expected
 
 
 def test_load_triggers_survives_task_missing_from_resolved_dag_version(supervisor_builder, session, caplog):
@@ -4382,6 +4425,22 @@ class TestTriggerRunner:
                 )
             )
         assert {"event": "Trigger cancelled due to timeout", "log_level": "error"} in cap_structlog
+
+    @pytest.mark.parametrize(("dag_tags", "bound"), [(["env:prod", "team:a"], True), (None, False)])
+    def test_run_trigger_binds_dag_tags(self, mocker, dag_tags, bound) -> None:
+        bind = mocker.patch("airflow.jobs.triggerer_job_runner.bind_log_contextvars", autospec=True)
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = asyncio.CancelledError()
+        mock_trigger.task_instance = None
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(trigger_runner.run_trigger(1, mock_trigger, dag_tags=dag_tags))
+
+        assert (mock.call(dag_tags=dag_tags) in bind.call_args_list) is bound
 
     def test_run_trigger_calls_on_kill_for_user_action(self, session, cap_structlog) -> None:
         """on_kill() is called when CancelledError carries the user-action sentinel."""
