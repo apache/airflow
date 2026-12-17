@@ -38,7 +38,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 
-from airflow.providers.apache.hbase.datasets.hbase import hbase_table_dataset
+from airflow.providers.apache.hbase.assets.hbase import build_hbase_table_asset
 from airflow.providers.apache.hbase.hooks.hbase_cli import HBaseCLIHook
 from airflow.providers.apache.hbase.operators.hbase import (
     BackupSetAction,
@@ -63,7 +63,7 @@ default_args = {
 }
 
 # Define dataset - same as in producer
-backup_table_dataset = hbase_table_dataset(host="hbase", port=9090, table_name="test_table_backup_v2")
+backup_table_dataset = build_hbase_table_asset(host="hbase", port=9090, table_name="test_table_backup_v2")
 
 
 def decide_backup_type(**_context) -> str:
@@ -104,7 +104,7 @@ with DAG(
     # Cleanup any stuck backup sessions before starting
     cleanup_stuck_sessions = BashOperator(
         task_id="cleanup_stuck_sessions",
-        bash_command=("/usr/lib/hbase/bin/hbase backup repair 2>&1 || true"),
+        bash_command=("$HBASE_HOME/bin/hbase backup repair 2>&1"),
     )
 
     # Create backup set

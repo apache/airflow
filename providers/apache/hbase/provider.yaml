@@ -46,6 +46,15 @@ sensors:
     python-modules:
       - airflow.providers.apache.hbase.sensors.hbase
 
+asset-uris:
+  - schemes: [hbase]
+    handler: null
+
+# Dataset was renamed to asset in Airflow 3.0.
+dataset-uris:
+  - schemes: [hbase]
+    handler: null
+
 hooks:
   - integration-name: HBase
     python-modules:

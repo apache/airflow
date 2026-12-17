@@ -46,6 +46,8 @@ def get_provider_info():
         "sensors": [
             {"integration-name": "HBase", "python-modules": ["airflow.providers.apache.hbase.sensors.hbase"]}
         ],
+        "asset-uris": [{"schemes": ["hbase"], "handler": None}],
+        "dataset-uris": [{"schemes": ["hbase"], "handler": None}],
         "hooks": [
             {
                 "integration-name": "HBase",

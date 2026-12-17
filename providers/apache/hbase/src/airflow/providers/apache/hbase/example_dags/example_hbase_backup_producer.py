@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from airflow.providers.apache.hbase.datasets.hbase import hbase_table_dataset
+from airflow.providers.apache.hbase.assets.hbase import build_hbase_table_asset
 from airflow.providers.apache.hbase.operators.hbase import (
     HBaseBatchPutOperator,
     HBaseCreateTableOperator,
@@ -51,7 +51,7 @@ default_args = {
 }
 
 # Define dataset for the table
-backup_table_dataset = hbase_table_dataset(host="hbase", port=9090, table_name="test_table_backup_v2")
+backup_table_dataset = build_hbase_table_asset(host="hbase", port=9090, table_name="test_table_backup_v2")
 
 with DAG(
     "example_hbase_backup_producer",

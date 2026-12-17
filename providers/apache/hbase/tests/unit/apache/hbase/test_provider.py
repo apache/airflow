@@ -59,6 +59,9 @@ class TestHBaseProvider:
         assert "airflow.providers.apache.hbase.hooks.hbase.HBaseThriftHook" in hook_classes
         assert "airflow.providers.apache.hbase.hooks.hbase_cli.HBaseCLIHook" in hook_classes
 
+        assert provider_info["asset-uris"] == [{"schemes": ["hbase"], "handler": None}]
+        assert provider_info["dataset-uris"] == [{"schemes": ["hbase"], "handler": None}]
+
     def test_provider_version(self):
         """Test that provider version is defined."""
         from airflow.providers.apache.hbase import __version__
