@@ -2431,7 +2431,10 @@ def test_merge_run_facets_treats_none_tags_as_absent(left_kind, right_kind):
     "airflow.providers.openlineage.conf.custom_run_facets", autospec=True, return_value=["first", "second"]
 )
 @patch(f"{_UTILS}.try_import_from_string", autospec=True)
-def test_get_user_provided_run_facets_preserves_tags_next_to_none(mock_import, mock_config, none_first):
+@patch(f"{_UTILS}.log.warning", autospec=True)
+def test_get_user_provided_run_facets_preserves_tags_next_to_none(
+    mock_warning, mock_import, mock_config, none_first
+):
     tags = tags_run.TagsRunFacet(tags=[tags_run.TagsRunFacetFields("team", "analytics", "CUSTOM")])
     first, second = ({"tags": None}, {"tags": tags}) if none_first else ({"tags": tags}, {"tags": None})
     mock_import.side_effect = [lambda *_: first, lambda *_: second]
@@ -2441,6 +2444,7 @@ def test_get_user_provided_run_facets_preserves_tags_next_to_none(mock_import, m
 
     assert result["tags"].tags == tags.tags
     assert (first, second) == before
+    mock_warning.assert_not_called()
 
 
 @patch("airflow.providers.openlineage.conf.custom_run_facets", return_value=set())

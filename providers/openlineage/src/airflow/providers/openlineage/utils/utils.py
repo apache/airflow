@@ -798,8 +798,13 @@ def get_user_provided_run_facets(ti: TaskInstance, ti_state: TaskInstanceState) 
                     if facet_key in custom_facets
                     and not (
                         facet_key == "tags"
-                        and isinstance(custom_facets[facet_key], tags_run.TagsRunFacet)
-                        and isinstance(facets[facet_key], tags_run.TagsRunFacet)
+                        and (
+                            facets[facet_key] is None
+                            or (
+                                isinstance(custom_facets[facet_key], tags_run.TagsRunFacet)
+                                and isinstance(facets[facet_key], tags_run.TagsRunFacet)
+                            )
+                        )
                     )
                 ]
                 if duplicate_facet_keys:
