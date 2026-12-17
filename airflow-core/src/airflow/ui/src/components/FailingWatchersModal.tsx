@@ -90,11 +90,12 @@ const FailingWatcherMessage = ({ trigger, watcher }: FailingWatcher) => {
 };
 
 // Scheduled on the asset directly or by an asset name or URI reference; not producing or consuming it in a task.
+// A paused watcher sends the Dag nothing, so it is not failing for it, even when its trigger fails.
 const cardDef = (dagId: string): CardDef<TriggerDetailResponse> => ({
   card: ({ row: trigger }) => (
     <VStack align="stretch">
       {trigger.asset_watchers
-        .filter((watcher) => watcher.scheduled_dag_ids.includes(dagId))
+        .filter((watcher) => !watcher.is_paused && watcher.scheduled_dag_ids.includes(dagId))
         .map((watcher) => (
           <FailingWatcherMessage
             key={`${watcher.asset_id}-${watcher.watcher_name}`}
