@@ -414,6 +414,24 @@ class TestCliTasks:
             args = self.parser.parse_args(["tasks", "list", dag.dag_id])
             task_command.task_list(args)
 
+    @pytest.mark.parametrize("required", [True, None])
+    def test_task_test_interpreter(self, required):
+        calls = []
+        with SdkDAG("cli_interpreter", schedule=None) as dag:
+            PythonOperator(
+                task_id="process",
+                python_callable=lambda: calls.append(1),
+                execute_tasks_new_python_interpreter=required,
+            )
+        sync_dag_to_db(dag)
+        args = self.parser.parse_args(["tasks", "test", dag.dag_id, "process", "2018-01-01"])
+        if required:
+            with pytest.raises(ValueError, match="in-process"):
+                task_command.task_test(args, dag=dag)
+        else:
+            task_command.task_test(args, dag=dag)
+        assert calls == ([] if required else [1])
+
     def test_test(self):
         """Test the `airflow test` command"""
         args = self.parser.parse_args(

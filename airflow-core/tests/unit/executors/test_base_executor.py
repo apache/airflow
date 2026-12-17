@@ -280,6 +280,18 @@ def task_workload():
     )
 
 
+@mock.patch("airflow.sdk.execution_time.supervisor.supervise_task", autospec=True)
+@pytest.mark.parametrize("required", [None, True])
+def test_run_workload_fresh_interpreter(mock_supervise, task_workload, required):
+    task_workload.execute_tasks_new_python_interpreter = required
+    BaseExecutor.run_workload(task_workload, server="http://localhost:8080/execution/")
+    kwargs = mock_supervise.call_args.kwargs
+    if required:
+        assert kwargs["require_fresh_interpreter"] is True
+    else:
+        assert "require_fresh_interpreter" not in kwargs
+
+
 @pytest.mark.parametrize("override_queue", [False, True])
 @pytest.mark.parametrize("terminal_state", [TaskInstanceState.SUCCESS, TaskInstanceState.FAILED])
 @pytest.mark.parametrize("next_try_number", [1, 2])

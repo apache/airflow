@@ -94,6 +94,7 @@ class SerializedBaseOperator(DAGNode):
     execution_timeout: datetime.timedelta | None = None
     executor: str | None = None
     executor_config: dict = {}
+    execute_tasks_new_python_interpreter: bool | None = None
     ignore_first_depends_on_past: bool = False
 
     inlets: Sequence = []

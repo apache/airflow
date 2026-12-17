@@ -101,7 +101,7 @@ from airflow.models.tasklog import LogTemplate
 from airflow.sdk.definitions.context import CallbackMeta, CallbackSource  # noqa: SDK001
 from airflow.serialization.definitions.notset import NOTSET, ArgNotSet, is_arg_set
 from airflow.ti_deps.dep_context import DepContext
-from airflow.ti_deps.dependencies_states import SCHEDULEABLE_STATES
+from airflow.ti_deps.dependencies_states import EXECUTION_STATES, SCHEDULEABLE_STATES
 from airflow.utils.helpers import chunks, is_container, prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.retries import retry_db_transaction
@@ -2386,6 +2386,15 @@ class DagRun(Base, LoggingMixin):
                 continue
 
             ti.task = task
+            # A dispatched workload must still match the API's startup check after a reparse.
+            if (
+                ti.state in State.unfinished
+                and ti.state not in EXECUTION_STATES
+                and ti.state != TaskInstanceState.RESTARTING
+            ):
+                ti.execute_tasks_new_python_interpreter = getattr(
+                    task, "execute_tasks_new_python_interpreter", None
+                )
             try:
                 num_mapped_tis = task.get_parse_time_mapped_ti_count()
             except NotMapped:
@@ -2875,6 +2884,11 @@ class DagRun(Base, LoggingMixin):
                 if TYPE_CHECKING:
                     assert ti.task
                 ti.refresh_from_task(ti.task, dag_run=self)
+            elif ti.try_number and ti.task is not None:
+                # Orphan recovery copies the dispatched attempt, which may predate a reparse.
+                ti.execute_tasks_new_python_interpreter = getattr(
+                    ti.task, "execute_tasks_new_python_interpreter", None
+                )
             if not ti.is_schedulable:
                 empty_ti_ids.append(ti.id)
             # The defer_task method will check "start_trigger_args" to see whether the operator

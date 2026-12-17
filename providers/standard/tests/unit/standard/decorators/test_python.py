@@ -30,6 +30,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_0_PLUS,
     AIRFLOW_V_3_1_PLUS,
     AIRFLOW_V_3_2_PLUS,
+    AIRFLOW_V_3_5_PLUS,
     XCOM_RETURN_KEY,
 )
 from unit.standard.operators.test_python import BasePythonTest
@@ -80,6 +81,21 @@ if typing.TYPE_CHECKING:
 pytestmark = pytest.mark.db_test
 
 DEFAULT_DATE = timezone.datetime(2016, 1, 1)
+
+
+def test_taskflow_interpreter_requirement():
+    if not AIRFLOW_V_3_5_PLUS:
+        pytest.skip("Requires Airflow 3.5")
+
+    @task_decorator(execute_tasks_new_python_interpreter=True)
+    def process(item):
+        return item
+
+    with DAG("taskflow_interpreter", schedule=None):
+        assert process(1).operator.execute_tasks_new_python_interpreter is True
+        assert process.expand(item=[1, 2]).operator.execute_tasks_new_python_interpreter is True
+        with pytest.raises(ValueError, match="True or None"):
+            process.override(execute_tasks_new_python_interpreter=False).expand(item=[1, 2])
 
 
 class TestAirflowTaskDecorator(BasePythonTest):
