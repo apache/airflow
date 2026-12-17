@@ -370,6 +370,9 @@ class RenderedTaskInstanceFields(Base):
                 legacy.c.run_id.not_in(run_ids_to_keep),
             )
         )
+        if not run_ids_to_clear:
+            # Nothing past the retained runs yet, so skip a DELETE that can't match anything.
+            return
         # rtif_v2 only stores the attempt UUID, so matching every run outside the retained ones
         # would read the task's whole attempt history on each task run.
         attempt_ids_to_clear = select(TaskInstance.id).where(

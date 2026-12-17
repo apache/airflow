@@ -204,8 +204,8 @@ class TestRenderedTaskInstanceFields:
     @pytest.mark.parametrize(
         ("rtif_num", "num_to_keep", "surviving_runs", "expected_query_count", "same_run_after"),
         [
-            (0, 1, set(), 3, False),
-            (1, 1, {"0"}, 3, False),
+            (0, 1, set(), 2, False),
+            (1, 1, {"0"}, 2, False),
             (1, 0, {"0"}, 0, False),
             # Only the num_to_keep runs past the retained ones are cleared; older ones are left to db clean.
             (3, 1, {"0", "2"}, 3, False),
