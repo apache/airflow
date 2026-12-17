@@ -64,7 +64,9 @@ export const findDateBoundError = (name: string, paramsDict: ParamsSpec): DateBo
     }
 
     const pointer =
-      typeof reference === "object" && reference !== null && "$data" in reference ? reference.$data : undefined;
+      typeof reference === "object" && reference !== null && "$data" in reference
+        ? reference.$data
+        : undefined;
     const other = typeof pointer === "string" && pointer.startsWith("1/") ? pointer.slice(2) : undefined;
     const otherParam = other === undefined ? undefined : paramsDict[other];
 
