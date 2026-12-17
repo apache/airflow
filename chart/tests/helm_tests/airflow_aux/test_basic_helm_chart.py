@@ -524,6 +524,32 @@ class TestBaseChartTest:
             )
 
     @pytest.mark.parametrize(
+        ("aliased_executor", "executor"),
+        [
+            ("KubernetesExecutor:CeleryExecutor", "CeleryExecutor"),
+            ("CeleryExecutor:KubernetesExecutor", "KubernetesExecutor"),
+            ("CeleryExecutor:LocalExecutor", "LocalExecutor"),
+            (
+                "LocalExecutor:airflow.providers.celery.executors.celery_executor.CeleryExecutor;"
+                "team1=CeleryExecutor:KubernetesExecutor",
+                "CeleryExecutor,KubernetesExecutor",
+            ),
+        ],
+    )
+    def test_executor_aliases_do_not_affect_rendered_objects(self, aliased_executor, executor):
+        values = {
+            "networkPolicies": {"enabled": True},
+            "cleanup": {"enabled": True},
+            "flower": {"enabled": True},
+        }
+
+        def render_kind_names(executor_value):
+            k8s_objects = render_chart("test-basic", {**values, "executor": executor_value})
+            return {(obj["kind"], obj["metadata"]["name"]) for obj in k8s_objects}
+
+        assert render_kind_names(aliased_executor) == render_kind_names(executor)
+
+    @pytest.mark.parametrize(
         "image",
         ["airflow", "pod_template", "flower", "statsd", "redis", "pgbouncer", "pgbouncerExporter", "gitSync"],
     )

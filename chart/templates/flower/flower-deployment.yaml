@@ -20,7 +20,7 @@
 ############################
 ## Airflow Flower Deployment
 ############################
-{{- if and .Values.flower.enabled (contains "CeleryExecutor" .Values.executor) }}
+{{- if and .Values.flower.enabled (include "airflow.executorContains" (list "CeleryExecutor" .)) }}
 {{- $nodeSelector := or .Values.flower.nodeSelector .Values.nodeSelector }}
 {{- $affinity := or .Values.flower.affinity .Values.affinity }}
 {{- $tolerations := or .Values.flower.tolerations .Values.tolerations }}

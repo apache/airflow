@@ -55,17 +55,17 @@ roleRef:
   name: {{ include "airflow.fullname" . }}-pod-launcher-role
   {{- end }}
 subjects:
-  {{- if and .Values.scheduler.enabled (or (contains "LocalExecutor" .Values.executor) (contains "KubernetesExecutor" .Values.executor)) }}
+  {{- if and .Values.scheduler.enabled (or (include "airflow.executorContains" (list "LocalExecutor" .)) (include "airflow.executorContains" (list "KubernetesExecutor" .))) }}
   - kind: ServiceAccount
     name: {{ include "scheduler.serviceAccountName" . }}
     namespace: "{{ .Release.Namespace }}"
   {{- end }}
-  {{- if and (contains "CeleryExecutor" .Values.executor) (or .Values.workers.celery.serviceAccount.create .Values.workers.celery.serviceAccount.name) }}
+  {{- if and (include "airflow.executorContains" (list "CeleryExecutor" .)) (or .Values.workers.celery.serviceAccount.create .Values.workers.celery.serviceAccount.name) }}
   - kind: ServiceAccount
     name: {{ include "worker.celery.serviceAccountName" . }}
     namespace: "{{ .Release.Namespace }}"
   {{- end }}
-  {{- if and (or .Values.workers.kubernetes.serviceAccount.create .Values.workers.kubernetes.serviceAccount.name) (contains "KubernetesExecutor" .Values.executor) }}
+  {{- if and (or .Values.workers.kubernetes.serviceAccount.create .Values.workers.kubernetes.serviceAccount.name) (include "airflow.executorContains" (list "KubernetesExecutor" .)) }}
   - kind: ServiceAccount
     name: {{ include "worker.kubernetes.serviceAccountName" . }}
     namespace: "{{ .Release.Namespace }}"

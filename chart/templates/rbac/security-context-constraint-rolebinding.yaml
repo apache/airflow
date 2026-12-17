@@ -50,12 +50,12 @@ roleRef:
   kind: ClusterRole
   name: system:openshift:scc:anyuid
 subjects:
-  {{- if and (contains "CeleryExecutor" .Values.executor) (or .Values.workers.celery.serviceAccount.create .Values.workers.celery.serviceAccount.name) }}
+  {{- if and (include "airflow.executorContains" (list "CeleryExecutor" .)) (or .Values.workers.celery.serviceAccount.create .Values.workers.celery.serviceAccount.name) }}
   - kind: ServiceAccount
     name: {{ include "worker.celery.serviceAccountName" . }}
     namespace: "{{ .Release.Namespace }}"
   {{- end }}
-  {{- if and (or .Values.workers.kubernetes.serviceAccount.create .Values.workers.kubernetes.serviceAccount.name) (contains "KubernetesExecutor" .Values.executor) }}
+  {{- if and (or .Values.workers.kubernetes.serviceAccount.create .Values.workers.kubernetes.serviceAccount.name) (include "airflow.executorContains" (list "KubernetesExecutor" .)) }}
   - kind: ServiceAccount
     name: {{ include "worker.kubernetes.serviceAccountName" . }}
     namespace: "{{ .Release.Namespace }}"
@@ -75,7 +75,7 @@ subjects:
     name: {{ include "statsd.serviceAccountName" . }}
     namespace: "{{ .Release.Namespace }}"
   {{- end }}
-  {{- if and .Values.flower.enabled (contains "CeleryExecutor" .Values.executor) }}
+  {{- if and .Values.flower.enabled (include "airflow.executorContains" (list "CeleryExecutor" .)) }}
   - kind: ServiceAccount
     name: {{ include "flower.serviceAccountName" . }}
     namespace: "{{ .Release.Namespace }}"
