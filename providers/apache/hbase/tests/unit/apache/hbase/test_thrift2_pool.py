@@ -76,6 +76,7 @@ class TestThrift2ConnectionPool:
         pool = Thrift2ConnectionPool(
             size=2, host="localhost", port=9090, ssl_options=ssl_options, use_http=True
         )
+        assert pool.config.use_http is True
 
         with pool.connection():
             # Verify SSL options were passed to client

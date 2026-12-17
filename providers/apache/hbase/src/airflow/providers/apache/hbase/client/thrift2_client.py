@@ -28,7 +28,7 @@ from thrift.protocol import TBinaryProtocol
 from thrift.transport import THttpClient, TSocket, TSSLSocket, TTransport
 from thrift.transport.TTransport import TTransportException
 
-from airflow.providers.apache.hbase.connection_config import create_connection_config
+from airflow.providers.apache.hbase.connection_config import HBaseConnectionConfig
 from airflow.providers.apache.hbase.hbase_thrift2_generated import THBaseService, ttypes
 
 logger = logging.getLogger(__name__)
@@ -65,7 +65,7 @@ class HBaseThrift2Client:
             use_http: Use HTTP transport instead of binary socket
         """
         self.use_http = use_http
-        self.config = create_connection_config(
+        self.config = HBaseConnectionConfig(
             host=host,
             port=port,
             timeout=timeout,
@@ -74,6 +74,7 @@ class HBaseThrift2Client:
             retry_max_attempts=retry_max_attempts,
             retry_delay=retry_delay,
             retry_backoff_factor=retry_backoff_factor,
+            use_http=use_http,
         )
         self._client: THBaseService.Client | None = None
         self._transport: Any = None
