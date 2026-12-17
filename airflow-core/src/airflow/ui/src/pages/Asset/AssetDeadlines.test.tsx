@@ -122,6 +122,7 @@ describe("AssetDeadlines", () => {
           dag_id: "orders_producer",
           id: "alert-1",
           interval: null,
+          interval_variable_key: null,
           is_producer: true,
           name: "daily_contract",
         },
@@ -130,10 +131,8 @@ describe("AssetDeadlines", () => {
           cron: null,
           dag_id: "orders_consumer",
           id: "alert-2",
-          interval: {
-            __classname__: "airflow.sdk.definitions.deadline.VariableInterval",
-            __data__: { key: "consumer_sla_seconds" },
-          },
+          interval: null,
+          interval_variable_key: "consumer_sla_seconds",
           is_producer: false,
           name: null,
         },
@@ -219,10 +218,8 @@ describe("AssetDeadlines", () => {
           cron: null,
           dag_id: longDagId,
           id: "alert-long",
-          interval: {
-            __classname__: "airflow.serialization.definitions.deadline.SerializedVariableInterval",
-            __data__: { key: "sla_window" },
-          },
+          interval: null,
+          interval_variable_key: "sla_window",
           is_producer: true,
           name: null,
         },
@@ -277,6 +274,7 @@ describe("AssetDeadlines", () => {
           dag_id: "orders_producer",
           id: "alert-1",
           interval: null,
+          interval_variable_key: null,
           is_producer: true,
           name: null,
         },
@@ -305,5 +303,27 @@ describe("AssetDeadlines", () => {
     expect(expandedTimes).toHaveLength(27);
     expect(expandedTimes[26]).toHaveAttribute("datetime", "2026-11-01T09:00:00Z");
     expect(screen.getByRole("button", { name: "assets:deadlines.showLess" })).toBeInTheDocument();
+  });
+
+  it("formats numeric interval seconds via formatSeconds", async () => {
+    vi.spyOn(AssetService, "getAssetDeadlines").mockResolvedValue({
+      alerts: [
+        {
+          created_at: "2026-11-13T00:00:00Z",
+          cron: null,
+          dag_id: "orders_producer",
+          id: "alert-seconds",
+          interval: 5400,
+          interval_variable_key: null,
+          is_producer: true,
+          name: "hourly_contract",
+        },
+      ],
+      deadlines: [],
+    });
+
+    renderAssetDeadlines();
+
+    expect(await screen.findByText("Interval: 1h 30m")).toBeInTheDocument();
   });
 });
