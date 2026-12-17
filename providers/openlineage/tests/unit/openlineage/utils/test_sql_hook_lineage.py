@@ -16,7 +16,6 @@
 # under the License.
 from __future__ import annotations
 
-import json
 import logging
 import os
 from copy import deepcopy
@@ -26,10 +25,8 @@ from unittest import mock
 from uuid import uuid4
 
 import pytest
-from openlineage.client import OpenLineageClient
 from openlineage.client.event_v2 import Dataset as OpenLineageDataset
 from openlineage.client.facet_v2 import external_query_run, sql_job, tags_run
-from openlineage.client.transport.file import FileConfig, FileTransport
 
 from airflow.providers.common.sql.hooks.lineage import SqlJobHookLineageExtra
 from airflow.providers.common.sql.hooks.sql import DbApiHook
@@ -475,19 +472,10 @@ class TestCreateOlEventPair:
 @mock.patch(f"{_MODULE}.get_openlineage_facets_with_sql", autospec=True)
 @mock.patch(f"{_MODULE}.get_openlineage_listener", autospec=True)
 def test_sql_event_pair_preserves_source_tags(
-    mock_listener, mock_facets, _mock_parser, _mock_namespace, tmp_path, is_successful
+    mock_listener, mock_facets, _mock_parser, _mock_namespace, create_file_transport_client, is_successful
 ):
-    config_path = tmp_path / "openlineage.json"
-    config_path.write_text("{}")
-    os.environ["OPENLINEAGE_CONFIG"] = str(config_path)
-    events_path = tmp_path / "events.jsonl"
-    client = OpenLineageClient(
-        transport=FileTransport(FileConfig(log_file_path=str(events_path), append=True)),
-        config={"tags": {"run": {"configured": "present"}}},
-    )
     masker = SecretsMasker()
     masker.add_mask("isolated-query-secret")
-    mock_listener.return_value = SimpleNamespace(adapter=OpenLineageAdapter(client, secrets_masker=masker))
     facet = tags_run.TagsRunFacet(
         tags=[tags_run.TagsRunFacetFields("custom", "isolated-query-secret", "CUSTOM")]
     )
@@ -513,12 +501,13 @@ def test_sql_event_pair_preserves_source_tags(
     extra = SimpleNamespace(
         context=hook, value={SqlJobHookLineageExtra.VALUE__SQL_STATEMENT.value: "SELECT 1"}
     )
-    try:
+    with create_file_transport_client({"tags": {"run": {"configured": "present"}}}) as (client, read_events):
+        mock_listener.return_value = SimpleNamespace(
+            adapter=OpenLineageAdapter(client, secrets_masker=masker)
+        )
         emit_lineage_from_sql_extras(task_instance=ti, sql_extras=[extra], is_successful=is_successful)
-    finally:
-        client.close()
 
-    events = [json.loads(line) for line in events_path.read_text().splitlines()]
+    events = read_events()
     assert [event["eventType"] for event in events] == ["START", "COMPLETE" if is_successful else "FAIL"]
     assert events[0]["run"]["runId"] == events[1]["run"]["runId"]
     for event in events:
