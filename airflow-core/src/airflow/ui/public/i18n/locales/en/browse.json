@@ -105,7 +105,8 @@
     "statusHint": {
       "finished": "It failed and nothing uses it any more. It is kept for a while, then deleted.",
       "orphaned": "Its triggerer stopped. It's waiting for another triggerer to take it over.",
-      "paused": "Every watcher on this trigger is paused, so it does not run. Resuming any one of them starts it again."
+      "paused": "Every watcher on this trigger is paused, so it does not run. Resuming any one of them starts it again.",
+      "watcherPaused": "This watcher is paused, so its events do not reach its Dags. Its trigger keeps running for any other watcher that is not paused."
     }
   },
   "xcom": {

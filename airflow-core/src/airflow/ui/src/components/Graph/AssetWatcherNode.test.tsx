@@ -64,6 +64,14 @@ describe("AssetWatcherNode", () => {
     expect(screen.getByTestId("trigger-status-badge")).toHaveTextContent("triggers.status.failing");
   });
 
+  it("explains a paused watcher as paused on its own, not as a paused trigger", async () => {
+    renderNode({ triggerId: 7, triggerStatus: "paused" });
+
+    fireEvent.pointerEnter(screen.getByTestId("trigger-status-badge"), { pointerType: "mouse" });
+
+    expect(await screen.findByText("triggers.statusHint.watcherPaused")).toBeInTheDocument();
+  });
+
   it("shows no status it was not given", () => {
     renderNode({ triggerId: 7 });
 
