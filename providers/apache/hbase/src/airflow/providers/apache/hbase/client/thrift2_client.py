@@ -157,11 +157,7 @@ class HBaseThrift2Client:
                 self._client = THBaseService.Client(protocol)
                 self._transport.open()
 
-                # Test connection
-                client = self._client
-                if client is None:
-                    raise RuntimeError("HBase Thrift2 client is not initialized")
-                client.getTableNamesByPattern(regex=None, includeSysTables=False)
+                self._test_connection()
 
                 logger.info(
                     "Successfully connected to HBase Thrift2 at %s:%s (SSL: %s, Transport: %s)",
@@ -183,14 +179,16 @@ class HBaseThrift2Client:
 
     def _test_connection(self) -> None:
         """
-        Test connection with a simple operation.
+        Test connection with a table existence request.
+
+        The result is irrelevant: a successful response confirms the connection.
 
         Raises:
             Exception: If connection test fails
         """
         if not self._client:
             raise RuntimeError("Client not connected")
-        self._client.getTableNamesByPattern(regex=None, includeSysTables=False)
+        self._client.tableExists(ttypes.TTableName(ns=b"default", qualifier=b"airflow_health_check"))
 
     def open(self) -> None:
         """

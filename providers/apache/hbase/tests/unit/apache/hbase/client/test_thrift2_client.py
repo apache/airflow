@@ -62,12 +62,14 @@ class TestHBaseThrift2Client:
         assert client.config.retry_delay == 2.0
         assert client.config.retry_backoff_factor == 3.0
 
+    @pytest.mark.parametrize("table_exists", [True, False])
     @patch("airflow.providers.apache.hbase.client.thrift2_client.THBaseService.Client", autospec=True)
     @patch("airflow.providers.apache.hbase.client.thrift2_client.TBinaryProtocol.TBinaryProtocol", autospec=True)
     @patch("airflow.providers.apache.hbase.client.thrift2_client.TTransport.TBufferedTransport", autospec=True)
     @patch("airflow.providers.apache.hbase.client.thrift2_client.TSocket.TSocket", autospec=True)
-    def test_open_connection(self, mock_socket, mock_transport, mock_protocol, mock_service):
+    def test_open_connection(self, mock_socket, mock_transport, mock_protocol, mock_service, table_exists):
         """Test opening connection."""
+        mock_service.return_value.tableExists.return_value = table_exists
         client = HBaseThrift2Client(host="localhost", port=9090)
         client.open()
 
@@ -77,6 +79,26 @@ class TestHBaseThrift2Client:
         mock_protocol.assert_called_once_with(mock_transport.return_value)
         mock_service.assert_called_once_with(mock_protocol.return_value)
         mock_transport.return_value.open.assert_called_once()
+        mock_service.return_value.tableExists.assert_called_once_with(
+            ttypes.TTableName(ns=b"default", qualifier=b"airflow_health_check")
+        )
+        mock_service.return_value.getTableNamesByPattern.assert_not_called()
+
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.THBaseService.Client", autospec=True)
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.TBinaryProtocol.TBinaryProtocol", autospec=True)
+    @patch("airflow.providers.apache.hbase.client.thrift2_client.THttpClient.THttpClient", autospec=True)
+    def test_open_http_connection(self, mock_transport, mock_protocol, mock_service):
+        mock_service.return_value.tableExists.return_value = False
+        client = HBaseThrift2Client(host="localhost", use_http=True)
+
+        client.open()
+
+        mock_transport.assert_called_once_with("http://localhost:9090", ssl_context=None)
+        mock_transport.return_value.open.assert_called_once()
+        mock_service.return_value.tableExists.assert_called_once_with(
+            ttypes.TTableName(ns=b"default", qualifier=b"airflow_health_check")
+        )
+        mock_service.return_value.getTableNamesByPattern.assert_not_called()
 
     @patch("airflow.providers.apache.hbase.client.thrift2_client.THBaseService.Client", autospec=True)
     @patch("airflow.providers.apache.hbase.client.thrift2_client.TBinaryProtocol.TBinaryProtocol", autospec=True)
@@ -112,7 +134,8 @@ class TestHBaseThrift2Client:
         result = client.table_exists("test_table")
 
         assert result is True
-        mock_client.tableExists.assert_called_once()
+        assert mock_client.tableExists.call_count == 2
+        mock_client.tableExists.assert_called_with(ttypes.TTableName(ns=b"default", qualifier=b"test_table"))
 
 
 class TestResolveTableName:
