@@ -302,7 +302,38 @@ class TestCreateTable:
         assert defaults.maxVersions is None
         assert defaults.minVersions is None
         assert defaults.timeToLive is None
+        assert defaults.compressionType is None
         assert zero_min.minVersions == 0
+
+    @pytest.mark.parametrize(
+        ("name", "algorithm"),
+        [
+            ("LZO", ttypes.TCompressionAlgorithm.LZO),
+            ("GZ", ttypes.TCompressionAlgorithm.GZ),
+            ("NONE", ttypes.TCompressionAlgorithm.NONE),
+            ("SNAPPY", ttypes.TCompressionAlgorithm.SNAPPY),
+            ("LZ4", ttypes.TCompressionAlgorithm.LZ4),
+            ("BZIP2", ttypes.TCompressionAlgorithm.BZIP2),
+            ("ZSTD", ttypes.TCompressionAlgorithm.ZSTD),
+        ],
+    )
+    def test_sends_compression_type(self, name, algorithm):
+        client = HBaseThrift2Client(host="localhost")
+        client._client = create_autospec(THBaseService.Client, instance=True)
+
+        client.create_table("table", {"cf": {"compression_type": name}})
+
+        descriptor, _ = client._client.createTable.call_args.args
+        assert descriptor.columns[0].compressionType == algorithm
+
+    @pytest.mark.parametrize("value", ["UNKNOWN", "gz", "", None, 1, True])
+    def test_rejects_invalid_compression_before_creating_table(self, value):
+        client = HBaseThrift2Client(host="localhost")
+        client._client = create_autospec(THBaseService.Client, instance=True)
+
+        with pytest.raises(ValueError, match="family.*compression_type"):
+            client.create_table("table", {"family": {"compression_type": value}})
+        client._client.createTable.assert_not_called()
 
     def test_rejects_unknown_settings_before_creating_table(self):
         client = HBaseThrift2Client(host="localhost")

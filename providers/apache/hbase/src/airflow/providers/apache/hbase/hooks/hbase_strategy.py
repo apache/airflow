@@ -114,7 +114,7 @@ class Thrift2Strategy:
         with self._connection() as client:
             return client.table_exists(table_name)
 
-    def create_table(self, table_name: str, families: dict[str, dict[str, int]]) -> None:
+    def create_table(self, table_name: str, families: dict[str, dict[str, int | str]]) -> None:
         with self._connection() as client:
             client.create_table(table_name, families)
 
