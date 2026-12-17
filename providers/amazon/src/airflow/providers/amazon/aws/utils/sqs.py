@@ -91,7 +91,7 @@ def filter_messages_jsonpath(
             # Body is a string, deserialize to an object and then parse
             body = json.loads(body)
         except json.JSONDecodeError:
-            # Skip messages with invalid JSON - treat as non-matching
+            log.warning("Skipping message %s, its body is not valid JSON", message.get("MessageId"))
             continue
         results = jsonpath_expr.find(body)
         if results and (
