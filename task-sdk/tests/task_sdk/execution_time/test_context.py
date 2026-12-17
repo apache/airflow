@@ -3940,3 +3940,37 @@ class TestCurrentTeamName:
 
         assert context_module._current_team_name is None
         assert "_AIRFLOW__CURRENT_TEAM_NAME" not in os.environ
+
+    @mock.patch.dict(os.environ)
+    def test_scopes_from_different_threads_do_not_interleave(self, monkeypatch):
+        monkeypatch.setattr(context_module, "_current_team_name", None)
+        os.environ.pop("_AIRFLOW__CURRENT_TEAM_NAME", None)
+        a_inside, release_a, b_inside = threading.Event(), threading.Event(), threading.Event()
+
+        def scope_a():
+            with current_team_name("team_a"):
+                a_inside.set()
+                release_a.wait(timeout=5)
+
+        def scope_b():
+            with current_team_name("team_b"):
+                b_inside.set()
+                assert context_module._current_team_name == "team_b"
+
+        thread_a = threading.Thread(target=scope_a)
+        thread_b = threading.Thread(target=scope_b)
+        thread_a.start()
+        assert a_inside.wait(timeout=5)
+        thread_b.start()
+
+        # B must wait for A to leave; otherwise it would save "team_a" as its previous team.
+        assert not b_inside.wait(timeout=0.3)
+        assert context_module._current_team_name == "team_a"
+
+        release_a.set()
+        thread_a.join(timeout=5)
+        thread_b.join(timeout=5)
+
+        assert b_inside.is_set()
+        assert context_module._current_team_name is None
+        assert "_AIRFLOW__CURRENT_TEAM_NAME" not in os.environ

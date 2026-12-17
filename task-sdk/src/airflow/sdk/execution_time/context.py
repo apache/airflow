@@ -24,6 +24,7 @@ import inspect
 import itertools
 import json
 import os
+import threading
 import warnings
 from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
@@ -274,15 +275,22 @@ def set_current_team_name(team_name: str | None) -> None:
         os.environ.pop(_CURRENT_TEAM_NAME_ENV_VAR, None)
 
 
+# ``_current_team_name`` is a process global, so scopes entered from different threads (for example API
+# server request threads building bundles of different teams) must not interleave: one thread could
+# otherwise save the other's team as "previous" and restore it for the rest of the process.
+_current_team_name_lock = threading.RLock()
+
+
 @contextlib.contextmanager
 def current_team_name(team_name: str | None) -> Iterator[None]:
     """Scope Connection and Variable lookups in this process to ``team_name``, restoring the previous team on exit."""
-    previous = _current_team_name
-    set_current_team_name(team_name)
-    try:
-        yield
-    finally:
-        set_current_team_name(previous)
+    with _current_team_name_lock:
+        previous = _current_team_name
+        set_current_team_name(team_name)
+        try:
+            yield
+        finally:
+            set_current_team_name(previous)
 
 
 def _get_connection(conn_id: str) -> Connection:
