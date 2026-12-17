@@ -60,6 +60,7 @@
   - [Notify developers of release](#notify-developers-of-release)
   - [Close the testing status issue](#close-the-testing-status-issue)
   - [Send announcements about security issues fixed in the release](#send-announcements-about-security-issues-fixed-in-the-release)
+  - [Add the security issues to the Airflow website](#add-the-security-issues-to-the-airflow-website)
   - [Announce about the release in social media](#announce-about-the-release-in-social-media)
   - [Add release data to Apache Committee Report Helper](#add-release-data-to-apache-committee-report-helper)
   - [Remove Provider distributions scheduled for removal](#remove-provider-distributions-scheduled-for-removal)
@@ -2352,6 +2353,39 @@ immediately, that's why it is recommended to add the link to users@airflow.apach
 few seconds to be published after the CVE tool sends them.
 
 The ASF Security will be notified and will submit to the CVE project and will set the state to 'PUBLIC'.
+
+## Add the security issues to the Airflow website
+
+Every CVE fixed in the release must also be listed on the
+[security pages](https://airflow.apache.org/security/) of the Airflow website.
+Announcing the CVE does not add it there: you have to add it yourself.
+
+1. Wait until each CVE is published on cve.org. Open `https://www.cve.org/CVERecord?id=<CVE-ID>`:
+   the record must show as published. ASF Security publishes it some time after the announcement.
+
+2. In your clone of [apache/airflow-site](https://github.com/apache/airflow-site), download the
+   record of each CVE from cve.org into `landing-pages/site/data/security/cves/`:
+
+   ```bash
+   cd landing-pages/site/data/security/cves
+   for CVE_ID in CVE-YYYY-NNNNN CVE-YYYY-MMMMM; do
+     curl -sSf "https://cveawg.mitre.org/api/cve/${CVE_ID}" \
+       | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin), indent=2, sort_keys=True, ensure_ascii=False))' \
+       > "${CVE_ID}.json"
+   done
+   ```
+
+   Use the record from cve.org, not the JSON from the CVE management tool or from the security
+   tracker. Those have no publication date (`datePublished`), so the website would show the CVE as
+   published on 0001-01-01 and list it last.
+
+3. Open one pull request in apache/airflow-site with all the new files, for example
+   [apache/airflow-site#1828](https://github.com/apache/airflow-site/pull/1828).
+   You do not need to change any page or template.
+
+4. After the pull request is merged, check that each CVE has its own page at
+   `https://airflow.apache.org/security/<cve-id>/`, with the id in lower case
+   (for example `https://airflow.apache.org/security/cve-2026-140280/`).
 
 ## Announce about the release in social media
 
