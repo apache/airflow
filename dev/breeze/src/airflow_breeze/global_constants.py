@@ -102,9 +102,9 @@ DEFAULT_BACKEND = ALLOWED_BACKENDS[0]
 # tests are actually in the run. Pre-pulling (in CI only, before the timed run) keeps the pull -- slow
 # on cold caches, notably the GitHub-hosted ARM canary -- out of the per-test setup timeout. Keep the
 # tags in sync with the provider test conftests that use them (currently
-# providers/mongo/tests/conftest.py: MONGO_IMAGE + the testcontainers ryuk reaper).
+# providers/mongo/tests/conftest.py: MONGO_IMAGE only, since CI disables Ryuk).
 TESTCONTAINERS_IMAGES_BY_PROVIDER: dict[str, list[str]] = {
-    "mongo": ["mongo:8.0", "testcontainers/ryuk:0.8.1"],
+    "mongo": ["mongo:8.0"],
 }
 
 TESTABLE_CORE_INTEGRATIONS = ["kerberos", "otel", "redis"]
