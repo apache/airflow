@@ -23,8 +23,7 @@
 
 Proposed.
 
-Follows [ADR-0016](../../airflow-core/adr/lang-sdk/0016-mapped-tasks-across-lang-sdks.md) as amended in
-[#79136](https://github.com/apache/airflow/pull/79136).
+Follows [ADR-0016](../../airflow-core/adr/lang-sdk/0016-mapped-tasks-across-lang-sdks.md).
 
 ## Context
 
@@ -103,7 +102,7 @@ The Go SDK's ADR 22 makes the same decisions for Go, under the same numbers.
    ADR-0016 (*Read path*) makes that null an element like any other.
 10. **The runtime keeps no label state.** `client.setRenderedMapIndex(label)` sends
     `SetRenderedMapIndex`, and the supervisor keeps the last label and reports it however the task
-    ends (ADR-0016, *Runtime steps*, as amended in [#79136](https://github.com/apache/airflow/pull/79136)), so `TaskResult` needs no change. Until
+    ends (ADR-0016, *Runtime steps*), so `TaskResult` needs no change. Until
     that supervisor change ships, a label is cleared when the task ends, as it is today.
 11. **Each part of mapping has its capability flag now.** `capabilities.yaml` keeps `mapped-tasks`
     unsupported in both authoring modes until the serializer and the runtime above ship. Each kind of
