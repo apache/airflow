@@ -122,7 +122,30 @@ func (g *TaskGroupRef) TaskGroup(groupID string, spec ...TaskGroupSpec) *TaskGro
 // TaskGroupRef.TaskGroup returned, for example a copy of it.
 func (g *TaskGroupRef) Task(fn any, opts ...TaskOption) *TaskRef {
 	const method = "airflow.TaskGroupRef.Task"
-	return g.groupDag(method).addTask(method, g, fn, opts, nil)
+	return g.groupDag(method).addTask(method, g, fn, opts, nil, roleNone)
+}
+
+// Setup adds a setup task to the Dag of g, inside g, and returns it. It is [DagRef.Setup] for a
+// task of the group, and the group_id of g prefixes the task_id as [TaskGroupRef.Task] describes.
+// A group holds setups and teardowns and is never one, as in Python.
+//
+// Setup panics for the reasons that DagRef.Setup and TaskGroupRef.Task list.
+func (g *TaskGroupRef) Setup(fn any, opts ...TaskOption) *TaskRef {
+	const method = "airflow.TaskGroupRef.Setup"
+	return g.groupDag(method).addTask(method, g, fn, opts, nil, roleSetup)
+}
+
+// Teardown adds a teardown task to the Dag of g, inside g, and returns it. It is
+// [DagRef.Teardown] for a task of the group, and the group_id of g prefixes the task_id as
+// [TaskGroupRef.Task] describes.
+//
+// An edge from the group leaves from its last tasks that are not teardowns, as Python's
+// TaskGroup.get_leaves finds them, so the teardown of a group runs beside what follows the group.
+//
+// Teardown panics for the reasons that DagRef.Teardown and TaskGroupRef.Task list.
+func (g *TaskGroupRef) Teardown(fn any, opts ...TaskOption) *TaskRef {
+	const method = "airflow.TaskGroupRef.Teardown"
+	return g.groupDag(method).addTask(method, g, fn, opts, nil, roleTeardown)
 }
 
 // If adds a condition to the Dag of g, inside g, and returns it. It is [DagRef.If] for a
@@ -161,7 +184,8 @@ func (*TaskGroupRef) node() {}
 // An edge from a group stands for an edge from each of its last tasks, and an edge to a group for
 // an edge to each of its first tasks. The first tasks of a group are the tasks in it, nested
 // groups included, that no edge reaches from another task in the group, and its last tasks are
-// those that no edge leaves for another task in the group, as Python's TaskGroup.get_roots and
+// those that no edge leaves for another task in the group, except that a teardown is never a last
+// task and stands for the tasks before it, as Python's TaskGroup.get_roots and
 // TaskGroup.get_leaves find them.
 //
 // [BundleRef.Register] expands the group edges one at a time, in the order they were first
@@ -545,6 +569,9 @@ func (e *groupExpansion) tasksBeyond(
 // Dag stands: the tasks in the group that no edge reaches from another task in it, or that no edge
 // leaves for another task in it.
 func (e *groupExpansion) ends(group *TaskGroupRef, first bool) []*TaskRef {
+	if !first {
+		return e.leaves(group)
+	}
 	members, inside := e.membersOf(group)
 	isInside := func(task *TaskRef) bool { return inside[task] }
 	var found []*TaskRef
@@ -555,6 +582,58 @@ func (e *groupExpansion) ends(group *TaskGroupRef, first bool) []*TaskRef {
 		}
 		if !slices.ContainsFunc(neighbours, isInside) {
 			found = append(found, task)
+		}
+	}
+	return found
+}
+
+// leaves returns the last tasks of group as Python's TaskGroup.get_leaves finds them. A task with
+// no downstream task in the group is a last task unless it is a teardown. A teardown stands for the
+// tasks that run before it: each upstream task in the group that has no other downstream task in
+// the group that is not a teardown, looking through a chain of teardowns, and not following an
+// edge from a setup to its own teardown.
+func (e *groupExpansion) leaves(group *TaskGroupRef) []*TaskRef {
+	members, inside := e.membersOf(group)
+	hasNonTeardownDownstream := func(task, exclude *TaskRef) bool {
+		return slices.ContainsFunc(task.downstreams, func(down *TaskRef) bool {
+			return down != exclude && inside[down] && !down.isTeardown()
+		})
+	}
+	var found []*TaskRef
+	seen := make(map[*TaskRef]bool)
+	add := func(task *TaskRef) {
+		if !seen[task] {
+			seen[task] = true
+			found = append(found, task)
+		}
+	}
+	// visited stops a chain of teardowns that edges not yet checked for a cycle close.
+	visited := make(map[*TaskRef]bool)
+	var firstNonTeardown func(task *TaskRef)
+	firstNonTeardown = func(task *TaskRef) {
+		if visited[task] {
+			return
+		}
+		visited[task] = true
+		for _, upstream := range task.upstreams {
+			switch {
+			case !inside[upstream]:
+			case upstream.isTeardown():
+				firstNonTeardown(upstream)
+			case task.isTeardown() && upstream.isSetup():
+			case !hasNonTeardownDownstream(upstream, task):
+				add(upstream)
+			}
+		}
+	}
+	for _, task := range members {
+		if slices.ContainsFunc(task.downstreams, func(down *TaskRef) bool { return inside[down] }) {
+			continue
+		}
+		if task.isTeardown() {
+			firstNonTeardown(task)
+		} else {
+			add(task)
 		}
 	}
 	return found

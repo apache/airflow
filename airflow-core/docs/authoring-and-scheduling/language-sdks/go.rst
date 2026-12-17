@@ -235,6 +235,26 @@ Tasks and groups share one id namespace, so a Dag cannot hold both a task and a 
 ``PrefixGroupID`` in an ``airflow.TaskGroupSpec`` to a pointer to ``false`` to keep the ids declared in a group
 as written. A group id is made of letters, digits, dashes and underscores, and is at most 200 characters.
 
+Setup and teardown
+~~~~~~~~~~~~~~~~~~
+
+``dag.Setup`` and ``dag.Teardown`` take what ``dag.Task`` takes, and a task group has both too. They are Python's
+``@setup`` and ``@teardown``, and the tasks run like any other. A teardown runs once its upstream tasks are done and
+its setups succeeded, and it is paired with the setups upstream of it. An edge that already exists draws the pairing,
+such as ``Inputs`` or ``After``, so there is no call for it:
+
+.. code-block:: go
+
+    created := dag.Setup(createCluster)
+    queried := dag.Task(runQuery, airflow.Inputs(created))
+    dag.Teardown(deleteCluster, airflow.Inputs(created), airflow.TaskSpec{OnFailureFailDagrun: true}).
+        After(queried)
+
+``OnFailureFailDagrun`` fails the Dag run when the teardown fails. Only a teardown may set it, and a teardown may not
+set ``TriggerRule``, as in Python. Both panic when the Dag is defined. A group holds setups and teardowns, and is never
+one. An edge out of a group leaves from its last tasks that are not teardowns, so the group's teardown runs beside
+the tasks that follow the group.
+
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -334,7 +354,7 @@ A complete example
 ~~~~~~~~~~~~~~~~~~
 
 ``go-sdk/example/native`` uses all of the above: a task group, a fan-in, a condition, a multi-way branch,
-order-only dependencies and a triggered Dag run.
+order-only dependencies, a triggered Dag run, and setup and teardown tasks.
 
 .. _go-sdk/stub-tasks:
 
@@ -857,7 +877,7 @@ Limitations
 -----------
 
 * **A Dag declared in Go cannot express everything yet.** Assets, Dag params, custom timetables, dynamic task
-  mapping, setup and teardown tasks, and human-in-the-loop tasks have no Go form. Declare such a Dag in Python,
+  mapping and human-in-the-loop tasks have no Go form. Declare such a Dag in Python,
   and implement its tasks in Go with :func:`@task.stub <airflow.sdk.task.stub>`.
 * **Cluster policies do not apply to Dags declared in Go.** ``dag_policy`` and ``task_policy`` do not run when the
   Dag processor reads them.

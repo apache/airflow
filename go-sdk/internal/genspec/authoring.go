@@ -165,9 +165,8 @@ var taskShape = authoringShape{
 		// 4 and 5: an attribute an author can set but the SDK cannot yet honour, and one
 		// that only Python has, are worse than a missing field: a field is easy to add
 		// later and hard to take away.
-		"is_setup":               "setup/teardown needs trigger-rule handling the SDK does not model yet",
-		"is_teardown":            "setup/teardown needs trigger-rule handling the SDK does not model yet",
-		"on_failure_fail_dagrun": "only meaningful on a teardown task",
+		"is_setup":               "the serializer writes it for a task that DagRef.Setup or TaskGroupRef.Setup added",
+		"is_teardown":            "the serializer writes it for a task that DagRef.Teardown or TaskGroupRef.Teardown added",
 		"returns_dag_result":     "the SDK does not send dag_result on the return-value XCom push",
 		"allow_nested_operators": "Python-only: it warns when an operator executes inside another",
 		"doc":                    "a legacy rendering of the task's docs; only doc_md is exposed",
@@ -202,6 +201,9 @@ var taskShape = authoringShape{
 		},
 		"email_on_retry": {
 			doc: "EmailOnRetry has no effect yet. Python writes email_on_retry only for a task that has an email recipient, and a TaskSpec cannot set one.",
+		},
+		"on_failure_fail_dagrun": {
+			doc: "OnFailureFailDagrun fails the Dag run when this teardown fails. Only a task from DagRef.Teardown or TaskGroupRef.Teardown may set it.",
 		},
 		"task_id": {
 			goType: "string",

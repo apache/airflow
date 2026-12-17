@@ -80,7 +80,15 @@ def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseO
             task_id=task_id, dag=dag, task_group=group, **task["trigger_dag_run"], **spec
         )
     operator = NoopBranchOperator if "branch" in task else NoopOperator
-    return operator(task_id=task_id, dag=dag, task_group=group, **spec)
+    role = task.get("role")
+    if role == "teardown":
+        # Python lets only a teardown set on_failure_fail_dagrun, and as_teardown is what makes the task one.
+        spec = dict(spec)
+        on_failure_fail_dagrun = spec.pop("on_failure_fail_dagrun", None)
+        built = operator(task_id=task_id, dag=dag, task_group=group, **spec)
+        return built.as_teardown(on_failure_fail_dagrun=on_failure_fail_dagrun)
+    built = operator(task_id=task_id, dag=dag, task_group=group, **spec)
+    return built.as_setup() if role == "setup" else built
 
 
 def build_dag(case: dict[str, Any]) -> DAG:

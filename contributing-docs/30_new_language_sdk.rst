@@ -535,6 +535,13 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     A task group can be repeated at runtime, the equivalent of Python's ``@task_group``
     with ``.loop()``, bounded by ``max_iterations`` and an optional ``until`` condition.
 
+``setup-teardown`` (MAY †)
+    A Dag definition can declare setup and teardown tasks, the equivalent of Python's ``@setup`` and
+    ``@teardown``. A setup writes ``is_setup``. A teardown writes ``is_teardown`` and the
+    ``all_done_setup_success`` trigger rule, and may set ``on_failure_fail_dagrun``. A task group can
+    hold them, and an edge out of the group leaves from its last tasks that are not teardowns.
+    See `ADR-0023 <https://github.com/apache/airflow/blob/main/airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md>`__.
+
 ``if-else-branching`` (SHOULD †)
     A task can decide between two downstream paths and skip the one not taken.
 

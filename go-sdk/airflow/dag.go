@@ -179,7 +179,22 @@ type TaskRef struct {
 	// decider is the IfRef or the SwitchRef that an If or a Switch method returned for the task. It
 	// is nil for a task from DagRef.Task or TaskGroupRef.Task.
 	decider decider
+	// role is roleSetup for a task from Setup, roleTeardown for a task from Teardown, and roleNone
+	// for every other task.
+	role taskRole
 }
+
+// taskRole is the part a task plays in setup and teardown, which is the verb that added the task.
+type taskRole int
+
+const (
+	roleNone taskRole = iota
+	roleSetup
+	roleTeardown
+)
+
+func (t *TaskRef) isSetup() bool    { return t.role == roleSetup }
+func (t *TaskRef) isTeardown() bool { return t.role == roleTeardown }
 
 // Task adds a task that runs fn to the Dag and returns the new task.
 //
@@ -214,6 +229,8 @@ type TaskRef struct {
 //   - opts holds more than one TaskSpec or more than one Inputs
 //   - the TaskSpec sets TriggerRule to a value that is not a TriggerRule constant
 //   - the TaskSpec sets WeightRule to a value that is not a WeightRule constant
+//   - the TaskSpec sets OnFailureFailDagrun to true, which only a task from [DagRef.Teardown] may
+//     set, as Python's on_failure_fail_dagrun setter requires
 //   - the year of the StartDate or the EndDate of the TaskSpec in UTC is not from 1 to 9999
 //   - the TaskSpec sets PriorityWeight outside the 32-bit range, from -2147483648 to 2147483647
 //   - the inputs passed to Inputs do not match the parameters of fn after the Context
@@ -224,7 +241,39 @@ type TaskRef struct {
 //     takes it
 //   - the Dag is already registered
 func (d *DagRef) Task(fn any, opts ...TaskOption) *TaskRef {
-	return d.addTask("airflow.DagRef.Task", nil, fn, opts, nil)
+	return d.addTask("airflow.DagRef.Task", nil, fn, opts, nil, roleNone)
+}
+
+// Setup adds a setup task to the Dag and returns it, as Python's @setup does. It takes what
+// [DagRef.Task] takes, and panics for the same reasons. The task is serialized with is_setup set,
+// and runs like any other task.
+//
+//	created := dag.Setup(createCluster)
+//	queried := dag.Task(runQuery, airflow.Inputs(created))
+//
+// A task directly downstream of a setup that is not a teardown has to keep the trigger rule
+// all_success, which the Dag processor checks.
+func (d *DagRef) Setup(fn any, opts ...TaskOption) *TaskRef {
+	return d.addTask("airflow.DagRef.Setup", nil, fn, opts, nil, roleSetup)
+}
+
+// Teardown adds a teardown task to the Dag and returns it, as Python's @teardown does. It takes
+// what [DagRef.Task] takes, and panics for the same reasons. The task is serialized with
+// is_teardown set and the trigger rule all_done_setup_success, so that it runs once its upstream
+// tasks are done and the setups among them succeeded.
+//
+// A teardown is paired with the setups upstream of it: one that takes the result of a setup
+// through [Inputs], or runs [TaskRef.After] it. There is no separate call for the pairing.
+//
+//	created := dag.Setup(createCluster)
+//	queried := dag.Task(runQuery, airflow.Inputs(created))
+//	dag.Teardown(deleteCluster, airflow.Inputs(created), airflow.TaskSpec{OnFailureFailDagrun: true}).
+//	    After(queried)
+//
+// Set OnFailureFailDagrun in the [TaskSpec] to fail the Dag run when the teardown fails. Teardown
+// also panics if the TaskSpec sets TriggerRule, because Python does not let a teardown set one.
+func (d *DagRef) Teardown(fn any, opts ...TaskOption) *TaskRef {
+	return d.addTask("airflow.DagRef.Teardown", nil, fn, opts, nil, roleTeardown)
 }
 
 // decider is the IfRef that If returns or the SwitchRef that Switch returns. addTask uses it to
@@ -237,12 +286,13 @@ type decider interface {
 	bind(task *TaskRef)
 }
 
-// addTask adds a task for Task, If and Switch, of the Dag or of a task group. method names the
-// caller in panic messages. group is the task group that the task is added through, and nil for a
-// task of the Dag itself. decider is the IfRef or the SwitchRef of the task, and nil when Task
-// calls addTask.
+// addTask adds a task for Task, Setup, Teardown, If and Switch, of the Dag or of a task group.
+// method names the caller in panic messages. group is the task group that the task is added
+// through, and nil for a task of the Dag itself. decider is the IfRef or the SwitchRef of the
+// task, and nil when it is not a condition or a switch. role says whether Setup or Teardown added
+// the task.
 func (d *DagRef) addTask(
-	method string, group *TaskGroupRef, fn any, opts []TaskOption, decider decider,
+	method string, group *TaskGroupRef, fn any, opts []TaskOption, decider decider, role taskRole,
 ) *TaskRef {
 	trigger, isTrigger := fn.(TriggerDagRunTask)
 	var triggerSpec *TriggerDagRunSpec
@@ -338,6 +388,9 @@ func (d *DagRef) addTask(
 	if err := checkTaskSpec(cfg.spec); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
 	}
+	if err := checkTaskRole(role, cfg.spec); err != nil {
+		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
+	}
 	if _, exists := d.tasksByID[taskID]; exists {
 		panic(fmt.Sprintf(
 			"%s: Dag %q already has a task %q; "+
@@ -381,6 +434,7 @@ func (d *DagRef) addTask(
 		task:          wrapped,
 		triggerDagRun: triggerSpec,
 		decider:       decider,
+		role:          role,
 	}
 	if decider != nil {
 		decider.bind(task)

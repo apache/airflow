@@ -50,6 +50,8 @@ func main() {
 		newPipelineDag(),
 		newTriggerDag(),
 		newReportDag(),
+		newSetupTeardownDag(),
+		newTeardownAfterFailureDag(),
 	)
 
 	if err := bundle.Serve(); err != nil {

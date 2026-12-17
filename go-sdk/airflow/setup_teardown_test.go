@@ -1,0 +1,214 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+package airflow
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func createCluster(Context) (string, error)    { return "cluster", nil }
+func runQuery(Context, string) error           { return nil }
+func deleteCluster(Context, string) error      { return nil }
+func finish(Context) error                     { return nil }
+func inspectCluster(Context) error             { return nil }
+func serializedRole(task map[string]any) []any { return []any{task["is_setup"], task["is_teardown"]} }
+
+func TestSetupAndTeardownSerializeTheirRole(t *testing.T) {
+	dag := Dag("etl")
+	created := dag.Setup(createCluster)
+	queried := dag.Task(runQuery, Inputs(created))
+	dag.Teardown(deleteCluster, Inputs(created)).After(queried)
+
+	out := serializedDag(t, dag)
+	assert.Equal(t, []any{true, nil}, serializedRole(serializedTask(t, out, "createCluster")))
+	assert.Equal(t, []any{nil, nil}, serializedRole(serializedTask(t, out, "runQuery")))
+	teardown := serializedTask(t, out, "deleteCluster")
+	assert.Equal(t, []any{nil, true}, serializedRole(teardown))
+	assert.Equal(t, "all_done_setup_success", teardown["trigger_rule"])
+	assert.NotContains(t, teardown, "on_failure_fail_dagrun")
+	// The setup is paired with its teardown by the edge that Inputs draws.
+	assert.Equal(t, []any{"deleteCluster", "runQuery"}, serializedTask(t, out, "createCluster")["downstream_task_ids"])
+	assert.NotContains(t, serializedTask(t, out, "runQuery"), "trigger_rule")
+}
+
+func TestTeardownWritesOnFailureFailDagrun(t *testing.T) {
+	dag := Dag("etl")
+	created := dag.Setup(createCluster)
+	dag.Teardown(deleteCluster, Inputs(created), TaskSpec{OnFailureFailDagrun: true})
+
+	teardown := serializedTask(t, serializedDag(t, dag), "deleteCluster")
+	assert.Equal(t, true, teardown["on_failure_fail_dagrun"])
+	assert.Equal(t, true, teardown["is_teardown"])
+}
+
+func TestSetupAndTeardownTakeWhatTaskTakes(t *testing.T) {
+	dag := Dag("etl")
+	group := dag.TaskGroup("job")
+	created := group.Setup(createCluster, TaskSpec{TaskID: "create", TriggerRule: TriggerRuleAllDone})
+	deleted := group.Teardown(deleteCluster, Inputs(created), TaskSpec{TaskID: "delete", Retries: 2})
+	triggered := dag.Teardown(TriggerDagRun(TriggerDagRunSpec{DagID: "other"}), TaskSpec{TaskID: "trigger"})
+
+	assert.Equal(t, "job.create", created.taskID)
+	assert.Equal(t, "job.delete", deleted.taskID)
+	assert.Same(t, group, deleted.group)
+	assert.True(t, created.isSetup())
+	assert.True(t, deleted.isTeardown())
+	assert.True(t, triggered.isTeardown())
+
+	out := serializedDag(t, dag)
+	// A setup may set a trigger rule.
+	assert.Equal(t, "all_done", serializedTask(t, out, "job.create")["trigger_rule"])
+	assert.Equal(t, "all_done_setup_success", serializedTask(t, out, "job.delete")["trigger_rule"])
+	assert.EqualValues(t, 2, serializedTask(t, out, "job.delete")["retries"])
+	assert.Equal(t, true, serializedTask(t, out, "trigger")["is_teardown"])
+	assert.Equal(t, "all_done_setup_success", serializedTask(t, out, "trigger")["trigger_rule"])
+}
+
+func TestOnFailureFailDagrunPanicsOutsideATeardown(t *testing.T) {
+	spec := TaskSpec{OnFailureFailDagrun: true}
+	const want = "airflow.TaskSpec.OnFailureFailDagrun is true, and only a task from DagRef.Teardown " +
+		"or TaskGroupRef.Teardown may set it"
+	for name, add := range map[string]func(*DagRef){
+		"Task":        func(d *DagRef) { d.Task(ping, spec) },
+		"Setup":       func(d *DagRef) { d.Setup(ping, spec) },
+		"If":          func(d *DagRef) { d.If(isReady, spec) },
+		"Switch":      func(d *DagRef) { d.Switch(pickPath, spec) },
+		"group Task":  func(d *DagRef) { d.TaskGroup("g").Task(ping, spec) },
+		"group Setup": func(d *DagRef) { d.TaskGroup("g").Setup(ping, spec) },
+		"group If":    func(d *DagRef) { d.TaskGroup("g").If(isReady, spec) },
+		"group Switch": func(d *DagRef) {
+			d.TaskGroup("g").Switch(pickPath, spec)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, panicMessage(t, func() { add(Dag("etl")) }), want)
+		})
+	}
+	assert.NotPanics(t, func() { Dag("etl").Teardown(ping, spec) })
+	assert.NotPanics(t, func() { Dag("etl").TaskGroup("g").Teardown(ping, spec) })
+}
+
+func TestTeardownPanicsOnATriggerRule(t *testing.T) {
+	for _, rule := range []TriggerRule{TriggerRuleAllDone, TriggerRuleAllDoneSetupSuccess} {
+		t.Run(string(rule), func(t *testing.T) {
+			spec := TaskSpec{TriggerRule: rule}
+			for _, add := range []func(){
+				func() { Dag("etl").Teardown(ping, spec) },
+				func() { Dag("etl").TaskGroup("g").Teardown(ping, spec) },
+			} {
+				msg := panicMessage(t, add)
+				assert.Contains(t, msg, "airflow.TaskSpec.TriggerRule is")
+				assert.Contains(t, msg, "a teardown always runs with the trigger rule \"all_done_setup_success\"")
+			}
+		})
+	}
+}
+
+func TestSetupAndTeardownPanicOnABadTaskLikeTaskDoes(t *testing.T) {
+	assert.Contains(t, panicMessage(t, func() { Dag("etl").Setup("not a function") }), "airflow.DagRef.Setup")
+	assert.Contains(t, panicMessage(t, func() { Dag("etl").Teardown(nil) }), "airflow.DagRef.Teardown")
+	dag := Dag("etl")
+	dag.Setup(ping)
+	assert.Contains(t, panicMessage(t, func() { dag.Teardown(ping) }), `already has a task "ping"`)
+	group := dag.TaskGroup("g")
+	assert.Contains(t, panicMessage(t, func() { (&TaskGroupRef{}).Setup(ping) }), "airflow.TaskGroupRef.Setup")
+	assert.Contains(t, panicMessage(t, func() { (&TaskGroupRef{}).Teardown(ping) }), "airflow.TaskGroupRef.Teardown")
+	Bundle().Register(dag)
+	assert.Contains(t, panicMessage(t, func() { group.Setup(inspectCluster) }), "already been registered")
+	assert.Contains(t, panicMessage(t, func() { dag.Teardown(inspectCluster) }), "already been registered")
+}
+
+func TestAnEdgeOutOfAGroupLeavesFromTheLastTaskThatIsNotATeardown(t *testing.T) {
+	dag := Dag("etl")
+	job := dag.TaskGroup("job")
+	created := job.Setup(createCluster)
+	queried := job.Task(runQuery, Inputs(created))
+	deleted := job.Teardown(deleteCluster, Inputs(created))
+	deleted.After(queried)
+	reported := dag.Task(finish)
+	job.Before(reported)
+
+	out := serializedDag(t, dag)
+	assert.Equal(t, []any{"finish", "job.deleteCluster"}, serializedTask(t, out, "job.runQuery")["downstream_task_ids"])
+	assert.NotContains(t, serializedTask(t, out, "job.deleteCluster"), "downstream_task_ids")
+	assert.NotContains(t, serializedTask(t, out, "job.createCluster")["downstream_task_ids"], "finish")
+	assert.Empty(t, deleted.downstreams)
+	assert.Equal(t, []string{"job.runQuery"}, taskIDs(reported.upstreams))
+}
+
+func TestAnEdgeIntoAGroupGoesToItsRootsSetupsIncluded(t *testing.T) {
+	dag := Dag("etl")
+	prepared := dag.Task(finish)
+	job := dag.TaskGroup("job")
+	created := job.Setup(createCluster)
+	job.Task(runQuery, Inputs(created))
+	prepared.Before(job)
+	Bundle().Register(dag)
+
+	assert.Equal(t, []string{"job.createCluster"}, taskIDs(prepared.downstreams))
+}
+
+func TestGroupLeavesLookThroughChainedTeardowns(t *testing.T) {
+	dag := Dag("etl")
+	job := dag.TaskGroup("job")
+	created := job.Setup(createCluster)
+	queried := job.Task(runQuery, Inputs(created))
+	first := job.Teardown(deleteCluster, Inputs(created), TaskSpec{TaskID: "first"})
+	second := job.Teardown(deleteCluster, Inputs(created), TaskSpec{TaskID: "second"})
+	first.After(queried)
+	second.After(first)
+	other := job.Task(inspectCluster)
+	other.Before(second)
+	reported := dag.Task(finish)
+	job.Before(reported)
+	Bundle().Register(dag)
+
+	// Neither teardown is a last task. They stand for the non-teardown tasks upstream of them that
+	// run no other non-teardown task in the group, and an edge from a setup to a teardown is not
+	// followed.
+	assert.ElementsMatch(t, []string{"job.runQuery", "job.inspectCluster"}, taskIDs(reported.upstreams))
+}
+
+func TestAGroupOfASetupAndItsTeardownHasNoLastTask(t *testing.T) {
+	dag := Dag("etl")
+	job := dag.TaskGroup("job")
+	created := job.Setup(createCluster)
+	job.Teardown(deleteCluster, Inputs(created))
+	reported := dag.Task(finish)
+	job.Before(reported)
+	Bundle().Register(dag)
+
+	// Python finds no leaf for the group, and then steps over it as it does over an empty group.
+	assert.Empty(t, reported.upstreams)
+}
+
+func TestGroupLeavesSkipTeardownsOfNestedGroups(t *testing.T) {
+	dag := Dag("etl")
+	outer := dag.TaskGroup("outer")
+	inner := outer.TaskGroup("inner")
+	created := inner.Setup(createCluster)
+	queried := inner.Task(runQuery, Inputs(created))
+	inner.Teardown(deleteCluster, Inputs(created)).After(queried)
+	reported := dag.Task(finish)
+	outer.Before(reported)
+	Bundle().Register(dag)
+
+	assert.Equal(t, []string{"outer.inner.runQuery"}, taskIDs(reported.upstreams))
+}
