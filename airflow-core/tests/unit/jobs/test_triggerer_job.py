@@ -7761,3 +7761,158 @@ class TestEncryptPlaintextTriggerKwargs:
         refreshed = session.get(Trigger, trigger_id)
         assert refreshed is not None
         assert refreshed.encrypted_kwargs == original_encrypted
+
+
+@pytest.mark.asyncio
+@pytest.mark.execution_timeout(15)
+@pytest.mark.parametrize("disconnect", [False, True], ids=["cancel", "disconnect"])
+async def test_asend_fails_after_reader_stops(decoder_pair, disconnect):
+    decoder, server_sock = decoder_pair
+    reader_task = decoder._reader_task
+    assert reader_task is not None
+
+    msg = messages.TriggerStateChanges(events=None, finished=[1], failures=None)
+    pending = asyncio.create_task(decoder.asend(msg))
+
+    try:
+        await asyncio.sleep(0)
+        assert decoder._pending
+        assert not pending.done()
+
+        if disconnect:
+            server_sock.close()
+        else:
+            reader_task.cancel()
+
+        done, _ = await asyncio.wait({reader_task}, timeout=5)
+        assert reader_task in done
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(pending, timeout=5)
+
+        assert not decoder._pending
+
+        with pytest.raises(
+            RuntimeError, match="Comms reader has stopped; cannot send SDK requests during shutdown"
+        ):
+            await asyncio.wait_for(decoder.asend(msg), timeout=5)
+
+        assert not decoder._pending
+    finally:
+        if not pending.done():
+            pending.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.execution_timeout(15)
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+async def test_trigger_cleanup_sdk_call_fails_fast_during_shutdown(
+    decoder_pair, mocker, monkeypatch, use_async, cap_structlog
+):
+    from airflow.sdk import Variable
+
+    decoder, _ = decoder_pair
+    runner = TriggerRunner()
+    runner.comms_decoder = decoder
+
+    monkeypatch.delenv("AIRFLOW_DISABLE_GREENBACK_PORTAL", raising=False)
+    monkeypatch.setenv("_AIRFLOW_PROCESS_CONTEXT", "client")
+
+    mocker.patch(
+        "airflow.sdk.execution_time.task_runner.SUPERVISOR_COMMS",
+        decoder,
+        create=True,
+    )
+    mocker.patch.object(runner, "init_comms", return_value=None)
+    mocker.patch.object(runner, "block_watchdog", return_value=None)
+    mocker.patch.object(runner, "triggers", {1: {"name": "cleanup-trigger"}})
+
+    send_spy = mocker.spy(TriggerCommsDecoder, "asend")
+    started = asyncio.Event()
+
+    class CleanupTrigger(DateTimeTrigger):
+        async def run(self):
+            started.set()
+            async for trigger_event in super().run():
+                yield trigger_event
+
+        async def cleanup(self):
+            if use_async:
+                await Variable.aget("trigger_shutdown_regression_async")
+            else:
+                Variable.get("trigger_shutdown_regression_sync")
+
+    trigger = CleanupTrigger(moment=timezone.utcnow() + datetime.timedelta(hours=1))
+    task = asyncio.create_task(runner.run_trigger(1, trigger))
+
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+
+        runner.stop = True
+        await asyncio.wait_for(runner.arun(), timeout=5)
+
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=5)
+        assert task in done, "Trigger cleanup did not finish after reader shutdown"
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert send_spy.call_count > 0
+        assert isinstance(send_spy.spy_exception, RuntimeError)
+        assert "Comms reader has stopped" in str(send_spy.spy_exception)
+        assert {
+            "event": "cleanup() raised an exception",
+            "log_level": "warning",
+            "name": "cleanup-trigger",
+        } in cap_structlog
+        assert not decoder._pending
+    finally:
+        if not task.done():
+            task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.execution_timeout(15)
+async def test_reader_cancelled_before_start_still_raises_on_asend(mocker):
+    server_sock, client_sock = socketpair()
+    reader, writer = await asyncio.open_connection(sock=client_sock)
+    decoder = TriggerCommsDecoder(async_writer=writer, async_reader=reader, socket=client_sock)
+
+    runner = TriggerRunner()
+
+    async def init_comms():
+        runner.comms_decoder = decoder
+        await decoder.start_reader()
+
+    mocker.patch.object(runner, "init_comms", side_effect=init_comms)
+    mocker.patch.object(runner, "block_watchdog", return_value=None)
+
+    # Shutdown was requested before the reader task could start.
+    runner.stop = True
+
+    try:
+        await asyncio.wait_for(runner.arun(), timeout=5)
+
+        assert decoder._reader_task.cancelled()
+
+        with pytest.raises(
+            RuntimeError, match="Comms reader has stopped; cannot send SDK requests during shutdown"
+        ):
+            await asyncio.wait_for(
+                decoder.asend(messages.TriggerStateChanges(events=None, finished=[1], failures=None)),
+                timeout=5,
+            )
+
+        assert not decoder._pending
+    finally:
+        if decoder._reader_task is not None and not decoder._reader_task.done():
+            decoder._reader_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await decoder._reader_task
+        writer.close()
+        server_sock.close()

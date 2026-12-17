@@ -1895,6 +1895,7 @@ class TriggerCommsDecoder(CommsDecoder[ToTriggerRunner, ToTriggerSupervisor]):
     _loop: asyncio.AbstractEventLoop | None = attrs.field(default=None, repr=False)
     _loop_thread_id: int | None = attrs.field(default=None, repr=False)
     _reader_task: asyncio.Task | None = attrs.field(default=None, repr=False)
+    _reader_stopped: bool = attrs.field(default=False, repr=False)
 
     async def _aread_frame(self):
         try:
@@ -1918,6 +1919,7 @@ class TriggerCommsDecoder(CommsDecoder[ToTriggerRunner, ToTriggerSupervisor]):
                 else:
                     self.log.warning("Got response for unknown request frame", frame_id=frame.id)
         finally:
+            self._reader_stopped = True
             for fut in self._pending.values():
                 if not fut.done():
                     fut.cancel("Reader loop exited")
@@ -1949,6 +1951,8 @@ class TriggerCommsDecoder(CommsDecoder[ToTriggerRunner, ToTriggerSupervisor]):
     async def asend(self, msg: ToTriggerSupervisor) -> ToTriggerRunner | None:
         if self._loop is None:
             raise RuntimeError("start_reader() must be called before asend()")
+        if self._reader_stopped:
+            raise RuntimeError("Comms reader has stopped; cannot send SDK requests during shutdown")
         current_loop = asyncio.get_running_loop()
         if self._loop is not None and current_loop is not self._loop:
             # Called from a foreign event loop (e.g. via async_to_sync). Bridge to the main loop
@@ -2113,6 +2117,10 @@ class TriggerRunner:
             self.stop = True
             raise
         finally:
+            # Prevent new SDK requests from being sent during shutdown. This must be set
+            # BEFORE cancelling the reader task to avoid a race condition where a running
+            # trigger's cleanup() could call asend() while the reader is being cancelled.
+            self.comms_decoder._reader_stopped = True
             if (reader_task := self.comms_decoder._reader_task) is not None:
                 reader_task.cancel()
                 with suppress(asyncio.CancelledError):
