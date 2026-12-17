@@ -95,7 +95,8 @@ class LLMSQLQueryOperator(LLMOperator):
     :param datasource_config: A
         :class:`~airflow.providers.common.sql.config.DataSourceConfig` for an object-storage
         table whose schema is introspected through DataFusion. The DataFusion engine of
-        ``common.sql`` pins ``datafusion`` below 52.
+        ``common.sql`` pins ``datafusion`` below 52. Without ``db_conn_id`` or ``dialect``,
+        ``validate_sql`` reads the generated SQL as DataFusion would, so run it on DataFusion.
 
     ``usage_limits`` is inherited from
     :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`.
@@ -330,5 +331,12 @@ class LLMSQLQueryOperator(LLMOperator):
 
     @property
     def _dialect_readings(self) -> tuple[str | None, ...] | None:
-        """Readings for SQL given without a dialect: DataFusion's when it runs on ``datasource_config``."""
-        return DATAFUSION_DIALECT_READINGS if self.datasource_config else None
+        """
+        Readings for SQL given without a dialect.
+
+        Only SQL generated for a ``datasource_config`` alone is meant for DataFusion. With a
+        ``db_conn_id`` too, it may run on that database, so every reading is kept.
+        """
+        if self.datasource_config and not self.db_conn_id:
+            return DATAFUSION_DIALECT_READINGS
+        return None

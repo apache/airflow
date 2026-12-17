@@ -35,7 +35,7 @@ from airflow.providers.common.ai.mixins.approval import (
 )
 from airflow.providers.common.ai.operators.llm import DecisionPolicy
 from airflow.providers.common.ai.operators.llm_sql import LLMSQLQueryOperator
-from airflow.providers.common.ai.utils.sql_validation import SQLSafetyError
+from airflow.providers.common.ai.utils.sql_validation import DATAFUSION_DIALECT_READINGS, SQLSafetyError
 from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY
 from airflow.providers.common.compat.sdk import DAG, TaskDeferred
 from airflow.providers.common.sql.config import DataSourceConfig
@@ -451,6 +451,26 @@ class TestLLMSQLQueryOperator:
         )
 
         assert op.execute(context=_make_context()) == "SELECT 'C:\\' AS p"
+
+    @pytest.mark.parametrize(
+        ("db_conn_id", "expected"),
+        [
+            pytest.param(None, DATAFUSION_DIALECT_READINGS, id="datasource-only"),
+            pytest.param("postgres_default", None, id="with-db-connection"),
+        ],
+    )
+    def test_dialect_readings_follow_where_the_sql_runs(self, db_conn_id, expected):
+        op = LLMSQLQueryOperator(
+            task_id="test",
+            prompt="test",
+            llm_conn_id="my_llm",
+            db_conn_id=db_conn_id,
+            datasource_config=DataSourceConfig(
+                conn_id="aws_default", table_name="files", uri="s3://bucket/files/", format="parquet"
+            ),
+        )
+
+        assert op._dialect_readings == expected
 
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_validation_disabled(self, mock_hook_cls, make_mock_run_result):
