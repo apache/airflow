@@ -22,7 +22,9 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from huggingface_hub import HfApi, constants, sync_bucket
+from packaging.version import Version
+
+from huggingface_hub import HfApi, __version__ as huggingface_hub_version, constants
 from huggingface_hub.hf_api import DatasetInfo, GitCommitInfo
 from huggingface_hub.utils import (
     RepositoryNotFoundError,
@@ -32,6 +34,11 @@ from huggingface_hub.utils import (
     parse_datetime,
     validate_repo_id,
 )
+
+try:
+    from huggingface_hub import sync_bucket
+except ImportError:
+    sync_bucket = None  # type: ignore[assignment]
 
 try:
     from huggingface_hub.utils import get_async_session
@@ -291,6 +298,11 @@ class HuggingFaceHook(BaseHook):
 
     def sync_bucket(self, source: str, destination: str, **kwargs: Any) -> Any:
         """Synchronize a local directory with a Hugging Face Bucket."""
+        if sync_bucket is None or Version(huggingface_hub_version) < Version("1.16.0"):
+            raise AirflowOptionalProviderFeatureException(
+                "Hugging Face Bucket synchronization requires huggingface-hub 1.16.0 or newer. "
+                "Upgrade huggingface-hub to use this feature."
+            )
         token = self.get_token()
         if token is not None and "token" not in kwargs:
             kwargs["token"] = token

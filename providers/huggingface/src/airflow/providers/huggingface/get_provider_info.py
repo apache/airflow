@@ -33,7 +33,14 @@ def get_provider_info():
                 "logo": "/docs/integration-logos/HuggingFace.png",
                 "how-to-guide": ["/docs/apache-airflow-providers-huggingface/operators/datasets.rst"],
                 "tags": ["machine-learning"],
-            }
+            },
+            {
+                "integration-name": "Hugging Face Buckets",
+                "external-doc-url": "https://huggingface.co/docs/huggingface_hub/guides/buckets",
+                "logo": "/docs/integration-logos/HuggingFace.png",
+                "how-to-guide": ["/docs/apache-airflow-providers-huggingface/operators/buckets.rst"],
+                "tags": ["machine-learning"],
+            },
         ],
         "hooks": [
             {
@@ -45,6 +52,10 @@ def get_provider_info():
             {
                 "integration-name": "Hugging Face Datasets",
                 "python-modules": ["airflow.providers.huggingface.operators.datasets"],
+            },
+            {
+                "integration-name": "Hugging Face Buckets",
+                "python-modules": ["airflow.providers.huggingface.operators.buckets"],
             }
         ],
         "connection-types": [

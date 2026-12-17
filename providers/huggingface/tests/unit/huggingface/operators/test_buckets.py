@@ -22,7 +22,8 @@ from unittest.mock import patch
 
 import pytest
 
-from airflow.providers.huggingface.operators.datasets import HuggingFaceBucketOperator
+from airflow.providers.huggingface.operators.buckets import HuggingFaceBucketOperator
+from airflow.sdk import DAG
 
 
 @pytest.mark.parametrize(
@@ -34,12 +35,15 @@ from airflow.providers.huggingface.operators.datasets import HuggingFaceBucketOp
     ids=["upload", "download"],
 )
 def test_bucket_operator_syncs_both_directions(source, destination, bucket_uri):
-    with patch("airflow.providers.huggingface.operators.datasets.HuggingFaceHook", autospec=True) as hook:
-        operator = HuggingFaceBucketOperator(task_id="sync", source=source, destination=destination)
+    with patch("airflow.providers.huggingface.operators.buckets.HuggingFaceHook", autospec=True) as hook:
+        with DAG(dag_id="bucket_sync", schedule=None):
+            operator = HuggingFaceBucketOperator(task_id="sync", source=source, destination=destination)
+            operator.render_template_fields({})
 
         result = operator.execute({})
 
     assert result == bucket_uri
+    hook.return_value.sync_bucket.return_value.summary.assert_called_once_with()
     hook.return_value.sync_bucket.assert_called_once_with(
         source,
         destination,
@@ -52,7 +56,7 @@ def test_bucket_operator_syncs_both_directions(source, destination, bucket_uri):
 
 
 def test_bucket_operator_passes_filters_dry_run_and_delete():
-    with patch("airflow.providers.huggingface.operators.datasets.HuggingFaceHook", autospec=True) as hook:
+    with patch("airflow.providers.huggingface.operators.buckets.HuggingFaceHook", autospec=True) as hook:
         operator = HuggingFaceBucketOperator(
             task_id="sync",
             source="/tmp/local",
@@ -67,6 +71,7 @@ def test_bucket_operator_passes_filters_dry_run_and_delete():
         operator.execute({})
 
     hook.assert_called_once_with("hf_test")
+    hook.return_value.sync_bucket.return_value.summary.assert_called_once_with()
     hook.return_value.sync_bucket.assert_called_once_with(
         "/tmp/local",
         "hf://buckets/org/data",
@@ -79,14 +84,38 @@ def test_bucket_operator_passes_filters_dry_run_and_delete():
 
 
 @pytest.mark.parametrize(
-    ("source", "destination"),
+    ("source", "destination", "message"),
     [
-        ("/tmp/one", "/tmp/two"),
-        ("hf://buckets/org/one", "hf://buckets/org/two"),
-        ("hf://buckets/one", "/tmp/local"),
-        ("/tmp/local", "hf://datasets/org/data"),
+        ("/tmp/one", "/tmp/two", "Exactly one of source and destination must be an hf://buckets/ URI"),
+        (
+            "hf://buckets/org/one",
+            "hf://buckets/org/two",
+            "Exactly one of source and destination must be an hf://buckets/ URI",
+        ),
+        ("hf://buckets/one", "/tmp/local", "Bucket URIs must include a namespace and bucket name"),
+        ("/tmp/local", "hf://datasets/org/data", "Exactly one of source and destination must be an hf://buckets/ URI"),
     ],
 )
-def test_bucket_operator_rejects_invalid_source_destination(source, destination):
-    with pytest.raises(ValueError, match="must be an hf://buckets/ URI|namespace and bucket name"):
-        HuggingFaceBucketOperator(task_id="sync", source=source, destination=destination)
+def test_bucket_operator_rejects_invalid_source_destination(source, destination, message):
+    with DAG(dag_id="invalid_bucket_sync", schedule=None):
+        operator = HuggingFaceBucketOperator(task_id="sync", source=source, destination=destination)
+        operator.render_template_fields({})
+
+    with pytest.raises(ValueError) as error:
+        operator.execute({})
+    assert str(error.value) == message
+
+
+def test_bucket_operator_validates_and_returns_rendered_bucket_uri():
+    with patch("airflow.providers.huggingface.operators.buckets.HuggingFaceHook", autospec=True):
+        with DAG(dag_id="templated_bucket_sync", schedule=None):
+            operator = HuggingFaceBucketOperator(
+                task_id="sync",
+                source="/tmp/checkpoints",
+                destination="hf://buckets/org/ckpt/{{ ds }}",
+            )
+            operator.render_template_fields({"ds": "2026-12-17"})
+
+        result = operator.execute({})
+
+    assert result == "hf://buckets/org/ckpt/2026-12-17"

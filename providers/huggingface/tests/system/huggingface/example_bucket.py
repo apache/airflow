@@ -26,7 +26,7 @@ from pathlib import Path
 
 from airflow.providers.common.compat.sdk import TriggerRule
 from airflow.providers.huggingface.hooks.huggingface import HuggingFaceHook
-from airflow.providers.huggingface.operators.datasets import HuggingFaceBucketOperator
+from airflow.providers.huggingface.operators.buckets import HuggingFaceBucketOperator
 from airflow.sdk import DAG, task
 
 NAMESPACE = os.environ.get("HF_TEST_HUB_ORG", "airflow-hf")
@@ -51,7 +51,7 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
         seed = root / "seed"
         update = root / "update"
         for directory in (seed, update):
-            directory.mkdir()
+            directory.mkdir(parents=True)
         (seed / "keep.txt").write_text("initial content", encoding="utf-8")
         (seed / "stale.txt").write_text("keep until delete is enabled", encoding="utf-8")
         (seed / "excluded.txt").write_text("filtered out", encoding="utf-8")
@@ -99,6 +99,8 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
             raise AssertionError("Sync with delete enabled did not remove the stale remote file")
         if (after_delete / "keep.txt").read_text(encoding="utf-8") != "updated content":
             raise AssertionError("The expected file was missing after sync with delete enabled")
+        if (after_delete / "excluded.txt").read_text(encoding="utf-8") != "filtered out":
+            raise AssertionError("Delete sync removed a destination file filtered out by exclude")
 
     @task(trigger_rule=TriggerRule.ALL_DONE)
     def cleanup_temporary_resources(
@@ -140,6 +142,7 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
         task_id="dry_run_delete",
         source=str(LOCAL_ROOT / "update"),
         destination=BUCKET_URI,
+        exclude=["excluded.txt"],
         delete=True,
         dry_run=True,
         huggingface_conn_id=CONN_ID,
@@ -154,6 +157,7 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
         task_id="delete_stale_files",
         source=str(LOCAL_ROOT / "update"),
         destination=BUCKET_URI,
+        exclude=["excluded.txt"],
         delete=True,
         huggingface_conn_id=CONN_ID,
     )
