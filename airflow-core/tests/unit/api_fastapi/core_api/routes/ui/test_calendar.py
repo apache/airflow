@@ -326,6 +326,7 @@ class TestCalendarRunsWithoutLogicalDate:
         assert response.status_code == 200
         assert response.json() == {
             "total_entries": 5,
+            "planned_runs_capped": False,
             "dag_runs": [
                 {"date": "2025-01-01T00:00:00Z", "state": "failed", "count": 1, "is_backfill": False},
                 {"date": "2025-01-01T00:00:00Z", "state": "success", "count": 1, "is_backfill": False},
@@ -371,7 +372,7 @@ class TestCalendarOnlyRunWithoutLogicalDate:
     def test_calendar_with_only_run_without_logical_date(self, test_client):
         response = test_client.get(f"/calendar/{self.DAG_NAME}")
         assert response.status_code == 200
-        assert response.json() == {"total_entries": 0, "dag_runs": []}
+        assert response.json() == {"total_entries": 0, "planned_runs_capped": False, "dag_runs": []}
 
 
 class TestCalendarCronNonUTCTimezone:
