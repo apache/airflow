@@ -259,6 +259,7 @@ class AssetModel(Base):
 
     :param uri: a string that uniquely identifies the asset
     :param extra: JSON field for arbitrary extra info
+    :param description: what the asset is, as written on its definition
     """
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -300,6 +301,7 @@ class AssetModel(Base):
         nullable=False,
     )
     extra: Mapped[dict] = mapped_column(sa.JSON(), nullable=False, default={})
+    description: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=timezone.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -328,6 +330,7 @@ class AssetModel(Base):
             uri=obj.uri,
             group=obj.group,
             extra=dict(obj.extra),
+            description=obj.description or None,
         )
 
     def __init__(self, name: str = "", uri: str = "", **kwargs):
@@ -373,6 +376,7 @@ class AssetModel(Base):
             group=self.group,
             extra=self.extra,
             watchers=[],
+            description=self.description,
         )
 
     def add_trigger(self, trigger: Trigger, watcher_name: str):

@@ -5787,6 +5787,26 @@ paths:
           title: Bundle Name
         description: Exact bundle name match. Returns only import errors from this
           specific bundle.
+      - name: filename_folder
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Filter import errors by the folder (directory of the bundle-relative
+            ``filename``) the file lives in. Matches the given folder and all of its
+            subfolders; files at the bundle root never match. The value is literal
+            (no wildcards or ``|``). The same folder may exist in several bundles,
+            so combine it with ``bundle_name`` to scope to one bundle. Case sensitivity
+            follows the database column collation.
+          title: Filename Folder
+        description: Filter import errors by the folder (directory of the bundle-relative
+          ``filename``) the file lives in. Matches the given folder and all of its
+          subfolders; files at the bundle root never match. The value is literal (no
+          wildcards or ``|``). The same folder may exist in several bundles, so combine
+          it with ``bundle_name`` to scope to one bundle. Case sensitivity follows
+          the database column collation.
       responses:
         '200':
           description: Successful Response
@@ -13559,6 +13579,11 @@ components:
             type: object
           - type: 'null'
           title: Extra
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
         created_at:
           type: string
           format: date-time
@@ -20613,7 +20638,15 @@ components:
             a live triggerer and failed since it last recovered, that is `consecutive_failures`
             is above 0; it recovers when it fires an event or stays up for two minutes.
             `orphaned`: its triggerer stopped sending heartbeats; another triggerer
-            will take it.'
+            will take it. `finished`: its owner let go, it is kept for the failure-retention
+            window, it will never run again, and it is then deleted.'
+        finished_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Finished At
+          description: When it finished; set only for `finished` triggers.
         triggerer_hostname:
           anyOf:
           - type: string
@@ -20749,6 +20782,7 @@ components:
       - running
       - failing
       - orphaned
+      - finished
       title: TriggerStatus
       description: How a trigger is doing, worked out the same way for every kind
         from its row and its triggerer's heartbeat.

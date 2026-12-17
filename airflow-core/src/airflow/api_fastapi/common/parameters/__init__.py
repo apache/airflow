@@ -112,6 +112,7 @@ from airflow.api_fastapi.common.parameters.misc import (
     QueryJobIsAliveFilter as QueryJobIsAliveFilter,
     QueryParseImportErrorBundleNameFilter as QueryParseImportErrorBundleNameFilter,
     QueryParseImportErrorFilenameFilter as QueryParseImportErrorFilenameFilter,
+    QueryParseImportErrorFilenameFolderFilter as QueryParseImportErrorFilenameFolderFilter,
     QueryParseImportErrorFilenamePatternSearch as QueryParseImportErrorFilenamePatternSearch,
     QueryParseImportErrorFilenamePrefixPatternSearch as QueryParseImportErrorFilenamePrefixPatternSearch,
     QueryPendingActionsFilter as QueryPendingActionsFilter,
