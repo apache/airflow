@@ -130,6 +130,11 @@ class TestSqsTriggers:
         messages = await self.sqs_trigger.poke(client=mock_client)
 
         assert messages == [redelivered, second]
+        assert [call[0] for call in mock_client.mock_calls] == [
+            "receive_message",
+            "receive_message",
+            "delete_message_batch",
+        ]
         mock_client.delete_message_batch.assert_awaited_once_with(
             QueueUrl=self.sqs_trigger.sqs_queue,
             Entries=[
