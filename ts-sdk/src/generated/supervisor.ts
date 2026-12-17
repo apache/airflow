@@ -39,6 +39,7 @@ export type Group = string;
 export type Extra1 = {
   [k: string]: JsonValue | null;
 } | null;
+export type Description = string | null;
 export type RunId = string;
 export type DagId = string;
 export type LogicalDate = string | null;
@@ -65,6 +66,7 @@ export type Group1 = string;
 export type Extra2 = {
   [k: string]: JsonValue | null;
 } | null;
+export type Description1 = string | null;
 export type Type2 = "AssetResult";
 export type Type3 = "AssetStateStoreResult";
 export type Assets = AssetResult[];
@@ -580,7 +582,7 @@ export type Duration = number | null;
 export type Type63 = "PreviousTIResult";
 export type Key14 = string;
 export type Value1 = string;
-export type Description = string | null;
+export type Description2 = string | null;
 export type Type64 = "PutVariable";
 export type State5 = "up_for_reschedule";
 export type RescheduleDate = string;
@@ -727,6 +729,7 @@ export interface AssetResponse {
   uri: Uri;
   group: Group;
   extra?: Extra1;
+  description?: Description;
 }
 /**
  * DagRun serializer for asset responses.
@@ -786,6 +789,7 @@ export interface AssetResult {
   uri: Uri2;
   group: Group1;
   extra?: Extra2;
+  description?: Description1;
   type?: Type2;
 }
 /**
@@ -1790,7 +1794,7 @@ export interface PreviousTIResult {
 export interface PutVariable {
   key: Key14;
   value: Value1;
-  description: Description;
+  description: Description2;
   type?: Type64;
 }
 /**

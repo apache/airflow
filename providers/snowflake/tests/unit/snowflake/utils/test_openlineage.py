@@ -192,7 +192,7 @@ def test_run_single_query_with_api_hook_success(mock_execute, mock_wait, mock_ge
     result = _run_single_query_with_api_hook(hook, "SELECT 1")
 
     assert result == [{"col": "value"}]
-    mock_execute.assert_called_once_with(sql="SELECT 1", statement_count=0)
+    mock_execute.assert_called_once_with(sql="SELECT 1", statement_count=1)
     mock_wait.assert_called_once_with(query_id="new-id", raise_error=True, poll_interval=1, timeout=3)
     mock_get_result.assert_called_once_with(query_id="new-id")
     assert hook.query_ids == ["old-id"]
@@ -219,7 +219,7 @@ def test_run_single_query_exception_restores_query_ids(mock_execute, mock_wait, 
         _run_single_query_with_api_hook(hook, "SELECT 1")
 
     assert hook.query_ids == ["persistent-id"]
-    mock_execute.assert_called_once_with(sql="SELECT 1", statement_count=0)
+    mock_execute.assert_called_once_with(sql="SELECT 1", statement_count=1)
     mock_wait.assert_called_once_with(query_id="new-id", raise_error=True, poll_interval=1, timeout=3)
     mock_get_result.assert_not_called()
 
