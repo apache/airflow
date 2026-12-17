@@ -311,7 +311,7 @@ class TestPubSubSubscriptionDeliveredSensor:
             pytest.param(PUBLISHED_BEFORE, id="datetime"),
         ],
     )
-    @mock.patch("airflow.providers.google.cloud.sensors.pubsub.PubSubHook")
+    @mock.patch("airflow.providers.google.cloud.sensors.pubsub.PubSubHook", autospec=True)
     def test_poke(self, mock_hook, published_before):
         mock_hook.return_value.are_messages_delivered.return_value = True
 
@@ -321,7 +321,7 @@ class TestPubSubSubscriptionDeliveredSensor:
             subscription=TEST_SUBSCRIPTION, published_before=PUBLISHED_BEFORE, project_id=TEST_PROJECT
         )
 
-    @mock.patch("airflow.providers.google.cloud.sensors.pubsub.PubSubHook")
+    @mock.patch("airflow.providers.google.cloud.sensors.pubsub.PubSubHook", autospec=True)
     def test_execute_defers_when_not_delivered(self, mock_hook):
         mock_hook.return_value.are_messages_delivered.return_value = False
 
@@ -333,8 +333,10 @@ class TestPubSubSubscriptionDeliveredSensor:
         assert trigger.published_before == "2026-11-02T10:00:00+00:00"
         assert trigger.poll_interval == 90
 
-    @mock.patch("airflow.providers.google.cloud.sensors.pubsub.PubSubHook")
-    @mock.patch("airflow.providers.google.cloud.sensors.pubsub.PubSubSubscriptionDeliveredSensor.defer")
+    @mock.patch("airflow.providers.google.cloud.sensors.pubsub.PubSubHook", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.sensors.pubsub.PubSubSubscriptionDeliveredSensor.defer", autospec=True
+    )
     def test_execute_does_not_defer_when_delivered(self, mock_defer, mock_hook):
         mock_hook.return_value.are_messages_delivered.return_value = True
 

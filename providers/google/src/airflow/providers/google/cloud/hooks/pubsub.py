@@ -634,9 +634,13 @@ class PubSubHook(GoogleBaseHook):
         if latest_point is None:
             self.log.info("PubSub has not reported the backlog of subscription %s yet", subscription)
             return False
-        oldest_publish_time = latest_point.interval.end_time - timedelta(
-            seconds=latest_point.value.int64_value
-        )
+        measured_at = latest_point.interval.end_time
+        if not isinstance(measured_at, datetime):
+            raise TypeError(
+                f"Expected the measurement time of subscription {subscription} backlog to be a datetime, "
+                f"got {type(measured_at).__name__}"
+            )
+        oldest_publish_time = measured_at - timedelta(seconds=latest_point.value.int64_value)
         self.log.info(
             "Oldest message still waiting in subscription %s was published at %s",
             subscription,

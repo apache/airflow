@@ -2478,7 +2478,7 @@ class TestPartitionReady(_BigQueryBaseTestClass):
             pytest.param([{"total_rows": 5, "idle_seconds": 600}], True, id="ready"),
         ],
     )
-    @mock.patch("airflow.providers.google.cloud.hooks.bigquery.BigQueryHook.get_client")
+    @mock.patch("airflow.providers.google.cloud.hooks.bigquery.BigQueryHook.get_client", autospec=True)
     def test_is_partition_ready(self, mock_get_client, rows, expected):
         mock_get_client.return_value.query.return_value.result.return_value = rows
 
@@ -2497,10 +2497,15 @@ class TestPartitionReady(_BigQueryBaseTestClass):
         assert parameters == {"table_id": TABLE_ID, "partition_id": PARTITION_ID}
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.google.cloud.hooks.bigquery.sync_to_async")
-    @mock.patch("airflow.providers.google.cloud.hooks.bigquery.BigQueryAsyncHook.get_sync_hook")
-    async def test_async_is_partition_ready(self, mock_get_sync_hook, mock_sync_to_async):
-        mock_sync_to_async.return_value = mock.AsyncMock(return_value=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.hooks.bigquery.BigQueryHook.is_partition_ready", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.google.cloud.hooks.bigquery.BigQueryAsyncHook.get_sync_hook", autospec=True
+    )
+    async def test_async_is_partition_ready(self, mock_get_sync_hook, mock_is_partition_ready):
+        mock_get_sync_hook.return_value = self.hook
+        mock_is_partition_ready.return_value = True
         kwargs = {
             "dataset_id": DATASET_ID,
             "table_id": TABLE_ID,
@@ -2510,5 +2515,4 @@ class TestPartitionReady(_BigQueryBaseTestClass):
         }
 
         assert await BigQueryAsyncHook().is_partition_ready(**kwargs) is True
-        mock_sync_to_async.assert_called_once_with(mock_get_sync_hook.return_value.is_partition_ready)
-        mock_sync_to_async.return_value.assert_awaited_once_with(**kwargs)
+        mock_is_partition_ready.assert_called_once_with(self.hook, **kwargs)

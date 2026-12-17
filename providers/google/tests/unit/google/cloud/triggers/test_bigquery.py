@@ -1453,8 +1453,10 @@ class TestBigQueryTablePartitionReadyTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.google.cloud.triggers.bigquery.asyncio.sleep")
-    @mock.patch("airflow.providers.google.cloud.hooks.bigquery.BigQueryAsyncHook.is_partition_ready")
+    @mock.patch("airflow.providers.google.cloud.triggers.bigquery.asyncio.sleep", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.hooks.bigquery.BigQueryAsyncHook.is_partition_ready", autospec=True
+    )
     async def test_run_waits_until_ready(self, mock_is_ready, mock_sleep):
         mock_is_ready.side_effect = [False, True]
 
@@ -1470,6 +1472,7 @@ class TestBigQueryTablePartitionReadyTrigger:
         ]
         mock_sleep.assert_called_once_with(POLLING_PERIOD_SECONDS)
         mock_is_ready.assert_called_with(
+            mock.ANY,
             dataset_id=TEST_DATASET_ID,
             table_id=TEST_TABLE_ID,
             partition_id=TEST_PARTITION_ID,
@@ -1478,7 +1481,9 @@ class TestBigQueryTablePartitionReadyTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.google.cloud.hooks.bigquery.BigQueryAsyncHook.is_partition_ready")
+    @mock.patch(
+        "airflow.providers.google.cloud.hooks.bigquery.BigQueryAsyncHook.is_partition_ready", autospec=True
+    )
     async def test_run_raises_errors(self, mock_is_ready):
         mock_is_ready.side_effect = RuntimeError("boom")
 
