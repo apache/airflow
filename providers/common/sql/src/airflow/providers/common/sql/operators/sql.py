@@ -1829,7 +1829,8 @@ class SQLInsertRowsOperator(BaseSQLOperator):
         where specified, the columns will be resolved dynamically from the metadata.
     :param rows: the rows to insert into the table. Rows can be a list of tuples or a list of dictionaries.
         The values of a dictionary are matched with the column names by key: keys which aren't one of the
-        columns are left out, and a column without a key fails the task.
+        columns are left out, and a column without a key fails the task. Without ``columns``, every column of
+        the table needs a key, generated columns included; leave those out with ``ignored_columns``.
     :param rows_processor: (optional) A callable applied once per batch of rows before insertion.
         It receives the full list of rows and the task context, and must return a list of rows compatible with
         the underlying hook.

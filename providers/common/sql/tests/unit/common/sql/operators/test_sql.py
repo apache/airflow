@@ -26,6 +26,7 @@ from unittest import mock
 from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy.engine import URL
 
 from airflow import DAG
 from airflow.exceptions import AirflowProviderDeprecationWarning
@@ -3098,6 +3099,10 @@ class TestSQLInsertRowsOperator:
             conn_name_attr = "test_conn_id"
             placeholder = "?"
 
+            @property
+            def sqlalchemy_url(self):
+                return URL.create("sqlite", database=str(database))
+
             @classmethod
             def get_connection(cls, conn_id):
                 return Connection(conn_id=conn_id, conn_type="sqlite")
@@ -3106,7 +3111,9 @@ class TestSQLInsertRowsOperator:
                 return sqlite3.connect(database)
 
         with closing(sqlite3.connect(database)) as conn:
-            conn.execute("CREATE TABLE actors (name TEXT, firstname TEXT, age INTEGER)")
+            conn.execute(
+                "CREATE TABLE actors (id INTEGER PRIMARY KEY, name TEXT, firstname TEXT, age INTEGER)"
+            )
             conn.commit()
 
         with mock.patch.object(
@@ -3171,6 +3178,20 @@ class TestSQLInsertRowsOperator:
             ignored_columns=["firstname"],
             rows=[{"name": "Li", "age": 61}, {"name": "Statham", "firstname": "Jason", "age": 57}],
         ) == [("Li", None, 61), ("Statham", None, 57)]
+
+    def test_dictionaries_without_columns_use_the_columns_of_the_table(self, tmp_path):
+        assert self._insert_into_sqlite(
+            tmp_path,
+            ignored_columns=["id"],
+            rows=[{"age": 61, "firstname": "Jet", "name": "Li"}],
+        ) == [("Li", "Jet", 61)]
+
+    def test_generated_column_needs_a_key_without_columns(self, tmp_path):
+        with pytest.raises(ValueError, match=r"no key for column\(s\) \['id'\].*ignored_columns"):
+            self._insert_into_sqlite(
+                tmp_path,
+                rows=[{"name": "Li", "firstname": "Jet", "age": 61}],
+            )
 
     def test_none_value_is_inserted_as_null(self, tmp_path):
         assert self._insert_into_sqlite(
