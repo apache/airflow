@@ -62,7 +62,7 @@ export declare class Dag {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): TaskRef<TReturn>;
-  // ...the overload that takes the id from the handler's name
+  // ...the operator overloads and the handler-name overload
 }
 ```
 
