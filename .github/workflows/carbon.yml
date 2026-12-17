@@ -32,7 +32,7 @@ jobs:
     steps:
       - name: Aspen - GitHub Actions Carbon Estimator
         id: aspen
-        uses: DigitalPebble/aspen@97802426c1d7d84f673d25ad63fc8af912b44c2a  # v1.5.0
+        uses: DigitalPebble/aspen@e5a2a8d9ce9c22dbb615a2056048733b782a96c8  # v1.6.0
         with:
           publish_badge: true
           days: 1
