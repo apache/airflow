@@ -1601,6 +1601,7 @@ def test_certificate_data_conn_field_is_password():
     ids=["airflow-3", "airflow-2"],
 )
 def test_certificate_data_form_field(monkeypatch, airflow_v_3_0_plus, expected_field_class):
+    pytest.importorskip("flask_appbuilder")
     monkeypatch.setattr(
         "airflow.providers.microsoft.azure.hooks.msgraph.AIRFLOW_V_3_0_PLUS", airflow_v_3_0_plus
     )

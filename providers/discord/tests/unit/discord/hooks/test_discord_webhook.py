@@ -311,6 +311,7 @@ def test_webhook_endpoint_conn_field_is_password():
     ids=["airflow-3", "airflow-2"],
 )
 def test_webhook_endpoint_form_field(monkeypatch, airflow_v_3_0_plus, expected_field_class):
+    pytest.importorskip("flask_appbuilder")
     monkeypatch.setattr(
         "airflow.providers.discord.hooks.discord_webhook.AIRFLOW_V_3_0_PLUS", airflow_v_3_0_plus
     )

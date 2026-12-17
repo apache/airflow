@@ -918,6 +918,7 @@ def test_account_key_conn_field_is_password():
     ids=["airflow-3", "airflow-2"],
 )
 def test_account_key_form_field(monkeypatch, airflow_v_3_0_plus, expected_field_class):
+    pytest.importorskip("flask_appbuilder")
     monkeypatch.setattr("airflow.providers.microsoft.azure.hooks.wasb.AIRFLOW_V_3_0_PLUS", airflow_v_3_0_plus)
 
     widgets = WasbHook.get_connection_form_widgets()
