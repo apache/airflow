@@ -44,6 +44,7 @@ from airflow.providers.amazon.aws.hooks.logs import AwsLogsHook
 from airflow.providers.amazon.aws.log.cloudwatch_task_handler import (
     CloudWatchRemoteLogIO,
     CloudwatchTaskHandler,
+    cloudwatch_stream_name,
 )
 from airflow.providers.amazon.aws.utils import datetime_to_epoch_utc_ms
 from airflow.providers.common.compat.sdk import timezone
@@ -385,8 +386,8 @@ class TestCloudRemoteLogIO:
 
             # Inside the Cloudwatch logger we swap colons for underscores since colons are not allowed in
             # stream names.
-            stream_name = self.task_log_path.replace(":", "_")
-            logs = self.subject.read(stream_name, self.ti)
+            stream_name = cloudwatch_stream_name(self.task_log_path)
+            logs = self.subject.read(self.task_log_path, self.ti)
 
             metadata, logs = logs
 
@@ -419,8 +420,7 @@ class TestCloudRemoteLogIO:
             assert self.subject.handler is not closed
             assert self.subject.handler.shutting_down is False
 
-            stream_name = self.task_log_path.replace(":", "_")
-            _, logs = self.subject.read(stream_name, self.ti)
+            _, logs = self.subject.read(self.task_log_path, self.ti)
             assert logs == [
                 '{"foo": "bar", "event": "Hi", "timestamp": "2025-03-27T21:58:01.002345Z", "level": "info"}\n'
             ]
@@ -943,7 +943,7 @@ class TestCloudWatchPerStreamFlush:
         stream_a = "dag_id=a/run_id=r/task_id=t/attempt=1:0.log"
         stream_b = "dag_id=a/run_id=r/task_id=t/attempt=2:0.log"
         boto3.client("logs", region_name="us-west-2").create_log_stream(
-            logGroupName="tasks", logStreamName=stream_a.replace(":", "_")
+            logGroupName="tasks", logStreamName=cloudwatch_stream_name(stream_a)
         )
 
         with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
@@ -958,7 +958,7 @@ class TestCloudWatchPerStreamFlush:
                 subject.upload(stream_a, None)
 
             assert mock_put.call_count == 1
-            assert mock_put.call_args.kwargs["logStreamName"] == stream_a.replace(":", "_")
+            assert mock_put.call_args.kwargs["logStreamName"] == cloudwatch_stream_name(stream_a)
             _, logs = subject.stream(stream_a, None)
             assert _events(logs) == ["from-a"]
 
@@ -1077,6 +1077,82 @@ class TestCloudWatchPerStreamFlush:
         assert fake_handler.flush.call_count == 2
         mock_warn.assert_called_once()
 
+    def test_cloudwatch_stream_name_is_valid_distinct_and_preserves_trigger_prefix(self):
+        colon = cloudwatch_stream_name("dag_id=d/run_id=c:1/task_id=t/attempt=1.log")
+        underscore = cloudwatch_stream_name("dag_id=d/run_id=c_1/task_id=t/attempt=1.log")
+        percent = cloudwatch_stream_name("dag_id=d/run_id=c%3A1/task_id=t/attempt=1.log")
+        star = cloudwatch_stream_name("dag_id=d/run_id=a*b/task_id=t/attempt=1.log")
+        assert len({colon, underscore, percent}) == 3
+        for name in (colon, underscore, percent, star):
+            assert ":" not in name
+            assert "*" not in name
+
+        long_task = f"dag_id={'d' * 200}/run_id={'r' * 200}/task_id={'t' * 80}/attempt=1.log"
+        long_task_other = f"dag_id={'d' * 200}/run_id={'r' * 200}/task_id={'t' * 79}x/attempt=1.log"
+        long_trigger = f"{long_task}.trigger.42.log"
+        long_callback = f"triggerer_callbacks/{'d' * 250}/{'r' * 250}/uuid-1/callback.log"
+
+        task_stream = cloudwatch_stream_name(long_task)
+        other_stream = cloudwatch_stream_name(long_task_other)
+        trigger_stream = cloudwatch_stream_name(long_trigger)
+        callback_stream = cloudwatch_stream_name(long_callback)
+
+        for name in (task_stream, other_stream, trigger_stream, callback_stream):
+            assert len(name) <= 512
+        assert task_stream != other_stream
+        assert trigger_stream.startswith(task_stream)
+
+    def test_runs_differing_only_in_colon_vs_underscore_keep_separate_streams(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        run_colon = "dag_id=d/run_id=c:1/task_id=t/attempt=1.log"
+        run_underscore = "dag_id=d/run_id=c_1/task_id=t/attempt=1.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, run_colon, "from-colon")
+            self._emit(proc, tmp_path, run_underscore, "from-underscore")
+            subject.upload(run_colon, None)
+            subject.upload(run_underscore, None)
+
+        ti = SimpleNamespace(state=State.SUCCESS, try_number=1, end_date=None)
+        _, colon_logs = subject.stream(run_colon, ti)
+        _, underscore_logs = subject.stream(run_underscore, ti)
+        assert _events(colon_logs) == ["from-colon"]
+        assert _events(underscore_logs) == ["from-underscore"]
+
+    def test_long_task_trigger_and_callback_streams_roundtrip_within_512_chars(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        long_task = f"dag_id={'d' * 200}/run_id={'r' * 200}/task_id={'t' * 80}/attempt=1.log"
+        long_trigger = f"{long_task}.trigger.7.log"
+        long_callback = f"triggerer_callbacks/{'d' * 250}/{'r' * 250}/uuid-1/callback.log"
+        assert len(long_trigger) > 512
+        assert len(long_callback) > 512
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, long_task, "task-line")
+            self._emit(proc, tmp_path, long_trigger, "trigger-line")
+            self._emit(proc, tmp_path, long_callback, "callback-line")
+            subject.upload(long_task, None)
+            subject.upload(long_trigger, None)
+            subject.upload(long_callback, None)
+
+        streams = [
+            s["logStreamName"]
+            for s in boto3.client("logs", region_name="us-west-2").describe_log_streams(logGroupName="tasks")[
+                "logStreams"
+            ]
+        ]
+        assert len(streams) == 3
+        assert all(len(s) <= 512 for s in streams)
+
+        ti = SimpleNamespace(state=State.SUCCESS, try_number=1, end_date=None)
+        _, task_and_trigger_logs = subject.stream(long_task, ti)
+        assert sorted(_events(task_and_trigger_logs)) == ["task-line", "trigger-line"]
+
+        _, callback_logs = subject.stream(long_callback, None)
+        assert _events(callback_logs) == ["callback-line"]
+
 
 @pytest.mark.db_test
 class TestCloudwatchTaskHandler:
@@ -1139,8 +1215,8 @@ class TestCloudwatchTaskHandler:
         session.add(self.ti)
         session.commit()
 
-        self.remote_log_stream = (f"{dag_id}/{task_id}/{date.isoformat()}/{self.ti.try_number}.log").replace(
-            ":", "_"
+        self.remote_log_stream = cloudwatch_stream_name(
+            f"{dag_id}/{task_id}/{date.isoformat()}/{self.ti.try_number}.log"
         )
         self.conn = boto3.client("logs", region_name=self.region_name)
 

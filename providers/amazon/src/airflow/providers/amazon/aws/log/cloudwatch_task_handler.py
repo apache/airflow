@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import inspect
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -61,6 +63,43 @@ if TYPE_CHECKING:
 
 
 _GET_LOG_EVENTS_MAX_LIMIT = 10_000
+_CLOUDWATCH_MAX_STREAM_NAME_LENGTH = 512
+_CLOUDWATCH_HASH_LEN = 16
+# Reserve headroom for ``.trigger.<job_id>.log`` so a task's stream name stays a prefix
+# of its trigger streams even when the task log path itself is close to 512 characters.
+_CLOUDWATCH_MAX_BASE_LENGTH = 460
+_CLOUDWATCH_TRIGGER_SUFFIX_RE = re.compile(r"\.trigger\.\d+\.log$")
+
+
+def _shorten_stream_name(name: str, max_length: int) -> str:
+    if len(name) <= max_length:
+        return name
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:_CLOUDWATCH_HASH_LEN]
+    return f"{name[: max_length - _CLOUDWATCH_HASH_LEN - 1]}_{digest}"
+
+
+def cloudwatch_stream_name(path: str) -> str:
+    """
+    Build a valid, distinct CloudWatch Logs stream name from a relative log path.
+
+    Percent-encodes ``%``, ``:``, and ``*`` so distinct paths (such as run IDs differing only
+    in ``:`` vs ``_``) never collide, and hashes paths longer than 460 characters so both the
+    stream and any ``.trigger.<job_id>.log`` suffix stay within CloudWatch's 512-character
+    limit while preserving prefix matching.
+    """
+    escaped = path.replace("%", "%25").replace(":", "%3A").replace("*", "%2A")
+    if match := _CLOUDWATCH_TRIGGER_SUFFIX_RE.search(escaped):
+        base, suffix = escaped[: match.start()], escaped[match.start() :]
+    else:
+        base, suffix = escaped, ""
+    shortened = _shorten_stream_name(base, _CLOUDWATCH_MAX_BASE_LENGTH) + suffix
+    return _shorten_stream_name(shortened, _CLOUDWATCH_MAX_STREAM_NAME_LENGTH)
+
+
+def _ensure_stream_name(name: str) -> str:
+    if ":" in name or "*" in name or len(name) > _CLOUDWATCH_MAX_STREAM_NAME_LENGTH:
+        return cloudwatch_stream_name(name)
+    return name
 
 
 def json_serialize_legacy(value: Any) -> str | None:
@@ -219,7 +258,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             # We can't set the log stream name in the above init handler because
             # the log path isn't known at that stage.
             # Instead, we should always rely on the path (log stream name) provided by the logger.
-            stream = stream_name.as_posix().replace(":", "_")
+            stream = cloudwatch_stream_name(stream_name.as_posix())
             handler.log_stream_name = stream
             self._stream_dirs[stream_name.parent] = stream
             name = event.get("logger_name") or event.get("logger", "")
@@ -271,7 +310,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             except ValueError:
                 return
 
-        direct = rel.as_posix().replace(":", "_")
+        direct = cloudwatch_stream_name(rel.as_posix())
         dir_stream = self._stream_dirs.get(rel.parent) or self._stream_dirs.get(rel.parent.parent)
 
         try:
@@ -346,16 +385,17 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         elif ti is None or (state == TaskInstanceState.RUNNING and getattr(ti, "next_method", None) is None):
             # A read with no task instance names its stream. The UI polls a running task's log, and a try
             # that hasn't deferred has no trigger log streams.
-            names = [relative_path]
+            names = [cloudwatch_stream_name(relative_path)]
         else:
+            fallback = cloudwatch_stream_name(relative_path)
             try:
-                names = self._list_task_log_stream_names(relative_path, ti, job_id) or [relative_path]
+                names = self._list_task_log_stream_names(relative_path, ti, job_id) or [fallback]
             except (ClientError, BotoCoreError) as e:
                 messages.append(f"Could not list Cloudwatch log streams under {relative_path}: {e}")
-                names = [relative_path]
+                names = [fallback]
         if job_id is not None:
             # FileTaskHandler reads this stream live; reading it here too would show each line twice.
-            live = FileTaskHandler.add_triggerer_suffix(relative_path, job_id=job_id).replace(":", "_")
+            live = cloudwatch_stream_name(FileTaskHandler.add_triggerer_suffix(relative_path, job_id=job_id))
             names = [name for name in names if name != live]
         logs: list[RawLogStream] = []
         for name in names:
@@ -392,7 +432,9 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
     def _list_log_stream_names(self, prefix: str) -> list[str]:
         paginator = self.hook.conn.get_paginator("describe_log_streams")
-        pages = paginator.paginate(logGroupName=self.log_group, logStreamNamePrefix=prefix.replace(":", "_"))
+        pages = paginator.paginate(
+            logGroupName=self.log_group, logStreamNamePrefix=cloudwatch_stream_name(prefix)
+        )
         return [log_stream["logStreamName"] for page in pages for log_stream in page["logStreams"]]
 
     def get_cloudwatch_logs(
@@ -405,7 +447,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         :param task_instance: the task instance to get logs about
         :return: string of all logs from the given log stream
         """
-        stream_name = stream_name.replace(":", "_")
+        stream_name = _ensure_stream_name(stream_name)
         end_time = self._get_end_time(task_instance)
         events = self.hook.get_log_events(
             log_group=self.log_group,
@@ -427,7 +469,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         self, stream_name: str, task_instance: RuntimeTI | None, *, tail_lines: int
     ) -> Generator[CloudWatchLogEvent, None, None]:
         """Return the last ``tail_lines`` events of the given log stream, oldest first, read lazily from its end."""
-        stream_name = stream_name.replace(":", "_")
+        stream_name = _ensure_stream_name(stream_name)
         end_time = self._get_end_time(task_instance)
 
         def _iter_events() -> Generator[CloudWatchLogEvent, None, None]:
@@ -568,8 +610,7 @@ class CloudwatchTaskHandler(FileTaskHandler, LoggingMixin):
         )
 
     def _render_filename(self, ti, try_number):
-        # Replace unsupported log group name characters
-        return super()._render_filename(ti, try_number).replace(":", "_")
+        return cloudwatch_stream_name(super()._render_filename(ti, try_number))
 
     def set_context(self, ti: TaskInstance, *, identifier: str | None = None):
         super().set_context(ti)
