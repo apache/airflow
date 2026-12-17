@@ -598,6 +598,35 @@ class TestPublish:
         with pytest.raises(BundleManifestError, match="Cannot explicitly publish pinned bundle"):
             publish_manifest_local_dag_bundle(bundle=bundle, source_path=tmp_path / "explicit-source")
 
+    def test_publish_rejects_empty_source_instead_of_publishing_working_directory(
+        self, tmp_path, monkeypatch
+    ):
+        source = tmp_path / "source"
+        _write_file(source, "dags/example.py", "print('released')")
+        bundle = _make_bundle(tmp_path)
+        released = bundle.publish(str(source))
+        ref_before = _get_ref_path(bundle).read_text()
+        working_dir = tmp_path / "ci-checkout"
+        _write_file(working_dir, "unrelated.py", "print('not a release')")
+        monkeypatch.chdir(working_dir)
+
+        with pytest.raises(BundleManifestError, match="from an empty source path"):
+            bundle.publish("")
+
+        assert _get_ref_path(bundle).read_text() == ref_before
+        assert [path.name for path in _get_snapshots_dir(bundle).iterdir()] == [released.version]
+
+    def test_publish_accepts_dot_as_working_directory(self, tmp_path, monkeypatch):
+        source = tmp_path / "source"
+        _write_file(source, "dags/example.py", "print('released')")
+        bundle = _make_bundle(tmp_path)
+        monkeypatch.chdir(source)
+
+        published = bundle.publish(".")
+
+        assert published.details["file_count"] == 1
+        assert json.loads(_get_ref_path(bundle).read_text())["version"] == published.version
+
     def test_publish_rejects_stale_expected_current_version(self, tmp_path):
         source = tmp_path / "source"
         dag_file = _write_file(source, "dags/example.py", "print('first')")

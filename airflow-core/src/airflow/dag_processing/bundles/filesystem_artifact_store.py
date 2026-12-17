@@ -43,6 +43,7 @@ from airflow.dag_processing.bundles._filesystem import (
 )
 from airflow.dag_processing.bundles.artifact_store import (
     ArtifactStore,
+    BundleManifestLockReleaseError,
     BundleManifestNotFoundError,
     BundleManifestRefDurabilityError,
     PublishedSnapshot,
@@ -178,7 +179,7 @@ class FilesystemArtifactStore(ArtifactStore):
                     flock(lock_file, LOCK_UN)
                 except OSError as e:
                     if published:
-                        raise BundleManifestError(
+                        raise BundleManifestLockReleaseError(
                             f"Cannot release publication lock {self._lock_path}: {e}"
                         ) from e
                     # The publication's own error tells callers how to recover; keep it.

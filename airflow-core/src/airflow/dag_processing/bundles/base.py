@@ -467,6 +467,42 @@ class BaseDagBundle(ABC):
         return f"{self.__class__.__name__}(name={self.name})"
 
 
+@dataclass(frozen=True)
+class DagBundlePublishResult:
+    """
+    Result of publishing a new release of a Dag bundle.
+
+    :param bundle_name: Name of the published bundle.
+    :param version: The version that is now the bundle's current release.
+    :param details: Bundle-specific facts about the publication. Values must be JSON
+        serializable; ``airflow dag-bundles publish`` prints them next to ``bundle_name``
+        and ``version``, so keys must not reuse those names.
+    """
+
+    bundle_name: str
+    version: str
+    details: dict[str, Any] = field(default_factory=dict)
+
+
+class PublishableDagBundle(ABC):
+    """
+    Interface for Dag bundles whose releases are published explicitly, as with ``airflow dag-bundles publish``.
+
+    Mix it into a ``BaseDagBundle`` subclass. A deployment pipeline then publishes a release
+    from a source it supplies, and the bundle serves the published release rather than that source.
+    """
+
+    @abstractmethod
+    def publish(self, source: str, *, expected_current_version: str | None = None) -> DagBundlePublishResult:
+        """
+        Publish ``source`` as the bundle's new current release.
+
+        :param source: What to publish; its meaning is up to the bundle, such as a local directory.
+        :param expected_current_version: Publish only if this is still the current release, so that
+            a publisher working from a stale view cannot replace a newer release.
+        """
+
+
 class BundleVersionLock:
     """
     Lock version of bundle when in use to prevent deletion.
