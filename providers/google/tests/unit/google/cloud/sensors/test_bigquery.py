@@ -597,12 +597,12 @@ def _make_ready_sensor(**overrides):
 
 
 class TestBigQueryTablePartitionReadySensor:
-    @mock.patch("airflow.providers.google.cloud.sensors.bigquery.BigQueryHook")
+    @mock.patch("airflow.providers.google.cloud.sensors.bigquery.BigQueryHook", autospec=True)
     def test_poke(self, mock_hook):
         mock_hook.return_value.is_partition_ready.return_value = True
         sensor = _make_ready_sensor(settle_period=timedelta(minutes=5))
 
-        assert sensor.poke(mock.MagicMock()) is True
+        assert sensor.poke({}) is True
 
         mock_hook.assert_called_once_with(
             gcp_conn_id=TEST_GCP_CONN_ID, impersonation_chain=TEST_IMPERSONATION_CHAIN
@@ -615,13 +615,13 @@ class TestBigQueryTablePartitionReadySensor:
             settle_period_seconds=300.0,
         )
 
-    @mock.patch("airflow.providers.google.cloud.sensors.bigquery.BigQueryHook")
+    @mock.patch("airflow.providers.google.cloud.sensors.bigquery.BigQueryHook", autospec=True)
     def test_execute_defers_when_not_ready(self, mock_hook):
         mock_hook.return_value.is_partition_ready.return_value = False
         sensor = _make_ready_sensor(deferrable=True, poke_interval=120)
 
         with pytest.raises(TaskDeferred) as exc:
-            sensor.execute(mock.MagicMock())
+            sensor.execute({})
 
         trigger = exc.value.trigger
         assert isinstance(trigger, BigQueryTablePartitionReadyTrigger)
@@ -629,12 +629,15 @@ class TestBigQueryTablePartitionReadySensor:
         assert trigger.settle_period_seconds == 600.0
         assert trigger.poll_interval == 120
 
-    @mock.patch("airflow.providers.google.cloud.sensors.bigquery.BigQueryHook")
-    @mock.patch("airflow.providers.google.cloud.sensors.bigquery.BigQueryTablePartitionReadySensor.defer")
+    @mock.patch("airflow.providers.google.cloud.sensors.bigquery.BigQueryHook", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.sensors.bigquery.BigQueryTablePartitionReadySensor.defer",
+        autospec=True,
+    )
     def test_execute_does_not_defer_when_ready(self, mock_defer, mock_hook):
         mock_hook.return_value.is_partition_ready.return_value = True
 
-        _make_ready_sensor(deferrable=True).execute(mock.MagicMock())
+        _make_ready_sensor(deferrable=True).execute({})
 
         mock_defer.assert_not_called()
 

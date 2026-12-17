@@ -270,8 +270,10 @@ class TestPubSubSubscriptionDeliveredTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.google.cloud.triggers.pubsub.asyncio.sleep")
-    @mock.patch("airflow.providers.google.cloud.hooks.pubsub.PubSubAsyncHook.are_messages_delivered")
+    @mock.patch("airflow.providers.google.cloud.triggers.pubsub.asyncio.sleep", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.hooks.pubsub.PubSubAsyncHook.are_messages_delivered", autospec=True
+    )
     async def test_run_waits_until_delivered(self, mock_is_delivered, mock_sleep):
         mock_is_delivered.side_effect = [False, True]
 
@@ -285,7 +287,9 @@ class TestPubSubSubscriptionDeliveredTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.google.cloud.hooks.pubsub.PubSubAsyncHook.are_messages_delivered")
+    @mock.patch(
+        "airflow.providers.google.cloud.hooks.pubsub.PubSubAsyncHook.are_messages_delivered", autospec=True
+    )
     async def test_run_raises_errors(self, mock_is_delivered):
         mock_is_delivered.side_effect = RuntimeError("boom")
 
