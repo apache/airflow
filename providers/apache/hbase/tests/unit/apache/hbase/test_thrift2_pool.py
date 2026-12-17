@@ -21,7 +21,7 @@ from __future__ import annotations
 from unittest.mock import create_autospec, patch
 
 from airflow.providers.apache.hbase.client import HBaseThrift2Client
-from airflow.providers.apache.hbase.hbase_thrift2_generated import THBaseService
+from airflow.providers.apache.hbase.hbase_thrift2_generated import THBaseService, ttypes
 from airflow.providers.apache.hbase.thrift2_pool import (
     Thrift2ConnectionPool,
     _cleanup_pools,
@@ -147,17 +147,21 @@ class TestIsConnectionAlive:
     """Test _is_connection_alive uses correct Thrift2 API method"""
 
     def test_calls_correct_thrift2_method(self):
-        """Must use getTableNamesByPattern"""
-        mock_client = create_autospec(HBaseThrift2Client, instance=True)
+        """A missing probe table still indicates a live connection"""
+        mock_client = HBaseThrift2Client(host="localhost")
         mock_client._client = create_autospec(THBaseService.Client, instance=True)
+        mock_client._client.tableExists.return_value = False
 
         pool = Thrift2ConnectionPool(size=1, host="localhost", port=9090)
 
         assert pool._is_connection_alive(mock_client) is True
-        mock_client._client.getTableNamesByPattern.assert_called_once_with(regex=None, includeSysTables=False)
+        mock_client._client.tableExists.assert_called_once_with(
+            ttypes.TTableName(ns=b"default", qualifier=b"airflow_health_check")
+        )
+        mock_client._client.getTableNamesByPattern.assert_not_called()
 
         # Dead connection
-        mock_client._client.getTableNamesByPattern.side_effect = Exception("broken")
+        mock_client._client.tableExists.side_effect = Exception("broken")
         assert pool._is_connection_alive(mock_client) is False
 
         # None client
@@ -183,7 +187,7 @@ class TestIsConnectionAlive:
         assert mock_client.open.call_count == 1
 
         # Simulate dead connection
-        mock_client._client.getTableNamesByPattern.side_effect = Exception("dead")
+        mock_client._test_connection.side_effect = Exception("dead")
 
         # Third borrow: dead, reconnect (open called again)
         with pool.connection():

@@ -111,10 +111,7 @@ class Thrift2ConnectionPool:
     def _is_connection_alive(self, client: HBaseThrift2Client) -> bool:
         """Check if connection is alive by testing request to server."""
         try:
-            if client._client is None:
-                return False
-            # Test connection with lightweight request
-            client._client.getTableNamesByPattern(regex=None, includeSysTables=False)
+            client._test_connection()
             return True
         except Exception as e:
             logger.debug("Connection check failed: %s", e)
