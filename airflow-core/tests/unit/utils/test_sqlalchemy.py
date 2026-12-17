@@ -37,6 +37,7 @@ from airflow.sdk.timezone import utcnow
 from airflow.serialization.enums import DagAttributeTypes, Encoding
 from airflow.serialization.serialized_objects import BaseSerialization
 from airflow.settings import Session
+from airflow.utils.session import create_session
 from airflow.utils.sqlalchemy import (
     CompactUUID,
     ExecutorConfigType,
@@ -209,6 +210,35 @@ class TestSqlAlchemyUtils:
             self.session.execute(text("SELECT 1"))
             with pytest.raises(RuntimeError, match="UNEXPECTED COMMIT"):
                 self.session.commit()
+
+    def test_create_session_inside_prohibit_commit_fails_before_touching_the_session(self):
+        """A nested create_session() must not roll back and close the session the guard's owner holds."""
+        with create_session() as session:
+            pool = Pool(pool="guarded_pool", slots=1, include_deferred=False)
+            session.add(pool)
+            session.flush()
+
+            with prohibit_commit(session):
+                with pytest.raises(RuntimeError, match=r"UNEXPECTED COMMIT.*create_session\(\) was called"):
+                    with create_session():
+                        pass
+
+                assert pool in session
+                assert pool.slots == 1
+
+            session.rollback()
+
+    def test_create_session_works_again_after_prohibit_commit_exits(self):
+        with create_session() as session:
+            with prohibit_commit(session):
+                with prohibit_commit(session):
+                    pass
+                with pytest.raises(RuntimeError, match="UNEXPECTED COMMIT"):
+                    with create_session():
+                        pass
+
+            with create_session() as nested:
+                assert nested is session
 
     def test_prohibit_commit_specific_session_only(self):
         """
