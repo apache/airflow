@@ -65,7 +65,8 @@ The following keys are recognized in the ``Connection.extra`` JSON.
    * - ``namespace``
      - str
      - ``"default"``
-     - HBase namespace for table operations.
+     - Default HBase namespace for table operations. An explicit ``namespace:table`` name
+       takes precedence over this setting.
    * - ``use_http``
      - bool
      - ``false``

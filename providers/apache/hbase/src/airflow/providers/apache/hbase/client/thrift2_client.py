@@ -257,17 +257,22 @@ class HBaseThrift2Client:
         self._client = None
 
     def list_tables(self) -> list[str]:
-        """List all tables."""
+        """List all tables as ``namespace:table`` names, including the ``default:`` prefix."""
         if not self._client:
             raise RuntimeError("Client not connected")
         table_names = self._client.getTableNamesByPattern(regex=None, includeSysTables=False)
-        return [tn.qualifier.decode() for tn in table_names]
+        result = []
+        for table_name in table_names:
+            if not table_name.ns or not table_name.qualifier:
+                raise RuntimeError("HBase returned a table name without a namespace or qualifier")
+            result.append(f"{table_name.ns.decode()}:{table_name.qualifier.decode()}")
+        return result
 
     def table_exists(self, table_name: str) -> bool:
         """Check if table exists."""
         if not self._client:
             raise RuntimeError("Client not connected")
-        table_name_obj = ttypes.TTableName(ns=self.config.namespace.encode(), qualifier=table_name.encode())
+        table_name_obj = self._table_name_object(table_name)
         return self._client.tableExists(table_name_obj)
 
     def create_table(self, table_name: str, families: dict[str, dict[str, int]]) -> None:
@@ -281,7 +286,7 @@ class HBaseThrift2Client:
         """
         if not self._client:
             raise RuntimeError("Client not connected")
-        table_name_obj = ttypes.TTableName(ns=self.config.namespace.encode(), qualifier=table_name.encode())
+        table_name_obj = self._table_name_object(table_name)
 
         option_fields = {
             "max_versions": ("maxVersions", 1),
@@ -318,7 +323,7 @@ class HBaseThrift2Client:
         """
         if not self._client:
             raise RuntimeError("Client not connected")
-        table_name_obj = ttypes.TTableName(ns=self.config.namespace.encode(), qualifier=table_name.encode())
+        table_name_obj = self._table_name_object(table_name)
 
         try:
             # Check if table is enabled before disabling
@@ -566,6 +571,15 @@ class HBaseThrift2Client:
             return results
         finally:
             self._client.closeScanner(scanner_id)
+
+    def _table_name_object(self, table_name: str) -> ttypes.TTableName:
+        """Resolve a table name for the Thrift administration API"""
+        resolved = self._resolve_table_name(table_name)
+        if b":" in resolved:
+            namespace, qualifier = resolved.split(b":", 1)
+        else:
+            namespace, qualifier = b"default", resolved
+        return ttypes.TTableName(ns=namespace, qualifier=qualifier)
 
     def _resolve_table_name(self, table_name: str) -> bytes:
         """
