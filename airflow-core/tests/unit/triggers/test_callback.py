@@ -243,7 +243,9 @@ class TestCallbackTrigger:
     async def test_run_base_exception_becomes_failed_event(
         self, trigger, mock_import_string, callback_exc, expected_name
     ):
-        mock_import_string.return_value = mock.AsyncMock(side_effect=callback_exc)
+        mock_import_string.return_value = mock.AsyncMock(
+            spec=example_async_callback_with_any_kwargs, side_effect=callback_exc
+        )
 
         trigger_gen = trigger.run()
 

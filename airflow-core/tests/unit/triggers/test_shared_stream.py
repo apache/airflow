@@ -25,6 +25,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import structlog
+from structlog.typing import FilteringBoundLogger
 
 from airflow.triggers.base import BaseEventTrigger, TriggerEvent
 from airflow.triggers.shared_stream import (
@@ -1744,7 +1745,7 @@ async def test_producer_advance_base_exception_terminates_group(raised):
     try:
         s1 = manager.subscribe(trigger_id=1, trigger=t1, key=key)
         group = manager._groups[key]
-        group.log = MagicMock()
+        group.log = MagicMock(spec=FilteringBoundLogger)
 
         async with _consume_in_background(t1.filter_shared_stream(s1)) as collector:
             events = await collector.wait_for(1)
@@ -2725,7 +2726,7 @@ async def test_producer_aclose_base_exception_is_logged_not_propagated(raised):
         group = manager._groups[key]
         poll_task = group._poll_task
         assert poll_task is not None
-        group.log = MagicMock()
+        group.log = MagicMock(spec=FilteringBoundLogger)
 
         with pytest.raises(RuntimeError, match="open boom"):
             await asyncio.wait_for(_collect(t1.filter_shared_stream(stream), n=1), timeout=1.0)
