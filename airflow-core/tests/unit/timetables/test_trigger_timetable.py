@@ -119,7 +119,7 @@ def test_daily_cron_trigger_no_catchup_first_starts_at_next_schedule(
         pytest.param(DeltaTriggerTimetable(dateutil.relativedelta.relativedelta(days=1)), id="relativedelta"),
     ],
 )
-@time_machine.travel(CURRENT_TIME)
+@time_machine.travel(CURRENT_TIME, tick=False)
 def test_daily_delta_trigger_no_catchup_first_starts_at_next_schedule(
     last_automated_data_interval: DataInterval | None,
     next_start_time: pendulum.DateTime,
