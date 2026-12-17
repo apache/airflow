@@ -23,7 +23,6 @@ import os
 import re
 import sys
 import tomllib
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cached_property
@@ -37,11 +36,11 @@ from in_container_utils import AIRFLOW_DIST_PATH, AIRFLOW_ROOT_PATH, click, cons
 from packaging.requirements import Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
+from pypi_metadata import fetch_pypi_metadata, open_pypi_executor
 
 DEFAULT_BRANCH = os.environ.get("DEFAULT_BRANCH", "main")
 PYTHON_VERSION = os.environ.get("PYTHON_MAJOR_MINOR_VERSION", "3.11")
 GENERATED_PROVIDER_DEPENDENCIES_FILE = AIRFLOW_ROOT_PATH / "generated" / "provider_dependencies.json"
-PYPI_JSON_API_URL = "https://pypi.org/pypi/{distribution}/json"
 PYPI_LOOKUP_PARALLELISM = 8
 
 
@@ -592,7 +591,7 @@ def find_newest_version_in_pypi(
     (nothing installable at all, e.g. a provider whose first release is still in this wave) leaves
     the distribution unpinned rather than pinned to a version that cannot be had.
     """
-    response = requests.get(PYPI_JSON_API_URL.format(distribution=distribution), timeout=60)
+    response = fetch_pypi_metadata(distribution)
     if response.status_code == 404:
         console.print(f"[yellow]{distribution} is not published in PyPI - leaving it unpinned.")
         return None
@@ -692,7 +691,7 @@ def build_pinned_provider_requirements(
     distributions = get_all_active_provider_distributions(python_version)
     kept_pre_releases = kept_pre_releases or {}
     console.print(f"[bright_blue]Retrieving the newest PyPI version of {len(distributions)} providers.")
-    with ThreadPoolExecutor(max_workers=PYPI_LOOKUP_PARALLELISM) as executor:
+    with open_pypi_executor(PYPI_LOOKUP_PARALLELISM) as executor:
         newest_versions = list(
             executor.map(
                 find_newest_version_in_pypi,

@@ -29,7 +29,14 @@ from pydantic import BaseModel
 from pydantic_ai import Agent, CallDeferred, Tool
 from pydantic_ai.capabilities import SelectModel
 from pydantic_ai.exceptions import UserError
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.toolsets import FunctionToolset
 
@@ -172,6 +179,65 @@ def test_regeneration_continues_the_conversation_from_before_the_park(park, ctx)
     park(lambda: _operator(summarizer).resume_hitl_review(ctx, **first.kwargs, event=REQUEST_CHANGES))
 
     assert seen == [["Summarize the report", "Shorter please"]]
+
+
+@parks
+def test_approval_pushes_the_reviewed_transcript_after_the_seeded_history(park, ctx):
+    seed = ModelMessagesTypeAdapter.dump_json(
+        [
+            ModelRequest(parts=[UserPromptPart("Earlier question")]),
+            ModelResponse(parts=[TextPart("Earlier answer")]),
+        ]
+    ).decode()
+    first = park(lambda: _operator(message_history=seed).execute(ctx))
+    second = park(
+        lambda: _operator(message_history=seed).resume_hitl_review(ctx, **first.kwargs, event=REQUEST_CHANGES)
+    )
+    assert "message_history" not in ctx["task_instance"].xcoms
+
+    _operator(message_history=seed).resume_hitl_review(ctx, **second.kwargs, event=APPROVE)
+
+    transcript = ModelMessagesTypeAdapter.validate_json(ctx["task_instance"].xcoms["message_history"])
+    answers = [p.args_as_dict() for m in transcript for p in m.parts if isinstance(p, ToolCallPart)]
+    assert _prompts(transcript) == ["Earlier question", "Summarize the report", "Shorter please"]
+    assert answers[-1] == {"text": "Short", "words": 1}
+
+
+@parks
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param({}, id="unseeded"),
+        pytest.param({"message_history": [], "emit_message_history": False}, id="seeded"),
+    ],
+)
+def test_approval_pushes_no_transcript_when_emit_message_history_is_off(park, ctx, kwargs):
+    first = park(lambda: _operator(**kwargs).execute(ctx))
+
+    _operator(**kwargs).resume_hitl_review(ctx, **first.kwargs, event=APPROVE)
+
+    assert "message_history" not in ctx["task_instance"].xcoms
+
+
+@parks
+@pytest.mark.parametrize(
+    ("event", "max_hitl_iterations", "error"),
+    [
+        pytest.param(REJECT, 5, HITLRejectException, id="reject"),
+        pytest.param({"error": "timed out", "error_type": "timeout"}, 5, HITLTimeoutError, id="timeout"),
+        pytest.param(REQUEST_CHANGES, 1, HITLMaxIterationsError, id="max-iterations"),
+    ],
+)
+def test_a_review_ending_unapproved_pushes_no_transcript(park, ctx, event, max_hitl_iterations, error):
+    def operator() -> AgentOperator:
+        return _operator(emit_message_history=True, max_hitl_iterations=max_hitl_iterations)
+
+    first = park(lambda: operator().execute(ctx))
+
+    with pytest.raises(error):
+        operator().resume_hitl_review(ctx, **first.kwargs, event=event)
+
+    assert "message_history" not in ctx["task_instance"].xcoms
 
 
 @parks
@@ -866,6 +932,19 @@ class TestDurablePolling:
 
         assert result == "summary 3 after ['Shorter']"
         assert storage.entries == {}
+
+    def test_request_changes_then_approve_pushes_the_approved_transcript(self, _parks, storage, ctx):
+        self._answer(
+            ctx,
+            {"action": "changes_requested", "feedback": "Shorter", "iteration": 1},
+            {"action": "approve", "iteration": 2},
+        )
+
+        self._polling_operator(_Writer(), emit_message_history=True).execute(ctx)
+
+        transcript = ModelMessagesTypeAdapter.validate_json(ctx["task_instance"].xcoms["message_history"])
+        assert _prompts(transcript) == ["Summarize the report", "Shorter"]
+        assert transcript[-1].parts[0].content == "summary 3 after ['Shorter']"
 
     def test_a_reject_makes_the_retry_ask_the_model_for_a_new_first_output(self, _parks, storage, ctx):
         writer = _Writer()

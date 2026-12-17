@@ -76,7 +76,11 @@ with DAG(
         py_requirements=["apache-beam[gcp]==2.67.0"],
         py_interpreter="python3",
         py_system_site_packages=False,
-        dataflow_config={"location": LOCATION, "job_name": "start_python_job", "max_num_workers": 1},
+        dataflow_config={
+            "location": LOCATION,
+            "job_name": f"start-python-job-{ENV_ID}",
+            "max_num_workers": 1,
+        },
     )
     # [END howto_operator_start_python_job]
 
@@ -91,7 +95,11 @@ with DAG(
         py_requirements=["apache-beam[gcp]==2.67.0"],
         py_interpreter="python3",
         py_system_site_packages=False,
-        dataflow_config={"location": LOCATION, "job_name": "start_python_deferrable", "max_num_workers": 1},
+        dataflow_config={
+            "location": LOCATION,
+            "job_name": f"start-python-job-{ENV_ID}-def",
+            "max_num_workers": 1,
+        },
         deferrable=True,
     )
 
@@ -99,7 +107,8 @@ with DAG(
     stop_dataflow_job = DataflowStopJobOperator(
         task_id="stop_dataflow_job",
         location=LOCATION,
-        job_name_prefix="start-python-pipeline",
+        job_name_prefix=f"start-python-job-{ENV_ID}",
+        trigger_rule=TriggerRule.ALL_DONE,
     )
     # [END howto_operator_stop_dataflow_job]
 
