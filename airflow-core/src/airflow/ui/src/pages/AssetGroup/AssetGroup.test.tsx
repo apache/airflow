@@ -75,4 +75,33 @@ describe("AssetGroup", () => {
     expect(screen.getByText("gs://bucket/gitlab/bronze")).toBeInTheDocument();
     await waitFor(() => expect(requestedNodeIds.at(-1)).toEqual(["asset:11"]));
   });
+
+  it.each([
+    { decoded: "team/data", encoded: "team%2Fdata" },
+    { decoded: "my group", encoded: "my%20group" },
+    { decoded: "100%real", encoded: "100%25real" },
+    { decoded: "asset.v1+test", encoded: "asset.v1%2Btest" },
+  ])("decodes special characters in groupName ($decoded)", async ({ decoded, encoded }) => {
+    const requestedGroups: Array<string | null> = [];
+
+    server.use(
+      http.get("/ui/assets", ({ request }) => {
+        requestedGroups.push(new URL(request.url).searchParams.get("group"));
+
+        return HttpResponse.json({ assets: [], total_entries: 0 });
+      }),
+    );
+
+    render(<AppWrapper initialEntries={[`/asset_groups/${encoded}`]} />);
+
+    await waitFor(() => expect(requestedGroups.at(-1)).toBe(decoded));
+  });
+
+  it("handles nonexistent groups without crashing", async () => {
+    server.use(http.get("/ui/assets", () => HttpResponse.json({ assets: [], total_entries: 0 })));
+
+    render(<AppWrapper initialEntries={["/asset_groups/does_not_exist"]} />);
+
+    expect(await screen.findByRole("heading", { name: "does_not_exist" })).toBeInTheDocument();
+  });
 });
