@@ -240,7 +240,7 @@ as passing it to Python's `.expand(...)` does.
     loop's task group. Inside the loop, `Expand` reads one iteration's instances, and a reduce reads that iteration's sequence. From outside the loop, a
     reduce reads every instance of every iteration, ordered by iteration, then by map index (ADR-0016,
     *Reduce*). An `Expand` over a body task from outside its loop panics when the task is added, which
-    is ADR-0017 decision 3 checked early.
+    is [core ADR-0017](../../airflow-core/adr/lang-sdk/0017-task-loops-across-lang-sdks.md) decision 3 checked early.
 14. **`airflow.TriggerRuleAlways` is rejected on a task that expands over another task's output**,
     when the task is added, as Python rejects it when the Dag is read: `always` runs the task even
     when that upstream failed and left nothing to expand over.
@@ -253,8 +253,8 @@ as passing it to Python's `.expand(...)` does.
     - **Tasks from `airflow.TriggerDagRun`.** They take no `Inputs`, and `dag.MappedTask` panics on one,
       as `dag.Task` already does, so there is nothing to expand.
     - **Deciders.** `If` and `Switch`, on a Dag or a task group, panic on an `Expand` among their
-      inputs, and so does a loop's `airflow.Until` gate, which ADR-0017 (decision 3) refuses when it
-      is mapped.
+      inputs, and so does a loop's `airflow.Until` gate, which [core ADR-0017](../../airflow-core/adr/lang-sdk/0017-task-loops-across-lang-sdks.md)
+      (decision 3) refuses when it is mapped.
 
 ## Example
 
