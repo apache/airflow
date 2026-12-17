@@ -94,9 +94,14 @@ binding between a trigger event and the raw event it came from relies on
 the filter yielding each derived event before pulling the next raw event
 from the shared stream (the natural way to write a filter).
 An event the supervisor discards without persisting, as for an asset
-watcher that was paused, is never confirmed: alone on the stream, its
-subscriber leaves and the broker redelivers it; once it leaves a stream
-other subscribers still read, the event no longer waits on it.
+watcher that was paused, is dropped: it is not kept for when the watcher
+resumes. It is never confirmed, so it does not wait for a confirmation:
+once the subscriber leaves a stream that others still read, or its
+watcher is resumed without it leaving, the event no longer holds the
+stream back and is committed with the rest. Only a subscriber that was
+alone on its stream and left it gets such events again, as a side effect
+of the broker redelivering everything after the last commit; nothing
+guarantees it.
 
 **Per-event ack timeout**: a background task scans outstanding events.
 Any subscriber that has not finished processing an event within

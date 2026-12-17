@@ -46,6 +46,11 @@ Status
 ``paused``
     All asset watchers using this trigger are paused, so no triggerer runs it.
 
+    A paused asset watcher drops the events that arrive while it is paused, whether or not its trigger
+    keeps running for other watchers. Resuming it does not replay them. A broker may still deliver some
+    of them again, for example when the watcher's trigger was the only reader of a stream and stopped,
+    but that is not guaranteed.
+
 ``triggerer_hostname`` is the host of the triggerer the trigger is assigned to; each live triggerer's heartbeat is
 on the health endpoint. The failure count is kept on the trigger, so it carries over when the triggerer restarts
 or another triggerer takes the trigger over. ``last_error`` is kept after a recovery.

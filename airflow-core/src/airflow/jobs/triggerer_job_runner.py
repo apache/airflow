@@ -1334,6 +1334,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
         A pause and resume within one loop never release the trigger, so it never leaves its shared
         stream; without this its discarded events would hold back the stream until it next leaves.
+        Confirming them lets the broker commit them: events discarded while the watcher was paused
+        are dropped, as they are when the trigger leaves a stream others still read.
         """
         resumable = self.held_discarded_seqs.keys() & running_ids
         if not resumable:
@@ -1359,8 +1361,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             persisted = self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
             # Only reached when on_trigger_event returned; a raise above leaves the seq
             # unconfirmed so the bound shared-stream advance fails out and the broker
-            # redelivers. An event discarded because every watcher is paused is not
-            # confirmed either, but reported, so it does not hold back a stream other
+            # redelivers. An event discarded because every watcher is paused is dropped:
+            # not confirmed but reported, so it does not hold back a stream other
             # triggers still read. An override that predates the return value returns
             # None, which still confirms.
             if entry.persist_seq is not None:

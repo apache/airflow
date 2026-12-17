@@ -6888,7 +6888,7 @@ def test_handle_events_records_persist_confirmations(jobless_supervisor, event_c
 def test_handle_events_does_not_confirm_seq_of_event_discarded_by_paused_watcher(
     jobless_supervisor, asset_watcher_trigger_id
 ):
-    """An event queued before its only watcher was paused is not confirmed, so the broker redelivers it."""
+    """An event queued before its only watcher was paused is reported discarded, not confirmed, and held."""
     jobless_supervisor.events.append(TriggerEventEntry(asset_watcher_trigger_id, TriggerEvent(True), 7))
     with create_session() as session:
         session.execute(

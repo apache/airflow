@@ -478,8 +478,9 @@ class Trigger(Base):
         :param callback_sink: If specified, asset listener callbacks are added into the
             list instead of executed inline, so the caller can run them after commit.
         :return: False if the event was discarded because every asset watcher on the trigger is
-            paused and no deferred task or callback took it; the caller must then not confirm it to
-            a shared stream, so the broker redelivers it once a watcher resumes.
+            paused and no deferred task or callback took it. The caller then reports it discarded,
+            not persisted, to a shared stream; the event is dropped, not kept for when a watcher
+            resumes.
         """
         from airflow.models.dagbag import DBDagBag
 
