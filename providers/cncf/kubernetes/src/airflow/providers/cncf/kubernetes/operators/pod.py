@@ -895,6 +895,7 @@ class KubernetesPodOperator(BaseOperator):
         self.execute_async(context)
 
     def execute_sync(self, context: Context):
+        self._openlineage_pod_identity = None
         result = None
         try:
             if self.pod_request_obj is None:
@@ -912,6 +913,8 @@ class KubernetesPodOperator(BaseOperator):
                     pod_request_obj=self.pod_request_obj,
                     context=context,
                 )
+            elif self.pod.metadata is not None:
+                self._capture_openlineage_pod_identity(self.pod.metadata.name, self.pod.metadata.namespace)
             # push to xcom now so that if there is an error we still have the values
             ti = context["ti"]
             ti.xcom_push(key="pod_name", value=self.pod.metadata.name)
@@ -1045,6 +1048,7 @@ class KubernetesPodOperator(BaseOperator):
         del self.pod_manager
 
     def execute_async(self, context: Context) -> None:
+        self._openlineage_pod_identity = None
         if self.pod_request_obj is None:
             self.pod_request_obj = self.build_pod_request_obj(context)
         for callback in self.callbacks:
@@ -1060,6 +1064,8 @@ class KubernetesPodOperator(BaseOperator):
                 pod_request_obj=self.pod_request_obj,
                 context=context,
             )
+        elif self.pod.metadata is not None:
+            self._capture_openlineage_pod_identity(self.pod.metadata.name, self.pod.metadata.namespace)
 
         if self.callbacks:
             pod = self.find_pod(self.pod.metadata.namespace, context=context)

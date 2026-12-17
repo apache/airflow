@@ -4895,6 +4895,83 @@ class TestKubernetesPodOperatorOpenLineage:
 
         assert extract_facets(operator) == {}
 
+    @pytest.mark.parametrize("deferrable", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("spark", [False, True], ids=["pod", "spark-opt-out"])
+    def test_prepopulated_pod_identity_is_captured(
+        self, make_operator, context, extract_facets, deferrable, spark
+    ):
+        operator = (
+            make_operator(
+                SparkKubernetesOperator,
+                deferrable=deferrable,
+                delete_on_termination=False,
+                template_spec={"spark": {"spec": {}}},
+            )
+            if spark
+            else make_operator(deferrable=deferrable)
+        )
+        operator.pod = self.make_pod("supplied-pod", "supplied-namespace", "Running")
+        operator.pod.spec.containers[0].name = operator.base_container_name
+        operator.pod.status.container_statuses[0].name = operator.base_container_name
+        execute = operator.execute_async if deferrable else operator.execute_sync
+
+        with pytest.raises(TaskDeferred) if deferrable else nullcontext():
+            execute(context)
+
+        if spark:
+            assert extract_facets(operator) == {}
+        else:
+            self.assert_workload_tags(extract_facets(operator), "supplied-pod", "supplied-namespace")
+
+    @pytest.mark.parametrize("deferrable", [False, True], ids=["sync", "async"])
+    def test_direct_execution_resets_previous_pod_identity(
+        self, make_operator, context, extract_facets, deferrable
+    ):
+        operator = make_operator(deferrable=deferrable)
+        execute = operator.execute_async if deferrable else operator.execute_sync
+        with pytest.raises(TaskDeferred) if deferrable else nullcontext():
+            execute(context)
+        self.assert_workload_tags(extract_facets(operator))
+
+        context["ti"].try_number += 1
+        operator.pod = operator.remote_pod = None
+        operator.pod_manager.create_pod.side_effect = ApiException(status=403)
+
+        with pytest.raises(ApiException):
+            execute(context)
+
+        assert extract_facets(operator, "failure") == {}
+
+    @pytest.mark.parametrize("deferrable", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize(
+        "metadata",
+        [
+            None,
+            k8s.V1ObjectMeta(namespace="supplied-namespace"),
+            k8s.V1ObjectMeta(name="supplied-pod"),
+            k8s.V1ObjectMeta(name="", namespace="supplied-namespace"),
+            k8s.V1ObjectMeta(name="supplied-pod", namespace=""),
+        ],
+        ids=["no-metadata", "no-name", "no-namespace", "empty-name", "empty-namespace"],
+    )
+    def test_unusable_prepopulated_metadata_has_no_tags(
+        self, make_operator, context, extract_facets, monkeypatch, deferrable, metadata
+    ):
+        operator = make_operator(deferrable=deferrable)
+        operator._capture_openlineage_pod_identity("stale-pod", "stale-namespace")
+        operator.pod = self.make_pod(phase="Running")
+        operator.pod.metadata = metadata
+        monkeypatch.setattr(
+            operator, "post_complete_action", mock.create_autospec(operator.post_complete_action)
+        )
+        context["ti"].xcom_push.side_effect = RuntimeError("Stop after pod selection")
+        execute = operator.execute_async if deferrable else operator.execute_sync
+
+        with pytest.raises(AttributeError if metadata is None else RuntimeError):
+            execute(context)
+
+        assert extract_facets(operator, "failure") == {}
+
     @pytest.mark.parametrize("generated_name", [False, True], ids=["named", "server-generated"])
     @pytest.mark.parametrize("failed", [False, True], ids=["complete", "failure-fallback"])
     def test_sync_terminal_identity_survives_cleanup(

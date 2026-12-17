@@ -57,10 +57,14 @@ OpenLineage pod identities
 
 With the optional OpenLineage provider and client installed, ``KubernetesPodOperator`` and its
 pod-launching subclasses (excluding ``KubernetesJobOperator`` and ``SparkKubernetesOperator``)
-report confirmed created or reattached pod identity in the standard ``tags`` run facet on normal
-worker-side ``COMPLETE`` and ``FAIL`` events, not the initial ``START`` event.
-Execution uses the actual Kubernetes creation response, not the request manifest, for polling,
-XCom pod identity, cleanup and deferral.
+report workload pod identity in the standard ``tags`` run facet on normal worker-side
+``COMPLETE`` and ``FAIL`` events, not the initial ``START`` event.
+For operator-managed pods, execution uses the actual Kubernetes creation response, not the request
+manifest, for polling, XCom pod identity, cleanup and deferral.
+
+Pod-launching subclasses may supply ``self.pod`` before calling ``execute_sync`` or ``execute_async``.
+They must supply the current workload pod, not a request manifest or a pod from a previous attempt;
+that pod's metadata is used for the tags.
 
 - ``airflow.workload.pod.name``
 - ``airflow.workload.pod.namespace``
