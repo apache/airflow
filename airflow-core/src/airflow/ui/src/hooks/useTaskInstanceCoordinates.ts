@@ -16,20 +16,17 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useParams, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
 
-/** The coordinate naming the task instance a page shows, as the url carries it. */
+/**
+ * The coordinate naming the task instance a page shows, as the url carries it. A map index alone does
+ * not name a mapped task inside a loop, since every iteration restarts its indexes.
+ */
 export const useTaskInstanceCoordinates = () => {
   const [searchParams] = useSearchParams();
-  const { mapIndex } = useParams();
   const regionIndex = searchParams.get(SearchParamsKeys.REGION_INDEX);
-
-  // The map index already names the instance, and the API rejects it next to a region coordinate.
-  if (mapIndex !== undefined && Number(mapIndex) >= 0) {
-    return { regionId: undefined, regionIndex: undefined };
-  }
 
   return {
     regionId: searchParams.get(SearchParamsKeys.REGION_ID) ?? undefined,
