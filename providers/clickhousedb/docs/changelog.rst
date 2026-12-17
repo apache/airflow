@@ -37,6 +37,11 @@ Changelog
   ``ClickHouseHook.test_connection()`` closes the client when it finishes. Sessions are unreliable behind a
   load balancer and on ClickHouse Cloud; see the operator documentation.
 
+.. note::
+   A ``verify`` connection extra that is ``null`` or empty is now treated as not set, so TLS
+   certificate verification uses its documented default and stays on. Previously such a value
+   turned verification off. Set ``verify`` to ``false`` explicitly to turn verification off.
+
 1.0.1
 .....
 
