@@ -554,7 +554,7 @@ class TestResetUserSessions:
             return original_execute(statement, *args, **kwargs)
 
         with (
-            mock.patch.object(self.session, "execute", side_effect=fail_on_second_delete),
+            mock.patch.object(self.session, "execute", autospec=True, side_effect=fail_on_second_delete),
             self.app.app_context(),
         ):
             assert self.security_manager.reset_password(self.user_1.id, "new_password") is True
@@ -581,7 +581,7 @@ class TestResetUserSessions:
             return original_execute(statement, *args, **kwargs)
 
         with (
-            mock.patch.object(self.session, "execute", side_effect=fail_on_delete),
+            mock.patch.object(self.session, "execute", autospec=True, side_effect=fail_on_delete),
             self.app.app_context(),
             pytest.raises(RuntimeError, match="delete failed"),
         ):

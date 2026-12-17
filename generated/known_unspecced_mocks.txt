@@ -753,7 +753,7 @@ providers/fab/tests/unit/fab/db_manager/test_fab_db_manager.py::4
 providers/fab/tests/unit/fab/utils.py::1
 providers/fab/tests/unit/fab/www/test_auth.py::32
 providers/fab/tests/unit/fab/www/test_views.py::4
-providers/fab/tests/unit/fab/www/views/test_views_custom_user_views.py::2
+providers/fab/tests/unit/fab/www/views/test_views_custom_user_views.py::1
 providers/facebook/tests/unit/facebook/ads/hooks/test_ads.py::7
 providers/ftp/tests/unit/ftp/hooks/test_ftp.py::18
 providers/ftp/tests/unit/ftp/operators/test_ftp.py::17
