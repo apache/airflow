@@ -1,5 +1,8 @@
 {
   "alerts": {
+    "collapseAlerts": "Show fewer alerts",
+    "expandAlerts_one": "Show {{count, number}} more alert",
+    "expandAlerts_other": "Show {{count, number}} more alerts",
     "seeLessContext": "See less",
     "seeMoreContext": "See more",
     "showMoreAlerts_one": "+{{count, number}} more alert",
@@ -55,6 +58,7 @@
   "history": "History",
   "importErrors": {
     "bundle": "Bundle",
+    "copyStackTrace": "Copy stack trace",
     "dagImportError_one": "Dag Import Error",
     "dagImportError_other": "Dag Import Errors",
     "searchByFile": "Search by file",
@@ -72,6 +76,7 @@
   "stats": {
     "activeDags": "Active Dags",
     "failedDags": "Failed Dags",
+    "failingTriggers": "Failing Triggers",
     "queuedDags": "Queued Dags",
     "requiredActions": "Required Actions",
     "runningDags": "Running Dags",

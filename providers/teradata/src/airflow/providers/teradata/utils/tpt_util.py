@@ -543,8 +543,9 @@ def prepare_tdload_job_var_file(
     if target_text_delimiter:
         job_vars["TargetTextDelimiter"] = target_text_delimiter
 
-    # Format job variables content
-    job_var_content = "".join([f"{key}='{value}',\n" for key, value in job_vars.items()])
+    # Format job variables content, doubling single quotes inside the quoted values
+    escaped_vars = {key: str(value).replace("'", "''") for key, value in job_vars.items()}
+    job_var_content = "".join([f"{key}='{value}',\n" for key, value in escaped_vars.items()])
     job_var_content = job_var_content.rstrip(",\n")
 
     return job_var_content

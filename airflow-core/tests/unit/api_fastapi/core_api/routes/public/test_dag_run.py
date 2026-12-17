@@ -36,20 +36,38 @@ from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity, DagDetails
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.api_fastapi.common.dagbag import resolve_run_on_latest_version
+from airflow.api_fastapi.common.db.dag_runs import attach_dag_versions_to_runs
+from airflow.api_fastapi.core_api.datamodels.dag_run import (
+    BulkDAGRunBody,
+    BulkDAGRunClearBody,
+)
 from airflow.api_fastapi.core_api.datamodels.dag_versions import DagVersionResponse
+from airflow.api_fastapi.core_api.routes.public.dag_run import clear_dag_runs
 from airflow.api_fastapi.core_api.services.public.dag_run import DagRunWaiter
 from airflow.exceptions import ParamValidationError
+from airflow.jobs.job import Job
+from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.models import DagModel, DagRun, DagTag, Log
 from airflow.models.asset import AssetEvent, AssetModel
+from airflow.models.callback import Callback
+from airflow.models.dag_version import DagVersion
+from airflow.models.dagbag import DBDagBag
 from airflow.models.dagbundle import DagBundleModel
+from airflow.models.deadline import Deadline
+from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.dynamic_region import DynamicRegion
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_state_store import TaskStateStoreModel
-from airflow.models.taskinstance import TaskInstance
+from airflow.models.taskinstance import TaskInstance, clear_task_instances
 from airflow.models.team import Team
 from airflow.models.xcom import XComModel
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import Asset, Param, result, task, task_group
+from airflow.sdk import DAG, Asset, Param, result, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.definitions.callback import AsyncCallback
+from airflow.sdk.definitions.deadline import DeadlineAlert as SDKDeadlineAlert, DeadlineReference
+from airflow.sdk.serde import serialize
+from airflow.serialization.encoders import encode_deadline_reference
 from airflow.state.metastore import MetastoreBackend
 from airflow.timetables.interval import CronDataIntervalTimetable
 from airflow.timetables.simple import PartitionedAssetTimetable, PartitionedAtRuntime
@@ -75,7 +93,6 @@ from tests_common.test_utils.team import attach_dag_to_team
 from unit.listeners.class_listener import ClassBasedListener
 
 if TYPE_CHECKING:
-    from airflow.models.dag_version import DagVersion
     from airflow.timetables.base import DataInterval
 
 pytestmark = pytest.mark.db_test
@@ -145,6 +162,65 @@ DAG1_RUN1_NOTE = "test_note"
 DAG2_PARAM = {"validated_number": Param(1, minimum=1, maximum=10)}
 
 DAG_RUNS_LIST = [DAG1_RUN1_ID, DAG1_RUN2_ID, DAG2_RUN1_ID, DAG2_RUN2_ID]
+
+
+def _create_bundled_run_with_history(dag_id, dag_maker, session):
+    with dag_maker(
+        dag_id=dag_id, schedule=None, start_date=START_DATE1, bundle_version="v1", serialized=True
+    ):
+        EmptyOperator(task_id="0")
+        EmptyOperator(task_id="1")
+    dag_run = dag_maker.create_dagrun(state=DagRunState.SUCCESS)
+    old_dag_version = DagVersion.get_latest_version(dag_id)
+    for ti in dag_run.task_instances:
+        ti.state = TaskInstanceState.SUCCESS
+        session.merge(ti)
+    session.flush()
+
+    with dag_maker(
+        dag_id=dag_id, schedule=None, start_date=START_DATE1, bundle_version="v2", serialized=True
+    ):
+        EmptyOperator(task_id="0")
+        EmptyOperator(task_id="1")
+    new_dag_version = DagVersion.get_latest_version(dag_id)
+    assert old_dag_version.id != new_dag_version.id
+
+    clear_task_instances(list(dag_run.task_instances), session, run_on_latest_version=True)
+    session.commit()
+
+    archived_version_ids = set(
+        session.scalars(
+            select(TaskInstance.dag_version_id)
+            .where(
+                TaskInstance.dag_id == dag_id,
+                TaskInstance.run_id == dag_run.run_id,
+                TaskInstance.dag_version_id.is_not(None),
+            )
+            .execution_options(include_all_attempts=True)
+        )
+    )
+    assert old_dag_version.id in archived_version_ids
+    return dag_run.run_id, old_dag_version, new_dag_version
+
+
+def _dag_bag_from_serialized(session):
+    """DagBag that resolves DAGs from SerializedDagModel in the current session."""
+    dag_bag = mock.Mock(spec=DBDagBag)
+
+    def get_dag_for_run(dag_run, session=session):
+        sdm = None
+        if dag_run.created_dag_version_id is not None:
+            sdm = session.scalar(
+                select(SerializedDagModel).where(
+                    SerializedDagModel.dag_version_id == dag_run.created_dag_version_id
+                )
+            )
+        if sdm is None:
+            sdm = SerializedDagModel.get(dag_run.dag_id, session=session)
+        return None if sdm is None else sdm.dag
+
+    dag_bag.get_dag_for_run.side_effect = get_dag_for_run
+    return dag_bag
 
 
 @pytest.fixture(autouse=True)
@@ -419,6 +495,20 @@ class TestGetDagRun:
         body = response.json()
         assert body["detail"] == "The DagRun with dag_id: `test_dag1` and run_id: `invalid` was not found"
 
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_get_dag_run_includes_archived_attempt_versions(self, test_client, dag_maker, session):
+        dag_id = "test_get_dag_run_prefetch_history"
+        run_id, old_dag_version, new_dag_version = _create_bundled_run_with_history(
+            dag_id, dag_maker, session
+        )
+
+        response = test_client.get(f"/dags/{dag_id}/dagRuns/{run_id}")
+        assert response.status_code == 200
+        assert {dv["id"] for dv in response.json()["dag_versions"]} == {
+            str(old_dag_version.id),
+            str(new_dag_version.id),
+        }
+
     def test_should_respond_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.get(f"/dags/{DAG1_ID}/dagRuns/invalid")
         assert response.status_code == 401
@@ -426,6 +516,40 @@ class TestGetDagRun:
     def test_should_respond_403(self, unauthorized_test_client):
         response = unauthorized_test_client.get(f"/dags/{DAG1_ID}/dagRuns/invalid")
         assert response.status_code == 403
+
+    def test_masks_conf_value_for_password_format_param(self, test_client, dag_maker, session):
+        with dag_maker(
+            "test_dag_password_param",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        dag_run = dag_maker.create_dagrun(
+            run_id="run_with_secret",
+            state=DagRunState.SUCCESS,
+            run_type=DagRunType.MANUAL,
+            triggered_by=DagRunTriggeredByType.UI,
+            logical_date=LOGICAL_DATE1,
+        )
+        dag_run.conf = {"one_time_code": "super-secret-value", "note": "not-a-secret"}
+        session.merge(dag_run)
+        session.commit()
+
+        response = test_client.get("/dags/test_dag_password_param/dagRuns/run_with_secret")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["conf"]["one_time_code"] == "***"
+        assert body["conf"]["note"] == "not-a-secret"
+
+    def test_does_not_mask_conf_without_declared_password_param(self, test_client):
+        # DAG2_ID's params (DAG2_PARAM) declare no password-format param, so conf stays as-is.
+        response = test_client.get(f"/dags/{DAG2_ID}/dagRuns/{DAG2_RUN1_ID}")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["conf"] == {"env": "staging", "test_mode": True}
 
 
 class TestGetDagRuns:
@@ -568,7 +692,9 @@ class TestGetDagRuns:
     def test_return_correct_results_with_order_by(self, test_client, order_by, expected_order):
         # Test ascending order
 
-        with assert_queries_count(7):
+        # +1 vs. the pre-masking baseline: resolving the Dag version for runs that carry conf,
+        # so their password-format Param keys can be redacted.
+        with assert_queries_count(8):
             response = test_client.get("/dags/test_dag1/dagRuns", params={"order_by": order_by})
 
         assert response.status_code == 200
@@ -1306,11 +1432,120 @@ class TestGetDagRuns:
         assert body["detail"][0]["type"] == "int_parsing"
         assert "dag_version" in body["detail"][0]["loc"]
 
+    def test_list_across_all_dags_masks_only_relevant_runs(self, test_client, dag_maker, session):
+        with dag_maker(
+            "test_dag_password_param_list",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        dag_run = dag_maker.create_dagrun(
+            run_id="run_with_secret_list",
+            state=DagRunState.SUCCESS,
+            run_type=DagRunType.MANUAL,
+            triggered_by=DagRunTriggeredByType.UI,
+            logical_date=LOGICAL_DATE1,
+        )
+        dag_run.conf = {"one_time_code": "super-secret-value"}
+        session.merge(dag_run)
+        session.commit()
+
+        response = test_client.get(
+            "/dags/~/dagRuns", params={"dag_ids": ["test_dag_password_param_list", DAG2_ID]}
+        )
+        assert response.status_code == 200
+        by_run_id = {run["dag_run_id"]: run for run in response.json()["dag_runs"]}
+
+        assert by_run_id["run_with_secret_list"]["conf"]["one_time_code"] == "***"
+        # DAG2's runs declare no password-format param, must stay untouched
+        assert by_run_id[DAG2_RUN1_ID]["conf"] == {"env": "staging", "test_mode": True}
+
+    def test_list_masks_only_the_version_that_declares_password(self, test_client, dag_maker, session):
+        from airflow.models.dag_version import DagVersion
+
+        # Version 1 of the Dag: one_time_code is a plain string param (not masked).
+        with dag_maker(
+            "test_dag_password_versioned",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        version_1 = session.scalar(
+            select(DagVersion)
+            .where(DagVersion.dag_id == "test_dag_password_versioned")
+            .order_by(DagVersion.version_number.desc())
+        )
+
+        run_v1 = dag_maker.create_dagrun(
+            run_id="run_v1_not_password",
+            state=DagRunState.SUCCESS,
+            run_type=DagRunType.MANUAL,
+            triggered_by=DagRunTriggeredByType.UI,
+            logical_date=LOGICAL_DATE1,
+        )
+        run_v1.conf = {"one_time_code": "not-actually-a-secret"}
+        # dag_maker doesn't set bundle_version by default, and DBDagBag._version_from_dag_run
+        # falls back to the *latest* Dag version whenever bundle_version is falsy, regardless of
+        # created_dag_version_id. Pin both explicitly so this run actually resolves to version 1,
+        # which is the exact behavior this test needs to exercise.
+        run_v1.created_dag_version_id = version_1.id
+        run_v1.bundle_version = "test-bundle-v1"
+        session.merge(run_v1)
+        session.commit()
+
+        # Version 2 of the SAME dag_id: one_time_code is now declared format="password".
+        # Re-entering dag_maker with a different params schema produces a new DagVersion.
+        with dag_maker(
+            "test_dag_password_versioned",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        version_2 = session.scalar(
+            select(DagVersion)
+            .where(DagVersion.dag_id == "test_dag_password_versioned")
+            .order_by(DagVersion.version_number.desc())
+        )
+        assert version_2.id != version_1.id, "expected a new Dag version to have been created"
+
+        run_v2 = dag_maker.create_dagrun(
+            run_id="run_v2_is_password",
+            state=DagRunState.SUCCESS,
+            run_type=DagRunType.MANUAL,
+            triggered_by=DagRunTriggeredByType.UI,
+            logical_date=LOGICAL_DATE2,
+        )
+        run_v2.conf = {"one_time_code": "super-secret-v2"}
+        run_v2.created_dag_version_id = version_2.id
+        run_v2.bundle_version = "test-bundle-v2"
+        session.merge(run_v2)
+        session.commit()
+
+        response = test_client.get("/dags/~/dagRuns", params={"dag_ids": ["test_dag_password_versioned"]})
+        assert response.status_code == 200
+        by_run_id = {run["dag_run_id"]: run for run in response.json()["dag_runs"]}
+
+        # v1's run must stay unmasked: its Dag version never declared format="password".
+        assert by_run_id["run_v1_not_password"]["conf"]["one_time_code"] == "not-actually-a-secret"
+        # v2's run must be masked: its Dag version does declare format="password".
+        assert by_run_id["run_v2_is_password"]["conf"]["one_time_code"] == "***"
+
 
 class TestListDagRunsBatch:
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_list_dag_runs_return_200(self, test_client, session):
-        with assert_queries_count(5):
+        # +5 vs. the pre-masking baseline: the runs here carry conf, so each needs its Dag
+        # version resolved to find password-format keys (runs without conf skip this).
+        with assert_queries_count(10):
             response = test_client.post("/dags/~/dagRuns/list", json={})
         assert response.status_code == 200
         body = response.json()
@@ -1352,7 +1587,10 @@ class TestListDagRunsBatch:
     )
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_list_dag_runs_with_dag_ids_filter(self, test_client, dag_ids, status_code, expected_dag_id_list):
-        with assert_queries_count(5):
+        # Upper bound covers all three parametrized cases: filtering to one dag_id costs less (7)
+        # than no filter (10); assert_queries_count only checks an upper bound, so one number
+        # with margin is enough rather than a per-case expectation.
+        with assert_queries_count(7, margin=3):
             response = test_client.post("/dags/~/dagRuns/list", json={"dag_ids": dag_ids})
         assert response.status_code == status_code
         assert set([each["dag_run_id"] for each in response.json()["dag_runs"]]) == set(expected_dag_id_list)
@@ -1705,6 +1943,178 @@ class TestPatchDagRun:
         _check_dag_run_note(session, run_id, note_data)
         _check_last_log(session, dag_id=dag_id, event="patch_dag_run", logical_date=None)
 
+    @pytest.mark.parametrize(
+        "initial_state",
+        [DagRunState.FAILED, DagRunState.RUNNING],
+        ids=["failed", "running"],
+    )
+    @pytest.mark.parametrize("missed", [False, True], ids=["pending", "missed"])
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_patch_dag_run_to_queued_removes_pending_execution_started_deadline(
+        self, test_client, session, missed, initial_state
+    ):
+        dag_run = session.scalar(
+            select(DagRun).where(
+                DagRun.dag_id == DAG1_ID,
+                DagRun.run_id == DAG1_RUN1_ID,
+            )
+        )
+        assert dag_run is not None
+
+        dag_run.state = initial_state
+        dag_run.start_date = timezone.utcnow() - timedelta(minutes=10)
+
+        serialized_dag_id = session.scalar(
+            select(SerializedDagModel.id).where(
+                SerializedDagModel.dag_version_id == dag_run.created_dag_version_id
+            )
+        )
+        assert serialized_dag_id is not None
+
+        interval = timedelta(minutes=30)
+        deadline_alert = DeadlineAlertModel(
+            serialized_dag_id=serialized_dag_id,
+            reference=encode_deadline_reference(DeadlineReference.DAGRUN_EXECUTION_STARTED),
+            interval=serialize(interval),
+            callback_def=serialize(AsyncCallback("classpath.notify")),
+        )
+        session.add(deadline_alert)
+        session.flush()
+
+        deadline = Deadline(
+            dagrun_id=dag_run.id,
+            deadline_alert_id=deadline_alert.id,
+            deadline_time=dag_run.start_date + interval,
+            callback=AsyncCallback("classpath.notify"),
+            dag_id=dag_run.dag_id,
+        )
+        deadline.missed = missed
+        session.add(deadline)
+        session.flush()
+
+        deadline_id = deadline.id
+        callback_id = deadline.callback_id
+        session.commit()
+
+        response = test_client.patch(
+            f"/dags/{DAG1_ID}/dagRuns/{DAG1_RUN1_ID}",
+            json={"state": "queued"},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["state"] == "queued"
+
+        session.expire_all()
+        session.refresh(dag_run)
+        assert dag_run.state == DagRunState.QUEUED
+
+        remaining_deadline_id = session.scalar(select(Deadline.id).where(Deadline.id == deadline_id))
+        remaining_callback_id = session.scalar(select(Callback.id).where(Callback.id == callback_id))
+
+        if missed:
+            assert remaining_deadline_id == deadline_id
+            assert remaining_callback_id == callback_id
+        else:
+            assert remaining_deadline_id is None
+            assert remaining_callback_id is None
+
+    @pytest.mark.parametrize(
+        "initial_state",
+        [DagRunState.FAILED, DagRunState.RUNNING],
+        ids=["failed", "running"],
+    )
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_patch_dag_run_to_queued_recreates_execution_started_deadline_on_restart(
+        self, test_client, testing_dag_bundle, session, initial_state
+    ):
+        from tests_common.test_utils.dag import sync_dag_to_db
+
+        dag_id = "test_api_requeue_execution_started_deadline"
+        original_start = timezone.utcnow()
+        restarted_at = original_start + timedelta(minutes=10)
+        interval = timedelta(minutes=30)
+
+        with time_machine.travel(original_start, tick=False):
+            with DAG(
+                dag_id=dag_id,
+                schedule=None,
+                start_date=START_DATE1,
+                deadline=SDKDeadlineAlert(
+                    reference=DeadlineReference.DAGRUN_EXECUTION_STARTED,
+                    interval=interval,
+                    callback=AsyncCallback("classpath.notify"),
+                ),
+            ) as dag:
+                EmptyOperator(task_id="task")
+
+            scheduler_dag = sync_dag_to_db(dag, session=session)
+
+            dag_run = scheduler_dag.create_dagrun(
+                run_id="manual__api_requeue_execution_started",
+                run_type=DagRunType.MANUAL,
+                state=DagRunState.RUNNING,
+                start_date=original_start,
+                logical_date=original_start,
+                run_after=original_start - timedelta(minutes=1),
+                triggered_by=DagRunTriggeredByType.TEST,
+                session=session,
+            )
+            session.flush()
+
+        deadline_query = select(Deadline).where(Deadline.dagrun_id == dag_run.id)
+        original_deadline = session.scalars(deadline_query).one()
+        assert original_deadline.deadline_time == original_start + interval
+        assert original_deadline.missed is False
+
+        original_deadline_id = original_deadline.id
+        original_callback_id = original_deadline.callback_id
+        alert_id = original_deadline.deadline_alert_id
+        run_id = dag_run.run_id
+
+        dag_run.state = initial_state
+        dag_model = session.get(DagModel, dag_id)
+        dag_model.is_paused = False
+        session.commit()
+
+        response = test_client.patch(
+            f"/dags/{dag_id}/dagRuns/{run_id}",
+            json={"state": "queued"},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["state"] == "queued"
+
+        session.expire_all()
+        session.refresh(dag_run)
+        assert dag_run.state == DagRunState.QUEUED
+        assert session.scalars(deadline_query).all() == []
+        assert session.scalar(select(Callback.id).where(Callback.id == original_callback_id)) is None
+
+        job_runner = SchedulerJobRunner(job=Job())
+
+        with time_machine.travel(restarted_at, tick=False):
+            job_runner._start_queued_dagruns(session)
+            session.flush()
+
+        session.refresh(dag_run)
+        assert dag_run.state == DagRunState.RUNNING
+        assert dag_run.start_date == restarted_at
+
+        replacement = session.scalars(deadline_query).one()
+        assert replacement.id != original_deadline_id
+        assert replacement.deadline_alert_id == alert_id
+        assert replacement.deadline_time == restarted_at + interval
+        assert replacement.missed is False
+
+        replacement_id = replacement.id
+
+        with time_machine.travel(restarted_at + timedelta(minutes=1), tick=False):
+            job_runner._start_queued_dagruns(session)
+            session.flush()
+
+        assert session.scalars(deadline_query).one().id == replacement_id
+
     def test_should_respond_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.patch("/dags/dag_1/dagRuns/run_1", json={})
         assert response.status_code == 401
@@ -1938,6 +2348,34 @@ class TestPatchDagRun:
         assert len(listener.state) == 2
         assert listener.state[0] is TaskInstanceState.SUCCESS
         assert listener.state[1] is DagRunState.SUCCESS
+
+    def test_patch_response_masks_password_conf(self, test_client, dag_maker, session):
+        with dag_maker(
+            "test_dag_password_patch",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        dag_run = dag_maker.create_dagrun(
+            run_id="run_patch_secret",
+            state=DagRunState.QUEUED,
+            run_type=DagRunType.MANUAL,
+            triggered_by=DagRunTriggeredByType.UI,
+            logical_date=LOGICAL_DATE1,
+        )
+        dag_run.conf = {"one_time_code": "super-secret-value"}
+        session.merge(dag_run)
+        session.commit()
+
+        response = test_client.patch(
+            "/dags/test_dag_password_patch/dagRuns/run_patch_secret",
+            json={"note": "updated note"},
+        )
+        assert response.status_code == 200
+        assert response.json()["conf"]["one_time_code"] == "***"
 
 
 class TestDeleteDagRun:
@@ -2614,8 +3052,77 @@ class TestClearDagRun:
         )
         assert response.status_code == 422
 
+    def test_single_run_clear_response_masks_password_conf(self, test_client, dag_maker, session):
+        with dag_maker(
+            "test_dag_password_clear",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        dag_run = dag_maker.create_dagrun(
+            run_id="run_clear_secret",
+            state=DagRunState.SUCCESS,
+            run_type=DagRunType.MANUAL,
+            triggered_by=DagRunTriggeredByType.UI,
+            logical_date=LOGICAL_DATE1,
+        )
+        dag_run.conf = {"one_time_code": "super-secret-value"}
+        session.merge(dag_run)
+        session.commit()
+
+        # dry_run=False so the response comes from perform_clear_dag_run(), not the dry-run
+        # ClearTaskInstanceCollectionResponse branch.
+        response = test_client.post(
+            "/dags/test_dag_password_clear/dagRuns/run_clear_secret/clear",
+            json={"dry_run": False},
+        )
+        assert response.status_code == 200
+        assert response.json()["conf"]["one_time_code"] == "***"
+
 
 class TestBulkClearDagRuns:
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    @mock.patch(
+        "airflow.api_fastapi.core_api.routes.public.dag_run.attach_dag_versions_to_runs",
+        autospec=True,
+        wraps=attach_dag_versions_to_runs,
+    )
+    def test_clear_dag_runs_includes_archived_attempt_versions(self, mock_attach, dag_maker, session):
+        run_id_a, old_a, new_a = _create_bundled_run_with_history(
+            "test_bulk_clear_prefetch_history_a", dag_maker, session
+        )
+        run_id_b, old_b, new_b = _create_bundled_run_with_history(
+            "test_bulk_clear_prefetch_history_b", dag_maker, session
+        )
+
+        session.expire_all()
+        result = clear_dag_runs(
+            dag_id="~",
+            body=BulkDAGRunClearBody(
+                dry_run=False,
+                dag_runs=[
+                    BulkDAGRunBody(dag_id="test_bulk_clear_prefetch_history_a", dag_run_id=run_id_a),
+                    BulkDAGRunBody(dag_id="test_bulk_clear_prefetch_history_b", dag_run_id=run_id_b),
+                ],
+            ),
+            dag_bag=_dag_bag_from_serialized(session),
+            session=session,
+            user=SimpleAuthManagerUser(username="test", role="admin"),
+        )
+        assert result.total_entries == 2
+        versions_by_key = {
+            ("test_bulk_clear_prefetch_history_a", run_id_a): (old_a, new_a),
+            ("test_bulk_clear_prefetch_history_b", run_id_b): (old_b, new_b),
+        }
+        for resp in result.dag_runs:
+            old_dag_version, new_dag_version = versions_by_key[(resp.dag_id, resp.dag_run_id)]
+            assert {dv.id for dv in resp.dag_versions} == {old_dag_version.id, new_dag_version.id}
+        mock_attach.assert_called_once()
+        assert len(mock_attach.call_args.args[0]) == 2
+
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_bulk_clear_specific_dag(self, test_client, session):
         """Specific dag_id in URL, dag_run_id in body — clears both runs and queues them."""
@@ -3089,6 +3596,14 @@ class TestBulkClearDagRunsPartitionSelector:
                 },
                 id="start_after_end",
             ),
+            pytest.param(
+                lambda d: {
+                    "dry_run": True,
+                    "partition_date_start": "2026-01-01T00:00:00",
+                    "partition_date_end": "2026-01-03T00:00:00Z",
+                },
+                id="naive_start_aware_end",
+            ),
         ],
     )
     def test_invalid_selector_combination_returns_422(self, test_client, partition_dag, build_body):
@@ -3357,6 +3872,14 @@ class TestClearPartitions:
                     "dry_run": True,
                 },
                 id="start_after_end",
+            ),
+            pytest.param(
+                lambda d: {
+                    "partition_date_start": "2026-01-01T00:00:00",
+                    "partition_date_end": "2026-01-03T00:00:00Z",
+                    "dry_run": True,
+                },
+                id="naive_start_aware_end",
             ),
         ],
     )
@@ -4657,6 +5180,24 @@ class TestTriggerDagRun:
         assert dag_run is not None
         assert dag_run.partition_key == "arbitrary-key"
         assert dag_run.partition_date is None
+
+    def test_trigger_response_masks_password_conf(self, test_client, dag_maker):
+        with dag_maker(
+            "test_dag_password_trigger",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        now = timezone.utcnow().isoformat()
+        response = test_client.post(
+            "/dags/test_dag_password_trigger/dagRuns",
+            json={"conf": {"one_time_code": "super-secret-value"}, "logical_date": now},
+        )
+        assert response.status_code == 200
+        assert response.json()["conf"]["one_time_code"] == "***"
 
 
 class TestResolveRunOnLatestVersion:

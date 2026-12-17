@@ -54,6 +54,35 @@ class SambaHook(BaseHook):
 
     VALID_AUTH_PROTOCOLS = {"negotiate", "ntlm", "kerberos"}
 
+    @classmethod
+    def resolve_auth_protocol(cls, extra: dict[str, Any], auth_protocol: str | None = None) -> str:
+        """
+        Resolve the authentication protocol from an explicit value or the connection extras.
+
+        :param extra: The connection extras, read for ``auth_protocol`` and the legacy ``auth`` key.
+        :param auth_protocol: An explicit protocol, which wins over the extras.
+        """
+        legacy_auth = extra.get("auth")
+        legacy_auth_protocol = (
+            legacy_auth
+            if isinstance(legacy_auth, str) and legacy_auth in cls.VALID_AUTH_PROTOCOLS
+            else "negotiate"
+        )
+        resolved = auth_protocol or extra.get("auth_protocol", legacy_auth_protocol)
+        if resolved not in cls.VALID_AUTH_PROTOCOLS:
+            raise ValueError(
+                f"Invalid auth_protocol '{resolved}'. Must be one of {sorted(cls.VALID_AUTH_PROTOCOLS)}."
+            )
+        if resolved == "kerberos":
+            try:
+                import krb5  # noqa: F401
+            except ImportError:
+                raise AirflowOptionalProviderFeatureException(
+                    "Kerberos authentication requires the 'krb5' package. "
+                    "Install it with: pip install 'apache-airflow-providers-samba[kerberos]'"
+                )
+        return resolved
+
     def __init__(
         self,
         samba_conn_id: str = default_conn_name,
@@ -65,29 +94,9 @@ class SambaHook(BaseHook):
         conn = self.get_connection(samba_conn_id)
         extra = conn.extra_dejson
 
-        legacy_auth = extra.get("auth")
-        legacy_auth_protocol = (
-            legacy_auth
-            if isinstance(legacy_auth, str) and legacy_auth in self.VALID_AUTH_PROTOCOLS
-            else "negotiate"
-        )
-        self._auth_protocol: str = auth_protocol or extra.get("auth_protocol", legacy_auth_protocol)
-        if self._auth_protocol not in self.VALID_AUTH_PROTOCOLS:
-            raise ValueError(
-                f"Invalid auth_protocol '{self._auth_protocol}'. "
-                f"Must be one of {sorted(self.VALID_AUTH_PROTOCOLS)}."
-            )
+        self._auth_protocol: str = self.resolve_auth_protocol(extra, auth_protocol)
 
         uses_kerberos = self._auth_protocol == "kerberos"
-
-        if uses_kerberos:
-            try:
-                import krb5  # noqa: F401
-            except ImportError:
-                raise AirflowOptionalProviderFeatureException(
-                    "Kerberos authentication requires the 'krb5' package. "
-                    "Install it with: pip install 'apache-airflow-providers-samba[kerberos]'"
-                )
 
         if not conn.login and not uses_kerberos:
             self.log.info("Login not provided")

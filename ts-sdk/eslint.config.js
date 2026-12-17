@@ -20,6 +20,18 @@
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 
+const NO_DOUBLE_CAST = {
+  selector: "TSAsExpression > TSAsExpression.expression > TSUnknownKeyword.typeAnnotation",
+  message:
+    "`as unknown as` turns type checking off. Use a single `as`, or in tests `fakeOf` (tests/helpers/casts.ts) or `@ts-expect-error`.",
+};
+
+const NO_CAST_TO_NEVER = {
+  selector: "TSAsExpression > TSNeverKeyword.typeAnnotation",
+  message:
+    "`as never` turns type checking off. Use `@ts-expect-error` for input TypeScript should reject, or `fakeOf` for a partial stand-in.",
+};
+
 export default tseslint.config(
   {
     ignores: ["dist/**", "node_modules/**", "coverage/**", "src/generated/**"],
@@ -34,6 +46,18 @@ export default tseslint.config(
         "error",
         { argsIgnorePattern: "^_" },
       ],
+      "no-restricted-syntax": ["error", NO_DOUBLE_CAST],
     },
+  },
+  {
+    files: ["tests/**/*.ts"],
+    rules: {
+      "no-restricted-syntax": ["error", NO_DOUBLE_CAST, NO_CAST_TO_NEVER],
+    },
+  },
+  {
+    // These reach into private state that has no test seam yet.
+    files: ["tests/coordinator/comm-channel.test.ts", "tests/coordinator/log-channel.test.ts"],
+    rules: { "no-restricted-syntax": "off" },
   },
 );

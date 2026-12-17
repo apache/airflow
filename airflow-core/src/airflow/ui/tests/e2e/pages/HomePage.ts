@@ -158,7 +158,6 @@ export class HomePage extends BasePage {
   /**
    * Get the count from a stats card
    */
-  // eslint-disable-next-line @typescript-eslint/class-methods-use-this
   private async getStatsCardCount(card: Locator): Promise<number> {
     await expect(card).toBeVisible();
     const badgeText = await card.locator("span").first().textContent();

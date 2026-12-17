@@ -21,10 +21,13 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 import pytest
+from cachetools import TTLCache
 from flask.sessions import SecureCookieSessionInterface
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, event, func, select
+from sqlalchemy.exc import OperationalError
 
 from airflow.api_fastapi.app import get_auth_manager
+from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 from airflow.providers.fab.www import app as application
 from airflow.providers.fab.www.security import permissions
 
@@ -301,6 +304,50 @@ class TestSecurity:
         assert response.status_code == 200
         check_content_in_response("This field is required", response)
 
+    @pytest.mark.parametrize(
+        ("action", "error"),
+        [
+            pytest.param("edit", "is not active", id="deactivate"),
+            pytest.param("delete", "not found", id="delete"),
+        ],
+    )
+    @mock.patch.object(FabAuthManager, "cache", new_callable=lambda: TTLCache(maxsize=8, ttl=60))
+    def test_user_change_ends_tokens_cached_before_it(self, cache, action, error, app):
+        create_user(
+            app,
+            username="has_access",
+            role_name="role_has_access",
+            permissions=[
+                (permissions.ACTION_CAN_READ, permissions.RESOURCE_WEBSITE),
+                (permissions.ACTION_CAN_EDIT, permissions.RESOURCE_USER),
+                (permissions.ACTION_CAN_DELETE, permissions.RESOURCE_USER),
+            ],
+        )
+        user = create_user(app, username="test_new_user", role_name="role_test_new_user")
+        auth_manager = get_auth_manager()
+        token = auth_manager.serialize_user(user)
+        auth_manager.deserialize_user(token)
+        assert user.id in cache
+        client = client_with_login(app, username="has_access", password="has_access")
+
+        if action == "edit":
+            # The unchecked "active" box is left out of the form, which deactivates the user.
+            client.post(
+                f"/users/edit/{user.id}",
+                data={
+                    "first_name": user.first_name,
+                    "last_name": user.last_name,
+                    "username": user.username,
+                    "email": user.email,
+                    "roles": str(user.roles[0].id),
+                },
+            )
+        else:
+            client.post(f"/users/delete/{user.id}")
+
+        with pytest.raises(ValueError, match=error):
+            auth_manager.deserialize_user(token)
+
 
 class TestResetUserSessions:
     @pytest.fixture(autouse=True)
@@ -405,76 +452,200 @@ class TestResetUserSessions:
     def get_session_by_id(self, session_id: str):
         return self.session.scalar(select(self.model).where(self.model.session_id == session_id))
 
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.flash")
     @mock.patch(
-        "airflow.providers.fab.auth_manager.security_manager.override.has_request_context", return_value=True
+        "airflow.providers.fab.auth_manager.security_manager.override.DATABASE_SESSION_SCAN_BATCH_SIZE", 2
     )
-    @mock.patch(
-        "airflow.providers.fab.auth_manager.security_manager.override.MAX_NUM_DATABASE_USER_SESSIONS", 1
-    )
-    def test_refuse_delete(self, _mock_has_context, flash_mock):
-        self.create_user_db_session("session_id_1", timedelta(days=1), self.user_1.get_id())
-        self.create_user_db_session("session_id_2", timedelta(days=1), self.user_2.get_id())
+    def test_reset_user_sessions_delete_across_batches(self):
+        """All of the user's sessions are deleted, however many rows the session table holds."""
+        for i in range(3):
+            self.create_user_db_session(f"user_1_session_{i}", timedelta(days=1), self.user_1.get_id())
+            self.create_user_db_session(f"user_2_session_{i}", timedelta(days=1), self.user_2.get_id())
         self.session.commit()
         self.session.flush()
-        assert self.session.scalar(select(func.count()).select_from(self.model)) == 2
-        assert self.get_session_by_id("session_id_1") is not None
-        assert self.get_session_by_id("session_id_2") is not None
+        assert self.session.scalar(select(func.count()).select_from(self.model)) == 6
+
         with self.app.app_context():
             self.security_manager.reset_password(self.user_1.id, "new_password")
-        assert flash_mock.called
-        assert (
-            "The old sessions for user user_to_delete_1 have <b>NOT</b> been deleted!"
-            in flash_mock.call_args[0][0]
-        )
-        assert self.session.scalar(select(func.count()).select_from(self.model)) == 2
-        assert self.get_session_by_id("session_id_1") is not None
-        assert self.get_session_by_id("session_id_2") is not None
-
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.flash")
-    @mock.patch(
-        "airflow.providers.fab.auth_manager.security_manager.override.has_request_context", return_value=True
-    )
-    def test_warn_securecookie(self, _mock_has_context, flash_mock):
-        self.app.session_interface = SecureCookieSessionInterface()
-        with self.app.app_context():
-            self.security_manager.reset_password(self.user_1.id, "new_password")
-        assert flash_mock.called
-        assert (
-            "Since you are using `securecookie` session backend mechanism, we cannot"
-            in flash_mock.call_args[0][0]
-        )
-
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
-    @mock.patch(
-        "airflow.providers.fab.auth_manager.security_manager.override.MAX_NUM_DATABASE_USER_SESSIONS", 1
-    )
-    def test_refuse_delete_cli(self, log_mock):
-        self.create_user_db_session("session_id_1", timedelta(days=1), self.user_1.get_id())
-        self.create_user_db_session("session_id_2", timedelta(days=1), self.user_2.get_id())
         self.session.commit()
         self.session.flush()
-        assert self.session.scalar(select(func.count()).select_from(self.model)) == 2
-        assert self.get_session_by_id("session_id_1") is not None
-        assert self.get_session_by_id("session_id_2") is not None
+
+        for i in range(3):
+            assert self.get_session_by_id(f"user_1_session_{i}") is None
+            assert self.get_session_by_id(f"user_2_session_{i}") is not None
+
+    @mock.patch(
+        "airflow.providers.fab.auth_manager.security_manager.override.DATABASE_SESSION_DELETE_BATCH_SIZE", 2
+    )
+    def test_reset_user_sessions_deletes_in_batches_below_the_parameter_limit(self):
+        """Each delete binds at most DATABASE_SESSION_DELETE_BATCH_SIZE ids, below SQLite's old 999 limit."""
+        for i in range(5):
+            self.create_user_db_session(f"user_1_session_{i}", timedelta(days=1), self.user_1.get_id())
+        self.session.commit()
+        deletes: list[int] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().upper().startswith("DELETE FROM SESSION"):
+                deletes.append(len(parameters))
+
+        engine = self.session.get_bind()
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            with self.app.app_context():
+                assert self.security_manager.reset_password(self.user_1.id, "new_password")
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        self.session.commit()
+
+        assert deletes == [2, 2, 1]
+        for i in range(5):
+            assert self.get_session_by_id(f"user_1_session_{i}") is None
+
+    @mock.patch(
+        "airflow.providers.fab.auth_manager.security_manager.override.DATABASE_SESSION_SCAN_BATCH_SIZE", 2
+    )
+    def test_reset_user_sessions_deletes_only_after_reading_the_table(self):
+        """The session table is read without writing to it, so no write lock is held while it is read."""
+        for i in range(3):
+            self.create_user_db_session(f"user_1_session_{i}", timedelta(days=1), self.user_1.get_id())
+            self.create_user_db_session(f"user_2_session_{i}", timedelta(days=1), self.user_2.get_id())
+        self.session.commit()
+        statements: list[str] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            statements.append(" ".join(statement.split()).upper())
+
+        engine = self.session.get_bind()
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            with self.app.app_context():
+                assert self.security_manager.reset_password(self.user_1.id, "new_password")
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        self.session.commit()
+
+        session_reads = [
+            i for i, stmt in enumerate(statements) if stmt.startswith("SELECT") and "FROM SESSION" in stmt
+        ]
+        session_deletes = [i for i, stmt in enumerate(statements) if stmt.startswith("DELETE FROM SESSION")]
+        assert len(session_reads) > 1
+        assert session_deletes
+        assert max(session_reads) < min(session_deletes)
+        for i in range(3):
+            assert self.get_session_by_id(f"user_1_session_{i}") is None
+            assert self.get_session_by_id(f"user_2_session_{i}") is not None
+
+    @mock.patch(
+        "airflow.providers.fab.auth_manager.security_manager.override.DATABASE_SESSION_SCAN_BATCH_SIZE", 1
+    )
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log", autospec=True)
+    def test_reset_user_sessions_database_failure_keeps_new_password(self, mock_log):
+        """A database error part way through is logged, the reset succeeds and no deletion is kept."""
+        for i in range(3):
+            self.create_user_db_session(f"user_1_session_{i}", timedelta(days=1), self.user_1.get_id())
+        self.session.commit()
+        old_password = self.user_1.password
+        original_execute = self.session.execute
+        deletes = []
+
+        def fail_on_second_delete(statement, *args, **kwargs):
+            if getattr(statement, "is_delete", False):
+                deletes.append(statement)
+                if len(deletes) == 2:
+                    raise OperationalError("DELETE", {}, Exception("database is locked"))
+            return original_execute(statement, *args, **kwargs)
+
+        with (
+            mock.patch.object(self.session, "execute", autospec=True, side_effect=fail_on_second_delete),
+            self.app.app_context(),
+        ):
+            assert self.security_manager.reset_password(self.user_1.id, "new_password") is True
+
+        assert len(deletes) == 2
+        mock_log.warning.assert_called_once_with(
+            "Could not delete the database sessions of user %s", self.user_1.id, exc_info=True
+        )
+        self.session.expire_all()
+        assert self.session.get(type(self.user_1), self.user_1.id).password != old_password
+        for i in range(3):
+            assert self.get_session_by_id(f"user_1_session_{i}") is not None
+
+    def test_reset_user_sessions_other_failure_is_raised(self):
+        """An error that is not a database error still reaches the caller."""
+        self.create_user_db_session("user_1_session", timedelta(days=1), self.user_1.get_id())
+        self.session.commit()
+        old_password = self.user_1.password
+        original_execute = self.session.execute
+        deletes = []
+
+        def fail_on_delete(statement, *args, **kwargs):
+            if getattr(statement, "is_delete", False):
+                deletes.append(statement)
+                raise RuntimeError("delete failed")
+            return original_execute(statement, *args, **kwargs)
+
+        with (
+            mock.patch.object(self.session, "execute", autospec=True, side_effect=fail_on_delete),
+            self.app.app_context(),
+            pytest.raises(RuntimeError, match="delete failed"),
+        ):
+            self.security_manager.reset_password(self.user_1.id, "new_password")
+        self.session.rollback()
+
+        assert len(deletes) == 1
+        self.session.expire_all()
+        assert self.session.get(type(self.user_1), self.user_1.id).password != old_password
+        assert self.get_session_by_id("user_1_session") is not None
+
+    def test_reset_user_sessions_skips_undecodable_rows(self):
+        """A session row that cannot be decoded is left alone and does not stop the reset."""
+        self.session.add(
+            self.model(
+                session_id="undecodable",
+                data=b"not a serialized session",
+                expiry=datetime.now() + timedelta(days=1),
+            )
+        )
+        self.create_user_db_session("user_1_session", timedelta(days=1), self.user_1.get_id())
+        self.session.commit()
+
         with self.app.app_context():
             self.security_manager.reset_password(self.user_1.id, "new_password")
-        assert log_mock.warning.called
-        assert (
-            "The old sessions for user user_to_delete_1 have *NOT* been deleted!\n"
-            in log_mock.warning.call_args[0][0]
-        )
-        assert self.session.scalar(select(func.count()).select_from(self.model)) == 2
-        assert self.get_session_by_id("session_id_1") is not None
-        assert self.get_session_by_id("session_id_2") is not None
+        self.session.commit()
 
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
-    def test_warn_securecookie_cli(self, log_mock):
+        assert self.get_session_by_id("user_1_session") is None
+        assert self.get_session_by_id("undecodable") is not None
+
+    @mock.patch(
+        "airflow.providers.fab.auth_manager.security_manager.override.DATABASE_SESSION_SCAN_BATCH_SIZE", 1
+    )
+    def test_reset_user_sessions_scans_only_rows_present_at_start(self):
+        """Rows added while the scan runs are outside the scanned id range, so the scan always ends."""
+        self.create_user_db_session("user_1_session", timedelta(days=1), self.user_1.get_id())
+        self.session.commit()
+        interface = self.app.session_interface
+        original_decode = interface.serializer.decode
+        added = []
+
+        def decode_and_add_row(data):
+            if len(added) < 5:
+                added.append(True)
+                self.create_user_db_session(f"late_{len(added)}", timedelta(days=1), self.user_2.get_id())
+                self.session.commit()
+            return original_decode(data)
+
+        with (
+            mock.patch.object(interface.serializer, "decode", side_effect=decode_and_add_row),
+            self.app.app_context(),
+        ):
+            self.security_manager.reset_password(self.user_1.id, "new_password")
+        self.session.commit()
+
+        assert self.get_session_by_id("user_1_session") is None
+        # Only the row present when the scan started was decoded.
+        assert len(added) == 1
+
+    def test_reset_password_with_securecookie(self):
+        """Sessions from before the reset end on their next request, whatever the session backend."""
         self.app.session_interface = SecureCookieSessionInterface()
         with self.app.app_context():
-            self.security_manager.reset_password(self.user_1.id, "new_password")
-        assert log_mock.warning.called
-        assert (
-            "Since you are using `securecookie` session backend mechanism, we cannot"
-            in log_mock.warning.call_args[0][0]
-        )
+            assert self.security_manager.reset_password(self.user_1.id, "new_password")

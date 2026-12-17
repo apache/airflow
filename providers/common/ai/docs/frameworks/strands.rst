@@ -200,10 +200,27 @@ model failed in its second cycle; ``cycle`` counts from 0:
     [2026-10-07 11:03:38] INFO - Resuming the Strands agent from its last checkpoint session_id=f711ace605c22a218c598a0f9e9a19a3d392fbcf6551055d8af473bdff33dd72 position=after_tools cycle=0
 
 ``invoke_durably`` returns at the agent's first stop that is not a pause: its final
-answer, or an interrupt or a cancellation, which it does not resume. It deletes the
-saved state then, so clearing the task later starts the agent over. If that delete
-fails, the task still succeeds and logs ``Could not delete the Strands agent's saved
-state``, and a later clear of the whole Dag run resumes from the last pause.
+answer or a cancellation, which it does not resume. It deletes the saved state then,
+so clearing the task later starts the agent over. If that delete fails, the task
+still succeeds and logs ``Could not delete the Strands agent's saved state``, and a
+later clear that keeps task state resumes from the last pause.
+
+An agent that stops at an interrupt, which a tool or hook raises with ``interrupt()``
+to wait for a response, fails the task with ``UnsupportedToolDeferralError`` naming
+its interrupts, without retrying: nothing in the task can answer it, and a retry would
+stop at the same place. The saved state is kept. After you change the tool or hook so
+it no longer interrupts, clearing the task with its task state kept resumes from the
+state saved at the last pause. Whatever ran after that pause runs again: every tool
+of the cycle that stopped at the interrupt, the ones that already ran included. A
+clear that discards the task state starts the agent over (see :ref:`durable-clear`).
+With ``storage=``, or a custom ``[state_store] backend``, no clear reaches the saved
+state, so a clear alone resumes and stops at the same interrupt again. To start over,
+pass a new ``session_id``: the saved state is keyed on it, so a new one finds nothing
+saved and the agent starts from the beginning. Keep the new value fixed across the
+tries of one task instance, and different for each Dag run and map index
+(see ``session_id`` in :func:`~airflow.providers.common.ai.durable.strands.invoke_durably`),
+or instances sharing storage resume each other's state.
+To answer interrupts, call the agent yourself and handle ``result.interrupts``.
 
 A retry runs some work again:
 
@@ -221,8 +238,9 @@ A retry runs some work again:
   or keep sandbox work out of a durable agent.
 
 A retry resumes the saved conversation with the system prompt it was saved with.
-So does clearing the whole Dag run, which keeps task state. To run a changed system
-prompt on a failed task, clear the task itself without keeping its task state.
+So does a clear that keeps task state. To run a changed system prompt on a failed
+task, clear it without keeping its task state (see :ref:`durable-clear` for when a
+clear keeps it).
 
 An agent whose model keeps the conversation server-side (``model.stateful``) raises
 ``ValueError``: Strands' `session manager
@@ -290,7 +308,8 @@ Pydantic AI work differently or do not apply:
 
 - Durable execution resumes from a cycle boundary rather than replaying each
   model call and tool call. See :ref:`howto/frameworks:strands-durable`.
-- There is no human review step like ``AgentOperator(enable_hitl_review=True)``.
+- There is no human review step like ``AgentOperator(enable_hitl_review=True)``,
+  and an interrupt fails the task (see :ref:`howto/frameworks:strands-durable`).
 
 .. _howto/frameworks:strands-install:
 
@@ -306,5 +325,5 @@ integration is tested with. Without a bound, a resolver that cannot satisfy Stra
 dependencies may pick the ``0.0.1`` placeholder release instead of reporting a
 conflict. For ``AnthropicModel``, install ``anthropic`` through this provider's
 ``anthropic`` extra rather than through Strands' own ``anthropic`` extra, which
-requires an ``anthropic`` release older than 1.0. Strands also pins ``mcp`` below 2.2, so
-installing it downgrades a newer ``mcp``, which ``MCPToolset`` uses.
+requires an ``anthropic`` release older than 1.0. Strands Agents releases up to 1.62 pin
+``mcp`` below 2.2, so installing one of them downgrades a newer ``mcp``, which ``MCPToolset`` uses.

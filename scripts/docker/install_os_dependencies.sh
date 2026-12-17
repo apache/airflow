@@ -49,7 +49,8 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
                 ADDITIONAL_RUNTIME_APT_COMMAND ADDITIONAL_RUNTIME_APT_ENV GOLANG_MAJOR_MINOR_VERSION \
                 TEMURIN_VERSION NODEJS_VERSION PNPM_VERSION RUSTUP_DEFAULT_TOOLCHAIN RUSTUP_VERSION \
                 RUSTUP_HOME CARGO_HOME COSIGN_VERSION LDFLAGS EXTRA_CFLAGS DEPENDENCIES_EPOCH_NUMBER \
-                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
+                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT \
+                INSTALL_POSTGRES_CLIENT_SOURCE; do
             printf '%s=%s\n' "${variable}" "${!variable-}"
         done
     } | sha256sum | cut -d ' ' -f 1
@@ -321,6 +322,39 @@ function refresh_ldconfig_after_dpkg() {
         > /etc/apt/apt.conf.d/99airflow-ldconfig
 }
 
+function drop_superseded_dpkg_status_records_after_dpkg() {
+    # The hardened base images record their packages in per-package files under
+    # /var/lib/dpkg/status.d, which image scanners read alongside /var/lib/dpkg/status. When apt
+    # upgrades one of those packages, dpkg records the new version in status and leaves the status.d
+    # file in place, so scanners report the version the image no longer has - with its fixed CVEs -
+    # next to the installed one. A record is dropped only when dpkg tracks every package it lists, so
+    # packages apt never touched keep theirs. The hook covers every apt run - this build's and those
+    # of images extending it.
+    mkdir -p /usr/local/sbin
+    cat > /usr/local/sbin/airflow-drop-superseded-dpkg-status-records <<"DROP_RECORDS"
+#!/bin/sh
+[ -d /var/lib/dpkg/status.d ] || exit 0
+for record in /var/lib/dpkg/status.d/*; do
+    [ -f "${record}" ] || continue
+    superseded=no
+    for package in $(sed -n 's/^Package: //p' "${record}"); do
+        if ! grep -qx "Package: ${package}" /var/lib/dpkg/status; then
+            superseded=no
+            break
+        fi
+        superseded=yes
+    done
+    if [ "${superseded}" = yes ]; then
+        rm -f "${record}"
+    fi
+done
+DROP_RECORDS
+    chmod 0755 /usr/local/sbin/airflow-drop-superseded-dpkg-status-records
+    mkdir -p /etc/apt/apt.conf.d
+    echo 'DPkg::Post-Invoke { "if [ -x /usr/local/sbin/airflow-drop-superseded-dpkg-status-records ]; then /usr/local/sbin/airflow-drop-superseded-dpkg-status-records; fi"; };' \
+        > /etc/apt/apt.conf.d/99airflow-dpkg-status-records
+}
+
 function restore_debian_base_files() {
     # The hardened base images ship a minimal /etc, but Debian maintainer scripts assume the files
     # a stock Debian has: sasl2-bin chowns its run directory to the "sasl" group from base-passwd,
@@ -371,6 +405,8 @@ function install_apt_utils() {
     # apt-utils depends on exactly its own apt version. The hardened images can ship an apt newer than
     # the one dhi.io publishes, and with dhi.io preferred apt then picks an apt-utils it cannot install
     # beside the image's apt, so ask for the version matching apt whenever a repository carries it.
+    # Callers on hardened images must run align_image_packages_with_hardened_repository first so a
+    # renumbered apt (e.g. 3.0.4+dhi0 -> 3.0.4+deb13u0+dhi0) is aligned before its version is matched.
     local apt_version apt_utils_package apt_utils_log
     apt_version=$(dpkg-query -W -f='${Version}' apt)
     apt_utils_package="apt-utils"
@@ -394,11 +430,14 @@ function install_debian_dev_dependencies() {
         keep_image_conffiles
         prefer_hardened_apt_repository
         refresh_ldconfig_after_dpkg
+        drop_superseded_dpkg_status_records_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
@@ -691,11 +730,14 @@ function install_debian_runtime_dependencies() {
         keep_image_conffiles
         prefer_hardened_apt_repository
         refresh_ldconfig_after_dpkg
+        drop_superseded_dpkg_status_records_after_dpkg
     fi
     apt-get update
-    install_apt_utils
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         align_image_packages_with_hardened_repository
+    fi
+    install_apt_utils
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
@@ -799,6 +841,11 @@ function install_rustup() {
         -o /tmp/rustup-init
     echo "${rustup_sha256}  /tmp/rustup-init" | sha256sum --check
     chmod +x /tmp/rustup-init
+    # On a pinned OS-dependencies image rustup is already installed, and updating its toolchain fails on
+    # overlayfs (EXDEV) when rustup renames the directories of the lower layer, so remove it first.
+    if command -v rustup >/dev/null; then
+        rustup self uninstall -y
+    fi
     # Building wheels from source needs only rustc and cargo. The default profile also adds
     # rust-docs, clippy and rustfmt, which add tens of thousands of files to the image.
     /tmp/rustup-init -y --profile minimal --default-toolchain "${RUSTUP_DEFAULT_TOOLCHAIN}"
@@ -824,20 +871,25 @@ function install_database_clients() {
     bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" dev
 }
 
-function apt_clean() {
-    apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false
-    rm -rf /var/lib/apt/lists/* /var/log/*
+function remove_dropped_dev_packages() {
+    # Packages earlier versions of this script installed and no longer do. A rerun on a pinned
+    # OS-dependencies image still has them, and gdb pulls in Debian's libpython3.13 (on trixie even
+    # gdb-minimal depends on gdb).
+    local package
+    local -a installed=()
+    for package in gdb gdb-minimal; do
+        if [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "${package}" 2>/dev/null)" == ii* ]]; then
+            installed+=("${package}")
+        fi
+    done
+    if (( ${#installed[@]} )); then
+        apt-get purge -y "${installed[@]}"
+    fi
 }
 
-if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
-    get_runtime_apt_deps
-    install_debian_runtime_dependencies
-    install_docker_cli
-    apt_clean
-else
+function install_dev_os_dependencies() {
     get_dev_apt_deps
     install_debian_dev_dependencies
-    check_no_system_python
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         link_python
         hold_hardened_python
@@ -854,7 +906,28 @@ else
         install_nodejs
     fi
     install_docker_cli
+    # On a pinned OS-dependencies image this runs again over packages an earlier run installed, so a
+    # package since dropped from the dependencies - and a system libpython it pulled in - is still
+    # there until it is purged and apt has removed what nothing needs any more. Checking only now also
+    # covers every apt install above, not just the base dependencies.
+    remove_dropped_dev_packages
+    apt-get autoremove -y --purge
+    check_no_system_python
     apt_clean
+}
+
+function apt_clean() {
+    apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false
+    rm -rf /var/lib/apt/lists/* /var/log/*
+}
+
+if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+    get_runtime_apt_deps
+    install_debian_runtime_dependencies
+    install_docker_cli
+    apt_clean
+else
+    install_dev_os_dependencies
 fi
 install_database_clients
 

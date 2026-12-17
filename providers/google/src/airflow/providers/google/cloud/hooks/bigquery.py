@@ -2179,10 +2179,7 @@ class BigQueryCursor(BigQueryBaseCursor):
         for param_raw, param_name, param_default, param_type in query_param_list:
             param: Any
             if param_name not in configuration["query"] and param_raw in [None, {}, ()]:
-                if param_name == "timePartitioning":
-                    param = _cleanse_time_partitioning(destination_dataset_table, time_partitioning)
-                else:
-                    param = param_default
+                param = param_default
             else:
                 param = param_raw
 
@@ -2260,18 +2257,6 @@ def _escape(s: str) -> str:
     e = e.replace("'", "\\'")
     e = e.replace('"', '\\"')
     return e
-
-
-def _cleanse_time_partitioning(
-    destination_dataset_table: str | None, time_partitioning_in: dict | None
-) -> dict:  # if it is a partitioned table ($ is in the table name) add partition load option
-    if time_partitioning_in is None:
-        time_partitioning_in = {}
-    time_partitioning_out = {}
-    if destination_dataset_table and "$" in destination_dataset_table:
-        time_partitioning_out["type"] = "DAY"
-    time_partitioning_out.update(time_partitioning_in)
-    return time_partitioning_out
 
 
 def _validate_value(key: Any, value: Any, expected_type: type | tuple[type]) -> None:

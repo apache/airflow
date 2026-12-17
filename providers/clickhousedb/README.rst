@@ -55,7 +55,7 @@ PIP package                              Version required
 =======================================  ==================
 ``apache-airflow``                       ``>=2.11.0``
 ``apache-airflow-providers-common-sql``  ``>=1.32.0``
-``clickhouse-connect``                   ``>=1.3.0``
+``clickhouse-connect``                   ``>=1.5.0``
 =======================================  ==================
 
 The changelog for the provider package can be found in the

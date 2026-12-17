@@ -21,7 +21,7 @@ import { useState } from "react";
 import { Box, Code, HStack, Text } from "@chakra-ui/react";
 import { useReactFlow } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
-import { MdOutlineStorage, MdTimeline } from "react-icons/md";
+import { MdOutlineStorage, MdOutlineViewModule, MdTimeline } from "react-icons/md";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { Outlet, useParams } from "react-router-dom";
 
@@ -66,6 +66,7 @@ export const AssetLayout = () => {
 
   const tabs = [
     { icon: <MdTimeline />, label: translate("assets:events"), value: "" },
+    { icon: <MdOutlineViewModule />, label: translate("common:partition_other"), value: "partitions" },
     {
       icon: <MdOutlineStorage />,
       label: translate("assets:assetStateStore.title"),
@@ -88,7 +89,7 @@ export const AssetLayout = () => {
         </BreadcrumbRow>
         <CreateAssetEvent asset={asset} variant="outline" withText />
       </HStack>
-      <ProgressBar size="xs" visibility={Boolean(isLoading) ? "visible" : "hidden"} />
+      <ProgressBar size="xs" visibility={isLoading ? "visible" : "hidden"} />
       <Box flex={1} minH={0}>
         <Group
           defaultLayout={defaultLayout}

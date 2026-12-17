@@ -32,6 +32,7 @@ from kubernetes.client import Configuration, models as k8s
 from pendulum.tz.timezone import FixedTimezone, Timezone
 from uuid6 import uuid7
 
+from airflow._shared.module_loading import import_string
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.datamodels import taskinstance as ti_datamodel
 from airflow.callbacks.callback_requests import DagCallbackRequest, TaskCallbackRequest
@@ -58,6 +59,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.standard.triggers.file import FileDeleteTrigger
 from airflow.sdk import (
+    DAG as SdkDAG,
     BaseOperator,
     IdentityMapper,
     StartOfDayMapper,
@@ -83,12 +85,14 @@ from airflow.sdk.definitions.deadline import (
     VariableInterval,
 )
 from airflow.sdk.definitions.decorators import task
+from airflow.sdk.definitions.iterableoperator import IterableOperator
 from airflow.sdk.definitions.operator_resources import Resources
 from airflow.sdk.definitions.param import Param
 from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy, RetryAction, RetryRule
 from airflow.sdk.definitions.taskgroup import TaskGroup
 from airflow.sdk.execution_time.context import OutletEventAccessor, OutletEventAccessors
 from airflow.serialization import serialized_objects
+from airflow.serialization.decoders import decode_asset_like
 from airflow.serialization.definitions.assets import (
     SerializedAsset,
     SerializedAssetAlias,
@@ -102,13 +106,18 @@ from airflow.serialization.definitions.deadline import (
     SerializedDeadlineAlert,
     SerializedVariableInterval,
 )
-from airflow.serialization.encoders import ensure_serialized_asset, ensure_serialized_deadline_alert
+from airflow.serialization.encoders import (
+    encode_asset_like,
+    ensure_serialized_asset,
+    ensure_serialized_deadline_alert,
+)
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import PartitionMapperNotFound
 from airflow.serialization.serialized_objects import (
     BaseSerialization,
     DagSerialization,
     LazyDeserializedDAG,
+    OperatorSerialization,
     _has_kubernetes,
 )
 from airflow.utils.db import LazySelectSequence
@@ -820,6 +829,22 @@ def test_encode_asset_without_access_control_omits_key():
     asset = Asset(name="test", uri="s3://bucket/key")
     encoded = encode_asset_like(asset)
     assert "access_control" not in encoded
+
+
+def test_asset_description_survives_encoding_and_decoding():
+    encoded = encode_asset_like(
+        Asset(name="orders", uri="s3://bucket/orders", description="One row per order")
+    )
+
+    assert encoded["description"] == "One row per order"
+    assert decode_asset_like(encoded).description == "One row per order"
+
+
+def test_asset_without_description_encodes_no_key_and_decodes_to_none():
+    encoded = encode_asset_like(Asset(name="orders", uri="s3://bucket/orders"))
+
+    assert "description" not in encoded
+    assert decode_asset_like(encoded).description is None
 
 
 def test_decode_asset_with_access_control():
@@ -1581,10 +1606,7 @@ class TestKubernetesImportAvoidance:
         decoded = BaseSerialization.deserialize(BaseSerialization.serialize(pod))
 
         assert isinstance(decoded, k8s.V1Pod)
-        # The top-level pod and every nested model must carry a clean, picklable Configuration.
-        pickle.dumps(decoded)
-        assert decoded.local_vars_configuration.refresh_api_key_hook is None
-        assert decoded.spec.containers[0].local_vars_configuration.refresh_api_key_hook is None
+        assert pickle.loads(pickle.dumps(decoded)).to_dict() == pod.to_dict()
 
 
 @pytest.mark.db_test
@@ -1875,3 +1897,35 @@ def test_deadline_callback_rejects_field_belonging_to_the_other_subclass(callbac
 
     with pytest.raises(ValueError, match=f"Unexpected deadline callback fields: {foreign_field}"):
         BaseSerialization.deserialize(serialized)
+
+
+def _iterate_classic_operator():
+    return BashOperator.partial(task_id="a").iterate(bash_command=["echo 1"])
+
+
+def _iterate_taskflow_task():
+    @task
+    def double(x):
+        return x * 2
+
+    return double.iterate(x=[1, 2]).operator
+
+
+@pytest.mark.parametrize(
+    ("iterate", "operator_name"),
+    [
+        pytest.param(_iterate_classic_operator, "BashOperator", id="classic"),
+        pytest.param(_iterate_taskflow_task, "@task", id="taskflow"),
+    ],
+)
+def test_operator_iterate_serde_refers_to_the_class_that_runs(iterate, operator_name):
+    """The class an iterated task is serialized under can be imported: the IterableOperator that runs it."""
+
+    with SdkDAG("iterated"):
+        real_op = iterate()
+
+    serialized = OperatorSerialization.serialize_operator(real_op)
+
+    assert import_string(f"{serialized['_task_module']}.{serialized['task_type']}") is IterableOperator
+    assert serialized["_operator_name"] == operator_name
+    assert OperatorSerialization.deserialize_operator(serialized).operator_name == operator_name

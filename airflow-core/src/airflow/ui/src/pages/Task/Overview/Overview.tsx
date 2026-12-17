@@ -63,7 +63,7 @@ export const Overview = () => {
       runAfterLte: endDate,
       state: ["failed"],
       taskGroupId: groupId ?? undefined,
-      taskId: Boolean(groupId) ? undefined : taskId,
+      taskId: groupId ? undefined : taskId,
     });
 
   const failedTaskCount = failedTaskInstancesData?.total_entries ?? 0;
@@ -75,12 +75,14 @@ export const Overview = () => {
       limit,
       orderBy: ["-run_after"],
       taskGroupId: groupId ?? undefined,
-      taskId: Boolean(groupId) ? undefined : taskId,
+      taskId: groupId ? undefined : taskId,
     },
     undefined,
     {
       refetchInterval: (query) =>
-        query.state.data?.task_instances.some((ti) => isStatePending(ti.state)) ? refetchInterval : false,
+        query.state.data?.task_instances.some((taskInstance) => isStatePending(taskInstance.state))
+          ? refetchInterval
+          : false,
     },
   );
   const groupNode = useLoopGroupNode(groupId ?? "");
@@ -109,8 +111,8 @@ export const Overview = () => {
           colorPalette={failedTaskCount === 0 ? "green" : "red"}
           count={failedTaskCount}
           endDate={endDate}
-          events={(failedTaskInstancesData?.task_instances ?? []).map((ti) => ({
-            timestamp: ti.start_date ?? ti.logical_date,
+          events={(failedTaskInstancesData?.task_instances ?? []).map((taskInstance) => ({
+            timestamp: taskInstance.start_date ?? taskInstance.logical_date,
           }))}
           isLoading={isFailedTaskInstancesLoading}
           label={translate("overview.buttons.failedTaskInstance", {

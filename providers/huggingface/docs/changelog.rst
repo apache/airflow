@@ -27,6 +27,32 @@
 Changelog
 ---------
 
+0.1.1
+.....
+
+.. note::
+    ``StreamDatasetOperator`` now passes ``embed_external_files=False`` to ``push_to_hub`` when the source
+    is a Hub repository. Rows that reference a media file by path are published with that path, not the
+    file's bytes. With `Hugging Face Datasets <https://huggingface.co/docs/datasets/>`__ 5.0 and 5.1 this
+    includes a Hub image folder, which those versions stream as file references; 5.2.0 streams it as
+    bytes. Set ``push_kwargs={"embed_external_files": True}`` to use the library's default as before.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Make embedding external files opt-in for Hugging Face Hub publications (#77646)``
+
+Doc-only
+~~~~~~~~
+
+* ``Add docstrings for missing methods for hf provider. (#77536)``
+* ``Add a note about the example Dags dashboard to the Hugging Face docs (#77319)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Document that clearing a task deletes the stored publication state by default and when 'keep_task_state' keeps it (#76968)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 0.1.0
 .....
 

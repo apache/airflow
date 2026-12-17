@@ -118,3 +118,6 @@ connection-types:
       hidden-fields: []
       relabeling:
         schema: Share
+
+filesystems:
+  - airflow.providers.samba.fs.smb

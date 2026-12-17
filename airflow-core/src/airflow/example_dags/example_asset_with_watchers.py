@@ -63,7 +63,7 @@ eu_asset = Asset(
 
 with DAG(
     dag_id="example_asset_with_watchers",
-    schedule=[single_file_asset, us_asset, eu_asset],
+    schedule=(single_file_asset | us_asset | eu_asset),
     catchup=False,
     tags=["example"],
 ):

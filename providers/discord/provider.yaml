@@ -94,6 +94,7 @@ connection-types:
           type:
             - string
             - 'null'
+          format: password
 
 notifications:
   - airflow.providers.discord.notifications.discord.DiscordNotifier
