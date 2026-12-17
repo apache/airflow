@@ -231,6 +231,33 @@ class TestLivyOperator:
         mock_get_batch.assert_called_once_with(BATCH_ID)
         self.mock_context["ti"].xcom_push.assert_called_once_with(key="app_id", value=APP_ID)
 
+    @patch("airflow.providers.apache.livy.operators.livy.LivyOperator.defer", autospec=True)
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state",
+        autospec=True,
+        return_value=BatchState.RUNNING,
+    )
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.post_batch",
+        autospec=True,
+        return_value=BATCH_ID,
+    )
+    def test_execution_deferrable_passes_endpoint_prefix_to_trigger(self, mock_post, mock_get, mock_defer):
+        task = LivyOperator(
+            livy_conn_id="livyunittest",
+            livy_endpoint_prefix="/livy",
+            file="sparkapp",
+            polling_interval=1,
+            dag=self.dag,
+            task_id="livy_example",
+            deferrable=True,
+        )
+        task.execute(context=self.mock_context)
+
+        mock_defer.assert_called_once()
+        trigger = mock_defer.call_args.kwargs["trigger"]
+        assert trigger._endpoint_prefix == "/livy"
+
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.dump_batch_logs",
         return_value=None,
