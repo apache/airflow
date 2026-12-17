@@ -17,11 +17,12 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { AssetWatcherResponse } from "openapi/requests/types.gen";
 
+import "src/i18n/config";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { WatchersPopover } from "./ListPopover";
@@ -46,4 +47,13 @@ describe("WatchersPopover", () => {
       expect(screen.getByRole("button")).toHaveTextContent(/^1 watcher$/u);
     },
   );
+
+  it("explains a paused watcher as paused on its own, not as a paused trigger", async () => {
+    render(<WatchersPopover watchers={[makeWatcher({ is_paused: true })]} />, { wrapper: Wrapper });
+
+    fireEvent.click(screen.getByRole("button"));
+    fireEvent.pointerEnter(await screen.findByTestId("trigger-status-badge"), { pointerType: "mouse" });
+
+    expect(await screen.findByText("triggers.statusHint.watcherPaused")).toBeInTheDocument();
+  });
 });

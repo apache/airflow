@@ -53,7 +53,8 @@ export const ListPopover = ({ colorPalette, count, items, noun }: ListPopoverPro
         <Popover.Arrow />
         <Popover.Body>
           {items.map(({ key, label }) => (
-            <Text key={key} py={2}>
+            // A div, not a p: a status badge's tooltip renders a div inside the row.
+            <Text as="div" key={key} py={2}>
               {label}
             </Text>
           ))}
@@ -113,7 +114,7 @@ export const WatchersPopover = ({
               />
             )}
             <RouterLink to={`/triggers/${watcher.trigger_id}`}>{watcher.name}</RouterLink>
-            <TriggerStatusBadge status={watcher.is_paused ? "paused" : watcher.status} />
+            <TriggerStatusBadge isWatcherStatus status={watcher.is_paused ? "paused" : watcher.status} />
             <Time datetime={watcher.created_date} />
           </HStack>
         ),

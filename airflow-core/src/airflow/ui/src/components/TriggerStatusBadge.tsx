@@ -52,10 +52,13 @@ const hintKeys: Partial<Record<TriggerStatus, string>> = {
   orphaned: "browse:triggers.statusHint.orphaned",
 };
 
-export const TriggerStatusBadge = ({
-  status,
-  ...rest
-}: { readonly status: TriggerStatus } & Omit<StateBadgeProps, "state">) => {
+type Props = {
+  /** The status is a single watcher's, which is paused on its own while its trigger can run for others. */
+  readonly isWatcherStatus?: boolean;
+  readonly status: TriggerStatus;
+} & Omit<StateBadgeProps, "state">;
+
+export const TriggerStatusBadge = ({ isWatcherStatus = false, status, ...rest }: Props) => {
   const { t: translate } = useTranslation(["browse", "common"]);
 
   if (status === "paused") {
@@ -75,7 +78,15 @@ export const TriggerStatusBadge = ({
       </Badge>
     );
 
-    return <Tooltip content={translate("browse:triggers.statusHint.paused")}>{pausedBadge}</Tooltip>;
+    return (
+      <Tooltip
+        content={translate(
+          isWatcherStatus ? "browse:triggers.statusHint.watcherPaused" : "browse:triggers.statusHint.paused",
+        )}
+      >
+        {pausedBadge}
+      </Tooltip>
+    );
   }
 
   const badge = (
