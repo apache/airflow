@@ -454,3 +454,36 @@ run's resolved interval semantics instead of the user-supplied trigger date.
 When upgrading from Airflow 2, review any manual-triggered workflows that read
 ``data_interval_start`` or ``data_interval_end`` and confirm whether they
 really wanted the interval semantics or the requested logical date.
+
+Dag runs without a logical date
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In Airflow 2, every Dag run had a logical date. In Airflow 3, a Dag run can
+have none: asset-triggered runs never have one, and a manually triggered run
+has none when it is triggered without a logical date, for example by
+``airflow dags trigger`` without ``--logical-date`` or by a REST API request
+with ``"logical_date": null``.
+
+A run without a logical date has no data interval either. Its ``dag_run`` has
+``logical_date``, ``data_interval_start`` and ``data_interval_end`` set to
+``None``, and the context keys that depend on them, such as ``logical_date``,
+``ds``, ``ts``, ``data_interval_start`` and ``data_interval_end``, are missing
+from the task context. Reading ``context["logical_date"]`` in such a run
+raises ``KeyError``.
+
+``dag_run.run_after`` is always set. For a manually triggered run it defaults
+to the time the run was triggered. If a task also has to work in runs without
+a logical date, fall back to it:
+
+.. code-block:: python
+
+   from airflow.sdk import get_current_context, task
+
+
+   @task
+   def process_data():
+       dag_run = get_current_context()["dag_run"]
+       processing_date = dag_run.logical_date or dag_run.run_after
+       return f"Processing data for {processing_date}"
+
+See :ref:`templates:variables` for the variables that need a logical date.

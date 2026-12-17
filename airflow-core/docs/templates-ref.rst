@@ -56,19 +56,10 @@ in all templates
 =========================================== ===================== ===================================================================
 Variable                                    Type                  Description
 =========================================== ===================== ===================================================================
-``{{ data_interval_start }}``               `pendulum.DateTime`_  Start of the data interval. Added in version 2.2.
-``{{ data_interval_end }}``                 `pendulum.DateTime`_  End of the data interval. Added in version 2.2.
-``{{ logical_date }}``                      `pendulum.DateTime`_  | A date-time that logically identifies the current Dag run. This value does not contain any semantics, but is simply a value for identification.
-                                                                  | Use ``data_interval_start`` and ``data_interval_end`` instead if you want a value that has real-world semantics,
-                                                                  | such as to get a slice of rows from the database based on timestamps.
 ``{{ exception }}``                         None                  Error occurred while running task instance.
                                             | str
                                             | Exception
                                             | KeyboardInterrupt
-``{{ prev_data_interval_start_success }}``  `pendulum.DateTime`_  | Start of the data interval of the prior successful :class:`~airflow.models.dagrun.DagRun`.
-                                            | ``None``            | Added in version 2.2.
-``{{ prev_data_interval_end_success }}``    `pendulum.DateTime`_  | End of the data interval of the prior successful :class:`~airflow.models.dagrun.DagRun`.
-                                            | ``None``            | Added in version 2.2.
 ``{{ prev_start_date_success }}``           `pendulum.DateTime`_  Start date from prior successful :class:`~airflow.models.dagrun.DagRun` (if available).
                                             | ``None``
 ``{{ prev_end_date_success }}``             `pendulum.DateTime`_  End date from prior successful :class:`~airflow.models.dagrun.DagRun` (if available).
@@ -115,11 +106,25 @@ Variable                                    Type                  Description
                                                                   | Added in version 2.4.
 =========================================== ===================== ===================================================================
 
-The following are only available when the DagRun has a ``logical_date``
+The following are only available when the Dag run has a ``logical_date``. Asset-triggered Dag runs
+never have one, and a manually triggered Dag run has none when it is triggered without a logical
+date, for example by ``airflow dags trigger`` without ``--logical-date`` or by a REST API request
+with ``"logical_date": null``. Such a run has no data interval either, and these keys are missing
+from its context. ``{{ dag_run.run_after }}`` is always set and can be used when such a run needs
+a timestamp.
 
 =========================================== ===================== ===================================================================
 Variable                                    Type                  Description
 =========================================== ===================== ===================================================================
+``{{ logical_date }}``                      `pendulum.DateTime`_  | A date-time that logically identifies the current Dag run. This value does not contain any semantics, but is simply a value for identification.
+                                                                  | Use ``data_interval_start`` and ``data_interval_end`` instead if you want a value that has real-world semantics,
+                                                                  | such as to get a slice of rows from the database based on timestamps.
+``{{ data_interval_start }}``               `pendulum.DateTime`_  Start of the data interval. Added in version 2.2.
+``{{ data_interval_end }}``                 `pendulum.DateTime`_  End of the data interval. Added in version 2.2.
+``{{ prev_data_interval_start_success }}``  `pendulum.DateTime`_  | Start of the data interval of the prior successful :class:`~airflow.models.dagrun.DagRun`.
+                                            | ``None``            | Added in version 2.2.
+``{{ prev_data_interval_end_success }}``    `pendulum.DateTime`_  | End of the data interval of the prior successful :class:`~airflow.models.dagrun.DagRun`.
+                                            | ``None``            | Added in version 2.2.
 ``{{ ds }}``                                str                   | The Dag run's logical date as ``YYYY-MM-DD``.
                                                                   | Same as ``{{ logical_date | ds }}``.
 ``{{ ds_nodash }}``                         str                   Same as ``{{ logical_date | ds_nodash }}``.
