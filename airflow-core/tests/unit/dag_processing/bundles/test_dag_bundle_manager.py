@@ -20,13 +20,16 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import threading
+import time
 from contextlib import nullcontext
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest import mock
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import event, func, select, text, update
 
 from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.dag_processing.bundles.manager import (
@@ -42,7 +45,7 @@ from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.errors import ParseImportError
-from airflow.models.team import Team
+from airflow.models.team import Team, dag_bundle_team_association_table
 from airflow.utils.session import create_session
 
 from tests_common.test_utils.asserts import capture_orm_selects
@@ -54,6 +57,9 @@ from tests_common.test_utils.db import (
     clear_db_import_errors,
     clear_db_teams,
 )
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
 
 
 @pytest.mark.parametrize(
@@ -286,6 +292,15 @@ def clear_db():
     clear_db_dag_bundles()
 
 
+@pytest.fixture
+def clear_db_with_teams():
+    clear_db_dag_bundles()
+    clear_db_teams()
+    yield
+    clear_db_dag_bundles()
+    clear_db_teams()
+
+
 @pytest.mark.parametrize("operation", ["get", "list", "sync"])
 @pytest.mark.db_test
 @conf_vars({("core", "load_examples"): "False"})
@@ -509,6 +524,74 @@ def test_sync_bundles_to_db_rejects_name_matching_stored_bundle_with_trailing_sp
     assert session.scalar(select(func.count(ParseImportError.id))) == 1
 
 
+def _store_bundles_with_teams(bundle_teams: dict[str, str | None]) -> None:
+    with create_session() as session:
+        teams = {name: Team(name=name) for name in ("team-a", "team-b")}
+        session.add_all(teams.values())
+        for bundle_name, team_name in bundle_teams.items():
+            bundle = DagBundleModel(name=bundle_name)
+            bundle.teams = [teams[team_name]] if team_name else []
+            session.add(bundle)
+
+
+@contextlib.contextmanager
+def _change_team_after_session_loads_it(session: Session, bundle_name: str, team_name: str | None):
+    """Once ``session`` has loaded the bundles' teams, commit ``team_name`` for ``bundle_name`` from another session."""
+    changed = False
+
+    def _load_then_change_team(orm_execute_state):
+        nonlocal changed
+        if changed or not (orm_execute_state.is_select and orm_execute_state.is_relationship_load):
+            return None
+        if Team not in {desc["entity"] for desc in orm_execute_state.statement.column_descriptions}:
+            return None
+        changed = True
+        result = orm_execute_state.invoke_statement().freeze()
+        with create_session(scoped=False) as other_session:
+            bundle = other_session.get(DagBundleModel, bundle_name)
+            bundle.teams = [other_session.get(Team, team_name)] if team_name else []
+        return result()
+
+    event.listen(session, "do_orm_execute", _load_then_change_team)
+    try:
+        yield
+    finally:
+        event.remove(session, "do_orm_execute", _load_then_change_team)
+
+
+@pytest.mark.db_test
+@pytest.mark.parametrize(
+    ("stored_team", "configured_team"),
+    [
+        pytest.param(None, "team-a", id="assign_team"),
+        pytest.param("team-a", "team-b", id="change_team"),
+        pytest.param("team-a", None, id="remove_team"),
+    ],
+)
+def test_sync_bundles_to_db_when_another_processor_changes_the_team_first(
+    clear_db_with_teams, stored_team, configured_team
+):
+    """Another Dag processor commits the same team change after this one read the bundle's team."""
+    _store_bundles_with_teams({"my-test-bundle": stored_team})
+
+    config = [{**BASIC_BUNDLE_CONFIG[0], "team_name": configured_team}]
+    with conf_vars(
+        {
+            ("core", "LOAD_EXAMPLES"): "False",
+            ("core", "multi_team"): "True",
+            ("dag_processor", "dag_bundle_config_list"): json.dumps(config),
+        }
+    ):
+        with create_session() as session:
+            with _change_team_after_session_loads_it(session, "my-test-bundle", configured_team):
+                DagBundlesManager().sync_bundles_to_db(session=session)
+
+    with create_session() as session:
+        assert session.execute(select(dag_bundle_team_association_table)).all() == (
+            [("my-test-bundle", configured_team)] if configured_team else []
+        )
+
+
 @pytest.mark.db_test
 @conf_vars(
     {
@@ -523,6 +606,148 @@ def test_sync_bundles_to_db_loads_teams_of_all_bundles_in_one_query(clear_db):
         DagBundlesManager().sync_bundles_to_db()
 
     assert len(statements) == 1
+
+
+@pytest.mark.db_test
+@conf_vars(
+    {
+        ("core", "LOAD_EXAMPLES"): "False",
+        ("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG),
+    }
+)
+@pytest.mark.parametrize(
+    ("stored_team", "other_processor_team"),
+    [
+        pytest.param("team-a", None, id="other_removes_team"),
+        pytest.param(None, "team-a", id="other_adds_team"),
+    ],
+)
+def test_sync_bundles_to_db_when_another_processor_changes_the_team_of_a_removed_bundle(
+    clear_db_with_teams, stored_team, other_processor_team
+):
+    """Another Dag processor changes the team of a bundle left out of the config after this one read it."""
+    _store_bundles_with_teams({"my-test-bundle": None, "removed-bundle": stored_team})
+
+    with create_session() as session:
+        with _change_team_after_session_loads_it(session, "removed-bundle", other_processor_team):
+            DagBundlesManager().sync_bundles_to_db(session=session)
+
+    with create_session() as session:
+        assert session.execute(select(dag_bundle_team_association_table)).all() == []
+        assert session.get(DagBundleModel, "removed-bundle").active is False
+
+
+@pytest.mark.db_test
+@pytest.mark.backend("mysql")
+@conf_vars(
+    {
+        ("core", "LOAD_EXAMPLES"): "False",
+        ("core", "multi_team"): "True",
+        ("dag_processor", "dag_bundle_config_list"): json.dumps(
+            [{**BASIC_BUNDLE_CONFIG[0], "team_name": "team-a"}]
+        ),
+    }
+)
+def test_sync_bundles_to_db_when_processors_reactivate_a_bundle_and_set_its_team_together(
+    clear_db_with_teams,
+):
+    """
+    Two Dag processors reactivate the same bundle and give it a team at the same time.
+
+    The second goes on once the first starts changing the team, removes other teams before the
+    first inserts the team, and the first commits only once the second waits on a lock it holds.
+    """
+    _store_bundles_with_teams({"my-test-bundle": None})
+    with create_session() as session:
+        session.execute(update(DagBundleModel).values(active=False))
+
+    first_changing_team = threading.Event()
+    second_deleted = threading.Event()
+    first_inserted_team = threading.Event()
+    errors: dict[str, BaseException] = {}
+
+    def _another_transaction_waits_on_a_lock() -> bool:
+        # information_schema.innodb_trx does not always report an insert waiting on a duplicate key.
+        with create_session(scoped=False) as probe:
+            return bool(
+                probe.scalar(
+                    text(
+                        "SELECT COUNT(*) FROM information_schema.processlist "
+                        "WHERE ID != CONNECTION_ID() AND COMMAND = 'Query' AND TIME >= 1 "
+                        "AND (INFO LIKE 'INSERT INTO dag_bundle_team %' OR INFO LIKE 'UPDATE dag_bundle %')"
+                    )
+                )
+            )
+
+    def _wait_until(condition, what: str) -> None:
+        deadline = time.monotonic() + 30
+        while not condition():
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"Timed out waiting until {what}")
+            time.sleep(0.05)
+
+    def _sync(first: bool):
+        def _pause(orm_execute_state):
+            statement = orm_execute_state.statement
+            if orm_execute_state.is_select and orm_execute_state.is_relationship_load:
+                if Team not in {d["entity"] for d in statement.column_descriptions}:
+                    return None
+                result = orm_execute_state.invoke_statement().freeze()
+                if not first:
+                    first_changing_team.wait(30)
+                return result()
+            if getattr(statement, "table", None) is not dag_bundle_team_association_table:
+                return None
+            if orm_execute_state.is_delete:
+                if first:
+                    first_changing_team.set()
+                result = orm_execute_state.invoke_statement()
+                if first:
+                    # The second may instead be waiting on a lock this one holds, before its delete.
+                    _wait_until(
+                        lambda: second_deleted.is_set() or _another_transaction_waits_on_a_lock(),
+                        "the second Dag processor removed other teams or waits on a lock",
+                    )
+                else:
+                    second_deleted.set()
+                    first_inserted_team.wait(30)
+                return result
+            if first and orm_execute_state.is_insert:
+                result = orm_execute_state.invoke_statement()
+                first_inserted_team.set()
+                return result
+            return None
+
+        try:
+            with create_session(scoped=False) as session:
+                event.listen(session, "do_orm_execute", _pause)
+                if first:
+                    event.listen(
+                        session,
+                        "before_commit",
+                        lambda _: _wait_until(
+                            _another_transaction_waits_on_a_lock, "the second Dag processor waits on a lock"
+                        ),
+                    )
+                DagBundlesManager().sync_bundles_to_db(session=session)
+        except BaseException as e:
+            errors["first" if first else "second"] = e
+            first_changing_team.set()
+            first_inserted_team.set()
+
+    threads = [threading.Thread(target=_sync, args=(first,)) for first in (True, False)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert not any(thread.is_alive() for thread in threads)
+    assert errors == {}
+    with create_session() as session:
+        assert session.execute(select(dag_bundle_team_association_table)).all() == [
+            ("my-test-bundle", "team-a")
+        ]
+        assert session.get(DagBundleModel, "my-test-bundle").active is True
 
 
 @conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG)})
