@@ -320,6 +320,12 @@ def action_logging(event: str | None = None):
         if has_json_body and getattr(request.scope.get("route"), "body_field", None) is not None:
             scope = {**masked_body_json, **scope}
         dag_id = scope.get("dag_id")
+        # The run comes from the path when the route names one there, else from the body, which
+        # calls it ``run_id`` or ``dag_run_id`` depending on the endpoint.
+        if "dag_run_id" in request.path_params:
+            run_id = request.path_params["dag_run_id"]
+        else:
+            run_id = scope.get("run_id") or scope.get("dag_run_id")
         try:
             task_instance_id = await _find_addressed_attempt(request.path_params, params, session=session)
         except (TypeError, ValueError):
@@ -336,8 +342,7 @@ def action_logging(event: str | None = None):
             extra=json.dumps(extra_fields),
             task_id=scope.get("task_id"),
             dag_id=dag_id,
-            # The path names the run ``dag_run_id``, so a body ``run_id`` would otherwise win over it.
-            run_id=request.path_params.get("dag_run_id") or scope.get("run_id") or scope.get("dag_run_id"),
+            run_id=run_id,
             team_name=await _resolve_team_name(scope, dag_id=dag_id, session=session),
         )
 
