@@ -398,8 +398,9 @@ needs, will then leave the ``skills`` extra. New code should use ``AgentSkills``
      - ``AgentSkills``
    * - ``AgentSkillsToolset(sources=[...])``
      - ``AgentSkills(sources=[...])``. ``AgentSkillsToolset`` also accepts a source that is itself a
-       single skill directory, with ``SKILL.md`` directly in it; ``AgentSkills`` rejects it, so pass
-       its parent directory instead.
+       single skill directory, with ``SKILL.md`` directly in it; ``AgentSkills`` rejects it. Pass its
+       parent directory and keep only that skill with ``AgentSkills(sources=[parent],
+       include=["<skill name>"])``; without ``include``, every other skill in the parent is offered too.
    * - ``toolsets=[...]`` on the operator
      - ``capabilities=[...]``
    * - ``exclude_tools={"run_skill_script"}``
