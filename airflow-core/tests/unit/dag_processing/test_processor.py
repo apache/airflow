@@ -77,7 +77,7 @@ from airflow.dag_processing.processor import (
 )
 from airflow.models import DagRun
 from airflow.models.dagwarning import DagWarning
-from airflow.sdk import DAG, BaseOperator, task_group
+from airflow.sdk import DAG, BaseOperator, Param, task_group
 from airflow.sdk.api.client import Client
 from airflow.sdk.api.datamodels._generated import ConnectionResponse, DagRunState, VariableResponse
 from airflow.sdk.definitions._internal.loop import create_loop
@@ -1506,6 +1506,82 @@ class TestExecuteDagCallbacks:
         assert context_received["reason"] == "Test failure message"
         # The rich template context requires the task; the fallback has none of it
         assert "ts" not in context_received
+
+    @pytest.mark.parametrize(
+        ("param", "has_full_context"),
+        [
+            pytest.param(Param("a", type="string"), True, id="param-with-default"),
+            pytest.param(Param(type="string"), False, id="required-param-without-default"),
+        ],
+    )
+    def test_execute_dag_callbacks_runs_with_unvalidated_params_when_conf_no_longer_validates(
+        self, spy_agency, caplog, param, has_full_context
+    ):
+        """A run's conf that no longer validates against the Dag's params must not drop the callback."""
+        context_received = None
+
+        def on_failure(context):
+            nonlocal context_received
+            context_received = context
+
+        with DAG(dag_id="test_dag", params={"n": param, "other": 1}, on_failure_callback=on_failure) as dag:
+            BaseOperator(task_id="test_task")
+
+        def fake_collect_dags(self, *args, **kwargs):
+            self.dags[dag.dag_id] = dag
+
+        spy_agency.spy_on(DagBag.collect_dags, call_fake=fake_collect_dags, owner=DagBag)
+        dagbag = DagBag()
+        dagbag.collect_dags()
+
+        current_time = timezone.utcnow()
+        dag_run_data = DRDataModel(
+            dag_id="test_dag",
+            run_id="test_run",
+            logical_date=current_time,
+            data_interval_start=current_time,
+            data_interval_end=current_time,
+            run_after=current_time,
+            start_date=current_time,
+            end_date=None,
+            run_type="manual",
+            state="failed",
+            conf={"n": 5},
+            consumed_asset_events=[],
+            partition_key=None,
+        )
+        ti_data = TIDataModel(
+            id=uuid.uuid4(),
+            dag_id="test_dag",
+            task_id="test_task",
+            run_id="test_run",
+            map_index=-1,
+            try_number=1,
+            dag_version_id=uuid.uuid4(),
+        )
+        request = DagCallbackRequest(
+            filepath="test.py",
+            dag_id="test_dag",
+            run_id="test_run",
+            bundle_name="testing",
+            bundle_version=None,
+            context_from_server=DagRunContext(dag_run=dag_run_data, last_ti=ti_data),
+            is_failure_callback=True,
+            msg="Test failure message",
+        )
+
+        _execute_dag_callbacks(dagbag, request, structlog.get_logger())
+
+        assert context_received is not None
+        assert context_received["params"] == {"n": 5, "other": 1}
+        assert context_received["reason"] == "Test failure message"
+        assert ("ts" in context_received) is has_full_context
+        if has_full_context:
+            assert context_received["dag_run"].conf == {"n": 5}
+        assert {
+            "event": "The run's params do not validate against the Dag's params; running callback with them unvalidated",
+            "log_level": "warning",
+        } in caplog
 
     def test_execute_dag_callbacks_without_context_from_server(self, spy_agency):
         """Test _execute_dag_callbacks falls back to simple context when context_from_server is None"""
