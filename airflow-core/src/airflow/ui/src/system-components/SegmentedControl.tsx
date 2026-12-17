@@ -18,7 +18,9 @@
  */
 import { useEffect, useState } from "react";
 
-import { Button, Group } from "@chakra-ui/react";
+import { Group } from "@chakra-ui/react";
+
+import { Button } from "flo";
 
 import type { Option } from "src/utils/option";
 

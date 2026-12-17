@@ -18,9 +18,11 @@
  */
 import { useEffect, useState } from "react";
 
-import { Button, Icon, Spinner, Text, VStack } from "@chakra-ui/react";
+import { Icon, Spinner, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { GoAlertFill } from "react-icons/go";
+
+import { Button } from "flo";
 
 import type { ClearTaskInstancesBody } from "openapi/requests/types.gen";
 

@@ -16,11 +16,14 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Button, Text, useDisclosure } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: outline in the danger palette
+import { Box, Text, useDisclosure, Button as ChakraButton } from "@chakra-ui/react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import type { DAGRunResponse } from "openapi/requests/types.gen";
 
@@ -86,15 +89,14 @@ const BulkDeleteDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
 
   return (
     <>
-      <Button colorPalette="danger" onClick={onOpen} size="sm" variant="outline">
+      <ChakraButton colorPalette="danger" onClick={onOpen} size="sm" variant="outline">
         <FiTrash2 />
         {translate("dags:runAndTaskActions.delete.button", { type: translate("dagRun_other") })}
-      </Button>
+      </ChakraButton>
 
       <Modal
         footerActions={
           <Button
-            colorPalette="danger"
             loading={isPending}
             onClick={() => {
               bulkAction({
@@ -110,6 +112,7 @@ const BulkDeleteDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
                 ],
               });
             }}
+            variant="destructive"
           >
             <FiTrash2 />
             <Text fontWeight="bold">{translate("modal.confirm")}</Text>

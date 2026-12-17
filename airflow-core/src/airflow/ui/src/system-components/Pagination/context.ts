@@ -16,7 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { type ButtonProps, createContext } from "@chakra-ui/react";
+import { createContext } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- pagination marks the current page by switching variant, outside Flo's five variants
+import type { ButtonProps } from "@chakra-ui/react";
 
 type ButtonVariantMap = {
   current: ButtonProps["variant"];

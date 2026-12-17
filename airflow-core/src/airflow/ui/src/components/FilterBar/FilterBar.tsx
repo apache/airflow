@@ -18,11 +18,14 @@
  */
 import { useEffect, useState, type ReactNode } from "react";
 
-import { Button, HStack } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: outline in the gray palette
+import { HStack, Button as ChakraButton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { IoFilter } from "react-icons/io5";
 import { MdClear } from "react-icons/md";
 import { useDebouncedCallback } from "use-debounce";
+
+import { Button } from "flo";
 
 import { Menu } from "src/system-components";
 
@@ -227,7 +230,7 @@ export const FilterBar = ({
               bg="gray.muted"
               borderRadius="full"
               data-testid="add-filter-button"
-              variant="outline"
+              variant="secondary"
             >
               <IoFilter />
               {translate("common:filters.addFilter")}
@@ -253,10 +256,16 @@ export const FilterBar = ({
       {filters.slice(0, maxVisibleFilters).map(renderFilter)}
 
       {filters.length > 0 || hasExternalFilters ? (
-        <Button bg="bg" borderRadius="full" colorPalette="gray" onClick={resetFilters} variant="outline">
+        <ChakraButton
+          bg="bg"
+          borderRadius="full"
+          colorPalette="gray"
+          onClick={resetFilters}
+          variant="outline"
+        >
           <MdClear />
           {translate("common:reset")}
-        </Button>
+        </ChakraButton>
       ) : undefined}
       {showPresetFilters ? <PresetFiltersMenu /> : undefined}
     </HStack>

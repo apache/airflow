@@ -16,9 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, useDisclosure } from "@chakra-ui/react";
+import { useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { CgRedo } from "react-icons/cg";
+
+import { Button } from "flo";
 
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
@@ -35,7 +37,7 @@ const BulkClearTaskInstancesButton = ({ clearSelections, selectedTaskInstances }
 
   return (
     <>
-      <Button onClick={onOpen} variant="outline">
+      <Button onClick={onOpen} variant="secondary">
         <CgRedo />
         {translate("dags:runAndTaskActions.clear.button", { type: translate("taskInstance_other") })}
       </Button>

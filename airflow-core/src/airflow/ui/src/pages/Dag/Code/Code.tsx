@@ -18,10 +18,12 @@
  */
 import { useState } from "react";
 
-import { Box, Button, Heading, HStack, Link, VStack } from "@chakra-ui/react";
+import { Box, Heading, HStack, Link, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { MdOutlineDifference, MdOutlineOpenInFull, MdWrapText } from "react-icons/md";
 import { useParams } from "react-router-dom";
+
+import { Button } from "flo";
 
 import {
   useDagServiceGetDagDetails,
@@ -297,7 +299,7 @@ export const Code = () => {
           <DagVersionSelect showLabel={false} />
           {actionButtons}
           {isDiffMode ? (
-            <Button aria-label={translate("common:diffExit")} onClick={exitDiffMode} variant="solid">
+            <Button aria-label={translate("common:diffExit")} onClick={exitDiffMode}>
               {translate("common:diffExit")}
             </Button>
           ) : undefined}

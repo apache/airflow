@@ -16,9 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
+
+import { Button } from "flo";
 
 import { useTaskInstanceServiceGetExternalLogUrl } from "openapi/queries";
 import type { TaskInstanceResponse, TaskInstanceHistoryResponse } from "openapi/requests/types.gen";
@@ -59,7 +60,7 @@ export const ExternalLogLink = ({ externalLogName, taskInstance, tryNumber }: Pr
   }
 
   return (
-    <Button asChild colorScheme="brand" variant="outline">
+    <Button asChild colorScheme="brand" variant="secondary">
       <a href={externalLogData.url} rel="noopener noreferrer" target="_blank">
         {translate("logs.viewInExternal", { attempt: tryNumber, name: externalLogName })}
       </a>

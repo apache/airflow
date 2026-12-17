@@ -16,7 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, createListCollection, HStack, VStack, Heading } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- shows the selected try by switching variant, outside Flo's five variants
+import { createListCollection, HStack, VStack, Heading, Button as ChakraButton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
@@ -144,7 +145,7 @@ export const TaskTrySelect = ({ onSelectTryNumber, selectedTryNumber, taskInstan
         <HStack>
           {sortedTries.map((instance) => (
             <TaskInstanceTooltip key={instance.try_number} taskInstance={instance}>
-              <Button
+              <ChakraButton
                 data-testid={`log-attempt-select-button-${instance.try_number}`}
                 key={instance.try_number}
                 onClick={() => {
@@ -156,7 +157,7 @@ export const TaskTrySelect = ({ onSelectTryNumber, selectedTryNumber, taskInstan
               >
                 {instance.try_number}
                 <StateBadge state={instance.state} />
-              </Button>
+              </ChakraButton>
             </TaskInstanceTooltip>
           ))}
         </HStack>

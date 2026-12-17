@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { ButtonProps } from "@chakra-ui/react";
+import type { IconButtonProps } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { AiOutlineFileSync } from "react-icons/ai";
 
@@ -27,7 +27,7 @@ import { useDagParsing } from "src/queries/useDagParsing.ts";
 type Props = {
   readonly dagId: string;
   readonly fileToken: string;
-} & ButtonProps;
+} & IconButtonProps;
 
 export const ParseDagButton = ({ dagId, fileToken, ...rest }: Props) => {
   const { t: translate } = useTranslation("components");

@@ -16,9 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, Grid, HStack, Text, VStack, Box } from "@chakra-ui/react";
+import { Grid, HStack, Text, VStack, Box } from "@chakra-ui/react";
 import dayjs, { type Dayjs } from "dayjs";
 import { MdChevronLeft, MdChevronRight } from "react-icons/md";
+
+import { Button } from "flo";
 
 import { useCalendarSelect } from "src/hooks/useCalendarSelect";
 

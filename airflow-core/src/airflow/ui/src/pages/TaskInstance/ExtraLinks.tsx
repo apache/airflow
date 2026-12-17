@@ -16,7 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Button, Heading, HStack } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: surface in the brand palette
+import { Box, Heading, HStack, Button as ChakraButton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
@@ -71,11 +72,11 @@ export const ExtraLinks = ({ refetchInterval }: ExtraLinksProps) => {
           const target = getLinkTarget(safeUrl);
 
           return (
-            <Button asChild key={key} variant="surface">
+            <ChakraButton asChild key={key} variant="surface">
               <a href={safeUrl} rel="noopener noreferrer" target={target}>
                 {key}
               </a>
-            </Button>
+            </ChakraButton>
           );
         })}
       </HStack>

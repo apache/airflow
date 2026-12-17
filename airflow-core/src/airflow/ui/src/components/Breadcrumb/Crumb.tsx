@@ -18,8 +18,10 @@
  */
 import { type ReactNode, forwardRef } from "react";
 
-import { Box, type BoxProps, Button, type ButtonProps, HStack, type StackProps } from "@chakra-ui/react";
+import { Box, type BoxProps, HStack, type StackProps } from "@chakra-ui/react";
 import { Link } from "react-router-dom";
+
+import { Button, type ButtonProps } from "flo";
 
 import type { TaskInstanceState } from "openapi/requests/types.gen";
 

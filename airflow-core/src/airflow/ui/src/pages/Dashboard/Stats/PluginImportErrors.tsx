@@ -16,9 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Button, useDisclosure, Skeleton } from "@chakra-ui/react";
+import { Box, useDisclosure, Skeleton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuPlug } from "react-icons/lu";
+
+import { Button } from "flo";
 
 import { usePluginServiceImportErrors } from "openapi/queries";
 

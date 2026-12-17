@@ -16,7 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, useDisclosure } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: outline in the danger palette
+import { useDisclosure, Button as ChakraButton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
 
@@ -52,9 +53,9 @@ export const ClearAllAssetStateStoreButton = ({ assetId }: ClearAllAssetStateSto
 
   return (
     <>
-      <Button colorPalette="danger" onClick={onOpen} variant="outline">
+      <ChakraButton colorPalette="danger" onClick={onOpen} variant="outline">
         <FiTrash2 /> {translate("assetStateStore.clearAll.title")}
-      </Button>
+      </ChakraButton>
 
       <DeleteDialog
         deleteButtonText={translate("assetStateStore.clearAll.title")}

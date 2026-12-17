@@ -22,16 +22,8 @@ import type { ThemingConfig } from "@chakra-ui/react";
 // How Chakra's components look in Airflow. Each recipe merges over Chakra's own, so it names only what
 // Airflow changes. A component Flo wraps keeps its recipe in its own folder.
 
-export const recipes: NonNullable<ThemingConfig["recipes"]> = {
-  // IconButton in Chakra v3 uses the button recipe (it is a Button with px/py:0).
-  // Overriding defaultVariants here sets the default size for both Button and IconButton.
-  button: {
-    base: {
-      colorPalette: "brand",
-    },
-    defaultVariants: { size: "sm" } as Record<string, string>,
-  },
-};
+// Button's recipe is in libs/flo/button, since Flo wraps it.
+export const recipes: NonNullable<ThemingConfig["recipes"]> = {};
 
 export const slotRecipes: NonNullable<ThemingConfig["slotRecipes"]> = {
   // Nearly all dialogs in the app use size="xl"; make it the default.

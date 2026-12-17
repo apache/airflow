@@ -18,10 +18,12 @@
  */
 import { useState } from "react";
 
-import { Skeleton, Button, HStack, Heading, Text, Link, useDisclosure } from "@chakra-ui/react";
+import { Skeleton, HStack, Heading, Text, Link, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiAlertCircle } from "react-icons/fi";
 import { MdOutlineOpenInFull } from "react-icons/md";
+
+import { Button } from "flo";
 
 import { useXcomServiceGetXcomEntry } from "openapi/queries";
 import type { XComResponseNative } from "openapi/requests/types.gen";
@@ -97,7 +99,7 @@ const XComError = ({ error }: { readonly error: unknown }) => {
         onClick={() => setErrorOpen(true)}
         px={0}
         size="xs"
-        variant="plain"
+        variant="link"
       >
         <FiAlertCircle aria-hidden="true" />
         {status ?? errorTitle}

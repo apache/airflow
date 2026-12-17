@@ -16,7 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Badge, Button, HStack, Text } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: subtle in the gray palette
+import { Badge, HStack, Text, Button as ChakraButton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
 import { Tooltip } from "src/system-components";
@@ -128,7 +129,7 @@ export const JsonPreviewBadges = ({ entries, maxWidth = MAX_WIDTH, onExpand }: P
         </Tooltip>
       ))}
       {canExpand ? (
-        <Button
+        <ChakraButton
           // A filled chip so the control reads as a control on any row, header, or stripe behind
           // it, and badge-height so it sits inline with them rather than growing the row.
           colorPalette="gray"
@@ -143,7 +144,7 @@ export const JsonPreviewBadges = ({ entries, maxWidth = MAX_WIDTH, onExpand }: P
           {hiddenCount > 0
             ? translate("limitedList", { count: hiddenCount })
             : translate("common:expand.expand")}
-        </Button>
+        </ChakraButton>
       ) : undefined}
     </HStack>
   );

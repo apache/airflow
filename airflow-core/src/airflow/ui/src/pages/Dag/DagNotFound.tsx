@@ -16,9 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Button, Container, Heading, HStack, Text, VStack } from "@chakra-ui/react";
+import { Box, Container, Heading, HStack, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
+
+import { Button } from "flo";
 
 import { Logo } from "src/components/Logo";
 
@@ -56,7 +58,7 @@ export const DagNotFound = ({ dagId }: DagNotFoundProps) => {
                 void Promise.resolve(navigate("/dags"));
               }}
               size="lg"
-              variant="outline"
+              variant="secondary"
             >
               {translate("notFound.backToDags")}
             </Button>

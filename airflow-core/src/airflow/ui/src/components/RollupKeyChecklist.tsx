@@ -16,9 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, HStack, Text, VStack } from "@chakra-ui/react";
+import { HStack, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiCheck, FiMinus } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { Popover } from "src/system-components";
 

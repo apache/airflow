@@ -18,9 +18,11 @@
  */
 import { useEffect, useState } from "react";
 
-import { Box, Button, Input, Text, VStack } from "@chakra-ui/react";
+import { Box, Input, Text, VStack } from "@chakra-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+
+import { Button } from "flo";
 
 import {
   useXcomServiceCreateXcomEntry,

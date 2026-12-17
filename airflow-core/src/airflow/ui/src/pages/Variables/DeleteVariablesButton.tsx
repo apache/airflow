@@ -16,9 +16,12 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, Code, Text, useDisclosure } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: outline in the danger palette
+import { Code, Text, useDisclosure, Button as ChakraButton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { Modal } from "src/system-components";
 
@@ -38,7 +41,7 @@ const DeleteVariablesButton = ({ clearSelections, deleteKeys: variableKeys }: Pr
 
   return (
     <>
-      <Button
+      <ChakraButton
         colorPalette="danger"
         onClick={() => {
           onOpen();
@@ -47,12 +50,11 @@ const DeleteVariablesButton = ({ clearSelections, deleteKeys: variableKeys }: Pr
       >
         <FiTrash2 />
         {translate("deleteActions.button")}
-      </Button>
+      </ChakraButton>
 
       <Modal
         footerActions={
           <Button
-            colorPalette="danger"
             loading={isPending}
             onClick={() => {
               mutate({
@@ -67,6 +69,7 @@ const DeleteVariablesButton = ({ clearSelections, deleteKeys: variableKeys }: Pr
                 },
               });
             }}
+            variant="destructive"
           >
             <FiTrash2 /> <Text fontWeight="bold">{translate("deleteActions.modal.confirmButton")}</Text>
           </Button>

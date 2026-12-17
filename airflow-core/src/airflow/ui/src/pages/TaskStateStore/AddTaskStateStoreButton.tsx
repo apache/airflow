@@ -16,9 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, useDisclosure } from "@chakra-ui/react";
+import { useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiPlus } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { TaskStateStoreModal } from "./TaskStateStoreModal";
 

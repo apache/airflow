@@ -67,7 +67,8 @@ comments turn it off.
 
 ## Changing the theme
 
-Recipes live in `theme/recipes.ts`, and the color tokens beside them. A change there that alters a look
+Recipes live in `theme/recipes.ts`, except that a component Flo wraps keeps its recipe in its own folder, such
+as `button/`. The color tokens sit beside them. A change there that alters a look
 changes every place that uses it, so the PR attaches before and after screenshots of those places. Plugins render with the
 host's theme, so a change restyles them too.
 
@@ -101,8 +102,8 @@ How Chakra merges a theme change:
   directly, with an override comment on the line above that says why:
 
   ```ts
-  // oxlint-disable-next-line airflow/flo-boundary -- <why Flo's values don't fit this use>
-  import { SomeComponent } from "@chakra-ui/react";
+  // oxlint-disable-next-line airflow/flo-boundary -- shows the selected option by switching variant
+  import { Button } from "@chakra-ui/react";
   ```
 
   If the same need comes up in many places, it belongs in Flo's guidance instead.
@@ -117,6 +118,29 @@ How Chakra merges a theme change:
 
 Each opinionated component gets a section here when it moves in: the values it takes and which to use for
 which job.
+
+### Button
+
+`variant` takes five values, one for each job a button does. Each draws in brand, or danger for `destructive`,
+so Button takes no `colorPalette`.
+
+| Variant | Job | Look |
+| --- | --- | --- |
+| `primary` (default) | The main action of a view | Chakra's `solid`, brand |
+| `secondary` | Any other action | Chakra's `outline`, brand |
+| `ghost` | A quiet action in dense content: a row, card, list or popover | Chakra's `ghost`, brand |
+| `link` | An action that reads as text | Chakra's `plain`, brand |
+| `destructive` | The confirm of a delete | Chakra's `solid`, danger |
+
+Import Chakra's Button instead, with an override comment, when a button:
+
+- shows a selected or current state by switching variant, until Flo draws a selected look
+- needs a look outside the five, such as an outline in the danger palette
+- shares its variant with an IconButton
+
+Chakra's IconButton and CloseButton draw with this recipe too, and until they move into Flo their types take
+Chakra's six variants. IconButton defaults to `primary`, which draws the same as Chakra's `solid` in brand;
+CloseButton sets `ghost` itself.
 
 ## Review checklist
 

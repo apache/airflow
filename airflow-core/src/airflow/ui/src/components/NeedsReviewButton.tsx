@@ -16,10 +16,12 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Button, useDisclosure } from "@chakra-ui/react";
+import { Box, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuUserRoundPen } from "react-icons/lu";
 import { Link } from "react-router-dom";
+
+import { Button } from "flo";
 
 import { useTaskInstanceServiceGetHitlDetails } from "openapi/queries";
 
@@ -209,7 +211,7 @@ export const NeedsReviewButtonWithModal = ({
           total: completedHitlData?.total_entries,
         }}
         headerAction={
-          <Button asChild size="sm" variant="outline">
+          <Button asChild size="sm" variant="secondary">
             <Link onClick={onCloseHITLReview} to="/required_actions?response_received=false">
               {translate("review.viewAll")}
             </Link>

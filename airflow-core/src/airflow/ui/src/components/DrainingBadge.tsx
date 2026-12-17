@@ -17,9 +17,11 @@
  * under the License.
  */
 import type { BadgeProps } from "@chakra-ui/react";
-import { Button, HStack, Stack, Text } from "@chakra-ui/react";
+import { HStack, Stack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { MdHourglassTop } from "react-icons/md";
+
+import { Button } from "flo";
 
 import { Popover } from "src/system-components";
 
@@ -63,7 +65,7 @@ export const DrainingBadge = ({ dagId, ...props }: Props) => {
                 loading={isPending}
                 onClick={() => mutate({ dagId, requestBody: { scheduling_state: "active" } })}
                 size="xs"
-                variant="outline"
+                variant="secondary"
               >
                 {translate("schedulingActions.cancelDrain")}
               </Button>
@@ -72,7 +74,7 @@ export const DrainingBadge = ({ dagId, ...props }: Props) => {
                 loading={isPending}
                 onClick={() => mutate({ dagId, requestBody: { scheduling_state: "paused" } })}
                 size="xs"
-                variant="outline"
+                variant="secondary"
               >
                 {translate("schedulingActions.pauseNow")}
               </Button>

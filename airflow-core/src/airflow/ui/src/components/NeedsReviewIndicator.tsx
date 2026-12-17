@@ -16,9 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuUserRoundPen } from "react-icons/lu";
+
+import { Button } from "flo";
 
 import { RouterLink, Tooltip } from "src/system-components";
 
@@ -58,11 +59,11 @@ export const NeedsReviewIndicator = ({ count, onClick, to }: Props) => {
   return (
     <Tooltip content={label}>
       {to === undefined ? (
-        <Button aria-label={label} data-testid="needs-review-badge" onClick={onClick} variant="plain">
+        <Button aria-label={label} data-testid="needs-review-badge" onClick={onClick} variant="link">
           {badge}
         </Button>
       ) : (
-        <Button aria-label={label} asChild data-testid="needs-review-badge" variant="plain">
+        <Button aria-label={label} asChild data-testid="needs-review-badge" variant="link">
           <RouterLink to={to}>{badge}</RouterLink>
         </Button>
       )}

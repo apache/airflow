@@ -19,9 +19,11 @@
 import type { ChangeEvent } from "react";
 import { useRef, useState } from "react";
 
-import { Box, Button, Flex, HStack, Text, Textarea, VStack } from "@chakra-ui/react";
+import { Box, Flex, HStack, Text, Textarea, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiEdit, FiEye } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { Dialog, MARKDOWN_DIALOG_STORAGE_KEY, ResizableWrapper } from "src/system-components";
 
@@ -142,7 +144,7 @@ const MarkdownModal = ({
                     <Button
                       data-testid="preview-toggle"
                       onClick={() => setShowPreview((prev) => !prev)}
-                      variant="outline"
+                      variant="secondary"
                     >
                       {showPreview ? <FiEdit /> : <FiEye />}
                       {showPreview ? translate("note.write") : translate("note.preview")}
@@ -165,7 +167,7 @@ const MarkdownModal = ({
                       setShowPreview(false);
                       setIsEditing(true);
                     }}
-                    variant="outline"
+                    variant="secondary"
                   >
                     <FiEdit /> {translate("edit")}
                   </Button>

@@ -16,8 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { ButtonGroup } from "@chakra-ui/react";
 import { MdCompress, MdExpand } from "react-icons/md";
+
+import { ButtonGroup } from "flo";
 
 import { IconButton } from "src/system-components";
 
@@ -41,7 +42,7 @@ export const ExpandCollapseButtons = ({
   onExpand,
   ...rest
 }: Props) => (
-  <ButtonGroup attached variant="outline" zIndex={2} {...rest}>
+  <ButtonGroup attached variant="secondary" zIndex={2} {...rest}>
     <IconButton
       data-testid="expand-all-button"
       disabled={isExpandDisabled}

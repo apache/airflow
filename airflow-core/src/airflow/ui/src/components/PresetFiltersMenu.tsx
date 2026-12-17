@@ -18,7 +18,8 @@
  */
 import { useEffect, useState } from "react";
 
-import { Box, Button, HStack, Input, Text, VStack } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: outline in the gray palette
+import { Box, HStack, Input, Text, VStack, Button as ChakraButton } from "@chakra-ui/react";
 import type { SortingState } from "@tanstack/react-table";
 import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
@@ -26,6 +27,8 @@ import { LuBookmark, LuInfo } from "react-icons/lu";
 import { MdOutlinePushPin, MdPushPin } from "react-icons/md";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
+
+import { Button } from "flo";
 
 import { IconButton, Popover, Tooltip } from "src/system-components";
 
@@ -161,7 +164,7 @@ export const PresetFiltersMenu = () => {
         unmountOnExit
       >
         <Popover.Trigger asChild>
-          <Button
+          <ChakraButton
             borderRadius="full"
             colorPalette="gray"
             data-testid="preset-filters-button"
@@ -169,7 +172,7 @@ export const PresetFiltersMenu = () => {
           >
             <LuBookmark />
             {translate("presetFilters.title")}
-          </Button>
+          </ChakraButton>
         </Popover.Trigger>
         <Popover.Content width="xs">
           <Popover.Arrow />

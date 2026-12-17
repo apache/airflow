@@ -18,10 +18,12 @@
  */
 import type { Dispatch, SetStateAction } from "react";
 
-import { Box, Button, ButtonGroup, Flex, Popover, Portal } from "@chakra-ui/react";
+import { Box, Flex, Popover, Portal } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { MdSettings } from "react-icons/md";
 import { useParams } from "react-router-dom";
+
+import { Button, ButtonGroup } from "flo";
 
 import { IconButton, Tooltip } from "src/system-components";
 
@@ -39,7 +41,7 @@ export const AssetPanelButtons = ({ dependencyType, setDependencyType }: Props) 
   return (
     <Box left={0} p={2} position="absolute" right={0} top={0} zIndex={1}>
       <Flex justifyContent="space-between">
-        <ButtonGroup attached size="sm" variant="outline">
+        <ButtonGroup attached size="sm" variant="secondary">
           <Button
             bg={dependencyType === "scheduling" ? "brand.500" : "bg.subtle"}
             color={dependencyType === "scheduling" ? "white" : "fg.default"}

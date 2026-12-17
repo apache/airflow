@@ -18,7 +18,7 @@
  */
 import { forwardRef, useState } from "react";
 
-import type { ButtonProps } from "@chakra-ui/react";
+import type { IconButtonProps } from "@chakra-ui/react";
 import { LuCheck, LuClipboard } from "react-icons/lu";
 
 import { IconButton } from ".";
@@ -26,7 +26,7 @@ import { IconButton } from ".";
 type LazyClipboardProps = {
   readonly getValue: () => string;
   readonly label?: string;
-} & ButtonProps;
+} & IconButtonProps;
 
 /** Clipboard button that lazily computes the value only when clicked */
 export const LazyClipboard = forwardRef<HTMLButtonElement, LazyClipboardProps>(

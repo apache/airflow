@@ -18,8 +18,9 @@
  */
 import { useEffect, useState } from "react";
 
-import { Button } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
+
+import { Button } from "flo";
 
 import type { DagRunMutableStates, DAGRunResponse } from "openapi/requests/types.gen";
 

@@ -16,8 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, useDisclosure } from "@chakra-ui/react";
+import { useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
+
+import { Button } from "flo";
 
 import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
@@ -56,7 +58,7 @@ const BulkUnpauseDagsButton = ({ deselectKeys, selectedDags }: Props) => {
         disabled={selectedDags.every((dag) => !dag.is_paused && dag.scheduling_state !== "draining")}
         loading={isPending}
         onClick={handleOpen}
-        variant="outline"
+        variant="secondary"
       >
         {translate("common:unpause")}
       </Button>

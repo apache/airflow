@@ -18,8 +18,10 @@
  */
 import { type ReactNode, Fragment } from "react";
 
-import { Box, Button, Text, HStack, Stack } from "@chakra-ui/react";
+import { Box, Text, HStack, Stack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
+
+import { Button } from "flo";
 
 import { Popover } from "src/system-components";
 

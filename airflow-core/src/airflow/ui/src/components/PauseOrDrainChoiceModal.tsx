@@ -18,8 +18,9 @@
  */
 import type { ReactNode } from "react";
 
-import { Button } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
+
+import { Button } from "flo";
 
 import { Modal } from "src/system-components";
 
@@ -50,7 +51,7 @@ export const PauseOrDrainChoiceModal = ({
           <Button data-testid="drain-dag" onClick={onChooseDrain}>
             {translate("dags:schedulingActions.drain")}
           </Button>
-          <Button data-testid="pause-dag-now" onClick={onChoosePause} variant="outline">
+          <Button data-testid="pause-dag-now" onClick={onChoosePause} variant="secondary">
             {translate("dags:schedulingActions.pauseNow")}
           </Button>
         </>

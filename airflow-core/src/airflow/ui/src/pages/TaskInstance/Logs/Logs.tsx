@@ -18,11 +18,13 @@
  */
 import { useState } from "react";
 
-import { Box, Button, Heading } from "@chakra-ui/react";
+import { Box, Heading } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useDebouncedCallback } from "use-debounce";
 import { useLocalStorage } from "usehooks-ts";
+
+import { Button } from "flo";
 
 import { Alert, Modal } from "src/system-components";
 
@@ -310,7 +312,7 @@ export const Logs = () => {
           {isRetry ? translate("logs.tryNotStarted") : undefined}
           {taskInstance.try_number > 1 ? (
             <Box mt={3}>
-              <Button onClick={() => onSelectTryNumber(taskInstance.try_number - 1)} variant="outline">
+              <Button onClick={() => onSelectTryNumber(taskInstance.try_number - 1)} variant="secondary">
                 {translate(isRetry ? "logs.viewFailedTry" : "logs.viewPreviousTry", {
                   tryNumber: taskInstance.try_number - 1,
                 })}
