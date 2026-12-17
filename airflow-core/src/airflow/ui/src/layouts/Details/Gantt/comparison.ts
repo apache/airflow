@@ -33,8 +33,15 @@ export const canCompare = (run: GridRunsResponse, selectedId: string) =>
   run.end_date !== null &&
   (run.state === "success" || run.state === "failed");
 
+export const hasFailure = (task: LightGridTaskInstanceSummary) =>
+  task.state === "failed" ||
+  task.state === "upstream_failed" ||
+  Boolean(task.child_states?.failed) ||
+  Boolean(task.child_states?.upstream_failed);
+
 export type ComparisonSpan = {
   duration: number;
+  failure?: "both" | "reference" | "selected" | undefined;
   selectedDuration: number;
   x: [number, number];
 };
@@ -82,7 +89,11 @@ export const comparisonSpans = ({
     const left = runOffset === undefined ? selectedStart : start + runOffset;
 
     if (duration > 0 && selectedDuration > 0 && Number.isFinite(left)) {
-      spans.set(node.id, { duration, selectedDuration, x: [left, left + duration] });
+      const failed = hasFailure(task);
+      const referenceFailed = hasFailure(other);
+      const failure = referenceFailed ? (failed ? "both" : "reference") : failed ? "selected" : undefined;
+
+      spans.set(node.id, { duration, failure, selectedDuration, x: [left, left + duration] });
     }
   }
 

@@ -45,7 +45,7 @@ import { isStatePending, useAutoRefresh } from "src/utils";
 
 import { CompareRuns } from "./CompareRuns";
 import { GanttTimeline } from "./GanttTimeline";
-import { canCompare, comparisonSpans, type RunComparison } from "./comparison";
+import { canCompare, comparisonSpans, hasFailure, type RunComparison } from "./comparison";
 import {
   buildGanttRowSegments,
   computeGanttTimeRangeMs,
@@ -241,6 +241,9 @@ export const Gantt = ({
               aligned={aligned}
               comparison={{ ...comparison, runId: reference?.run_id }}
               empty={spans?.size === 0}
+              failed={
+                reference?.state === "failed" || Boolean(referenceSummaries?.task_instances.some(hasFailure))
+              }
               onAlign={setAligned}
               runs={candidates}
             />

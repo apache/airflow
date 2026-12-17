@@ -213,7 +213,9 @@ apart indicate that the task started later but took the same time to finish.
 
 The comparison uses the interval from the first start to the last finish reported by Grid.
 Hover over the thin bar to see both durations and the difference (selected minus comparison).
-It skips incomplete intervals, mapped tasks and loop iterations. Clear the run picker to
+A dashed red bar indicates a failure in either run, including inside a task group.
+Hover over it to identify the affected run. The duration difference is hidden for these rows.
+The comparison skips incomplete intervals, mapped tasks and loop iterations. Clear the run picker to
 return to a single run.
 
 .. _ui-graph-view:

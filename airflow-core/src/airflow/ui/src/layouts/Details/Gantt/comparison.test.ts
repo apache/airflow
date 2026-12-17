@@ -59,6 +59,27 @@ describe("Gantt comparison", () => {
     expect([...spans.keys()]).toEqual(["load"]);
     expect(spans.get("load")).toMatchObject({ duration: 9000, selectedDuration: 5000 });
   });
+  it.each(["selected", "reference", "both"])("flags failures in %s", (side) => {
+    const rows = {
+      nodes: [node],
+      reference: [side === "selected" ? reference : { ...reference, state: "failed" as const }],
+      selected: [side === "reference" ? selected : { ...selected, state: "failed" as const }],
+    };
+
+    expect(comparisonSpans({ ...rows, runOffset: undefined }).get("load")?.failure).toBe(side);
+  });
+
+  it("flags a failed child even when its group succeeded", () => {
+    const spans = comparisonSpans({
+      nodes: [{ ...node, isGroup: true }],
+      reference: [{ ...reference, child_states: { failed: 1, success: 1 } }],
+      runOffset: undefined,
+      selected: [{ ...selected, child_states: { success: 2 } }],
+    });
+
+    expect(spans.get("load")?.failure).toBe("reference");
+  });
+
   it.each([
     { task_id: "missing" },
     { max_end_date: null },

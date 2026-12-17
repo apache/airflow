@@ -332,13 +332,15 @@ export const GanttTimeline = ({
             const span = comparisonSpans?.get(taskId);
             const delta = span ? span.selectedDuration - span.duration : 0;
             const sign = delta > 0 ? "+" : delta < 0 ? "−" : "";
-            const comparisonLabel = span
-              ? translate("gantt.durations", {
-                  difference: `${sign}${renderDuration(Math.abs(delta) / 1000)}`,
-                  reference: renderDuration(span.duration / 1000),
-                  selected: renderDuration(span.selectedDuration / 1000),
-                })
-              : undefined;
+            const comparisonLabel = span?.failure
+              ? translate(`gantt.failure.${span.failure}`)
+              : span
+                ? translate("gantt.durations", {
+                    difference: `${sign}${renderDuration(Math.abs(delta) / 1000)}`,
+                    reference: renderDuration(span.duration / 1000),
+                    selected: renderDuration(span.selectedDuration / 1000),
+                  })
+                : undefined;
             const gridSummary = summaryByTaskId.get(taskId);
 
             return (
@@ -369,8 +371,11 @@ export const GanttTimeline = ({
                 >
                   {span ? (
                     <Box
-                      bg="brand.fg"
+                      bg={span.failure ? undefined : "brand.fg"}
+                      borderBottomWidth={span.failure ? "3px" : undefined}
+                      borderColor="fg.error"
                       borderRadius="sm"
+                      borderStyle="dashed"
                       bottom="1px"
                       h="4px"
                       left={`${((span.x[0] - minMs) / spanMs) * 100}%`}

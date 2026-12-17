@@ -33,11 +33,12 @@ type Props = {
   readonly aligned: boolean;
   readonly comparison: RunComparison;
   readonly empty: boolean;
+  readonly failed: boolean;
   readonly onAlign: (checked: boolean) => void;
   readonly runs: Array<GridRunsResponse>;
 };
 
-export const CompareRuns = ({ aligned, comparison, empty, onAlign, runs }: Props) => {
+export const CompareRuns = ({ aligned, comparison, empty, failed, onAlign, runs }: Props) => {
   const { t: translate } = useTranslation("dag");
   const { selectedTimezone } = useTimezone();
   const { renderDuration } = useDurationFormat();
@@ -89,6 +90,11 @@ export const CompareRuns = ({ aligned, comparison, empty, onAlign, runs }: Props
         <Checkbox checked={aligned} onCheckedChange={({ checked }) => onAlign(checked === true)} size="sm">
           {translate("gantt.align")}
         </Checkbox>
+      ) : undefined}
+      {failed ? (
+        <Box as="output" color="fg.error" fontSize="xs" fontWeight="medium">
+          {translate("gantt.failureWarning")}
+        </Box>
       ) : undefined}
     </Flex>
   );
