@@ -7825,8 +7825,8 @@ async def test_trigger_cleanup_sdk_call_fails_fast_during_shutdown(
         decoder,
         create=True,
     )
-    mocker.patch.object(runner, "init_comms", return_value=None)
-    mocker.patch.object(runner, "block_watchdog", return_value=None)
+    mocker.patch.object(runner, "init_comms", autospec=True, return_value=None)
+    mocker.patch.object(runner, "block_watchdog", autospec=True, return_value=None)
     mocker.patch.object(runner, "triggers", {1: {"name": "cleanup-trigger"}})
 
     send_spy = mocker.spy(TriggerCommsDecoder, "asend")
@@ -7889,8 +7889,8 @@ async def test_reader_cancelled_before_start_still_raises_on_asend(mocker):
         runner.comms_decoder = decoder
         await decoder.start_reader()
 
-    mocker.patch.object(runner, "init_comms", side_effect=init_comms)
-    mocker.patch.object(runner, "block_watchdog", return_value=None)
+    mocker.patch.object(runner, "init_comms", autospec=True, side_effect=init_comms)
+    mocker.patch.object(runner, "block_watchdog", autospec=True, return_value=None)
 
     # Shutdown was requested before the reader task could start.
     runner.stop = True
