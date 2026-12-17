@@ -130,10 +130,10 @@ class OzoneConnSnapshot:
         ("hdfs_ssl_truststore_type", "HDFS_SSL_TRUSTSTORE_TYPE", False),
     )
     OZONE_KERBEROS_ENV_MAPPING = (
-        ("kerberos_principal", "KERBEROS_PRINCIPAL", False),
-        ("kerberos_keytab", "KERBEROS_KEYTAB", True),
-        ("krb5_conf", "KRB5_CONFIG", False),
-        ("ozone_conf_dir", "OZONE_CONF_DIR", False),
+        ("kerberos_principal", "KERBEROS_PRINCIPAL"),
+        ("kerberos_keytab", "KERBEROS_KEYTAB"),
+        ("krb5_conf", "KRB5_CONFIG"),
+        ("ozone_conf_dir", "OZONE_CONF_DIR"),
     )
     host: str
     port: int

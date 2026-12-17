@@ -25,7 +25,6 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from airflow.configuration import ensure_secrets_loaded
 from airflow.providers.apache.ozone.utils.cli_runner import KerberosCliRunner
 from airflow.providers.apache.ozone.utils.connection_schema import (
     OzoneConnSnapshot,
@@ -45,51 +44,12 @@ def _normalize_and_validate_scope(scope: str) -> str:
     return normalized
 
 
-class SecretResolver:
-    """Resolve `secret://` references via Airflow Secrets Backend."""
-
-    @classmethod
-    def get_secret_value(
-        cls, value: str | None, conn_id: str | None = None, *, mask: bool = True
-    ) -> str | None:
-        """
-        Resolve secret from Airflow Secrets Backend or return value as-is.
-
-        If ``value`` starts with ``secret://``, each configured backend is queried
-        via ``get_config(value)`` and the first non-None value is returned.
-        """
-        if not value:
-            return value
-
-        if not value.startswith("secret://"):
-            if mask:
-                mask_secret(value)
-            return value
-
-        for backend in ensure_secrets_loaded():
-            try:
-                secret_value = backend.get_config(value)
-            except (AttributeError, TypeError) as err:
-                log.error("Secrets Backend returned invalid response")
-                raise ValueError("Failed to retrieve secret") from err
-
-            if secret_value is not None:
-                resolved_value = str(secret_value)
-                if conn_id:
-                    log.debug("Resolved secret from Secrets Backend for connection %s", conn_id)
-                if mask:
-                    mask_secret(resolved_value)
-                return resolved_value
-        raise ValueError(f"Secret not found: {value}")
-
-
 @dataclass(frozen=True)
 class SSLConfig:
     """Structured SSL/TLS configuration split by subsystem."""
 
     ozone: dict[str, str] = field(default_factory=dict)
     hdfs: dict[str, str] = field(default_factory=dict)
-    conn_id: str | None = None
 
     def as_env(self) -> dict[str, str]:
         """Merge all subsystem env vars into a single mapping."""
@@ -99,19 +59,16 @@ class SSLConfig:
         return merged
 
     @classmethod
-    def from_snapshot(
-        cls, snapshot: OzoneConnSnapshot, *, conn_id: str | None = None, scope: str
-    ) -> SSLConfig:
+    def from_snapshot(cls, snapshot: OzoneConnSnapshot, *, scope: str) -> SSLConfig:
         """Build SSL configuration from typed snapshot by explicit scope."""
         normalized_scope = _normalize_and_validate_scope(scope)
         return cls(
-            ozone=cls._build_ozone_env(snapshot, conn_id) if normalized_scope in {"ozone", "all"} else {},
-            hdfs=cls._build_hdfs_env(snapshot, conn_id) if normalized_scope in {"hdfs", "all"} else {},
-            conn_id=conn_id,
+            ozone=cls._build_ozone_env(snapshot) if normalized_scope in {"ozone", "all"} else {},
+            hdfs=cls._build_hdfs_env(snapshot) if normalized_scope in {"hdfs", "all"} else {},
         )
 
     @classmethod
-    def _build_ozone_env(cls, snapshot: OzoneConnSnapshot, conn_id: str | None) -> dict[str, str]:
+    def _build_ozone_env(cls, snapshot: OzoneConnSnapshot) -> dict[str, str]:
         """Build SSL env vars for Ozone Native CLI (ozone-site.xml mapping)."""
         env: dict[str, str] = {}
         if snapshot.ozone_security_enabled:
@@ -121,12 +78,12 @@ class SSLConfig:
                 if value is None:
                     continue
                 if is_secret:
-                    value = SecretResolver.get_secret_value(str(value), conn_id=conn_id)
+                    mask_secret(str(value))
                 env[env_key] = str(value)
         return env
 
     @classmethod
-    def _build_hdfs_env(cls, snapshot: OzoneConnSnapshot, conn_id: str | None) -> dict[str, str]:
+    def _build_hdfs_env(cls, snapshot: OzoneConnSnapshot) -> dict[str, str]:
         """Build SSL env vars for HDFS clients (core-site.xml / hdfs-site.xml mapping)."""
         env: dict[str, str] = {}
         if snapshot.hdfs_ssl_enabled:
@@ -136,7 +93,7 @@ class SSLConfig:
                 if value is None:
                     continue
                 if is_secret:
-                    value = SecretResolver.get_secret_value(str(value), conn_id=conn_id)
+                    mask_secret(str(value))
                 env[env_key] = str(value)
         return env
 
@@ -168,52 +125,42 @@ class KerberosConfig:
     @staticmethod
     def _hdfs_principal_keytab_from_snapshot(
         snapshot: OzoneConnSnapshot,
-        conn_id: str | None,
     ) -> None | tuple[str, str]:
-        """Return HDFS principal and resolved keytab from snapshot when configured."""
+        """Return HDFS principal and keytab from snapshot when configured."""
         principal_value = snapshot.hdfs_kerberos_principal
         keytab_value = snapshot.hdfs_kerberos_keytab
         if principal_value is None or keytab_value is None:
             return None
-        return (
-            str(principal_value),
-            str(SecretResolver.get_secret_value(str(keytab_value), conn_id=conn_id)),
-        )
+        return (str(principal_value), str(keytab_value))
 
     @staticmethod
     def _hdfs_principal_password_from_snapshot(
         snapshot: OzoneConnSnapshot,
-        conn_id: str | None,
     ) -> None | tuple[str, str]:
-        """Return HDFS principal and resolved password from snapshot when configured."""
+        """Return HDFS principal and password from snapshot when configured."""
         principal_value = snapshot.hdfs_kerberos_principal
         password_value = snapshot.hdfs_kerberos_password
         if principal_value is None or password_value is None:
             return None
-        return (
-            str(principal_value),
-            str(SecretResolver.get_secret_value(str(password_value), conn_id=conn_id)),
-        )
+        return (str(principal_value), str(password_value))
 
     @classmethod
-    def _get_core_env(cls, snapshot: OzoneConnSnapshot, conn_id: str | None) -> dict[str, str]:
+    def _get_core_env(cls, snapshot: OzoneConnSnapshot) -> dict[str, str]:
         """Kerberos env for Ozone/Hadoop core tools."""
         env_vars: dict[str, str] = {}
 
         if str(snapshot.hadoop_security_authentication or "").lower() == "kerberos":
             env_vars["HADOOP_SECURITY_AUTHENTICATION"] = "kerberos"
-            for field_name, env_key, is_secret in OzoneConnSnapshot.OZONE_KERBEROS_ENV_MAPPING:
+            for field_name, env_key in OzoneConnSnapshot.OZONE_KERBEROS_ENV_MAPPING:
                 value = getattr(snapshot, field_name)
                 if value is None:
                     continue
-                if is_secret:
-                    value = SecretResolver.get_secret_value(str(value), conn_id=conn_id)
                 env_vars[env_key] = str(value)
 
         return env_vars
 
     @classmethod
-    def _get_hdfs_env(cls, snapshot: OzoneConnSnapshot, conn_id: str | None) -> dict[str, str]:
+    def _get_hdfs_env(cls, snapshot: OzoneConnSnapshot) -> dict[str, str]:
         """Build HDFS Kerberos subprocess env without exporting passwords."""
         env_vars: dict[str, str] = {}
 
@@ -221,25 +168,17 @@ class KerberosConfig:
             if snapshot.hdfs_kerberos_principal:
                 env_vars["HDFS_KERBEROS_PRINCIPAL"] = str(snapshot.hdfs_kerberos_principal)
             if snapshot.hdfs_kerberos_keytab:
-                env_vars["HDFS_KERBEROS_KEYTAB"] = str(
-                    SecretResolver.get_secret_value(str(snapshot.hdfs_kerberos_keytab), conn_id=conn_id)
-                )
+                env_vars["HDFS_KERBEROS_KEYTAB"] = str(snapshot.hdfs_kerberos_keytab)
 
         return env_vars
 
     @classmethod
-    def get_env_vars(
-        cls,
-        snapshot: OzoneConnSnapshot,
-        *,
-        scope: str,
-        conn_id: str | None = None,
-    ) -> dict[str, str]:
+    def get_env_vars(cls, snapshot: OzoneConnSnapshot, *, scope: str) -> dict[str, str]:
         """Extract Kerberos environment variables from snapshot by explicit scope."""
         normalized_scope = _normalize_and_validate_scope(scope)
         config = cls(
-            core=cls._get_core_env(snapshot, conn_id) if normalized_scope in {"ozone", "all"} else {},
-            hdfs=cls._get_hdfs_env(snapshot, conn_id) if normalized_scope in {"hdfs", "all"} else {},
+            core=cls._get_core_env(snapshot) if normalized_scope in {"ozone", "all"} else {},
+            hdfs=cls._get_hdfs_env(snapshot) if normalized_scope in {"hdfs", "all"} else {},
         )
         return config.as_env()
 
@@ -354,15 +293,21 @@ class KerberosConfig:
         krb5_conf = snapshot.krb5_conf
         ticket_cache = cls.get_ticket_cache_name(conn_id, "ozone")
         if snapshot.kerberos_keytab:
-            keytab = SecretResolver.get_secret_value(str(snapshot.kerberos_keytab), conn_id=conn_id)
             return cls.kinit_with_keytab(
-                principal, str(keytab), krb5_conf, snapshot=snapshot, ticket_cache=ticket_cache
+                principal,
+                snapshot.kerberos_keytab,
+                krb5_conf,
+                snapshot=snapshot,
+                ticket_cache=ticket_cache,
             )
 
         if snapshot.kerberos_password:
-            password = SecretResolver.get_secret_value(str(snapshot.kerberos_password), conn_id=conn_id)
             return cls.kinit_with_password(
-                principal, str(password), krb5_conf, snapshot=snapshot, ticket_cache=ticket_cache
+                principal,
+                snapshot.kerberos_password,
+                krb5_conf,
+                snapshot=snapshot,
+                ticket_cache=ticket_cache,
             )
 
         return False
@@ -379,14 +324,14 @@ class KerberosConfig:
             return False
 
         ticket_cache = cls.get_ticket_cache_name(conn_id, "hdfs")
-        pair = cls._hdfs_principal_keytab_from_snapshot(snapshot, conn_id)
+        pair = cls._hdfs_principal_keytab_from_snapshot(snapshot)
         if pair:
             principal, keytab = pair
             return cls.kinit_with_keytab(
                 principal, keytab, snapshot.krb5_conf, snapshot=snapshot, ticket_cache=ticket_cache
             )
 
-        password_pair = cls._hdfs_principal_password_from_snapshot(snapshot, conn_id)
+        password_pair = cls._hdfs_principal_password_from_snapshot(snapshot)
         if password_pair:
             principal, password = password_pair
             return cls.kinit_with_password(
@@ -439,15 +384,10 @@ class KerberosConfig:
         return overrides
 
     @classmethod
-    def load_ozone_env(
-        cls,
-        *,
-        snapshot: OzoneConnSnapshot,
-        conn_id: str,
-    ) -> dict[str, str] | None:
-        """Build Kerberos env for Ozone CLI with unified logging and errors."""
+    def load_ozone_env(cls, *, snapshot: OzoneConnSnapshot) -> dict[str, str] | None:
+        """Build Kerberos env for Ozone CLI."""
         try:
-            kerberos_env_vars = cls.get_env_vars(snapshot, scope="ozone", conn_id=conn_id)
+            kerberos_env_vars = cls.get_env_vars(snapshot, scope="ozone")
             if kerberos_env_vars:
                 kerberos_env = cls.apply_env_vars(kerberos_env_vars)
                 log.debug("Kerberos configuration loaded from connection: %s", list(kerberos_env_vars.keys()))
@@ -459,21 +399,12 @@ class KerberosConfig:
         except AirflowException as err:
             log.debug("Could not load Kerberos configuration (connection may not exist): %s", str(err))
             return None
-        except ValueError as err:
-            raise OzoneProviderError(
-                f"Invalid Kerberos configuration in connection '{conn_id}': {err}"
-            ) from err
 
     @classmethod
-    def load_hdfs_env(
-        cls,
-        *,
-        snapshot: OzoneConnSnapshot,
-        conn_id: str,
-    ) -> dict[str, str] | None:
-        """Build HDFS Kerberos subprocess env with unified logging and errors."""
+    def load_hdfs_env(cls, *, snapshot: OzoneConnSnapshot) -> dict[str, str] | None:
+        """Build HDFS Kerberos subprocess env."""
         try:
-            kerberos_env_vars = cls.get_env_vars(snapshot, scope="hdfs", conn_id=conn_id)
+            kerberos_env_vars = cls.get_env_vars(snapshot, scope="hdfs")
             if kerberos_env_vars:
                 log.debug(
                     "HDFS Kerberos configuration loaded from connection: %s",
@@ -485,10 +416,6 @@ class KerberosConfig:
         except AirflowException as err:
             log.debug("Could not load HDFS Kerberos configuration (connection may not exist): %s", str(err))
             return None
-        except ValueError as err:
-            raise OzoneProviderError(
-                f"Invalid HDFS Kerberos configuration in connection '{conn_id}': {err}"
-            ) from err
 
     @classmethod
     def ensure_ticket(
@@ -528,15 +455,10 @@ class KerberosConfig:
                 )
             return False
 
-        try:
-            authenticated = cls.kinit_from_snapshot(
-                snapshot=snapshot,
-                conn_id=conn_id,
-            )
-        except ValueError as err:
-            raise OzoneProviderError(
-                f"Invalid Kerberos configuration in connection '{conn_id}': {err}"
-            ) from err
+        authenticated = cls.kinit_from_snapshot(
+            snapshot=snapshot,
+            conn_id=conn_id,
+        )
         if not authenticated:
             raise OzoneProviderError(
                 f"Kerberos authentication failed for connection '{conn_id}' using principal '{principal}'."

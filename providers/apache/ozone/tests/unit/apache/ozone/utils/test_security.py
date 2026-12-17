@@ -26,78 +26,8 @@ from airflow.exceptions import AirflowException
 from airflow.providers.apache.ozone.utils.connection_schema import OzoneConnSnapshot
 from airflow.providers.apache.ozone.utils.security import (
     KerberosConfig,
-    SecretResolver,
     SSLConfig,
 )
-
-
-class TestGetSecretValue:
-    """Tests for get_secret_value."""
-
-    @patch("airflow.providers.apache.ozone.utils.security.ensure_secrets_loaded")
-    def test_resolves_secret_uri_from_backend(self, mock_ensure_loaded):
-        mock_backend = MagicMock()
-        mock_backend.get_config.return_value = "resolved_secret"
-        mock_ensure_loaded.return_value = [mock_backend]
-
-        result = SecretResolver.get_secret_value("secret://vault/ozone/password", conn_id="ozone_default")
-
-        assert result == "resolved_secret"
-        mock_backend.get_config.assert_called_once_with("secret://vault/ozone/password")
-
-    @patch("airflow.providers.apache.ozone.utils.security.ensure_secrets_loaded")
-    def test_secret_not_found_raises(self, mock_ensure_loaded):
-        mock_backend = MagicMock()
-        mock_backend.get_config.return_value = None
-        mock_ensure_loaded.return_value = [mock_backend]
-
-        with pytest.raises(ValueError, match="Secret not found"):
-            SecretResolver.get_secret_value("secret://missing/uri")
-
-    @patch("airflow.providers.apache.ozone.utils.security.ensure_secrets_loaded")
-    def test_backend_error_does_not_log_secret_reference(self, mock_ensure_loaded, caplog):
-        mock_backend = MagicMock()
-        mock_backend.get_config.side_effect = TypeError("token=super-secret")
-        mock_ensure_loaded.return_value = [mock_backend]
-        secret_uri = "secret://vault/ozone/password"
-
-        with (
-            caplog.at_level("ERROR"),
-            pytest.raises(ValueError, match="^Failed to retrieve secret$") as exc_info,
-        ):
-            SecretResolver.get_secret_value(secret_uri, conn_id="ozone_default")
-
-        assert secret_uri not in str(exc_info.value)
-        assert "super-secret" not in str(exc_info.value)
-        messages = [record.getMessage() for record in caplog.records]
-        assert messages == ["Secrets Backend returned invalid response"]
-        assert all(secret_uri not in message and "super-secret" not in message for message in messages)
-
-    @patch("airflow.providers.apache.ozone.utils.security.ensure_secrets_loaded")
-    def test_resolved_secret_debug_log_contains_connection_id_only(self, mock_ensure_loaded, caplog):
-        mock_backend = MagicMock()
-        mock_backend.get_config.return_value = "resolved_secret"
-        mock_ensure_loaded.return_value = [mock_backend]
-        secret_uri = "secret://vault/ozone/password"
-
-        with caplog.at_level("DEBUG"):
-            result = SecretResolver.get_secret_value(secret_uri, conn_id="ozone_default")
-
-        assert result == "resolved_secret"
-        debug_messages = [record.getMessage() for record in caplog.records if record.levelname == "DEBUG"]
-        assert debug_messages == ["Resolved secret from Secrets Backend for connection ozone_default"]
-        assert all("secret://" not in message for message in debug_messages)
-
-    def test_get_secret_value_masks_plain_value_by_default(self, monkeypatch):
-        masked: dict[str, object] = {}
-
-        def _capture_masked(value: object) -> None:
-            masked["value"] = value
-
-        monkeypatch.setattr("airflow.providers.apache.ozone.utils.security.mask_secret", _capture_masked)
-        result = SecretResolver.get_secret_value("plain_secret")
-        assert result == "plain_secret"
-        assert masked["value"] == "plain_secret"
 
 
 class TestGetKerberosEnvVars:
@@ -177,6 +107,45 @@ class TestGetKerberosEnvVars:
         assert result["HDFS_KERBEROS_PRINCIPAL"] == "hdfs@REALM"
         assert "HDFS_KERBEROS_PASSWORD" not in result
 
+    @pytest.mark.parametrize(
+        ("scope", "snapshot_kwargs", "env_key", "path"),
+        [
+            (
+                "ozone",
+                {
+                    "hadoop_security_authentication": "kerberos",
+                    "kerberos_principal": "user@REALM",
+                    "kerberos_keytab": "/etc/keytab/user.keytab",
+                },
+                "KERBEROS_KEYTAB",
+                "/etc/keytab/user.keytab",
+            ),
+            (
+                "hdfs",
+                {
+                    "hdfs_kerberos_enabled": True,
+                    "hdfs_kerberos_principal": "hdfs@REALM",
+                    "hdfs_kerberos_keytab": "/etc/keytab/hdfs.keytab",
+                },
+                "HDFS_KERBEROS_KEYTAB",
+                "/etc/keytab/hdfs.keytab",
+            ),
+        ],
+    )
+    @patch("airflow.providers.apache.ozone.utils.security.mask_secret", autospec=True)
+    def test_keytab_path_is_not_masked(
+        self,
+        mock_mask_secret,
+        scope,
+        snapshot_kwargs,
+        env_key,
+        path,
+    ):
+        snapshot = OzoneConnSnapshot(host="om", port=9862, **snapshot_kwargs)
+        result = KerberosConfig.get_env_vars(snapshot, scope=scope)
+        assert result[env_key] == path
+        mock_mask_secret.assert_not_called()
+
 
 class TestApplySslEnvVars:
     """Tests for SSLConfig.apply_ssl_env_vars."""
@@ -214,6 +183,50 @@ class TestApplySslEnvVars:
         env = config.as_env()
         assert env["HDFS_SSL_ENABLED"] == "true"
         assert "OZONE_SECURITY_ENABLED" not in env
+
+    @pytest.mark.parametrize(
+        ("scope", "enabled", "field_name", "env_key"),
+        [
+            (
+                "ozone",
+                {"ozone_security_enabled": True},
+                "ozone_ssl_keystore_password",
+                "OZONE_SSL_KEYSTORE_PASSWORD",
+            ),
+            (
+                "ozone",
+                {"ozone_security_enabled": True},
+                "ozone_ssl_truststore_password",
+                "OZONE_SSL_TRUSTSTORE_PASSWORD",
+            ),
+            (
+                "hdfs",
+                {"hdfs_ssl_enabled": True},
+                "hdfs_ssl_keystore_password",
+                "HDFS_SSL_KEYSTORE_PASSWORD",
+            ),
+            (
+                "hdfs",
+                {"hdfs_ssl_enabled": True},
+                "hdfs_ssl_truststore_password",
+                "HDFS_SSL_TRUSTSTORE_PASSWORD",
+            ),
+        ],
+    )
+    @patch("airflow.providers.apache.ozone.utils.security.mask_secret", autospec=True)
+    def test_ssl_password_is_exported_as_is_and_masked(
+        self,
+        mock_mask_secret,
+        scope,
+        enabled,
+        field_name,
+        env_key,
+    ):
+        value = "secret://vault/ssl/password"
+        snapshot = OzoneConnSnapshot(host="om", port=9862, **enabled, **{field_name: value})
+        env = SSLConfig.from_snapshot(snapshot, scope=scope).as_env()
+        assert env[env_key] == value
+        mock_mask_secret.assert_called_once_with(value)
 
 
 class TestApplyKerberosEnvVars:

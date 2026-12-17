@@ -83,12 +83,12 @@ def test_from_connection_parses_security_contract_and_runtime_overrides() -> Non
                 "hadoop_security_authentication": "kerberos",
                 "kerberos_principal": "user@REALM",
                 "kerberos_keytab": "/tmp/user.keytab",
-                "kerberos_password": "secret://vault/ozone/kerberos_password",
+                "kerberos_password": "ozone-kerberos-password",
                 "krb5_conf": "/tmp/krb5.conf",
                 "ozone_conf_dir": "/opt/airflow/ozone-conf",
                 "hdfs_kerberos_principal": "hdfs@REALM",
                 "hdfs_kerberos_keytab": "/tmp/hdfs.keytab",
-                "hdfs_kerberos_password": "secret://vault/hdfs/kerberos_password",
+                "hdfs_kerberos_password": "hdfs-kerberos-password",
                 "hdfs_distcp_mapreduce_local": "true",
                 "hdfs_distcp_renewer_principal": "yarn-rm/_HOST@REALM",
                 "kinit_timeout_seconds": "42",
@@ -105,12 +105,12 @@ def test_from_connection_parses_security_contract_and_runtime_overrides() -> Non
     assert snapshot.hadoop_security_authentication == "kerberos"
     assert snapshot.kerberos_principal == "user@REALM"
     assert snapshot.kerberos_keytab == "/tmp/user.keytab"
-    assert snapshot.kerberos_password == "secret://vault/ozone/kerberos_password"
+    assert snapshot.kerberos_password == "ozone-kerberos-password"
     assert snapshot.krb5_conf == "/tmp/krb5.conf"
     assert snapshot.ozone_conf_dir == "/opt/airflow/ozone-conf"
     assert snapshot.hdfs_kerberos_principal == "hdfs@REALM"
     assert snapshot.hdfs_kerberos_keytab == "/tmp/hdfs.keytab"
-    assert snapshot.hdfs_kerberos_password == "secret://vault/hdfs/kerberos_password"
+    assert snapshot.hdfs_kerberos_password == "hdfs-kerberos-password"
     assert snapshot.hdfs_distcp_mapreduce_local is True
     assert snapshot.hdfs_distcp_renewer_principal == "yarn-rm/_HOST@REALM"
     assert snapshot.kinit_timeout_seconds == 42
