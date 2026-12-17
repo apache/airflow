@@ -783,11 +783,11 @@ class TestTriggeringAssetEventsAccessor:
         mock_supervisor_comms.send.return_value = resolved_asset
         expected = [AssetEventDagRunReferenceResult.model_validate(event_data[i]) for i in result_indexes]
         assert accessor[Asset.ref(name=name)] == expected
+        assert accessor[Asset.ref(name=name)] == expected
 
         assert mock_supervisor_comms.send.mock_calls == [
             mock.call(GetAssetByName(name=name, type="GetAssetByName"))
         ]
-        assert accessor._asset_ref_cache
 
     @pytest.mark.parametrize(
         ("uri", "resolved_asset", "result_indexes"),
@@ -808,23 +808,34 @@ class TestTriggeringAssetEventsAccessor:
         mock_supervisor_comms.send.return_value = resolved_asset
         expected = [AssetEventDagRunReferenceResult.model_validate(event_data[i]) for i in result_indexes]
         assert accessor[Asset.ref(uri=uri)] == expected
+        assert accessor[Asset.ref(uri=uri)] == expected
         assert mock_supervisor_comms.send.mock_calls == [mock.call(GetAssetByUri(uri=uri))]
-        assert accessor._asset_ref_cache
 
-    def test_asset_ref_cache_is_scoped_to_accessor(self, mock_supervisor_comms):
+    def test_asset_ref_cache_is_scoped_to_accessor(self, mock_supervisor_comms, event_data):
         mock_supervisor_comms.send.side_effect = [
             AssetResult(name="1", uri="old-uri", group="whatever"),
             AssetResult(name="1", uri="new-uri", group="whatever"),
         ]
-        accessor = TriggeringAssetEventsAccessor({AssetUniqueKey(name="1", uri="old-uri"): []})
+        old_event_data = {**event_data[0], "asset": {**event_data[0]["asset"], "uri": "old-uri"}}
+        new_event_data = {**event_data[0], "asset": {**event_data[0]["asset"], "uri": "new-uri"}}
+        old_event = AssetEventDagRunReferenceResult.model_validate(old_event_data)
+        new_event = AssetEventDagRunReferenceResult.model_validate(new_event_data)
+        old_events = [old_event]
+        new_events = [new_event]
+        accessor = TriggeringAssetEventsAccessor({AssetUniqueKey(name="1", uri="old-uri"): old_events})
 
-        assert accessor[Asset.ref(name="1")] == []
-        assert accessor._asset_ref_cache[Asset.ref(name="1")][0].uri == "old-uri"
-        next_task_accessor = TriggeringAssetEventsAccessor({AssetUniqueKey(name="1", uri="new-uri"): []})
+        assert accessor[Asset.ref(name="1")] == old_events
+        assert accessor[Asset.ref(name="1")] == old_events
+        next_task_accessor = TriggeringAssetEventsAccessor(
+            {AssetUniqueKey(name="1", uri="new-uri"): new_events}
+        )
 
-        assert next_task_accessor[Asset.ref(name="1")] == []
-        assert next_task_accessor._asset_ref_cache[Asset.ref(name="1")][0].uri == "new-uri"
-        assert mock_supervisor_comms.send.call_count == 2
+        assert next_task_accessor[Asset.ref(name="1")] == new_events
+        assert next_task_accessor[Asset.ref(name="1")] == new_events
+        assert mock_supervisor_comms.send.mock_calls == [
+            mock.call(GetAssetByName(name="1", type="GetAssetByName")),
+            mock.call(GetAssetByName(name="1", type="GetAssetByName")),
+        ]
 
     def test_partition_key_exposed(self):
         """A consumed asset event's partition key is reachable via triggering_asset_events."""
@@ -889,6 +900,7 @@ class TestOutletEventAccessors:
         current_task_accessors[Asset.ref(name="sales")]
         alias_accessor = current_task_accessors[AssetAlias("sales_alias")]
         alias_accessor.add(Asset.ref(name="sales"))
+        assert alias_accessor.asset_alias_events[0].dest_asset_key.uri == "old-uri"
         assert mock_supervisor_comms.send.call_count == 1
 
         next_task_accessors = OutletEventAccessors()

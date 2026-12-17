@@ -1401,7 +1401,7 @@ class OutletEventAccessor(_AssetRefResolutionMixin):
     asset_alias_events: list[AssetAliasEvent] = attrs.field(factory=list)
     partition_keys: set[str] = attrs.field(factory=set)
     _asset_ref_cache: dict[AssetRef, tuple[AssetUniqueKey, dict[str, JsonValue]]] = attrs.field(
-        factory=dict, init=False, repr=False, eq=False
+        factory=dict, alias="asset_ref_cache", repr=False, eq=False
     )
 
     # Maximum length mirrors the StringID column width used in the metadata database
@@ -1516,8 +1516,9 @@ class OutletEventAccessors(
             raise TypeError(f"Key should be either an asset or an asset alias, not {type(key)}")
 
         if hashable_key not in self._dict:
-            self._dict[hashable_key] = OutletEventAccessor(extra={}, key=hashable_key)
-            self._dict[hashable_key]._asset_ref_cache = self._asset_ref_cache
+            self._dict[hashable_key] = OutletEventAccessor(
+                extra={}, key=hashable_key, asset_ref_cache=self._asset_ref_cache
+            )
         return self._dict[hashable_key]
 
 
