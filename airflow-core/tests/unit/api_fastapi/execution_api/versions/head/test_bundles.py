@@ -144,6 +144,17 @@ class TestGetManifestAsWorker:
         assert response.status_code == 403
         assert response.json()["detail"] == {"reason": "bundle_version_not_granted"}
 
+    def test_task_of_a_run_without_a_pinned_version_is_refused(
+        self, client, pinned_task, session, bundle_name, manifest
+    ):
+        pinned_task.dag_run.bundle_version = None
+        session.commit()
+
+        response = client.get(self._url(bundle_name, manifest["version"]))
+
+        assert response.status_code == 403
+        assert response.json()["detail"] == {"reason": "bundle_version_not_granted"}
+
     def test_the_bundle_a_run_was_created_in_counts_after_the_dag_moves(
         self, client, pinned_task, session, bundle_name, manifest
     ):
@@ -306,18 +317,39 @@ class TestBundleRoutesOfADagProcessor:
         session.commit()
 
         response = client.put(
-            self._ref_url(job), json={"payload": {"version": "v2"}, "expected_revision": None}
+            self._ref_url(job),
+            json={"payload": {"bundle_name": "bundle", "version": "v2"}, "expected_revision": None},
         )
 
         assert response.status_code == 403
         assert response.json()["detail"] == {"reason": "job_closed"}
         assert session.scalar(select(DagBundleManifestRef.payload)) is None
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({"bundle_name": "bundle"}, id="no version"),
+            pytest.param({"bundle_name": "bundle", "version": 5}, id="version is not a string"),
+            pytest.param({"bundle_name": "bundle", "version": ""}, id="empty version"),
+            pytest.param({"version": "v2"}, id="no bundle name"),
+            pytest.param({"bundle_name": "other", "version": "v2"}, id="another bundle's name"),
+        ],
+    )
+    def test_a_ref_must_name_a_version_of_its_own_bundle(self, client, as_processor, job, session, payload):
+        as_processor("bundle")
+
+        response = client.put(self._ref_url(job), json={"payload": payload, "expected_revision": None})
+
+        assert response.status_code == 422
+        assert response.json()["detail"]["reason"] == "invalid_ref"
+        assert session.scalar(select(DagBundleManifestRef.payload)) is None
+
     def test_a_ref_cannot_name_a_manifest_that_is_not_published(self, client, as_processor, job, session):
         as_processor("bundle")
 
         response = client.put(
-            self._ref_url(job), json={"payload": {"version": "v2"}, "expected_revision": None}
+            self._ref_url(job),
+            json={"payload": {"bundle_name": "bundle", "version": "v2"}, "expected_revision": None},
         )
 
         assert response.status_code == 404
@@ -327,7 +359,7 @@ class TestBundleRoutesOfADagProcessor:
     def test_put_of_the_stored_payload_succeeds_as_a_retry(
         self, client, as_processor, job, session, stored_manifest
     ):
-        payload = {"version": stored_manifest["version"]}
+        payload = {"bundle_name": "bundle", "version": stored_manifest["version"]}
         session.add(
             DagBundleManifestRef(
                 bundle_name="bundle", bundle_version=payload["version"], payload=payload, revision=2
@@ -346,7 +378,10 @@ class TestBundleRoutesOfADagProcessor:
 
         response = client.put(
             self._ref_url(job),
-            json={"payload": {"version": stored_manifest["version"]}, "expected_revision": 1},
+            json={
+                "payload": {"bundle_name": "bundle", "version": stored_manifest["version"]},
+                "expected_revision": 1,
+            },
         )
 
         assert response.status_code == 409

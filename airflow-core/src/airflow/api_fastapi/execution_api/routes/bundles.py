@@ -80,6 +80,20 @@ def check_manifest_request(
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"reason": "bundle_version_not_granted"})
 
 
+def get_published_manifest(bundle_name: str, version: str, *, session: Session) -> BundleManifestResponse:
+    """Return the stored manifest of a bundle version, or raise a 404 if it was never published."""
+    manifest = get_bundle_manifests([(bundle_name, version)], session=session).get((bundle_name, version))
+    if manifest is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail={
+                "reason": "not_found",
+                "message": f"Bundle {bundle_name!r} has no published version {version!r}",
+            },
+        )
+    return BundleManifestResponse(manifest=manifest)
+
+
 @router.get(
     "/{bundle_name:path}/manifests/{version}",
     responses=create_openapi_http_exception_doc(
@@ -96,13 +110,4 @@ def get_manifest(
     session: SessionDep,
 ) -> BundleManifestResponse:
     """Get the manifest of the bundle version a task or callback runs from."""
-    manifest = get_bundle_manifests([(bundle_name, version)], session=session).get((bundle_name, version))
-    if manifest is None:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            detail={
-                "reason": "not_found",
-                "message": f"Bundle {bundle_name!r} has no published version {version!r}",
-            },
-        )
-    return BundleManifestResponse(manifest=manifest)
+    return get_published_manifest(bundle_name, version, session=session)

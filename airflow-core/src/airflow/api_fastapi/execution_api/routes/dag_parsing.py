@@ -53,6 +53,7 @@ from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
     ProcessorWorkItem,
 )
 from airflow.api_fastapi.execution_api.datamodels.token import DagProcessorToken
+from airflow.api_fastapi.execution_api.routes.bundles import get_published_manifest
 from airflow.api_fastapi.execution_api.security import (
     CurrentDagProcessorToken,
     ExecutionAPIRoute,
@@ -61,6 +62,7 @@ from airflow.api_fastapi.execution_api.security import (
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.manifest import (
     BundleManifestError,
+    validate_bundle_ref_payload,
     validate_bundle_version_manifest_structure,
 )
 from airflow.dag_processing.claims import get_available_work_filter
@@ -80,7 +82,6 @@ from airflow.models.dag import DagModel
 from airflow.models.dag_bundle_manifest import (
     BundleManifestNotPublishedError,
     get_bundle_manifest_ref,
-    get_bundle_manifests,
     insert_bundle_manifest,
     replace_bundle_manifest_ref,
 )
@@ -542,16 +543,7 @@ def get_bundle_manifest(
     """Get the manifest of a published bundle version."""
     _check_bundle_grant(bundle_name, token)
     _validate_job(job_id, token, session=session, for_update=False)
-    manifest = get_bundle_manifests([(bundle_name, version)], session=session).get((bundle_name, version))
-    if manifest is None:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            detail={
-                "reason": "not_found",
-                "message": f"Bundle {bundle_name!r} has no published version {version!r}",
-            },
-        )
-    return BundleManifestResponse(manifest=manifest)
+    return get_published_manifest(bundle_name, version, session=session)
 
 
 @router.put(
@@ -626,6 +618,7 @@ def get_bundle_ref(
             (status.HTTP_403_FORBIDDEN, "The bundle is not granted, or the Job has ended"),
             (status.HTTP_404_NOT_FOUND, "The manifest the reference names is not published"),
             (status.HTTP_409_CONFLICT, "The reference was replaced by another publisher"),
+            (status.HTTP_422_UNPROCESSABLE_CONTENT, "The payload names no version or is for another bundle"),
             status.HTTP_413_CONTENT_TOO_LARGE,
         ]
     ),
@@ -642,6 +635,12 @@ def put_bundle_ref(
     """Replace the release reference of a bundle if it is still at the expected revision."""
     _check_bundle_grant(bundle_name, token)
     _validate_job(job_id, token, session=session)
+    try:
+        validate_bundle_ref_payload(body.payload, expected_bundle_name=bundle_name)
+    except BundleManifestError as e:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, detail={"reason": "invalid_ref", "message": str(e)}
+        )
     try:
         revision = replace_bundle_manifest_ref(
             bundle_name, body.payload, expected_revision=body.expected_revision, session=session
