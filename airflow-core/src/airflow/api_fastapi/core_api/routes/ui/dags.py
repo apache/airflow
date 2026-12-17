@@ -79,6 +79,7 @@ from airflow.api_fastapi.core_api.datamodels.ui.dags import (
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.routes.public.hitl import HITLDetailView
 from airflow.api_fastapi.core_api.security import (
+    in_filter,
     GetUserDep,
     ReadableAssetsFilterDep,
     ReadableDagsFilterDep,
@@ -555,7 +556,7 @@ def get_recent_task_instance_state_counts(
     # Ascending run_after: if two runs of one Dag are passed, the newer one wins below.
     requested_runs = session.execute(
         select(DagRun.id, DagRun.dag_id, DagRun.run_id)
-        .where(DagRun.id.in_(set(dag_run_ids)), DagRun.dag_id.in_(permitted_dag_ids))
+        .where(DagRun.id.in_(set(dag_run_ids)), in_filter(DagRun.dag_id, permitted_dag_ids))
         .order_by(DagRun.run_after)
     ).all()
     latest_run_id_by_dag: dict[str, str] = {row.dag_id: row.run_id for row in requested_runs}
