@@ -427,6 +427,31 @@ class TestLLMSQLQueryOperator:
         with pytest.raises(SQLSafetyError, match="not allowed"):
             op.execute(context=MagicMock())
 
+    @patch.object(
+        LLMSQLQueryOperator,
+        "_introspect_object_storage_schema",
+        autospec=True,
+        return_value=[{"name": "path", "type": "string"}],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_execute_with_datasource_config_reads_sql_as_datafusion(
+        self, mock_hook_cls, mock_introspect, make_mock_run_result
+    ):
+        """DataFusion runs the SQL, so a string ending in a backslash is not read the MySQL way."""
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = _make_mock_agent(
+            "SELECT 'C:\\' AS p", make_mock_run_result
+        )
+        op = LLMSQLQueryOperator(
+            task_id="test",
+            prompt="test",
+            llm_conn_id="my_llm",
+            datasource_config=DataSourceConfig(
+                conn_id="aws_default", table_name="files", uri="s3://bucket/files/", format="parquet"
+            ),
+        )
+
+        assert op.execute(context=_make_context()) == "SELECT 'C:\\' AS p"
+
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_validation_disabled(self, mock_hook_cls, make_mock_run_result):
         """When validate_sql=False, unsafe SQL is returned without checks."""

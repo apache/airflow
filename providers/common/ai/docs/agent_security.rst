@@ -208,7 +208,8 @@ When ``allowed_tables`` is set it governs every tool, not just discovery:
   (file/program I/O), and **comments and Unicode escapes** (``U&"..."``), even with
   ``allow_writes=True`` -- because parser-vs-engine differences hide in them (MySQL
   executes ``/*! ... */`` while sqlglot and other engines ignore it, and PostgreSQL
-  decodes ``U&"n\0065xtval"`` to ``nextval`` while sqlglot keeps the escapes). With
+  decodes ``U&"n\0065xtval"`` to ``nextval`` while whether sqlglot does depends on its
+  release and the dialect). With
   ``allow_writes=False`` these are rejected whether or not ``allowed_tables`` is set.
 - **Any function sqlglot does not recognize is rejected (fail-closed).** A function
   whose string argument reaches data outside the table graph --

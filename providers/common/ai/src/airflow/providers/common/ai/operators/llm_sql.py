@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 try:
     from airflow.providers.common.ai.utils.sql_validation import (
+        DATAFUSION_DIALECT_READINGS,
         DEFAULT_ALLOWED_TYPES,
         resolve_sqlglot_dialect,
         validate_sql as _validate_sql,
@@ -182,7 +183,12 @@ class LLMSQLQueryOperator(LLMOperator):
         sql = self._strip_llm_output(result.output, dialect=self._resolved_dialect)
 
         if self.validate_sql:
-            _validate_sql(sql, allowed_types=self.allowed_sql_types, dialect=self._resolved_dialect)
+            _validate_sql(
+                sql,
+                allowed_types=self.allowed_sql_types,
+                dialect=self._resolved_dialect,
+                dialect_readings=self._dialect_readings,
+            )
 
         self.log.info("Generated SQL:\n%s", sql)
 
@@ -202,7 +208,12 @@ class LLMSQLQueryOperator(LLMOperator):
         """Resume after human review, re-validating if the reviewer modified the SQL."""
         output = self._complete_review(context, generated_output, event, decision)
         if self.validate_sql and output is not None and output != generated_output:
-            _validate_sql(output, allowed_types=self.allowed_sql_types, dialect=self._resolved_dialect)
+            _validate_sql(
+                output,
+                allowed_types=self.allowed_sql_types,
+                dialect=self._resolved_dialect,
+                dialect_readings=self._dialect_readings,
+            )
         self._clear_usage_budget(context)
         return output
 
@@ -316,3 +327,8 @@ class LLMSQLQueryOperator(LLMOperator):
         if not raw and self.db_hook and hasattr(self.db_hook, "dialect_name"):
             raw = self.db_hook.dialect_name
         return resolve_sqlglot_dialect(raw)
+
+    @property
+    def _dialect_readings(self) -> tuple[str | None, ...] | None:
+        """Readings for SQL given without a dialect: DataFusion's when it runs on ``datasource_config``."""
+        return DATAFUSION_DIALECT_READINGS if self.datasource_config else None

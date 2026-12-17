@@ -79,7 +79,9 @@ In read-only mode, and with ``allow_writes=True`` while ``allowed_tables`` is se
 query that contains a SQL comment (``/*+ ... */`` hints included) or a Unicode-escaped
 identifier or string (``U&"..."``, ``U&'...'``) is rejected: the toolset sends the SQL
 as written, and the database can read those differently from the parser that checked
-it.
+it. When the connection has no dialect, the SQL is also read as MySQL and PostgreSQL would
+read it, so a string that ends in a backslash (``'C:\'``) is refused: MySQL reads ``\'``
+as an escaped quote. Set the connection's dialect to avoid this.
 
 The read-only check inspects statement types, not what a function does. By default
 (no ``allowed_tables``) a function call inside a ``SELECT`` is not examined, so

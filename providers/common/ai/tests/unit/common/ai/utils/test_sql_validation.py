@@ -21,6 +21,7 @@ from sqlglot import exp
 
 from airflow.providers.common.ai.utils.sql_validation import (
     _DATA_MODIFYING_NODES,
+    DATAFUSION_DIALECT_READINGS,
     DEFAULT_ALLOWED_TYPES,
     SQLSafetyError,
     _reject_comments_and_unicode_escapes,
@@ -342,6 +343,30 @@ class TestValidateSQLComments:
         assert len(validate_sql(sql, dialect="postgres")) == 1
         with pytest.raises(SQLSafetyError, match="SQL comments"):
             validate_sql(sql)
+
+    def test_string_ending_in_backslash_names_the_reading_that_failed(self):
+        with pytest.raises(SQLSafetyError, match="also read as mysql would read it"):
+            validate_sql("SELECT 'C:\\' AS p")
+
+    def test_datafusion_readings_accept_string_ending_in_backslash(self):
+        assert len(validate_sql("SELECT 'C:\\' AS p", dialect_readings=DATAFUSION_DIALECT_READINGS)) == 1
+
+    def test_datafusion_readings_still_read_dollar_quotes(self):
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            validate_sql("SELECT $$x$$ AS a -- c", dialect_readings=DATAFUSION_DIALECT_READINGS)
+
+    @pytest.mark.parametrize("sql", ["EXPLAIN EXECUTE p", "EXPLAIN EXPLAIN SELECT 1"])
+    def test_command_nested_two_levels_is_read(self, sql):
+        _reject_comments_and_unicode_escapes(sql)
+
+    @pytest.mark.parametrize(
+        "sql",
+        ["EXPLAIN EXPLAIN EXPLAIN SELECT 1", "EXPLAIN " * 1000 + "SELECT 1"],
+        ids=["three-levels", "a-thousand-levels"],
+    )
+    def test_command_nested_deeper_is_rejected(self, sql):
+        with pytest.raises(SQLSafetyError, match="nested more than 2 levels"):
+            _reject_comments_and_unicode_escapes(sql)
 
 
 class TestValidateSQLUnicodeEscapes:
