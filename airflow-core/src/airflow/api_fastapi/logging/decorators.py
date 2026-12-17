@@ -199,7 +199,7 @@ async def _resolve_team_name(params: dict, *, dag_id: str | None, session: Async
     Return the team the audited action belongs to, for the resources that own no Dag.
 
     A Dag-scoped event has its team stamped from ``dag_id`` when the row is inserted, and a request
-    that names a team carries it directly. What is left is an action on a team-scoped resource that
+    whose body names a team carries it directly. What is left is an action on a team-scoped resource that
     names no team -- a deletion, or a patch that does not touch ``team_name`` -- where the team can
     only come from the resource being acted on. It is read here rather than in the routes because
     this dependency runs before the endpoint, so the row is still there to read even when the action
@@ -314,6 +314,7 @@ def action_logging(event: str | None = None):
         # name the resource the route acts on: the route path, or the request body of an endpoint that
         # takes one (a backfill names its dag_id in the body). A query parameter must never scope the
         # row, or ``POST /connections?dag_id=x`` would file that connection write among Dag x's rows.
+        # The same holds for the row's team, which the team-scoped audit views filter on.
         # The body only scopes the row on a route that declares one, and never overrides the path.
         scope = {**request.path_params}
         if has_json_body and getattr(request.scope.get("route"), "body_field", None) is not None:
@@ -335,8 +336,9 @@ def action_logging(event: str | None = None):
             extra=json.dumps(extra_fields),
             task_id=scope.get("task_id"),
             dag_id=dag_id,
-            run_id=scope.get("run_id") or scope.get("dag_run_id"),
-            team_name=await _resolve_team_name(params, dag_id=dag_id, session=session),
+            # The path names the run ``dag_run_id``, so a body ``run_id`` would otherwise win over it.
+            run_id=request.path_params.get("dag_run_id") or scope.get("run_id") or scope.get("dag_run_id"),
+            team_name=await _resolve_team_name(scope, dag_id=dag_id, session=session),
         )
 
         if "logical_date" in request.query_params:
