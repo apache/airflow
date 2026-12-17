@@ -37,7 +37,13 @@
 .idea/
 *.tmproj
 bin
+
+# To not include build artifacts in the chart package
 .build/
+
+# To not include Python cache and test artifacts created during local testing
+__pycache__
+.pytest_cache
 
 # We do not want to include our Python Helm Chart Unit test files
 tests
