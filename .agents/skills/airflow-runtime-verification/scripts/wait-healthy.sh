@@ -24,9 +24,18 @@ set -euo pipefail
 
 # shellcheck source=.agents/skills/airflow-runtime-verification/scripts/_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
-load_instance "${1:-}"
+RUN_NAME="${1:-}"
+require_run "${RUN_NAME}"
+set_checkout
+RUN_DIR="${CHECKOUT}/files/verify/${RUN_NAME}"
+INITIAL_PROJECT=""
 require_python3
 TIMEOUT="${2:-300}"
+[[ "${TIMEOUT}" =~ ^[0-9]+$ ]] || die "timeout must be a nonnegative number of seconds"
+if [[ -f "${RUN_DIR}/instance.env" || -f "${RUN_DIR}/stopped.env" ]]; then
+    load_instance "${RUN_NAME}"
+    INITIAL_PROJECT="${PROJECT}"
+fi
 
 all_healthy() {
     local health="$1" component
@@ -37,14 +46,24 @@ all_healthy() {
 
 deadline=$((SECONDS + TIMEOUT))
 while [[ ${SECONDS} -lt ${deadline} ]]; do
-    port="$(web_port || true)"
+    if [[ ! -f "${RUN_DIR}/instance.env" && ! -f "${RUN_DIR}/stopped.env" ]]; then
+        sleep 1
+        continue
+    fi
+    load_instance "${RUN_NAME}"
+    [[ -n "${INITIAL_PROJECT}" ]] || INITIAL_PROJECT="${PROJECT}"
+    [[ "${PROJECT}" == "${INITIAL_PROJECT}" ]] || die "verification project changed while waiting for health"
+    check_project_checkout
+    port="$(web_port "" || true)"
     if [[ -n "${port}" ]] \
-        && all_healthy "$(api_curl -f "http://localhost:${port}/api/v2/monitor/health" || true)"; then
-        echo "healthy: http://localhost:${port}"
+        && all_healthy "$(api_curl -f "http://127.0.0.1:${port}/api/v2/monitor/health" || true)"; then
+        echo "healthy: http://127.0.0.1:${port}"
         exit 0
     fi
     sleep 5
 done
 echo "not healthy after ${TIMEOUT}s; end of ${RUN_DIR}/standalone.log:" >&2
-tail -n 40 "${RUN_DIR}/standalone.log" >&2
+if [[ -f "${RUN_DIR}/standalone.log" ]]; then
+    tail -n 40 "${RUN_DIR}/standalone.log" >&2
+fi
 exit 1

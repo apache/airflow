@@ -13,7 +13,7 @@ The skill defines the placeholders used below. Most checks need data. Create a D
 Save the status code with the body:
 
 ```bash
-curl -s -w '\nhttp_status=%{http_code}\n' http://localhost:<web>/api/v2/dags \
+curl -q --noproxy '*' -s -w '\nhttp_status=%{http_code}\n' http://127.0.0.1:<web>/api/v2/dags \
   | tee -a files/verify/<run>/api.log
 ```
 
@@ -27,5 +27,5 @@ curl -s -w '\nhttp_status=%{http_code}\n' http://localhost:<web>/api/v2/dags \
   `/ui/dags?limit=5`. They are private and change freely. When a change claims an effect on the
   API, prove it on a public `/api/v2` route.
 
-The running instance serves its API reference at `http://localhost:<web>/docs` and the OpenAPI
-document at `http://localhost:<web>/openapi.json`.
+The running instance serves its API reference at `http://127.0.0.1:<web>/docs` and the OpenAPI
+document at `http://127.0.0.1:<web>/openapi.json`.

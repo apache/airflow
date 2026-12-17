@@ -18,36 +18,18 @@
 
 # Check that the instance of a run publishes its web port and mounts airflow-core of this checkout.
 # Usage: check-checkout.sh <run>
-# Prints the container name and the web port; exit 1 when the port is not published or the mounted
+# Prints the container ID and the web port; exit 1 when the port is not published or the mounted
 # sources do not match.
 set -euo pipefail
 
 # shellcheck source=.agents/skills/airflow-runtime-verification/scripts/_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 load_instance "${1:-}"
+check_project_checkout
 
-container="$(airflow_container)"
-[[ -n "${container}" ]] || die "no running airflow container in compose project ${PROJECT}"
-port="$(web_port)" || die "${container} does not publish port 8080"
-
-mount_source() {
-    docker inspect "${container}" \
-        --format "{{range .Mounts}}{{if eq .Destination \"$1\"}}{{.Source}}{{end}}{{end}}"
-}
-
-source_dir="$(mount_source /opt/airflow/airflow-core)"
-expected="${CHECKOUT}/airflow-core"
-if [[ -z "${source_dir}" ]]; then
-    source_dir="$(mount_source /opt/airflow)"
-    expected="${CHECKOUT}"
-fi
-[[ -n "${source_dir}" ]] || die "${container} mounts no airflow-core: it runs the sources of its image"
-# Docker Desktop on macOS reports host paths with a /host_mnt prefix.
-source_dir="${source_dir#/host_mnt}"
-expected="$(cd "${expected}" && pwd -P)"
-actual="$(cd "${source_dir}" 2>/dev/null && pwd -P || echo "${source_dir}")"
-[[ "${actual}" == "${expected}" ]] || die "${container} mounts ${source_dir}, not ${expected}"
+container="$(airflow_container)" || die "no running airflow container in compose project ${PROJECT}"
+port="$(web_port "${container}")" || die "${container} does not publish port 8080"
 
 echo "container=${container}"
 echo "web_port=${port}"
-echo "sources=${expected}"
+echo "sources=${CHECKOUT}"
