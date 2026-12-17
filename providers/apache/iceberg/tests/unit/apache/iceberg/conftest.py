@@ -25,7 +25,18 @@ from packaging.version import Version
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
 from pyiceberg.transforms import IdentityTransform
-from pyiceberg.types import DoubleType, LongType, NestedField, StringType
+from pyiceberg.types import (
+    DateType,
+    DoubleType,
+    FixedType,
+    LongType,
+    NestedField,
+    StringType,
+    TimestampType,
+    TimestamptzType,
+    TimeType,
+    UUIDType,
+)
 
 from airflow.models import Connection
 from airflow.providers.apache.iceberg.hooks.iceberg import IcebergHook
@@ -43,6 +54,17 @@ TABLE_SCHEMA = Schema(
     NestedField(3, "amount", DoubleType(), required=False),
     NestedField(4, "_batch_id", StringType(), required=False),
     identifier_field_ids=[2],
+)
+TYPED_TABLE_NAME = "landing.typed"
+# Column types that pyarrow's CSV or JSON readers cannot parse from a string on their own.
+TYPED_TABLE_SCHEMA = Schema(
+    NestedField(1, "id", LongType(), required=True),
+    NestedField(2, "day", DateType(), required=False),
+    NestedField(3, "at", TimeType(), required=False),
+    NestedField(4, "ts", TimestamptzType(), required=False),
+    NestedField(5, "local_ts", TimestampType(), required=False),
+    NestedField(6, "key", UUIDType(), required=False),
+    NestedField(7, "code", FixedType(4), required=False),
 )
 PARTITION_SPEC = PartitionSpec(
     PartitionField(source_id=1, field_id=1000, transform=IdentityTransform(), name="booking_date")
@@ -79,6 +101,13 @@ def iceberg_table(sql_catalog_connection):
     hook.catalog.create_namespace("landing")
     hook.catalog.create_table(TABLE_NAME, schema=TABLE_SCHEMA, partition_spec=PARTITION_SPEC)
     return hook
+
+
+@pytest.fixture
+def typed_table(iceberg_table):
+    """Create an empty table with the column types that need converting from strings."""
+    iceberg_table.catalog.create_table(TYPED_TABLE_NAME, schema=TYPED_TABLE_SCHEMA)
+    return iceberg_table
 
 
 def read_rows(hook: IcebergHook, table_name: str = TABLE_NAME) -> list[dict]:

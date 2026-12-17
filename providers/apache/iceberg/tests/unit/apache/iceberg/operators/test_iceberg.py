@@ -16,7 +16,9 @@
 # under the License.
 from __future__ import annotations
 
+import datetime
 import json
+import uuid
 from unittest import mock
 
 import pyarrow as pa
@@ -31,16 +33,22 @@ from airflow.providers.apache.iceberg.operators.iceberg import (
 from airflow.providers.common.compat.openlineage.facet import Dataset
 from airflow.providers.common.compat.sdk import ObjectStoragePath
 
-from unit.apache.iceberg.conftest import SQL_CONN_ID, TABLE_NAME, make_rows, read_rows
+from unit.apache.iceberg.conftest import (
+    SQL_CONN_ID,
+    TABLE_NAME,
+    TYPED_TABLE_NAME,
+    make_rows,
+    read_rows,
+)
 
 DAY = "booking_date = '2026-11-30'"
 
 
 @pytest.fixture
 def context():
-    ti = mock.MagicMock(spec=["dag_id", "run_id", "task_id", "try_number"])
+    ti = mock.MagicMock(spec=["dag_id", "run_id", "task_id", "map_index", "try_number"])
     ti.configure_mock(
-        dag_id="transactions", run_id="manual__2026-11-30", task_id="iceberg_land", try_number=2
+        dag_id="transactions", run_id="manual__2026-11-30", task_id="iceberg_land", map_index=-1, try_number=2
     )
     return {"ti": ti}
 
@@ -58,9 +66,8 @@ def write_parquet(path, table: pa.Table) -> str:
 
 
 def make_operator(**kwargs) -> IcebergWriteOperator:
-    return IcebergWriteOperator(
-        task_id="iceberg_land", table_name=TABLE_NAME, iceberg_conn_id=SQL_CONN_ID, **kwargs
-    )
+    kwargs.setdefault("table_name", TABLE_NAME)
+    return IcebergWriteOperator(task_id="iceberg_land", iceberg_conn_id=SQL_CONN_ID, **kwargs)
 
 
 class TestIcebergWriteOperatorInit:
@@ -179,12 +186,18 @@ class TestIcebergWriteOperatorExecute:
             ("2026-11-30", 4, 9.5, "run-1"),
         ]
         summary = table.current_snapshot().summary
-        assert {key: summary[key] for key in summary.additional_properties if key.startswith("airflow.")} == {
+        assert {
+            key: summary[key]
+            for key in summary.additional_properties
+            if key.startswith("airflow.") and key != "airflow.write_id"
+        } == {
             "airflow.dag_id": "transactions",
             "airflow.run_id": "manual__2026-11-30",
             "airflow.task_id": "iceberg_land",
+            "airflow.map_index": "-1",
             "airflow.try_number": "2",
         }
+        assert len(summary["airflow.write_id"]) == 32
 
     def test_glob_and_list_sources_are_combined(self, iceberg_table, staging, context):
         write_parquet(staging / "part-1.parquet", make_rows("2026-11-30", [1]))
@@ -230,6 +243,138 @@ class TestIcebergWriteOperatorExecute:
 
         assert result["rows_written"] == 2
         assert [(row["id"], row["amount"]) for row in read_rows(iceberg_table)] == [(1, 10.0), (2, 2.0)]
+
+    @pytest.mark.parametrize(
+        ("source_format", "files"),
+        [
+            pytest.param(
+                "json",
+                {"data.json": '{"booking_date": "2026-11-30", "id": 1}\n'},
+                id="json-file-without-key",
+            ),
+            pytest.param(
+                "csv",
+                {
+                    "part-1.csv": "booking_date,id,amount\n2026-11-30,1,5.0\n",
+                    "part-2.csv": "booking_date,id\n2026-11-30,2\n",
+                },
+                id="csv-glob-with-differing-columns",
+            ),
+        ],
+    )
+    def test_upsert_refuses_a_file_missing_a_column(
+        self, iceberg_table, staging, context, source_format, files
+    ):
+        iceberg_table.write_table(
+            TABLE_NAME, make_rows("2026-11-30", [1]).append_column("_batch_id", pa.array(["b0"]))
+        )
+        for name, content in files.items():
+            (staging / name).write_text(content)
+
+        with pytest.raises(
+            ValueError, match=r"\.(json|csv) is missing column\(s\) of landing.transactions: amount"
+        ):
+            make_operator(
+                source=f"file://{staging}/*.{source_format}",
+                source_format=source_format,
+                mode="upsert",
+                extra_columns={"_batch_id": "b1"},
+            ).execute(context)
+        assert read_rows(iceberg_table)[0]["amount"] == 1.0
+
+    def test_upsert_from_json(self, iceberg_table, staging, context):
+        iceberg_table.write_table(TABLE_NAME, make_rows("2026-11-30", [1]))
+        (staging / "data.json").write_text('{"booking_date": "2026-11-30", "id": 1, "amount": 7.5}\n')
+
+        make_operator(
+            source=f"file://{staging}/data.json",
+            source_format="json",
+            mode="upsert",
+            extra_columns={"_batch_id": "b1"},
+        ).execute(context)
+
+        assert [(row["id"], row["amount"], row["_batch_id"]) for row in read_rows(iceberg_table)] == [
+            (1, 7.5, "b1")
+        ]
+
+    def test_parquet_files_with_different_integer_widths(self, iceberg_table, staging, context):
+        write_parquet(staging / "part-1.parquet", make_rows("2026-11-30", [1]))
+        write_parquet(
+            staging / "part-2.parquet",
+            make_rows("2026-11-30", [2]).set_column(1, "id", pa.array([2], type=pa.int64())),
+        )
+
+        result = make_operator(source=f"file://{staging}/part-*.parquet").execute(context)
+
+        assert result["rows_written"] == 2
+
+    def test_csv_empty_field_is_null_and_quoted_empty_is_empty_string(self, iceberg_table, staging, context):
+        (staging / "data.csv").write_text(
+            'booking_date,id,amount,_batch_id\n2026-11-30,1,,\n2026-11-30,2,,""\n'
+        )
+
+        make_operator(source=f"file://{staging}/data.csv", source_format="csv").execute(context)
+
+        assert [(row["amount"], row["_batch_id"]) for row in read_rows(iceberg_table)] == [
+            (None, None),
+            (None, ""),
+        ]
+
+    @pytest.mark.parametrize(
+        ("source_format", "content"),
+        [
+            pytest.param(
+                "csv",
+                "id,day,at,ts,local_ts,key,code\n"
+                "1,2026-11-30,10:15:30,2026-11-30 10:00:00,2026-11-30 10:00:00,{key},abcd\n"
+                "2,,,2026-11-30T10:00:00+02:00,,,\n",
+                id="csv",
+            ),
+            pytest.param(
+                "json",
+                '{{"id": 1, "day": "2026-11-30", "at": "10:15:30", "ts": "2026-11-30 10:00:00", '
+                '"local_ts": "2026-11-30 10:00:00", "key": "{key}", "code": "abcd"}}\n'
+                '{{"id": 2, "ts": "2026-11-30T10:00:00+02:00"}}\n',
+                id="json",
+            ),
+        ],
+    )
+    def test_text_formats_into_types_the_readers_cannot_parse(
+        self, typed_table, staging, context, source_format, content
+    ):
+        key = uuid.uuid4()
+        (staging / f"data.{source_format}").write_text(content.format(key=key))
+
+        make_operator(
+            source=f"file://{staging}/data.{source_format}",
+            source_format=source_format,
+            table_name=TYPED_TABLE_NAME,
+        ).execute(context)
+
+        rows = sorted(
+            typed_table.load_table(TYPED_TABLE_NAME).scan().to_arrow().to_pylist(), key=lambda r: r["id"]
+        )
+        utc = datetime.UTC
+        assert rows == [
+            {
+                "id": 1,
+                "day": datetime.date(2026, 11, 30),
+                "at": datetime.time(10, 15, 30),
+                "ts": datetime.datetime(2026, 11, 30, 10, tzinfo=utc),
+                "local_ts": datetime.datetime(2026, 11, 30, 10),
+                "key": key,
+                "code": b"abcd",
+            },
+            {
+                "id": 2,
+                "day": None,
+                "at": None,
+                "ts": datetime.datetime(2026, 11, 30, 8, tzinfo=utc),
+                "local_ts": None,
+                "key": None,
+                "code": None,
+            },
+        ]
 
     def test_overwrite_with_rows_outside_filter_fails(self, iceberg_table, staging, context):
         source = write_parquet(
@@ -296,6 +441,16 @@ class TestIcebergWriteOperatorEmptySource:
         ).execute(context)
 
         assert result == {"rows_written": 0, "snapshot_id": None, "table": TABLE_NAME}
+
+    @pytest.mark.parametrize("overwrite_filter", ["", "  "])
+    def test_blank_filter_fails_even_when_source_is_empty(
+        self, existing_rows, empty_file, context, overwrite_filter
+    ):
+        with pytest.raises(ValueError, match="refusing to overwrite the whole table"):
+            make_operator(source=empty_file, mode="overwrite", overwrite_filter=overwrite_filter).execute(
+                context
+            )
+        assert [row["id"] for row in read_rows(existing_rows)] == [1, 2]
 
     def test_fail(self, existing_rows, empty_file, context):
         with pytest.raises(ValueError, match="has no rows"):
