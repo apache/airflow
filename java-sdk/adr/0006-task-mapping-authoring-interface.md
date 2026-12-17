@@ -33,7 +33,9 @@ in [`airflow-core/adr/lang-sdk/0016`](../../airflow-core/adr/lang-sdk/0016-mappe
 This ADR records the Java spelling of them, on the annotation surface
 [ADR-0002](0002-native-dag-interface.md) defines: what an author writes, and what `javac` and the
 Dag read check. What the SDK then writes for the Dag processor, and what its runtime exchanges with
-the supervisor, are in [ADR-0017](https://github.com/apache/airflow/pull/78959), proposed alongside this one.
+the supervisor, are in ADR-0016 and, for the choices it leaves to the Java SDK, in
+[ADR-0017](https://github.com/apache/airflow/pull/78959), proposed alongside this one. That includes
+how a null result, a literal map's key order and the instance label behave at run time.
 
 A Python Dag whose stub task is mapped needs no new spelling from a Java task handler's author. The
 handler receives one finished value per parameter, bound as [ADR-0001](0001-mixed-lang-dag-interface.md)
@@ -94,15 +96,14 @@ it varies, as passing it to Python's `.expand(...)` does.
    expand, and on one that returns a `TriggerDagRun`. A decider cannot be mapped, since `@Airflow.If`,
    `@Airflow.Switch` and an `@Airflow.Until` gate are task annotations too; [core ADR-0017](../../airflow-core/adr/lang-sdk/0017-task-loops-across-lang-sdks.md)
    (decision 3) refuses a mapped gate. A task in a loop body or a task group is mapped the same way, and its
-   method on the loop accessor's or the group's view is generated the same way (decision 13).
+   method on the loop accessor's or the group's view is generated the same way (decision 12).
 3. **A `MappedTaskRef<E>` is an `Arg<XComSequence<E>>`, not a `TaskRef<E>`.** Passed plainly to a
    wiring call, it type-checks only where the parameter is `XComSequence<E>` or one of its supertypes,
    such as `Iterable<E>` or `Object`, which then receives the `XComSequence<E>`, and it serializes as
    a reduce. ADR-0003's `Arg<XComSequence<E>>` wiring parameter already takes it, as ADR-0003 foresaw
    for a sequence fed by a mapped task. It carries `before` and `after` like any `Flow`, and goes into
-   `expand` for one instance per upstream instance that pushed a result, null included (ADR-0017,
-   decision 9). `Then`, `Else` and `Case` gain an overload that takes it, since a branch runs or
-   skips a mapped task as a whole.
+   `expand` for one instance per upstream instance that pushed a result, null included. `Then`, `Else`
+   and `Case` gain an overload that takes it, since a branch runs or skips a mapped task as a whole.
 4. **`expand` and `expandEntries` give each instance a typed element.**
 
    | Argument | Each instance receives |
@@ -121,7 +122,7 @@ it varies, as passing it to Python's `.expand(...)` does.
    but it takes `expandEntries` too, so one name means one kind of element. A literal must be JSON, as a
    `lit` value must.
 
-   A mapped producer whose return type is boxed can push null (ADR-0017, decision 9), and a primitive
+   A mapped producer whose return type is boxed can push null, and a primitive
    parameter cannot take it. So an `expand` over such a producer into a primitive parameter, such as
    `Long` into `long`, fails when the Dag is read, since `javac` sees both as `Long`. The check covers
    only that case. A null that reaches a primitive parameter any other way, such as an item of a
@@ -129,8 +130,7 @@ it varies, as passing it to Python's `.expand(...)` does.
    argument does today.
 
    An unmapped producer that a later `expand` reads must return a list or a map, not null; the
-   supervisor fails it otherwise (ADR-0016, decision 3). A literal map's keys are written sorted,
-   whatever map the author passes, so every instance reads one order (ADR-0017, decision 3).
+   supervisor fails it otherwise (ADR-0016, decision 3).
 5. **`map`, `zip` and `concat` are methods of the source `expand` returns, each returning its own
    type**, so the shapes ADR-0016 decision 4 rejects do not compile:
    - **`map` stays outermost.** A `MapSource` offers only `map`, and chained calls add callables to one
@@ -159,14 +159,13 @@ it varies, as passing it to Python's `.expand(...)` does.
    `Map.Entry` pairs a Java author gets from a map everywhere else.
 6. **A `map` callable is a `MapFn<T, U>`**, Java's spelling of a function of one element. It runs in
    the task's own runtime, found by the binding's name (ADR-0016, *map()*), which for Java is the task
-   method's parameter name, so a lambda is fine. It skips its instance by throwing `AirflowSkipException`, a
-   new unchecked exception named as core names it. Any other exception fails
+   method's parameter name, so a lambda is fine. It skips its instance by throwing
+   `AirflowSkipException`, a new unchecked exception named as core names it. Any other exception fails
    the instance. `apply` declares `throws Exception`, so a callable that does checked I/O needs no
    wrapping. `MapFn` is `Serializable`, so the SDK can name the method it runs in the Dag it writes.
-   How it is named, how its element is decoded and how a failure in it ends the instance are in
-   ADR-0017 (decisions 2, 5 and 6). The element is decoded into the callable parameter's erased
-   class, so a callable that needs a parameterized type, such as `List<Row>`, takes its element
-   through a typed task parameter instead.
+   How it is named and how its element is decoded are in ADR-0017. The element is decoded into the
+   callable parameter's erased class, so a callable that needs a parameterized type, such as
+   `List<Row>`, takes its element through a typed task parameter instead.
 7. **A `zip` element is a `List<Object>`** of the parts in zip order, so the parameter that takes it
    declares `List<Object>`. Java has no tuple type, and Jackson decodes an array into a record only
    with a shape annotation on the record. `fillValue(v)` makes the zip as long as its longest part, with
@@ -191,14 +190,13 @@ it varies, as passing it to Python's `.expand(...)` does.
    Jackson builds through its constructor, gets the check. A Python Dag that calls `expand_kwargs()` on a stub with a Java task handler needs nothing here: the
    handler receives one value per stub parameter, as for any stub.
 9. **The instance label is a client call, and `mapIndexTemplate` is deprecated until 2.0.**
-   `client.setRenderedMapIndex(label)` labels the instance (ADR-0016, decision 7), and the label
-   stays when the task ends (ADR-0017, decision 10). Nothing renders the Jinja `map_index_template`
-   holds, but `mapIndexTemplate` shipped as a generated `@Airflow.Task` attribute in `java-sdk/1.0.0`,
-   so removing it would break compilation in a minor release. Until 2.0 it stays as a no-op: the
-   generated attribute is `@Deprecated`, `config("map_index_template", …)` is still accepted, and
-   either value is dropped with a warning that names `setRenderedMapIndex`. 2.0
-   adds `map_index_template` to the generator's excluded task keys. `@Airflow.MappedTask` is new, so it
-   never takes `mapIndexTemplate`. `maxActiveTisPerDagrun` stays, an ordinary task setting. Jinja
+   `client.setRenderedMapIndex(label)` labels the instance (ADR-0016, decision 7). Nothing renders the
+   Jinja `map_index_template` holds, but `mapIndexTemplate` shipped as a generated `@Airflow.Task`
+   attribute in `java-sdk/1.0.0`, so removing it would break compilation in a minor release. Until 2.0
+   it stays as a no-op: the generated attribute is `@Deprecated`, `config("map_index_template", …)` is
+   still accepted, and either value is dropped with a warning that names `setRenderedMapIndex`. 2.0
+   adds `map_index_template` to the generator's excluded task keys. `@Airflow.MappedTask` is new, so
+   it never takes `mapIndexTemplate`. `maxActiveTisPerDagrun` stays, an ordinary task setting. Jinja
    templating needs an equivalent in each task language, for this field and every other one Python
    templates; a later ADR specifies it for every SDK.
 10. **`context.ti` gains `expandedTiCount`**, an `Integer` beside `mapIndex`, for "instance 3 of 10".
@@ -216,37 +214,34 @@ it varies, as passing it to Python's `.expand(...)` does.
     elements are in map-index order. An instance that pushed no value is not one of them, and a null
     result is one. `slice` takes `stop` exclusive, as `List.subList` does, but clamps a bound past the
     end, as a Python slice and the server do; `get` past the end throws `IndexOutOfBoundsException`,
-    and neither takes a negative offset (ADR-0017, decision 8). A for-each reads through `slice` in pages, not one
-    `get` per element. A for-each into a
-    primitive, such as `for (long s : seq)`, throws on a null element, so a sequence that can hold
-    null is read as `Long`. It is valid only in the task call that received it, because it reads
-    through that call's client.
-12. **A mapped instance that returns null is an element like any other** (ADR-0017, decision 9).
-    `MappedTaskRef<R>` holds the boxed return type, which can already be null, so the type needs no
-    change for it, and an `expand` of it into a primitive parameter fails when the Dag is read
-    (decision 4).
-13. **A mapped task in a loop body is a `MappedTaskRef<E>` too.** A body task marked
+    and neither takes a negative offset. A for-each reads through `slice` in pages, not one `get` per
+    element. A for-each into a primitive, such as `for (long s : seq)`, throws on a null element, so a
+    sequence that can hold null is read as `Long`. It is valid only in the task call that received it,
+    because it reads through that call's client.
+12. **A mapped task in a loop body is a `MappedTaskRef<E>` too.** A body task marked
     `@Airflow.MappedTask` is mapped, and `refine().score(expand(files))` wires it. Inside the loop,
     `expand` reads one iteration's instances, and a reduce reads that iteration's sequence. From
     outside the loop, a reduce reads every instance of every iteration, ordered by iteration, then by
     map index (ADR-0016, *Reduce*). Both readings take an `XComSequence<E>` parameter, so unlike
     ADR-0003's `LoopTaskRef<T>` a mapped body task needs no type of its own. An `expand` over a body
     task from outside its loop fails when the Dag is read, which is [core ADR-0017](../../airflow-core/adr/lang-sdk/0017-task-loops-across-lang-sdks.md) decision 3 checked early.
-14. **`triggerRule = "always"` is rejected on a task that expands over another task's output**, when
+13. **`triggerRule = "always"` is rejected on a task that expands over another task's output**, when
     the Dag is read, as Python rejects it: `always` runs the task even when that upstream failed and
     left nothing to expand over.
-15. **Four things are not mapped, each behind its own capability flag** (ADR-0016, decision 4),
-    declared unsupported in `capabilities.yaml` from the start (ADR-0017, decision 11):
-    - **Task groups.** `@Airflow.TaskGroup` takes no inputs, so there is nothing to expand. A later ADR
-      designs groups that take inputs, together with ADR-0016's rules for them: no mapped task inside a
-      mapped group, no loop inside one, and the deeper-nesting rule.
-    - **Tasks that start a Dag run.** A method that returns a `TriggerDagRun` takes no arguments, so
-      the processor rejects `@Airflow.MappedTask` on it.
-    - **Deciders.** A method carries one task annotation, so `@Airflow.MappedTask` cannot sit beside
-      `@Airflow.If`, `@Airflow.Switch` or `@Airflow.Until`, and mapping a decider does not compile.
-    - **The interface surface.** `DagDef.task(id, Class)` wires no data, so it has nothing to expand.
-      A task written against `Task` can still read a mapped task's output with
-      `client.getXComSequence(E.class, taskId)` (ADR-0003) and label itself with
+14. **Four things are not mapped, each behind its own capability flag** (ADR-0016, decision 4),
+    declared unsupported in `capabilities.yaml` from the start. The Go SDK uses the same names for the
+    kinds it shares.
+    - **Task groups (`mapped-task-groups`).** `@Airflow.TaskGroup` takes no inputs, so there is
+      nothing to expand. A later ADR designs groups that take inputs, together with ADR-0016's rules
+      for them: no mapped task inside a mapped group, no loop inside one, and the deeper-nesting rule.
+    - **Tasks that start a Dag run (`mapped-operator-tasks`).** A method that returns a
+      `TriggerDagRun` takes no arguments, so the processor rejects `@Airflow.MappedTask` on it.
+    - **Deciders (`mapped-deciders`).** A method carries one task annotation, so `@Airflow.MappedTask`
+      cannot sit beside `@Airflow.If`, `@Airflow.Switch` or `@Airflow.Until`, and mapping a decider
+      does not compile.
+    - **The interface surface (`mapped-interface-tasks`).** `DagDef.task(id, Class)` wires no data, so
+      it has nothing to expand. A task written against `Task` can still read a mapped task's output
+      with `client.getXComSequence(E.class, taskId)` (ADR-0003) and label itself with
       `client.setRenderedMapIndex`. When that surface gains data inputs, `DagDef` can take
       `dag.mappedTask(...)` beside `dag.task(...)`, as Go's `dag.MappedTask` sits beside `dag.Task`.
 
@@ -600,7 +595,7 @@ takes a `MapInput` per data parameter and calls a new `Refs.callMapped`, which r
 argument is a source. The annotation is generated with `@Airflow.Task`'s attributes, leaving out
 `map_index_template`. `MappedTaskRef` joins the sealed `Arg`, and each `Arg` type carries its
 own serialization and resolution, so code that handles an `Arg` does not grow a branch per type. The
-recorder runs the checks of decisions 4, 7, 13 and 14 when it reads the Dag, where ADR-0002's
+recorder runs the checks of decisions 4, 7, 12 and 13 when it reads the Dag, where ADR-0002's
 recorder already checks cycles. For decision 4's primitive check, the processor records whether each
 task method's return type and data parameters are primitive, which the generic `MappedTaskRef<Long>`
 does not carry. `RESERVED_VIEW_NAMES` in `AirflowProcessor.kt`, which holds `depends`, `lit` and
@@ -621,7 +616,7 @@ What the serializer writes for a mapped task, and what the runtime does with it,
   - a mapped decider or gate, a mapped task with no data parameter, and a mapped task that returns a
     `TriggerDagRun`;
   - a `map` callable whose parameter does not take the element;
-  - every shape ADR-0016 decision 4 rejects, apart from the group rule that decision 15 defers, a map
+  - every shape ADR-0016 decision 4 rejects, apart from the group rule that decision 14 defers, a map
     source in `zip` or `concat`, and `map`, `zip` or `concat` over a literal;
   - a task method or group named `expand` or `expandEntries`, which the processor rejects as it
     rejects one named `lit`.
@@ -708,6 +703,6 @@ What the serializer writes for a mapped task, and what the runtime does with it,
 - **Mapping on the interface surface now**, such as a `dag.mappedTask(id, Class)` that takes the
   `Args.of` form above, whose names `InputTask<I>` would bind to a `TaskInput`'s fields as it does
   today. Rejected: `DagDef.task(id, Class)` wires no data, so a mapped task there would need data
-  inputs designed first (decision 15). That design can take this shape up.
+  inputs designed first (decision 14). That design can take this shape up.
 - **Removing `mapIndexTemplate` in 1.x.** Rejected: it shipped in `java-sdk/1.0.0`, so removing it
   would break compilation in a minor release, for a setting that has never done anything.
