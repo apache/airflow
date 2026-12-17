@@ -67,6 +67,7 @@ from airflow.sdk.api.datamodels._generated import (
 )
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
+    AssetResult,
     DeferTask,
     ErrorResponse,
     GetXCom,
@@ -728,6 +729,23 @@ class TestRealBundleRetryReason:
         body = {"type": "TaskState", "state": "failed", "end_date": None, "rendered_map_index": None}
         out = real_migrator.upgrade(body, TaskState, "2026-06-16")
         assert out["retry_reason"] is None
+
+
+class TestRealBundleAssetDescription:
+    """A runtime on a version before ``AddDescriptionToAssetResult`` gets an asset without a description."""
+
+    @pytest.mark.parametrize(
+        ("version", "expected"),
+        [("2026-12-01", {}), ("2027-02-28", {"description": "One row per order"})],
+    )
+    def test_description_follows_supervisor_version(self, version, expected):
+        msg = AssetResult(
+            name="orders", uri="s3://bucket/orders", group="asset", description="One row per order"
+        )
+
+        out = get_schema_version_migrator().downgrade(msg, version).model_dump()
+
+        assert {k: v for k, v in out.items() if k == "description"} == expected
 
 
 class TestRealBundleXComBackendError:

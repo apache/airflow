@@ -153,6 +153,11 @@ jobs:
       matrix:
         python: ${{ fromJSON(needs.build-info.outputs.pythonVersions) }}
     uses: ./.github/workflows/release_single_dockerhub_image.yml
+    # A called workflow only sees the secrets its caller passes, even in jobs that run in the
+    # environment holding them; the dockerhub-release environment of those jobs supplies the values.
+    secrets:
+      DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USER }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     permissions:
       contents: read
       id-token: write
