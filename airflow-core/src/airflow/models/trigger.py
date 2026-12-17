@@ -487,12 +487,28 @@ class Trigger(Base):
         # One Dag bag for the whole event, so a trigger that ends many tasks of a Dag loads it once.
         dag_bag = DBDagBag()
         resumed_task = False
-        # Resume deferred tasks
-        for task_instance in session.scalars(
-            select(TaskInstance).where(
-                TaskInstance.trigger_id == trigger_id, TaskInstance.state == TaskInstanceState.DEFERRED
+        waiting = (
+            TaskInstance.trigger_id == trigger_id,
+            TaskInstance.state == TaskInstanceState.DEFERRED,
+            TaskInstance.working_set.is_(True),
+        )
+        candidates = select(TaskInstance.id).where(*waiting).order_by(TaskInstance.id)
+        for ti_id in session.scalars(candidates).all():
+            # Claim before dispatch: a task-end event can enqueue callbacks before changing state.
+            result = session.execute(
+                update(TaskInstance)
+                .where(TaskInstance.id == ti_id, *waiting)
+                .values(trigger_id=None)
+                .execution_options(synchronize_session=False)
             )
-        ):
+            matched = getattr(result, "rowcount", None)
+            if matched == 0:
+                continue
+            if matched != 1:
+                raise RuntimeError(f"Unexpected row count claiming task instance {ti_id}: {matched}")
+            task_instance = session.scalars(
+                select(TaskInstance).where(TaskInstance.id == ti_id).execution_options(populate_existing=True)
+            ).one()
             handle_event_submit(event, task_instance=task_instance, session=session, dag_bag=dag_bag)
             resumed_task = True
 

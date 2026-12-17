@@ -33,6 +33,7 @@ from sqlalchemy.dialects import mysql, postgresql
 from sqlalchemy.exc import OperationalError
 
 from airflow._shared.timezones import timezone
+from airflow.api.common.mark_tasks import set_state
 from airflow.jobs.job import Job
 from airflow.jobs.triggerer_job_runner import TriggererJobRunner
 from airflow.models import TaskInstance, Trigger
@@ -511,6 +512,84 @@ def test_submit_asset_event_to_shared_task_and_asset_watcher(session, create_tas
     asset_event = session.scalar(select(AssetEvent).where(AssetEvent.asset_id == asset.id))
     assert asset_event.partition_key == "2026-10-16"
     assert asset_event.extra == {"from_trigger": True, "payload": payload}
+
+
+@pytest.mark.parametrize("change", ["mark_success", "reassign", "archive", "update_kwargs"])
+def test_submit_event_rechecks_mapped_attempts(session, dag_maker, change):
+    trigger = Trigger(classpath="test.original", kwargs={})
+    replacement = Trigger(classpath="test.replacement", kwargs={})
+    session.add_all([trigger, replacement])
+    session.flush()
+    with dag_maker(session=session):
+        EmptyOperator.partial(task_id="wait").expand_kwargs([{}, {}])
+    run = dag_maker.create_dagrun()
+    target, sibling = sorted(run.task_instances, key=lambda ti: ti.map_index)
+    for ti in (target, sibling):
+        ti.state = State.DEFERRED
+        ti.trigger_id = trigger.id
+        ti.next_method = "execute_complete"
+    session.commit()
+
+    # Consume the candidate read before the other connection commits, even on SQLite.
+    @event.listens_for(session, "do_orm_execute", once=True)
+    def change_after_read(execute_state):
+        candidates = execute_state.invoke_statement().freeze()
+        with create_session(scoped=False) as other:
+            if change == "mark_success":
+                task = dag_maker.serialized_dag.get_task("wait")
+                marked = set_state(
+                    tasks=[(task, target.map_index)], run_id=run.run_id, commit=True, session=other
+                )
+                assert [ti.id for ti in marked] == [target.id]
+            else:
+                current = other.get(TaskInstance, target.id)
+                if change == "reassign":
+                    current.trigger_id = replacement.id
+                elif change == "archive":
+                    current.working_set = None
+                else:
+                    current.next_kwargs = {"new": True}
+        return candidates()
+
+    Trigger.submit_event(trigger.id, TriggerEvent("payload"), session=session)
+    session.commit()
+    with create_session(scoped=False) as reader:
+        resumed = reader.get(TaskInstance, sibling.id)
+        assert resumed.state == State.SCHEDULED
+        assert resumed.trigger_id is None
+        assert resumed.next_kwargs == {"event": "payload"}
+        result = reader.get(TaskInstance, target.id)
+        if change == "update_kwargs":
+            assert result.state == State.SCHEDULED
+            assert result.next_kwargs == {"new": True, "event": "payload"}
+        else:
+            assert result.state == (State.SUCCESS if change == "mark_success" else State.DEFERRED)
+            assert result.trigger_id == (replacement.id if change == "reassign" else trigger.id)
+            assert result.next_kwargs is None
+
+
+def test_submit_event_rolls_back_when_claim_count_unknown(session, create_task_instance):
+    trigger = Trigger(classpath="test.trigger", kwargs={})
+    session.add(trigger)
+    ti = create_task_instance(session=session, state=State.DEFERRED)
+    ti.trigger_id = trigger.id
+    session.commit()
+
+    with create_session(scoped=False) as writer:
+
+        @event.listens_for(writer, "do_orm_execute")
+        def hide_rowcount(execute_state):
+            if execute_state.is_update:
+                result = execute_state.invoke_statement()
+                result.rowcount = -1
+                return result
+
+        with pytest.raises(RuntimeError, match="Unexpected row count"):
+            Trigger.submit_event(trigger.id, TriggerEvent("payload"), session=writer)
+        writer.rollback()
+    session.refresh(ti)
+    assert ti.state == State.DEFERRED
+    assert ti.trigger_id == trigger.id
 
 
 @pytest.mark.parametrize("used_by", ["task", "asset_watcher", "callback", "none"])
