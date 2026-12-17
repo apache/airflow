@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from itertools import groupby
 from operator import itemgetter
 from typing import Annotated
@@ -25,10 +25,6 @@ from fastapi import Depends, HTTPException, status
 from sqlalchemy import and_, func, or_, select
 
 from airflow.api_fastapi.app import get_auth_manager
-from airflow.api_fastapi.auth.managers.models.batch_apis import IsAuthorizedDagRequest
-from airflow.api_fastapi.auth.managers.models.resource_details import (
-    DagDetails,
-)
 from airflow.api_fastapi.common.db.common import (
     SessionDep,
     apply_filters_to_select,
@@ -301,11 +297,6 @@ def get_import_errors(
         (import_error, [dag_id for _, dag_id in file_dag_ids_iter if dag_id is not None])
         for import_error, file_dag_ids_iter in import_errors_result
     ]
-    page_dag_ids = list({dag_id for _, dag_ids in errors_with_dag_ids for dag_id in dag_ids})
-    dag_id_to_team = (
-        DagModel.get_dag_id_to_team_name_mapping(page_dag_ids, session=session) if page_dag_ids else {}
-    )
-
     import_errors = []
     for import_error, dag_ids in errors_with_dag_ids:
         # Unauthorized unregistered-file errors were already filtered out above,
@@ -315,14 +306,7 @@ def get_import_errors(
             continue
 
         # Check if user has read access to all the Dags defined in the file
-        requests: Sequence[IsAuthorizedDagRequest] = [
-            {
-                "method": "GET",
-                "details": DagDetails(id=dag_id, team_name=dag_id_to_team.get(dag_id)),
-            }
-            for dag_id in dag_ids
-        ]
-        if not auth_manager.batch_is_authorized_dag(requests, user=user):
+        if not readable_dag_ids.issuperset(dag_ids):
             session.expunge(import_error)
             import_error.stacktrace = REDACTED_STACKTRACE
         import_errors.append(import_error)

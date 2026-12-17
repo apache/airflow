@@ -23,7 +23,7 @@ from unittest import mock
 import pytest
 from sqlalchemy import delete, update
 
-from airflow.api_fastapi.auth.managers.models.resource_details import AccessView, DagDetails
+from airflow.api_fastapi.auth.managers.models.resource_details import AccessView
 from airflow.api_fastapi.core_api.routes.public.import_error import REDACTED_STACKTRACE
 from airflow.models import DagModel
 from airflow.models.dagbundle import DagBundleModel
@@ -143,14 +143,6 @@ def set_mock_auth_manager__get_authorized_dag_ids(
     mock_get_authorized_dag_ids = mock_auth_manager.return_value.get_authorized_dag_ids
     mock_get_authorized_dag_ids.return_value = get_authorized_dag_ids_return_value
     return mock_get_authorized_dag_ids
-
-
-def set_mock_auth_manager__batch_is_authorized_dag(
-    mock_auth_manager: mock.Mock, batch_is_authorized_dag_return_value: bool = False
-) -> mock.Mock:
-    mock_batch_is_authorized_dag = mock_auth_manager.return_value.batch_is_authorized_dag
-    mock_batch_is_authorized_dag.return_value = batch_is_authorized_dag_return_value
-    return mock_batch_is_authorized_dag
 
 
 def set_mock_auth_manager__authorize_view(
@@ -497,7 +489,6 @@ class TestGetImportErrors:
         permitted_dag_model_all,
     ):
         set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, permitted_dag_model_all)
-        set_mock_auth_manager__batch_is_authorized_dag(mock_get_auth_manager, True)
 
         # One extra query vs. the has-Dag path: the list endpoint probes for
         # import errors of files with no registered Dag so it can authorize them
@@ -535,7 +526,6 @@ class TestGetImportErrors:
     ):
         """Test that the exact ``filename`` filter returns only the matching file."""
         set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, permitted_dag_model_all)
-        set_mock_auth_manager__batch_is_authorized_dag(mock_get_auth_manager, True)
 
         response = test_client.get("/importErrors", params={"filename": filename})
 
@@ -563,7 +553,6 @@ class TestGetImportErrors:
     ):
         """Test that the ``bundle_name`` filter returns only errors from the matching bundle."""
         set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, permitted_dag_model_all)
-        set_mock_auth_manager__batch_is_authorized_dag(mock_get_auth_manager, True)
 
         response = test_client.get("/importErrors", params={"bundle_name": bundle_name})
 
@@ -609,7 +598,6 @@ class TestGetImportErrors:
         set_mock_auth_manager__get_authorized_dag_ids(
             mock_get_auth_manager, permitted_dag_model_all | {other_dag.dag_id}
         )
-        set_mock_auth_manager__batch_is_authorized_dag(mock_get_auth_manager, True)
 
         response = test_client.get(
             "/importErrors", params={"filename": shared_filename, "bundle_name": BUNDLE_NAME}
@@ -662,7 +650,6 @@ class TestGetImportErrors:
         # Being able to read the other-bundle Dag must not grant visibility into
         # the same-named file's error in BUNDLE_NAME.
         set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, {"dag_in_other_bundle"})
-        set_mock_auth_manager__batch_is_authorized_dag(mock_get_auth_manager, True)
         mock_view = set_mock_auth_manager__authorize_view(mock_get_auth_manager, True)
 
         response = test_client.get("/importErrors")
@@ -707,7 +694,6 @@ class TestGetImportErrors:
             )
         session.commit()
         set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, permitted_dag_model_all)
-        set_mock_auth_manager__batch_is_authorized_dag(mock_get_auth_manager, True)
 
         response = test_client.get("/importErrors", params={"order_by": order_by})
 
@@ -747,9 +733,6 @@ class TestGetImportErrors:
 
         readable_dag_ids = {dag_model.dag_id for dag_model in dag_models}
         set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, readable_dag_ids)
-        mock_batch_is_authorized_dag = set_mock_auth_manager__batch_is_authorized_dag(
-            mock_get_auth_manager, True
-        )
 
         response = test_client.get("/importErrors", params={"filename_pattern": FILENAME1, "limit": 1})
 
@@ -757,7 +740,6 @@ class TestGetImportErrors:
         response_json = response.json()
         assert response_json["total_entries"] == 1
         assert [import_error["filename"] for import_error in response_json["import_errors"]] == [FILENAME1]
-        assert len(mock_batch_is_authorized_dag.call_args.args[0]) == 3
 
     @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager")
     def test_pagination_applies_to_distinct_import_errors_not_joined_dag_rows(
@@ -791,7 +773,6 @@ class TestGetImportErrors:
 
         readable_dag_ids = {dag_model.dag_id for dag_model in dag_models}
         set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, readable_dag_ids)
-        set_mock_auth_manager__batch_is_authorized_dag(mock_get_auth_manager, True)
 
         response = test_client.get(
             "/importErrors",
@@ -803,55 +784,25 @@ class TestGetImportErrors:
         assert response_json["total_entries"] == 2
         assert [import_error["filename"] for import_error in response_json["import_errors"]] == [FILENAME2]
 
-    @pytest.mark.parametrize(
-        ("team", "batch_is_authorized_dag_return_value", "expected_stack_trace"),
-        [
-            pytest.param(
-                "test_team",
-                True,
-                STACKTRACE1,
-                id="user_has_read_access_to_all_dags_in_current_file_with_team",
-            ),
-            pytest.param(
-                None, True, STACKTRACE1, id="user_has_read_access_to_all_dags_in_current_file_without_team"
-            ),
-            pytest.param(
-                None,
-                False,
-                "REDACTED - you do not have read permission on all Dags in the file",
-                id="user_does_not_have_read_access_to_all_dags_in_current_file",
-            ),
-        ],
-    )
-    @mock.patch.object(DagModel, "get_dag_id_to_team_name_mapping")
     @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager")
-    def test_user_can_not_read_all_dags_in_file(
+    def test_user_can_read_all_dags_in_file(
         self,
         mock_get_auth_manager,
-        mock_get_dag_id_to_team_name_mapping,
         test_client,
-        team,
-        batch_is_authorized_dag_return_value,
-        expected_stack_trace,
         permitted_dag_model_all,
         import_errors,
         url_safe_serializer,
     ):
         dag_id1 = "dag_id1"
-        mock_get_dag_id_to_team_name_mapping.return_value = {dag_id1: team}
         mock_get_authorized_dag_ids = set_mock_auth_manager__get_authorized_dag_ids(
             mock_get_auth_manager, {dag_id1}
         )
-        mock_batch_is_authorized_dag = set_mock_auth_manager__batch_is_authorized_dag(
-            mock_get_auth_manager, batch_is_authorized_dag_return_value
-        )
-        # Act
+
         response = test_client.get("/importErrors")
-        # Assert
+
         mock_get_authorized_dag_ids.assert_called_once_with(method="GET", user=mock.ANY)
         assert response.status_code == 200
-        response_json = response.json()
-        assert response_json == {
+        assert response.json() == {
             "total_entries": 1,
             "import_errors": [
                 {
@@ -859,7 +810,7 @@ class TestGetImportErrors:
                     "timestamp": from_datetime_to_zulu_without_ms(TIMESTAMP1),
                     "filename": FILENAME1,
                     "source_reference": None,
-                    "stack_trace": expected_stack_trace,
+                    "stack_trace": STACKTRACE1,
                     "bundle_name": BUNDLE_NAME,
                     "file_token": url_safe_serializer.dumps(
                         {"bundle_name": BUNDLE_NAME, "relative_fileloc": FILENAME1}
@@ -867,50 +818,6 @@ class TestGetImportErrors:
                 }
             ],
         }
-        mock_batch_is_authorized_dag.assert_called_once_with(
-            [
-                {
-                    "method": "GET",
-                    "details": DagDetails(id=dag_id1, team_name=team),
-                }
-            ],
-            user=mock.ANY,
-        )
-
-    @mock.patch.object(DagModel, "get_dag_id_to_team_name_mapping")
-    @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager")
-    def test_team_names_are_resolved_once_per_page(
-        self,
-        mock_get_auth_manager,
-        mock_get_dag_id_to_team_name_mapping,
-        test_client,
-        permitted_dag_model_all,
-    ):
-        mock_get_dag_id_to_team_name_mapping.return_value = {
-            "dag_id1": "team_a",
-            "dag_id2": "team_b",
-            "dag_id3": None,
-        }
-        set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, permitted_dag_model_all)
-        mock_batch_is_authorized_dag = set_mock_auth_manager__batch_is_authorized_dag(
-            mock_get_auth_manager, True
-        )
-
-        response = test_client.get("/importErrors")
-
-        assert response.status_code == 200
-        assert response.json()["total_entries"] == 3
-        mock_get_dag_id_to_team_name_mapping.assert_called_once()
-        assert sorted(mock_get_dag_id_to_team_name_mapping.call_args.args[0]) == [
-            "dag_id1",
-            "dag_id2",
-            "dag_id3",
-        ]
-        assert sorted(
-            (request["details"].id, request["details"].team_name)
-            for call in mock_batch_is_authorized_dag.call_args_list
-            for request in call.args[0]
-        ) == [("dag_id1", "team_a"), ("dag_id2", "team_b"), ("dag_id3", None)]
 
     @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager")
     def test_bundle_name_join_condition_for_import_errors(
@@ -921,7 +828,6 @@ class TestGetImportErrors:
         mock_get_authorized_dag_ids = set_mock_auth_manager__get_authorized_dag_ids(
             mock_get_auth_manager, {dag_id1}
         )
-        set_mock_auth_manager__batch_is_authorized_dag(mock_get_auth_manager, True)
 
         response = test_client.get("/importErrors")
 
@@ -1168,22 +1074,13 @@ class TestImportErrorFileAuthorization:
         contains a DAG outside the caller's scope, even when the caller can
         read another DAG in the same file.
 
-        The ``side_effect`` below allows the call only when the request set
-        is a subset of the caller's readable set. Under the fixed code the
-        per-file authorization check receives the full DAG set for the
-        file (both ``readable_mixed_dag`` and ``colocated_mixed_dag``), so
-        the call is denied and the stacktrace is redacted. Under the
-        pre-fix code the check would only see the readable subset, the
-        call would be permitted, and the raw stacktrace would be returned.
+        The per-file check compares the file's full Dag set (both
+        ``readable_mixed_dag`` and ``colocated_mixed_dag``) against the
+        caller's readable Dags, so the file is redacted. Checking only the
+        readable subset would wrongly return the raw stacktrace.
         """
         readable, _ = mixed_file_dags
         set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, {readable.dag_id})
-
-        def permit_only_readable(requests, user):
-            request_dag_ids = {req["details"].id for req in requests}
-            return request_dag_ids.issubset({readable.dag_id})
-
-        mock_get_auth_manager.return_value.batch_is_authorized_dag.side_effect = permit_only_readable
 
         response = test_client.get("/importErrors")
         assert response.status_code == 200
