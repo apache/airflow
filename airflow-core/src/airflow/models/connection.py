@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import re
@@ -32,6 +33,7 @@ from sqlalchemy.orm import Mapped, mapped_column, reconstructor, validates
 from airflow._shared.module_loading import import_string
 from airflow._shared.secrets_backend.base import call_secrets_backend_method
 from airflow._shared.secrets_masker import mask_secret
+from airflow._shared.timezones import timezone
 from airflow.crypto import get_fernet
 from airflow.exceptions import AirflowException, AirflowNotFoundException
 from airflow.models.base import ID_LEN, Base
@@ -54,6 +56,7 @@ except ImportError:
 from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import NEW_SESSION, provide_session
+from airflow.utils.sqlalchemy import UtcDateTime
 
 log = logging.getLogger(__name__)
 # sanitize the `conn_id` pattern by allowing alphanumeric characters plus
@@ -155,6 +158,10 @@ class Connection(Base, FernetFieldsMixin, LoggingMixin):
         ForeignKey("team.name", ondelete="SET NULL"),
         nullable=True,
     )
+    updated_at: Mapped[datetime.datetime | None] = mapped_column(
+        UtcDateTime, nullable=True, default=timezone.utcnow, onupdate=timezone.utcnow
+    )
+    used_at: Mapped[datetime.datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
     def __init__(
         self,

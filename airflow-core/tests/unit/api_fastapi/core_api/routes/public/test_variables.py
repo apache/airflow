@@ -16,12 +16,14 @@
 # under the License.
 from __future__ import annotations
 
+import datetime
 import json
 from unittest import mock
 from unittest.mock import ANY
 
 import pytest
-from sqlalchemy import func, select
+import time_machine
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from airflow.api_fastapi.core_api.datamodels.common import BulkBody
@@ -256,7 +258,7 @@ class TestGetVariable(TestVariableEndpoint):
         self.create_variables()
         response = test_client.get(f"/variables/{key}")
         assert response.status_code == 200
-        assert response.json() == expected_response
+        assert response.json() == {**expected_response, "updated_at": mock.ANY, "used_at": None}
 
     def test_get_should_respond_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.get(f"/variables/{TEST_VARIABLE_KEY}")
@@ -296,6 +298,8 @@ class TestGetVariable(TestVariableEndpoint):
             "description": TEST_VARIABLE_DESCRIPTION,
             "is_encrypted": True,
             "team_name": None,
+            "updated_at": mock.ANY,
+            "used_at": None,
         }
 
 
@@ -518,7 +522,7 @@ class TestPatchVariable(TestVariableEndpoint):
         self.create_variables()
         response = test_client.patch(f"/variables/{key}", json=body, params=params)
         assert response.status_code == 200
-        assert response.json() == expected_response
+        assert response.json() == {**expected_response, "updated_at": mock.ANY, "used_at": None}
         check_last_log(session, dag_id=None, event="patch_variable", logical_date=None)
 
     def test_patch_with_team_should_respond_200(self, test_client, session, testing_team):
@@ -537,6 +541,8 @@ class TestPatchVariable(TestVariableEndpoint):
             "description": "The new description",
             "is_encrypted": True,
             "team_name": testing_team.name,
+            "updated_at": mock.ANY,
+            "used_at": None,
         }
         check_last_log(session, dag_id=None, event="patch_variable", logical_date=None)
 
@@ -791,7 +797,7 @@ class TestPostVariable(TestVariableEndpoint):
         self.create_variables()
         response = test_client.post("/variables", json=body)
         assert response.status_code == 201
-        assert response.json() == expected_response
+        assert response.json() == {**expected_response, "updated_at": mock.ANY, "used_at": None}
         check_last_log(session, dag_id=None, event="post_variable", logical_date=None)
 
     @pytest.mark.parametrize(
@@ -834,6 +840,8 @@ class TestPostVariable(TestVariableEndpoint):
             "description": "new variable description",
             "is_encrypted": True,
             "team_name": str(testing_team.name),
+            "updated_at": mock.ANY,
+            "used_at": None,
         }
         check_last_log(session, dag_id=None, event="post_variable", logical_date=None)
 
@@ -1794,3 +1802,74 @@ class TestBulkVariables(TestVariableEndpoint):
         session.commit()
         updated_variables = session.scalars(select(Variable).where(Variable.key.in_(keys))).all()
         assert {variable.val for variable in updated_variables} == {"new_value"}
+
+
+T0 = datetime.datetime(2026, 12, 1, 9, 0, tzinfo=datetime.UTC)
+T1 = T0 + datetime.timedelta(hours=1)
+
+
+class TestVariableTimestamps(TestVariableEndpoint):
+    def test_post_sets_updated_at_and_leaves_used_at_empty(self, test_client):
+        with time_machine.travel(T0, tick=False):
+            response = test_client.post("/variables", json={"key": "new_var", "value": "x"})
+
+        assert response.status_code == 201
+        body = response.json()
+        assert datetime.datetime.fromisoformat(body["updated_at"]) == T0
+        assert body["used_at"] is None
+
+    def test_patch_bumps_updated_at_and_keeps_used_at(self, test_client, session):
+        with time_machine.travel(T0, tick=False):
+            Variable.set(key="patched_var", value="one", session=session)
+        session.execute(update(Variable).where(Variable.key == "patched_var").values(used_at=T0))
+        session.commit()
+
+        with time_machine.travel(T1, tick=False):
+            response = test_client.patch(
+                "/variables/patched_var", json={"key": "patched_var", "value": "two"}
+            )
+
+        body = response.json()
+        assert datetime.datetime.fromisoformat(body["updated_at"]) == T1
+        assert datetime.datetime.fromisoformat(body["used_at"]) == T0
+
+    def test_bulk_update_bumps_updated_at(self, test_client, session):
+        with time_machine.travel(T0, tick=False):
+            Variable.set(key="bulk_var", value="one", session=session)
+        session.commit()
+        actions = {
+            "actions": [{"action": "update", "entities": [{"key": "bulk_var", "value": "two"}]}],
+        }
+
+        with time_machine.travel(T1, tick=False):
+            assert test_client.patch("/variables", json=actions).status_code == 200
+
+        session.expire_all()
+        row = session.scalar(select(Variable).where(Variable.key == "bulk_var"))
+        assert row.updated_at == T1
+
+    def test_get_exposes_used_at(self, test_client, session):
+        self.create_variables()
+        session.execute(update(Variable).where(Variable.key == TEST_VARIABLE_KEY).values(used_at=T0))
+        session.commit()
+
+        body = test_client.get(f"/variables/{TEST_VARIABLE_KEY}").json()
+
+        assert datetime.datetime.fromisoformat(body["used_at"]) == T0
+
+    @pytest.mark.parametrize("order_by", ["used_at", "-used_at", "updated_at", "-updated_at"])
+    def test_list_sorts_by_updated_at_and_used_at(self, test_client, session, order_by):
+        self.create_variables()
+        keys = session.scalars(select(Variable.key).order_by(Variable.key)).all()
+        for offset, key in enumerate(keys):
+            moment = T0 + datetime.timedelta(days=offset)
+            session.execute(
+                update(Variable).where(Variable.key == key).values(used_at=moment, updated_at=moment)
+            )
+        session.commit()
+
+        response = test_client.get("/variables", params={"order_by": order_by})
+
+        assert response.status_code == 200
+        returned = [v["key"] for v in response.json()["variables"]]
+        assert returned == (keys[::-1] if order_by.startswith("-") else keys)

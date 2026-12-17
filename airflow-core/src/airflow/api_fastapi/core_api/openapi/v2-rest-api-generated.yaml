@@ -2133,13 +2133,14 @@ paths:
             type: string
           description: 'Attributes to order by, multi criteria sort is supported.
             Prefix with `-` for descending order. Supported attributes: `conn_id,
-            conn_type, description, host, port, id, team_name, connection_id`'
+            conn_type, description, host, port, id, team_name, updated_at, used_at,
+            connection_id`'
           default:
           - id
           title: Order By
         description: 'Attributes to order by, multi criteria sort is supported. Prefix
           with `-` for descending order. Supported attributes: `conn_id, conn_type,
-          description, host, port, id, team_name, connection_id`'
+          description, host, port, id, team_name, updated_at, used_at, connection_id`'
       - name: connection_id_pattern
         in: query
         required: false
@@ -11730,13 +11731,13 @@ paths:
             type: string
           description: 'Attributes to order by, multi criteria sort is supported.
             Prefix with `-` for descending order. Supported attributes: `key, id,
-            _val, description, is_encrypted, team_name`'
+            _val, description, is_encrypted, team_name, updated_at, used_at`'
           default:
           - id
           title: Order By
         description: 'Attributes to order by, multi criteria sort is supported. Prefix
           with `-` for descending order. Supported attributes: `key, id, _val, description,
-          is_encrypted, team_name`'
+          is_encrypted, team_name, updated_at, used_at`'
       - name: variable_key_pattern
         in: query
         required: false
@@ -15259,6 +15260,18 @@ components:
           - type: string
           - type: 'null'
           title: Team Name
+        updated_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Updated At
+        used_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Used At
       type: object
       required:
       - connection_id
@@ -15271,6 +15284,8 @@ components:
       - password
       - extra
       - team_name
+      - updated_at
+      - used_at
       title: ConnectionResponse
       description: Connection serializer for responses.
     ConnectionTestBody:
@@ -20975,12 +20990,26 @@ components:
           - type: string
           - type: 'null'
           title: Team Name
+        updated_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Updated At
+        used_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Used At
       type: object
       required:
       - key
       - description
       - is_encrypted
       - team_name
+      - updated_at
+      - used_at
       title: VariableResponse
       description: Variable serializer for responses.
     VersionInfo:

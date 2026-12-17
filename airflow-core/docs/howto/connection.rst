@@ -232,6 +232,13 @@ Security of connections in the database
 For connections stored in the Airflow metadata database, Airflow uses `Fernet <https://github.com/fernet/spec/>`__ to encrypt password and other potentially sensitive data.  It guarantees that without the encryption password, Connection
 Passwords cannot be manipulated or read without the key. For information on configuring Fernet, look at :ref:`security/fernet`.
 
+Finding unused connections
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The connections list shows when each database-stored connection was last modified (``updated_at``) and last used (``used_at``). A connection counts as used when a task, a Dag file or the scheduler resolves it through the secrets backend chain. Viewing or editing it in the UI or API, and reading it with the CLI, do not count.
+
+``used_at`` is refreshed at most once a day. Connections that exist when Airflow is upgraded start with ``used_at`` set to the upgrade time, so a connection is only shown as unused for a given period once Airflow has been tracking it for that long. Wait longer than your longest Dag schedule before deleting a connection because it looks unused. A connection that an environment variable or another secrets backend overrides is never read from the database and keeps an old ``used_at``.
+
 Testing Connections
 ^^^^^^^^^^^^^^^^^^^
 For security reasons, the test connection functionality is disabled by default across Airflow UI, API and CLI.

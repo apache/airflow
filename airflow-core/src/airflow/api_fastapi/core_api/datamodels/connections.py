@@ -87,6 +87,8 @@ class ConnectionResponse(BaseModel):
     password: str | None
     extra: str | None
     team_name: str | None
+    updated_at: datetime | None
+    used_at: datetime | None
 
     @field_validator("password", mode="after")
     @classmethod

@@ -16,13 +16,15 @@
 # under the License.
 from __future__ import annotations
 
+import datetime
 import json
 import os
 from importlib.metadata import PackageNotFoundError, metadata
 from unittest import mock
 
 import pytest
-from sqlalchemy import select
+import time_machine
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
@@ -348,6 +350,8 @@ class TestPostConnection(TestConnectionEndpoint):
             "port": None,
             "schema": None,
             "team_name": testing_team.name,
+            "updated_at": mock.ANY,
+            "used_at": None,
         }
 
     def test_should_respond_401(self, unauthenticated_test_client):
@@ -496,7 +500,7 @@ class TestPostConnection(TestConnectionEndpoint):
     def test_post_should_response_201_redacted_password(self, test_client, body, expected_response, session):
         response = test_client.post("/connections", json=body)
         assert response.status_code == 201
-        assert response.json() == expected_response
+        assert response.json() == {**expected_response, "updated_at": mock.ANY, "used_at": None}
         _check_last_log(session, dag_id=None, event="post_connection", logical_date=None, check_masked=True)
 
 
@@ -683,7 +687,7 @@ class TestPatchConnection(TestConnectionEndpoint):
         assert response.status_code == 200
         _check_last_log(session, dag_id=None, event="patch_connection", logical_date=None)
 
-        assert response.json() == expected_result
+        assert response.json() == {**expected_result, "updated_at": mock.ANY, "used_at": None}
 
     @conf_vars({("core", "multi_team"): "True"})
     def test_patch_with_team_should_respond_200(self, test_client, testing_team, session):
@@ -707,6 +711,8 @@ class TestPatchConnection(TestConnectionEndpoint):
             "port": TEST_CONN_PORT,
             "schema": None,
             "team_name": testing_team.name,
+            "updated_at": mock.ANY,
+            "used_at": None,
         }
 
     def test_should_respond_401(self, unauthenticated_test_client):
@@ -871,7 +877,7 @@ class TestPatchConnection(TestConnectionEndpoint):
         assert response.status_code == 200
         connection = session.scalars(select(Connection).where(Connection.conn_id == TEST_CONN_ID)).first()
         assert connection.password is None
-        assert response.json() == updated_connection
+        assert response.json() == {**updated_connection, "updated_at": mock.ANY, "used_at": None}
 
     @pytest.mark.parametrize(
         "body",
@@ -1019,7 +1025,7 @@ class TestPatchConnection(TestConnectionEndpoint):
         self.create_connections()
         response = test_client.patch(f"/connections/{TEST_CONN_ID}", json=body, params=update_mask)
         assert response.status_code == 200
-        assert response.json() == expected_response
+        assert response.json() == {**expected_response, "updated_at": mock.ANY, "used_at": None}
         _check_last_log(session, dag_id=None, event="patch_connection", logical_date=None, check_masked=True)
 
     @mock.patch(
@@ -2302,3 +2308,91 @@ class TestPostConnectionExtraBackwardCompatibility(TestConnectionEndpoint):
                 "method": "POST",
             },
         )
+
+
+T0 = datetime.datetime(2026, 12, 1, 9, 0, tzinfo=datetime.UTC)
+T1 = T0 + datetime.timedelta(hours=1)
+
+
+class TestConnectionTimestamps(TestConnectionEndpoint):
+    def test_post_sets_updated_at_and_leaves_used_at_empty(self, test_client):
+        with time_machine.travel(T0, tick=False):
+            response = test_client.post(
+                "/connections", json={"connection_id": "new_conn", "conn_type": "http"}
+            )
+
+        assert response.status_code == 201
+        body = response.json()
+        assert datetime.datetime.fromisoformat(body["updated_at"]) == T0
+        assert body["used_at"] is None
+
+    def test_patch_bumps_updated_at_and_keeps_used_at(self, test_client, session):
+        with time_machine.travel(T0, tick=False):
+            self.create_connection()
+        session.execute(update(Connection).where(Connection.conn_id == TEST_CONN_ID).values(used_at=T0))
+        session.commit()
+
+        with time_machine.travel(T1, tick=False):
+            response = test_client.patch(
+                f"/connections/{TEST_CONN_ID}",
+                json={"connection_id": TEST_CONN_ID, "conn_type": TEST_CONN_TYPE, "description": "changed"},
+            )
+
+        body = response.json()
+        assert datetime.datetime.fromisoformat(body["updated_at"]) == T1
+        assert datetime.datetime.fromisoformat(body["used_at"]) == T0
+
+    def test_bulk_update_bumps_updated_at(self, test_client, session):
+        with time_machine.travel(T0, tick=False):
+            self.create_connection()
+        actions = {
+            "actions": [
+                {
+                    "action": "update",
+                    "entities": [
+                        {"connection_id": TEST_CONN_ID, "conn_type": TEST_CONN_TYPE, "description": "changed"}
+                    ],
+                }
+            ]
+        }
+
+        with time_machine.travel(T1, tick=False):
+            assert test_client.patch("/connections", json=actions).status_code == 200
+
+        session.expire_all()
+        row = session.scalar(select(Connection).where(Connection.conn_id == TEST_CONN_ID))
+        assert row.updated_at == T1
+
+    def test_get_exposes_used_at(self, test_client, session):
+        self.create_connection()
+        session.execute(update(Connection).where(Connection.conn_id == TEST_CONN_ID).values(used_at=T0))
+        session.commit()
+
+        body = test_client.get(f"/connections/{TEST_CONN_ID}").json()
+
+        assert datetime.datetime.fromisoformat(body["used_at"]) == T0
+
+    @pytest.mark.parametrize(
+        ("order_by", "expected_ids"),
+        [
+            ("used_at", [TEST_CONN_ID, TEST_CONN_ID_2]),
+            ("-used_at", [TEST_CONN_ID_2, TEST_CONN_ID]),
+            ("updated_at", [TEST_CONN_ID, TEST_CONN_ID_2]),
+            ("-updated_at", [TEST_CONN_ID_2, TEST_CONN_ID]),
+        ],
+    )
+    def test_list_sorts_by_updated_at_and_used_at(self, test_client, session, order_by, expected_ids):
+        self.create_connections()
+        # TEST_CONN_ID is always the older of the two, so the descending cases expect the reverse.
+        for conn_id, moment in ((TEST_CONN_ID, T0), (TEST_CONN_ID_2, T1)):
+            session.execute(
+                update(Connection)
+                .where(Connection.conn_id == conn_id)
+                .values(used_at=moment, updated_at=moment)
+            )
+        session.commit()
+
+        response = test_client.get("/connections", params={"order_by": order_by})
+
+        assert response.status_code == 200
+        assert [c["connection_id"] for c in response.json()["connections"]] == expected_ids

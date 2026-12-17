@@ -87,6 +87,20 @@ class TestGetVariable:
         Variable.delete(key=key, session=session)
         session.commit()
 
+    def test_variable_get_records_used_at(self, client, session):
+        Variable.set(key="used_var", value="x", session=session)
+        session.commit()
+
+        assert client.get("/execution/variables/used_var").status_code == 200
+
+        session.expire_all()
+        row = session.scalar(select(Variable).where(Variable.key == "used_var"))
+        assert row.used_at is not None
+        assert row.used_at >= row.updated_at
+
+        Variable.delete(key="used_var", session=session)
+        session.commit()
+
     @mock.patch.dict(
         "os.environ",
         {"AIRFLOW_VAR_KEY1": "VALUE"},

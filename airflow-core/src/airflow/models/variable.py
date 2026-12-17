@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import json
 import logging
 import warnings
@@ -29,6 +30,7 @@ from sqlalchemy.orm import Mapped, declared_attr, mapped_column, reconstructor, 
 
 from airflow._shared.secrets_backend.base import accepts_kwarg, call_secrets_backend_method
 from airflow._shared.secrets_masker import mask_secret
+from airflow._shared.timezones import timezone
 from airflow.configuration import conf, ensure_secrets_loaded
 from airflow.crypto import get_fernet
 from airflow.models.base import ID_LEN, Base
@@ -50,7 +52,7 @@ except ImportError:
 from airflow.secrets.metastore import MetastoreBackend
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
-from airflow.utils.sqlalchemy import build_upsert_stmt, get_dialect_name
+from airflow.utils.sqlalchemy import UtcDateTime, build_upsert_stmt, get_dialect_name
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -74,6 +76,10 @@ class Variable(Base, LoggingMixin):
         ForeignKey("team.name", ondelete="SET NULL"),
         nullable=True,
     )
+    updated_at: Mapped[datetime.datetime | None] = mapped_column(
+        UtcDateTime, nullable=True, default=timezone.utcnow, onupdate=timezone.utcnow
+    )
+    used_at: Mapped[datetime.datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
     def __init__(self, key=None, val=None, description=None, team_name=None):
         super().__init__()
@@ -304,11 +310,13 @@ class Variable(Base, LoggingMixin):
                 description=description,
                 is_encrypted=is_encrypted,
                 team_name=team_name,
+                updated_at=timezone.utcnow(),
             )
             update_fields = dict(
                 val=val,
                 description=description,
                 is_encrypted=is_encrypted,
+                updated_at=upsert_values["updated_at"],
             )
             stmt = build_upsert_stmt(
                 get_dialect_name(session), Variable, ["key"], upsert_values, update_fields

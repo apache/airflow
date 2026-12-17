@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Annotated
 
 from pydantic import Field, JsonValue, StringConstraints, field_validator, model_validator
@@ -38,6 +39,8 @@ class VariableResponse(BaseModel):
     description: str | None
     is_encrypted: bool
     team_name: str | None
+    updated_at: datetime | None
+    used_at: datetime | None
 
     @model_validator(mode="after")
     def redact_val(self) -> Self:

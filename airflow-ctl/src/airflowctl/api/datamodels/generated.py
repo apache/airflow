@@ -429,6 +429,8 @@ class ConnectionResponse(BaseModel):
     password: Annotated[str | None, Field(title="Password")]
     extra: Annotated[str | None, Field(title="Extra")]
     team_name: Annotated[str | None, Field(title="Team Name")]
+    updated_at: Annotated[datetime | None, Field(title="Updated At")]
+    used_at: Annotated[datetime | None, Field(title="Used At")]
 
 
 class ConnectionTestBody(BaseModel):
@@ -1866,6 +1868,8 @@ class VariableResponse(BaseModel):
     description: Annotated[str | None, Field(title="Description")]
     is_encrypted: Annotated[bool, Field(title="Is Encrypted")]
     team_name: Annotated[str | None, Field(title="Team Name")]
+    updated_at: Annotated[datetime | None, Field(title="Updated At")]
+    used_at: Annotated[datetime | None, Field(title="Used At")]
 
 
 class VersionInfo(BaseModel):

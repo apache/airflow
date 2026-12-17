@@ -65,3 +65,10 @@ Variables are **global** unless created for a specific :ref:`Airflow Team <multi
 We also recommend that you try to keep most of your settings and configuration in your Dag files, so it can be versioned using source control; Variables are really only for values that are truly runtime-dependent.
 
 For more information on setting and managing variables, see :doc:`/howto/variable`.
+
+Finding unused Variables
+------------------------
+
+The Variables list shows when each database-stored Variable was last modified (``updated_at``) and last used (``used_at``). A Variable counts as used when a task, a Dag file or the scheduler resolves it through the secrets backend chain. Viewing or editing it in the UI or API does not count.
+
+``used_at`` is refreshed at most once a day. Variables that exist when Airflow is upgraded start with ``used_at`` set to the upgrade time, so a Variable is only shown as unused for a given period once Airflow has been tracking it for that long. Wait longer than your longest Dag schedule before deleting a Variable because it looks unused. A Variable that an environment variable or another secrets backend overrides is never read from the database and keeps an old ``used_at``.

@@ -58,6 +58,8 @@ const baseConnection: ConnectionResponse = {
   port: 5432,
   schema: "public",
   team_name: null,
+  updated_at: null,
+  used_at: null,
 };
 
 const duplicate = async (connection: ConnectionResponse) => {

@@ -22,6 +22,7 @@ from unittest import mock
 
 import pytest
 from fastapi import FastAPI, HTTPException, status
+from sqlalchemy import select
 
 from airflow.models.connection import Connection
 from airflow.process_context import force_server_context
@@ -54,6 +55,17 @@ def access_denied(client):
 
 
 class TestGetConnection:
+    def test_connection_get_records_used_at(self, client, session):
+        session.add(Connection(conn_id="used_conn", conn_type="http"))
+        session.commit()
+
+        assert client.get("/execution/connections/used_conn").status_code == 200
+
+        session.expire_all()
+        row = session.scalar(select(Connection).where(Connection.conn_id == "used_conn"))
+        assert row.used_at is not None
+        assert row.used_at >= row.updated_at
+
     def test_connection_get_from_db(self, client, session):
         connection = Connection(
             conn_id="test_conn",
