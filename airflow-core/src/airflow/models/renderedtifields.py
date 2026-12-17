@@ -337,7 +337,8 @@ class RenderedTaskInstanceFields(Base):
             run_ids_to_keep, run_ids_to_clear = run_ids[:num_to_keep], run_ids[num_to_keep:]
         else:
             run_ids_to_keep = recent_run_ids.limit(num_to_keep).scalar_subquery()
-            run_ids_to_clear = recent_run_ids.offset(num_to_keep).limit(num_to_keep).scalar_subquery()
+            # Fetched up front: as an IN subquery, Postgres can re-run it once per attempt of the task.
+            run_ids_to_clear = list(session.scalars(recent_run_ids.offset(num_to_keep).limit(num_to_keep)))
 
         cls._do_delete_old_records(
             dag_id=dag_id,

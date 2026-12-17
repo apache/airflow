@@ -26,7 +26,7 @@ from unittest import mock
 
 import pendulum
 import pytest
-from sqlalchemy import insert, select, update
+from sqlalchemy import event, insert, select, update
 
 from airflow import settings
 from airflow._shared.template_rendering import truncate_rendered_value
@@ -98,8 +98,8 @@ def select_rtifs(*columns, dag_id, task_id=None):
 
 
 def _get_mysql_margin(session) -> int:
-    """Return extra query margin for MySQL: it fetches run_ids separately (LIMIT in a subquery) and has no DELETE RETURNING."""
-    return 2 if get_dialect_name(session) == "mysql" else 0
+    """Return extra query margin for MySQL: it has no DELETE RETURNING."""
+    return 1 if get_dialect_name(session) == "mysql" else 0
 
 
 class TestRenderedTaskInstanceFields:
@@ -204,15 +204,15 @@ class TestRenderedTaskInstanceFields:
     @pytest.mark.parametrize(
         ("rtif_num", "num_to_keep", "surviving_runs", "expected_query_count", "same_run_after"),
         [
-            (0, 1, set(), 2, False),
-            (1, 1, {"0"}, 2, False),
+            (0, 1, set(), 3, False),
+            (1, 1, {"0"}, 3, False),
             (1, 0, {"0"}, 0, False),
             # Only the num_to_keep runs past the retained ones are cleared; older ones are left to db clean.
-            (3, 1, {"0", "2"}, 2, False),
-            (4, 2, {"2", "3"}, 2, False),
-            (5, 2, {"0", "3", "4"}, 2, False),
+            (3, 1, {"0", "2"}, 3, False),
+            (4, 2, {"2", "3"}, 3, False),
+            (5, 2, {"0", "3", "4"}, 3, False),
             # Equal run_after falls back to DagRun.id; ids are reversed below, so the first runs are kept.
-            (5, 2, {"0", "1", "4"}, 2, True),
+            (5, 2, {"0", "1", "4"}, 3, True),
         ],
     )
     def test_delete_old_records(
@@ -270,9 +270,9 @@ class TestRenderedTaskInstanceFields:
     @pytest.mark.parametrize(
         ("num_runs", "num_to_keep", "surviving_runs", "expected_query_count"),
         [
-            (3, 1, {"run_0", "run_2"}, 2),
-            (4, 2, {"run_2", "run_3"}, 2),
-            (5, 2, {"run_0", "run_3", "run_4"}, 2),
+            (3, 1, {"run_0", "run_2"}, 3),
+            (4, 2, {"run_2", "run_3"}, 3),
+            (5, 2, {"run_0", "run_3", "run_4"}, 3),
         ],
     )
     def test_delete_old_records_mapped(
@@ -308,6 +308,37 @@ class TestRenderedTaskInstanceFields:
         ).all()
         # Both map indexes of every surviving run are kept.
         assert Counter(run_ids) == dict.fromkeys(surviving_runs, 2)
+
+    def test_delete_old_records_passes_run_ids_to_rtif_v2_delete(self, dag_maker, session):
+        """The rtif_v2 DELETE gets literal run ids, so Postgres cannot re-run a dag_run subquery per attempt."""
+        with dag_maker("test_delete_old_records_run_ids", session=session) as dag:
+            task = BashOperator(task_id="test", bash_command="echo {{ ds }}")
+        for num in range(4):
+            dr = dag_maker.create_dagrun(
+                run_id=f"run_{num}", logical_date=dag.start_date + timedelta(days=num)
+            )
+            ti = dr.task_instances[0]
+            ti.task = task
+            session.add(RTIF(ti, render_templates=False))
+        session.flush()
+
+        statements = []
+
+        def capture_sql(connection, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        event.listen(session.bind, "before_cursor_execute", capture_sql)
+        try:
+            RTIF.delete_old_records(task_id=task.task_id, dag_id=dag.dag_id, num_to_keep=2, session=session)
+        finally:
+            event.remove(session.bind, "before_cursor_execute", capture_sql)
+        rtif_v2_deletes = [s for s in statements if s.lstrip().upper().startswith("DELETE FROM RTIF_V2")]
+        assert len(rtif_v2_deletes) == 1
+        assert "dag_run" not in rtif_v2_deletes[0]
+        run_ids = session.scalars(
+            select_rtifs(TaskInstance.run_id, dag_id=dag.dag_id, task_id=task.task_id)
+        ).all()
+        assert set(run_ids) == {"run_2", "run_3"}
 
     def test_delete_old_records_sparse_task(self, dag_maker, session):
         """
