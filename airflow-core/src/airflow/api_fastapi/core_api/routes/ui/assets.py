@@ -31,6 +31,7 @@ from airflow.api_fastapi.common.db.assets import (
 from airflow.api_fastapi.common.db.common import SessionDep, apply_filters_to_select, paginated_select
 from airflow.api_fastapi.common.parameters import (
     QueryAssetDagIdPatternSearch,
+    QueryAssetGroupExactMatch,
     QueryAssetGroupPatternSearch,
     QueryAssetGroupPrefixPatternSearch,
     QueryAssetNamePatternSearch,
@@ -53,6 +54,8 @@ from airflow.api_fastapi.core_api.datamodels.assets import (
     DagRunAssetReference,
 )
 from airflow.api_fastapi.core_api.datamodels.ui.assets import (
+    AssetGroupCollectionResponse,
+    AssetGroupResponse,
     AssetPartitionCollectionResponse,
     AssetPartitionProducerRunResponse,
     AssetPartitionResponse,
@@ -82,6 +85,7 @@ from airflow.models.asset import (
     TaskOutletAssetReference,
 )
 from airflow.models.dagrun import DagRun
+from airflow.utils.db import get_query_count
 from airflow.utils.state import DagRunState
 
 if TYPE_CHECKING:
@@ -110,6 +114,7 @@ def get_assets(
     uri: QueryUriExactMatch,
     uri_pattern: QueryUriPatternSearch,
     uri_prefix_pattern: QueryUriPrefixPatternSearch,
+    group: QueryAssetGroupExactMatch,
     group_pattern: QueryAssetGroupPatternSearch,
     group_prefix_pattern: QueryAssetGroupPrefixPatternSearch,
     dag_ids: QueryAssetDagIdPatternSearch,
@@ -147,6 +152,7 @@ def get_assets(
             uri,
             uri_pattern,
             uri_prefix_pattern,
+            group,
             group_pattern,
             group_prefix_pattern,
             dag_ids,
@@ -171,6 +177,105 @@ def get_assets(
     ]
 
     return AssetCollectionResponse(assets=assets, total_entries=total_entries)
+
+
+ASSET_GROUP_SORT_COLUMNS = frozenset({"group", "asset_count", "last_asset_event_timestamp"})
+
+
+@assets_router.get(
+    "/asset_groups",
+    responses=create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST]),
+    dependencies=[
+        Depends(requires_access_asset(method="GET")),
+    ],
+    operation_id="get_asset_groups_ui",
+)
+def get_asset_groups(
+    limit: QueryLimit,
+    offset: QueryOffset,
+    group_pattern: QueryAssetGroupPatternSearch,
+    group_prefix_pattern: QueryAssetGroupPrefixPatternSearch,
+    only_active: Annotated[OnlyActiveFilter, Depends(OnlyActiveFilter.depends)],
+    readable_assets_filter: ReadableAssetsFilterDep,
+    session: SessionDep,
+    order_by: str = "-last_asset_event_timestamp",
+) -> AssetGroupCollectionResponse:
+    """Get asset groups aggregated with asset count and latest event timestamp."""
+    sort_name = order_by.removeprefix("-")
+    if sort_name not in ASSET_GROUP_SORT_COLUMNS:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Ordering with '{order_by}' is disallowed or the attribute does not exist on the model",
+        )
+
+    latest_asset_event_timestamps = (
+        select(AssetEvent.asset_id, func.max(AssetEvent.timestamp).label("last_timestamp"))
+        .group_by(AssetEvent.asset_id)
+        .subquery()
+    )
+
+    asset_count_col = func.count(AssetModel.id).label("asset_count")
+    last_event_ts_col = func.max(latest_asset_event_timestamps.c.last_timestamp).label(
+        "last_asset_event_timestamp"
+    )
+
+    base_query = (
+        select(
+            AssetModel.group,
+            asset_count_col,
+            last_event_ts_col,
+        )
+        .outerjoin(
+            latest_asset_event_timestamps,
+            AssetModel.id == latest_asset_event_timestamps.c.asset_id,
+        )
+        .group_by(AssetModel.group)
+    )
+
+    filtered_query = apply_filters_to_select(
+        statement=base_query,
+        filters=[
+            only_active,
+            group_pattern,
+            group_prefix_pattern,
+            readable_assets_filter,
+        ],
+    )
+
+    total_entries = get_query_count(filtered_query, session=session)
+
+    sort_col_map: dict[str, Any] = {
+        "group": AssetModel.group,
+        "asset_count": asset_count_col,
+        "last_asset_event_timestamp": last_event_ts_col,
+    }
+    sort_col = sort_col_map[sort_name]
+    is_desc = order_by.startswith("-")
+
+    order_clauses: list[ColumnElement[Any]] = []
+    if sort_name == "last_asset_event_timestamp":
+        order_clauses.append(case((sort_col.is_(None), 1), else_=0))
+    order_clauses.append(sort_col.desc() if is_desc else sort_col.asc())
+    if sort_name != "group":
+        order_clauses.append(AssetModel.group.asc())
+
+    paginated_query = apply_filters_to_select(
+        statement=filtered_query.order_by(*order_clauses),
+        filters=[offset, limit],
+    )
+
+    rows = session.execute(paginated_query).all()
+    return AssetGroupCollectionResponse(
+        asset_groups=[
+            AssetGroupResponse(
+                group=row.group,
+                asset_count=row.asset_count,
+                last_asset_event_timestamp=row.last_asset_event_timestamp,
+            )
+            for row in rows
+        ],
+        total_entries=total_entries,
+    )
 
 
 @assets_router.get(

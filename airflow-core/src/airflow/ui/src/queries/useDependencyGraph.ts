@@ -25,33 +25,44 @@ import {
 import type { BaseGraphResponse } from "openapi/requests/types.gen";
 
 export const useDependencyGraph = (
-  nodeId: string,
+  nodeIdOrIds: Array<string> | string,
   options?: {
     dependencyType?: "data" | "scheduling";
   } & Omit<UseQueryOptions<BaseGraphResponse, unknown>, "queryFn" | "queryKey">,
 ) => {
   const queryClient = useQueryClient();
   const { dependencyType, ...queryOptions } = options ?? {};
+  const isMulti = Array.isArray(nodeIdOrIds);
 
   const query = useDependenciesServiceGetDependencies(
-    {
-      dependencyType,
-      nodeId,
-    },
+    isMulti
+      ? {
+          dependencyType,
+          nodeIds: nodeIdOrIds,
+        }
+      : {
+          dependencyType,
+          nodeId: nodeIdOrIds,
+        },
     undefined,
-    queryOptions,
+    {
+      ...queryOptions,
+      enabled: (queryOptions.enabled ?? true) && (!isMulti || nodeIdOrIds.length > 0),
+    },
   );
 
-  // Update the queries for all connected assets and dags so we save an API request
-  // Include dependencyType in the cache key to handle scheduling vs data dependencies separately
-  query.data?.nodes.forEach((node) => {
-    const key = UseDependenciesServiceGetDependenciesKeyFn({ dependencyType, nodeId: node.id });
-    const queryData = queryClient.getQueryData(key);
+  // For single-node queries, seed connected nodes' cache entries to avoid redundant requests.
+  // Skip for multi-node queries since a merged graph may span multiple connected components.
+  if (!isMulti) {
+    query.data?.nodes.forEach((node) => {
+      const key = UseDependenciesServiceGetDependenciesKeyFn({ dependencyType, nodeId: node.id });
+      const queryData = queryClient.getQueryData(key);
 
-    if (!queryData) {
-      queryClient.setQueryData(key, query.data);
-    }
-  });
+      if (queryData === undefined) {
+        queryClient.setQueryData(key, query.data);
+      }
+    });
+  }
 
   return query;
 };

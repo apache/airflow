@@ -259,6 +259,18 @@ QueryUriExactMatch = Annotated[
     ),
 ]
 
+QueryAssetGroupExactMatch = Annotated[
+    FilterParam[str | None],
+    Depends(
+        filter_param_factory(
+            AssetModel.group,
+            str | None,
+            filter_name="group",
+            description="Exact-match filter on the asset group.",
+        )
+    ),
+]
+
 QueryAssetGroupPatternSearch = Annotated[
     _SearchParam, Depends(search_param_factory(AssetModel.group, "group_pattern"))
 ]

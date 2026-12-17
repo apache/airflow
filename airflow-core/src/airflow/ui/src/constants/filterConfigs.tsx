@@ -20,7 +20,7 @@
 import { Box } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { BiTargetLock } from "react-icons/bi";
-import { FiActivity, FiBarChart, FiDatabase, FiTag, FiUser, FiUsers } from "react-icons/fi";
+import { FiActivity, FiBarChart, FiDatabase, FiLink, FiTag, FiUser, FiUsers } from "react-icons/fi";
 import { LuBrackets } from "react-icons/lu";
 import {
   MdBuild,
@@ -654,6 +654,14 @@ export const useFilterConfigs = () => {
       label: translate("common:tryNumber"),
       min: 1,
       type: FilterTypes.NUMBER,
+    },
+    [SearchParamsKeys.URI_PATTERN]: {
+      hotkeyDisabled: true,
+      icon: <FiLink />,
+      label: translate("assets:uri"),
+      placeholder: translate("assets:filters.uriPlaceholder"),
+      supportsAdvancedSearch: true,
+      type: FilterTypes.TEXT,
     },
     [SearchParamsKeys.USER]: {
       icon: <FiUser />,

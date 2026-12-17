@@ -526,6 +526,37 @@ class TestGetAssets(TestAssets):
         assert {ref["dag_id"] for ref in asset["producing_tasks"]} == {"dag_a", "dag_b"}
         assert {ref["dag_id"] for ref in asset["consuming_tasks"]} == {"dag_a", "dag_b"}
 
+    @pytest.mark.parametrize(
+        ("params", "expected_names"),
+        [
+            pytest.param({"group_pattern": "bill"}, ["billing_asset", "rebilling_asset"], id="group_pattern"),
+            pytest.param({"group_prefix_pattern": "bill"}, ["billing_asset"], id="group_prefix_pattern"),
+            pytest.param(
+                {"order_by": "group"},
+                ["billing_asset", "marketing_asset", "rebilling_asset"],
+                id="order_by_group_asc",
+            ),
+            pytest.param(
+                {"order_by": "-group"},
+                ["rebilling_asset", "marketing_asset", "billing_asset"],
+                id="order_by_group_desc",
+            ),
+        ],
+    )
+    def test_filter_and_sort_by_group(self, test_client, session, params, expected_names):
+        assets = [
+            AssetModel(name="billing_asset", uri="s3://bucket/billing", group="billing"),
+            AssetModel(name="rebilling_asset", uri="s3://bucket/rebilling", group="rebilling"),
+            AssetModel(name="marketing_asset", uri="s3://bucket/marketing", group="marketing"),
+        ]
+        session.add_all(assets)
+        session.add_all([AssetActive.for_asset(a) for a in assets])
+        session.commit()
+
+        response = test_client.get("/assets", params=params)
+        assert response.status_code == 200
+        assert [a["name"] for a in response.json()["assets"]] == expected_names
+
     def test_should_respond_200_with_watchers(self, test_client, session):
         """Test that assets with watchers return the watcher information in the API response."""
         asset1, asset2 = self.create_assets_with_watchers(session=session, num=2)
