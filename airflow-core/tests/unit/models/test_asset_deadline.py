@@ -777,6 +777,73 @@ class TestAssetDeadlinesEndpoint:
             get_asset_deadlines(asset_id=999999, session=session)
         assert exc_info.value.status_code == 404
 
+    def test_asset_deadline_alert_response_interval_and_variable_key(self, session):
+        """AssetDeadlineAlertResponse coerces timedelta to seconds and exposes VariableInterval keys."""
+        from airflow.api_fastapi.core_api.datamodels.assets import AssetDeadlineAlertResponse
+        from airflow.api_fastapi.core_api.routes.public.assets import get_asset_deadlines
+        from airflow.sdk.definitions.deadline import VariableInterval
+        from airflow.sdk.serde import serialize
+        from airflow.serialization.definitions.deadline import SerializedVariableInterval
+
+        asset_model = AssetModel(
+            name="api_interval_asset", uri="s3://bucket/api_interval_asset", active=AssetActive()
+        )
+        session.add(asset_model)
+        session.flush()
+
+        td_dl = AssetDeadline(
+            interval=timedelta(minutes=30), callback=AsyncCallback(_sample_callback), name="td_sla"
+        )
+        td_encoded = encode_asset_deadline(td_dl)
+        td_alert = DeadlineAlert(
+            asset_id=asset_model.id,
+            is_producer=True,
+            name="td_sla",
+            reference=td_encoded["reference"],
+            cron=None,
+            interval=td_encoded["interval"],
+            callback_def=td_encoded["callback"],
+        )
+
+        var_dl = AssetDeadline(
+            interval=VariableInterval("asset_sla_seconds"),
+            callback=AsyncCallback(_sample_callback),
+            name="var_sla",
+        )
+        var_encoded = encode_asset_deadline(var_dl)
+        var_alert = DeadlineAlert(
+            asset_id=asset_model.id,
+            is_producer=False,
+            name="var_sla",
+            reference=var_encoded["reference"],
+            cron=None,
+            interval=var_encoded["interval"],
+            callback_def=var_encoded["callback"],
+        )
+        session.add_all([td_alert, var_alert])
+        session.flush()
+
+        resp = get_asset_deadlines(asset_id=asset_model.id, session=session)
+        by_name = {a.name: a for a in resp.alerts}
+        assert by_name["td_sla"].interval == 1800.0
+        assert isinstance(by_name["td_sla"].interval, float)
+        assert by_name["td_sla"].interval_variable_key is None
+
+        assert by_name["var_sla"].interval is None
+        assert by_name["var_sla"].interval_variable_key == "asset_sla_seconds"
+
+        # SerializedVariableInterval dict form is also supported directly.
+        serialized_var_resp = AssetDeadlineAlertResponse.model_validate(
+            {
+                "id": var_alert.id,
+                "name": "serialized_var_sla",
+                "interval": serialize(SerializedVariableInterval("core_var_key")),
+                "created_at": var_alert.created_at,
+            }
+        )
+        assert serialized_var_resp.interval is None
+        assert serialized_var_resp.interval_variable_key == "core_var_key"
+
 
 class TestPartitionedAssetTimetableRunDeadline:
     def test_multi_asset_run_deadline_stored_at_dag_level(self, session):
@@ -1107,7 +1174,8 @@ class TestAssetDeadlineSyncAndMissChecks:
         session.add(missed_dl)
         session.flush()
 
-        # 3. In-place update removes the AssetDeadline completely.
+        # 3. In-place update removes the AssetDeadline completely while missed_dl is unresolved.
+        v2_alert_id = alerts[0].id
         asset_v3 = Asset(name="inplace_asset", uri="s3://bucket/inplace_asset")
         with DAG(dag_id="inplace_sync_dag", schedule="@daily", start_date=datetime(2026, 1, 1)) as dag_v3:
             _DummyOperator(task_id="produce", outlets=[asset_v3])
@@ -1118,14 +1186,36 @@ class TestAssetDeadlineSyncAndMissChecks:
             session=session,
         )
         session.flush()
-        assert (
-            session.scalars(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id)).all() == []
-        )
+        retired_alerts = session.scalars(
+            select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id)
+        ).all()
+        assert len(retired_alerts) == 1
+        assert retired_alerts[0].id == v2_alert_id
+        assert retired_alerts[0].is_retired is True
         assert (
             session.scalars(
                 select(Deadline).where(Deadline.asset_id == asset_model.id, ~Deadline.missed)
             ).all()
             == []
+        )
+        assert Deadline.schedule_asset_deadlines(session=session, asset_id=asset_model.id) == 0
+        persisted_missed = session.get(Deadline, missed_dl.id)
+        assert persisted_missed is not None
+        assert persisted_missed.deadline_alert_id == v2_alert_id
+
+        # Once resolved, a subsequent sync cleans up the retired alert row.
+        persisted_missed.resolved_at = timezone.utcnow()
+        session.flush()
+        SerializedDagModel._sync_asset_deadlines(
+            dag=LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v3)),
+            serialized_dag=session.scalar(
+                select(SerializedDagModel).where(SerializedDagModel.dag_id == "inplace_sync_dag")
+            ),
+            session=session,
+        )
+        session.flush()
+        assert (
+            session.scalars(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id)).all() == []
         )
         assert session.get(Deadline, missed_dl.id) is not None
 
@@ -1587,3 +1677,233 @@ class TestAssetDeadlineSyncAndMissChecks:
         incr_stats = [call.args[0] for call in mock_stats_incr.call_args_list if call.args]
         assert "deadline_alerts.deadline_creation_failed" not in incr_stats
         mock_stats_incr.assert_any_call("deadline_alerts.deadline_created", tags={"dag_id": dag_id})
+
+    def test_consumer_cron_edit_with_unresolved_late_window_preserves_attribution_and_on_resolve(
+        self, session, time_machine
+    ):
+        """Editing a consumer's cron reassigns unresolved late deadlines, fires on_resolve, and stops old cron."""
+        from airflow.api_fastapi.core_api.routes.public.assets import get_asset_deadlines
+        from airflow.models.asset import AssetEvent
+
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        session.add(DagModel(dag_id="consumer_cron_edit_dag", bundle_name="dags-folder"))
+        asset_model = AssetModel(
+            name="consumer_edit_asset", uri="s3://bucket/consumer_edit_asset", active=AssetActive()
+        )
+        session.add(asset_model)
+        session.flush()
+
+        t0 = timezone.datetime(2026, 11, 15, 8, 0, 0)
+        time_machine.move_to(t0, tick=False)
+
+        dl_v1 = AssetDeadline(
+            cron="0 9 * * *",
+            callback=AsyncCallback(_sample_callback),
+            on_resolve=AsyncCallback(_resolve_callback),
+            name="consumer_sla",
+        )
+        with DAG(
+            dag_id="consumer_cron_edit_dag",
+            schedule=Asset(name="consumer_edit_asset", uri="s3://bucket/consumer_edit_asset", deadline=dl_v1),
+            start_date=datetime(2026, 1, 1),
+        ) as dag_v1:
+            _DummyOperator(task_id="consume")
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v1)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+
+        alert_v1 = session.scalar(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id))
+        assert alert_v1 is not None
+        assert alert_v1.is_producer is False
+
+        pending_v1 = session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).all()
+        assert len(pending_v1) == 1
+        assert pending_v1[0].deadline_time == timezone.datetime(2026, 11, 15, 9, 0, 0)
+
+        # Miss the 09:00 window and schedule the next 09:00 window as pending.
+        t_miss = timezone.datetime(2026, 11, 15, 9, 5, 0)
+        time_machine.move_to(t_miss, tick=False)
+        late_dl = pending_v1[0]
+        late_dl.handle_miss(session=session)
+        session.flush()
+        assert late_dl.missed is True
+        assert late_dl.resolved_at is None
+        assert late_dl.deadline_alert is alert_v1
+
+        Deadline.schedule_asset_deadlines(session=session, asset_id=asset_model.id, now=t_miss)
+        session.flush()
+        old_pending = session.scalar(
+            select(Deadline).where(Deadline.asset_id == asset_model.id, ~Deadline.missed)
+        )
+        assert old_pending is not None
+        assert old_pending.deadline_time == timezone.datetime(2026, 11, 16, 9, 0, 0)
+
+        # Edit the consumer's cron to 10:00 while late_dl is still unresolved.
+        t_edit = timezone.datetime(2026, 11, 15, 9, 10, 0)
+        time_machine.move_to(t_edit, tick=False)
+        dl_v2 = AssetDeadline(
+            cron="0 10 * * *",
+            callback=AsyncCallback(_sample_callback),
+            on_resolve=AsyncCallback(_resolve_callback),
+            name="consumer_sla",
+        )
+        with DAG(
+            dag_id="consumer_cron_edit_dag",
+            schedule=Asset(name="consumer_edit_asset", uri="s3://bucket/consumer_edit_asset", deadline=dl_v2),
+            start_date=datetime(2026, 1, 1),
+        ) as dag_v2:
+            _DummyOperator(task_id="consume")
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v2)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+
+        alerts = session.scalars(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id)).all()
+        assert len(alerts) == 1
+        alert_v2 = alerts[0]
+        assert alert_v2.cron == "0 10 * * *"
+        assert alert_v2.is_retired is False
+
+        # Old pending 09:00 window was removed; only the new 10:00 window is scheduled.
+        assert session.get(Deadline, old_pending.id) is None
+        new_pending = session.scalars(
+            select(Deadline).where(Deadline.asset_id == asset_model.id, ~Deadline.missed)
+        ).all()
+        assert [d.deadline_time for d in new_pending] == [timezone.datetime(2026, 11, 15, 10, 0, 0)]
+        assert new_pending[0].deadline_alert_id == alert_v2.id
+
+        # Unresolved late window was reassigned to alert_v2 and remains attributed in the REST API.
+        session.refresh(late_dl)
+        assert late_dl.deadline_alert_id == alert_v2.id
+        api_resp = get_asset_deadlines(asset_id=asset_model.id, session=session)
+        assert [a.id for a in api_resp.alerts] == [alert_v2.id]
+        late_api = next(d for d in api_resp.deadlines if d.id == late_dl.id)
+        assert late_api.deadline_alert_id == alert_v2.id
+        assert late_api.is_late is True
+
+        # Ensure subsequent scheduling does not schedule anything on the old 09:00 cron.
+        assert Deadline.schedule_asset_deadlines(session=session, asset_id=asset_model.id, now=t_edit) == 0
+
+        # Next AssetEvent resolves late_dl and enqueues the on_resolve callback.
+        t_resolve = timezone.datetime(2026, 11, 15, 9, 30, 0)
+        event = AssetEvent(asset_id=asset_model.id, timestamp=t_resolve)
+        session.add(event)
+        session.flush()
+        Deadline.prune_asset_deadlines(session=session, asset_event=event)
+        session.flush()
+
+        session.refresh(late_dl)
+        assert late_dl.resolved_at == t_resolve
+        callbacks = session.scalars(select(Callback)).all()
+        assert any(
+            cb.data.get("path") == f"{_resolve_callback.__module__}.{_resolve_callback.__qualname__}"
+            and cb.data.get("kwargs", {}).get("context", {}).get("resolved") is True
+            for cb in callbacks
+        )
+
+    def test_consumer_alert_removal_with_unresolved_late_window_retires_alert_and_fires_on_resolve(
+        self, session, time_machine
+    ):
+        """Full removal of a consumer alert retires it without scheduling new windows and preserves on_resolve."""
+        from airflow.api_fastapi.core_api.routes.public.assets import get_asset_deadlines
+        from airflow.models.asset import AssetEvent
+
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        session.add(DagModel(dag_id="consumer_remove_dag", bundle_name="dags-folder"))
+        asset_model = AssetModel(
+            name="consumer_remove_asset", uri="s3://bucket/consumer_remove_asset", active=AssetActive()
+        )
+        session.add(asset_model)
+        session.flush()
+
+        t0 = timezone.datetime(2026, 11, 15, 8, 0, 0)
+        time_machine.move_to(t0, tick=False)
+
+        dl_v1 = AssetDeadline(
+            cron="0 9 * * *",
+            callback=AsyncCallback(_sample_callback),
+            on_resolve=AsyncCallback(_resolve_callback),
+            name="consumer_remove_sla",
+        )
+        with DAG(
+            dag_id="consumer_remove_dag",
+            schedule=Asset(
+                name="consumer_remove_asset", uri="s3://bucket/consumer_remove_asset", deadline=dl_v1
+            ),
+            start_date=datetime(2026, 1, 1),
+        ) as dag_v1:
+            _DummyOperator(task_id="consume")
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v1)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+
+        late_dl = session.scalar(select(Deadline).where(Deadline.asset_id == asset_model.id))
+        assert late_dl is not None
+        alert_id = late_dl.deadline_alert_id
+
+        time_machine.move_to(timezone.datetime(2026, 11, 15, 9, 5, 0), tick=False)
+        late_dl.handle_miss(session=session)
+        session.flush()
+
+        # Completely remove the deadline from the consumer Dag.
+        with DAG(
+            dag_id="consumer_remove_dag",
+            schedule=Asset(name="consumer_remove_asset", uri="s3://bucket/consumer_remove_asset"),
+            start_date=datetime(2026, 1, 1),
+        ) as dag_v2:
+            _DummyOperator(task_id="consume")
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v2)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+
+        retired_alert = session.get(DeadlineAlert, alert_id)
+        assert retired_alert is not None
+        assert retired_alert.is_retired is True
+        sdag = session.get(SerializedDagModel, retired_alert.serialized_dag_id)
+        assert sdag is not None
+        assert sdag.dag_id == "consumer_remove_dag"
+        assert (
+            Deadline.schedule_asset_deadlines(
+                session=session, asset_id=asset_model.id, now=timezone.datetime(2026, 11, 15, 9, 10, 0)
+            )
+            == 0
+        )
+
+        # REST API still attributes the late deadline to the retired alert.
+        api_resp = get_asset_deadlines(asset_id=asset_model.id, session=session)
+        assert [a.id for a in api_resp.alerts] == [alert_id]
+        assert api_resp.deadlines[0].deadline_alert_id == alert_id
+
+        # Next AssetEvent resolves it and triggers on_resolve.
+        t_resolve = timezone.datetime(2026, 11, 15, 9, 30, 0)
+        event = AssetEvent(asset_id=asset_model.id, timestamp=t_resolve)
+        session.add(event)
+        session.flush()
+        Deadline.prune_asset_deadlines(session=session, asset_event=event)
+        session.flush()
+
+        session.refresh(late_dl)
+        assert late_dl.resolved_at == t_resolve
+        callbacks = session.scalars(select(Callback)).all()
+        assert any(
+            cb.data.get("path") == f"{_resolve_callback.__module__}.{_resolve_callback.__qualname__}"
+            and cb.data.get("kwargs", {}).get("context", {}).get("resolved") is True
+            for cb in callbacks
+        )

@@ -48,6 +48,9 @@ def upgrade():
             batch_op.add_column(
                 sa.Column("is_producer", sa.Boolean(), nullable=False, server_default=sa.false())
             )
+            batch_op.add_column(
+                sa.Column("is_retired", sa.Boolean(), nullable=False, server_default=sa.false())
+            )
             batch_op.add_column(sa.Column("cron", sa.String(length=250), nullable=True))
             batch_op.add_column(sa.Column("on_resolve_callback_def", sa.JSON(), nullable=True))
             batch_op.create_foreign_key(
@@ -88,6 +91,7 @@ def downgrade():
             batch_op.drop_constraint(batch_op.f("deadline_alert_asset_id_fkey"), type_="foreignkey")
             batch_op.drop_column("on_resolve_callback_def")
             batch_op.drop_column("cron")
+            batch_op.drop_column("is_retired")
             batch_op.drop_column("is_producer")
             batch_op.drop_column("asset_id")
             batch_op.alter_column("interval", existing_type=sa.JSON(), nullable=False)
