@@ -24,7 +24,7 @@ import shutil
 import tempfile
 import warnings
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import timedelta
 from fcntl import LOCK_SH, LOCK_UN, flock
@@ -169,7 +169,8 @@ class BundleUsageTrackingManager:
             with open(info.lock_file_path, "a") as f:
                 flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)  # exclusive lock, do not wait
                 # remove the actual bundle copy
-                shutil.rmtree(bundle_version_path)
+                with suppress(FileNotFoundError):
+                    shutil.rmtree(bundle_version_path)
                 # remove the lock file
                 os.remove(info.lock_file_path)
         except BlockingIOError:
