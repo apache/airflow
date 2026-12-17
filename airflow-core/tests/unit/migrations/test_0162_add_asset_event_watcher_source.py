@@ -28,7 +28,7 @@ from airflow.utils.db import downgrade, upgradedb
 
 pytestmark = pytest.mark.db_test
 
-_migration = import_module("airflow.migrations.versions.0160_3_5_0_add_asset_event_watcher_source")
+_migration = import_module("airflow.migrations.versions.0162_3_5_0_add_asset_event_watcher_source")
 REVISION = _migration.revision
 PREVIOUS_REVISION = _migration.down_revision
 
