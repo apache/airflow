@@ -951,10 +951,12 @@ class TestAssetModelOperation:
         session.add_all([team_a, bundle_a])
         session.flush()
 
+        shared_trigger = FileDeleteTrigger(filepath="/tmp/shared")
+        classpath, kwargs = shared_trigger.serialize()
         asset_model = AssetModel(name="mt_teamless_asset", uri="mt_teamless_asset")
         teamless_trigger = Trigger(
-            classpath="airflow.providers.standard.triggers.file.FileDeleteTrigger",
-            kwargs={"filepath": "/tmp/teamless"},
+            classpath=classpath,
+            kwargs=kwargs,
             team_name=None,
         )
         session.add_all([asset_model, teamless_trigger])
@@ -962,10 +964,10 @@ class TestAssetModelOperation:
         asset_model.add_trigger(teamless_trigger, "legacy_watcher")
         session.flush()
 
-        # Team A syncs with its own watcher -> team_a watcher created, teamless watcher removed.
+        # Team A syncs with the same trigger -> team_a watcher created, teamless watcher removed.
         asset_a = Asset(
             "mt_teamless_asset",
-            watchers=[AssetWatcher(name="team_a_watcher", trigger=FileDeleteTrigger(filepath="/tmp/team_a"))],
+            watchers=[AssetWatcher(name="team_a_watcher", trigger=shared_trigger)],
         )
         with dag_maker(dag_id="dag_a_teamless_cleanup", schedule=[asset_a], bundle_name="mt_bundle_a") as dag:
             EmptyOperator(task_id="t")

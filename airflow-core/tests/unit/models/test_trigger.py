@@ -61,6 +61,7 @@ from airflow.utils.state import State, TaskInstanceState
 
 from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
 from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.db import clear_db_dag_bundles, clear_db_dags, clear_db_teams
 from unit.listeners import asset_listener
 
 if TYPE_CHECKING:
@@ -85,6 +86,10 @@ def clear_db(session):
     session.execute(delete(AssetModel))
     session.execute(delete(AssetEvent))
     session.execute(delete(Job))
+    session.commit()
+    clear_db_dags()
+    clear_db_dag_bundles()
+    clear_db_teams()
     yield session
     session.execute(delete(TaskInstance))
     session.execute(delete(AssetWatcherModel))
@@ -94,6 +99,9 @@ def clear_db(session):
     session.execute(delete(AssetEvent))
     session.execute(delete(Job))
     session.commit()
+    clear_db_dags()
+    clear_db_dag_bundles()
+    clear_db_teams()
 
 
 def test_trigger_team_name_stored(session, testing_team):
@@ -640,6 +648,73 @@ def test_submit_event_multi_team_only_queues_source_team_dags(session):
 
     queued_dag_ids = session.scalars(select(AssetDagRunQueue.target_dag_id)).all()
     assert queued_dag_ids == ["mt_dag_a"]
+
+
+@conf_vars({("core", "multi_team"): "True"})
+def test_submit_event_multi_team_watcher_copies_queue_each_dag_once(session):
+    """When teamless and team watcher copies coexist on one asset, each DAG is queued only by its own owner."""
+    from airflow.models.asset import AssetDagRunQueue, DagScheduleAssetReference
+    from airflow.models.dag import DagModel
+    from airflow.models.dagbundle import DagBundleModel
+    from airflow.models.team import Team
+
+    team_a = Team(name="team_a")
+    team_b = Team(name="team_b")
+    bundle_a = DagBundleModel(name="bundle_a")
+    bundle_b = DagBundleModel(name="bundle_b")
+    bundle_teamless = DagBundleModel(name="bundle_teamless")
+    bundle_a.teams.append(team_a)
+    bundle_b.teams.append(team_b)
+    session.add_all([team_a, team_b, bundle_a, bundle_b, bundle_teamless])
+    session.flush()
+
+    dag_a = DagModel(dag_id="mt_dag_a", bundle_name="bundle_a", is_paused=False, is_stale=False)
+    dag_b = DagModel(dag_id="mt_dag_b", bundle_name="bundle_b", is_paused=False, is_stale=False)
+    dag_teamless = DagModel(
+        dag_id="mt_dag_teamless", bundle_name="bundle_teamless", is_paused=False, is_stale=False
+    )
+    session.add_all([dag_a, dag_b, dag_teamless])
+
+    asset = AssetModel(name="mt-coexist-asset", uri="mt-coexist-asset")
+    trigger_a = Trigger(
+        classpath="airflow.triggers.testing.SuccessTrigger",
+        kwargs={},
+        team_name="team_a",
+    )
+    trigger_b = Trigger(
+        classpath="airflow.triggers.testing.SuccessTrigger",
+        kwargs={},
+        team_name="team_b",
+    )
+    trigger_teamless = Trigger(
+        classpath="airflow.triggers.testing.SuccessTrigger",
+        kwargs={},
+        team_name=None,
+    )
+    session.add_all([asset, trigger_a, trigger_b, trigger_teamless])
+    session.flush()
+
+    asset.scheduled_dags = [
+        DagScheduleAssetReference(dag_id=dag_a.dag_id),
+        DagScheduleAssetReference(dag_id=dag_b.dag_id),
+        DagScheduleAssetReference(dag_id=dag_teamless.dag_id),
+    ]
+    asset.add_trigger(trigger_a, "watcher_a")
+    asset.add_trigger(trigger_b, "watcher_b")
+    asset.add_trigger(trigger_teamless, "watcher_teamless")
+    session.flush()
+
+    for trigger, expected_dag_id in [
+        (trigger_a, "mt_dag_a"),
+        (trigger_b, "mt_dag_b"),
+        (trigger_teamless, "mt_dag_teamless"),
+    ]:
+        session.execute(delete(AssetDagRunQueue))
+        session.flush()
+        Trigger.submit_event(trigger.id, TriggerEvent({"x": 1}), session=session)
+        session.flush()
+        queued_dag_ids = session.scalars(select(AssetDagRunQueue.target_dag_id)).all()
+        assert queued_dag_ids == [expected_dag_id]
 
 
 @pytest.mark.parametrize(("asset_count", "expected_query_count"), [(1, 6), (5, 6)])
