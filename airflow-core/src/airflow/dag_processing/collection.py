@@ -31,6 +31,7 @@ import traceback
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
+import attrs
 import structlog
 from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
 from sqlalchemy.exc import OperationalError
@@ -1178,6 +1179,23 @@ def _find_all_assets(dags: Iterable[LazyDeserializedDAG]) -> Iterator[Serialized
             yield asset
 
 
+def _collect_assets(dags: Iterable[LazyDeserializedDAG]) -> dict[tuple[str, str], SerializedAsset]:
+    """
+    Collect one definition per asset: the last one found, with the description of an earlier one if it has none.
+
+    See ``AssetModelOperation.sync_assets`` for why a definition without a description does not erase one.
+    """
+    assets: dict[tuple[str, str], SerializedAsset] = {}
+    for asset in _find_all_assets(dags):
+        key = (asset.name, asset.uri)
+        seen = assets.get(key)
+        if asset.description is None and seen is not None and seen.description is not None:
+            assets[key] = attrs.evolve(asset, description=seen.description)
+        else:
+            assets[key] = asset
+    return assets
+
+
 def _find_all_asset_aliases(dags: Iterable[LazyDeserializedDAG]) -> Iterator[SerializedAssetAlias]:
     for dag in dags:
         for _, alias in dag.timetable.asset_condition.iter_asset_aliases():
@@ -1244,7 +1262,7 @@ class AssetModelOperation(NamedTuple):
                 dag_id: list(_get_dag_assets(dag, SerializedAsset, inlets=False, outlets=True))
                 for dag_id, dag in dags.items()
             },
-            assets={(asset.name, asset.uri): asset for asset in _find_all_assets(dags.values())},
+            assets=_collect_assets(dags.values()),
             asset_aliases={alias.name: alias for alias in _find_all_asset_aliases(dags.values())},
         )
         return coll
@@ -1263,6 +1281,12 @@ class AssetModelOperation(NamedTuple):
             asset = self.assets[key]
             model.group = asset.group
             model.extra = asset.extra
+            # An asset is usually described where it is produced and named again, without a description,
+            # where it is consumed. Dag files are parsed one at a time, so the bare definition cannot
+            # tell "never described" from "described in another file" and must not erase the stored one.
+            # An empty description clears it, and is stored as NULL so the API has one "no description".
+            if asset.description is not None:
+                model.description = asset.description or None
         orm_assets.update(
             ((model.name, model.uri), model)
             for model in asset_manager.create_assets(
@@ -1533,6 +1557,18 @@ class AssetModelOperation(NamedTuple):
             for watcher in asset_model.watchers:
                 trigger_hash = BaseEventTrigger.hash(watcher.trigger.classpath, watcher.trigger.kwargs)
                 trigger_hash_from_asset_model.add(trigger_hash)
+                # Finished when nothing used it, then this watcher attached to it again: a finishing UPDATE
+                # that raced the new reference may have left it finished, so the next parse revives it.
+                if watcher.trigger.finished_at is not None:
+                    watcher.trigger.finished_at = None
+                # Record what a watcher's trigger is used by while the watcher still exists; the trigger
+                # outlives it when it failed, and the API needs the asset to keep showing it.
+                if watcher.trigger.used_by_ref is None:
+                    watcher.trigger.used_by_ref = {
+                        "kind": "asset_watcher",
+                        "asset_id": asset_model.id,
+                        "watcher_name": watcher.name,
+                    }
                 # Names are otherwise only written when a reference is created, so a watcher renamed
                 # in the Dag file (or a wrong name stored by an older version) would never be corrected.
                 watcher_name = watcher_names[name_uri].get(trigger_hash)
@@ -1611,6 +1647,14 @@ class AssetModelOperation(NamedTuple):
                     orm_trigger = orm_triggers.get(trigger_hash)
                     if orm_trigger and watcher_name is not None:
                         asset_model.add_trigger(orm_trigger, watcher_name)
+                        # The trigger was finished when nothing used it; this reference brings it back.
+                        orm_trigger.finished_at = None
+                        if orm_trigger.used_by_ref is None:
+                            orm_trigger.used_by_ref = {
+                                "kind": "asset_watcher",
+                                "asset_id": asset_model.id,
+                                "watcher_name": watcher_name,
+                            }
 
         if refs_to_remove:
             # Remove old references

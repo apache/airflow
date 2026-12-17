@@ -419,12 +419,12 @@ describe("runPack", () => {
         supervisor_schema_version: SUPERVISOR_API_VERSION,
       },
       // The entry file is always embedded, so its path is recorded for fallback.
-      entrypoint_path: expect.stringMatching(/entry\.ts$/) as unknown as string,
+      entrypoint_path: expect.stringMatching(/entry\.ts$/),
       // The one native Dag declared in the entry file gets its source path
       // recorded. Task-handler-only Dags (`fixture_dag`) live in Python and are
       // absent here.
       dag_source_paths: {
-        other_dag: expect.stringMatching(/entry\.ts$/) as unknown as string,
+        other_dag: expect.stringMatching(/entry\.ts$/),
       },
       task_handlers: {
         fixture_dag: { tasks: ["extract", "transform"] },

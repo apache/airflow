@@ -230,6 +230,18 @@
           ],
           "default": null,
           "title": "Extra"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
         }
       },
       "required": [
@@ -276,6 +288,18 @@
           ],
           "default": null,
           "title": "Extra"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
         },
         "type": {
           "const": "AssetResult",
