@@ -97,6 +97,7 @@ _REMOTE_NOT_READ_AFTER_NOTICE = (
     f"Older remote log files were not read: the remote log store could not read {READ_MAX_UNREADABLE_FILES}."
 )
 _TRIGGERER_NOT_READ = "Older files of a triggerer were not read once the store could not read a newer one."
+_LAST_TRIGGERER_NO_LOGS_PREFIX = "No logs found in remote storage for the last triggerer"
 _NOT_READ_PAST_CAP = f"Older lines were not shown: a request keeps at most {READ_MAX_BYTES // 2**20} MiB."
 # A triggerer late to heartbeat (stalled or gone) is read live, briefly, up to this many health check
 # thresholds late: 5 min by default, about when the Helm chart's liveness probe restarts a stalled one.
@@ -402,7 +403,7 @@ def _read_watcher_tail(
 
     With no triggerer known, as after ``airflow db clean``, the trigger's whole directory is read. A triggerer
     without a ``Job`` names its directory by an id no ``Job`` row has: those local files are always read, and
-    the whole directory remotely while no ``Job`` holds the trigger.
+    the whole directory remotely while no live ``Job`` holds the trigger.
     """
     base = Path(os.path.realpath(conf.get("logging", "base_log_folder")))
     local_by_job: dict[int, list[str]] = {}
@@ -420,8 +421,12 @@ def _read_watcher_tail(
     local_only = sorted(local_by_job.keys() - set(newest), reverse=True)
     # Jobs with files here and no recent row, as on a log folder shared with the triggerers: at most as many again.
     local_only, not_read = local_only[:READ_MAX_JOBS], local_only[READ_MAX_JOBS:]
-    # The owner first, then the last to heartbeat: a watcher moves to an older job when a newer one stops.
-    job_ids = list(dict.fromkeys([*([owner[0]] if owner else []), *newest, *local_only]))
+    stopped_owner_id = (
+        trigger.triggerer_job.id if owner is None and trigger.triggerer_job is not None else None
+    )
+    last_job_id = owner[0] if owner else stopped_owner_id
+    # The owner (or last stopped job) first, then the last to heartbeat: a watcher moves to an older job when a newer one stops.
+    job_ids = list(dict.fromkeys([*([last_job_id] if last_job_id is not None else []), *newest, *local_only]))
     dead_on_live_host = _get_last_dead_jobs_on_live_hosts(newest, session=session)
     if not job_ids:
         # The trailing slash keeps "trigger_id=1/" from also matching "trigger_id=10/".
@@ -437,13 +442,14 @@ def _read_watcher_tail(
     # Apart from the walk, which goes by job: these lines can be older or newer than any job's.
     jobless_lines: list[list[str]] = []
     streaming = _is_remote_handler_streaming()
-    if jobless or trigger.triggerer_id is None:
+    read_jobless_remote = trigger.triggerer_id is None or stopped_owner_id is not None
+    if jobless or read_jobless_remote:
         jobless_sources, jobless_lines, _ = _read_sources(
             stored=f"{get_trigger_log_dir(trigger.id)}/",
             local=jobless,
             tail_lines=tail_lines,
             max_bytes=READ_MAX_BYTES,
-            remote=trigger.triggerer_id is None,
+            remote=read_jobless_remote,
             jobless_only=True,
         )
         unreadable = _count_unreadable(jobless_sources)
@@ -495,6 +501,8 @@ def _read_watcher_tail(
             remote = False
         if is_owner or any(job_lines) or any(map(_is_unread, job_sources)):
             sources.extend(job_sources)
+        elif job_id == stopped_owner_id and remote and get_remote_task_log() is not None:
+            sources.append(f"{_LAST_TRIGGERER_NO_LOGS_PREFIX} (job {job_id}).")
         lines.extend(job_lines)
         found += sum(1 for _ in _merge_lines(job_lines))
         read += size
@@ -716,9 +724,15 @@ def _stop_at_error(lines: Iterable[str], notices: list[str]) -> Generator[str, N
 
 
 def _is_unread(source: str) -> bool:
-    """Whether a source says that something could not be read."""
+    """Whether a source reports unreadable or missing logs to show the user."""
     unread = source.startswith(
-        ("Could not read", _STORE_COULD_NOT_LIST, _HANDLER_COULD_NOT_LIST, _STORE_BLOB_NOT_READ)
+        (
+            "Could not read",
+            _STORE_COULD_NOT_LIST,
+            _HANDLER_COULD_NOT_LIST,
+            _STORE_BLOB_NOT_READ,
+            _LAST_TRIGGERER_NO_LOGS_PREFIX,
+        )
     )
     return unread and not _is_folder(source)
 

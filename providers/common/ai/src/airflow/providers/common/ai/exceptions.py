@@ -81,8 +81,9 @@ class UnsupportedToolDeferralError(AirflowFailException):
     approval where approval is not available (before Airflow 3.3, or with
     ``enable_hitl_review``, code mode or a ``SandboxToolset``). In ``run_durably`` for the
     OpenAI Agents SDK, a tool call needs approval and the run cannot pause the task for it,
-    such as before Airflow 3.4 or with a ``session``. A retry would repeat the same call, so
-    the task fails without retrying.
+    such as before Airflow 3.4 or with a ``session``. In ``invoke_durably`` for Strands Agents,
+    a tool or hook interrupts the agent. A retry would stop at the same place, so the task fails
+    without retrying.
     """
 
 

@@ -128,8 +128,16 @@ Modal `environments <https://modal.com/docs/guide/environments>`__ separate depl
 the same name, for example a ``training`` app in ``main`` and another in ``dev``. The
 connection's ``environment`` extra picks one, and every hook method applies it:
 ``lookup_app``, ``get_function``, ``get_cls``, ``get_secret``, ``get_volume``,
-``create_sandbox`` (through the app it resolves). When the extra is empty, the Modal SDK uses
-``MODAL_ENVIRONMENT`` or the active profile's environment, and otherwise the workspace default.
+``create_sandbox`` (through the app it resolves, under which it also builds the sandbox's
+image). When the extra is empty, the Modal SDK uses ``MODAL_ENVIRONMENT`` or the active
+profile's environment, and otherwise the workspace default.
+
+A credential scoped to one environment, such as a Modal service user with a role on that
+environment alone, cannot read the workspace default. With such a credential, every named
+object passed to ``create_sandbox`` has to name the environment: take secrets and volumes from
+``get_secret`` and ``get_volume``, and pass ``environment_name=hook.environment_name`` to any
+other ``from_name`` call, such as ``modal.Proxy.from_name``. One built without it, like
+``modal.Secret.from_name("name")``, is looked up in the SDK's default environment.
 
 Raw SDK calls made with ``hook.client_kwargs`` carry the credentials only. Pass
 ``environment_name=hook.environment_name`` yourself on any SDK call that accepts it, or the
