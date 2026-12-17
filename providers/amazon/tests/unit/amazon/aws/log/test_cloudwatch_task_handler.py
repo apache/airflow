@@ -37,7 +37,7 @@ from moto import mock_aws
 from pydantic import TypeAdapter
 from watchtower import CloudWatchLogHandler
 
-from airflow.jobs.job import Job
+from airflow.jobs.job import Job, JobState
 from airflow.models import DAG, DagRun, TaskInstance
 from airflow.providers.amazon.aws.hooks.logs import AwsLogsHook
 from airflow.providers.amazon.aws.log.cloudwatch_task_handler import (
@@ -537,7 +537,7 @@ class TestCloudRemoteLogIO:
                 instance=True,
                 state=state,
                 next_method=next_method,
-                triggerer_job=mock.Mock(spec=Job, id=4),
+                triggerer_job=mock.Mock(spec=Job, id=4, is_alive=lambda: True),
                 end_date=None,
             )
         )
@@ -567,14 +567,14 @@ class TestCloudRemoteLogIO:
         assert _events(logs) == ["w"]
 
     @staticmethod
-    def _deferred_ti(state=State.DEFERRED, job_id=4):
+    def _deferred_ti(state=State.DEFERRED, job_id=4, triggerer_job=None):
         return mock.create_autospec(
             TaskInstance,
             instance=True,
             state=state,
             next_method="resume",
             try_number=1,
-            triggerer_job=mock.Mock(spec=Job, id=job_id),
+            triggerer_job=triggerer_job or mock.Mock(spec=Job, id=job_id, is_alive=lambda: True),
             end_date=None,
         )
 
@@ -599,6 +599,30 @@ class TestCloudRemoteLogIO:
 
         assert mock_list.call_count == 1
         assert _events(logs) == [names[0], names[1], "new"]
+
+    @pytest.mark.parametrize(
+        "job_state",
+        [
+            pytest.param(JobState.SUCCESS, id="graceful-stop"),
+            pytest.param(JobState.RUNNING, id="stale-heartbeat"),
+        ],
+    )
+    def test_stream_reads_the_triggerer_stream_when_its_job_is_not_alive(self, job_state):
+        names = self._put_trigger_streams()
+        subject = _subject()
+        job = Job(
+            id=4,
+            job_type="TriggererJob",
+            state=job_state,
+            latest_heartbeat=pendulum.datetime(2020, 1, 1, tz="UTC"),
+        )
+        ti = self._deferred_ti(triggerer_job=job)
+
+        assert not job.is_alive()
+
+        _, logs = subject.stream("dag_id=a/attempt=1.log", ti)
+
+        assert _events(logs) == names
 
     @pytest.mark.parametrize(
         "second_ti",

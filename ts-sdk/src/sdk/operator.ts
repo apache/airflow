@@ -115,7 +115,7 @@ declare const OPERATOR_TYPES: unique symbol;
 /**
  * An operator the SDK runs itself, passed to `dag.task` in place of a handler.
  *
- * `TArgs` is what the task's factory is called with, and `TResult` what it returns.
+ * `TArgs` is what the task's inputs supply, and `TResult` what it returns.
  */
 export interface Operator<TArgs extends object | void = void, TResult = unknown> {
   /** @internal Never set; see {@link OPERATOR_TYPES}. */
@@ -132,7 +132,7 @@ export interface Operator<TArgs extends object | void = void, TResult = unknown>
   readonly label?: string;
   /** @internal A call that names the task, which `dag.task` shows when `requiresTaskId` is not met. */
   readonly taskIdExample?: string;
-  /** @internal Whether the task's factory must be called without inputs. */
+  /** @internal Whether `dag.task` must be given no inputs for it. */
   readonly takesNoInputs?: boolean;
   /**
    * @internal The option that bounds how long it waits, which `dag.task` names when it rejects an
