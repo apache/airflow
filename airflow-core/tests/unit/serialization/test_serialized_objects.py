@@ -92,6 +92,7 @@ from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy, RetryActi
 from airflow.sdk.definitions.taskgroup import TaskGroup
 from airflow.sdk.execution_time.context import OutletEventAccessor, OutletEventAccessors
 from airflow.serialization import serialized_objects
+from airflow.serialization.decoders import decode_asset_like
 from airflow.serialization.definitions.assets import (
     SerializedAsset,
     SerializedAssetAlias,
@@ -105,7 +106,11 @@ from airflow.serialization.definitions.deadline import (
     SerializedDeadlineAlert,
     SerializedVariableInterval,
 )
-from airflow.serialization.encoders import ensure_serialized_asset, ensure_serialized_deadline_alert
+from airflow.serialization.encoders import (
+    encode_asset_like,
+    ensure_serialized_asset,
+    ensure_serialized_deadline_alert,
+)
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import PartitionMapperNotFound
 from airflow.serialization.serialized_objects import (
@@ -824,6 +829,22 @@ def test_encode_asset_without_access_control_omits_key():
     asset = Asset(name="test", uri="s3://bucket/key")
     encoded = encode_asset_like(asset)
     assert "access_control" not in encoded
+
+
+def test_asset_description_survives_encoding_and_decoding():
+    encoded = encode_asset_like(
+        Asset(name="orders", uri="s3://bucket/orders", description="One row per order")
+    )
+
+    assert encoded["description"] == "One row per order"
+    assert decode_asset_like(encoded).description == "One row per order"
+
+
+def test_asset_without_description_encodes_no_key_and_decodes_to_none():
+    encoded = encode_asset_like(Asset(name="orders", uri="s3://bucket/orders"))
+
+    assert "description" not in encoded
+    assert decode_asset_like(encoded).description is None
 
 
 def test_decode_asset_with_access_control():
