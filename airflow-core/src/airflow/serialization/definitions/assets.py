@@ -125,6 +125,7 @@ class SerializedAsset(SerializedAssetBase):
     extra: dict[str, Any]
     watchers: MutableSequence[SerializedAssetWatcher]
     access_control: dict[str, Any] = attrs.field(factory=dict)
+    description: str | None = None
 
     def as_expression(self) -> Any:
         """

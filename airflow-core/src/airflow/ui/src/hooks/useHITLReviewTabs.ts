@@ -78,7 +78,7 @@ export const useHITLReviewTabs = (
         .then(() => true)
         .catch((error: unknown) => {
           if (!axios.isAxiosError(error)) {
-            return Promise.reject(error);
+            throw error;
           }
 
           const status = error.response?.status;

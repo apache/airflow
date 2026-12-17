@@ -43,6 +43,8 @@ import { useHasMultipleDagBundles } from "src/queries/useHasMultipleDagBundles";
 import { createErrorToaster } from "src/utils";
 
 type ImportDAGErrorModalProps = {
+  readonly bundleName?: string;
+  readonly folder?: string;
   readonly onClose: () => void;
   readonly open: boolean;
 };
@@ -85,7 +87,7 @@ const ReparseButton = ({
   );
 };
 
-export const DagImportErrorsModal = ({ onClose, open }: ImportDAGErrorModalProps) => {
+export const DagImportErrorsModal = ({ bundleName, folder, onClose, open }: ImportDAGErrorModalProps) => {
   const [page, setPage] = useState(1);
   const [searchQuery, setSearchQuery] = useState("");
   const [pollAfterReparse, setPollAfterReparse] = useState(false);
@@ -94,6 +96,8 @@ export const DagImportErrorsModal = ({ onClose, open }: ImportDAGErrorModalProps
 
   const { data } = useImportErrorServiceGetImportErrors(
     {
+      bundleName,
+      filenameFolder: folder,
       filenamePattern: searchQuery || undefined,
       limit: PAGE_LIMIT,
       offset: PAGE_LIMIT * (page - 1),
@@ -187,7 +191,7 @@ export const DagImportErrorsModal = ({ onClose, open }: ImportDAGErrorModalProps
                   onReparsed={() => setPollAfterReparse(true)}
                 />
                 <ClipboardRoot value={importError.stack_trace}>
-                  <ClipboardIconButton variant="outline" />
+                  <ClipboardIconButton label={translate("importErrors.copyStackTrace")} variant="outline" />
                 </ClipboardRoot>
               </Box>
             </HStack>

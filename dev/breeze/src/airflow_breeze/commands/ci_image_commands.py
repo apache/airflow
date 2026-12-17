@@ -98,6 +98,7 @@ from airflow_breeze.utils.docker_command_utils import (
     make_sure_builder_configured,
     perform_environment_checks,
     prepare_docker_build_command,
+    report_unused_ci_images,
     warm_up_docker_builder,
 )
 from airflow_breeze.utils.github import download_artifact_from_pr, download_artifact_from_run_id
@@ -475,6 +476,7 @@ def pull(
         if return_code != 0:
             console_print(f"[error]There was an error when pulling CI image: {info}[/]")
             sys.exit(return_code)
+        report_unused_ci_images(airflow_image_name=image_params.airflow_image_name)
 
 
 def run_verify_in_parallel(
@@ -625,10 +627,15 @@ def load(
         )
         sys.exit(1)
 
+    artifact_prefix = f"ci-image-save-v3-{escaped_platform}-{python}"
     if from_run:
-        download_artifact_from_run_id(from_run, image_file_to_load, github_repository, github_token)
+        download_artifact_from_run_id(
+            from_run, artifact_prefix, image_file_to_load, github_repository, github_token
+        )
     elif from_pr:
-        download_artifact_from_pr(from_pr, image_file_to_load, github_repository, github_token)
+        download_artifact_from_pr(
+            from_pr, artifact_prefix, image_file_to_load, github_repository, github_token
+        )
 
     if not image_file_to_load.exists():
         console_print(f"[error]The image {image_file_to_load} does not exist.[/]")
@@ -967,6 +974,11 @@ def run_build_ci_image(
                 )
         if build_command_result.returncode == 0:
             mark_image_as_rebuilt(ci_image_params=ci_image_params)
+            if output is None:
+                report_unused_ci_images(
+                    airflow_image_name=ci_image_params.airflow_image_name,
+                    docker_host=ci_image_params.docker_host,
+                )
     return build_command_result.returncode, f"Image build: {param_description}"
 
 
@@ -989,6 +1001,7 @@ def build_ci_image_if_needed(command_params: ShellParams | BuildCiParams) -> Non
         skip_image_upgrade_check=command_params.skip_image_upgrade_check,
         skip_provider_dependencies_check=command_params.skip_provider_dependencies_check,
         upgrade_to_newer_dependencies=False,
+        use_pinned_os_deps_images=command_params.use_pinned_os_deps_images,
         warn_image_upgrade_needed=command_params.warn_image_upgrade_needed,
         # upgrade on failure is disabled on CI but enabled locally, to make sure we are not
         # accidentally upgrading dependencies on CI

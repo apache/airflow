@@ -1,17 +1,95 @@
 {
   "$defs": {
+    "ConcatRef": {
+      "additionalProperties": false,
+      "description": "Python's ``concat()`` of several sources.",
+      "properties": {
+        "$concat": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/XComRef"
+              },
+              {
+                "$ref": "#/$defs/ZipRef"
+              },
+              {
+                "$ref": "#/$defs/ConcatRef"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Sources to concatenate",
+          "type": "array"
+        }
+      },
+      "required": [
+        "$concat"
+      ],
+      "title": "ConcatRef",
+      "type": "object"
+    },
     "ConstRef": {
       "additionalProperties": false,
       "description": "Force a literal; the value is taken verbatim.",
       "properties": {
         "$const": {
-          "title": "$Const"
+          "title": "Literal value"
         }
       },
       "required": [
         "$const"
       ],
       "title": "ConstRef",
+      "type": "object"
+    },
+    "ExpandPlaceholder": {
+      "additionalProperties": false,
+      "description": "A ``run:`` argument that each ``$expand`` element sets, as ``expand_kwargs()`` does.",
+      "properties": {
+        "$": {
+          "enum": [
+            "expand"
+          ],
+          "title": "Keyword",
+          "type": "string"
+        },
+        "default": {
+          "title": "Value when an element leaves the argument out"
+        }
+      },
+      "required": [
+        "$"
+      ],
+      "title": "ExpandPlaceholder",
+      "type": "object"
+    },
+    "ExpandRef": {
+      "additionalProperties": false,
+      "description": "An argument that takes one element of its source per instance, as Python's ``expand()``.",
+      "properties": {
+        "$expand": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/LiteralListSource"
+            },
+            {
+              "$ref": "#/$defs/XComRef"
+            },
+            {
+              "$ref": "#/$defs/ZipRef"
+            },
+            {
+              "$ref": "#/$defs/ConcatRef"
+            }
+          ],
+          "title": "Source to expand over"
+        }
+      },
+      "required": [
+        "$expand"
+      ],
+      "title": "ExpandRef",
       "type": "object"
     },
     "FileRef": {
@@ -31,14 +109,40 @@
       ],
       "properties": {
         "$f": {
+          "title": "File path",
           "type": "string"
         },
         "$file": {
+          "title": "File path",
           "type": "string"
         }
       },
       "title": "FileRef",
       "type": "object"
+    },
+    "KwargsListSource": {
+      "description": "A literal list for ``expand_kwargs()``; each item is a mapping, or ``$x`` for a whole row.",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/XComRef"
+          },
+          {
+            "$ref": "#/$defs/TemplateRef"
+          },
+          {
+            "$ref": "#/$defs/FileRef"
+          },
+          {
+            "$ref": "#/$defs/ConstRef"
+          },
+          {
+            "$ref": "#/$defs/Literal"
+          }
+        ]
+      },
+      "title": "KwargsListSource",
+      "type": "array"
     },
     "Literal": {
       "description": "A literal value.",
@@ -110,6 +214,30 @@
       ],
       "title": "Literal"
     },
+    "LiteralListSource": {
+      "description": "A literal list to expand over; its items are literal values.",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/XComRef"
+          },
+          {
+            "$ref": "#/$defs/TemplateRef"
+          },
+          {
+            "$ref": "#/$defs/FileRef"
+          },
+          {
+            "$ref": "#/$defs/ConstRef"
+          },
+          {
+            "$ref": "#/$defs/Literal"
+          }
+        ]
+      },
+      "title": "LiteralListSource",
+      "type": "array"
+    },
     "Task": {
       "additionalProperties": true,
       "description": "A ready-made operator (uses) or task with custom code (run).",
@@ -140,7 +268,7 @@
       "properties": {
         "id": {
           "minLength": 1,
-          "title": "Id",
+          "title": "Task ID",
           "type": "string"
         },
         "needs": {
@@ -161,7 +289,8 @@
               },
               "type": "array"
             }
-          ]
+          ],
+          "title": "Template names"
         },
         "with": {
           "additionalProperties": {
@@ -179,15 +308,49 @@
                 "$ref": "#/$defs/ConstRef"
               },
               {
+                "$ref": "#/$defs/ExpandRef"
+              },
+              {
                 "$ref": "#/$defs/Literal"
               }
             ]
           },
-          "title": "With",
+          "properties": {
+            "$expand": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/KwargsListSource"
+                },
+                {
+                  "$ref": "#/$defs/XComRef"
+                },
+                {
+                  "$ref": "#/$defs/ZipRef"
+                },
+                {
+                  "$ref": "#/$defs/ConcatRef"
+                }
+              ]
+            }
+          },
+          "propertyNames": {
+            "anyOf": [
+              {
+                "const": "$expand"
+              },
+              {
+                "not": {
+                  "pattern": "^\\$"
+                }
+              }
+            ]
+          },
+          "title": "Operator arguments",
           "type": "object"
         },
         "uses": {
           "minLength": 1,
+          "title": "Operator class",
           "type": [
             "string",
             "null"
@@ -200,19 +363,53 @@
                 "$ref": "#/$defs/XComRef"
               },
               {
-                "$ref": "#/$defs/TemplateRef"
-              },
-              {
                 "$ref": "#/$defs/FileRef"
               },
               {
                 "$ref": "#/$defs/ConstRef"
               },
               {
+                "$ref": "#/$defs/ExpandRef"
+              },
+              {
+                "$ref": "#/$defs/ExpandPlaceholder"
+              },
+              {
                 "$ref": "#/$defs/Literal"
               }
             ]
           },
+          "properties": {
+            "$expand": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/KwargsListSource"
+                },
+                {
+                  "$ref": "#/$defs/XComRef"
+                },
+                {
+                  "$ref": "#/$defs/ZipRef"
+                },
+                {
+                  "$ref": "#/$defs/ConcatRef"
+                }
+              ]
+            }
+          },
+          "propertyNames": {
+            "anyOf": [
+              {
+                "const": "$expand"
+              },
+              {
+                "not": {
+                  "pattern": "^\\$"
+                }
+              }
+            ]
+          },
+          "title": "Task handler arguments",
           "type": [
             "object",
             "null"
@@ -257,7 +454,7 @@
               "$ref": "#/$defs/FileRef"
             }
           ],
-          "title": "$T"
+          "title": "Jinja template"
         },
         "$template": {
           "oneOf": [
@@ -268,7 +465,7 @@
               "$ref": "#/$defs/FileRef"
             }
           ],
-          "title": "$T"
+          "title": "Jinja template"
         }
       },
       "title": "TemplateRef",
@@ -280,12 +477,12 @@
       "properties": {
         "uses": {
           "minLength": 1,
-          "title": "Uses",
+          "title": "Timetable class",
           "type": "string"
         },
         "with": {
           "additionalProperties": true,
-          "title": "With",
+          "title": "Timetable arguments",
           "type": "object"
         }
       },
@@ -312,56 +509,52 @@
       ],
       "properties": {
         "$x": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/XComTarget"
-            }
-          ],
-          "title": "$X"
+          "title": "XCom task ID",
+          "type": "string"
         },
         "$xcom": {
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/XComTarget"
-            }
-          ],
-          "title": "$X"
+          "title": "XCom task ID",
+          "type": "string"
+        },
+        "key": {
+          "default": "return_value",
+          "title": "XCom key",
+          "type": "string"
         }
       },
       "title": "XComRef",
       "type": "object"
     },
-    "XComTarget": {
+    "ZipRef": {
       "additionalProperties": false,
-      "description": "The object form of an XCom reference.",
+      "description": "Python's ``zip()`` over several sources; ``default`` fills the shorter ones.",
       "properties": {
-        "task": {
-          "title": "Task",
-          "type": "string"
+        "$zip": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/XComRef"
+              },
+              {
+                "$ref": "#/$defs/ZipRef"
+              },
+              {
+                "$ref": "#/$defs/ConcatRef"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Sources to zip",
+          "type": "array"
         },
-        "key": {
-          "default": null,
-          "oneOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Key"
+        "default": {
+          "title": "Value for a missing item"
         }
       },
       "required": [
-        "task"
+        "$zip"
       ],
-      "title": "XComTarget",
+      "title": "ZipRef",
       "type": "object"
     }
   },
@@ -369,12 +562,12 @@
   "description": "A Dag represented by one YAML document.\n\nExtra top-level keys are Dag-level arguments.",
   "properties": {
     "$schema": {
-      "title": "$Schema",
+      "title": "Dag format schema URL",
       "type": "string"
     },
     "dag_id": {
       "minLength": 1,
-      "title": "Dag Id",
+      "title": "Dag ID",
       "type": "string"
     },
     "schedule": {
@@ -411,8 +604,8 @@
     "$schema",
     "dag_id"
   ],
-  "title": "Airflow YAML Dag (2026-10-30)",
+  "title": "Airflow YAML Dag (2027-02-28)",
   "type": "object",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "version": "2026-10-30"
+  "version": "2027-02-28"
 }

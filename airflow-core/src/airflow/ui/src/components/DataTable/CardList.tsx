@@ -49,7 +49,7 @@ export const CardList = <TData extends RowData>({
             (cardDef.meta?.customSkeleton ?? (
               <Skeleton data-testid="skeleton" display="inline-block" height={80} width="100%" />
             ))}
-          {!Boolean(isLoading) && flexRender(cardDef.card, { row: row.original })}
+          {!isLoading && flexRender(cardDef.card, { row: row.original })}
         </Box>
       ))}
     </SimpleGrid>

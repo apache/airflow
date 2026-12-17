@@ -63,6 +63,10 @@ If release name contains chart name it will be used as a full name.
   # Hard Coded Airflow Envs
   - name: AIRFLOW_HOME
     value: {{ .Values.airflowHome }}
+  {{- if .Values.mountConfigAsDir }}
+  - name: AIRFLOW_CONFIG
+    value: {{ printf "%s/airflow.cfg" (include "airflow_config_dir" .) | quote }}
+  {{- end }}
   {{- if .Values.enableBuiltInSecretEnvVars.AIRFLOW__CORE__FERNET_KEY }}
   - name: AIRFLOW__CORE__FERNET_KEY
     valueFrom:
@@ -206,7 +210,7 @@ A backend set in a way the chart cannot see counts as unset, which only leaves t
 
 {{/* KEDA scaler database connection for the worker and triggerer autoscalers */}}
 {{- define "keda_airflow_environment" }}
-  {{- if or (eq .Values.data.metadataConnection.protocol "mysql") (and .Values.pgbouncer.enabled (not .UsePgbouncer)) }}
+  {{- if and (not .AuthenticationRef) (or (eq .Values.data.metadataConnection.protocol "mysql") (and .Values.pgbouncer.enabled (not .UsePgbouncer))) }}
   - name: KEDA_DB_CONN
     valueFrom:
       secretKeyRef:
@@ -419,40 +423,45 @@ A backend set in a way the chart cannot see counts as unset, which only leaves t
   {{- end }}
 {{- end }}
 
+{{- define "image_reference" -}}
+  {{- if .digest -}}
+    {{- printf "%s@%s" .repository .digest -}}
+  {{- else -}}
+    {{- printf "%s:%s" .repository .tag -}}
+  {{- end -}}
+{{- end -}}
+
 {{/* This helper will change when customers deploy a new image */}}
 {{- define "airflow_image" -}}
   {{- $repository := .Values.images.airflow.repository | default .Values.defaultAirflowRepository -}}
   {{- $tag := .Values.images.airflow.tag | default .Values.defaultAirflowTag -}}
   {{- $digest := .Values.images.airflow.digest | default .Values.defaultAirflowDigest -}}
-  {{- if $digest }}
-    {{- printf "%s@%s" $repository $digest -}}
-  {{- else }}
-    {{- printf "%s:%s" $repository $tag -}}
-  {{- end }}
+  {{- include "image_reference" (dict "repository" $repository "tag" $tag "digest" $digest) -}}
 {{- end }}
 
 {{- define "pod_template_image" -}}
   {{- $repository := .Values.images.pod_template.repository | default .Values.defaultAirflowRepository -}}
   {{- $tag := .Values.images.pod_template.tag | default .Values.defaultAirflowTag -}}
   {{- $digest := .Values.images.pod_template.digest | default .Values.defaultAirflowDigest -}}
-  {{- if $digest }}
-    {{- printf "%s@%s" $repository $digest -}}
-  {{- else }}
-    {{- printf "%s:%s" $repository $tag -}}
-  {{- end }}
+  {{- include "image_reference" (dict "repository" $repository "tag" $tag "digest" $digest) -}}
 {{- end }}
 
 {{/* This helper is used for airflow containers that do not need the users code */}}
 {{ define "default_airflow_image" -}}
-  {{- $repository := .Values.defaultAirflowRepository -}}
-  {{- $tag := .Values.defaultAirflowTag -}}
-  {{- $digest := .Values.defaultAirflowDigest -}}
-  {{- if $digest }}
-    {{- printf "%s@%s" $repository $digest -}}
-  {{- else }}
-    {{- printf "%s:%s" $repository $tag -}}
-  {{- end }}
+  {{- include "image_reference" (dict "repository" .Values.defaultAirflowRepository "tag" .Values.defaultAirflowTag "digest" .Values.defaultAirflowDigest) -}}
 {{- end }}
+
+{{- define "airflow_component_image" -}}
+  {{- $root := .root -}}
+  {{- $image := .image | default dict -}}
+  {{- if or $image.repository $image.tag $image.digest -}}
+    {{- $repository := $image.repository | default $root.Values.images.airflow.repository | default $root.Values.defaultAirflowRepository -}}
+    {{- $tag := $image.tag | default $root.Values.images.airflow.tag | default $root.Values.defaultAirflowTag -}}
+    {{- include "image_reference" (dict "repository" $repository "tag" $tag "digest" $image.digest) -}}
+  {{- else -}}
+    {{- template "airflow_image" $root -}}
+  {{- end -}}
+{{- end -}}
 
 {{ define "airflow_image_for_migrations" -}}
   {{- if .Values.images.useDefaultImageForMigration }}
@@ -736,7 +745,16 @@ server_tls_key_file = /etc/pgbouncer/server.key
   {{- printf "%s-config" (include "airflow.fullname" .) }}
 {{- end }}
 
+{{- define "airflow_config_dir" -}}
+  {{- printf "%s/config" .Values.airflowHome }}
+{{- end }}
+
 {{- define "airflow_config_mount" -}}
+{{- if .Values.mountConfigAsDir }}
+- name: config
+  mountPath: {{ include "airflow_config_dir" . | quote }}
+  readOnly: true
+{{- else }}
 - name: config
   mountPath: {{ template "airflow_config_path" . }}
   subPath: airflow.cfg
@@ -747,6 +765,7 @@ server_tls_key_file = /etc/pgbouncer/server.key
   subPath: airflow_local_settings.py
   readOnly: true
   {{- end }}
+{{- end }}
 {{- end }}
 
 {{/* Helper for service account name generation */}}

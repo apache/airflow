@@ -49,11 +49,11 @@ const BulkDeleteTaskInstancesButton = ({ deselectKeys, selectedTaskInstances }: 
   // Group by dag_run_id for display
   const byRunId = new Map<string, Array<TaskInstanceResponse>>();
 
-  for (const ti of selectedTaskInstances) {
-    const group = byRunId.get(ti.dag_run_id) ?? [];
+  for (const taskInstance of selectedTaskInstances) {
+    const group = byRunId.get(taskInstance.dag_run_id) ?? [];
 
-    group.push(ti);
-    byRunId.set(ti.dag_run_id, group);
+    group.push(taskInstance);
+    byRunId.set(taskInstance.dag_run_id, group);
   }
 
   const isGrouped = byRunId.size > 1;
@@ -76,14 +76,14 @@ const BulkDeleteTaskInstancesButton = ({ deselectKeys, selectedTaskInstances }: 
                   {
                     action: "delete" as const,
                     action_on_non_existence: "skip",
-                    entities: selectedTaskInstances.map((ti) => ({
-                      ...(ti.region_id === undefined
+                    entities: selectedTaskInstances.map((taskInstance) => ({
+                      ...(taskInstance.region_id === undefined
                         ? {}
-                        : { region_id: ti.region_id, region_index: ti.region_index }),
-                      dag_id: ti.dag_id,
-                      dag_run_id: ti.dag_run_id,
-                      map_index: ti.map_index,
-                      task_id: ti.task_id,
+                        : { region_id: taskInstance.region_id, region_index: taskInstance.region_index }),
+                      dag_id: taskInstance.dag_id,
+                      dag_run_id: taskInstance.dag_run_id,
+                      map_index: taskInstance.map_index,
+                      task_id: taskInstance.task_id,
                     })),
                   },
                 ],
