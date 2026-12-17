@@ -210,8 +210,9 @@ They should be identical except for files kept out of the source release via
 
 * **Java:** the Gradle wrapper scripts and jar (`gradlew`, `gradlew.bat`,
   `gradle-wrapper.jar`) and `scripts` are omitted, since ASF source releases
-  must not contain compiled code (see [LEGAL-570]). Filter them out with
-  `| grep -vE ': (gradlew|gradlew\.bat|gradle-wrapper\.jar|scripts)$'`.
+  must not contain compiled code (see [LEGAL-570]). `newsfragments` is omitted
+  too; its notes ship in `RELEASE_NOTES.rst`. Filter them out with
+  `| grep -vE ': (gradlew|gradlew\.bat|gradle-wrapper\.jar|scripts|newsfragments)$'`.
 * **TypeScript:** the source package may be built from the commit before the
   tag, where `package.json` has the plain `<VERSION>`; the tag commit only
   changes it to `<VERSION>-rc<N>` for npm. The vote email names the commit when

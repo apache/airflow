@@ -2504,6 +2504,22 @@ class TestDag:
 
         assert seen_kwargs == ["vpc-abc123"]  # was [""] before the fix
 
+    def test_dag_test_gives_task_runner_the_task_instance_queue(self, testing_dag_bundle):
+        seen_queues = []
+        dag = DAG(dag_id="test_dag_test_ti_queue", schedule=None, start_date=DEFAULT_DATE)
+
+        @task_decorator(queue="other_queue")
+        def read_queue(ti):
+            seen_queues.append(ti.queue)
+
+        with dag:
+            read_queue()
+        sync_dag_to_db(dag)
+
+        dag.test()
+
+        assert seen_queues == ["other_queue"]
+
     def test_dag_connection_file(self, tmp_path, testing_dag_bundle):
         test_connections_string = """
 ---
