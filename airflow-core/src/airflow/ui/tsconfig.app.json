@@ -22,6 +22,7 @@
     "noFallthroughCasesInSwitch": true,
     "noUncheckedIndexedAccess": true,
     "paths": {
+      "flo": ["./libs/flo/index.ts"],
       "src/*": ["./src/*"],
       "openapi/*": ["./openapi-gen/*"],
       "tests/*": ["./tests/*"],
@@ -29,5 +30,5 @@
     },
     "types": ["node"]
   },
-  "include": ["src", "tests/**/*.ts"]
+  "include": ["src", "libs", "tests/**/*.ts"]
 }
