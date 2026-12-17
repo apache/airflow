@@ -236,13 +236,13 @@ def validate_blob_name(blob_name: str, blob_prefix: str | None) -> None:
 
     :param blob_name: The full destination blob name.
     :param blob_prefix: The configured destination prefix.
-    :raises ValueError: If the blob name is not below ``blob_prefix``, is absolute while ``blob_prefix``
-        is empty, or contains ``.``/``..`` segments.
+    :raises ValueError: If the blob name is not below ``blob_prefix``, starts with ``/`` or a backslash
+        while ``blob_prefix`` is empty, or contains ``.``/``..`` segments.
     """
     base = f"{blob_prefix.rstrip('/')}/" if blob_prefix else ""
     if (
         not blob_name.startswith(base)
-        or (not base and blob_name.startswith("/"))
+        or (not base and blob_name.startswith(("/", "\\")))
         or not {".", ".."}.isdisjoint(blob_name[len(base) :].replace("\\", "/").split("/"))
     ):
         raise ValueError(
