@@ -85,7 +85,9 @@ export const AssetGroupsList = () => {
 
   const { data, error, isLoading } = useAssetServiceGetAssetGroupsUi(
     {
-      ...(advancedSearch.enabled ? { groupPattern } : { groupPrefixPattern: groupPattern }),
+      ...(advancedSearch.enabled
+        ? { groupPattern: groupPattern || undefined }
+        : { groupPrefixPattern: groupPattern || undefined }),
       limit: pagination.pageSize,
       offset: pagination.pageIndex * pagination.pageSize,
       orderBy,

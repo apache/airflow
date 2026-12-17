@@ -3544,7 +3544,7 @@ components:
       - asset_groups
       - total_entries
       title: AssetGroupCollectionResponse
-      description: Asset group collection serializer.
+      description: Collection of asset groups.
     AssetGroupResponse:
       properties:
         group:
@@ -3564,7 +3564,7 @@ components:
       - group
       - asset_count
       title: AssetGroupResponse
-      description: Asset group summary serializer.
+      description: Summary of a single asset group.
     AssetPartitionCollectionResponse:
       properties:
         partitions:

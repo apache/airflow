@@ -162,17 +162,22 @@ def extract_connected_components(adjacency_matrix: dict[str, list[str]]) -> list
     return connected_components
 
 
-def extract_single_connected_component(
-    node_id: str, nodes: list[dict], edges: list[dict]
-) -> dict[str, list[dict]]:
-    """Find the connected component that contains the node with the id ``node_id``."""
+def _build_adjacency_matrix(edges: list[dict]) -> dict[str, list[str]]:
+    """Build an undirected adjacency matrix from graph edges."""
     adjacency_matrix: dict[str, list[str]] = defaultdict(list)
 
     for edge in edges:
         adjacency_matrix[edge["source_id"]].append(edge["target_id"])
         adjacency_matrix[edge["target_id"]].append(edge["source_id"])
 
-    connected_components = extract_connected_components(adjacency_matrix)
+    return adjacency_matrix
+
+
+def extract_single_connected_component(
+    node_id: str, nodes: list[dict], edges: list[dict]
+) -> dict[str, list[dict]]:
+    """Find the connected component that contains the node with the id ``node_id``."""
+    connected_components = extract_connected_components(_build_adjacency_matrix(edges))
 
     filtered_connected_components = [cc for cc in connected_components if node_id in cc]
 
@@ -197,13 +202,7 @@ def extract_connected_components_for_nodes(
     node_ids: Sequence[str], nodes: list[dict], edges: list[dict]
 ) -> dict[str, list[dict]]:
     """Extract the union of connected components containing any of the given ``node_ids``."""
-    adjacency_matrix: dict[str, list[str]] = defaultdict(list)
-
-    for edge in edges:
-        adjacency_matrix[edge["source_id"]].append(edge["target_id"])
-        adjacency_matrix[edge["target_id"]].append(edge["source_id"])
-
-    connected_components = extract_connected_components(adjacency_matrix)
+    connected_components = extract_connected_components(_build_adjacency_matrix(edges))
     requested_ids = set(node_ids)
 
     matched_node_ids: set[str] = set()

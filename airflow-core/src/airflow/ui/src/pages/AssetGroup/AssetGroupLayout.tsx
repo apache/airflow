@@ -183,7 +183,7 @@ export const AssetGroupLayout = () => {
               overflow="auto"
               paddingInlineStart={2}
             >
-              <HeaderCard icon={<FiDatabase />} stats={stats} title={groupName} type="asset" />
+              <HeaderCard icon={<FiDatabase />} stats={stats} title={groupName} type="assetGroup" />
               <DataTable
                 columns={columns}
                 data={assets}
