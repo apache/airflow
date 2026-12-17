@@ -101,6 +101,18 @@ async def _collect(stream, *, n: int, timeout: float = 1.0) -> list:
     return out
 
 
+async def _anext_within(stream, *, timeout: float = 1.0):
+    """Pull one item with a timeout without running the stream in a child task.
+
+    ``asyncio.wait_for`` wraps its awaitable in a task; on Python 3.11 a
+    ``KeyboardInterrupt``/``SystemExit`` raised there escapes the event loop
+    instead of reaching the caller. Tests asserting those exceptions propagate
+    use this helper instead.
+    """
+    async with asyncio.timeout(timeout):
+        return await stream.__anext__()
+
+
 @pytest.mark.asyncio
 async def test_single_subscriber_receives_broadcast_events():
     cls = _make_trigger_class(
@@ -229,7 +241,7 @@ async def test_poll_base_exception_propagates_to_subscribers_and_evicts_group(ra
     try:
         stream = manager.subscribe(trigger_id=1, trigger=trigger, key=key)
         with pytest.raises(type(raised)):
-            await asyncio.wait_for(_collect(trigger.filter_shared_stream(stream), n=1), timeout=1.0)
+            await _anext_within(trigger.filter_shared_stream(stream))
         assert key not in manager._groups
     finally:
         await manager.unsubscribe(1, key)
@@ -2925,7 +2937,7 @@ async def test_ack_producer_base_exception_terminates_poll(raised, source):
     try:
         stream = manager.subscribe(trigger_id=1, trigger=t1, key=key)
         with pytest.raises(type(raised)):
-            await asyncio.wait_for(_collect(t1.filter_shared_stream(stream), n=1), timeout=1.0)
+            await _anext_within(t1.filter_shared_stream(stream))
         assert key not in manager._groups
     finally:
         await manager.unsubscribe(1, key)

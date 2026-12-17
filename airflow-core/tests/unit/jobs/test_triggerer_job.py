@@ -4475,9 +4475,9 @@ class TestTriggerRunner:
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
         mock_trigger.run.side_effect = raised
-        mock_trigger.task_instance = MagicMock()
+        mock_trigger.task_instance = MagicMock(spec=TaskInstance)
         mock_trigger.task_instance.map_index = -1
-        mock_trigger.cleanup = AsyncMock()
+        mock_trigger.cleanup = AsyncMock(spec=BaseTrigger.cleanup)
 
         with pytest.raises(RuntimeError, match="Trigger raised") as exc_info:
             asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
@@ -4510,7 +4510,7 @@ class TestTriggerRunner:
             1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "boom", "events": 0}
         }
         trigger = _RaisingTrigger()
-        trigger.task_instance = MagicMock()
+        trigger.task_instance = MagicMock(spec=TaskInstance)
         trigger.task_instance.map_index = -1
 
         task = asyncio.create_task(trigger_runner.run_trigger(1, trigger))
@@ -4797,10 +4797,10 @@ class TestTriggerRunner:
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
         mock_trigger.run.side_effect = asyncio.CancelledError(_USER_ACTION_CANCEL_MSG)
-        mock_trigger.task_instance = MagicMock()
+        mock_trigger.task_instance = MagicMock(spec=TaskInstance)
         mock_trigger.task_instance.map_index = -1
-        mock_trigger.on_kill = AsyncMock(side_effect=raised)
-        mock_trigger.cleanup = AsyncMock()
+        mock_trigger.on_kill = AsyncMock(spec=BaseTrigger.on_kill, side_effect=raised)
+        mock_trigger.cleanup = AsyncMock(spec=BaseTrigger.cleanup)
 
         spy_awarning = mocker.spy(trigger_runner.log, "awarning")
         with pytest.raises(asyncio.CancelledError):
@@ -4825,9 +4825,9 @@ class TestTriggerRunner:
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
         mock_trigger.run.side_effect = asyncio.CancelledError(_USER_ACTION_CANCEL_MSG)
-        mock_trigger.task_instance = MagicMock()
+        mock_trigger.task_instance = MagicMock(spec=TaskInstance)
         mock_trigger.task_instance.map_index = -1
-        mock_trigger.cleanup = AsyncMock()
+        mock_trigger.cleanup = AsyncMock(spec=BaseTrigger.cleanup)
 
         on_kill_task: asyncio.Task | None = None
 
@@ -4894,9 +4894,9 @@ class TestTriggerRunner:
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
         mock_trigger.run.side_effect = asyncio.CancelledError()
-        mock_trigger.task_instance = MagicMock()
+        mock_trigger.task_instance = MagicMock(spec=TaskInstance)
         mock_trigger.task_instance.map_index = -1
-        mock_trigger.cleanup = AsyncMock(side_effect=raised)
+        mock_trigger.cleanup = AsyncMock(spec=BaseTrigger.cleanup, side_effect=raised)
 
         spy_awarning = mocker.spy(trigger_runner.log, "awarning")
         with pytest.raises(asyncio.CancelledError):
@@ -5162,8 +5162,8 @@ class TestTriggerRunner:
             pytest.param(KeyboardInterrupt(), id="keyboard-interrupt"),
         ],
     )
-    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs", return_value={})
-    @patch("airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath")
+    @patch("airflow.jobs.triggerer_job_runner.Trigger._decrypt_kwargs", autospec=True, return_value={})
+    @patch("airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath", autospec=True)
     @pytest.mark.asyncio
     async def test_create_triggers_contains_base_exception(
         self, mock_get_trigger_by_classpath, mock_decrypt_kwargs, raised, cap_structlog
