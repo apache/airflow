@@ -57,6 +57,11 @@ PYDANTIC_MODEL_QUALNAME = "pydantic.main.BaseModel"
 
 DEFAULT_VERSION = 0
 
+# attrs field metadata key. A field that sets it is left out of the serialized data while it is None, so
+# that a field added to a class does not stop Task SDK versions without that field from reading objects
+# that never set it.
+OMIT_IF_NONE = "serde_omit_if_none"
+
 # Signals that ``apache-airflow-task-sdk`` registers operator-declared deserialization
 # classes during a worker-side walk over the loaded DAG (see the task runner). Providers
 # probe this to drop their back-compat ``__init__`` registration when the SDK supports the walk.
@@ -277,7 +282,11 @@ def serialize(o: object, depth: int = 0) -> U | None:
     # attr annotated
     if attr.has(cls):
         # Only include attributes which we can pass back to the classes constructor
-        data = attr.asdict(cast("attr.AttrsInstance", o), recurse=False, filter=lambda a, v: a.init)
+        data = attr.asdict(
+            cast("attr.AttrsInstance", o),
+            recurse=False,
+            filter=lambda a, v: a.init and not (v is None and a.metadata.get(OMIT_IF_NONE)),
+        )
         dct[DATA] = serialize(data, depth + 1)
         return dct
 
