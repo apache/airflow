@@ -40,14 +40,21 @@ NO_ROWS_MESSAGE: str
 class SQLExecuteQueryTrigger(BaseTrigger):
     def __init__(
         self,
-        sql: str | list[str],
+        *,
+        sql: str | Iterable[str],
         conn_id: str,
+        autocommit: bool = False,
+        split_statements: bool = False,
+        return_last: bool = True,
+        parameters: Iterable[Any] | Mapping[str, Any] | None = None,
+        fetch_results: bool = False,
+        read_only: bool = False,
         hook_params: dict | None = None,
-        parameters: Iterable | Mapping[str, Any] | None = None,
-        **kwargs,
+        database: str | None = None,
+        max_result_bytes: int | None = ...,
     ) -> None: ...
     def serialize(self) -> tuple[str, dict[str, Any]]: ...
-    def get_hook(self) -> DbApiHook: ...
+    async def aget_hook(self) -> DbApiHook: ...
     async def run(self) -> AsyncIterator[TriggerEvent]: ...  # type: ignore
 
 class SqlSensorTrigger(SQLExecuteQueryTrigger):
@@ -63,4 +70,5 @@ class SqlSensorTrigger(SQLExecuteQueryTrigger):
         **kwargs,
     ) -> None: ...
     def serialize(self) -> tuple[str, dict[str, Any]]: ...
+    def get_hook(self) -> DbApiHook: ...
     async def run(self) -> AsyncIterator[TriggerEvent]: ...  # type: ignore

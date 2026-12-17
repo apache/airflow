@@ -17,9 +17,18 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import warnings
-from collections.abc import Callable, Generator, Iterable, Mapping, MutableMapping, Sequence
-from contextlib import closing, contextmanager, suppress
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Generator,
+    Iterable,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from datetime import datetime
 from functools import cached_property
 from importlib.util import find_spec
@@ -27,17 +36,18 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast, overloa
 from urllib.parse import urlparse
 
 import sqlparse
+from asgiref.sync import sync_to_async
 from methodtools import lru_cache
 from more_itertools import chunked
 
 try:
-    from sqlalchemy import create_engine, inspect
+    from sqlalchemy import create_engine, inspect as sa_inspect
     from sqlalchemy.engine import make_url
     from sqlalchemy.exc import ArgumentError, NoSuchModuleError
     from sqlalchemy.pool import NullPool
 except ImportError:
     create_engine = None  # type: ignore[assignment]
-    inspect = None  # type: ignore[assignment]
+    sa_inspect = None  # type: ignore[assignment]
     make_url = None  # type: ignore[assignment]
     NullPool = None  # type: ignore[assignment,misc]
     ArgumentError = Exception  # type: ignore[misc,assignment]
@@ -66,6 +76,7 @@ if TYPE_CHECKING:
 
 
 T = TypeVar("T")
+HANDLER = Callable[[Any], Any | Awaitable[Any]]
 SQL_PLACEHOLDERS = frozenset({"%s", "?"})
 
 
@@ -131,6 +142,21 @@ def resolve_dialects() -> MutableMapping[str, MutableMapping]:
     }
 
 
+def apply_database_override(hook: DbApiHook, database: str | None) -> None:
+    """
+    Point ``hook`` at ``database`` instead of the connection's default database.
+
+    Postgres hooks expose it as ``database``; every other hook uses ``schema``. Does nothing when
+    ``database`` is empty.
+    """
+    if not database:
+        return
+    if hook.conn_type == "postgres":
+        hook.database = database
+    else:
+        hook.schema = database
+
+
 class ConnectorProtocol(Protocol):
     """Database connection protocol."""
 
@@ -171,6 +197,10 @@ class DbApiHook(BaseHook):
     supports_autocommit = False
     # Override if this db supports executemany.
     supports_executemany = False
+    # Override if this db supports a native async driver.
+    supports_async_execution = False
+    # Override if this db supports read-only async transactions (like _aenter_read_only).
+    supports_readonly_execution = False
     # Override with the object that exposes the connect method
     connector: ConnectorProtocol | None = None
     # Override with db-specific query to check connection
@@ -373,7 +403,7 @@ class DbApiHook(BaseHook):
 
     @cached_property
     def inspector(self) -> Inspector:
-        if inspect is None:
+        if sa_inspect is None:
             raise AirflowOptionalProviderFeatureException(
                 "SQLAlchemy is required for database inspection. "
                 "Install it with: pip install 'apache-airflow-providers-common-sql[sqlalchemy]'"
@@ -381,7 +411,7 @@ class DbApiHook(BaseHook):
         # The inspector is cached for the hook's lifetime, so a pooled engine would keep the
         # connection it reflected with open until the process exits. With NullPool, no
         # connection outlives the inspection that opened it.
-        return inspect(self.get_sqlalchemy_engine({"poolclass": NullPool}))
+        return sa_inspect(self.get_sqlalchemy_engine({"poolclass": NullPool}))
 
     def get_table_schema(self, table_name: str, schema: str | None = None) -> list[dict[str, str]]:
         """
@@ -1174,3 +1204,161 @@ class DbApiHook(BaseHook):
 
         :param conn: Connection object
         """
+
+    async def aget_conn(self) -> Any:
+        """
+        Open an async connection to the database.
+
+        DB-specific hooks backed by a real async driver override this method and set
+        :attr:`supports_async_execution`.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement aget_conn. Override it to support "
+            "deferrable execution with a native async driver."
+        )
+
+    async def _call(self, func: Callable, *args, **kwargs) -> Any:
+        if inspect.iscoroutinefunction(func):
+            return await func(*args, **kwargs)
+        return await sync_to_async(func)(*args, **kwargs)
+
+    async def _aclose_conn(self, conn) -> None:
+        """
+        Close an async connection opened by :meth:`aget_conn`.
+
+        DB-specific hooks override this with their driver's close call, since async drivers
+        do not share a common connection interface.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement _aclose_conn. Override it to support "
+            "deferrable execution with a native async driver."
+        )
+
+    async def _aset_autocommit(self, conn, autocommit: bool) -> None:
+        """
+        Set autocommit on an async connection opened by :meth:`aget_conn`.
+
+        Only called when :attr:`supports_autocommit` is true. DB-specific hooks override this
+        with their driver's call, since async drivers do not share a common connection interface.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement _aset_autocommit. Override it to support "
+            "autocommit with a native async driver."
+        )
+
+    @asynccontextmanager
+    async def _acreate_autocommit_connection(self, autocommit: bool = False):
+        conn = await self.aget_conn()
+        try:
+            if self.supports_autocommit:
+                await self._aset_autocommit(conn, autocommit)
+            yield conn
+        finally:
+            await self._aclose_conn(conn)
+
+    async def _aenter_read_only(self, conn):
+        """
+        Put the opened async connection in read-only mode.
+
+        Called by :meth:`arun` before any statement runs, whenever the operator
+        requests read-only execution. The base implementation raises an exception
+        if this method is not implemented in the DB-specific hook.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement read-only execution. Override "
+            "_aenter_read_only to support deferrable read-only queries for this database."
+        )
+
+    async def _arun_command(self, cur, sql_statement, parameters):
+        """Run a statement using an already open cursor."""
+        if self.log_sql:
+            self.log.info("Running statement: %s, parameters: %s", sql_statement, parameters)
+        if parameters:
+            await cur.execute(sql_statement, parameters)
+        else:
+            await cur.execute(sql_statement)
+        if cur.rowcount >= 0:
+            self.log.info("Rows affected: %s", cur.rowcount)
+
+    @overload
+    async def arun(
+        self,
+        sql: str | Iterable[str],
+        autocommit: bool = ...,
+        parameters: Iterable | Mapping[str, Any] | None = ...,
+        handler: None = ...,
+        split_statements: bool = ...,
+        return_last: bool = ...,
+        read_only: bool = ...,
+    ) -> None: ...
+
+    @overload
+    async def arun(
+        self,
+        sql: str | Iterable[str],
+        autocommit: bool = ...,
+        parameters: Iterable | Mapping[str, Any] | None = ...,
+        handler: HANDLER = ...,
+        split_statements: bool = ...,
+        return_last: bool = ...,
+        read_only: bool = ...,
+    ) -> tuple | list | list[tuple] | list[list[tuple] | tuple] | None: ...
+
+    async def arun(
+        self,
+        sql: str | Iterable[str],
+        autocommit: bool = False,
+        parameters: Iterable | Mapping[str, Any] | None = None,
+        handler: HANDLER | None = None,
+        split_statements: bool = False,
+        return_last: bool = True,
+        read_only: bool = False,
+    ) -> tuple | list | list[tuple] | list[list[tuple] | tuple] | None:
+        self.descriptions = []
+        if isinstance(sql, str):
+            if split_statements:
+                sql_list: Iterable[str] = self.split_sql_string(sql=sql, strip_semicolon=self.strip_semicolon)
+            else:
+                sql_list = [sql] if sql.strip() else []
+        else:
+            sql_list = sql
+        if sql_list:
+            self.log.debug("Executing following statements against DB: %s", sql_list)
+        else:
+            raise ValueError("List of SQL statements is empty")
+        _last_result = None
+        _last_description = None
+        async with self._acreate_autocommit_connection(autocommit) as conn:
+            try:
+                if read_only:
+                    await self._aenter_read_only(conn)
+                async with conn.cursor() as cur:
+                    results = []
+                    for sql_statement in sql_list:
+                        await self._arun_command(cur, sql_statement, parameters)
+                        if handler is not None:
+                            handled = handler(cur)
+                            if inspect.isawaitable(handled):
+                                handled = await handled
+                            result = self._make_common_data_structure(handled)
+                            if handlers.return_single_query_results(sql, return_last, split_statements):
+                                _last_result = result
+                                _last_description = cur.description
+                            else:
+                                results.append(result)
+                                self.descriptions.append(cur.description)
+                if not self.get_autocommit(conn):
+                    await self._call(conn.commit)
+            except Exception:
+                rb = getattr(conn, "rollback", None)
+                if rb and not self.get_autocommit(conn):
+                    await self._call(rb)
+                raise
+            finally:
+                await self._call(self.get_db_log_messages, conn)
+        if handler is None:
+            return None
+        if handlers.return_single_query_results(sql, return_last, split_statements):
+            self.descriptions = [_last_description]
+            return _last_result
+        return results

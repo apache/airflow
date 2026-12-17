@@ -21,8 +21,8 @@ from __future__ import annotations
 import inspect
 import logging
 import sqlite3
-from contextlib import closing
-from unittest.mock import MagicMock, PropertyMock, patch
+from contextlib import asynccontextmanager, closing
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pandas as pd
 import polars as pl
@@ -34,7 +34,7 @@ from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
 from airflow.providers.common.sql.dialects.dialect import Dialect
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
-from airflow.providers.common.sql.hooks.sql import DbApiHook, resolve_dialects
+from airflow.providers.common.sql.hooks.sql import DbApiHook, apply_database_override, resolve_dialects
 
 from tests_common.test_utils.common_sql import mock_db_hook
 from tests_common.test_utils.providers import get_provider_min_airflow_version
@@ -68,7 +68,31 @@ def get_cursor_descriptions(fields: list[str]) -> list[tuple[str]]:
     return [(field,) for field in fields]
 
 
-index = 0
+def _async_cursor_cm(cur):
+    """Return a ``conn.cursor`` replacement that yields ``cur`` from an async context manager."""
+
+    @asynccontextmanager
+    async def _cursor():
+        yield cur
+
+    return _cursor
+
+
+def _make_async_cursor(descriptions_per_call, fetchall_results):
+    """Cursor mock whose description advances on each async execute call."""
+    cur = MagicMock()
+    cur.rowcount = 2
+    cur.description = None
+    call_idx = 0
+
+    async def _execute(*args, **kwargs):
+        nonlocal call_idx
+        cur.description = descriptions_per_call[call_idx]
+        call_idx += 1
+
+    cur.execute = _execute
+    cur.fetchall.side_effect = fetchall_results
+    return cur
 
 
 @pytest.mark.db_test
@@ -337,6 +361,413 @@ class TestDbApiHook:
             df = dbapi_hook.get_df("SQL", df_type=df_type)
             assert isinstance(df, expected_type)
 
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_aget_conn_not_implemented_by_default(self):
+        hook = mock_db_hook(DbApiHook)
+        with pytest.raises(NotImplementedError, match="does not implement aget_conn"):
+            await hook.aget_conn()
+
+    @pytest.mark.db_test
+    def test_async_capability_flags_false_by_default(self):
+        hook = mock_db_hook(DbApiHook)
+        assert hook.supports_async_execution is False
+        assert hook.supports_readonly_execution is False
+
+    @pytest.mark.db_test
+    def test_async_capability_flags_are_declared_by_the_hook(self):
+        class AsyncDbApiHook(DbApiHook):
+            supports_async_execution = True
+            supports_readonly_execution = True
+
+        hook = mock_db_hook(AsyncDbApiHook)
+        assert hook.supports_async_execution is True
+        assert hook.supports_readonly_execution is True
+
+    @pytest.mark.db_test
+    def test_overriding_aget_conn_does_not_enable_async_execution(self):
+        class AsyncDbApiHook(DbApiHook):
+            async def aget_conn(self):
+                return MagicMock()
+
+        hook = mock_db_hook(AsyncDbApiHook)
+        assert hook.supports_async_execution is False
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_call_awaits_coroutine_function(self):
+        hook = mock_db_hook(DbApiHook)
+
+        async def fn(x):
+            return x * 3
+
+        assert await hook._call(fn, 4) == 12
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_call_runs_sync_function(self):
+        hook = mock_db_hook(DbApiHook)
+
+        def fn(x):
+            return x + 1
+
+        assert await hook._call(fn, 9) == 10
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_acreate_connection_yields_conn(self):
+        hook = mock_db_hook(DbApiHook)
+        mock_conn = MagicMock()
+        with (
+            patch.object(hook, "aget_conn", AsyncMock(return_value=mock_conn)),
+            patch.object(hook, "_aclose_conn", AsyncMock()),
+        ):
+            async with hook._acreate_autocommit_connection() as conn:
+                assert conn is mock_conn
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_aclose_conn_not_implemented_by_default(self):
+        hook = mock_db_hook(DbApiHook)
+        with pytest.raises(NotImplementedError, match="does not implement _aclose_conn"):
+            await hook._aclose_conn(MagicMock())
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_aset_autocommit_not_implemented_by_default(self):
+        hook = mock_db_hook(DbApiHook)
+        with pytest.raises(NotImplementedError, match="does not implement _aset_autocommit"):
+            await hook._aset_autocommit(MagicMock(), True)
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("supports_autocommit", [True, False])
+    async def test_acreate_connection_sets_autocommit_only_when_supported(self, supports_autocommit):
+        hook = mock_db_hook(DbApiHook)
+        hook.supports_autocommit = supports_autocommit
+        mock_conn = MagicMock()
+        with (
+            patch.object(hook, "aget_conn", AsyncMock(return_value=mock_conn)),
+            patch.object(hook, "_aset_autocommit", AsyncMock()) as mock_set,
+            patch.object(hook, "_aclose_conn", AsyncMock()),
+        ):
+            async with hook._acreate_autocommit_connection(autocommit=True):
+                pass
+        if supports_autocommit:
+            mock_set.assert_awaited_once_with(mock_conn, True)
+        else:
+            mock_set.assert_not_awaited()
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_acreate_connection_closes_on_error(self):
+        hook = mock_db_hook(DbApiHook)
+        mock_conn = MagicMock()
+        with (
+            patch.object(hook, "aget_conn", AsyncMock(return_value=mock_conn)),
+            patch.object(hook, "_aclose_conn", AsyncMock()) as mock_close,
+        ):
+            with pytest.raises(RuntimeError, match="boom"):
+                async with hook._acreate_autocommit_connection():
+                    raise RuntimeError("boom")
+        mock_close.assert_awaited_once_with(mock_conn)
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_arun_command_no_params(self):
+        hook = mock_db_hook(DbApiHook)
+        cur = AsyncMock()
+        cur.rowcount = 0
+        await hook._arun_command(cur, "SELECT 1", None)
+        cur.execute.assert_awaited_once_with("SELECT 1")
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_arun_command_with_params(self):
+        hook = mock_db_hook(DbApiHook)
+        cur = AsyncMock()
+        cur.rowcount = 3
+        await hook._arun_command(cur, "SELECT * FROM t WHERE id=%s", (42,))
+        cur.execute.assert_awaited_once_with("SELECT * FROM t WHERE id=%s", (42,))
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_arun_command_logs_rowcount(self):
+        hook = mock_db_hook(DbApiHook)
+        cur = AsyncMock()
+        cur.rowcount = 5
+        mock_log = MagicMock()
+        with patch.object(hook, "_log", mock_log):
+            await hook._arun_command(cur, "DELETE FROM t", None)
+        mock_log.info.assert_any_call("Rows affected: %s", 5)
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_arun_command_skips_rowcount_when_negative(self):
+        hook = mock_db_hook(DbApiHook)
+        cur = AsyncMock()
+        cur.rowcount = -1
+        mock_log = MagicMock()
+        with patch.object(hook, "_log", mock_log):
+            await hook._arun_command(cur, "SELECT 1", None)
+        assert not any(call.args[0] == "Rows affected: %s" for call in mock_log.info.call_args_list)
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("empty_sql", [[], "", "\n"])
+    async def test_arun_empty_sql_raises(self, empty_sql):
+        hook = mock_db_hook(DbApiHook)
+        mock_conn = MagicMock()
+        mock_conn.autocommit = False
+
+        @asynccontextmanager
+        async def _conn_cm(autocommit=False):
+            yield mock_conn
+
+        mock_conn.cursor = _async_cursor_cm(AsyncMock())
+
+        with patch.object(hook, "_acreate_autocommit_connection", _conn_cm):
+            with pytest.raises(ValueError, match="List of SQL statements is empty"):
+                await hook.arun(sql=empty_sql)
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_arun_no_handler_returns_none(self):
+        hook = mock_db_hook(DbApiHook)
+        cur = AsyncMock()
+        cur.rowcount = 0
+        mock_conn = MagicMock()
+        mock_conn.autocommit = False
+        mock_conn.commit = MagicMock()
+
+        @asynccontextmanager
+        async def _conn_cm(autocommit=False):
+            yield mock_conn
+
+        mock_conn.cursor = _async_cursor_cm(cur)
+
+        with patch.object(hook, "_acreate_autocommit_connection", _conn_cm):
+            assert await hook.arun(sql="INSERT INTO t VALUES (1)") is None
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        (
+            "return_last",
+            "split_statements",
+            "sql",
+            "cursor_descriptions",
+            "cursor_results",
+            "hook_descriptions",
+            "hook_results",
+        ),
+        [
+            pytest.param(
+                True,
+                False,
+                "select * from test.test",
+                [["id", "value"]],
+                ([[1, 2], [11, 12]],),
+                [[("id",), ("value",)]],
+                [[1, 2], [11, 12]],
+                id="The return_last set and no split statements set on single query in string",
+            ),
+            pytest.param(
+                False,
+                False,
+                "select * from test.test;",
+                [["id", "value"]],
+                ([[1, 2], [11, 12]],),
+                [[("id",), ("value",)]],
+                [[1, 2], [11, 12]],
+                id="The return_last not set and no split statements set on single query in string",
+            ),
+            pytest.param(
+                True,
+                True,
+                "select * from test.test;",
+                [["id", "value"]],
+                ([[1, 2], [11, 12]],),
+                [[("id",), ("value",)]],
+                [[1, 2], [11, 12]],
+                id="The return_last set and split statements set on single query in string",
+            ),
+            pytest.param(
+                False,
+                True,
+                "select * from test.test;",
+                [["id", "value"]],
+                ([[1, 2], [11, 12]],),
+                [[("id",), ("value",)]],
+                [[[1, 2], [11, 12]]],
+                id="The return_last not set and split statements set on single query in string",
+            ),
+            pytest.param(
+                True,
+                True,
+                "select * from test.test;select * from test.test2;",
+                [["id", "value"], ["id2", "value2"]],
+                ([[1, 2], [11, 12]], [[3, 4], [13, 14]]),
+                [[("id2",), ("value2",)]],
+                [[3, 4], [13, 14]],
+                id="The return_last set and split statements set on multiple queries in string",
+            ),
+            pytest.param(
+                False,
+                True,
+                "select * from test.test;select * from test.test2;",
+                [["id", "value"], ["id2", "value2"]],
+                ([[1, 2], [11, 12]], [[3, 4], [13, 14]]),
+                [[("id",), ("value",)], [("id2",), ("value2",)]],
+                [[[1, 2], [11, 12]], [[3, 4], [13, 14]]],
+                id="The return_last not set and split statements set on multiple queries in string",
+            ),
+            pytest.param(
+                True,
+                True,
+                ["select * from test.test;"],
+                [["id", "value"]],
+                ([[1, 2], [11, 12]],),
+                [[("id",), ("value",)]],
+                [[[1, 2], [11, 12]]],
+                id="The return_last set on single query in list",
+            ),
+            pytest.param(
+                False,
+                True,
+                ["select * from test.test;"],
+                [["id", "value"]],
+                ([[1, 2], [11, 12]],),
+                [[("id",), ("value",)]],
+                [[[1, 2], [11, 12]]],
+                id="The return_last not set on single query in list",
+            ),
+            pytest.param(
+                True,
+                True,
+                "select * from test.test;select * from test.test2;",
+                [["id", "value"], ["id2", "value2"]],
+                ([[1, 2], [11, 12]], [[3, 4], [13, 14]]),
+                [[("id2",), ("value2",)]],
+                [[3, 4], [13, 14]],
+                id="The return_last set on multiple queries in list",
+            ),
+            pytest.param(
+                False,
+                True,
+                "select * from test.test;select * from test.test2;",
+                [["id", "value"], ["id2", "value2"]],
+                ([[1, 2], [11, 12]], [[3, 4], [13, 14]]),
+                [[("id",), ("value",)], [("id2",), ("value2",)]],
+                [[[1, 2], [11, 12]], [[3, 4], [13, 14]]],
+                id="The return_last not set on multiple queries not set",
+            ),
+        ],
+    )
+    async def test_arun_query(
+        self,
+        return_last,
+        split_statements,
+        sql,
+        cursor_descriptions,
+        cursor_results,
+        hook_descriptions,
+        hook_results,
+    ):
+        modified = [get_cursor_descriptions(d) for d in cursor_descriptions]
+        cur = _make_async_cursor(modified, cursor_results)
+        mock_conn = MagicMock()
+        mock_conn.autocommit = False
+        mock_conn.commit = MagicMock()
+        hook = mock_db_hook(DbApiHook)
+
+        @asynccontextmanager
+        async def _conn_cm(autocommit=False):
+            yield mock_conn
+
+        mock_conn.cursor = _async_cursor_cm(cur)
+
+        with patch.object(hook, "_acreate_autocommit_connection", _conn_cm):
+            results = await hook.arun(
+                sql=sql,
+                handler=fetch_all_handler,
+                return_last=return_last,
+                split_statements=split_statements,
+            )
+
+        assert hook.descriptions == hook_descriptions
+        assert hook.last_description == hook_descriptions[-1]
+        assert results == hook_results
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_arun_commits_on_success(self):
+        hook = mock_db_hook(DbApiHook)
+        cur = AsyncMock()
+        cur.rowcount = 0
+        mock_conn = MagicMock()
+        mock_conn.autocommit = False
+        mock_conn.commit = MagicMock()
+
+        @asynccontextmanager
+        async def _conn_cm(autocommit=False):
+            yield mock_conn
+
+        mock_conn.cursor = _async_cursor_cm(cur)
+
+        with patch.object(hook, "_acreate_autocommit_connection", _conn_cm):
+            await hook.arun(sql="INSERT INTO t VALUES (1)")
+
+        mock_conn.commit.assert_called_once()
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_arun_rollback_on_exception(self):
+        hook = mock_db_hook(DbApiHook)
+        cur = AsyncMock()
+        cur.execute.side_effect = RuntimeError("DB error")
+        mock_conn = MagicMock()
+        mock_conn.autocommit = False
+        mock_conn.rollback = MagicMock()
+
+        @asynccontextmanager
+        async def _conn_cm(autocommit=False):
+            yield mock_conn
+
+        mock_conn.cursor = _async_cursor_cm(cur)
+
+        with patch.object(hook, "_acreate_autocommit_connection", _conn_cm):
+            with pytest.raises(RuntimeError, match="DB error"):
+                await hook.arun(sql="SELECT fail")
+
+        mock_conn.rollback.assert_called_once()
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_arun_awaits_async_handler(self):
+        hook = mock_db_hook(DbApiHook)
+        rows = [(1, "a"), (2, "b")]
+        cur = AsyncMock()
+        cur.rowcount = 2
+        cur.description = [("id",), ("name",)]
+        mock_conn = MagicMock()
+        mock_conn.autocommit = False
+        mock_conn.commit = MagicMock()
+
+        async def async_handler(cursor):
+            return rows
+
+        @asynccontextmanager
+        async def _conn_cm(autocommit=False):
+            yield mock_conn
+
+        mock_conn.cursor = _async_cursor_cm(cur)
+
+        with patch.object(hook, "_acreate_autocommit_connection", _conn_cm):
+            result = await hook.arun(sql="SELECT 1", handler=async_handler)
+
+        assert result == rows
+
 
 class TestDbApiHookGetSqlalchemyEngine:
     """SQLAlchemy resolves a bare ``postgresql`` scheme to the psycopg2 DB-API by default, which
@@ -563,3 +994,20 @@ def test_inspector_closes_its_dbapi_connections_after_each_inspection(tmp_path):
     assert table_names == ["users"]
     assert opened
     assert closed == opened
+
+
+@pytest.mark.parametrize(
+    ("conn_type", "database", "expected"),
+    [
+        pytest.param("postgres", "reporting", {"database": "reporting", "schema": "default"}, id="postgres"),
+        pytest.param("mysql", "reporting", {"database": "default", "schema": "reporting"}, id="other"),
+        pytest.param("postgres", None, {"database": "default", "schema": "default"}, id="none"),
+        pytest.param("mysql", "", {"database": "default", "schema": "default"}, id="empty"),
+    ],
+)
+def test_apply_database_override(conn_type, database, expected):
+    hook = MagicMock(spec=DbApiHook, conn_type=conn_type, database="default", schema="default")
+
+    apply_database_override(hook, database)
+
+    assert {"database": hook.database, "schema": hook.schema} == expected
