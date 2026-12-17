@@ -149,20 +149,40 @@ export const brokenDag = {
 
 export const defaultDags = [successDag, failedDag, pausedDag];
 
+export const assetScheduledDag = {
+  ...pausedDag,
+  dag_display_name: "asset_scheduled_dag",
+  dag_id: "asset_scheduled_dag",
+  is_paused: false,
+  tags: [{ dag_id: "asset_scheduled_dag", name: "example" }],
+  timetable_description: "Triggered by assets",
+  timetable_type: "AssetTriggeredTimetable",
+};
+
+const assetScheduledDagIds = [assetScheduledDag.dag_id];
+
 const filterDags = ({
   dags,
+  hasAssetSchedule,
   hasImportErrors,
   paused,
   schedulingState,
   timetableTypes,
 }: {
   dags: Array<(typeof defaultDags)[number] | typeof brokenDag | typeof drainingDag>;
+  hasAssetSchedule: string | null;
   hasImportErrors: string | null;
   paused: string | null;
   schedulingState: string | null;
   timetableTypes: Array<string>;
 }) => {
   let allDags = dags;
+
+  if (hasAssetSchedule !== null) {
+    allDags = allDags.filter(
+      (dag) => assetScheduledDagIds.includes(dag.dag_id) === (hasAssetSchedule === "true"),
+    );
+  }
 
   if (hasImportErrors !== null) {
     allDags = allDags.filter((dag) => dag.has_import_errors === (hasImportErrors === "true"));
@@ -193,13 +213,16 @@ const filterDags = ({
  * enlarging the set every other suite renders.
  */
 export const dagsListHandler = (
-  dags: Array<(typeof defaultDags)[number] | typeof brokenDag | typeof drainingDag> = defaultDags,
+  dags: Array<
+    (typeof defaultDags)[number] | typeof assetScheduledDag | typeof brokenDag | typeof drainingDag
+  > = defaultDags,
 ) =>
   http.get("/ui/dags", ({ request }) => {
     const url = new URL(request.url);
     const lastDagRunState = url.searchParams.get("last_dag_run_state");
     const anyDagRunState = url.searchParams.get("dag_run_state");
     const orderBy = url.searchParams.get("order_by");
+    const hasAssetSchedule = url.searchParams.get("has_asset_schedule");
     const hasImportErrors = url.searchParams.get("has_import_errors");
     const paused = url.searchParams.get("paused");
     const schedulingState = url.searchParams.get("scheduling_state");
@@ -226,7 +249,14 @@ export const dagsListHandler = (
       });
     }
 
-    let filtered = filterDags({ dags, hasImportErrors, paused, schedulingState, timetableTypes });
+    let filtered = filterDags({
+      dags,
+      hasAssetSchedule,
+      hasImportErrors,
+      paused,
+      schedulingState,
+      timetableTypes,
+    });
 
     if (orderBy === "last_run_run_after" || orderBy === "-last_run_run_after") {
       filtered = [failedDag, successDag, pausedDag, drainingDag].filter((dag) => filtered.includes(dag));
