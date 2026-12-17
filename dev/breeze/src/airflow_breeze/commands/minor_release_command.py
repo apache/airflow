@@ -101,24 +101,6 @@ def checkout_main():
 def instruction_update_version_branch(version_branch):
     if confirm_action("Now, we need to manually update the version branches in main. Continue?"):
         console_print()
-        console_print(
-            f"Add v{version_branch}-stable and v{version_branch}-test branches "
-            "in codecov.yml (there are 2 places in the file!)"
-        )
-        console_print("Areas to add the branches will look like this:")
-        console_print(
-            """
-            branches:
-                - main
-                - v2-0-stable
-                - v2-0-test
-                - v2-1-stable
-                - v2-1-test
-                - v2-2-stable
-                - v2-2-test
-            """
-        )
-        console_print()
         console_print(f"Add v{version_branch}-stable to .asf.yaml ({version_branch} is your new branch)")
         console_print(
             f"""

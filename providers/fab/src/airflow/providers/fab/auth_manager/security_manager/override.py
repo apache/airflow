@@ -30,8 +30,9 @@ import uuid
 from collections.abc import Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
+import msgspec
 import requests
-from flask import current_app, flash, g, has_app_context, has_request_context, session
+from flask import current_app, g, has_app_context, request, session
 from flask_appbuilder import Model, const
 from flask_appbuilder.const import (
     AUTH_DB,
@@ -53,7 +54,6 @@ from flask_appbuilder.security.registerviews import (
     RegisterUserOAuthView,
 )
 from flask_appbuilder.security.views import (
-    AuthRemoteUserView,
     AuthView,
     RegisterUserModelView,
     UserGroupModelView,
@@ -63,10 +63,10 @@ from flask_babel import lazy_gettext
 from flask_jwt_extended import JWTManager
 from flask_login import LoginManager
 from itsdangerous import want_bytes
-from markupsafe import Markup, escape
+from limits import RateLimitItem, parse_many
 from packaging.version import Version
 from sqlalchemy import delete, exists, func, inspect, or_, select
-from sqlalchemy.exc import IntegrityError, MultipleResultsFound
+from sqlalchemy.exc import IntegrityError, MultipleResultsFound, SQLAlchemyError
 from sqlalchemy.orm import joinedload
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -86,7 +86,11 @@ from airflow.providers.fab.auth_manager.models import (
 from airflow.providers.fab.auth_manager.models.anonymous_user import AnonymousUser
 from airflow.providers.fab.auth_manager.security_manager.constants import EXISTING_ROLES
 from airflow.providers.fab.auth_manager.security_manager.passwords import is_empty_password
-from airflow.providers.fab.auth_manager.views.auth_login import CustomAuthDBView, CustomAuthLDAPView
+from airflow.providers.fab.auth_manager.views.auth_login import (
+    CustomAuthDBView,
+    CustomAuthLDAPView,
+    CustomAuthRemoteUserView,
+)
 from airflow.providers.fab.auth_manager.views.auth_oauth import CustomAuthOAuthView
 from airflow.providers.fab.auth_manager.views.permissions import (
     ActionModelView,
@@ -113,6 +117,7 @@ from airflow.providers.fab.www.session import AirflowDatabaseSessionInterface
 
 if TYPE_CHECKING:
     from authlib.integrations.flask_client import OAuth
+    from flask_appbuilder.baseviews import AbstractViewApi
 
     from airflow.providers.fab.www.security.permissions import (
         RESOURCE_ASSET,
@@ -150,13 +155,12 @@ else:
 
 log = logging.getLogger(__name__)
 
-# This is the limit of DB user sessions that we consider as "healthy". If you have more sessions that this
-# number then we will refuse to delete sessions that have expired and old user sessions when resetting
-# user's password, and raise a warning in the UI instead. Usually when you have that many sessions, it means
-# that there is something wrong with your deployment - for example you have an automated API call that
-# continuously creates new sessions. Such setup should be fixed by reusing sessions or by periodically
-# purging the old sessions by using `airflow db clean` command.
-MAX_NUM_DATABASE_USER_SESSIONS = 50000
+# Number of rows of the database session table read at a time when resetting a user's sessions,
+# so that the memory used does not grow with the size of the table.
+DATABASE_SESSION_SCAN_BATCH_SIZE = 1000
+# Largest number of session ids deleted in one statement. SQLite before 3.32 accepts at most 999
+# bound parameters in a statement, so the delete batches stay below that.
+DATABASE_SESSION_DELETE_BATCH_SIZE = 500
 
 
 class FabException(Exception):
@@ -219,7 +223,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
     """ Override if you want your own Authentication LDAP view """
     authoauthview = CustomAuthOAuthView
     """ Custom Authentication OAuth view with session commit fix for #57981 """
-    authremoteuserview = AuthRemoteUserView
+    authremoteuserview = CustomAuthRemoteUserView
     """ Override if you want your own Authentication REMOTE_USER view """
     registeruserdbview = RegisterUserDBView
     """ Override if you want your own register user db view """
@@ -420,6 +424,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         # because of the view.datamodel hack that's done in the init there.
         super().__init__(appbuilder=appbuilder)
 
+        self._api_login_rate_limits = self._parse_auth_rate_limit()
+
         self._builtin_roles: dict = self.create_builtin_roles()
 
         self.create_db()
@@ -498,7 +504,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             return
 
         # Security APIs
-        self.appbuilder.add_api(self.security_api)
+        security_api = self.appbuilder.add_api(self.security_api)
+        self._rate_limit_logins(security_api, only_endpoint="login", count_only_failures=True)
 
         if self.auth_user_registration:
             if self.auth_type == AUTH_DB:
@@ -529,8 +536,8 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
         # this needs to be done after the view is added, otherwise the blueprint
         # is not initialized
-        if self.is_auth_limited and self.auth_view:
-            self.limiter.limit(self.auth_rate_limit, methods=["POST"])(self.auth_view.blueprint)
+        if self.auth_view:
+            self._rate_limit_logins(self.auth_view)
 
         self.user_view = self.appbuilder.add_view(
             self.user_view,
@@ -639,39 +646,71 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         if not user:
             return False
         self.set_user_password(user, password)
+        # Saved before the sessions are deleted: the new token generation already ends every older
+        # session, so a slow or failing session cleanup cannot leave the old password in place.
+        if not self.update_user(user):
+            return False
         self.reset_user_sessions(user)
-        return self.update_user(user)
+        return True
 
     def reset_user_sessions(self, user: User) -> None:
+        """
+        Delete the database sessions of ``user``.
+
+        The session table is first read in batches without writing anything, so no write lock is
+        held while it is read. The matching rows are then deleted and committed in one short step.
+
+        A database error is logged and rolled back rather than raised: callers run this after the
+        password change is saved, and the new ``token_generation`` already ends these sessions.
+        """
         if isinstance(current_app.session_interface, AirflowDatabaseSessionInterface):
             interface = current_app.session_interface
             session = interface.client.session
             user_session_model = interface.sql_session_model
-            num_sessions = session.scalars(select(func.count()).select_from(user_session_model)).one()
-            if num_sessions > MAX_NUM_DATABASE_USER_SESSIONS:
-                safe_username = escape(user.username)
-                self._cli_safe_flash(
-                    f"The old sessions for user {safe_username} have <b>NOT</b> been deleted!<br>"
-                    f"You have a lot ({num_sessions}) of user sessions in the 'SESSIONS' table in "
-                    f"your database.<br> "
-                    "This indicates that this deployment might have an automated API calls that create "
-                    "and not reuse sessions.<br>You should consider reusing sessions or cleaning them "
-                    "periodically using db clean.<br>"
-                    "Make sure to reset password for the user again after cleaning the session table "
-                    "to remove old sessions of the user.",
-                    "warning",
-                )
-            else:
-                for s in session.scalars(select(user_session_model)).all():
-                    session_details = interface.serializer.decode(want_bytes(s.data))
-                    session_user_id = session_details.get("_user_id")
-                    # Flask-Login stores whatever ``User.get_id()`` returns, which is a
-                    # string, while ``user.id`` is the integer column. Compare both sides
-                    # as strings so the two representations match; older sessions written
-                    # before ``get_id()`` returned a string are still handled.
-                    if session_user_id is not None and str(session_user_id) == str(user.id):
-                        session.delete(s)
+            try:
+                user_session_ids = self._find_user_session_ids(session, interface, user_session_model, user)
+                delete_batch_size = min(DATABASE_SESSION_SCAN_BATCH_SIZE, DATABASE_SESSION_DELETE_BATCH_SIZE)
+                for start in range(0, len(user_session_ids), delete_batch_size):
+                    batch = user_session_ids[start : start + delete_batch_size]
+                    session.execute(delete(user_session_model).where(user_session_model.id.in_(batch)))
                 session.commit()
+            except SQLAlchemyError:
+                session.rollback()
+                log.warning("Could not delete the database sessions of user %s", user.id, exc_info=True)
+
+    @staticmethod
+    def _find_user_session_ids(session, interface, user_session_model, user: User) -> list[int]:
+        """Return the ids of the session rows of ``user``, reading the table in batches."""
+        user_session_ids: list[int] = []
+        # Read only the rows that exist now, so sessions created meanwhile cannot keep it going.
+        max_id = session.execute(select(func.max(user_session_model.id))).scalar()
+        last_id = None
+        while max_id is not None:
+            query = (
+                select(user_session_model.id, user_session_model.data)
+                .where(user_session_model.id <= max_id)
+                .order_by(user_session_model.id)
+            )
+            if last_id is not None:
+                query = query.where(user_session_model.id > last_id)
+            rows = session.execute(query.limit(DATABASE_SESSION_SCAN_BATCH_SIZE)).all()
+            if not rows:
+                break
+            for session_row_id, data in rows:
+                try:
+                    session_details = interface.serializer.decode(want_bytes(data))
+                except msgspec.DecodeError:
+                    log.warning("Skipping session row %s that could not be decoded", session_row_id)
+                    continue
+                session_user_id = session_details.get("_user_id")
+                # Flask-Login stores whatever ``User.get_id()`` returns, which is a
+                # string, while ``user.id`` is the integer column. Compare both sides
+                # as strings so the two representations match; older sessions written
+                # before ``get_id()`` returned a string are still handled.
+                if session_user_id is not None and str(session_user_id) == str(user.id):
+                    user_session_ids.append(session_row_id)
+            last_id = rows[-1][0]
+        return user_session_ids
 
     def load_user_jwt(self, _jwt_header, jwt_data) -> User | None:
         identity = jwt_data["sub"]
@@ -696,6 +735,82 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
     def auth_rate_limit(self) -> str:
         """Get the auth rate limit."""
         return current_app.config["AUTH_RATE_LIMIT"]
+
+    def _parse_auth_rate_limit(self) -> list[RateLimitItem]:
+        """
+        Parse ``[fab] auth_rate_limit`` once, so that an invalid value stops the app from starting.
+
+        Flask-Limiter parses the limit again for every request to a Flask view, which then cannot fail.
+        """
+        if not self.is_auth_limited:
+            return []
+        try:
+            return parse_many(self.auth_rate_limit)
+        except ValueError as e:
+            raise AirflowConfigException(
+                f"[fab] auth_rate_limit {self.auth_rate_limit!r} is not a valid rate limit: {e}"
+            ) from e
+
+    def _rate_limit_logins(
+        self, view: AbstractViewApi, only_endpoint: str | None = None, count_only_failures: bool = False
+    ) -> None:
+        """
+        Apply ``[fab] auth_rate_limit`` to the POST requests of a view that logs users in.
+
+        Each endpoint of the view gets its own counter. With ``only_endpoint``, the other endpoints of the
+        view are not limited. With ``count_only_failures``, only the requests answered with 401 are counted.
+        """
+        if not self.is_auth_limited:
+            return
+        exempt_when = None
+        if only_endpoint:
+            limited_endpoint = f"{view.blueprint.name}.{only_endpoint}"
+            exempt_when = lambda: request.endpoint != limited_endpoint
+        deduct_when = None
+        if count_only_failures:
+            deduct_when = lambda response: response.status_code == 401
+        self.limiter.limit(
+            self.auth_rate_limit, methods=["POST"], exempt_when=exempt_when, deduct_when=deduct_when
+        )(view.blueprint)
+
+    def is_api_login_allowed(self, client: str) -> bool:
+        """
+        Check whether ``client`` may log in to the API token endpoints under ``[fab] auth_rate_limit``.
+
+        Only failed logins count against the limit, see :meth:`count_failed_api_login`. Logins sent at the
+        same time are all checked before any of them fails, so together they can go over the limit.
+        """
+        return self._apply_api_login_rate_limit(client, count=False)
+
+    def count_failed_api_login(self, client: str) -> None:
+        """Count a failed login from ``client`` to the API token endpoints against ``[fab] auth_rate_limit``."""
+        self._apply_api_login_rate_limit(client, count=True)
+
+    def _apply_api_login_rate_limit(self, client: str, *, count: bool) -> bool:
+        """
+        Check, or with ``count`` also count, a login to the API token endpoints from ``client``.
+
+        Flask-Limiter only limits Flask views, so the login is checked directly in its storage, in a counter
+        that both token endpoints share, under ``RATELIMIT_KEY_PREFIX`` as Flask-Limiter does. As for the Flask
+        views, a storage error is raised unless ``RATELIMIT_SWALLOW_ERRORS`` is set. Such an error does not
+        switch Flask-Limiter to its in-memory fallback storage, but once a Flask view has switched it, the
+        login is checked there.
+
+        :return: whether the login is within the limit.
+        """
+        if not (self.is_auth_limited and self.limiter.enabled):
+            return True
+        key_prefix = current_app.config.get("RATELIMIT_KEY_PREFIX", "")
+        identifiers = [key_prefix, "fab_api_token", client] if key_prefix else ["fab_api_token", client]
+        apply_limit = self.limiter.limiter.hit if count else self.limiter.limiter.test
+        try:
+            # A list, not a generator: a failed login is counted against every limit, even one already reached.
+            return all([apply_limit(limit, *identifiers) for limit in self._api_login_rate_limits])
+        except Exception:
+            if not current_app.config.get("RATELIMIT_SWALLOW_ERRORS", False):
+                raise
+            log.exception("Failed to rate limit an API token login. Swallowing error")
+            return True
 
     @property
     def auth_role_public(self):
@@ -3170,14 +3285,6 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
                 )
             )
         }
-
-    @staticmethod
-    def _cli_safe_flash(text: str, level: str) -> None:
-        """Show a flash in a web context or prints a message if not."""
-        if has_request_context():
-            flash(Markup(text), level)
-        else:
-            getattr(log, level)(text.replace("<br>", "\n").replace("<b>", "*").replace("</b>", "*"))
 
     def _oauth_calculate_user_roles(self, userinfo) -> list[Role]:
         user_role_objects = set()

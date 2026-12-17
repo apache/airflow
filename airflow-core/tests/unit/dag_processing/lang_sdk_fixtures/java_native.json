@@ -24,8 +24,8 @@
               "__type": "operator",
               "__var": {
                 "task_id": "extract",
-                "task_type": "DumpExtract",
-                "_task_module": "org.apache.airflow.sdk.execution",
+                "task_type": "JavaOperator",
+                "_task_module": "airflow.sdk.coordinators.java",
                 "language": "java",
                 "is_stub": true,
                 "template_fields": [],
@@ -42,8 +42,8 @@
               "__type": "operator",
               "__var": {
                 "task_id": "load",
-                "task_type": "DumpLoad",
-                "_task_module": "org.apache.airflow.sdk.execution",
+                "task_type": "JavaOperator",
+                "_task_module": "airflow.sdk.coordinators.java",
                 "language": "java",
                 "is_stub": true,
                 "template_fields": [],
@@ -111,8 +111,8 @@
               "__type": "operator",
               "__var": {
                 "task_id": "solo",
-                "task_type": "DumpExtract",
-                "_task_module": "org.apache.airflow.sdk.execution",
+                "task_type": "JavaOperator",
+                "_task_module": "airflow.sdk.coordinators.java",
                 "language": "java",
                 "is_stub": true,
                 "template_fields": []

@@ -58,6 +58,7 @@ Docker Image for Apache Airflow
     Image update policy <security-release-time>
     Handling scan results <security-scan-results>
     Public CVEs <security-public-cves>
+    Supply chain metadata <security-supply-chain>
 
 For the ease of deployment in production, the community releases a production-ready reference container
 image.

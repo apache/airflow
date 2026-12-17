@@ -138,9 +138,9 @@ private fun serializeTask(
   if (trigger != null) {
     writeTriggerDagRun(data, trigger)
   } else {
-    data["task_type"] = def.definition.simpleName
-    data["_task_module"] = def.definition.packageName
-    data["language"] = "java"
+    data["task_type"] = JAVA_TASK_TYPE
+    data["_task_module"] = JAVA_TASK_MODULE
+    data["language"] = JAVA_LANGUAGE
     // Python's operator serializer always emits template_fields (its list
     // value never matches the tuple default it is compared against), so it
     // is unconditional here too. Java tasks have no template fields.
@@ -176,6 +176,12 @@ private fun serializeTask(
     "__var" to data,
   )
 }
+
+// Fixed operator identity for every Java task, as the Go and TypeScript SDKs write.
+// Airflow never imports _task_module; it names the coordinator that runs the task.
+private const val JAVA_TASK_TYPE = "JavaOperator"
+private const val JAVA_TASK_MODULE = "airflow.sdk.coordinators.java"
+private const val JAVA_LANGUAGE = "java"
 
 /** What Python's serializer writes for a `TriggerDagRunOperator`. */
 private const val TRIGGER_TASK_TYPE = "TriggerDagRunOperator"

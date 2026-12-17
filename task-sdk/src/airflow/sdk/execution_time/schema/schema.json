@@ -230,6 +230,18 @@
           ],
           "default": null,
           "title": "Extra"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
         }
       },
       "required": [
@@ -276,6 +288,18 @@
           ],
           "default": null,
           "title": "Extra"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
         },
         "type": {
           "const": "AssetResult",
@@ -453,6 +477,29 @@
         "name"
       ],
       "title": "BundleInfo",
+      "type": "object"
+    },
+    "BundleParseContext": {
+      "description": "The accepted settings that the files of a Dag bundle are parsed with.",
+      "properties": {
+        "importers": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "team_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Team Name"
+        }
+      },
+      "title": "BundleParseContext",
       "type": "object"
     },
     "ClearAssetStateStoreByName": {
@@ -917,6 +964,48 @@
       "title": "DagCallbackRequest",
       "type": "object"
     },
+    "DagCallbacksNotFound": {
+      "description": "The import found nothing to run for one request, and no failed Execution API request could hide it.",
+      "properties": {
+        "request_index": {
+          "minimum": 0,
+          "title": "Request Index",
+          "type": "integer"
+        },
+        "type": {
+          "const": "DagCallbacksNotFound",
+          "default": "DagCallbacksNotFound",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_index"
+      ],
+      "title": "DagCallbacksNotFound",
+      "type": "object"
+    },
+    "DagCallbacksStarted": {
+      "description": "Ask the manager for permission to start one request's callbacks, awaiting its answer before execution.",
+      "properties": {
+        "request_index": {
+          "minimum": 0,
+          "title": "Request Index",
+          "type": "integer"
+        },
+        "type": {
+          "const": "DagCallbacksStarted",
+          "default": "DagCallbacksStarted",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_index"
+      ],
+      "title": "DagCallbacksStarted",
+      "type": "object"
+    },
     "DagFileParseRequest": {
       "description": "Request for DAG File Parsing.\n\nThis is the request that the manager will send to the DAG parser with the dag file and\nany other necessary metadata.",
       "properties": {
@@ -932,6 +1021,17 @@
         "bundle_name": {
           "title": "Bundle Name",
           "type": "string"
+        },
+        "bundle_config": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleParseContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "callback_requests": {
           "items": {
@@ -957,6 +1057,23 @@
           },
           "title": "Callback Requests",
           "type": "array"
+        },
+        "callbacks_require_ack": {
+          "default": false,
+          "title": "Callbacks Require Ack",
+          "type": "boolean"
+        },
+        "team_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Team Name"
         },
         "type": {
           "const": "DagFileParseRequest",
@@ -2905,6 +3022,31 @@
           "default": false,
           "title": "Include Prior Dates",
           "type": "boolean"
+        },
+        "region_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region Id"
+        },
+        "region_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region Index"
         },
         "type": {
           "const": "GetXCom",
