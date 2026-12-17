@@ -27,6 +27,7 @@ import { useLocalStorage } from "usehooks-ts";
 import {
   useAssetServiceGetAssetEvents,
   useDagRunServiceGetDagRuns,
+  useEventLogServiceGetEventLogs,
   usePluginServiceGetPlugins,
   useTaskInstanceServiceGetTaskInstances,
 } from "openapi/queries";
@@ -95,6 +96,12 @@ export const Overview = () => {
     runAfterLte: endDate,
     state: ["failed"],
   });
+  const { data: eventLogs, isLoading: isLoadingEventLogs } = useEventLogServiceGetEventLogs({
+    after: startDate,
+    before: endDate,
+    dagId: dagId ?? "",
+  });
+  const eventLogCount = eventLogs?.total_entries ?? 0;
   const { data: gridRuns, isLoading: isLoadingRuns } = useGridRuns({ limit });
   const refetchInterval = useAutoRefresh({ dagId });
   const isAutoRefreshing =
@@ -151,6 +158,25 @@ export const Overview = () => {
             search: `${SearchParamsKeys.STATE}=failed`,
           }}
           startDate={startDate}
+        />
+        <TrendCountButton
+          colorPalette="blue"
+          count={eventLogCount}
+          endDate={endDate}
+          events={(eventLogs?.event_logs ?? []).map((log) => ({
+            timestamp: log.when,
+          }))}
+          isLoading={isLoadingEventLogs}
+          label={translate("overview.buttons.eventLog", { count: eventLogCount })}
+          route={{
+            pathname: "events",
+            search: new URLSearchParams({
+              [SearchParamsKeys.AFTER]: startDate,
+              [SearchParamsKeys.BEFORE]: endDate,
+            }).toString(),
+          }}
+          startDate={startDate}
+          variant="info"
         />
       </HStack>
       <HStack alignItems="flex-start" flexWrap="wrap" order={3}>

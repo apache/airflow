@@ -193,6 +193,8 @@
   },
   "overview": {
     "buttons": {
+      "eventLog_one": "Event Log",
+      "eventLog_other": "Event Logs",
       "failedRun_one": "Failed Run",
       "failedRun_other": "Failed Runs",
       "failedTask_one": "Failed Task",

@@ -22,7 +22,7 @@ import { Link, type To } from "react-router-dom";
 
 import { formatNumber } from "src/utils";
 
-import { TrendCountChart, type ChartEvent } from "./TrendCountChart";
+import { TrendCountChart, type ChartEvent, type TrendCountChartVariant } from "./TrendCountChart";
 
 type Props = {
   readonly colorPalette: string;
@@ -33,6 +33,7 @@ type Props = {
   readonly label: string;
   readonly route: To;
   readonly startDate: string;
+  readonly variant?: TrendCountChartVariant;
 };
 
 export const TrendCountButton = ({
@@ -44,6 +45,7 @@ export const TrendCountButton = ({
   label,
   route,
   startDate,
+  variant,
 }: Props) => {
   const { i18n } = useTranslation();
 
@@ -67,7 +69,7 @@ export const TrendCountButton = ({
         <Text fontSize="sm" fontWeight="bold">
           {label}
         </Text>
-        <TrendCountChart endDate={endDate} events={events} startDate={startDate} />
+        <TrendCountChart endDate={endDate} events={events} startDate={startDate} variant={variant} />
       </HStack>
     </Link>
   );

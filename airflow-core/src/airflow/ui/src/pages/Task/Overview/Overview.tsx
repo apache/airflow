@@ -23,7 +23,11 @@ import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { usePluginServiceGetPlugins, useTaskInstanceServiceGetTaskInstances } from "openapi/queries";
+import {
+  useEventLogServiceGetEventLogs,
+  usePluginServiceGetPlugins,
+  useTaskInstanceServiceGetTaskInstances,
+} from "openapi/queries";
 
 import { ReactPlugin } from "src/pages/ReactPlugin";
 
@@ -67,6 +71,19 @@ export const Overview = () => {
     });
 
   const failedTaskCount = failedTaskInstancesData?.total_entries ?? 0;
+
+  // Event logs are filtered by task_id, so they are not shown for task group views
+  const { data: eventLogs, isLoading: isLoadingEventLogs } = useEventLogServiceGetEventLogs(
+    {
+      after: startDate,
+      before: endDate,
+      dagId,
+      taskId,
+    },
+    undefined,
+    { enabled: Boolean(taskId) && groupId === undefined },
+  );
+  const eventLogCount = eventLogs?.total_entries ?? 0;
 
   const { data: tiData, isLoading: isLoadingTaskInstances } = useTaskInstanceServiceGetTaskInstances(
     {
@@ -122,6 +139,27 @@ export const Overview = () => {
           }}
           startDate={startDate}
         />
+        {groupId === undefined ? (
+          <TrendCountButton
+            colorPalette="blue"
+            count={eventLogCount}
+            endDate={endDate}
+            events={(eventLogs?.event_logs ?? []).map((log) => ({
+              timestamp: log.when,
+            }))}
+            isLoading={isLoadingEventLogs}
+            label={translate("overview.buttons.eventLog", { count: eventLogCount })}
+            route={{
+              pathname: "events",
+              search: new URLSearchParams({
+                [SearchParamsKeys.AFTER]: startDate,
+                [SearchParamsKeys.BEFORE]: endDate,
+              }).toString(),
+            }}
+            startDate={startDate}
+            variant="info"
+          />
+        ) : undefined}
       </HStack>
       <HStack alignItems="flex-start" flexWrap="wrap" gap={5} my={5} order={4}>
         {loopNode === undefined ? undefined : <LoopHistoryChart groupId={loopNode.id} />}
