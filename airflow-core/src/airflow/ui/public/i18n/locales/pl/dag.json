@@ -93,6 +93,10 @@
     "upcomingCount_other": "{{count, number}} nadchodzących terminów"
   },
   "extraLinks": "Dodatkowe linki",
+  "failingWatcherTriggers_few": "{{count, number}} powody uruchomienia watcherów z błędami",
+  "failingWatcherTriggers_many": "{{count, number}} powodów uruchomienia watcherów z błędami",
+  "failingWatcherTriggers_one": "{{count, number}} powód uruchomienia watchera z błędami",
+  "failingWatcherTriggers_other": "{{count, number}} powodów uruchomienia watcherów z błędami",
   "grid": {
     "buttons": {
       "newerRuns": "Nowsze wykonania",
@@ -116,6 +120,28 @@
     "allSources": "Wszystkie źródła",
     "critical": "CRITICAL",
     "debug": "DEBUG",
+    "durable": {
+      "detail": {
+        "already_succeeded": "Zadanie zostało już zakończone, więc nie było potrzeby uruchamiania nowego wykonania.",
+        "reconnected": "Uniknięto uruchomienia drugiej kopii zadania trwającego około {{duration}}.",
+        "reconnectedFailed": "Oczekiwano na istniejące zadanie zamiast uruchamiać drugą kopię, ale zakończyło się ono niepowodzeniem.",
+        "reconnectedNoDuration": "Użyto istniejącego zadania zamiast uruchamiać drugą kopię.",
+        "reconnectedRunning": "Oczekiwanie na uruchomione zadanie zamiast uruchamiania go ponownie.",
+        "resumed": "Ponownie uruchomiono tylko nieudane części zadania zamiast uruchamiać je od początku.",
+        "resumedFailed": "Ponownie uruchomiono tylko nieudane części zadania, ale ponownie zakończyło się ono niepowodzeniem.",
+        "resumedRunning": "Ponowne uruchamianie tylko nieudanych części zadania zamiast uruchamiania go od początku."
+      },
+      "job": {
+        "id": "Identyfikator zadania: {{id}}",
+        "runTime": "Czas wykonania: {{duration}}",
+        "submittedAt": "Wysłano:"
+      },
+      "title": {
+        "already_succeeded": "Użyto wyniku już zakończonego zadania",
+        "reconnected": "Ponownie połączono z istniejącym zadaniem",
+        "resumed": "Wznowiono nieudane zadanie"
+      }
+    },
     "error": "ERROR",
     "info": "INFO",
     "noTryNumber": "Brak numeru próby",

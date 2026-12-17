@@ -281,11 +281,12 @@ def login_callback(request: Request):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid SAML response")
 
     attributes = saml_auth.get_attributes()
+    email_values = attributes.get("email")
     user = AwsAuthManagerUser(
         user_id=attributes["id"][0],
-        groups=attributes["groups"] or [],
+        groups=attributes.get("groups") or [],
         username=saml_auth.get_nameid(),
-        email=attributes["email"][0] if "email" in attributes else None,
+        email=email_values[0] if email_values else None,
     )
     fallback_url = conf.get("api", "base_url", fallback="/")
     next_url = matched.get("next") if matched else None
@@ -336,12 +337,11 @@ def _init_saml_auth(request: Request) -> OneLogin_Saml2_Auth:
 
 def _prepare_request(request: Request) -> dict:
     parsed = urlparse(conf.get("api", "base_url", fallback="http://localhost"))
-    host = parsed.hostname
+    host = parsed.netloc or parsed.hostname or "localhost"
 
     data: dict[str, Any] = {
-        "https": "on" if request.url.scheme == "https" else "off",
+        "https": "on" if parsed.scheme == "https" else "off",
         "http_host": host,
-        "server_port": request.url.port,
         "script_name": request.url.path,
         "get_data": request.query_params,
         "post_data": {},

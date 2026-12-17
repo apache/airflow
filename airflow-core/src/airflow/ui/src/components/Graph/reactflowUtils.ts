@@ -19,7 +19,11 @@
 import type { Node as FlowNodeType, Edge as FlowEdgeType } from "@xyflow/react";
 import type { ElkExtendedEdge } from "elkjs";
 
-import type { LightGridTaskInstanceSummary, NodeResponse } from "openapi/requests/types.gen";
+import type {
+  LightGridTaskInstanceSummary,
+  NodeResponse,
+  TaskInstanceResponse,
+} from "openapi/requests/types.gen";
 
 import type { LayoutNode } from "./useGraphLayout";
 
@@ -37,6 +41,10 @@ export type CustomNodeProps = {
   isSelected?: boolean;
   label: string;
   loopMaxIterations?: number;
+  /** The page of map indexes an expanded mapped task lists in its node. */
+  mappedInstances?: Array<TaskInstanceResponse>;
+  /** How many map indexes the expanded mapped task has, which its pager pages through. */
+  mappedTotal?: number;
   operator?: string | null;
   setupTeardownType?: NodeResponse["setup_teardown_type"];
   taskInstance?: LightGridTaskInstanceSummary;
@@ -102,7 +110,7 @@ export const flattenGraph = ({
         })),
         sections: edge.sections?.map((section) => ({
           ...section,
-          bendPoints: section.bendPoints?.map((bp) => ({ x: bp.x + x, y: bp.y + y })),
+          bendPoints: section.bendPoints?.map((bendPoint) => ({ x: bendPoint.x + x, y: bendPoint.y + y })),
           endPoint: { x: section.endPoint.x + x, y: section.endPoint.y + y },
           startPoint: { x: section.startPoint.x + x, y: section.startPoint.y + y },
         })),

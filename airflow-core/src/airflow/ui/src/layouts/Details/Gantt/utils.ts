@@ -41,6 +41,8 @@ export type GanttDataItem = {
   queued_when?: string | null;
   regionId?: string;
   regionIndex?: number;
+  /** The row to draw in when it is not the task's own: a map index row under an expanded mapped task. */
+  rowId?: string;
   scheduled_when?: string | null;
   /** Actual task execution start_date — consistent across all segments of the same try. */
   start_when?: string | null;
@@ -95,11 +97,11 @@ export const transformGanttData = ({
   // Pre-index both lookups as Maps to keep the overall transform O(n+m).
   const triesByTask = new Map<string, Array<GanttTaskInstance>>();
 
-  for (const ti of allTries) {
-    const existing = triesByTask.get(ti.task_id) ?? [];
+  for (const taskInstance of allTries) {
+    const existing = triesByTask.get(taskInstance.task_id) ?? [];
 
-    existing.push(ti);
-    triesByTask.set(ti.task_id, existing);
+    existing.push(taskInstance);
+    triesByTask.set(taskInstance.task_id, existing);
   }
 
   const summaryByTaskId = gridSummariesToTaskIdMap(gridSummaries);
@@ -231,6 +233,24 @@ export const transformGanttData = ({
     .filter((item): item is GanttDataItem => item !== undefined);
 };
 
+/** Every try of each map index row, drawn the way an unmapped task's are, in the row of its map index. */
+export const transformMappedGanttData = ({
+  mappedRows,
+  mappedTries,
+}: {
+  mappedRows: Array<GridTask>;
+  mappedTries: Array<GanttTaskInstance>;
+}): Array<GanttDataItem> =>
+  mappedRows.flatMap((row) =>
+    transformGanttData({
+      allTries: mappedTries.filter(
+        (instance) => instance.task_id === row.mapParent && instance.map_index === row.mapIndex,
+      ),
+      flatNodes: [{ ...row, id: row.mapParent ?? row.id, is_mapped: false }],
+      gridSummaries: [],
+    }).map((item) => ({ ...item, isMapped: true, rowId: row.id })),
+  );
+
 /** One entry per flat node: segments to draw in that row (tries or aggregate). */
 export const buildGanttRowSegments = (
   flatNodes: Array<GridTask>,
@@ -239,10 +259,11 @@ export const buildGanttRowSegments = (
   const byTaskId = new Map<string, Array<GanttDataItem>>();
 
   for (const item of items) {
-    const list = byTaskId.get(item.taskId) ?? [];
+    const rowId = item.rowId ?? item.taskId;
+    const list = byTaskId.get(rowId) ?? [];
 
     list.push(item);
-    byTaskId.set(item.taskId, list);
+    byTaskId.set(rowId, list);
   }
 
   return flatNodes.map((node) => byTaskId.get(node.id) ?? []);
@@ -314,6 +335,23 @@ export const buildMaxTryByKey = (ganttItems: Array<GanttDataItem>): Map<string, 
   return map;
 };
 
+/**
+ * Whether a bar is the try the page shows: the one the URL names, else the newest. Pair it with
+ * the selected row; an unnamed try reads as the newest, as `getGanttSegmentTo` leaves it unnamed.
+ */
+export const isSelectedGanttTry = ({
+  item,
+  maxTryByKey,
+  selectedTryNumber,
+}: {
+  item: GanttDataItem;
+  maxTryByKey: Map<string, number>;
+  selectedTryNumber: string | null;
+}) =>
+  item.tryNumber !== undefined &&
+  item.tryNumber ===
+    (selectedTryNumber === null ? maxTryByKey.get(getGanttTryKey(item)) : Number(selectedTryNumber));
+
 export const getGanttSegmentTo = ({
   dagId,
   item,
@@ -333,6 +371,7 @@ export const getGanttSegmentTo = ({
     dagId,
     isGroup: Boolean(isGroup),
     isMapped: Boolean(isMapped),
+    mapIndex: item.mapIndex === undefined ? undefined : String(item.mapIndex),
     runId,
     taskId,
   });

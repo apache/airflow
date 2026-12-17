@@ -27,6 +27,7 @@ import {
   type TaskContext,
   type TaskScope,
 } from "../../src/sdk/task.js";
+import { fakeOf } from "../helpers/casts.js";
 
 function makeScope(taskId: string): TaskScope {
   const ctx: TaskContext = {
@@ -35,11 +36,19 @@ function makeScope(taskId: string): TaskScope {
     runId: "r1",
     tryNumber: 1,
     mapIndex: -1,
-    conf: {},
+    dagRun: {
+      dagId: "scope_dag",
+      runId: "r1",
+      logicalDate: null,
+      dataIntervalStart: null,
+      dataIntervalEnd: null,
+      runAfter: new Date("2026-01-01T00:00:00Z"),
+      runType: "manual",
+      conf: {},
+    },
     signal: new AbortController().signal,
   };
-  // Identity is all these tests read, so a cast beats a full fake client.
-  const client = { label: taskId } as unknown as TaskClient;
+  const client = fakeOf<TaskClient>({});
   return { ctx, client };
 }
 
@@ -135,7 +144,7 @@ describe("the task scope", () => {
     // storage lives on globalThis under a well-known symbol so the copy that
     // dispatches and the copy a handler imported `getClient` from agree.
     const key = Symbol.for("airflow.ts-sdk.task-scope");
-    const holder = globalThis as unknown as Record<symbol, unknown>;
+    const holder = globalThis as Record<symbol, unknown>;
 
     await runInTaskScope(makeScope("global"), async () => {
       expect(holder[key]).toBeDefined();

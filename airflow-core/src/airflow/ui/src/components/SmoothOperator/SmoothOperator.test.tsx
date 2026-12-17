@@ -58,9 +58,9 @@ class FakeIntersectionObserver {
   }
 }
 
-const flush = async (ms = 0) => {
+const flush = async (milliseconds = 0) => {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
+    await vi.advanceTimersByTimeAsync(milliseconds);
   });
 };
 const askToOpen = async () => {
@@ -80,9 +80,9 @@ const sceneHeading = () => screen.getByRole("heading", SCENE_HEADING);
 const querySceneHeading = () => screen.queryByRole("heading", SCENE_HEADING);
 // Each phase's timer is only set once React has committed the previous one, so step through them.
 const runShow = async () => {
-  for (const ms of [PHASE_MS.queued, PHASE_MS.dim, PHASE_MS.needle, PHASE_MS.show]) {
+  for (const milliseconds of [PHASE_MS.queued, PHASE_MS.dim, PHASE_MS.needle, PHASE_MS.show]) {
     // eslint-disable-next-line no-await-in-loop
-    await flush(ms);
+    await flush(milliseconds);
   }
 };
 // Chakra toggles on the hidden input's change event, so click that rather than the switch root,
