@@ -483,6 +483,43 @@ class TestSuperviseTaskLaunchError:
         assert client.task_instances.finish.call_args.kwargs["retry_reason"] == expected
         assert "hunter2" not in (tmp_path / "etl/extract.log").read_text()
 
+    @pytest.mark.enable_redact
+    @pytest.mark.parametrize("source", ["config_file", "env_var"])
+    def test_masks_sensitive_worker_config_in_launch_errors(
+        self, client, ti, tmp_path, upload_to_remote, monkeypatch, source
+    ):
+        secret = "worker-log-serving-secret"
+        overrides = {("logging", "base_log_folder"): str(tmp_path)}
+        if source == "config_file":
+            overrides[("api", "secret_key")] = secret
+        else:
+            monkeypatch.setenv("AIRFLOW__API__SECRET_KEY", secret)
+        with conf_vars(overrides):
+            self._supervise(client, ti, TaskLaunchError(f"invalid key {secret}"), log_path="etl/extract.log")
+
+        assert client.task_instances.finish.call_args.kwargs["retry_reason"] == "invalid key ***"
+        assert secret not in (tmp_path / "etl/extract.log").read_text()
+
+    @pytest.mark.parametrize("source", ["env_cmd", "env_secret", "file_cmd", "file_secret"])
+    def test_does_not_resolve_indirect_config_for_redaction(
+        self, client, ti, upload_to_remote, monkeypatch, source
+    ):
+        kind = source.split("_")[1]
+        if source.startswith("env"):
+            monkeypatch.setenv(f"AIRFLOW__API__SECRET_KEY_{kind.upper()}", "configured-source")
+            overrides = {}
+        else:
+            overrides = {("api", "secret_key"): None, ("api", f"secret_key_{kind}"): "configured-source"}
+        with (
+            conf_vars(overrides),
+            patch("airflow.sdk._shared.configuration.parser.run_command") as run_command,
+            patch.object(type(supervisor.conf), "_get_config_value_from_secret_backend") as get_config_secret,
+        ):
+            self._supervise(client, ti, TaskLaunchError("no jar"))
+
+        run_command.assert_not_called()
+        get_config_secret.assert_not_called()
+
     def test_uploads_the_task_log(self, client, ti, upload_to_remote):
         self._supervise(client, ti, TaskLaunchError("no jar"))
 

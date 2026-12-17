@@ -162,7 +162,7 @@ class AirflowSDKConfigParser(_SharedAirflowConfigParser):
         if default_config is not None:
             self._update_defaults_from_string(default_config)
 
-    def mask_secrets(self) -> None:
+    def mask_secrets(self, *, local_only: bool = False) -> None:
         """Mask sensitive config values in the secrets masker."""
         from airflow.sdk._shared.configuration.exceptions import AirflowConfigException
         from airflow.sdk._shared.configuration.parser import _build_kwarg_env_prefix, _collect_kwarg_env_vars
@@ -179,7 +179,7 @@ class AirflowSDKConfigParser(_SharedAirflowConfigParser):
         for section, key in self.sensitive_config_values:
             try:
                 with self.suppress_future_warnings():
-                    value = self.get(section, key, suppress_warnings=True)
+                    value = self.get(section, key, suppress_warnings=True, local_only=local_only)
             except AirflowConfigException:
                 log.debug(
                     "Could not retrieve value from section %s, for key %s. Skipping redaction of this conf.",
