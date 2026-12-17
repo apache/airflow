@@ -4473,6 +4473,32 @@ def test_log_upload_done_logs_unexpected_future_exception(jobless_supervisor, mo
     )
 
 
+def _run_trigger_then_cancel(trigger_runner, trigger, cancel_msg=None, **kwargs) -> None:
+    """
+    Run ``run_trigger()`` until the trigger is running, then cancel its task as the runner does.
+
+    The runner tells its own cancels apart from a ``CancelledError`` the trigger raises itself by
+    whether the task was cancelled, so a test that wants a delivered cancel has to cancel the task.
+    """
+
+    async def main():
+        started = asyncio.Event()
+
+        async def run():
+            started.set()
+            await asyncio.Event().wait()
+            yield  # pragma: no cover
+
+        trigger.run.side_effect = None
+        trigger.run.return_value = run()
+        task = asyncio.create_task(trigger_runner.run_trigger(1, trigger, **kwargs))
+        await started.wait()
+        task.cancel(cancel_msg)
+        await task
+
+    asyncio.run(main())
+
+
 class TestTriggerRunner:
     @pytest.mark.asyncio
     @mock.patch("airflow.jobs.triggerer_job_runner.set_current_team_name", autospec=True)
@@ -4586,12 +4612,11 @@ class TestTriggerRunner:
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
         mock_trigger.timeout_after = None
-        mock_trigger.run.side_effect = asyncio.CancelledError()
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
 
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+            _run_trigger_then_cancel(trigger_runner, mock_trigger)
 
     def test_run_inline_trigger_timeout(self, session, cap_structlog) -> None:
         trigger_runner = TriggerRunner()
@@ -4599,15 +4624,12 @@ class TestTriggerRunner:
             1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError()
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
 
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(
-                trigger_runner.run_trigger(
-                    1, mock_trigger, timeout_after=timezone.utcnow() - datetime.timedelta(hours=1)
-                )
+            _run_trigger_then_cancel(
+                trigger_runner, mock_trigger, timeout_after=timezone.utcnow() - datetime.timedelta(hours=1)
             )
         assert {"event": "Trigger cancelled due to timeout", "log_level": "error"} in cap_structlog
 
@@ -4618,13 +4640,12 @@ class TestTriggerRunner:
             1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError(_USER_ACTION_CANCEL_MSG)
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
         mock_trigger.on_kill = AsyncMock()
 
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+            _run_trigger_then_cancel(trigger_runner, mock_trigger, _USER_ACTION_CANCEL_MSG)
 
         mock_trigger.on_kill.assert_awaited_once()
         assert {
@@ -4640,13 +4661,12 @@ class TestTriggerRunner:
             1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError()
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
         mock_trigger.on_kill = AsyncMock()
 
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+            _run_trigger_then_cancel(trigger_runner, mock_trigger)
 
         mock_trigger.on_kill.assert_not_called()
 
@@ -4657,13 +4677,12 @@ class TestTriggerRunner:
             1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError(_REASSIGNED_CANCEL_MSG)
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
         mock_trigger.on_kill = AsyncMock()
 
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+            _run_trigger_then_cancel(trigger_runner, mock_trigger, _REASSIGNED_CANCEL_MSG)
 
         mock_trigger.on_kill.assert_not_called()
         assert {
@@ -4681,12 +4700,11 @@ class TestTriggerRunner:
             1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError(_PAUSED_CANCEL_MSG)
         mock_trigger.task_instance = MagicMock(spec=TaskInstance)
         mock_trigger.task_instance.map_index = -1
 
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+            _run_trigger_then_cancel(trigger_runner, mock_trigger, _PAUSED_CANCEL_MSG)
 
         mock_trigger.on_kill.assert_not_called()
         mock_trigger.cleanup.assert_awaited_once()
@@ -4695,6 +4713,25 @@ class TestTriggerRunner:
             "log_level": "info",
             "name": "mock_name",
         } in cap_structlog
+
+    def test_run_trigger_reports_cancelled_error_raised_by_the_trigger(self, session) -> None:
+        """A CancelledError nothing delivered fails the trigger, without on_kill()."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = asyncio.CancelledError()
+        mock_trigger.task_instance = None
+
+        with pytest.raises(
+            RuntimeError, match="Trigger raised CancelledError without being cancelled"
+        ) as err:
+            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+
+        assert isinstance(err.value.__cause__, asyncio.CancelledError)
+        mock_trigger.on_kill.assert_not_called()
+        mock_trigger.cleanup.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_cancel_triggers_uses_distinct_messages_for_user_action_and_reassignment(self) -> None:
@@ -4865,7 +4902,6 @@ class TestTriggerRunner:
             1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError(_USER_ACTION_CANCEL_MSG)
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
         mock_trigger.on_kill = AsyncMock(side_effect=RuntimeError("external API down"))
@@ -4873,7 +4909,7 @@ class TestTriggerRunner:
 
         spy_awarning = mocker.spy(trigger_runner.log, "awarning")
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+            _run_trigger_then_cancel(trigger_runner, mock_trigger, _USER_ACTION_CANCEL_MSG)
 
         mock_trigger.on_kill.assert_awaited_once()
         mock_trigger.cleanup.assert_awaited_once()
@@ -4897,14 +4933,13 @@ class TestTriggerRunner:
             1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError()
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
         mock_trigger.cleanup = AsyncMock(side_effect=RuntimeError("cleanup boom"))
 
         spy_awarning = mocker.spy(trigger_runner.log, "awarning")
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+            _run_trigger_then_cancel(trigger_runner, mock_trigger)
 
         mock_trigger.cleanup.assert_awaited_once()
         assert {
@@ -5119,7 +5154,6 @@ class TestTriggerRunner:
             1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
-        mock_trigger.run.side_effect = asyncio.CancelledError(_USER_ACTION_CANCEL_MSG)
         mock_trigger.task_instance = MagicMock()
         mock_trigger.task_instance.map_index = -1
 
@@ -5131,7 +5165,7 @@ class TestTriggerRunner:
 
         with patch("airflow.jobs.triggerer_job_runner._ON_CANCEL_TIMEOUT", 0.01):
             with pytest.raises(asyncio.CancelledError):
-                asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+                _run_trigger_then_cancel(trigger_runner, mock_trigger, _USER_ACTION_CANCEL_MSG)
 
         mock_trigger.cleanup.assert_awaited_once()
 
@@ -5689,6 +5723,92 @@ async def test_trigger_failure_after_event(is_asset_watcher, expected_failure):
     await runner.cleanup_finished_triggers()
 
     assert bool(runner.failed_triggers) is expected_failure
+
+
+class _SelfCancellingTrigger(BaseTrigger):
+    """Raises CancelledError itself, optionally after one event."""
+
+    def __init__(self, fire_first: bool = False):
+        super().__init__()
+        self.fire_first = fire_first
+
+    def serialize(self):
+        return (f"{type(self).__module__}.{type(self).__qualname__}", {"fire_first": self.fire_first})
+
+    async def run(self):
+        if self.fire_first:
+            yield TriggerEvent(True)
+        raise asyncio.CancelledError()
+
+
+class _WaitingTrigger(BaseTrigger):
+    """Runs until it is cancelled."""
+
+    def __init__(self):
+        super().__init__()
+        self.started = asyncio.Event()
+
+    def serialize(self):
+        return (f"{type(self).__module__}.{type(self).__qualname__}", {})
+
+    async def run(self):
+        self.started.set()
+        await asyncio.Event().wait()
+        yield TriggerEvent(True)  # pragma: no cover
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_asset_watcher", "fire_first"),
+    [
+        pytest.param(False, False, id="deferred_task"),
+        pytest.param(True, True, id="asset_watcher_after_an_event"),
+    ],
+)
+async def test_trigger_raising_cancelled_error_is_recorded_as_failed(is_asset_watcher, fire_first):
+    """A trigger that raises CancelledError itself fails, instead of finishing as if it were cancelled."""
+    runner = TriggerRunner()
+    runner.triggers[1] = {
+        "task": MagicMock(spec=asyncio.Task),
+        "is_watcher": is_asset_watcher,
+        "is_asset_watcher": is_asset_watcher,
+        "name": "self_cancelling",
+        "events": 0,
+    }
+    task = asyncio.create_task(runner.run_trigger(1, _SelfCancellingTrigger(fire_first=fire_first)))
+    runner.triggers[1]["task"] = task
+    await asyncio.wait([task])
+
+    assert await runner.cleanup_finished_triggers() == [1]
+
+    [(trigger_id, exc)] = runner.failed_triggers
+    assert trigger_id == 1
+    assert isinstance(exc, RuntimeError)
+    assert isinstance(exc.__cause__, asyncio.CancelledError)
+
+
+@pytest.mark.asyncio
+async def test_trigger_cancelled_by_the_runner_is_not_recorded_as_failed():
+    """A cancel the runner delivers still ends the trigger without a failure."""
+    runner = TriggerRunner()
+    trigger = _WaitingTrigger()
+    runner.triggers[1] = {
+        "task": MagicMock(spec=asyncio.Task),
+        "is_watcher": False,
+        "name": "waiting",
+        "events": 0,
+    }
+    task = asyncio.create_task(runner.run_trigger(1, trigger))
+    runner.triggers[1]["task"] = task
+    await trigger.started.wait()
+
+    runner.to_cancel.append(1)
+    await runner.cancel_triggers()
+    await asyncio.wait([task])
+
+    assert task.cancelled()
+    assert await runner.cleanup_finished_triggers() == [1]
+    assert not runner.failed_triggers
 
 
 def test_failed_trigger(session, dag_maker, supervisor_builder):
