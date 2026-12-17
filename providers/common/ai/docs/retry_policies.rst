@@ -456,7 +456,7 @@ To keep a ``ClassifierRetryPolicy`` or ``LLMRetryPolicy`` for every other failur
 rule ahead of it in a ``ChainRetryPolicy``, which asks its policies in order and takes the
 first decision that is not DEFAULT:
 
-.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_usage_budget_retry.py
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_usage_budget_retry_chain.py
     :language: python
     :start-after: [START howto_retry_policy_spent_budget_chain]
     :end-before: [END howto_retry_policy_spent_budget_chain]

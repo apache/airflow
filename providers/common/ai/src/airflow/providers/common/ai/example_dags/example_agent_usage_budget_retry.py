@@ -62,35 +62,6 @@ try:
 
     example_agent_usage_budget_retry()
     # [END howto_retry_policy_spent_budget]
-
-    # [START howto_retry_policy_spent_budget_chain]
-    from airflow.providers.common.ai.policies.retry import ClassifierRetryPolicy
-    from airflow.providers.common.compat.sdk import ChainRetryPolicy
-
-    # The first policy that decides wins, so the budget rule runs before the model is asked.
-    chained_policy = ChainRetryPolicy(
-        [
-            spent_budget_policy,
-            ClassifierRetryPolicy(llm_conn_id="pydanticai_default"),
-        ]
-    )
-    # [END howto_retry_policy_spent_budget_chain]
-
-    @dag(tags=["example", "retry_policy", "agent"])
-    def example_agent_usage_budget_retry_chain():
-        @task.agent(
-            llm_conn_id="pydanticai_default",
-            system_prompt="Answer in one sentence.",
-            usage_limits={"total_tokens_limit": 20_000, "cost_limit": "0.50"},
-            retries=3,
-            retry_policy=chained_policy,
-        )
-        def summarize():
-            return "Summarize why a retry cannot succeed once a budget is spent."
-
-        summarize()
-
-    example_agent_usage_budget_retry_chain()
 except (ImportError, AirflowOptionalProviderFeatureException):
     # Retry policies require Airflow 3.3+.
     pass
