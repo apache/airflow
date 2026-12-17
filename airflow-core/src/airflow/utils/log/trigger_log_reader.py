@@ -33,6 +33,7 @@ from collections import deque
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from sqlalchemy import not_, select
 
@@ -85,6 +86,8 @@ _STORE_COULD_NOT_READ = "Could not read logs from "
 # How Azure Blob Storage, which does not raise either, says in its sources that a listing or a blob failed.
 _STORE_COULD_NOT_LIST = "could not list blobs"
 _STORE_BLOB_NOT_READ = "Unable to read remote blob"
+# How OSS, HDFS and CloudWatch say in their sources that a listing failed before they read by exact name.
+_HANDLER_COULD_NOT_LIST = "Could not list "
 _REMOTE_NOT_READ_AFTER_FAILURE = (
     "Remote logs of older triggerer jobs were not read: the remote log store failed."
 )
@@ -94,6 +97,7 @@ _REMOTE_NOT_READ_AFTER_NOTICE = (
     f"Older remote log files were not read: the remote log store could not read {READ_MAX_UNREADABLE_FILES}."
 )
 _TRIGGERER_NOT_READ = "Older files of a triggerer were not read once the store could not read a newer one."
+_LAST_TRIGGERER_NO_LOGS_PREFIX = "No logs found in remote storage for the last triggerer"
 _NOT_READ_PAST_CAP = f"Older lines were not shown: a request keeps at most {READ_MAX_BYTES // 2**20} MiB."
 # A triggerer late to heartbeat (stalled or gone) is read live, briefly, up to this many health check
 # thresholds late: 5 min by default, about when the Helm chart's liveness probe restarts a stalled one.
@@ -133,6 +137,32 @@ def _mark(before: bytes) -> list:
     return [len(line), hashlib.sha256(line).hexdigest()[:16]] if line else [0, ""]
 
 
+def _recorded_task_instance(trigger: Trigger, *, session: Session) -> Any:
+    """Return the task instance a finished trigger recorded, as it no longer points at the trigger."""
+    ti_id = (trigger.used_by_ref or {}).get("ti_id")
+    if not isinstance(ti_id, str):
+        return None
+    from airflow.models.taskinstance import TaskInstance
+
+    try:
+        return session.get(TaskInstance, UUID(ti_id))
+    except ValueError:
+        return None
+
+
+def _recorded_callback(trigger: Trigger, *, session: Session) -> Any:
+    """Return the callback a finished trigger recorded, as it no longer points at the trigger."""
+    callback_id = (trigger.used_by_ref or {}).get("callback_id")
+    if not isinstance(callback_id, str):
+        return None
+    from airflow.models.callback import Callback
+
+    try:
+        return session.get(Callback, UUID(callback_id))
+    except ValueError:
+        return None
+
+
 def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) -> list[StructuredLogMessage]:
     """
     Return the last ``tail_lines`` lines a trigger logged, read live, from remote logging and from local disk.
@@ -144,7 +174,10 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
     stale = not trigger.is_owner_alive()
     owner = (job.id, job.hostname) if job is not None and (not stale or _is_a_little_late(job)) else None
     kind = trigger.kind
-    if kind == TriggerKind.TASK and (ti := trigger.task_instance) is not None:
+    if (
+        kind == TriggerKind.TASK
+        and (ti := trigger.task_instance or _recorded_task_instance(trigger, session=session)) is not None
+    ):
         context = prepare_task_log_contexts([ti], session=session)[ti.id]
         try_log = render_task_log_filename(ti, ti.try_number, context=context)
         prefix = f"{FileTaskHandler.add_triggerer_suffix(try_log)}."
@@ -166,7 +199,10 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
         return _read_tail(
             stored=prefix, local=[prefix], live=live, owner=owner, live_late=stale, tail_lines=tail_lines
         )
-    if kind == TriggerKind.CALLBACK and (callback := trigger.callback) is not None:
+    if (
+        kind == TriggerKind.CALLBACK
+        and (callback := trigger.callback or _recorded_callback(trigger, session=session)) is not None
+    ):
         path = get_callback_trigger_log_relative_path(callback)
         try:
             for component in path.split("/"):
@@ -367,7 +403,7 @@ def _read_watcher_tail(
 
     With no triggerer known, as after ``airflow db clean``, the trigger's whole directory is read. A triggerer
     without a ``Job`` names its directory by an id no ``Job`` row has: those local files are always read, and
-    the whole directory remotely while no ``Job`` holds the trigger.
+    the whole directory remotely while no live ``Job`` holds the trigger.
     """
     base = Path(os.path.realpath(conf.get("logging", "base_log_folder")))
     local_by_job: dict[int, list[str]] = {}
@@ -385,8 +421,12 @@ def _read_watcher_tail(
     local_only = sorted(local_by_job.keys() - set(newest), reverse=True)
     # Jobs with files here and no recent row, as on a log folder shared with the triggerers: at most as many again.
     local_only, not_read = local_only[:READ_MAX_JOBS], local_only[READ_MAX_JOBS:]
-    # The owner first, then the last to heartbeat: a watcher moves to an older job when a newer one stops.
-    job_ids = list(dict.fromkeys([*([owner[0]] if owner else []), *newest, *local_only]))
+    stopped_owner_id = (
+        trigger.triggerer_job.id if owner is None and trigger.triggerer_job is not None else None
+    )
+    last_job_id = owner[0] if owner else stopped_owner_id
+    # The owner (or last stopped job) first, then the last to heartbeat: a watcher moves to an older job when a newer one stops.
+    job_ids = list(dict.fromkeys([*([last_job_id] if last_job_id is not None else []), *newest, *local_only]))
     dead_on_live_host = _get_last_dead_jobs_on_live_hosts(newest, session=session)
     if not job_ids:
         # The trailing slash keeps "trigger_id=1/" from also matching "trigger_id=10/".
@@ -402,13 +442,14 @@ def _read_watcher_tail(
     # Apart from the walk, which goes by job: these lines can be older or newer than any job's.
     jobless_lines: list[list[str]] = []
     streaming = _is_remote_handler_streaming()
-    if jobless or trigger.triggerer_id is None:
+    read_jobless_remote = trigger.triggerer_id is None or stopped_owner_id is not None
+    if jobless or read_jobless_remote:
         jobless_sources, jobless_lines, _ = _read_sources(
             stored=f"{get_trigger_log_dir(trigger.id)}/",
             local=jobless,
             tail_lines=tail_lines,
             max_bytes=READ_MAX_BYTES,
-            remote=trigger.triggerer_id is None,
+            remote=read_jobless_remote,
             jobless_only=True,
         )
         unreadable = _count_unreadable(jobless_sources)
@@ -460,6 +501,8 @@ def _read_watcher_tail(
             remote = False
         if is_owner or any(job_lines) or any(map(_is_unread, job_sources)):
             sources.extend(job_sources)
+        elif job_id == stopped_owner_id and remote and get_remote_task_log() is not None:
+            sources.append(f"{_LAST_TRIGGERER_NO_LOGS_PREFIX} (job {job_id}).")
         lines.extend(job_lines)
         found += sum(1 for _ in _merge_lines(job_lines))
         read += size
@@ -512,6 +555,8 @@ def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -
     )
     last: dict[str, int] = {}
     for job_id, hostname in rows:
+        if hostname is None:
+            continue
         last.setdefault(hostname, job_id)
     return {job_id: hostname for hostname, job_id in last.items()}
 
@@ -519,13 +564,15 @@ def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -
 def _get_triggerer_job_ends(job_ids: Iterable[int], *, session: Session) -> dict[int, datetime.datetime]:
     """Return when each of these triggerer jobs last wrote a line: its end, else when its heartbeat lapsed."""
     threshold = datetime.timedelta(seconds=conf.getfloat("triggerer", "triggerer_health_check_threshold"))
-    return {
-        job_id: end_date or latest_heartbeat + threshold
-        for job_id, end_date, latest_heartbeat in session.execute(
-            select(Job.id, Job.end_date, Job.latest_heartbeat).where(Job.id.in_(list(job_ids)))
-        )
-        if end_date or latest_heartbeat
-    }
+    ends: dict[int, datetime.datetime] = {}
+    for job_id, end_date, latest_heartbeat in session.execute(
+        select(Job.id, Job.end_date, Job.latest_heartbeat).where(Job.id.in_(list(job_ids)))
+    ):
+        if end_date is not None:
+            ends[job_id] = end_date
+        elif latest_heartbeat is not None:
+            ends[job_id] = latest_heartbeat + threshold
+    return ends
 
 
 def _has_ended_before_tail(
@@ -677,8 +724,16 @@ def _stop_at_error(lines: Iterable[str], notices: list[str]) -> Generator[str, N
 
 
 def _is_unread(source: str) -> bool:
-    """Whether a source says that something could not be read."""
-    unread = source.startswith(("Could not read", _STORE_COULD_NOT_LIST, _STORE_BLOB_NOT_READ))
+    """Whether a source reports unreadable or missing logs to show the user."""
+    unread = source.startswith(
+        (
+            "Could not read",
+            _STORE_COULD_NOT_LIST,
+            _HANDLER_COULD_NOT_LIST,
+            _STORE_BLOB_NOT_READ,
+            _LAST_TRIGGERER_NO_LOGS_PREFIX,
+        )
+    )
     return unread and not _is_folder(source)
 
 

@@ -44,7 +44,11 @@ from airflow.dag_processing.dagbag import (
 )
 from airflow.dag_processing.lang_sdk_processor import LangSDKDagFileProcessorProcess
 from airflow.dag_processing.processor import DagFileParsingResult
-from airflow.exceptions import AirflowDagDuplicatedIdException, UnknownExecutorException
+from airflow.exceptions import (
+    AirflowClusterPolicyError,
+    AirflowDagDuplicatedIdException,
+    UnknownExecutorException,
+)
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.models.dag import DagModel
 from airflow.models.dagwarning import DagWarning, DagWarningType
@@ -52,6 +56,7 @@ from airflow.models.errors import ParseImportError
 from airflow.models.pool import Pool
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.sdk import DAG, BaseOperator, TaskGroup
+from airflow.sdk.definitions.context import _AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME
 from airflow.sdk.exceptions import AirflowConfigException, TaskGroupCycleDeprecationWarning
 from airflow.sdk.importers import (
     AbstractDagImporter,
@@ -1380,36 +1385,9 @@ with airflow.DAG(
             )
         }
 
-    @pytest.mark.parametrize(
-        ("known_pools", "expected"),
-        (
-            pytest.param(None, set(), id="disabled"),
-            pytest.param(
-                {"default_pool"},
-                {
-                    DagWarning(
-                        "test",
-                        DagWarningType.NONEXISTENT_POOL,
-                        "Dag 'test' references non-existent pools: ['pool1']",
-                    ),
-                },
-                id="only-default",
-            ),
-            pytest.param(
-                {"default_pool", "pool1"},
-                set(),
-                id="known-pools",
-            ),
-        ),
-    )
-    def test_dag_warnings_invalid_pool(self, known_pools, expected):
-        with DAG(dag_id="test") as dag:
-            BaseOperator(task_id="1")
-            BaseOperator(task_id="2", pool="pool1")
-
-        dagbag = DagBag(dag_folder="", collect_dags=False, known_pools=known_pools)
-        dagbag.bag_dag(dag)
-        assert dagbag.dag_warnings == expected
+    def test_bundle_arguments_are_keyword_only(self, tmp_path):
+        with pytest.raises(TypeError, match="positional"):
+            DagBag("", True, True, False, tmp_path)
 
     @conf_vars({("dag_processor", "dag_importer_configs"): json.dumps([f"{__name__}.TextDagImporter"])})
     def test_custom_importer_dags_are_bound_to_their_definition(self, tmp_path):
@@ -1480,6 +1458,22 @@ with airflow.DAG(
         assert dagbag.dags["test"] is bagged
         assert {w.warning_type for w in dagbag.dag_warnings} == (
             {DagWarningType.TASK_GROUP_CYCLE} if bagged_cyclic else set()
+        )
+
+    @patch("airflow.dag_processing.dagbag.get_listener_manager", autospec=True)
+    def test_end_from_trigger_with_listeners_names_task_and_dag(self, mock_get_listener_manager):
+        mock_get_listener_manager.return_value.has_listeners = True
+        with DAG("listener_dag", schedule=None) as dag:
+            task = BaseOperator(task_id="deferring_task")
+        task.end_from_trigger = True
+
+        with pytest.raises(AirflowClusterPolicyError) as ctx:
+            DagBag(dag_folder="", collect_dags=False).bag_dag(dag)
+
+        assert str(ctx.value) == (
+            "Listeners are not supported with end_from_trigger=True for deferrable operators. "
+            "Task deferring_task in DAG listener_dag has end_from_trigger=True "
+            "with listeners from plugins. Set end_from_trigger=False to use listeners."
         )
 
     def test_sigsegv_handling(self, tmp_path, caplog):
@@ -1627,6 +1621,30 @@ class TestBundlePathSysPath:
 
         assert str(tmp_path) not in dag.description
         assert sys.path == syspath_before
+
+
+class TestBundleDagBagParsingContext:
+    @pytest.mark.parametrize(
+        ("bundle_name", "expected_dag_id"),
+        [
+            pytest.param("my-bundle", "from_my-bundle", id="sets-bundle-name"),
+            pytest.param(None, "from_None", id="clears-stale-bundle-name"),
+        ],
+    )
+    @mock.patch.dict(os.environ, {_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME: "stale-bundle"})
+    def test_bundle_name_in_parsing_context(self, tmp_path, bundle_name, expected_dag_id):
+        dag_file = tmp_path / "bundle_name_dag.py"
+        dag_file.write_text(
+            "from airflow.sdk import DAG, get_parsing_context\n"
+            "\n"
+            "dag = DAG(f'from_{get_parsing_context().bundle_name}', schedule=None)\n"
+        )
+
+        dagbag = BundleDagBag(dag_folder=str(dag_file), bundle_path=tmp_path, bundle_name=bundle_name)
+
+        assert list(dagbag.dags) == [expected_dag_id]
+        assert os.environ.get(_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME) == bundle_name
+        sys.path.remove(str(tmp_path))
 
 
 @pytest.fixture

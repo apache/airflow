@@ -315,6 +315,8 @@ core:
         it has to cleanup after it is sent a SIGTERM, before it is SIGKILLED.
         The task supervisor also waits this long after ``execution_timeout`` elapses before
         it sends SIGTERM to a task process that has not stopped on its own.
+        ``airflow standalone`` also gives its components this long to exit when it shuts down
+        before it kills them, together with the tasks they are still running.
       version_added: ~
       type: integer
       example: ~
@@ -389,7 +391,8 @@ core:
     task_success_overtime:
       description: |
         Maximum possible time (in seconds) that task will have for execution of auxiliary processes
-        (like listeners, mini scheduler...) after task is marked as success..
+        (like listeners, mini scheduler...) after task is marked as success. The same limit applies
+        after a task stops to wait for input.
       version_added: 2.10.0
       type: integer
       example: ~
@@ -405,7 +408,8 @@ core:
       default: ""
     min_serialized_dag_update_interval:
       description: |
-        Updating serialized DAG can not be faster than a minimum interval to reduce database write rate.
+        Minimum interval in seconds between updates of a serialized Dag within the same bundle
+        version, to reduce database write rate. A new bundle version is always written.
       version_added: 1.10.7
       type: integer
       example: ~
@@ -424,7 +428,10 @@ core:
     num_dag_runs_to_retain_rendered_fields:
       description: |
         Number of recent dag runs for which Rendered Task Instance Fields are retained.
-        Records from older runs are deleted during task execution.
+        After each task execution, the task's records from the next
+        ``num_dag_runs_to_retain_rendered_fields`` older Dag runs are deleted. Records from older runs
+        than that, which remain for tasks that skip many Dag runs or after this value is lowered, are
+        only removed by ``airflow db clean``.
         Keeping this number small may cause an error when you try to view ``Rendered`` tab in
         TaskInstance view for older tasks.
       version_added: 3.2.0
@@ -2048,6 +2055,16 @@ api:
       type: boolean
       example: ~
       default: "False"
+    default_match_anywhere:
+      description: |
+        Default search mode for all search filters in the web UI. When set to ``True``, search
+        filters match anywhere in the name (substring) instead of only at the start (prefix).
+        Matching anywhere cannot use database indexes, so it may be slower on large deployments.
+        Users can still toggle the mode per search and save their own default in Settings.
+      version_added: 3.4.1
+      type: boolean
+      example: ~
+      default: "False"
     client_ssl_cert:
       description: |
         Path to a PEM-encoded client SSL certificate to use
@@ -3113,6 +3130,15 @@ scheduler:
       type: boolean
       example: ~
       default: "False"
+    max_dag_load_failures_per_queued_run:
+      description: |
+        Number of consecutive times the scheduler can fail to load the Dag of a queued Dag run
+        before marking that run as failed. Failing the run lets
+        ``[core] max_consecutive_failed_dag_runs_per_dag`` pause the Dag. Set to 0 to disable.
+      version_added: 3.5.0
+      type: integer
+      example: ~
+      default: "0"
 connection_test:
   description: |
     Configuration for the deferred connection-test workflow that dispatches
@@ -3215,6 +3241,17 @@ triggerer:
       type: integer
       example: ~
       default: "500"
+    failed_trigger_retention:
+      description: |
+        How many seconds an unreferenced trigger that is still failing is kept after nothing
+        references it, marked `finished` and released from its triggerer, before it is deleted.
+        The API keeps listing it in the meantime. Triggers that are not failing, including one that
+        failed and then recovered, are deleted right away. Set to 0 to delete failing triggers as
+        soon as they stop being referenced.
+      version_added: 3.5.0
+      type: integer
+      example: ~
+      default: "604800"
     on_kill_timeout:
       description: |
         Maximum number of seconds the triggerer will wait for ``BaseTrigger.on_kill()`` to complete
@@ -3224,6 +3261,16 @@ triggerer:
       type: integer
       example: ~
       default: "30"
+    log_upload_workers:
+      description: |
+        How many finished triggers' logs a single Triggerer uploads to remote storage at once.
+        Uploads run on a thread pool so a slow remote store cannot block the triggerer's main
+        loop behind a batch of finished triggers. Raise it if remote log uploads fall behind
+        when many triggers finish together.
+      version_added: 3.5.0
+      type: integer
+      example: ~
+      default: "4"
     watcher_log_to_stdout:
       description: |
         Also write an asset watcher's lines to the triggerer's standard output, in addition to the watcher's
@@ -3438,6 +3485,12 @@ dag_processor:
 
         The default is the dags folder dag bundle.
 
+        Configure this option through ``dag_bundle_config_list_cmd`` or
+        ``dag_bundle_config_list_secret`` to enable bundle configuration reloads without a restart.
+        The Dag processor checks for additions and removals every ``bundle_refresh_check_interval``
+        seconds. Failed, invalid, or blank reads keep the last accepted list. A valid empty list
+        removes all configured bundles. Literal values remain static.
+
         A backend config may also supply ``importers`` (experimental): Dag importers for that
         bundle only, in the format of ``[dag_processor] dag_importer_configs``, taking precedence
         over it.
@@ -3447,6 +3500,7 @@ dag_processor:
         https://docs.python.org/3/library/configparser.html#supported-ini-file-structure.
       version_added: 3.0.0
       type: string
+      sensitive: true
       example: >
         [
               {

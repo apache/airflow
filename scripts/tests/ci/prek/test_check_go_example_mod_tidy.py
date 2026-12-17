@@ -70,6 +70,16 @@ def test_run_tidy_diff_never_writes_to_the_working_tree(mock_run, tmp_path):
 
 
 @mock.patch("check_go_example_mod_tidy.subprocess.run", autospec=True)
+def test_run_tidy_diff_keeps_the_committing_repo_away_from_go(mock_run, tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_DIR", "/repo/.git/worktrees/feature")
+    mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+
+    checker.run_tidy_diff(tmp_path)
+
+    assert "GIT_DIR" not in mock_run.call_args.kwargs["env"]
+
+
+@mock.patch("check_go_example_mod_tidy.subprocess.run", autospec=True)
 def test_run_tidy_diff_combines_stdout_and_stderr(mock_run, tmp_path):
     mock_run.return_value = subprocess.CompletedProcess(
         args=[], returncode=1, stdout="diff current/go.mod tidy/go.mod\n", stderr="go: downloading\n"

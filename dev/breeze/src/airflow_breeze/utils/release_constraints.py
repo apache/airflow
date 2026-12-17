@@ -29,10 +29,16 @@ separate switch that could disagree with it.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from threading import local
+from typing import TYPE_CHECKING
 
 from airflow_breeze.utils.confirm import confirm_action
 from airflow_breeze.utils.console import console_print
 from airflow_breeze.utils.gh_workflow_utils import trigger_workflow_and_monitor
+
+if TYPE_CHECKING:
+    import requests
 
 RELEASE_CONSTRAINTS_WORKFLOW = "release-constraints.yml"
 APACHE_AIRFLOW_REPO = "apache/airflow"
@@ -40,12 +46,11 @@ PYPI_JSON_API_URL = "https://pypi.org/pypi/{distribution}/json"
 PYPI_LOOKUP_PARALLELISM = 16
 
 
-def _find_newest_published_version(distribution: str) -> str | None:
+def _find_newest_published_version(distribution: str, *, session: requests.Session) -> str | None:
     """Newest non-yanked version of ``distribution`` on PyPI, candidates included."""
-    import requests
     from packaging.version import InvalidVersion, Version
 
-    response = requests.get(PYPI_JSON_API_URL.format(distribution=distribution), timeout=60)
+    response = session.get(PYPI_JSON_API_URL.format(distribution=distribution), timeout=60)
     if response.status_code == 404:
         return None
     response.raise_for_status()
@@ -64,6 +69,7 @@ def _find_newest_published_version(distribution: str) -> str | None:
 
 def find_pending_provider_candidates() -> list[tuple[str, str]]:
     """Providers whose newest PyPI version is a candidate - what the final constraints run refuses."""
+    import requests
     from packaging.version import Version
 
     from airflow_breeze.utils.provider_dependencies import get_provider_dependencies
@@ -73,8 +79,17 @@ def find_pending_provider_candidates() -> list[tuple[str, str]]:
         for provider_id, metadata in sorted(get_provider_dependencies().items())
         if metadata["state"] == "ready"
     ]
-    with ThreadPoolExecutor(max_workers=PYPI_LOOKUP_PARALLELISM) as executor:
-        newest_versions = list(executor.map(_find_newest_published_version, distributions))
+    worker = local()
+
+    def init_worker() -> None:
+        worker.session = sessions.enter_context(requests.Session())
+
+    def fetch_version(distribution: str) -> str | None:
+        return _find_newest_published_version(distribution, session=worker.session)
+
+    with ExitStack() as sessions:
+        with ThreadPoolExecutor(max_workers=PYPI_LOOKUP_PARALLELISM, initializer=init_worker) as executor:
+            newest_versions = list(executor.map(fetch_version, distributions))
     return [
         (distribution, version)
         for distribution, version in zip(distributions, newest_versions)

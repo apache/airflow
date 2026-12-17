@@ -18,7 +18,7 @@
 # /// script
 # requires-python = ">=3.11,<3.12"
 # dependencies = [
-#   "pyyaml>=6.0.3",
+#   "pyyaml>=6.0.4",
 #   "rich>=13.6.0",
 # ]
 # ///
@@ -67,6 +67,7 @@ EXEMPT_JOBS = {
     },
     **{(top, "notify-slack"): "only reports on the run" for top in TOP_WORKFLOWS},
     **{(top, "summarize-warnings"): "only reports on the run" for top in TOP_WORKFLOWS},
+    ("ci-image-checks.yml", "upload-docs-to-s3"): "runs only on scheduled or dispatched runs of main",
 }
 
 

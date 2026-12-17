@@ -77,7 +77,8 @@ def is_stdout(fileio: IOBase) -> bool:
 
     The intended use case for this helper is to check whether a file argument
     (such as one parsed with ``cli_config.writable_text_file``) points to stdout
-    (by setting the path to ``-``). This is why there is no equivalent for stderr.
+    (by setting the path to ``-``). Only stdout is checked because ``-`` is the
+    only special path these file arguments accept.
 
     """
     return fileio is sys.stdout

@@ -114,6 +114,7 @@ def test_hardened_apt_is_aligned_before_installing_apt_utils(tmp_path, entrypoin
         "keep_image_conffiles() { :; }; "
         "prefer_hardened_apt_repository() { :; }; "
         "refresh_ldconfig_after_dpkg() { :; }; "
+        "drop_superseded_dpkg_status_records_after_dpkg() { :; }; "
         "restore_debian_base_files() { exit 0; }; "
         f"{entrypoint}"
     )
@@ -127,3 +128,85 @@ def test_hardened_apt_is_aligned_before_installing_apt_utils(tmp_path, entrypoin
         "apt-get install -y --no-install-recommends --allow-downgrades apt=3.0.4+deb13u0+dhi0",
         "apt-get install -yqq --no-install-recommends apt-utils=3.0.4+deb13u0+dhi0",
     ]
+
+
+DPKG_STUB = """#!/usr/bin/env bash
+if [[ $1 == -l ]]; then
+    while read -r package; do
+        echo "ii  ${package}  1.0  amd64  stub"
+    done < "${STUB_INSTALLED_FILE}"
+fi
+"""
+
+DPKG_QUERY_INSTALLED_STUB = """#!/usr/bin/env bash
+if grep -q -x "${@: -1}" "${STUB_INSTALLED_FILE}"; then
+    printf 'ii '
+else
+    exit 1
+fi
+"""
+
+APT_GET_PACKAGES_STUB = """#!/usr/bin/env bash
+echo "apt-get $*" >> "${STUB_LOG}"
+remove() {
+    grep -v -x "$1" "${STUB_INSTALLED_FILE}" > "${STUB_INSTALLED_FILE}.new" || true
+    mv "${STUB_INSTALLED_FILE}.new" "${STUB_INSTALLED_FILE}"
+}
+if [[ $1 == purge ]]; then
+    for package in "${@:3}"; do
+        remove "${package}"
+    done
+elif [[ $1 == autoremove ]]; then
+    # libpython3.13 was pulled in by gdb, so it is unused once gdb is gone
+    if ! grep -q -x gdb "${STUB_INSTALLED_FILE}"; then
+        remove libpython3.13
+    fi
+fi
+exit 0
+"""
+
+
+def test_dev_dependencies_rerun_on_pinned_image_removes_gdb_and_its_libpython(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (
+        ("apt-get", APT_GET_PACKAGES_STUB),
+        ("dpkg", DPKG_STUB),
+        ("dpkg-query", DPKG_QUERY_INSTALLED_STUB),
+    ):
+        stub = bin_dir / name
+        stub.write_text(body)
+        stub.chmod(0o755)
+    for tool in ("awk", "bash", "cat", "grep", "head", "mv"):
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    functions_file = tmp_path / "functions.sh"
+    functions_file.write_text(_extract_functions(SCRIPT_PATH))
+    log = tmp_path / "calls.log"
+    log.touch()
+    installed = tmp_path / "installed"
+    installed.write_text("gdb\ngdb-minimal\nlibpython3.13\nlibpython-3.11\n")
+    env = {
+        "PATH": str(bin_dir),
+        "AIRFLOW_IMAGE_FLAVOR": "hardened",
+        "INSTALLATION_TYPE": "CI",
+        "STUB_LOG": str(log),
+        "STUB_INSTALLED_FILE": str(installed),
+    }
+    stubbed_steps = (
+        "get_dev_apt_deps install_debian_dev_dependencies link_python hold_hardened_python "
+        "restore_thread_stack_size compile_python_stdlib install_additional_dev_dependencies "
+        "install_rustup install_golang install_jdk install_nodejs install_docker_cli apt_clean"
+    )
+    script = (
+        f'set -euo pipefail; source "{functions_file}"; '
+        f'for step in {stubbed_steps}; do eval "${{step}}() {{ :; }}"; done; '
+        "install_dev_os_dependencies"
+    )
+
+    result = subprocess.run(
+        [shutil.which("bash"), "-c", script], env=env, capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert "GOOD! System python is not installed" in result.stdout
+    assert installed.read_text().split() == ["libpython-3.11"]

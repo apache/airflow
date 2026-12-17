@@ -54,15 +54,10 @@ vi.mock("../HITLTaskInstances/HITLResponseForm", () => ({
     <div>{hitlDetail.subject}</div>
   ),
 }));
-vi.mock("src/layouts/Details/DetailsLayout", () => ({
-  DetailsLayout: ({
-    children,
-    error,
-    tabs,
-  }: PropsWithChildren<{ readonly error?: unknown; readonly tabs: Array<NavTab> }>) => (
+vi.mock("src/layouts/Details/DetailsPanel", () => ({
+  DetailsPanel: ({ children, tabs }: PropsWithChildren<{ readonly tabs: Array<NavTab> }>) => (
     <>
       {children}
-      {error === null || error === undefined ? undefined : <div data-testid="chip-error" />}
       <NavTabs persistentKeys={usePersistentSearchParamKeys()} tabs={tabs} />
       <Outlet />
     </>
@@ -100,7 +95,6 @@ vi.mock("./Header", () => ({
       {error === null || error === undefined ? undefined : <div data-testid="header-error" />}
     </>
   ),
-  TASK_INSTANCE_STAT_SKELETON: [],
 }));
 
 const DAG_ID = "test_dag";
@@ -202,9 +196,8 @@ describe("TaskInstance", () => {
     expect(screen.queryByRole("link", { name: "tabs.xcom" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "tabs.logs" })).toBeVisible();
     expect(screen.getByRole("link", { name: "tabs.details" })).toBeVisible();
-    // The exact-try fallback reports no error, so neither the header nor the Dag chip shows one.
+    // The exact-try fallback reports no error, so the header shows none.
     expect(screen.queryByTestId("header-error")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("chip-error")).not.toBeInTheDocument();
   });
   it("says why the task instance could not be loaded instead of calling it missing", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -221,7 +214,9 @@ describe("TaskInstance", () => {
 
     vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockImplementation(({ taskId }) =>
       taskId === TASK_A
-        ? (Promise.reject({ status: 500 }) as ReturnType<typeof TaskInstanceService.getMappedTaskInstance>)
+        ? (Promise.reject(Object.assign(new Error("Server error"), { status: 500 })) as ReturnType<
+            typeof TaskInstanceService.getMappedTaskInstance
+          >)
         : (new Promise(() => undefined) as ReturnType<typeof TaskInstanceService.getMappedTaskInstance>),
     );
 
