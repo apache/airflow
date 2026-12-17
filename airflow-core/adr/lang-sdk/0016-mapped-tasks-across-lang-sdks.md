@@ -102,16 +102,20 @@ The coordinator only starts the SDK runtime subprocess; the supervisor handles e
 
 ## Authoring interface
 
-- Each SDK keeps Python's spelling as far as its argument binding allows. Where an SDK cannot, the
-  substitute is the same in every SDK that needs it, never one per language.
+- Each SDK keeps Python's spelling as far as its argument binding allows: core's names, `partial`,
+  `expand`, `expand_kwargs`, `map`, `zip`, `concat` and `fillvalue`, in its language's own casing.
+  Where an SDK cannot, the substitute is the same in every SDK that needs it, never one per language.
+  TypeScript's `padding`, from [`ts-sdk/adr/0004`](../../../ts-sdk/adr/0004-task-mapping-authoring-interface.md)
+  decision 7, predates this list and is its one exception; it is still written as `fillvalue` on the wire.
 - `expand` takes the arguments that vary per instance; `partial` takes the arguments that stay the same at every instance.
   An SDK that binds arguments by position cannot split them by keyword, so it marks each expanded
-  argument in place instead, under one marker name shared by every such SDK, and every unmarked
-  argument is a `partial` one.
+  argument in place with `expand`, and every unmarked argument is a `partial` one. Since the marker
+  sits inside the call, such an SDK also marks the task itself as mapped, outside the argument list:
+  where the task is declared or where it is added to the Dag.
 - A mapped task's reference goes wherever a task reference goes on an edge, and into a later `expand`.
   Where the type system can tell it from an unmapped one, it has its own type, so passing it to an
   unmapped task type-checks as a reduce: only where the parameter is a sequence of its element type.
-- `zip`, `concat` and `map` are methods on a reference, not free functions, so they chain in declaration order.
+- `zip`, `concat` and `map` are methods, not free functions, so they chain in declaration order. They sit on a reference, or, in an SDK whose types cannot name a reference's element type, on the expanded argument that names it.
 - A reduce consumer receives a sequence of the element type, not the element type.
 - Expanding over a list of `T` gives each instance a `T`; expanding over a dict gives each instance a `[key, value]` pair, as a Python task gets `(key, value)`.
 
@@ -126,9 +130,9 @@ async function report(args: { totals: XComSequence<number> }): Promise<void>;
 ```
 
 ```ts
-const rows = dag.task(extract)();
+const rows = dag.task(extract);
 const totals = dag.task(transform).partial({ region: "eu" }).expand({ row: rows });
-dag.task(report)({ totals });
+dag.task(report, { totals });
 ```
 
 `transform` runs once per element of `extract`'s output and receives one `row`; `report` runs once
@@ -165,10 +169,11 @@ run.
     "fillvalue": ""}}}}}
 ```
 
-Two details an SDK emitter has to get right:
+Three details an SDK emitter has to get right:
 
 - The outer `type` is the expand input's: `expand()` writes `dict-of-lists`, and `expand_kwargs()` writes `list-of-dicts`, whose value can be an `xcomref`. The inner `type` is the XCom argument's, one of `map`, `zip` and `concat`; a plain argument omits it.
 - Only the outermost argument is wrapped in `xcomref`. A nested one, such as `map`'s `arg` or `zip`'s and `concat`'s `args`, is the bare dict, because [`serialize_xcom_arg`](https://github.com/apache/airflow/blob/0e615367203b91eb3e812e41e92f6b5237b1499c/task-sdk/src/airflow/sdk/definitions/xcom_arg.py#L587) recurses without re-wrapping.
+- `zip`'s `fillvalue` is written bare, never in `{__type, __var}` form, because core reads it with `data.get("fillvalue", NOTSET)`. Whether the key is present decides between the longest and the shortest zip, so a padded zip writes it even when the padding is null, as `"fillvalue": null`, and an unpadded zip leaves it out.
 
 A `map()` callable is stored as source text, one string per callable in call order: Python writes
 `inspect.getsource(f)`, an SDK writes its own equivalent — `fn.toString()` in TypeScript. Core never
@@ -399,7 +404,7 @@ The supervisor waits for the answer inside its usual loop, so heartbeats keep ru
 The Dag-file import is bounded by the file's import timeout, `[core] dagbag_import_timeout` or the `get_dagbag_import_timeout` policy, as a Python task's own parse is, since `execution_timeout` does not cover Dag parsing. The rest of the resolution is bounded by the 60 s limit on a backend call the supervisor makes before the task starts. Passing either limit stops the sidecar and fails the task, with retries, as `fail` does, and so does a sidecar that exits before it answers.
 
 Resolution reads key order from the Dag the worker runs, never from storage, where MySQL may sort JSON keys.
-So the order of a multi-key `expand()` and of a literal dict is the order the SDK writes, and an SDK writes them in declaration or insertion order, the same on every serialization.
+So the order of a multi-key `expand()` and of a literal dict is the order the SDK writes, and an SDK writes one order, the same on every serialization: declaration or insertion order where the language keeps one, otherwise one fixed order of its own, such as sorted by key. The order only has to agree between instances of the same SDK.
 Two instances that saw different orders could otherwise pick the same combination of a cross product.
 
 The sidecar turns each resolved value into a binding with the JSON rules of a `literal`: a tuple becomes an array, and a `LazyXComSequence` becomes a `sequence` binding.
@@ -748,7 +753,7 @@ What every SDK implements, in order. Nothing here is language-specific.
 2. For a Dag definition's task with a `map_index` of 0 or more and bindings, send `ResolveArgBindings` with the serialized Dag, and use the bindings it returns. On `ArgBindingsFailed`, end the task as its `outcome` says. A stub task of a Python Dag with stub TaskHandler gets its bindings already resolved, and never receives `param` or `kwargs`.
 3. Take each binding for this map index: a `literal`, or a `sequence` for a reduce. A kind from this ADR that the SDK does not implement, or a set field it does not know, such as `apply_map`, fails the task before the handler runs, without retry, since a retry would get the same binding.
 4. For a binding with `apply_map`, apply the Dag definition's own callables. Then take `kwarg`, or `fallback` when the key is missing, failing the instance when there is no `fallback` or when the dict has a key no `kwarg` binding names; with `spread`, merge the value's keys into the handler's arguments, failing the instance on one a `partial()` binding also sets. Run the callables once per instance, even when several parameters share them. A skip from them skips the instance. These failures follow the task's retries, as the same error does in a Python task.
-5. Optionally send `SetRenderedMapIndex` to label the instance.
+5. Optionally send `SetRenderedMapIndex` to label the instance. The supervisor keeps the last label it receives and reports it however the task ends, crash and timeout included; a terminal message replaces it only when it carries a label of its own.
 6. Run the handler with that one element.
 7. Push the return value. The supervisor adds the map length; the SDK sends none.
 
@@ -821,6 +826,9 @@ and Go cannot recover a JSON object's key order once it decodes one into a map.
 
 **Recording where each `map()` sits in the argument tree.** A `map()` inside a `zip()` or `concat()` applies to one part only,
 so the binding would carry a path into the tree and every runtime would walk it. Keeping `map()` outermost leaves one rule: apply the callables to the picked value.
+
+**Each runtime repeats its last label in every terminal message.** It needs no change in core, but every SDK would carry the same state and the same rule,
+and a runtime that crashes or is killed for a timeout sends no terminal message, so its label would still be lost. The supervisor already reports the label it holds on each of those paths; it only has to hold the right one.
 
 ## Related work, out of scope
 

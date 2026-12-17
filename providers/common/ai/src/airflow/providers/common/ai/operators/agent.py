@@ -73,9 +73,11 @@ from airflow.providers.common.ai.exceptions import (
 )
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
 from airflow.providers.common.ai.mixins.approval import (
+    TOOL_APPROVAL_TIMEOUT_DENIAL,
     LLMApprovalMixin,
     normalize_assigned_users,
     skip_downstream_on_reject,
+    validate_tool_approval_timeout,
 )
 from airflow.providers.common.ai.mixins.cancellable_run import CancellableAgentRunMixin
 from airflow.providers.common.ai.mixins.hitl_review import HITLReviewMixin
@@ -582,9 +584,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         how ``SandboxToolset(attach_to="{{ ti.xcom_pull('provision') }}")``
         receives the sandbox an upstream task created. Each task instance renders
         its own copy and logs the rendered toolset id; the toolset object in the
-        Dag file is not modified. Derive the connection ID from values the Dag
-        controls rather than ``params`` or ``dag_run.conf``, which whoever triggers
-        the Dag controls.
+        Dag file is not modified. ``SQLToolset.hook_params`` is templated the same
+        way and is part of that toolset's id. Derive the connection ID and
+        ``hook_params`` from values the Dag controls rather than ``params`` or
+        ``dag_run.conf``, which whoever triggers the Dag controls.
     :param capabilities: pydantic-ai capabilities for the agent, e.g.
         ``[Thinking(effort="high"), WebSearch()]``. A capability bundles tools,
         instructions, model settings and lifecycle hooks; pydantic-ai wraps their
@@ -958,14 +961,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         self.ignore_downstream_trigger_rules = ignore_downstream_trigger_rules
         self._can_skip_downstream = enable_hitl_review and not fail_on_reject
 
-        if on_tool_approval_timeout not in ("fail", "deny"):
-            raise ValueError(
-                f"on_tool_approval_timeout must be 'fail' or 'deny', got {on_tool_approval_timeout!r}."
-            )
-        if tool_approval_timeout is not None and tool_approval_timeout <= timedelta(0):
-            raise ValueError(f"tool_approval_timeout must be positive, got {tool_approval_timeout!r}.")
-        if on_tool_approval_timeout == "deny" and tool_approval_timeout is None:
-            raise ValueError("on_tool_approval_timeout='deny' needs a tool_approval_timeout to fire.")
+        validate_tool_approval_timeout(tool_approval_timeout, on_tool_approval_timeout)
         self.tool_approval_timeout = tool_approval_timeout
         self.on_tool_approval_timeout = on_tool_approval_timeout
         self.tool_approval_assigned_users = normalize_assigned_users(
@@ -2019,7 +2015,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "Tool calls denied: nobody answered within tool_approval_timeout=%s",
                 self.tool_approval_timeout,
             )
-            return ToolDenied("No reviewer answered within the approval timeout, so this call was not run.")
+            return ToolDenied(TOOL_APPROVAL_TIMEOUT_DENIAL)
         if LLMApprovalMixin.APPROVE in event["chosen_options"]:
             self.log.info("Tool calls approved by %s", LLMApprovalMixin._describe_responder(event))
             return True

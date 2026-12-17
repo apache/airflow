@@ -474,7 +474,8 @@ Step 4: Prepare PR
 Newsfragments
 ~~~~~~~~~~~~~
 
-Newsfragments are only consumed by ``airflow-core/``, ``chart/`` and ``dev/mypy/``. Do not add one by default.
+Newsfragments are only consumed by ``airflow-core/``, ``chart/``, ``dev/mypy/`` and the language SDKs
+(``ts-sdk/``, ``go-sdk/`` and ``java-sdk/``). Do not add one by default.
 
 For ``airflow-core/``, use only ``significant`` newsfragments, and only for a change users must read before
 upgrading:
@@ -484,6 +485,10 @@ upgrading:
 
 ``task-sdk/`` has no release notes of its own. Its changes are listed in the Airflow release notes, so put
 newsfragments for ``task-sdk/`` changes in ``airflow-core/newsfragments/``.
+
+The language SDKs are released on their own, so a newsfragment for a ``ts-sdk/``, ``go-sdk/`` or
+``java-sdk/`` change goes in that SDK's own ``newsfragments/`` directory, under the same rules as
+``airflow-core/``.
 
 A ``significant`` newsfragment does not have to be a breaking change. Do not add a newsfragment for an
 ordinary bug fix, feature, improvement or documentation change, or for internal refactors, CI, tooling and

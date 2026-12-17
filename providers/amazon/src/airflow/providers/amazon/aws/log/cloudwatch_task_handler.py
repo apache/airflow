@@ -114,6 +114,8 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         init=False, factory=OrderedDict, repr=False
     )
     _stream_names_lock: threading.Lock = attrs.field(init=False, factory=threading.Lock, repr=False, eq=False)
+    _stream_dirs: dict[Path, str] = attrs.field(init=False, factory=dict, repr=False)
+    _warned_flush_fallback: bool = attrs.field(init=False, default=False, repr=False)
 
     @log_group.default
     def _(self):
@@ -217,14 +219,19 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             # We can't set the log stream name in the above init handler because
             # the log path isn't known at that stage.
             # Instead, we should always rely on the path (log stream name) provided by the logger.
-            handler.log_stream_name = stream_name.as_posix().replace(":", "_")
+            stream = stream_name.as_posix().replace(":", "_")
+            handler.log_stream_name = stream
+            self._stream_dirs[stream_name.parent] = stream
             name = event.get("logger_name") or event.get("logger", "")
             level = structlog.stdlib.NAME_TO_LEVEL.get(method_name.lower(), logging.INFO)
             msg = copy.copy(event)
             created = None
-            if ts := msg.pop("timestamp", None):
-                with contextlib.suppress(Exception):
-                    created = datetime.fromisoformat(ts)
+            if ts := msg.get("timestamp"):
+                if isinstance(ts, datetime):
+                    created = ts
+                else:
+                    with contextlib.suppress(Exception):
+                        created = datetime.fromisoformat(ts)
             record = logRecordFactory(
                 name, level, pathname="", lineno=0, msg=msg, args=(), exc_info=None, func=None, sinfo=None
             )
@@ -241,9 +248,9 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         """
         Flush pending events one last time and mark the IO closed.
 
-        Only ever called from :meth:`upload`. Mark the IO closed first so ``handler`` stops
-        rebuilding: a record arriving after teardown must be dropped, not revive a fresh
-        handler. Read the cached handler directly so we never build one just to flush it.
+        Mark the IO closed first so ``handler`` stops rebuilding: a record arriving after
+        teardown must be dropped, not revive a fresh handler. Read the cached handler directly
+        so we never build one just to flush it.
         """
         self._closed = True
         handler = self._cached_handler
@@ -252,10 +259,47 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
         handler.flush()
 
+    def _flush_stream(self, path: os.PathLike | str) -> None:
+        handler = self._cached_handler
+        if handler is None or handler.shutting_down:
+            return
+
+        rel = Path(path)
+        if rel.is_absolute():
+            try:
+                rel = rel.resolve().relative_to(self.base_log_folder.resolve())
+            except ValueError:
+                return
+
+        direct = rel.as_posix().replace(":", "_")
+        dir_stream = self._stream_dirs.get(rel.parent) or self._stream_dirs.get(rel.parent.parent)
+
+        try:
+            queues = handler.queues
+            q = queues.get(direct)
+            if q is None and dir_stream is not None:
+                # Rotated and held watcher files share the live file's stream under its producer dir.
+                q = queues.get(dir_stream)
+            if q is not None:
+                q.put(handler.FLUSH)
+                with q.all_tasks_done:
+                    q.all_tasks_done.wait_for(lambda: q.unfinished_tasks == 0, timeout=handler.FLUSH_TIMEOUT)
+        except (AttributeError, TypeError):
+            if dir_stream is not None:
+                if not self._warned_flush_fallback:
+                    self._warned_flush_fallback = True
+                    self.log.warning(
+                        "watchtower handler does not expose expected per-stream queue attributes; "
+                        "falling back to full handler.flush()",
+                        exc_info=True,
+                    )
+                handler.flush()
+
     def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> None:
         """Upload the given log path to the remote storage."""
-        # No batch upload — logs stream in real-time. Flush pending events and clean up.
-        self.close()
+        # No batch upload — logs stream in real-time. Flush this path's stream and clean up.
+        self._closed = True
+        self._flush_stream(path)
         if self.delete_local_copy:
             base = self.base_log_folder.resolve()
             raw = Path(path)
@@ -294,7 +338,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         messages: list[str] = []
         state = getattr(ti, "state", None)
         job = getattr(ti, "triggerer_job", None) if state == TaskInstanceState.DEFERRED else None
-        job_id = job.id if job else None
+        job_id = job.id if job and job.is_alive() else None
         if relative_path.endswith("/"):
             # Read as a stream name, a directory would give a "No log stream found" notice as a log line.
             # One that can't be listed raises, as the S3 reader does.
@@ -445,7 +489,8 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         event_msg = event["message"]
         try:
             message = json.loads(event_msg)
-            message["timestamp"] = event_dt
+            if not message.get("timestamp"):
+                message["timestamp"] = event_dt
         except Exception:
             message = {"timestamp": event_dt, "event": event_msg}
 
