@@ -129,7 +129,9 @@ class TestPiiAnonymizerHostname:
         ],
     )
     def test_should_remove_hostname_from_path(self, _getuser, _expanduser, hostname, before, after):
-        with mock.patch("airflow.cli.commands.info_command.socket.gethostname", return_value=hostname):
+        with mock.patch(
+            "airflow.cli.commands.info_command.socket.gethostname", autospec=True, return_value=hostname
+        ):
             assert info_command.PiiAnonymizer().process_path(before) == after
 
     @pytest.mark.parametrize(
@@ -164,13 +166,17 @@ class TestPiiAnonymizerHostname:
         ],
     )
     def test_should_remove_hostname_from_url(self, _getuser, _expanduser, hostname, before, after):
-        with mock.patch("airflow.cli.commands.info_command.socket.gethostname", return_value=hostname):
+        with mock.patch(
+            "airflow.cli.commands.info_command.socket.gethostname", autospec=True, return_value=hostname
+        ):
             assert info_command.PiiAnonymizer().process_url(before) == after
 
     def test_longer_name_is_replaced_first(self, _getuser, _expanduser):
         # The username "ava" is part of the hostname "ava-mac": replacing the username first
         # would leave "${USER}-mac" behind.
-        with mock.patch("airflow.cli.commands.info_command.socket.gethostname", return_value="ava-mac"):
+        with mock.patch(
+            "airflow.cli.commands.info_command.socket.gethostname", autospec=True, return_value="ava-mac"
+        ):
             assert info_command.PiiAnonymizer().process_path("/srv/ava-mac") == "/srv/${HOSTNAME}"
 
 
@@ -284,7 +290,9 @@ class TestAirflowInfo:
         hostname = "kyhost-7f3a"
         uname = platform.uname()._replace(node=hostname)
         with (
-            mock.patch("airflow.cli.commands.info_command.socket.gethostname", return_value=hostname),
+            mock.patch(
+                "airflow.cli.commands.info_command.socket.gethostname", autospec=True, return_value=hostname
+            ),
             mock.patch("airflow.cli.commands.info_command.platform.uname", autospec=True, return_value=uname),
             stdout_capture as stdout,
         ):
