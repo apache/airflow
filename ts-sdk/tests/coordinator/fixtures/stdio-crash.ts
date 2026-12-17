@@ -25,7 +25,7 @@ import { runInThisContext } from "node:vm";
 import { Bundle, Dag } from "../../../src/index.js";
 
 const dag = new Dag("stdio_crash");
-dag.task("t", async () => undefined)();
+dag.task("t", async () => undefined);
 setTimeout(() => {
   process.stdout.write("o".repeat(1 << 20) + "\n");
   process.stderr.write(`stdout queued: ${process.stdout.writableLength > 0}\n`);

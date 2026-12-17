@@ -1083,6 +1083,20 @@ class TestLLMSQLQueryOperatorApproval:
         with pytest.raises(SQLSafetyError, match="not allowed"):
             op.execute_complete({}, generated_output="SELECT 1", event=event)
 
+    def test_execute_complete_returns_modified_sql_unchecked_without_validate_sql(self):
+        op = LLMSQLQueryOperator(
+            task_id="t", prompt="p", llm_conn_id="c", allow_modifications=True, validate_sql=False
+        )
+        event = {
+            "chosen_options": ["Approve"],
+            "responded_by_user": {"id": "u1", "name": "john"},
+            "params_input": {"output": "DELETE FROM users WHERE id = 1"},
+        }
+
+        result = op.execute_complete({}, generated_output="DELETE FROM users", event=event)
+
+        assert result == "DELETE FROM users WHERE id = 1"
+
     def test_execute_complete_no_modifications_ignores_edits(self):
         """When allow_modifications=False, params will be empty so params_input is empty too."""
         op = LLMSQLQueryOperator(task_id="t", prompt="p", llm_conn_id="c")
