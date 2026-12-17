@@ -70,7 +70,7 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
    accepted only where the argument is `XComSequence<T>`, and serializes as a reduce. No call marks
    the reduce, unlike a loop body's `all()` ([ADR-0003](0003-task-loop-authoring-interface.md),
    decision 6): a mapped task has no one-instance reading outside an `expand`, so the type alone
-   says which reading is meant. A branch target, in `then`, `else` or `case`, also takes a
+   says which reading is meant. A branch target, in `whenTrue`, `whenFalse` or `case`, also takes a
    `MappedTaskRef`, since a branch runs or skips a mapped task as a whole, as it does in Python.
 5. **`map`, `zip` and `concat` are methods of a reference whose value has elements**: a `TaskRef` to
    an array or a record, or a `MappedTaskRef`. A `concat` result offers `map` and `concat`, and a
@@ -220,7 +220,7 @@ dag.task("measure_both", measure).partial({ bucket: "raw" }).expand({ path: allF
 // A mapped task as a branch target, and as an ordering node.
 const hasFiles = async ({ files: paths }: { files: string[] }) => paths.length > 0;
 const gate = dag.if("has_files", hasFiles, { files });
-gate.then(sizes);
+gate.whenTrue(sizes);
 
 const cleaned = dag.task("cleanup", async () => {});
 sizes.before(cleaned);

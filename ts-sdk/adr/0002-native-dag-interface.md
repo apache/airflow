@@ -131,7 +131,7 @@ data is the inputs object itself — `dag.task(summarize, { north, south })` —
 does. This matches `Before`/`After` in the Go SDK's native Dag interface, spelled to TypeScript
 convention.
 
-### Conditional branching: `if` and `else`
+### Conditional branching: `if`, `whenTrue` and `whenFalse`
 
 `dag.if(handler)` is TypeScript's spelling of the construct
 [`airflow-core/adr/lang-sdk/0008`](../../airflow-core/adr/lang-sdk/0008-control-flow-constructs.md)
@@ -143,7 +143,7 @@ async function hasRows({ rows }: { rows: number }): Promise<boolean> {
 }
 
 const gate = dag.if("has_rows", hasRows, { rows: validated });
-gate.then(loadIfReady).else(loadFallback);
+gate.whenTrue(loadIfReady).whenFalse(loadFallback);
 ```
 
 **The condition is a handler, declared and wired in one call.** That ADR writes
@@ -158,12 +158,13 @@ the handler returns a `boolean`, and that the inputs match its argument.
 other end of an edge as the deciding task, so `notified.after(gate)` reads as Go's `.After(gate)`. It
 is also a valid branch of another condition.
 
-**A `then` chain is a thenable, and is guarded rather than avoided.** An object with a callable
-`then` is a *thenable*: were the condition `dag.if` returns to reach an `await`, the runtime would hand
-its `then` a resolve function where a task reference belongs. Two things contain that. `.then(...)`
-returns an object carrying only `.else`, so nothing past the first step is awaitable at all; and
-`.then` rejects a function argument by naming the cause, so an author who does await it reads "this
-builds a branch, drop the await" rather than a type error about references.
+**The branches are named `whenTrue` and `whenFalse`, so a condition is not a thenable.** They were
+first named `then` and `else`. An object with a callable `then` is a *thenable*: had the condition
+`dag.if` returns reached an `await`, the runtime would have handed its `then` a resolve function where
+a task reference belongs, which took a guard to report, and `dag.if(...).then(...)` read as promise
+code. Naming the branches after the outcome removes both: awaiting a condition hands it back, and a
+condition can be returned from an `async` function. A branch that is never named is still reported
+when the Dag is read, which `airflow-ts-pack` does before the bundle is deployed.
 
 **A branch is a real branch to Airflow.** The control edges serialize as ordinary order-only edges
 and carry no branch-candidate field, as that ADR's consequences require. The condition task is
@@ -171,7 +172,7 @@ serialized with `_can_skip_downstream`, and it writes the `skipmixin_key` XCom a
 clearing a skipped branch re-skips it the way a Python `@task.branch` does rather than running the
 side the condition rejected.
 
-A one-sided `if` is a branch with one candidate — it skips `then` and follows nothing — rather than a
+A one-sided `if` is a branch with one candidate — it skips `whenTrue` and follows nothing — rather than a
 `ShortCircuitOperator`, which would also skip the whole downstream closure and ignore trigger rules.
 A guarded task takes no argument for the control edge: a condition's boolean is a signal, not data.
 
@@ -191,8 +192,8 @@ async function pickPath({ rows }: { rows: number }): Promise<TaskRef> {
 dag.switch("pick_path", pickPath, { rows: extracted }).case(handleLong).case(handleShort);
 ```
 
-A case is a task, never a condition or a branch: the decider returns the case from an async handler,
-and a condition carries `then`, so returning one would be awaited as a thenable instead.
+A case is a task, never a condition or a branch: what the decider returns is the task it chose to
+run.
 
 An earlier draft selected a case by a string label the author writes, on the grounds that a handler's
 function name does not survive bundling. That concern does not apply: a `TaskRef` carries the task's
@@ -200,8 +201,7 @@ own id, which the SDK fixed when the task was declared and esbuild never touches
 reference keeps the compiler checking that a candidate exists, which a label cannot.
 
 The cases chain, as they do in Go. `case` reads the candidate list when the task runs rather than
-when it is declared, which is what lets the chain follow the `dag.switch` call; and unlike a
-condition's `then`, `case` is not a thenable trap, so nothing has to be guarded here.
+when it is declared, which is what lets the chain follow the `dag.switch` call.
 
 **No default case**, per decision 3, and **exactly one case is selected**, the limitation that ADR
 records for every Lang SDK. A branch with no case at all decides nothing, and is rejected when the

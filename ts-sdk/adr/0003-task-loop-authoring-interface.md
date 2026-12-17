@@ -52,7 +52,7 @@ This ADR records the TypeScript spelling of them.
    `all()` throws at once for a task that is not in that loop.
 7. **`LoopRef` carries `all`, `before` and `after`.** An order-only edge from a body ref to a task outside is
    rejected when the Dag is read. The reference that `all()` returns cannot be ordered: `before()`,
-   `after()`, `Label.of(...).on()`, `then()` and `case()` throw on it at the call. The loop's own
+   `after()`, `Label.of(...).on()`, `whenTrue()` and `case()` throw on it at the call. The loop's own
    reference orders the whole loop.
 
 ## Example

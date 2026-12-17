@@ -56,7 +56,7 @@ async function runHandler(dag: Dag, taskId: string, args: unknown = {}) {
 describe("dag.if", () => {
   it("serializes the condition as a task that decides skips", () => {
     const { dag, ifReady, fallback, gated } = gatedDag();
-    gated.then(ifReady).else(fallback);
+    gated.whenTrue(ifReady).whenFalse(fallback);
 
     const tasks = (serializeDag(dag, "", ".") as { tasks: { __var: Record<string, unknown> }[] })
       .tasks;
@@ -69,7 +69,7 @@ describe("dag.if", () => {
     const { dag, ifReady } = gatedDag();
     dag
       .if(async () => true, undefined, { taskId: "is_weekday", retries: 2, queue: "q" })
-      .then(ifReady);
+      .whenTrue(ifReady);
 
     const tasks = (serializeDag(dag, "", ".") as { tasks: { __var: Record<string, unknown> }[] })
       .tasks;
@@ -81,7 +81,7 @@ describe("dag.if", () => {
 
   it("draws an order-only edge to each branch, since no value flows", () => {
     const { dag, ifReady, fallback, gated } = gatedDag();
-    gated.then(ifReady).else(fallback);
+    gated.whenTrue(ifReady).whenFalse(fallback);
 
     expect(getDagOrderEdges(dag)).toEqual([
       { upstream: "has_rows", downstream: "load_if_ready" },
@@ -99,7 +99,7 @@ describe("dag.if", () => {
         { rows: extracted },
         { taskId: "has_rows" },
       )
-      .then(loaded);
+      .whenTrue(loaded);
 
     expect(getDagTaskInputs(dag).get("has_rows")).toEqual({ rows: extracted });
     expect((await runHandler(dag, "has_rows", { rows: 2 })).returned).toBe(true);
@@ -113,7 +113,7 @@ describe("dag.if", () => {
     async function hasRows({ rows }: { rows: number }): Promise<boolean> {
       return rows > 0;
     }
-    dag.if(hasRows, { rows: extracted }).then(loaded);
+    dag.if(hasRows, { rows: extracted }).whenTrue(loaded);
 
     expect(getDagTaskInputs(dag).get("hasRows")).toEqual({ rows: extracted });
   });
@@ -125,11 +125,11 @@ describe("dag.if", () => {
     const extracted = dag.task("extract", async () => 3);
     dag
       .if("has_rows", async ({ rows }: { rows: number }) => rows > 0, { rows: extracted })
-      .then(loaded);
+      .whenTrue(loaded);
     dag
       .taskGroup("checks")
       .if("is_ready", async () => true, undefined, { retries: 2 })
-      .then(published);
+      .whenTrue(published);
 
     expect(getDagTaskInputs(dag).get("has_rows")).toEqual({ rows: extracted });
     expect(getDagTaskRecords(dag).get("checks.is_ready")?.spec).toEqual({ retries: 2 });
@@ -152,16 +152,16 @@ describe("dag.if", () => {
       return true;
     }
     const gate = dag.if(hasRows);
-    gate.then(loaded);
+    gate.whenTrue(loaded);
 
     expect(gate.taskId).toBe("hasRows");
     expect(dag.taskIds).toEqual(["load", "hasRows"]);
   });
 
   describe("at run time", () => {
-    it("skips the else branch when the condition holds", async () => {
+    it("skips the whenFalse branch when the condition holds", async () => {
       const { dag, ifReady, fallback, gated } = gatedDag();
-      gated.then(ifReady).else(fallback);
+      gated.whenTrue(ifReady).whenFalse(fallback);
 
       const { skipDownstreamTasks, setXCom } = await runHandler(dag, "has_rows");
 
@@ -172,9 +172,9 @@ describe("dag.if", () => {
       });
     });
 
-    it("skips the then branch when it does not", async () => {
+    it("skips the whenTrue branch when it does not", async () => {
       const { dag, ifReady, fallback, gated } = gatedDag("d", false);
-      gated.then(ifReady).else(fallback);
+      gated.whenTrue(ifReady).whenFalse(fallback);
 
       const { skipDownstreamTasks } = await runHandler(dag, "has_rows");
 
@@ -183,7 +183,7 @@ describe("dag.if", () => {
 
     it("skips nothing, and records nothing, when a one-sided condition holds", async () => {
       const { dag, ifReady, gated } = gatedDag();
-      gated.then(ifReady);
+      gated.whenTrue(ifReady);
 
       const { skipDownstreamTasks, setXCom } = await runHandler(dag, "has_rows");
 
@@ -193,7 +193,7 @@ describe("dag.if", () => {
 
     it("skips only its own branch when a one-sided condition fails", async () => {
       const { dag, ifReady, gated } = gatedDag("d", false);
-      gated.then(ifReady);
+      gated.whenTrue(ifReady);
 
       const { skipDownstreamTasks } = await runHandler(dag, "has_rows");
 
@@ -207,7 +207,7 @@ describe("dag.if", () => {
       ["a bigint", 1n],
     ])("fails the task when the condition returns %s", async (_label, value) => {
       const { dag, ifReady, gated } = gatedDag("d", value);
-      gated.then(ifReady);
+      gated.whenTrue(ifReady);
 
       await expect(runHandler(dag, "has_rows")).rejects.toThrow(
         /Condition "has_rows" of Dag "d" returned .* rather than a boolean/,
@@ -218,7 +218,7 @@ describe("dag.if", () => {
   it("carries edges of its own, like any task", () => {
     const { dag, ifReady, gated } = gatedDag();
     const extracted = dag.task("extract", async () => undefined);
-    gated.then(ifReady);
+    gated.whenTrue(ifReady);
 
     gated.after(extracted);
 
@@ -231,7 +231,7 @@ describe("dag.if", () => {
   it("stands at the other end of an edge, as Go's .After(gate) does", () => {
     const { dag, ifReady, gated } = gatedDag();
     const notified = dag.task("notify", async () => undefined);
-    gated.then(ifReady);
+    gated.whenTrue(ifReady);
 
     notified.after(gated);
 
@@ -243,7 +243,7 @@ describe("dag.if", () => {
     const ifReady = dag.task("load_if_ready", async () => undefined);
     const fallback = dag.task("load_fallback", async () => undefined);
     const gate = dag.taskGroup("checks").if(async () => true, undefined, { taskId: "has_rows" });
-    gate.then(ifReady).else(fallback);
+    gate.whenTrue(ifReady).whenFalse(fallback);
 
     expect(gate.taskId).toBe("checks.has_rows");
     expect(getDagTaskGroups(dag).get("checks")?.taskIds).toEqual(["checks.has_rows"]);
@@ -251,22 +251,18 @@ describe("dag.if", () => {
     expect(skipDownstreamTasks).toHaveBeenCalledWith(["load_fallback"]);
   });
 
-  it("names the group method when a group's condition is awaited", async () => {
-    const gate = new Dag("d")
-      .taskGroup("checks")
-      .if(async () => true, undefined, { taskId: "has_rows" });
+  it("is not thenable, so awaiting it hands back the condition", async () => {
+    const gate = new Dag("d").if("has_rows", async () => true);
 
-    await expect(Promise.resolve(gate)).rejects.toThrow(
-      /taskGroup\("checks"\)\.if\(\.\.\.\) of Dag "d" was awaited/,
-    );
+    await expect(Promise.resolve(gate)).resolves.toBe(gate);
   });
 
   it("takes another condition as a branch", () => {
     const { dag, ifReady, gated } = gatedDag();
     const inner = dag.if(async () => true, undefined, { taskId: "is_weekday" });
-    inner.then(ifReady);
+    inner.whenTrue(ifReady);
 
-    gated.then(inner);
+    gated.whenTrue(inner);
 
     expect(getDagOrderEdges(dag)).toContainEqual({
       upstream: "has_rows",
@@ -276,7 +272,7 @@ describe("dag.if", () => {
 
   it("labels a branch edge redrawn from the condition", () => {
     const { dag, ifReady, gated } = gatedDag();
-    gated.then(ifReady);
+    gated.whenTrue(ifReady);
 
     gated.before(Label.of("rows found").on(ifReady));
 
@@ -292,8 +288,8 @@ describe("dag.if", () => {
       const { ifReady, gated } = gatedDag();
 
       // @ts-expect-error exercising the runtime guard against an untyped caller.
-      expect(() => gated.then(Label.of("rows found").on(ifReady))).toThrowError(
-        'The "then" branch of "has_rows" of Dag "d" was given Label.of(...).on(...); label a ' +
+      expect(() => gated.whenTrue(Label.of("rows found").on(ifReady))).toThrowError(
+        'The "whenTrue" branch of "has_rows" of Dag "d" was given Label.of(...).on(...); label a ' +
           'branch edge by redrawing it from "has_rows" with before(Label.of("text").on(task))',
       );
     });
@@ -303,8 +299,8 @@ describe("dag.if", () => {
       const group = dag.taskGroup("staging");
 
       // @ts-expect-error exercising the runtime guard against an untyped caller.
-      expect(() => gated.then(group)).toThrowError(
-        /The "then" branch of Dag "d" condition "has_rows" has to be a task, not a task group/,
+      expect(() => gated.whenTrue(group)).toThrowError(
+        /The "whenTrue" branch of Dag "d" condition "has_rows" has to be a task, not a task group/,
       );
     });
 
@@ -312,8 +308,8 @@ describe("dag.if", () => {
       const { gated } = gatedDag("here");
       const { ifReady: foreign } = gatedDag("there");
 
-      expect(() => gated.then(foreign)).toThrowError(
-        /the "then" branch of "has_rows" cannot reach Dag "there" node "load_if_ready"/,
+      expect(() => gated.whenTrue(foreign)).toThrowError(
+        /the "whenTrue" branch of "has_rows" cannot reach Dag "there" node "load_if_ready"/,
       );
     });
 
@@ -324,35 +320,35 @@ describe("dag.if", () => {
     ])("%s where a branch belongs", (_label, value) => {
       const { gated } = gatedDag();
 
-      expect(() => gated.then(value as TaskRef)).toThrowError(
-        /the "then" branch of "has_rows" on Dag "d" takes tasks and task groups/,
+      expect(() => gated.whenTrue(value as TaskRef)).toThrowError(
+        /the "whenTrue" branch of "has_rows" on Dag "d" takes tasks and task groups/,
       );
     });
 
     it("both branches naming the same task, which decides nothing", () => {
       const { ifReady, gated } = gatedDag();
 
-      expect(() => gated.then(ifReady).else(ifReady)).toThrowError(
+      expect(() => gated.whenTrue(ifReady).whenFalse(ifReady)).toThrowError(
         /Both branches of Dag "d" condition "has_rows" are "load_if_ready", so the condition decides nothing/,
       );
     });
 
-    it("a second else branch", () => {
+    it("a second whenFalse branch", () => {
       const { ifReady, fallback, gated } = gatedDag();
-      const chain = gated.then(ifReady);
-      chain.else(fallback);
+      const chain = gated.whenTrue(ifReady);
+      chain.whenFalse(fallback);
 
-      expect(() => chain.else(fallback)).toThrowError(
-        /Condition "has_rows" of Dag "d" already has an? "else" branch/,
+      expect(() => chain.whenFalse(fallback)).toThrowError(
+        /Condition "has_rows" of Dag "d" already has a "whenFalse" branch/,
       );
     });
 
-    it("a second then branch", () => {
+    it("a second whenTrue branch", () => {
       const { ifReady, fallback, gated } = gatedDag();
-      gated.then(ifReady);
+      gated.whenTrue(ifReady);
 
-      expect(() => gated.then(fallback)).toThrowError(
-        /Condition "has_rows" of Dag "d" already has a "then" branch/,
+      expect(() => gated.whenTrue(fallback)).toThrowError(
+        /Condition "has_rows" of Dag "d" already has a "whenTrue" branch/,
       );
     });
 
@@ -361,14 +357,6 @@ describe("dag.if", () => {
 
       expect(() => finalizeDag(dag)).toThrowError(
         /Condition "has_rows" of Dag "d" names no branch, so it decides nothing/,
-      );
-    });
-
-    it("being awaited, which would resolve the chain rather than build it", async () => {
-      const { gated } = gatedDag();
-
-      await expect(Promise.resolve(gated)).rejects.toThrow(
-        /dag.if\(\.\.\.\) of Dag "d" was awaited/,
       );
     });
   });

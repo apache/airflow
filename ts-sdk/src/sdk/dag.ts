@@ -371,7 +371,7 @@ export interface LoopRef extends Node {
    * order the whole loop through the {@link LoopRef} instead.
    *
    * @throws when `task` is not a task of this loop, or when the returned reference is used with
-   * `before()`, `after()`, `Label.of(...).on()`, `then()` or `case()`.
+   * `before()`, `after()`, `Label.of(...).on()`, `whenTrue()` or `case()`.
    */
   all<TReturn>(task: TaskRef<TReturn>): TaskRef<XComSequence<TReturn>>;
   before(...downstream: readonly Node[]): LoopRef;
@@ -667,23 +667,23 @@ export type TaskInputs<TArgs> = {
 export type TaskOptions = TaskSpec;
 
 /**
- * A placed condition: name the task each outcome runs. `else` is optional.
+ * A placed condition: name the task each outcome runs. `whenFalse` is optional.
  *
  * ```ts
- * dag.if("has_rows", hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
+ * dag.if("has_rows", hasRows, { rows: validated }).whenTrue(loadIfReady).whenFalse(loadFallback);
  * ```
  */
 export interface Condition extends Node {
   /** Airflow task ID of the deciding task. */
   readonly taskId: string;
-  then(taskRef: TaskRef | Condition | Branch): ConditionElse;
+  whenTrue(taskRef: TaskRef | Condition | Branch): ConditionElse;
   before(...downstream: readonly Node[]): Condition;
   after(...upstream: readonly Node[]): Condition;
 }
 
-/** What `.then(...)` returns: the other side, which a one-sided condition omits. */
+/** What `.whenTrue(...)` returns: the other side, which a one-sided condition omits. */
 export interface ConditionElse {
-  else(taskRef: TaskRef | Condition | Branch): void;
+  whenFalse(taskRef: TaskRef | Condition | Branch): void;
 }
 
 /**
@@ -950,8 +950,8 @@ export class Dag {
    * Declare a task whose boolean picks a branch; the side not taken is skipped.
    *
    * ```ts
-   * dag.if("has_rows", hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
-   * dag.if(hasRows, { rows: validated }, { retries: 2 }).then(loadIfReady); // id "hasRows"
+   * dag.if("has_rows", hasRows, { rows: validated }).whenTrue(loadIfReady).whenFalse(loadFallback);
+   * dag.if(hasRows, { rows: validated }, { retries: 2 }).whenTrue(loadIfReady); // id "hasRows"
    * ```
    *
    * As with {@link Dag.task}, the id comes first, or from the handler's function name when it is
@@ -994,16 +994,8 @@ export class Dag {
       return { skip: skipped ? [skipped.taskId] : [], result: held };
     });
 
-    const named = new Set<"then" | "else">();
-    const name = (side: "then" | "else", target: TaskRef | Condition | Branch): void => {
-      // `await` calls `then(resolve, reject)`, so a function here means the condition was awaited.
-      // A task reference is a function too, so that calling it can explain itself.
-      if (typeof target === "function" && !isTaskRef(target)) {
-        throw new Error(
-          `${method}(...) of Dag "${this.dagId}" was awaited. It builds a branch rather than ` +
-            "doing work, so there is nothing to wait for; drop the await",
-        );
-      }
+    const named = new Set<"whenTrue" | "whenFalse">();
+    const name = (side: "whenTrue" | "whenFalse", target: TaskRef | Condition | Branch): void => {
       if (named.has(side)) {
         throw new Error(
           `Condition "${taskId}" of Dag "${this.dagId}" already has a "${side}" branch; ` +
@@ -1011,7 +1003,7 @@ export class Dag {
         );
       }
       this.#rejectLabel(target, `The "${side}" branch of "${taskId}"`, taskId);
-      rejectAllIterations(target, "then() or else()");
+      rejectAllIterations(target, "whenTrue() or whenFalse()");
       const taskRef = resolveNode(target) as TaskRef;
       this.#validateOwnNode(taskRef, `the "${side}" branch of "${taskId}"`);
       if (!isTaskRef(taskRef)) {
@@ -1020,26 +1012,25 @@ export class Dag {
             "not a task group",
         );
       }
-      if (side === "else" && taskRef === branches.whenTrue) {
+      if (side === "whenFalse" && taskRef === branches.whenTrue) {
         throw new Error(
           `Both branches of Dag "${this.dagId}" condition "${taskId}" are ` +
-            `"${taskRef.taskId}", so the condition decides nothing; drop the else branch`,
+            `"${taskRef.taskId}", so the condition decides nothing; drop the whenFalse branch`,
         );
       }
       named.add(side);
-      if (side === "then") branches.whenTrue = taskRef;
-      else branches.whenFalse = taskRef;
+      branches[side] = taskRef;
       condition.before(taskRef);
     };
 
     const elseStep: ConditionElse = {
-      else: (taskRef) => name("else", taskRef),
+      whenFalse: (taskRef) => name("whenFalse", taskRef),
     };
     const placed: Condition = {
       dagId: this.dagId,
       taskId,
-      then: (taskRef) => {
-        name("then", taskRef);
+      whenTrue: (taskRef) => {
+        name("whenTrue", taskRef);
         return elseStep;
       },
       ...this.#forwardEdges(condition, () => placed),
@@ -2007,7 +1998,7 @@ export class Dag {
       if (branches.whenTrue === undefined) {
         throw new Error(
           `Condition "${taskId}" of Dag "${this.dagId}" names no branch, so it decides nothing; ` +
-            "give it one with .then(task)",
+            "give it one with .whenTrue(task)",
         );
       }
     }

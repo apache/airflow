@@ -121,7 +121,7 @@ Each tab below declares the same Dag, ``orders_daily``:
 
             // if / else: the side not taken is skipped.
             const hasOrders = async ({ total }: { total: number }) => total > 0;
-            dag.if("has_orders", hasOrders, { total }).then(loaded).else(alerted);
+            dag.if("has_orders", hasOrders, { total }).whenTrue(loaded).whenFalse(alerted);
 
             // switch / case: the decider returns the task to run.
             const full = dag.task("report_full", async () => console.log("Full report"));
