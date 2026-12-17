@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, sentinel
 
 import pytest
 from fastapi import Request
@@ -567,7 +567,7 @@ class TestActionLoggingDagScope:
             event="patch_dag",
             path_params={"dag_id": "target_dag"},
             body={"dag_id": "victim_dag"},
-            route_body_field=MagicMock(),
+            route_body_field=sentinel.body_field,
         )
         assert logged.dag_id == "target_dag"
 
