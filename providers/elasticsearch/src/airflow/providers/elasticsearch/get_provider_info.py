@@ -193,7 +193,7 @@ def get_provider_info():
                         "default": None,
                     },
                     "basic_auth": {
-                        "description": "Username and password used by the Elasticsearch client for HTTP basic authentication.\n",
+                        "description": "Credentials used by the Elasticsearch client for HTTP basic authentication: the\nbase64-encoded ``user:password``. The client sends the value as written in the\n``Authorization: Basic`` header, so a plain ``user:password`` fails to authenticate.\n",
                         "version_added": "6.10.1",
                         "type": "string",
                         "sensitive": True,
@@ -209,7 +209,7 @@ def get_provider_info():
                         "default": None,
                     },
                     "http_auth": {
-                        "description": "Deprecated alias of ``basic_auth`` in the Elasticsearch client.\n",
+                        "description": "Deprecated alias of ``basic_auth`` in the Elasticsearch client. Like ``basic_auth``, it\ntakes the base64-encoded ``user:password``.\n",
                         "version_added": "6.10.1",
                         "type": "string",
                         "sensitive": True,
