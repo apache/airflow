@@ -48,6 +48,7 @@ type packOptions struct {
 	airflowMetadata string   // path to a pre-captured --airflow-metadata manifest (JSON or YAML)
 	goos            string   // target GOOS for the deployable build (falls back to env GOOS, then host)
 	goarch          string   // target GOARCH for the deployable build (falls back to env GOARCH, then host)
+	strict          bool     // fail instead of warning when the bundle registers no Dags or task handlers
 	buildArgs       []string // forwarded verbatim to `go build` (already includes the leading "--")
 }
 
@@ -164,7 +165,17 @@ func runPack(stdout, stderr io.Writer, opts *packOptions) error {
 	if err != nil {
 		return err
 	}
+	// meta.Dags is keyed by the Dags of the registered task handlers and meta.DagSourceFiles by
+	// the Dags declared with airflow.Dag, so both being empty means nothing was registered.
 	if len(meta.Dags) == 0 && len(meta.DagSourceFiles) == 0 {
+		if opts.strict {
+			return errors.New(
+				"no Dags or task handlers were registered at pack time, and --strict " +
+					"requires at least one: check that the package path and build tags " +
+					"include the file that registers them, or drop --strict if the " +
+					"bundle generates its Dags at run time",
+			)
+		}
 		fmt.Fprintln(stderr, "warning: no Dags or task handlers were registered at pack time; "+
 			"this is expected only if the bundle generates its Dags at run time, "+
 			"and those Dags show the entrypoint source in the Code view")
