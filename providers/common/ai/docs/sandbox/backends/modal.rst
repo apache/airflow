@@ -305,7 +305,12 @@ gone, which fails the task (:ref:`sandbox-timeouts`).
 Every sandbox is created under the Modal app ``airflow-sandbox`` (``app_name``) and
 carries ``airflow_`` tags. To find sandboxes a Dag left behind, add ``tags`` such as
 ``{"dag_id": "my_dag"}`` and query them with ``modal.Sandbox.list(tags=...)``; the
-backend's own keys overwrite one of the same name.
+backend's own keys overwrite one of the same name. ``tags`` on a backend built at the
+top of a Dag file are fixed at parse time, so they can name the Dag but not the run.
+A sandbox created with ``owner=dag_run_owner(context)`` already carries
+``airflow_owner`` with the value ``<dag_id>/<run_id>``; for any other run-time tag, build
+the backend inside the task. Modal accepts 10 tags per sandbox and the backend sets up
+to six of them.
 
 Isolation and placement
 -----------------------
