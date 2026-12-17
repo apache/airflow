@@ -60,10 +60,13 @@ class HuggingFaceBucketOperator(BaseOperator):
         bucket_uri = self.source if source_is_bucket else self.destination
         if len(urlsplit(bucket_uri).path.strip("/").split("/")) < 2:
             raise ValueError("Bucket URIs must include a namespace and bucket name")
+        bucket_uri = bucket_uri.rstrip("/")
+        source = self.source.rstrip("/") if source_is_bucket else self.source
+        destination = self.destination.rstrip("/") if destination_is_bucket else self.destination
 
         plan = HuggingFaceHook(self.huggingface_conn_id).sync_bucket(
-            self.source,
-            self.destination,
+            source,
+            destination,
             include=self.include,
             exclude=self.exclude,
             delete=self.delete,
