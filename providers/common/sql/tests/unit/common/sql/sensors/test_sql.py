@@ -35,7 +35,7 @@ from airflow.providers.common.compat.sdk import (
 )
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.common.sql.sensors.sql import SqlSensor, SqlSensorTriggerError
-from airflow.providers.common.sql.triggers.sql import SqlSensorTrigger
+from airflow.providers.common.sql.triggers.sql import DEFAULT_MAX_RESULT_BYTES, SqlSensorTrigger
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_2_PLUS
 
@@ -384,6 +384,13 @@ class TestSqlSensorDeferrable:
         assert deferred.value.trigger.serialize()[1] == {
             "sql": "SELECT count(*) FROM orders WHERE ds = %(ds)s",
             "conn_id": "postgres_default",
+            "autocommit": False,
+            "fetch_results": False,
+            "split_statements": False,
+            "return_last": True,
+            "read_only": False,
+            "database": None,
+            "max_result_bytes": DEFAULT_MAX_RESULT_BYTES,
             "hook_params": {"log_sql": False},
             "parameters": {"ds": "2026-01-01"},
             "poke_interval": 0,

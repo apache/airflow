@@ -73,7 +73,7 @@ class TestSQLExecuteQueryTrigger:
 
     def _make_mock_hook(self, supports_async_execution: bool = True):
         mock_hook = mock.MagicMock(spec=DbApiHook)
-        mock_hook.arun = mock.AsyncMock()
+        mock_hook.arun = mock.AsyncMock(spec=DbApiHook.arun)
         mock_hook.supports_async_execution = supports_async_execution
         return mock_hook
 
@@ -110,7 +110,7 @@ class TestSQLExecuteQueryTrigger:
         mock_hook.arun.return_value = rows
         mock_hook.descriptions = descriptions
         trigger = self._make_trigger(fetch_results=True)
-        with mock.patch.object(trigger, "aget_hook", new=mock.AsyncMock(return_value=mock_hook)):
+        with mock.patch.object(trigger, "aget_hook", autospec=True, return_value=mock_hook):
             events = run_trigger(trigger)
 
         # The built-in fetch handler is used; no user handler runs in the triggerer.
@@ -138,7 +138,7 @@ class TestSQLExecuteQueryTrigger:
         mock_hook.arun.return_value = [(value,)]
         mock_hook.descriptions = [(("col", 23, None, None, None, None, None),)]
         trigger = self._make_trigger(fetch_results=True)
-        with mock.patch.object(trigger, "aget_hook", new=mock.AsyncMock(return_value=mock_hook)):
+        with mock.patch.object(trigger, "aget_hook", autospec=True, return_value=mock_hook):
             events = run_trigger(trigger)
 
         round_tripped = deserialize(serialize({"event": events[0].payload}))
@@ -158,7 +158,7 @@ class TestSQLExecuteQueryTrigger:
         mock_hook = self._make_mock_hook()
         mock_hook.arun.return_value = rows
         trigger = self._make_trigger(fetch_results=True)
-        with mock.patch.object(trigger, "aget_hook", new=mock.AsyncMock(return_value=mock_hook)):
+        with mock.patch.object(trigger, "aget_hook", autospec=True, return_value=mock_hook):
             events = run_trigger(trigger)
 
         assert len(events) == 1
@@ -178,13 +178,14 @@ class TestSQLExecuteQueryTrigger:
         mock_hook.arun.return_value = [("a" * 50,)]  # 56 bytes as JSON
         mock_hook.descriptions = [(("col", 23, None, None, None, None, None),)]
         trigger = self._make_trigger(fetch_results=True, max_result_bytes=max_result_bytes)
-        with mock.patch.object(trigger, "aget_hook", new=mock.AsyncMock(return_value=mock_hook)):
+        with mock.patch.object(trigger, "aget_hook", autospec=True, return_value=mock_hook):
             events = run_trigger(trigger)
 
         assert len(events) == 1
         assert events[0].payload["status"] == expected_status
         if expected_status == "failure":
-            assert "deferrable=False" in events[0].payload["message"]
+            assert "max_result_bytes" in events[0].payload["message"]
+            assert "triggerer log" in events[0].payload["message"]
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Requires Airflow 3.2+")
     def test_serde_does_not_support_bytes(self):
@@ -198,7 +199,7 @@ class TestSQLExecuteQueryTrigger:
     def test_run_without_fetch_results_returns_no_results(self):
         mock_hook = self._make_mock_hook()
         trigger = self._make_trigger(fetch_results=False)
-        with mock.patch.object(trigger, "aget_hook", new=mock.AsyncMock(return_value=mock_hook)):
+        with mock.patch.object(trigger, "aget_hook", autospec=True, return_value=mock_hook):
             events = run_trigger(trigger)
 
         assert mock_hook.arun.await_args.kwargs["handler"] is None
@@ -220,7 +221,7 @@ class TestSQLExecuteQueryTrigger:
         mock_hook = self._make_mock_hook()
         mock_hook.arun.side_effect = Exception("DB error")
         trigger = self._make_trigger(fetch_results=True)
-        with mock.patch.object(trigger, "aget_hook", new=mock.AsyncMock(return_value=mock_hook)):
+        with mock.patch.object(trigger, "aget_hook", autospec=True, return_value=mock_hook):
             events = run_trigger(trigger)
 
         assert len(events) == 1
@@ -234,7 +235,7 @@ class TestSQLExecuteQueryTrigger:
         mock_hook.run.return_value = rows
         mock_hook.descriptions = descriptions
         trigger = self._make_trigger(fetch_results=True)
-        with mock.patch.object(trigger, "aget_hook", new=mock.AsyncMock(return_value=mock_hook)):
+        with mock.patch.object(trigger, "aget_hook", autospec=True, return_value=mock_hook):
             events = run_trigger(trigger)
 
         mock_hook.arun.assert_not_called()
@@ -249,7 +250,7 @@ class TestSQLExecuteQueryTrigger:
     @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
     def test_get_hook_raises_when_hook_is_not_dbapihook(self, mock_get_connection):
         mock_connection = mock.MagicMock(spec=Connection)
-        mock_connection.get_hook.return_value = mock.MagicMock()  # not a DbApiHook
+        mock_connection.get_hook.return_value = object()  # not a DbApiHook
         mock_get_connection.return_value = mock_connection
         trigger = self._make_trigger()
         events = run_trigger(trigger)
@@ -262,7 +263,8 @@ class TestSQLExecuteQueryTrigger:
         trigger = self._make_trigger(read_only=True)
         with mock.patch(
             "airflow.providers.common.sql.triggers.sql.get_async_hook",
-            new=mock.AsyncMock(return_value=mock_hook),
+            autospec=True,
+            return_value=mock_hook,
         ):
             events = run_trigger(trigger)
 
@@ -275,7 +277,8 @@ class TestSQLExecuteQueryTrigger:
         trigger = self._make_trigger(hook_params={"foo": "bar"})
         with mock.patch(
             "airflow.providers.common.sql.triggers.sql.get_async_hook",
-            new=mock.AsyncMock(return_value=mock_hook),
+            autospec=True,
+            return_value=mock_hook,
         ) as mock_get_async_hook:
             run_trigger(trigger)
 
@@ -295,7 +298,8 @@ class TestSQLExecuteQueryTrigger:
         trigger = self._make_trigger(database="reporting")
         with mock.patch(
             "airflow.providers.common.sql.triggers.sql.get_async_hook",
-            new=mock.AsyncMock(return_value=mock_hook),
+            autospec=True,
+            return_value=mock_hook,
         ):
             hook = await trigger.aget_hook()
 
@@ -305,7 +309,7 @@ class TestSQLExecuteQueryTrigger:
         mock_hook = self._make_mock_hook()
         mock_hook.arun.return_value = [(1,)]
         trigger = self._make_trigger(sql="SELECT %(id)s", parameters={"id": 1})
-        with mock.patch.object(trigger, "aget_hook", new=mock.AsyncMock(return_value=mock_hook)):
+        with mock.patch.object(trigger, "aget_hook", autospec=True, return_value=mock_hook):
             run_trigger(trigger)
 
         assert mock_hook.arun.await_args.kwargs["parameters"] == {"id": 1}

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook, BaseOperator, conf
 from airflow.providers.common.sql.hooks.sql import DbApiHook
-from airflow.providers.common.sql.triggers.sql import SQLExecuteQueryTrigger
+from airflow.providers.common.sql.triggers.sql import DEFAULT_MAX_RESULT_BYTES, SQLExecuteQueryTrigger
 
 if TYPE_CHECKING:
     import jinja2
@@ -57,6 +57,10 @@ class GenericTransfer(BaseOperator):
     :param paginated_sql_statement_clause: SQL statement clause to be used for pagination (optional).
     :param deferrable: Run operator in deferrable mode (only effective in paginated mode, i.e.
         when `page_size` is set and `sql` is a string).
+    :param max_result_bytes: (optional) Only effective in deferrable mode. Maximum size, in bytes of JSON,
+        of each fetched page passed from the triggerer to the worker through the metadata database. A
+        larger page fails the task; lower ``page_size`` or use ``deferrable=False`` for those transfers.
+        Set to ``None`` to remove the limit. (default: 1 MiB).
     """
 
     template_fields: Sequence[str] = (
@@ -93,6 +97,7 @@ class GenericTransfer(BaseOperator):
         page_size: int | None = None,
         paginated_sql_statement_clause: str | None = None,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
+        max_result_bytes: int | None = DEFAULT_MAX_RESULT_BYTES,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -108,6 +113,7 @@ class GenericTransfer(BaseOperator):
         self.page_size = page_size
         self.paginated_sql_statement_clause = paginated_sql_statement_clause or "{} LIMIT {} OFFSET {}"
         self.deferrable = deferrable
+        self.max_result_bytes = max_result_bytes
 
     @classmethod
     def get_hook(cls, conn_id: str, hook_params: dict | None = None) -> DbApiHook:
@@ -173,6 +179,7 @@ class GenericTransfer(BaseOperator):
                         split_statements=False,
                         return_last=True,
                         fetch_results=True,
+                        max_result_bytes=self.max_result_bytes,
                     ),
                     method_name=self.execute_complete.__name__,
                 )
@@ -242,6 +249,7 @@ class GenericTransfer(BaseOperator):
                         split_statements=False,
                         return_last=True,
                         fetch_results=True,
+                        max_result_bytes=self.max_result_bytes,
                     ),
                     method_name=self.execute_complete.__name__,
                 )

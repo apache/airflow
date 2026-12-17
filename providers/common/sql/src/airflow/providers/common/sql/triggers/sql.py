@@ -139,16 +139,27 @@ class SQLExecuteQueryTrigger(BaseTrigger):
         return safe
 
     def check_result_size(self, results: Any) -> None:
-        """Raise ``ValueError`` if ``results`` exceed ``max_result_bytes`` once serialized to JSON."""
+        """
+        Raise ``ValueError`` if ``results`` exceed ``max_result_bytes`` once serialized to JSON.
+
+        The size is measured on plain JSON; Airflow serialization adds metadata for some types
+        (such as datetimes), so the stored event can be somewhat larger than the size checked here.
+        """
         if self.max_result_bytes is None:
             return
         size = len(json.dumps(results, default=str).encode())
         if size > self.max_result_bytes:
+            self.log.error(
+                "The query returned %d bytes of results, which exceeds max_result_bytes=%d. Results are"
+                " passed from the triggerer to the worker through the metadata database. Reduce the size"
+                " of the result, raise max_result_bytes, or set deferrable=False to run the query on the"
+                " worker.",
+                size,
+                self.max_result_bytes,
+            )
             raise ValueError(
-                f"The query returned {size} bytes of results, which exceeds the limit of"
-                f" {self.max_result_bytes} bytes for results passed from the triggerer to the worker"
-                " through the metadata database. Reduce the size of the result, or set"
-                " deferrable=False to run the query on the worker."
+                f"Query results ({size} bytes) exceed max_result_bytes ({self.max_result_bytes}). "
+                "See the triggerer log for details."
             )
 
     @classmethod
