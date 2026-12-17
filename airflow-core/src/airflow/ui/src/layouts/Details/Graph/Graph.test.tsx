@@ -278,10 +278,7 @@ const flowEdge = (source: string, target: string) => ({
   type: "custom",
 });
 
-const renderGraph = (
-  status: ReturnType<typeof useAssetConditionStatus>,
-  dagRun?: typeof mockDagRun,
-) => {
+const renderGraph = (status: ReturnType<typeof useAssetConditionStatus>, dagRun?: typeof mockDagRun) => {
   mockParams = dagRun === undefined ? { dagId: "test_dag" } : { dagId: "test_dag", runId: dagRun.run_id };
   vi.mocked(useDagRunServiceGetDagRun).mockReturnValue({
     data: dagRun,
