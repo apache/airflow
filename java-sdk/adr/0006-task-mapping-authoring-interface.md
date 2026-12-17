@@ -58,7 +58,7 @@ Three facts about the Java SDK shape it.
   shipped code.
 
 Every name below is Airflow core's name for the same thing, in Java's casing, which ADR-0016's
-*Authoring interface* asks of every SDK as amended in [#79136](https://github.com/apache/airflow/pull/79136): `expand` for an argument that
+*Authoring interface* asks of every SDK: `expand` for an argument that
 varies, `map`, `zip`, `concat` and `fillValue` for the transforms, `expandKwargs` for what this ADR
 leaves out, `AirflowSkipException`, `renderedMapIndex` and `expandedTiCount`. A mapped
 task is what core calls a mapped task. Only what Java's types force differs from Python: an argument
@@ -66,7 +66,7 @@ is marked in place because Java binds by position, and maps take `expandEntries`
 erasure (decision 4).
 
 A mapped task runs many times where its call reads as one, so the task says so outside its
-arguments, which ADR-0016 asks as amended in [#79136](https://github.com/apache/airflow/pull/79136): `@Airflow.MappedTask` on the task method says
+arguments, which ADR-0016 asks: `@Airflow.MappedTask` on the task method says
 the task is mapped, as `@Airflow.If` says a task decides, and `expand(...)` on an argument says that
 it varies, as passing it to Python's `.expand(...)` does.
 
@@ -92,8 +92,8 @@ it varies, as passing it to Python's `.expand(...)` does.
    resolution. A call to a mapped task with no `expand` in it fails when the Dag is read. The
    processor rejects `@Airflow.MappedTask` on a method with no data parameter, which has nothing to
    expand, and on one that returns a `TriggerDagRun`. A decider cannot be mapped, since `@Airflow.If`,
-   `@Airflow.Switch` and an `@Airflow.Until` gate are task annotations too; ADR-0017 (decision 3)
-   refuses a mapped gate. A task in a loop body or a task group is mapped the same way, and its
+   `@Airflow.Switch` and an `@Airflow.Until` gate are task annotations too; [core ADR-0017](../../airflow-core/adr/lang-sdk/0017-task-loops-across-lang-sdks.md)
+   (decision 3) refuses a mapped gate. A task in a loop body or a task group is mapped the same way, and its
    method on the loop accessor's or the group's view is generated the same way (decision 13).
 3. **A `MappedTaskRef<E>` is an `Arg<XComSequence<E>>`, not a `TaskRef<E>`.** Passed plainly to a
    wiring call, it type-checks only where the parameter is `XComSequence<E>` or one of its supertypes,
@@ -148,7 +148,7 @@ it varies, as passing it to Python's `.expand(...)` does.
    `a.zip(b.concat(c))` both compile. This SDK leaves out Python's `a.concat(b).zip(c)` and
    `a.zip(b).concat(c)` for now, as the TypeScript SDK does.
 
-   ADR-0016 puts these methods on a reference, or, as amended in [#79136](https://github.com/apache/airflow/pull/79136), on the expanded argument
+   ADR-0016 puts these methods on a reference, or on the expanded argument
    in an SDK whose types cannot name a reference's element type. Java is such an SDK: it has no way to
    name the element type of a `TaskRef<T>` whose `T` is a `List`, and `expand` has already named it, so
    they sit on the source that `expand` returns. They still chain in declaration order.
@@ -231,7 +231,7 @@ it varies, as passing it to Python's `.expand(...)` does.
     outside the loop, a reduce reads every instance of every iteration, ordered by iteration, then by
     map index (ADR-0016, *Reduce*). Both readings take an `XComSequence<E>` parameter, so unlike
     ADR-0003's `LoopTaskRef<T>` a mapped body task needs no type of its own. An `expand` over a body
-    task from outside its loop fails when the Dag is read, which is ADR-0017 decision 3 checked early.
+    task from outside its loop fails when the Dag is read, which is [core ADR-0017](../../airflow-core/adr/lang-sdk/0017-task-loops-across-lang-sdks.md) decision 3 checked early.
 14. **`triggerRule = "always"` is rejected on a task that expands over another task's output**, when
     the Dag is read, as Python rejects it: `always` runs the task even when that upstream failed and
     left nothing to expand over.
@@ -701,7 +701,7 @@ What the serializer writes for a mapped task, and what the runtime does with it,
   `@Airflow.MappedTask` and `expand` already cover `partial` and `expand` with every argument checked
   by `javac`, and a structured parameter covers `expand_kwargs` (decision 8). It would also give each task a
   second spelling of a mapped call.
-- **Wrapping each argument instead of the task, with no marker on the call**, such as
+- **`expand()` in front of the call and `each(...)` on each argument that varies**, such as
   `expand().getSize(each(files), "eu")`, as proposed in review. Taken in part: the marker sits on each
   argument that varies, as there, with core's name for it, `expand`, and `@Airflow.MappedTask` says
   the task is mapped.
