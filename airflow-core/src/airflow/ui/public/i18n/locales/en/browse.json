@@ -96,9 +96,11 @@
     },
     "status": {
       "failing": "Failing",
+      "finished": "Finished",
       "orphaned": "Orphaned"
     },
     "statusHint": {
+      "finished": "It failed and nothing uses it any more. It is kept for a while, then deleted.",
       "orphaned": "Its triggerer stopped. It's waiting for another triggerer to take it over."
     }
   },

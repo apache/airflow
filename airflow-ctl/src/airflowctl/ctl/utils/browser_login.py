@@ -28,7 +28,7 @@ import time
 import webbrowser
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from rich.console import Console
 from rich.markup import escape
@@ -67,14 +67,6 @@ def build_pkce_pair() -> tuple[str, str]:
     digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
     code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
     return code_verifier, code_challenge
-
-
-def resolve_endpoint(api_url: str, endpoint: str) -> str:
-    """Return the URL of a login metadata endpoint, which must be on the API server."""
-    url = urljoin(api_url, endpoint)
-    if urlsplit(url)[:2] != urlsplit(api_url)[:2]:
-        raise AirflowCtlBrowserLoginException(f"{endpoint} is not an endpoint of {api_url}.")
-    return url
 
 
 def _has_login_state(params: dict[str, str], state: str) -> bool:

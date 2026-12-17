@@ -45,3 +45,9 @@ quota of ``DescribeLogStreams`` requests per second, shared with every other cal
 call is throttled, the log shows a notice and only the task's own stream. A running task that hasn't deferred
 is read without the call. Other tasks list their streams when their state or triggerer changes, and at most
 once a minute otherwise, rather than on every refresh.
+
+.. note::
+    Because ``PutLogEvents`` has no idempotency token, a retry after a lost network response can leave
+    duplicate events in CloudWatch itself (visible in CloudWatch Logs Insights or metric filters).
+    When reading a stream, Airflow drops events that repeat the same millisecond timestamp and message,
+    so legitimately identical lines logged within the same millisecond may be shown once.

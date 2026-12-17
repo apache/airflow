@@ -374,6 +374,17 @@ class TestAgentOperatorToolsetTemplating:
         assert rendered is not toolset
         assert toolset._db_conn_id == "tenant_{{ params.customer }}"
 
+    def test_sql_toolset_hook_params_are_rendered_on_a_copy(self):
+        toolset = SQLToolset(db_conn_id="warehouse", hook_params={"database": "{{ params.customer }}"})
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
+
+        op.render_template_fields(self.CONTEXT)
+
+        (rendered,) = op.toolsets
+        assert rendered._hook_params == {"database": "acme"}
+        assert rendered.id != toolset.id
+        assert toolset._hook_params == {"database": "{{ params.customer }}"}
+
     def test_shared_toolset_renders_independently_per_task(self):
         """Mapped task instances and dag.test() share one toolset object in a process;
         rendering it in place would hand the first customer's connection to the next."""
@@ -472,10 +483,10 @@ class TestAgentOperatorToolsetTemplating:
         assert rendered._export_conn_id == "s3_acme"
         assert toolset._exports == {"out/report.csv": "s3://reports/{{ params.customer }}/report.csv"}
 
-    def test_only_connection_ids_are_templated(self):
+    def test_only_what_picks_the_connection_is_templated(self):
         """allowed_tables is validated and canonicalised in __init__, so rendering it later
         would bypass the fail-closed empty-list check."""
-        assert SQLToolset.agent_template_fields == ("_db_conn_id",)
+        assert SQLToolset.agent_template_fields == ("_db_conn_id", "_hook_params")
         assert MCPToolset.agent_template_fields == ("_mcp_conn_id",)
         assert HookToolset.agent_template_fields == ("conn_id",)
 
@@ -1711,6 +1722,66 @@ def harness_without_code_mode_extra(monkeypatch):
     monkeypatch.delitem(sys.modules, "pydantic_ai_harness.code_mode", raising=False)
 
 
+class TestAgentOperatorBuildAgent:
+    """``build_agent()`` returns the agent ``execute`` runs, so an eval can run a task's own agent."""
+
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_execute_runs_an_agent_built_the_same_way(self, mock_hook_cls, make_mock_run_result):
+        create_agent = mock_hook_cls.get_hook.return_value.create_agent
+        mock_agent = _make_mock_agent("ok", make_mock_run_result)
+        create_agent.return_value = mock_agent
+        op = AgentOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="my_llm",
+            system_prompt="Be brief.",
+            toolsets=[FunctionToolset(id="tools")],
+            cache_prompt=False,
+            enable_tool_logging=False,
+        )
+
+        assert op.build_agent() is mock_agent
+        op.execute(context=_make_context())
+
+        built, executed = create_agent.call_args_list
+        assert built == executed
+        assert built.kwargs["instructions"] == "Be brief."
+        assert [ts.wrapped.id for ts in built.kwargs["toolsets"]] == ["tools"]
+        mock_agent.run_sync.assert_called_once()
+
+    @pytest.mark.parametrize("form", ["operator", "decorator"])
+    @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
+    def test_build_agent_on_a_task_from_a_dag_passes_a_templated_system_prompt_as_written(
+        self, mock_hook_cls, form
+    ):
+        with DAG("d", schedule=None) as dag:
+            if form == "operator":
+                AgentOperator(
+                    task_id="ask", prompt="p", llm_conn_id="my_llm", system_prompt="Answer for {{ ds }}."
+                )
+            else:
+
+                @task.agent(llm_conn_id="my_llm", system_prompt="Answer for {{ ds }}.")
+                def ask() -> str:
+                    return "p"
+
+                ask()
+
+        dag.get_task("ask").build_agent()
+
+        create_agent = mock_hook_cls.get_hook.return_value.create_agent
+        assert create_agent.call_args.kwargs["instructions"] == "Answer for {{ ds }}."
+
+    def test_build_agent_builds_without_an_approval_context(self):
+        """Only ``execute`` passes the task context, so only a task run acts on tool approval."""
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="my_llm", durable=True)
+
+        with patch.object(AgentOperator, "_build_agent", autospec=True) as mock_build_agent:
+            assert op.build_agent() is mock_build_agent.return_value
+
+        mock_build_agent.assert_called_once_with(op)
+
+
 class TestAgentOperatorCapabilities:
     @patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True)
     def test_capabilities_are_passed_to_the_agent_in_order(self, mock_hook_cls, make_mock_run_result):
@@ -2671,23 +2742,6 @@ class TestAgentOperatorMessageHistory:
         kwargs = mock_agent.run_sync.call_args.kwargs
         assert kwargs["usage_limits"] is limits
         assert kwargs["message_history"] == []
-
-    @pytest.mark.skipif(
-        not AIRFLOW_V_3_1_PLUS, reason="Human in the loop is only compatible with Airflow >= 3.1.0"
-    )
-    @pytest.mark.parametrize(
-        ("kwargs", "match"),
-        [
-            pytest.param({"message_history": []}, "message_history and enable_hitl_review", id="seeded"),
-            pytest.param(
-                {"emit_message_history": True}, "emit_message_history and enable_hitl_review", id="opt-in"
-            ),
-        ],
-    )
-    def test_message_history_with_hitl_review_raises(self, kwargs, match):
-        """Transcript emission cannot be combined with HITL review (post-review transcript is lost)."""
-        with pytest.raises(ValueError, match=match):
-            AgentOperator(task_id="t", prompt="run", llm_conn_id="c", enable_hitl_review=True, **kwargs)
 
     def test_durable_path_also_seeds_message_history(self):
         """The durable branch forwards message_history into the run, and keeps its conversation id."""

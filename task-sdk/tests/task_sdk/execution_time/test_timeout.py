@@ -22,6 +22,7 @@ import signal
 from unittest import mock
 
 import pytest
+from structlog.typing import FilteringBoundLogger
 
 from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.timeout import TimeoutPosix
@@ -146,3 +147,21 @@ class TestTimeoutPosix:
             signal.setitimer(signal.ITIMER_REAL, 0)
 
         assert len(get_timeout_lines(captured_logs)) == 1
+
+    @requires_sigalrm
+    @pytest.mark.parametrize(
+        "log_error",
+        [
+            pytest.param(BrokenPipeError("supervisor socket closed"), id="broken_pipe"),
+            pytest.param(OSError("write failed"), id="os_error"),
+        ],
+    )
+    def test_timeout_is_raised_even_when_logging_it_fails(self, log_error):
+        tp = TimeoutPosix(seconds=60, error_message="boom")
+        tp.log = mock.MagicMock(spec=FilteringBoundLogger)
+        tp.log.error.side_effect = log_error
+
+        with pytest.raises(AirflowTaskTimeout, match="boom"), tp:
+            signal.raise_signal(signal.SIGALRM)
+
+        tp.log.error.assert_called_once_with("Process timed out", pid=os.getpid())

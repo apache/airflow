@@ -79,7 +79,6 @@ export const RollupKeyChecklistPopover = ({
   const { i18n } = useTranslation();
 
   return (
-    // eslint-disable-next-line jsx-a11y/no-autofocus
     <Popover.Root autoFocus={false} lazyMount positioning={{ placement: "bottom-end" }} unmountOnExit>
       <Popover.Trigger asChild>
         <Button

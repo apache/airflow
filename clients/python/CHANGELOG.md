@@ -17,6 +17,21 @@
  under the License.
  -->
 
+# v3.4.1
+
+## Improvements:
+
+- Let the audit log endpoint page with a cursor, so busy installs no longer count every event (#76932)
+- Add an `asset partition pending` Dag warning type for partitioned asset consumers that wait too long (#76991)
+- Add a `show_icon_with_label` option so plugin views can show their icon beside the label (#76842)
+- Add `source_region_id` and `source_region_index` to asset event responses, linking events emitted in a task loop to their iteration (#76840)
+- Give Dag bundles their own read permission, `AccessView.DAG_BUNDLES`, instead of authorizing them through the Dags inside each bundle (#76329)
+
+## Bug Fixes:
+
+- Replace the message of Dag warnings computed for a whole file with a placeholder when the file also defines Dags the user cannot read (#76457)
+- Test a connection from either its `connection_id` alone or a complete connection body, never a mix; an unknown stored connection now returns `404` instead of `400` (#76458)
+
 # v3.4.0
 
 ## New Features:
