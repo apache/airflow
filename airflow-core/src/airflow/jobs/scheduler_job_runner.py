@@ -902,6 +902,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             fallback=2,
         )
         self._scheduler_use_job_schedule = conf.getboolean("scheduler", "use_job_schedule", fallback=True)
+        self._max_dag_load_failures_per_queued_run = conf.getint(
+            "scheduler", "max_dag_load_failures_per_queued_run", fallback=0
+        )
         self._parallelism = conf.getint("core", "parallelism")
         self._multi_team = conf.getboolean("core", "multi_team")
         self._dag_tags_in_metrics = conf.getboolean("metrics", "dag_tags_in_metrics", fallback=False)
@@ -963,6 +966,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # unreachable APDR is visible in scheduler logs without spamming every
         # tick.
         self._partition_unreachable_seen: set[tuple[str, str, str]] = set()
+        self._queued_run_dag_load_failures: Counter[tuple[str, str]] = Counter()
         self._asset_partition_wait_monitor = AssetPartitionWaitMonitor()
 
     @provide_session
@@ -4561,6 +4565,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             dag_id = dag_run.dag_id
             run_id = dag_run.run_id
             backfill_id = dag_run.backfill_id
+            load_failure_id = (dag_id, run_id)
             try:
                 dag = dag_run.dag = cached_get_dag(dag_run)
                 if dag:
@@ -4569,7 +4574,26 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 raise
             except Exception:
                 self.log.exception("Failed to load Dag %s for queued run %s, skipping it", dag_id, run_id)
+                self._queued_run_dag_load_failures[load_failure_id] += 1
+                failure_counter = self._queued_run_dag_load_failures[load_failure_id]
+                max_failures = self._max_dag_load_failures_per_queued_run
+                if max_failures > 0 and failure_counter >= max_failures:
+                    dag_run.set_state(DagRunState.FAILED)
+                    self.log.error(
+                        "Marking queued run %s of Dag %s as failed after %d consecutive Dag load failures",
+                        run_id,
+                        dag_id,
+                        failure_counter,
+                    )
+                    max_failed_runs = session.scalar(
+                        select(DagModel.max_consecutive_failed_dag_runs).where(DagModel.dag_id == dag_id)
+                    )
+                    if max_failed_runs and max_failed_runs > 0:
+                        dag_run._check_last_n_dagruns_failed(dag_id, max_failed_runs, session)
+                    del self._queued_run_dag_load_failures[load_failure_id]
+
                 continue
+            self._queued_run_dag_load_failures.pop(load_failure_id, None)
             if not dag:
                 self.log.error("DAG '%s' not found in serialized_dag table", dag_run.dag_id)
                 continue
@@ -5741,17 +5765,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
     @provide_session
     def _remove_unreferenced_triggers(self, *, session: Session = NEW_SESSION) -> None:
         """Remove triggers that are no longer used by anything."""
-        session.execute(
-            delete(Trigger)
-            .where(
-                ~exists(
-                    select(AssetWatcherModel.trigger_id).where(AssetWatcherModel.trigger_id == Trigger.id)
-                ),
-                ~exists(select(Callback.trigger_id).where(Callback.trigger_id == Trigger.id)),
-                ~exists(select(TaskInstance.trigger_id).where(TaskInstance.trigger_id == Trigger.id)),
-            )
-            .execution_options(synchronize_session="fetch")
+        unreferenced = (
+            ~exists(select(AssetWatcherModel.trigger_id).where(AssetWatcherModel.trigger_id == Trigger.id)),
+            ~exists(select(Callback.trigger_id).where(Callback.trigger_id == Trigger.id)),
+            ~exists(select(TaskInstance.trigger_id).where(TaskInstance.trigger_id == Trigger.id)),
         )
+        Trigger._finish_or_delete_unreferenced(unreferenced, session=session)
 
     def _report_partition_cap_backlog(self) -> None:
         """Log and audit the Dags in the pending partitioned Dag run backlog above the per-tick cap."""

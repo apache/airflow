@@ -101,6 +101,7 @@ ALL_VERSIONS_LABEL = "all versions"
 CANARY_LABEL = "canary"
 DEBUG_CI_RESOURCES_LABEL = "debug ci resources"
 DEFAULT_VERSIONS_ONLY_LABEL = "default versions only"
+DIAGNOSE_TEST_STALLS_LABEL = "diagnose test stalls"
 DISABLE_IMAGE_CACHE_LABEL = "disable image cache"
 FORCE_PIP_LABEL = "force pip"
 FULL_TESTS_NEEDED_LABEL = "full tests needed"
@@ -207,6 +208,7 @@ class FileGroupForCi(Enum):
     KERBEROS_FILES = auto()
     OTEL_FILES = auto()
     CELERY_FILES = auto()
+    DAG_PROCESSOR_API_ISOLATION_FILES = auto()
     IMAGE_BUILD_FILES = auto()
     DOCS_PUBLISH_FILES = auto()
     SHARED_DISTRIBUTION_FILES = auto()
@@ -384,13 +386,12 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             *LANG_SDK_NATIVE_DAG_PARSING_FILES,
         ],
         FileGroupForCi.LANG_SDK_XCOM_E2E_FILES: [
-            # The coordinator-side backend, the Python sidecar that runs it and the supervisor code that
-            # calls the sidecar, the base XCom class it calls, the object storage backend, and the mode's
-            # own compose override and tests. The language SDKs themselves are the business of their own
-            # e2e modes.
-            r"^task-sdk/src/airflow/sdk/coordinators/_sidecar(_comms)?\.py$",
+            # The Python sidecar package, which holds the XCom backend job and the process that runs it,
+            # the supervisor code that calls the sidecar, the base XCom class it calls, the object storage
+            # backend, and the mode's own compose override and tests. The language SDKs themselves are the
+            # business of their own e2e modes.
+            r"^task-sdk/src/airflow/sdk/coordinators/_sidecar/.*\.py$",
             r"^task-sdk/src/airflow/sdk/coordinators/_subprocess\.py$",
-            r"^task-sdk/src/airflow/sdk/coordinators/_xcom_backend\.py$",
             r"^task-sdk/src/airflow/sdk/bases/xcom\.py$",
             r"^providers/common/io/src/airflow/providers/common/io/xcom/.*",
             r"^airflow-e2e-tests/docker/lang-sdk-xcom-object-storage\.yml$",
@@ -717,6 +718,18 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             # core "redis" integration is exercised when the executor framework changes.
             r"^airflow-core/src/airflow/executors/.*",
         ],
+        # What airflow-core/tests/integration/dag_processing/ runs, imports its fixtures from, or reads.
+        # Those tests carry no integration marker, so any core integration job runs them.
+        FileGroupForCi.DAG_PROCESSOR_API_ISOLATION_FILES: [
+            r"^airflow-core/tests/integration/dag_processing/.*",
+            r"^airflow-core/tests/unit/api_fastapi/execution_api/(conftest|test_dag_processor_client)\.py$",
+            r"^airflow-core/src/airflow/dag_processing/.*",
+            r"^airflow-core/src/airflow/jobs/dag_processor_job_runner\.py$",
+            r"^airflow-core/src/airflow/cli/commands/dag_processor_command\.py$",
+            r"^airflow-core/src/airflow/api_fastapi/execution_api/(routes|datamodels)/(dag_parsing|jobs?)\.py$",
+            r"^airflow-core/docs/security/dag-processor-api/.*",
+            r"^scripts/docker/entrypoint_prod\.sh$",
+        ],
         # The CI image is built from these before the sources are copied in; any other change reuses the
         # cached layers, so the build-time check has nothing new to measure. Breeze's FILES_FOR_REBUILD_CHECK
         # are these or ENVIRONMENT_FILES. The build first regenerates the provider dependencies with the
@@ -774,12 +787,13 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
     }
 )
 
-# Maps each testable core integration to the file group whose change should trigger it.
-# "redis" maps to celery/core-executor sources (redis is celery's broker/result backend).
+# Maps each testable core integration to the file groups whose change should trigger it.
+# "redis" maps to celery/core-executor sources (redis is celery's broker/result backend). It also carries
+# the unmarked Dag processor API isolation tests, which need only one of the core integration jobs.
 TESTABLE_CORE_INTEGRATION_FILE_GROUPS = {
-    "kerberos": FileGroupForCi.KERBEROS_FILES,
-    "otel": FileGroupForCi.OTEL_FILES,
-    "redis": FileGroupForCi.CELERY_FILES,
+    "kerberos": (FileGroupForCi.KERBEROS_FILES,),
+    "otel": (FileGroupForCi.OTEL_FILES,),
+    "redis": (FileGroupForCi.CELERY_FILES, FileGroupForCi.DAG_PROCESSOR_API_ISOLATION_FILES),
 }
 
 PYTHON_OPERATOR_FILES = [
@@ -2619,6 +2633,10 @@ class SelectiveChecks:
         return DEBUG_CI_RESOURCES_LABEL in self._pr_labels
 
     @cached_property
+    def diagnose_test_stalls(self) -> bool:
+        return DIAGNOSE_TEST_STALLS_LABEL in self._pr_labels
+
+    @cached_property
     def disable_airflow_repo_cache(self) -> bool:
         return self.docker_cache == "disabled"
 
@@ -2953,7 +2971,14 @@ class SelectiveChecks:
 
     @cached_property
     def testable_core_integrations(self) -> list[str]:
-        if not self.run_unit_tests:
+        # The Dag processor API isolation tests read the docs' compose example, and a change to it alone
+        # runs no unit tests.
+        if not self.run_unit_tests and (
+            self._component_branch is not None
+            or not self._matching_files(
+                FileGroupForCi.DAG_PROCESSOR_API_ISOLATION_FILES, CI_FILE_GROUP_MATCHES
+            )
+        ):
             return []
         if self.full_tests_needed or self._is_canary_run():
             # All tests are running - exercise every core integration.
@@ -2963,7 +2988,9 @@ class SelectiveChecks:
             selected = [
                 integration
                 for integration in TESTABLE_CORE_INTEGRATIONS
-                if self._should_be_run(TESTABLE_CORE_INTEGRATION_FILE_GROUPS[integration])
+                if any(
+                    self._should_be_run(group) for group in TESTABLE_CORE_INTEGRATION_FILE_GROUPS[integration]
+                )
             ]
         return [integration for integration in selected if not self._is_disabled_integration(integration)]
 

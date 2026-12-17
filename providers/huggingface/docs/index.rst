@@ -63,6 +63,11 @@ an Airflow connection alone does not select it. If an operator's
 ``storage_conn_id`` is set, do not also put a connection ID in the URI: which
 one takes precedence differs between supported Airflow versions.
 
+OpenLineage conversion is optional and requires the separate
+``apache-airflow-providers-openlineage`` provider. Install and configure that
+provider to emit Hugging Face asset lineage; the Hugging Face provider alone
+does not install the OpenLineage client or enable lineage emission.
+
 Guides
 ------
 
@@ -156,6 +161,42 @@ PIP package                                 Version required
 ``huggingface-hub``                         ``>=0.24``
 ``multiprocess``                            ``>=0.70.16``
 ==========================================  ==================
+
+Optional cross provider package dependencies
+--------------------------------------------
+
+Those are dependencies that might be needed in order to use all the features of the package.
+You need to install the specified provider distributions in order to use them.
+
+You can install such cross-provider dependencies when installing from PyPI. For example:
+
+.. code-block:: bash
+
+    pip install apache-airflow-providers-huggingface[openlineage]
+
+
+==============================================================================================================  ===============
+Dependent package                                                                                               Extra
+==============================================================================================================  ===============
+`apache-airflow-providers-openlineage <https://airflow.apache.org/docs/apache-airflow-providers-openlineage>`_  ``openlineage``
+==============================================================================================================  ===============
+
+Optional dependencies
+---------------------
+
+These extras install optional third-party libraries that enable additional features of the provider.
+Install them when installing from PyPI. For example:
+
+.. code-block:: bash
+
+    pip install apache-airflow-providers-huggingface[openlineage]
+
+
+===============  ========================================
+Extra            Dependencies
+===============  ========================================
+``openlineage``  ``apache-airflow-providers-openlineage``
+===============  ========================================
 
 Downloading official packages
 -----------------------------

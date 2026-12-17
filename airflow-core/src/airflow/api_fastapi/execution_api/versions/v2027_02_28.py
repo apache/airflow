@@ -28,6 +28,7 @@ from cadwyn import (
     schema,
 )
 
+from airflow.api_fastapi.execution_api.datamodels.asset import AssetResponse
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext, TISuccessStatePayload
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
 from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
@@ -67,6 +68,14 @@ class AddExecutionTimeoutToTIRunContext(VersionChange):
     def remove_execution_timeout_field(response: ResponseInfo) -> None:  # type: ignore[misc]
         """Strip ``execution_timeout`` from the run context for older clients."""
         response.body.pop("execution_timeout", None)
+
+
+class AddAssetDescriptionField(VersionChange):
+    """Add ``description`` to the asset a task fetches or receives with an asset event."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (schema(AssetResponse).field("description").didnt_exist,)
 
 
 class AddExternalClearTargetField(VersionChange):

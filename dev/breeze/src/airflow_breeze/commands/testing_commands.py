@@ -18,9 +18,12 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import signal
+import subprocess
 import sys
-from collections.abc import Generator
+import time
+from collections.abc import Callable, Generator
 from datetime import datetime
 from functools import cache
 from multiprocessing.pool import Pool
@@ -108,6 +111,8 @@ from airflow_breeze.utils.click_utils import BreezeGroup
 from airflow_breeze.utils.console import Output, console_print, get_console
 from airflow_breeze.utils.custom_param_types import BetterChoice, NotVerifiedBetterChoice
 from airflow_breeze.utils.docker_command_utils import (
+    IMAGE_PULL_ATTEMPTS,
+    IMAGE_PULL_BACKOFF_SECONDS,
     fix_ownership_using_docker,
     notify_on_unhealthy_backend_container,
     perform_environment_checks,
@@ -133,7 +138,9 @@ from airflow_breeze.utils.run_tests import (
     are_all_test_paths_excluded,
     file_name_from_test_type,
     generate_args_for_pytest,
+    get_excluded_test_provider_folders,
     get_selected_test_paths,
+    get_suspended_test_provider_folders,
     is_path_under_any,
     is_provider_selected_in_test_types,
     run_docker_compose_tests,
@@ -294,6 +301,19 @@ def _run_test(
         return 0, f"Skipped test, no tests needed: {shell_params.test_type}"
     pytest_args = [arg for arg in pytest_args if arg not in ignored_selections]
     run_cmd.extend(pytest_args)
+    if (
+        shell_params.test_group == GroupOfTests.PROVIDERS
+        and shell_params.use_xdist
+        and shell_params.skip_db_tests
+        and not shell_params.collect_only
+        and is_ci_environment()
+    ):
+        paths = set(selected_paths).intersection(pytest_args)
+        if error := _prepare_testcontainers_images(
+            lambda provider: f"providers/{provider.replace('.', '/')}/tests" in paths, env
+        ):
+            get_console(output=output).print(f"[error]{error}[/]", highlight=False, soft_wrap=True)
+            return 1, error
     try:
         remove_docker_networks(networks=[f"{compose_project_name}_default"])
         if shell_params.test_group in (GroupOfTests.INTEGRATION_CORE, GroupOfTests.INTEGRATION_PROVIDERS):
@@ -468,7 +488,7 @@ def _run_tests_in_pool(
     )
 
 
-def pull_images_for_docker_compose(shell_params: ShellParams):
+def pull_images_for_docker_compose(shell_params: ShellParams, extra_pytest_args: tuple = ()):
     console_print("Pulling images once before parallel run\n")
     env = shell_params.env_variables_for_docker_commands
     pull_cmd = [
@@ -477,10 +497,96 @@ def pull_images_for_docker_compose(shell_params: ShellParams):
         "pull",
     ]
     run_command(pull_cmd, output=None, check=False, env=env)
-    pull_testcontainers_images(shell_params)
+    pull_testcontainers_images(shell_params, extra_pytest_args)
 
 
-def pull_testcontainers_images(shell_params: ShellParams):
+def _prepare_testcontainers_images(is_selected: Callable[[str], bool], env: dict[str, str]) -> str | None:
+    """Prepare selected images on the shared Docker daemon before any workers start."""
+    images = [
+        image
+        for provider, provider_images in TESTCONTAINERS_IMAGES_BY_PROVIDER.items()
+        if is_selected(provider)
+        for image in provider_images
+    ]
+    if not images:
+        return None
+
+    now = time.monotonic()
+    deadline = now + 5 * 60
+    start = os.environ.get("JOB_START_EPOCH")
+    minutes = os.environ.get("JOB_TIMEOUT_MINUTES")
+    if start and minutes:
+        # Match TEARDOWN_GRACE_SECONDS in compute_remaining_test_timeout.py without its ten-minute floor.
+        remaining = int(start) + int(minutes) * 60 - time.time() - 5 * 60
+        deadline = min(deadline, now + remaining)
+
+    for image in images:
+        if error := _ensure_docker_image(image, env, deadline):
+            return f"Cannot prepare {image} before pytest: {error}"
+    return None
+
+
+def _ensure_docker_image(image: str, env: dict[str, str], deadline: float) -> str | None:
+    def run_docker(*args: str) -> str | None:
+        operation = " ".join(args)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"budget exhausted before docker {operation}")
+        # A disconnected pull can still complete on the daemon. Leave time to verify it.
+        timeout = remaining - min(5, remaining / 2) if operation == "pull" else remaining
+        error: str | None = None
+        try:
+            result = run_command(
+                ["docker", *args, image],
+                env=env,
+                check=False,
+                capture_output=True,
+                timeout=timeout,
+                quiet=True,
+            )
+        except subprocess.TimeoutExpired:
+            error = f"docker {operation} timed out"
+        except OSError as exc:
+            error = f"docker {operation} failed ({type(exc).__name__})"
+        else:
+            if result.returncode:
+                error = f"docker {operation} exited with {result.returncode}"
+                # Registry errors can include signed URLs. Only repeat known causes.
+                cause = re.search(
+                    rb"denied|unauthorized|too many requests|toomanyrequests|no such image|no such host|"
+                    rb"timeout|no space left|connection refused|connection reset|cannot connect to the docker daemon",
+                    (result.stderr or b"").lower(),
+                )
+                if cause:
+                    error += f" ({cause[0].decode()})"
+                else:
+                    error += f". Run docker {operation} on this image for details"
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"budget exhausted during docker {operation}")
+        return error
+
+    try:
+        for attempt in range(1, IMAGE_PULL_ATTEMPTS + 1):
+            if not run_docker("image", "inspect"):
+                return None
+            pull_error = run_docker("pull")
+            inspect_error = run_docker("image", "inspect")
+            if not inspect_error:
+                return None
+            error = pull_error or inspect_error
+            if attempt == IMAGE_PULL_ATTEMPTS:
+                break
+            backoff = IMAGE_PULL_BACKOFF_SECONDS * attempt
+            remaining = deadline - time.monotonic()
+            if remaining <= backoff:
+                return f"{error}, insufficient budget for another retry"
+            time.sleep(backoff)
+    except TimeoutError as exc:
+        return str(exc)
+    return error
+
+
+def pull_testcontainers_images(shell_params: ShellParams, extra_pytest_args: tuple = ()):
     """Pre-pull images that specific provider tests start directly via testcontainers.
 
     These bypass docker compose, so ``docker compose pull`` does not warm them. Only in CI, and only
@@ -488,17 +594,30 @@ def pull_testcontainers_images(shell_params: ShellParams):
     before the timed run -- keeping the (cold-cache, ARM-slow) pull out of the per-test setup timeout.
     Locally this is a no-op: testcontainers pulls on demand as usual.
     """
-    if not is_ci_environment() or shell_params.test_group != GroupOfTests.PROVIDERS:
+    if (
+        not is_ci_environment()
+        or shell_params.test_group != GroupOfTests.PROVIDERS
+        or shell_params.collect_only
+        or shell_params.run_db_tests_only  # Mongo's container tests do not use the Airflow metadata DB.
+    ):
         return
     test_types = shell_params.parallel_test_types_list or (
         [shell_params.test_type] if shell_params.test_type else []
     )
-    env = shell_params.env_variables_for_docker_commands
-    for provider_id, images in TESTCONTAINERS_IMAGES_BY_PROVIDER.items():
-        if not is_provider_selected_in_test_types(provider_id, test_types):
-            continue
-        for image in images:
-            run_command(["docker", "pull", image], output=None, check=False, env=env)
+    ignored = [
+        *get_suspended_test_provider_folders(),
+        *get_excluded_test_provider_folders(shell_params.python),
+        *(arg.removeprefix("--ignore=") for arg in extra_pytest_args if arg.startswith("--ignore=")),
+    ]
+
+    def is_selected(provider: str) -> bool:
+        path = f"providers/{provider.replace('.', '/')}/tests"
+        return is_provider_selected_in_test_types(provider, test_types) and not is_path_under_any(
+            path, ignored
+        )
+
+    if error := _prepare_testcontainers_images(is_selected, shell_params.env_variables_for_docker_commands):
+        raise click.ClickException(error)
 
 
 def run_tests_in_parallel(
@@ -522,7 +641,7 @@ def run_tests_in_parallel(
     console_print(f"[info]Skip docker-compose down: {skip_docker_compose_down}")
     console_print("[info]Shell params:")
     console_print(shell_params.__dict__)
-    pull_images_for_docker_compose(shell_params)
+    pull_images_for_docker_compose(shell_params, extra_pytest_args)
     _run_tests_in_pool(
         tests_to_run=shell_params.parallel_test_types_list,
         parallelism=parallelism,

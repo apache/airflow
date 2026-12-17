@@ -93,7 +93,9 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
     options: {
       enabled: open,
       refetchInterval: (query) =>
-        query.state.data?.task_instances.some((ti) => "state" in ti && isStatePending(ti.state))
+        query.state.data?.task_instances.some(
+          (taskInstance) => "state" in taskInstance && isStatePending(taskInstance.state),
+        )
           ? refetchInterval
           : false,
     },
