@@ -106,7 +106,6 @@ class OzoneCliHook(BaseHook):
         try:
             ssl_env_vars = SSLConfig.from_snapshot(
                 self.connection_snapshot,
-                conn_id=self.ozone_conn_id,
                 scope="ozone",
             ).as_env()
             if not ssl_env_vars:
@@ -124,10 +123,7 @@ class OzoneCliHook(BaseHook):
     @cached_property
     def _cached_kerberos_env(self) -> dict[str, str] | None:
         """Kerberos configuration from connection Extra."""
-        return KerberosConfig.load_ozone_env(
-            snapshot=self.connection_snapshot,
-            conn_id=self.ozone_conn_id,
-        )
+        return KerberosConfig.load_ozone_env(snapshot=self.connection_snapshot)
 
     @cached_property
     def _cached_effective_config_dir(self) -> str | None:

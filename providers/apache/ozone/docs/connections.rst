@@ -65,18 +65,18 @@ Ozone SSL/TLS scope:
 * ``ozone_security_enabled``
 * ``ozone_om_https_port``
 * ``ozone_ssl_keystore_location``
-* ``ozone_ssl_keystore_password`` (supports ``secret://...``)
+* ``ozone_ssl_keystore_password``
 * ``ozone_ssl_keystore_type``
 * ``ozone_ssl_truststore_location``
-* ``ozone_ssl_truststore_password`` (supports ``secret://...``)
+* ``ozone_ssl_truststore_password``
 * ``ozone_ssl_truststore_type``
 
 Ozone Kerberos scope:
 
 * ``hadoop_security_authentication`` (set ``kerberos`` to enable)
 * ``kerberos_principal``
-* ``kerberos_keytab`` (supports ``secret://...``)
-* ``kerberos_password`` (supports ``secret://...``)
+* ``kerberos_keytab``
+* ``kerberos_password``
 * ``krb5_conf`` (optional)
 * ``ozone_conf_dir`` (recommended for all modes)
 
@@ -103,10 +103,10 @@ Use one of the following templates depending on your runtime mode.
     "ozone_security_enabled": "true",
     "ozone_om_https_port": "9879",
     "ozone_ssl_keystore_location": "/opt/airflow/ssl/ozone-keystore.jks",
-    "ozone_ssl_keystore_password": "secret://vault/ozone/keystore_password",
+    "ozone_ssl_keystore_password": "<keystore-password>",
     "ozone_ssl_keystore_type": "JKS",
     "ozone_ssl_truststore_location": "/opt/airflow/ssl/ozone-truststore.jks",
-    "ozone_ssl_truststore_password": "secret://vault/ozone/truststore_password",
+    "ozone_ssl_truststore_password": "<truststore-password>",
     "ozone_ssl_truststore_type": "JKS",
     "ozone_conf_dir": "/opt/airflow/ozone-conf"
   }
@@ -120,10 +120,10 @@ Use one of the following templates depending on your runtime mode.
     "ozone_security_enabled": "true",
     "ozone_om_https_port": "9879",
     "ozone_ssl_keystore_location": "/opt/airflow/ssl/ozone-keystore.jks",
-    "ozone_ssl_keystore_password": "secret://vault/ozone/keystore_password",
+    "ozone_ssl_keystore_password": "<keystore-password>",
     "ozone_ssl_keystore_type": "JKS",
     "ozone_ssl_truststore_location": "/opt/airflow/ssl/ozone-truststore.jks",
-    "ozone_ssl_truststore_password": "secret://vault/ozone/truststore_password",
+    "ozone_ssl_truststore_password": "<truststore-password>",
     "ozone_ssl_truststore_type": "JKS",
     "hadoop_security_authentication": "kerberos",
     "kerberos_principal": "testuser@EXAMPLE.COM",
@@ -141,14 +141,14 @@ Use one of the following templates depending on your runtime mode.
     "ozone_security_enabled": "true",
     "ozone_om_https_port": "9879",
     "ozone_ssl_keystore_location": "/opt/airflow/ssl/ozone-keystore.jks",
-    "ozone_ssl_keystore_password": "secret://vault/ozone/keystore_password",
+    "ozone_ssl_keystore_password": "<keystore-password>",
     "ozone_ssl_keystore_type": "JKS",
     "ozone_ssl_truststore_location": "/opt/airflow/ssl/ozone-truststore.jks",
-    "ozone_ssl_truststore_password": "secret://vault/ozone/truststore_password",
+    "ozone_ssl_truststore_password": "<truststore-password>",
     "ozone_ssl_truststore_type": "JKS",
     "hadoop_security_authentication": "kerberos",
     "kerberos_principal": "testuser@EXAMPLE.COM",
-    "kerberos_password": "secret://vault/ozone/kerberos_password",
+    "kerberos_password": "<kerberos-password>",
     "krb5_conf": "/opt/airflow/kerberos-config/krb5.conf",
     "ozone_conf_dir": "/opt/airflow/ozone-conf"
   }
@@ -169,8 +169,9 @@ Field-by-field explanation for SSL + Kerberos extra
     files used by Ozone CLI/JVM SSL layer.
 
 ``ozone_ssl_keystore_password`` / ``ozone_ssl_truststore_password``
-    Passwords for the stores above. Prefer ``secret://...`` values so passwords
-    are resolved from Airflow secrets backend instead of hardcoding plain text.
+    Passwords for the stores above. They are stored in the connection extra as
+    plain strings and masked by Airflow. The whole connection can be kept in a
+    secrets backend.
 
 ``ozone_ssl_keystore_type`` / ``ozone_ssl_truststore_type``
     Store format (typically ``JKS``). Must match how files were created.
@@ -190,10 +191,9 @@ Field-by-field explanation for SSL + Kerberos extra
     keeps the existing keytab-based flow.
 
 ``kerberos_password``
-    Password for ``kerberos_principal``. Prefer ``secret://...`` values so the
-    password is resolved from Airflow secrets backend. The provider uses the
-    password only for ``kinit`` stdin and does not export it to Ozone CLI
-    subprocess environment.
+    Password for ``kerberos_principal``. Airflow masks this value. The provider
+    uses the password only for ``kinit`` stdin and does not export it to the
+    Ozone client environment.
 
 ``krb5_conf``
     Optional explicit path to ``krb5.conf``. Recommended in containerized runs
@@ -244,16 +244,16 @@ HDFS SSL keys:
 * ``hdfs_ssl_enabled``
 * ``dfs_encrypt_data_transfer``
 * ``hdfs_ssl_keystore_location``
-* ``hdfs_ssl_keystore_password`` (supports ``secret://...``)
+* ``hdfs_ssl_keystore_password``
 * ``hdfs_ssl_truststore_location``
-* ``hdfs_ssl_truststore_password`` (supports ``secret://...``)
+* ``hdfs_ssl_truststore_password``
 
 HDFS Kerberos keys:
 
 * ``hdfs_kerberos_enabled``
 * ``hdfs_kerberos_principal``
-* ``hdfs_kerberos_keytab`` (supports ``secret://...``)
-* ``hdfs_kerberos_password`` (supports ``secret://...``)
+* ``hdfs_kerberos_keytab``
+* ``hdfs_kerberos_password``
 * optional ``krb5_conf`` for explicit Kerberos config path
 * optional ``hdfs_distcp_mapreduce_local`` to run DistCp through local MapReduce
   when no YARN/MapReduce cluster config is available on the worker
@@ -273,7 +273,7 @@ Example HDFS Kerberos extra for ``HdfsToOzoneOperator`` using password:
   {
     "hdfs_kerberos_enabled": "true",
     "hdfs_kerberos_principal": "hdfs@EXAMPLE.COM",
-    "hdfs_kerberos_password": "secret://vault/hdfs/kerberos_password",
+    "hdfs_kerberos_password": "<hdfs-kerberos-password>",
     "hdfs_distcp_mapreduce_local": "true",
     "hdfs_distcp_renewer_principal": "hdfs@EXAMPLE.COM",
     "krb5_conf": "/opt/airflow/kerberos-config/krb5.conf"
@@ -300,7 +300,7 @@ Recommended Kerberos extra (explicit paths):
     "ozone_conf_dir": "/opt/airflow/ozone-conf"
   }
 
-Recommended Kerberos extra (password from secrets backend):
+Recommended Kerberos extra (password in extra):
 
 .. code-block:: json
 
@@ -308,7 +308,7 @@ Recommended Kerberos extra (password from secrets backend):
     "ozone_security_enabled": "true",
     "hadoop_security_authentication": "kerberos",
     "kerberos_principal": "testuser@EXAMPLE.COM",
-    "kerberos_password": "secret://vault/ozone/kerberos_password",
+    "kerberos_password": "<kerberos-password>",
     "krb5_conf": "/opt/airflow/kerberos-config/krb5.conf",
     "ozone_conf_dir": "/opt/airflow/ozone-conf"
   }

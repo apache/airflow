@@ -86,7 +86,6 @@ class HdfsToOzoneOperator(BaseOperator):
         try:
             ssl_env_vars = SSLConfig.from_snapshot(
                 self._hdfs_connection_snapshot,
-                conn_id=self.hdfs_conn_id,
                 scope="hdfs",
             ).as_env()
             if not ssl_env_vars:
@@ -125,10 +124,7 @@ class HdfsToOzoneOperator(BaseOperator):
             return None
         if not self._hdfs_connection_snapshot:
             return None
-        return KerberosConfig.load_hdfs_env(
-            snapshot=self._hdfs_connection_snapshot,
-            conn_id=self.hdfs_conn_id,
-        )
+        return KerberosConfig.load_hdfs_env(snapshot=self._hdfs_connection_snapshot)
 
     def _build_distcp_env(self) -> dict[str, str] | None:
         """Build DistCp env and initialize HDFS Kerberos when configured."""
