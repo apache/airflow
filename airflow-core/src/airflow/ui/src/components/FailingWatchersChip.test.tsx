@@ -161,6 +161,24 @@ describe("DagFailingWatchersChip", () => {
     }
   });
 
+  it("leaves a paused watcher out of the modal when its trigger fails for another watcher", async () => {
+    const shared = trigger(7, ["my_dag"], ["my_dag"]);
+    const [pausedWatcher] = shared.asset_watchers;
+
+    if (pausedWatcher !== undefined) {
+      pausedWatcher.is_paused = true;
+    }
+    serve([shared]);
+
+    renderChip();
+    fireEvent.click(await screen.findByRole("button", { name: "failingWatcherTriggers" }));
+
+    const modal = await screen.findByRole("dialog");
+
+    expect(await within(modal).findByText("QueueDoesNotExist: queue_7")).toBeInTheDocument();
+    expect(within(modal).getAllByText("dagWarnings.failingWatcher")).toHaveLength(1);
+  });
+
   it("shows nothing while no failing watcher runs the Dag", async () => {
     const requested = serve([]);
 
