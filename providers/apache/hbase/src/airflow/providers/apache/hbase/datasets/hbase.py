@@ -15,44 +15,9 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""HBase datasets."""
+"""Backward-compatible HBase dataset helper."""
 
 from __future__ import annotations
 
-from urllib.parse import urlunparse
-
-from airflow.providers.apache.hbase.version_compat import AIRFLOW_V_3_0_PLUS
-
-if AIRFLOW_V_3_0_PLUS:
-    from airflow.sdk import Asset as Dataset
-else:
-    from airflow.datasets import Dataset  # type: ignore[no-redef]
-
-
-def hbase_table_dataset(
-    host: str,
-    port: int = 9090,
-    table_name: str = "",
-) -> Dataset:
-    """
-    Create a Dataset for HBase table.
-
-    :param host: HBase Thrift server host
-    :param port: HBase Thrift server port
-    :param table_name: Name of the HBase table
-    :return: Dataset object
-    """
-    if not table_name:
-        raise ValueError("table_name cannot be empty")
-    return Dataset(
-        uri=urlunparse(
-            (
-                "hbase",
-                f"{host}:{port}",
-                f"/{table_name}",
-                None,
-                None,
-                None,
-            )
-        )
-    )
+from airflow.providers.apache.hbase.assets.hbase import Asset as Dataset
+from airflow.providers.apache.hbase.assets.hbase import build_hbase_table_asset as hbase_table_dataset

@@ -116,7 +116,7 @@ consumer DAG:
 * Batch put data
 * Produce dataset via ``outlets`` parameter
 
-Uses ``hbase_table_dataset()`` for data-aware scheduling.
+Uses ``build_hbase_table_asset()`` for data-aware scheduling.
 
 ``example_hbase_backup_consumer.py`` - Backup consumer
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
