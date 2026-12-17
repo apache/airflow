@@ -26,6 +26,8 @@ import logging
 import re
 import sys
 from collections.abc import Generator, Iterable, Iterator
+from contextvars import ContextVar
+from copy import copy
 from enum import Enum
 from functools import cache, cached_property
 from re import Pattern
@@ -164,8 +166,11 @@ def merge(
     return _secrets_masker().merge(new_value, old_value, name, max_depth)
 
 
+_context_masker: ContextVar[SecretsMasker | None] = ContextVar("secrets_masker", default=None)
+
+
 @cache
-def _secrets_masker() -> SecretsMasker:
+def _get_default_secrets_masker() -> SecretsMasker:
     """
     Get or create the module-level secrets masker instance.
 
@@ -175,6 +180,24 @@ def _secrets_masker() -> SecretsMasker:
     masker instances.
     """
     return SecretsMasker()
+
+
+def _secrets_masker() -> SecretsMasker:
+    """Get the current context's masker or the module default."""
+    return _context_masker.get() or _get_default_secrets_masker()
+
+
+@contextlib.contextmanager
+def isolated_secrets_masker() -> Iterator[None]:
+    """Keep the configured masking rules but isolate secrets registered by concurrent tasks."""
+    masker = copy(_secrets_masker())
+    masker.sensitive_variables_fields = masker.sensitive_variables_fields.copy()
+    masker.reset_masker()
+    token = _context_masker.set(masker)
+    try:
+        yield
+    finally:
+        _context_masker.reset(token)
 
 
 def reset_secrets_masker() -> None:

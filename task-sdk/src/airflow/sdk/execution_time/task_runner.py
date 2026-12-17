@@ -74,6 +74,7 @@ from airflow.sdk.bases.xcom import (
 )
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._dag_importer import find_claiming_importer
+from airflow.sdk.definitions._internal.contextmanager import _thread_context
 from airflow.sdk.definitions._internal.dag_parsing_context import _airflow_parsing_context_manager
 from airflow.sdk.definitions._internal.logging_mixin import LoggingMixin
 from airflow.sdk.definitions._internal.loop import LoopTaskGroup, is_loop_task_read_from_outside
@@ -2498,7 +2499,8 @@ def _run_task_and_map_outcome(
 
         ti.task.on_kill()
 
-    signal.signal(signal.SIGTERM, _on_term)
+    if _thread_context.get() is None:
+        signal.signal(signal.SIGTERM, _on_term)
 
     msg: ToSupervisor | None = None
     state: TaskInstanceState | None = None
@@ -3312,7 +3314,8 @@ class _TaskRunner:
                 assert isinstance(kwargs, dict)
             execute = functools.partial(task.resume_execution, next_method=next_method, next_kwargs=kwargs)
 
-        ti.export_context_to_env(context)
+        if _thread_context.get() is None:
+            ti.export_context_to_env(context)
 
         outlet_events = _run_pre_execute(task, context, log)
 
