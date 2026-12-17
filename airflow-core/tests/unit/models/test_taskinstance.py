@@ -5404,29 +5404,59 @@ def test_find_relevant_relatives(dag_maker, session, normal_tasks, mapped_tasks,
     assert result == expected
 
 
-def test_find_relevant_relatives_with_non_mapped_task_as_tuple(dag_maker, session):
-    """Test that specifying a non-mapped task as a tuple doesn't raise NotMapped exception."""
-    # t1 -> t2 (non-mapped) -> t3
+@pytest.mark.parametrize(
+    ("direction", "normal_tasks", "indexed_tasks", "expected"),
+    [
+        ("downstream", [], [("a", -1), ("b", -1)], {"shared", "c", "d"}),
+        # Use the same overlapping selection in both directions to catch revisits in either pop order.
+        ("downstream", ["a", "unknown"], [("shared", 0), ("c", -1)], {"shared", "c", "d"}),
+        ("upstream", ["a", "unknown"], [("shared", 0), ("c", -1)], {"shared", "a", "b"}),
+    ],
+    ids=["ui-indexed", "overlap-downstream", "overlap-upstream"],
+)
+def test_find_relevant_relatives_visits_shared_tasks_once(
+    dag_maker, session, mocker, direction, normal_tasks, indexed_tasks, expected
+):
     with dag_maker(session=session) as dag:
-        t1 = EmptyOperator(task_id="t1")
-        t2 = EmptyOperator(task_id="t2")
-        t3 = EmptyOperator(task_id="t3")
-        t1 >> t2 >> t3
+        shared = EmptyOperator(task_id="shared")
+        [EmptyOperator(task_id="a"), EmptyOperator(task_id="b")] >> shared
+        shared >> [EmptyOperator(task_id="c"), EmptyOperator(task_id="d")]
+        EmptyOperator(task_id="unrelated")
+    dr = dag_maker.create_dagrun()
+    get_relatives = mocker.spy(SerializedBaseOperator, "get_direct_relative_ids")
 
-    dr = dag_maker.create_dagrun(state="success")
-
-    # Specifying t2 as a tuple (t2, 0) even though it's not mapped should not raise NotMapped
-    # It should treat t2 as a normal task and return its upstream t1
     result = find_relevant_relatives(
-        normal_tasks=[],
-        mapped_tasks=[("t2", 0)],
-        direction="upstream",
+        normal_tasks=normal_tasks,
+        mapped_tasks=indexed_tasks,
+        direction=direction,
         dag=dag,
         run_id=dr.run_id,
         session=session,
     )
-    # Should return t1 as the upstream of t2
-    assert result == {"t1"}
+
+    assert result == expected
+    expanded = [call.args[0].task_id for call in get_relatives.call_args_list]
+    assert len(expanded) == len(set(expanded))
+
+
+@pytest.mark.parametrize("direction", ["upstream", "downstream"])
+def test_find_relevant_relatives_with_non_mapped_task_as_tuple(dag_maker, session, direction):
+    with dag_maker(session=session) as dag:
+        setup = EmptyOperator(task_id="setup").as_setup()
+        work = EmptyOperator(task_id="work")
+        teardown = EmptyOperator(task_id="teardown").as_teardown(setups=setup)
+        setup >> work >> teardown
+
+    dr = dag_maker.create_dagrun(state="success")
+    result = find_relevant_relatives(
+        normal_tasks=[],
+        mapped_tasks=[("work", 0)],
+        direction=direction,
+        dag=dag,
+        run_id=dr.run_id,
+        session=session,
+    )
+    assert result == {"setup", "teardown"}
 
 
 def test_register_asset_changes_in_db_no_outlets_is_a_noop(dag_maker, session):

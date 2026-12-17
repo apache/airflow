@@ -3906,6 +3906,21 @@ def find_relevant_relatives(
 
     visited: set[str | tuple[str, int]] = set()
 
+    if not dag.has_dynamic_nodes and not any(t.is_setup or t.is_teardown for t in dag.task_dict.values()):
+        # The UI sends (task_id, -1) even for ordinary tasks. Keep the path below for
+        # map index resolution and the paired setups and teardowns added by partial_subset.
+        pending = {task_id for task_id in normal_tasks if dag.has_task(task_id)}
+        pending.update(task_id for task_id, _ in mapped_tasks)
+        # A selected task can itself be a relative of another selected task.
+        expanded: set[str] = set()
+        while pending:
+            task = dag.get_task(pending.pop())
+            expanded.add(task.task_id)
+            relatives = task.get_direct_relative_ids(upstream=direction == "upstream")
+            visited.update(relatives)
+            pending.update(relatives - expanded)
+        return visited
+
     def _visit_relevant_relatives_for_normal(task_ids: Iterable[str]) -> None:
         partial_dag = dag.partial_subset(
             task_ids=task_ids,
