@@ -45,7 +45,7 @@ const makeBackfills = (partitionKeys: Array<string | null>) =>
     partition_key: partitionKey,
   }));
 
-const renderMessage = (el: ReactNode) => render(el, { wrapper: Wrapper });
+const renderMessage = (element: ReactNode) => render(element, { wrapper: Wrapper });
 
 const makeHourlyKeys = (count: number) =>
   Array.from({ length: count }, (_, idx) => `2024-01-${String(idx + 1).padStart(2, "0")}T00`);
@@ -59,43 +59,43 @@ const assertPartitionKeyCellCount = (length: number) =>
 describe("getInlineMessage", () => {
   describe("non-partitioned", () => {
     it("shows skeleton while pending", () => {
-      const el = getInlineMessage({ isPendingDryRun: true, totalEntries: 0, translate });
-      const { container } = renderMessage(el);
+      const element = getInlineMessage({ isPendingDryRun: true, totalEntries: 0, translate });
+      const { container } = renderMessage(element);
 
       expect(container.querySelector(".chakra-skeleton")).toBeInTheDocument();
     });
 
     it("shows error text when totalEntries is 0", () => {
-      const el = getInlineMessage({ isPendingDryRun: false, totalEntries: 0, translate });
+      const element = getInlineMessage({ isPendingDryRun: false, totalEntries: 0, translate });
 
-      renderMessage(el);
+      renderMessage(element);
       expect(screen.getByText("No runs matching selected criteria.")).toBeInTheDocument();
     });
 
     it("shows count message when totalEntries > 0", () => {
-      const el = getInlineMessage({ isPendingDryRun: false, totalEntries: 3, translate });
+      const element = getInlineMessage({ isPendingDryRun: false, totalEntries: 3, translate });
 
-      renderMessage(el);
+      renderMessage(element);
       expect(screen.getByText("3 runs will be triggered.")).toBeInTheDocument();
     });
   });
 
   describe("partitioned", () => {
     it("shows 'no partitions' message when totalEntries is 0", () => {
-      const el = getInlineMessage({
+      const element = getInlineMessage({
         isPartitioned: true,
         isPendingDryRun: false,
         totalEntries: 0,
         translate,
       });
 
-      renderMessage(el);
+      renderMessage(element);
       expect(screen.getByText("No partitions matching selected range.")).toBeInTheDocument();
     });
 
     it("lists partition_key values when totalEntries > 0", () => {
       const backfills = makeBackfills(["2024-01-01T00/2024-01-01T01", "2024-01-01T01/2024-01-01T02"]);
-      const el = getInlineMessage({
+      const element = getInlineMessage({
         backfills,
         isPartitioned: true,
         isPendingDryRun: false,
@@ -103,7 +103,7 @@ describe("getInlineMessage", () => {
         translate,
       });
 
-      renderMessage(el);
+      renderMessage(element);
       expect(screen.getByText("2 partitions will be backfilled:")).toBeInTheDocument();
       expect(screen.getByText("2024-01-01T00/2024-01-01T01")).toBeInTheDocument();
       expect(screen.getByText("2024-01-01T01/2024-01-01T02")).toBeInTheDocument();
@@ -114,7 +114,7 @@ describe("getInlineMessage", () => {
 
     it("skips null partition_key entries", () => {
       const backfills = makeBackfills([null, "2024-01-01T00/2024-01-01T01"]);
-      const el = getInlineMessage({
+      const element = getInlineMessage({
         backfills,
         isPartitioned: true,
         isPendingDryRun: false,
@@ -122,7 +122,7 @@ describe("getInlineMessage", () => {
         translate,
       });
 
-      renderMessage(el);
+      renderMessage(element);
       expect(screen.queryByText("null")).not.toBeInTheDocument();
       expect(screen.getByText("2024-01-01T00/2024-01-01T01")).toBeInTheDocument();
       expect(screen.getAllByTestId("table-cell-partition_key")).toHaveLength(1);
@@ -132,7 +132,7 @@ describe("getInlineMessage", () => {
     it("shows pagination controls when entries exceed the page size", () => {
       const keys = makeHourlyKeys(12);
       const backfills = makeBackfills(keys);
-      const el = getInlineMessage({
+      const element = getInlineMessage({
         backfills,
         isPartitioned: true,
         isPendingDryRun: false,
@@ -140,7 +140,7 @@ describe("getInlineMessage", () => {
         translate,
       });
 
-      renderMessage(el);
+      renderMessage(element);
       expect(screen.getByText("12 partitions will be backfilled:")).toBeInTheDocument();
       // Only the first page (page size 10) renders; the rest are reachable via the next page.
       expect(screen.getAllByTestId("table-cell-partition_key")).toHaveLength(10);
@@ -153,7 +153,7 @@ describe("getInlineMessage", () => {
       // rendered a lone remainder inline without one.
       const keys = makeHourlyKeys(11);
       const backfills = makeBackfills(keys);
-      const el = getInlineMessage({
+      const element = getInlineMessage({
         backfills,
         isPartitioned: true,
         isPendingDryRun: false,
@@ -161,7 +161,7 @@ describe("getInlineMessage", () => {
         translate,
       });
 
-      renderMessage(el);
+      renderMessage(element);
       expect(screen.getAllByTestId("table-cell-partition_key")).toHaveLength(10);
       expect(screen.getByTestId("next")).toBeInTheDocument();
 
@@ -177,7 +177,7 @@ describe("getInlineMessage", () => {
     it("does not show pagination controls when entries are within the page size", () => {
       const keys = makeHourlyKeys(5);
       const backfills = makeBackfills(keys);
-      const el = getInlineMessage({
+      const element = getInlineMessage({
         backfills,
         isPartitioned: true,
         isPendingDryRun: false,
@@ -185,7 +185,7 @@ describe("getInlineMessage", () => {
         translate,
       });
 
-      renderMessage(el);
+      renderMessage(element);
       expect(screen.queryByTestId("next")).not.toBeInTheDocument();
       for (const key of keys) {
         expect(screen.getByText(key)).toBeInTheDocument();
@@ -197,7 +197,7 @@ describe("getInlineMessage", () => {
       const pageSize = 10;
       const keys = makeHourlyKeys(pageSize);
       const backfills = makeBackfills(keys);
-      const el = getInlineMessage({
+      const element = getInlineMessage({
         backfills,
         isPartitioned: true,
         isPendingDryRun: false,
@@ -205,7 +205,7 @@ describe("getInlineMessage", () => {
         translate,
       });
 
-      renderMessage(el);
+      renderMessage(element);
 
       for (const key of keys) {
         expect(screen.getByText(key)).toBeInTheDocument();
@@ -217,7 +217,7 @@ describe("getInlineMessage", () => {
       const nullEntries: Array<string | null> = [null, null, null];
       const keys = makeHourlyKeys(12);
       const backfills = makeBackfills([...nullEntries, ...keys]);
-      const el = getInlineMessage({
+      const element = getInlineMessage({
         backfills,
         isPartitioned: true,
         isPendingDryRun: false,
@@ -225,7 +225,7 @@ describe("getInlineMessage", () => {
         translate,
       });
 
-      renderMessage(el);
+      renderMessage(element);
       expect(screen.getByText("15 partitions will be backfilled:")).toBeInTheDocument();
       // 12 non-null keys, page size 10 -> next page holds 2, regardless of totalEntries (15).
       expect(screen.getByTestId("next")).toBeInTheDocument();

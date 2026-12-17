@@ -31,6 +31,7 @@ export const useDags = ({
   dagRunStateWithinHours,
   excludeStale = true,
   excludeTags,
+  hasAssetSchedule,
   hasImportErrors,
   isFavorite,
   lastDagRunState,
@@ -56,6 +57,7 @@ export const useDags = ({
   dagRunStateWithinHours?: number;
   excludeStale?: boolean;
   excludeTags?: Array<string>;
+  hasAssetSchedule?: boolean;
   hasImportErrors?: boolean;
   isFavorite?: boolean;
   lastDagRunState?: DagRunState;
@@ -85,6 +87,7 @@ export const useDags = ({
       dagRunStateWithinHours,
       excludeStale,
       excludeTags,
+      hasAssetSchedule,
       hasImportErrors,
       hasPendingActions: pendingHitl,
       isFavorite,
@@ -110,7 +113,7 @@ export const useDags = ({
         (query.state.data?.dags.some(
           (dag) =>
             dag.scheduling_state === "draining" ||
-            (!dag.is_paused && dag.latest_dag_runs.some((dr) => isStatePending(dr.state))),
+            (!dag.is_paused && dag.latest_dag_runs.some((dagRun) => isStatePending(dagRun.state))),
         )
           ? refetchInterval
           : refetchInterval * 10),

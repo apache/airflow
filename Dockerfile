@@ -380,12 +380,6 @@ function prefer_hardened_apt_repository() {
     # The preference covers every apt run - this build's and those of images extending it.
     mkdir -p /etc/apt/preferences.d
     printf 'Package: *\nPin: origin "dhi.io"\nPin-Priority: 999\n' > /etc/apt/preferences.d/airflow-prefer-dhi
-    # dhi.io's curl 8.14.1-2+deb13u7+dhi2 needs libssl3t64 >= 3.5.10 while dhi.io only publishes 3.5.9,
-    # so curl cannot install (docker-hardened-images/catalog#774). Until dhi.io publishes 3.5.10, the
-    # OpenSSL packages come from Debian's security repository, all from the same source version.
-    # Remove this pin once https://github.com/docker-hardened-images/catalog/issues/774 is fixed.
-    printf 'Package: libssl3t64 libssl-dev openssl openssl-provider-legacy\nPin: release l=Debian-Security\nPin-Priority: 1000\n' \
-        > /etc/apt/preferences.d/airflow-openssl-from-debian-security
 }
 
 function align_image_packages_with_hardened_repository() {
@@ -2395,8 +2389,10 @@ function run_nc() {
     local host="${1}"
     local port="${2}"
     local ip
-    ip=$(python -c "import socket; print(socket.gethostbyname('${host}'))")
-    nc -zvvn "${ip}" "${port}"
+    for ip in $(python -c 'import socket, sys; print("\n".join(dict.fromkeys(a[4][0] for a in socket.getaddrinfo(sys.argv[1], None, type=socket.SOCK_STREAM))))' "${host}"); do
+        nc -zvvn "${ip}" "${port}" && return 0
+    done
+    return 1
 }
 
 

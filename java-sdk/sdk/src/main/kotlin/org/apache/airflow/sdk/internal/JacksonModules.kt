@@ -19,8 +19,15 @@
 
 package org.apache.airflow.sdk.internal
 
+import com.fasterxml.jackson.databind.BeanDescription
+import com.fasterxml.jackson.databind.DeserializationConfig
+import com.fasterxml.jackson.databind.JavaType
+import com.fasterxml.jackson.databind.JsonDeserializer
 import com.fasterxml.jackson.databind.Module
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.deser.Deserializers
+import com.fasterxml.jackson.databind.deser.std.UntypedObjectDeserializer
+import com.fasterxml.jackson.databind.module.SimpleModule
 import org.apache.airflow.sdk.execution.Logger
 import java.util.ServiceConfigurationError
 import java.util.ServiceLoader
@@ -42,6 +49,12 @@ internal const val MAX_CONSECUTIVE_PROVIDER_FAILURES = 10
  * as one built for a different Jackson version, is skipped with a warning, and
  * the rest still register. [ObjectMapper.findModules] would instead stop at the
  * first provider that fails, losing every module after it.
+ *
+ * A value declared as `Object` still reads as it does without modules: a JSON
+ * object becomes a `java.util.Map` and an array a `java.util.List`. Some modules
+ * change that, such as `jackson-module-scala`, which builds Scala collections, so
+ * Java code that casts the value to a `Map` or `List` would fail. Registering
+ * [JavaUntypedValues] after the discovered modules takes that back.
  */
 internal fun ObjectMapper.registerDiscoveredModules(
   providers: () -> Iterator<Module> = { ServiceLoader.load(Module::class.java).iterator() },
@@ -87,7 +100,31 @@ internal fun ObjectMapper.registerDiscoveredModules(
       mapOf("failures" to consecutiveFailures),
     )
   }
+  // Jackson asks the module registered last first, so this one wins.
+  registerModule(JavaUntypedValues())
   return this
+}
+
+/**
+ * Reads a value declared as `Object` with Jackson's own deserializer, so that a
+ * JSON object becomes a `java.util.Map` and an array a `java.util.List` whatever
+ * other modules are registered.
+ */
+internal class JavaUntypedValues : SimpleModule(JavaUntypedValues::class.java.name) {
+  override fun setupModule(context: SetupContext) {
+    super.setupModule(context)
+    context.addDeserializers(
+      object : Deserializers.Base() {
+        // Jackson's default for Object. A new one for each lookup, because it keeps
+        // state once resolved. Null list and map types mean java.util collections.
+        override fun findBeanDeserializer(
+          type: JavaType,
+          config: DeserializationConfig,
+          beanDesc: BeanDescription,
+        ): JsonDeserializer<*>? = if (type.rawClass == Any::class.java) UntypedObjectDeserializer(null, null) else null
+      },
+    )
+  }
 }
 
 /**

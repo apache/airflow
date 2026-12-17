@@ -72,6 +72,7 @@ export enum SearchParamsKeys {
   GRAPH_TASK_GROUP = "graph-task_group",
   GRAPH_TASK_STATE = "graph-task_state",
   GROUP_PATTERN = "group_pattern",
+  HAS_ASSET_SCHEDULE = "has_asset_schedule",
   HAS_EVENTS = "has_events",
   HAS_IMPORT_ERRORS = "has_import_errors",
   HOSTNAME = "hostname",

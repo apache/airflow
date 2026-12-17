@@ -26,19 +26,19 @@ import { getTaskInstanceLink } from "src/utils/links";
 
 /** Links to what the trigger is used by: its task instance, its callback's Dag run, or its assets. */
 export const TriggerUsedBy = ({ trigger }: { readonly trigger: TriggerDetailResponse }) => {
-  const { asset_watchers: watchers, callback, task_instance: ti } = trigger;
+  const { asset_watchers: watchers, callback, task_instance: taskInstance } = trigger;
 
-  if (ti !== null) {
+  if (taskInstance !== null) {
     return (
       <RouterLink
         to={getTaskInstanceLink({
-          dagId: ti.dag_id,
-          dagRunId: ti.dag_run_id,
-          mapIndex: ti.map_index,
-          taskId: ti.task_id,
+          dagId: taskInstance.dag_id,
+          dagRunId: taskInstance.dag_run_id,
+          mapIndex: taskInstance.map_index,
+          taskId: taskInstance.task_id,
         })}
       >
-        {`${ti.dag_id} / ${ti.task_id}${ti.map_index >= 0 ? ` [${ti.map_index}]` : ""}`}
+        {`${taskInstance.dag_id} / ${taskInstance.task_id}${taskInstance.map_index >= 0 ? ` [${taskInstance.map_index}]` : ""}`}
       </RouterLink>
     );
   }

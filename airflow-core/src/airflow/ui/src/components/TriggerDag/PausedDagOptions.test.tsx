@@ -37,7 +37,6 @@ import PausedDagOptions from "./PausedDagOptions";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    // eslint-disable-next-line id-length
     t: (key: string, opts?: { count?: number }) =>
       opts?.count === undefined ? key : `${key}:${String(opts.count)}`,
   }),

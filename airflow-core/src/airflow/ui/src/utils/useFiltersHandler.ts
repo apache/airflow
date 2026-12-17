@@ -80,6 +80,7 @@ export type FilterableSearchParamsKeys =
   | SearchParamsKeys.FAVORITE
   | SearchParamsKeys.FROM_RANGE
   | SearchParamsKeys.GROUP_PATTERN
+  | SearchParamsKeys.HAS_ASSET_SCHEDULE
   | SearchParamsKeys.HAS_EVENTS
   | SearchParamsKeys.HAS_IMPORT_ERRORS
   | SearchParamsKeys.HOSTNAME

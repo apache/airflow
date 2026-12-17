@@ -36,6 +36,7 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types impor
     ADOPTED,
     ALL_NAMESPACES,
     CALLBACK_POD_ANNOTATION_KEY,
+    CONNECTION_TEST_POD_ANNOTATION_KEY,
     POD_EXECUTOR_DONE_KEY,
     POD_REVOKED_KEY,
     TASK_INSTANCE_ID_ANNOTATION,
@@ -45,6 +46,7 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types impor
     KubernetesResults,
     KubernetesWatch,
     get_callback_id,
+    get_connection_test_id,
     task_instance_id_from_pod,
 )
 from airflow.providers.cncf.kubernetes.kube_client import (
@@ -70,8 +72,9 @@ if AIRFLOW_V_3_0_PLUS:
     from airflow.executors.workloads import ExecuteTask
 
 if AIRFLOW_V_3_3_PLUS:
-    from airflow.executors.workloads import ExecuteCallback
+    from airflow.executors.workloads import ExecuteCallback, TestConnection
     from airflow.models.callback import CallbackKey
+    from airflow.models.connection_test import ConnectionTestKey, ConnectionTestState
     from airflow.utils.state import CallbackState
 
 if TYPE_CHECKING:
@@ -207,6 +210,8 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
             if callback_id := get_callback_id(annotations):
                 # Callback pods don't carry task coordinates.
                 workload_related_annotations = {CALLBACK_POD_ANNOTATION_KEY: callback_id}
+            elif connection_test_id := get_connection_test_id(annotations):
+                workload_related_annotations = {CONNECTION_TEST_POD_ANNOTATION_KEY: connection_test_id}
             else:
                 workload_related_annotations = {
                     "dag_id": annotations["dag_id"],
@@ -269,9 +274,13 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
             return
 
         annotations_string = annotations_for_logging_task_metadata(annotations)
-        failure_state: WorkloadState = (
-            CallbackState.FAILED if get_callback_id(annotations) else TaskInstanceState.FAILED
-        )
+        failure_state: WorkloadState
+        if get_callback_id(annotations):
+            failure_state = CallbackState.FAILED
+        elif get_connection_test_id(annotations):
+            failure_state = ConnectionTestState.FAILED
+        else:
+            failure_state = TaskInstanceState.FAILED
         if event["type"] == "DELETED" and not pod.metadata.deletion_timestamp:
             # This will happen only when the task pods are adopted by another executor.
             # So, there is no change in the pod state.
@@ -412,6 +421,8 @@ class KubernetesJobWatcher(multiprocessing.Process, LoggingMixin):
 def _format_pod_log_key(annotations: dict[str, str]) -> str:
     if callback_id := get_callback_id(annotations):
         return f"callback:{callback_id}"
+    if connection_test_id := get_connection_test_id(annotations):
+        return f"connection-test:{connection_test_id}"
     key = annotations_to_key(annotations=annotations)
     return f"{key.dag_id}.{key.task_id}.{key.try_number}" if key else "unknown"
 
@@ -668,6 +679,8 @@ class AirflowKubernetesScheduler(LoggingMixin):
         if len(command) == 1:
             if AIRFLOW_V_3_3_PLUS and isinstance(command[0], ExecuteCallback):
                 return self._build_callback_pod_request(command[0], pod_template_file, kube_image)
+            if AIRFLOW_V_3_3_PLUS and isinstance(command[0], TestConnection):
+                return self._build_connection_test_pod_request(command[0], pod_template_file, kube_image)
 
             if isinstance(command[0], ExecuteTask):
                 workload = command[0]
@@ -740,6 +753,27 @@ class AirflowKubernetesScheduler(LoggingMixin):
         self.log.info(
             "Creating kubernetes pod for callback %s, with pod name %s, annotations: %s",
             workload.callback.key,
+            metadata.name,
+            annotations_for_logging_task_metadata(metadata.annotations),
+        )
+        return pod
+
+    def _build_connection_test_pod_request(
+        self, workload: TestConnection, pod_template_file: str | None, kube_image: str
+    ) -> k8s.V1Pod:
+        pod = PodGenerator.construct_connection_test_pod(
+            namespace=self.namespace,
+            scheduler_job_id=self.scheduler_job_id,
+            connection_test_id=str(workload.connection_test_id),
+            kube_image=kube_image,
+            args=workload_to_command_args(workload),
+            base_worker_pod=self._get_base_worker_pod(pod_template_file),
+            with_mutation_hook=True,
+        )
+        metadata = cast("k8s.V1ObjectMeta", pod.metadata)
+        self.log.info(
+            "Creating kubernetes pod for connection test %s, with pod name %s, annotations: %s",
+            workload.key,
             metadata.name,
             annotations_for_logging_task_metadata(metadata.annotations),
         )
@@ -939,6 +973,8 @@ class AirflowKubernetesScheduler(LoggingMixin):
         key: WorkloadKey | None
         if callback_id := get_callback_id(task.annotations):
             key = CallbackKey(id=callback_id)
+        elif connection_test_id := get_connection_test_id(task.annotations):
+            key = ConnectionTestKey(id=connection_test_id)
         elif self.supports_task_instance_uuid and TASK_INSTANCE_ID_ANNOTATION in task.annotations:
             try:
                 key = TaskInstanceUuid(UUID(task.annotations[TASK_INSTANCE_ID_ANNOTATION]))
