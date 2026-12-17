@@ -26,10 +26,12 @@ import os
 import shutil
 import threading
 import time
+import warnings
 from collections import OrderedDict
 from collections.abc import Generator, Iterable
 from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
+from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -94,6 +96,114 @@ def json_serialize(value: Any) -> str | None:
 # How long, in seconds, a task log's stream listing is reused, and how many listings are kept.
 _STREAM_NAMES_TTL = 60
 _STREAM_NAMES_MAX_ENTRIES = 1024
+# Watchtower defaults to 60 s, which loses up to a minute of logs on an abrupt stop (kill -9 / OOM).
+_DEFAULT_SEND_INTERVAL = 5
+
+
+class _AirflowCloudWatchLogHandler(watchtower.CloudWatchLogHandler):
+    """CloudWatchLogHandler subclass that names failing streams and tracks dropped events."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._dropped_events: dict[str, int] = {}
+        self._dropped_events_lock = threading.Lock()
+
+    def _record_dropped(self, log_stream_name: str, count: int) -> None:
+        with self._dropped_events_lock:
+            self._dropped_events[log_stream_name] = self._dropped_events.get(log_stream_name, 0) + count
+
+    def pop_dropped_events(self, stream_name: str | None = None) -> dict[str, int]:
+        """Return and clear dropped event counts, for one stream or all streams."""
+        with self._dropped_events_lock:
+            if stream_name is not None:
+                count = self._dropped_events.pop(stream_name, 0)
+                return {stream_name: count} if count else {}
+            dropped = dict(self._dropped_events)
+            self._dropped_events.clear()
+            return dropped
+
+    def _submit_batch(self, batch, log_stream_name, max_retries=5):
+        if len(batch) < 1:
+            return
+        sorted_batch = sorted(batch, key=itemgetter("timestamp"), reverse=False)
+        kwargs: dict[str, Any] = {
+            "logGroupName": self.log_group_name,
+            "logStreamName": log_stream_name,
+            "logEvents": sorted_batch,
+        }
+        if self.sequence_tokens[log_stream_name] is not None:
+            kwargs["sequenceToken"] = self.sequence_tokens[log_stream_name]
+        response = None
+        last_error: Exception | None = None
+
+        for _ in range(max_retries):
+            try:
+                response = self.cwl_client.put_log_events(**kwargs)
+                break
+            except ClientError as e:
+                if isinstance(
+                    e,
+                    (
+                        self.cwl_client.exceptions.DataAlreadyAcceptedException,
+                        self.cwl_client.exceptions.InvalidSequenceTokenException,
+                    ),
+                ):
+                    last_error = e
+                    next_expected_token = e.response["Error"]["Message"].rsplit(" ", 1)[-1]
+                    if next_expected_token == "null":
+                        kwargs.pop("sequenceToken", None)
+                    else:
+                        kwargs["sequenceToken"] = next_expected_token
+                elif isinstance(e, self.cwl_client.exceptions.ResourceNotFoundException):
+                    if self.create_log_stream:
+                        self.creating_log_stream = True
+                        try:
+                            self._idempotent_call(
+                                "create_log_stream",
+                                logGroupName=self.log_group_name,
+                                logStreamName=log_stream_name,
+                            )
+                            kwargs.pop("sequenceToken", None)
+                        except ClientError as e2:
+                            last_error = e2
+                            warnings.warn(
+                                f"Failed to create log stream {log_stream_name} when delivering logs: {e2}",
+                                watchtower.WatchtowerWarning,
+                                stacklevel=2,
+                            )
+                        finally:
+                            self.creating_log_stream = False
+                else:
+                    last_error = e
+                    warnings.warn(
+                        f"Failed to deliver logs for stream {log_stream_name}: {e}",
+                        watchtower.WatchtowerWarning,
+                        stacklevel=2,
+                    )
+            except Exception as e:
+                last_error = e
+                warnings.warn(
+                    f"Failed to deliver logs for stream {log_stream_name}: {e}",
+                    watchtower.WatchtowerWarning,
+                    stacklevel=2,
+                )
+
+        if response is None:
+            self._record_dropped(log_stream_name, len(batch))
+            warnings.warn(
+                f"Failed to deliver {len(batch)} log event(s) for stream {log_stream_name}: {last_error}",
+                watchtower.WatchtowerWarning,
+                stacklevel=2,
+            )
+        elif "rejectedLogEventsInfo" in response:
+            self._record_dropped(log_stream_name, len(batch))
+            warnings.warn(
+                f"CloudWatch rejected log event(s) for stream {log_stream_name}: {response}",
+                watchtower.WatchtowerWarning,
+                stacklevel=2,
+            )
+        elif "nextSequenceToken" in response:
+            self.sequence_tokens[log_stream_name] = response["nextSequenceToken"]
 
 
 @attrs.define(kw_only=True)
@@ -104,6 +214,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
     log_group_arn: str
     log_stream_name: str = ""
+    send_interval: int = _DEFAULT_SEND_INTERVAL
     log_group: str = attrs.field(init=False, repr=False)
     region_name: str = attrs.field(init=False, repr=False)
     _cached_handler: watchtower.CloudWatchLogHandler | None = attrs.field(
@@ -168,10 +279,11 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
     def _build_handler(self) -> watchtower.CloudWatchLogHandler:
         _json_serialize = conf.getimport("aws", "cloudwatch_task_handler_json_serializer", fallback=None)
-        return watchtower.CloudWatchLogHandler(
+        return _AirflowCloudWatchLogHandler(
             log_group_name=self.log_group,
             log_stream_name=self.log_stream_name,
             use_queues=True,
+            send_interval=self.send_interval,
             boto3_client=self.hook.get_conn(),
             json_serialize_default=_json_serialize or json_serialize_legacy,
         )
@@ -244,6 +356,18 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
         return (proc,)
 
+    def _report_dropped_events(
+        self, handler: watchtower.CloudWatchLogHandler, stream_name: str | None = None
+    ) -> None:
+        if not isinstance(handler, _AirflowCloudWatchLogHandler):
+            return
+        for stream, count in handler.pop_dropped_events(stream_name).items():
+            self.log.warning(
+                "Dropped %d log event(s) for CloudWatch log stream %s",
+                count,
+                stream,
+            )
+
     def close(self):
         """
         Flush pending events one last time and mark the IO closed.
@@ -258,6 +382,15 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             return
 
         handler.flush()
+        with contextlib.suppress(AttributeError, TypeError):
+            for stream, q in list(handler.queues.items()):
+                if q.unfinished_tasks > 0:
+                    self.log.warning(
+                        "Timed out waiting to flush CloudWatch log stream %s; %d queued item(s) remain",
+                        stream,
+                        q.unfinished_tasks,
+                    )
+        self._report_dropped_events(handler)
 
     def _flush_stream(self, path: os.PathLike | str) -> None:
         handler = self._cached_handler
@@ -276,14 +409,25 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
         try:
             queues = handler.queues
+            target_stream = direct
             q = queues.get(direct)
             if q is None and dir_stream is not None:
                 # Rotated and held watcher files share the live file's stream under its producer dir.
+                target_stream = dir_stream
                 q = queues.get(dir_stream)
             if q is not None:
                 q.put(handler.FLUSH)
                 with q.all_tasks_done:
-                    q.all_tasks_done.wait_for(lambda: q.unfinished_tasks == 0, timeout=handler.FLUSH_TIMEOUT)
+                    drained = q.all_tasks_done.wait_for(
+                        lambda: q.unfinished_tasks == 0, timeout=handler.FLUSH_TIMEOUT
+                    )
+                if not drained:
+                    self.log.warning(
+                        "Timed out waiting to flush CloudWatch log stream %s; %d queued item(s) remain",
+                        target_stream,
+                        q.unfinished_tasks,
+                    )
+                self._report_dropped_events(handler, target_stream)
         except (AttributeError, TypeError):
             if dir_stream is not None:
                 if not self._warned_flush_fallback:
@@ -294,6 +438,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
                         exc_info=True,
                     )
                 handler.flush()
+                self._report_dropped_events(handler)
 
     def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> None:
         """Upload the given log path to the remote storage."""
