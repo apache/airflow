@@ -537,7 +537,8 @@ class TestResetUserSessions:
     @mock.patch(
         "airflow.providers.fab.auth_manager.security_manager.override.DATABASE_SESSION_SCAN_BATCH_SIZE", 1
     )
-    def test_reset_user_sessions_database_failure_keeps_new_password(self, caplog):
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log", autospec=True)
+    def test_reset_user_sessions_database_failure_keeps_new_password(self, mock_log):
         """A database error part way through is logged, the reset succeeds and no deletion is kept."""
         for i in range(3):
             self.create_user_db_session(f"user_1_session_{i}", timedelta(days=1), self.user_1.get_id())
@@ -560,7 +561,9 @@ class TestResetUserSessions:
             assert self.security_manager.reset_password(self.user_1.id, "new_password") is True
 
         assert len(deletes) == 2
-        assert f"Could not delete the database sessions of user {self.user_1.id}" in caplog
+        mock_log.warning.assert_called_once_with(
+            "Could not delete the database sessions of user %s", self.user_1.id, exc_info=True
+        )
         self.session.expire_all()
         assert self.session.get(type(self.user_1), self.user_1.id).password != old_password
         for i in range(3):
