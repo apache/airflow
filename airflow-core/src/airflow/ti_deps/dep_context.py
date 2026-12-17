@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 import attr
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from airflow.exceptions import TaskNotFound
 from airflow.utils.state import State
@@ -101,7 +101,9 @@ class DepContext:
 
     Only populated for the "simple" case where the count-query predicate is exactly
     ``task_id IN (upstream_ids)`` and is therefore identical for every downstream sharing the same
-    direct upstreams; the mapped-task-group case uses per-ti map-index predicates and is not cached.
+    direct upstreams. An expanded ti in a mapped task group depends on its own map indexes of each
+    upstream; in a run without dynamic regions those counts come from
+    :attr:`upstream_counts_by_map_index` instead.
 
     Lifetime is one scheduling pass, like ``finished_tis``, but note it is not a snapshot handed in
     by the caller: it is filled in as dependencies are evaluated, and invalidated via
@@ -237,6 +239,43 @@ class DepContext:
             self.mapped_ti_counts[key] = count
         return count
 
+    upstream_counts_by_map_index: dict[
+        tuple[str, str, frozenset[str]], dict[str, tuple[int, dict[int, int]]]
+    ] = attr.ib(factory=dict, repr=False)
+    """
+    Per-pass memo for :meth:`get_upstream_counts_by_map_index`, keyed by
+    ``(dag_id, run_id, frozenset of upstream task ids)``.
+    ``init=True`` for the same reasons as :attr:`upstream_task_id_counts`.
+    """
+
+    def get_upstream_counts_by_map_index(
+        self, dag_id: str, run_id: str, task_ids: frozenset[str], *, session: Session
+    ) -> dict[str, tuple[int, dict[int, int]]]:
+        """
+        Count the task instances of each of ``task_ids``, in total and per map index, memoized.
+
+        Counts are grouped by ``region_index``, which is the map index only in a run without dynamic
+        regions.
+        """
+        from airflow.models.taskinstance import TaskInstance
+
+        key = (dag_id, run_id, task_ids)
+        if (counts := self.upstream_counts_by_map_index.get(key)) is None:
+            by_task: dict[str, dict[int, int]] = {task_id: {} for task_id in task_ids}
+            for task_id, region_index, count in session.execute(
+                select(TaskInstance.task_id, TaskInstance.region_index, func.count())
+                .where(
+                    TaskInstance.dag_id == dag_id,
+                    TaskInstance.run_id == run_id,
+                    TaskInstance.task_id.in_(task_ids),
+                )
+                .group_by(TaskInstance.task_id, TaskInstance.region_index)
+            ):
+                by_task[task_id][region_index] = count
+            counts = {task_id: (sum(by_index.values()), by_index) for task_id, by_index in by_task.items()}
+            self.upstream_counts_by_map_index[key] = counts
+        return counts
+
     def invalidate_upstream_task_id_counts(self) -> None:
         """
         Drop the memoized trigger-rule upstream counts.
@@ -245,6 +284,7 @@ class DepContext:
         later in the same pass recomputes the count instead of reading a stale one.
         """
         self.upstream_task_id_counts.clear()
+        self.upstream_counts_by_map_index.clear()
         self.producer_tis.clear()
         self.regional_runs.clear()
         self.mapped_ti_counts.clear()

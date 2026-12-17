@@ -312,6 +312,25 @@ class TriggerRuleDep(BaseTIDep):
                 else:
                     yield and_(TaskInstance.task_id == upstream_id, TaskInstance.region_index == map_indexes)
 
+        def _count_upstreams_by_map_index(relevant_tasks: Mapping[str, Operator]) -> list[tuple[str, int]]:
+            """Count what ``_iter_upstream_conditions`` matches, from counts shared by the whole pass."""
+            counts = dep_context.get_upstream_counts_by_map_index(
+                ti.dag_id, ti.run_id, frozenset(relevant_tasks), session=session
+            )
+            task_id_counts = []
+            for upstream_id in relevant_tasks:
+                total, by_index = counts[upstream_id]
+                match _get_relevant_upstream_map_indexes(upstream_id):
+                    case None:
+                        count = total
+                    case range() as indexes:
+                        count = by_index.get(-1, 0) + sum(by_index.get(i, 0) for i in indexes)
+                    case index:
+                        count = by_index.get(-1, 0) + by_index.get(index, 0)
+                if count:
+                    task_id_counts.append((upstream_id, count))
+            return task_id_counts
+
         def _evaluate_setup_constraint(
             *, relevant_setups: Mapping[str, Operator]
         ) -> Iterator[tuple[TIDepStatus, bool]]:
@@ -442,6 +461,8 @@ class TriggerRuleDep(BaseTIDep):
                     )
                     cache_key = (ti.dag_id, ti.run_id, scope)
                     task_id_counts = dep_context.upstream_task_id_counts.get(cache_key)
+                elif not regional and map_index >= 0:
+                    task_id_counts = _count_upstreams_by_map_index(upstream_tasks)
                 if task_id_counts is None:
                     task_id_counts = [
                         (task_id, count)
