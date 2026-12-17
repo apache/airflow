@@ -33,11 +33,11 @@ import type { FilterPluginProps } from "../types";
 
 type SelectOption = { label: string; value: string };
 
-// Wider than the single-value editors, which sit at 180–330px: this one holds a row of chips,
-// and a narrow control stacks them vertically instead. The match-mode toggle needs its own room
-// again on top of that.
-const PILL_WIDTH = "460px";
-const PILL_WIDTH_WITH_MATCH_MODE = "620px";
+// Minimum desktop widths: wider than single-value editors (180–330px) so chips stay on one row
+// and the match-mode toggle has room, while still shrinking to 100% on narrow viewports and
+// growing dynamically up to the container width for long tag names.
+const PILL_MIN_WIDTH = "460px";
+const PILL_MIN_WIDTH_WITH_MATCH_MODE = "620px";
 
 type Props = FilterPluginProps & {
   readonly noOptionsMessage: string;
@@ -117,14 +117,17 @@ export const MultiSelectPill = ({
           borderColor="border"
           borderRadius="full"
           colorPalette="brand"
+          data-testid={`${filter.config.key}-pill-editor`}
           display="flex"
           h="full"
+          maxW="100%"
+          minW={{ base: "100%", md: showMatchMode ? PILL_MIN_WIDTH_WITH_MATCH_MODE : PILL_MIN_WIDTH }}
           onBlur={onBlur}
           onFocus={onFocus}
           overflow="hidden"
           ref={ref}
           tabIndex={0}
-          width={showMatchMode ? PILL_WIDTH_WITH_MATCH_MODE : PILL_WIDTH}
+          width="fit-content"
         >
           <Text
             alignItems="center"
@@ -155,7 +158,13 @@ export const MultiSelectPill = ({
                   border: "none",
                   colorPalette: "brand",
                 }),
-                menu: (provided) => ({ ...provided, zIndex: 2 }),
+                menu: (provided) => ({
+                  ...provided,
+                  maxWidth: "90vw",
+                  minWidth: "100%",
+                  width: "max-content",
+                  zIndex: 2,
+                }),
               }}
               // A filter added from the menu has nothing to show until it is given a value, so
               // open straight onto the options instead of making the user click again. Focus is
