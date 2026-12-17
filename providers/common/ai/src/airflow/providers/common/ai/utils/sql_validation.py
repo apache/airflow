@@ -665,9 +665,10 @@ def collect_table_references(
             unverifiable.append("a TABLE(...) row source")
             continue
 
-        # `TABLE <name>` (Postgres/MySQL shorthand for SELECT * FROM <name>) is not
-        # modelled by sqlglot; it parses incorrectly, leaking the reserved word TABLE as an
-        # unquoted column identifier. No real query has an unquoted column named TABLE.
+        # `TABLE <name>` (Postgres/MySQL shorthand for SELECT * FROM <name>) parses
+        # incorrectly in older sqlglot, leaking the reserved word TABLE as an unquoted
+        # column identifier; newer versions parse it as a SELECT whose table the scan
+        # below reports. No real query has an unquoted column named TABLE.
         if any(
             isinstance(col.this, exp.Identifier)
             and not col.this.args.get("quoted")
