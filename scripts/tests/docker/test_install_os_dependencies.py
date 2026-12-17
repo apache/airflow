@@ -132,6 +132,7 @@ def test_hardened_apt_is_aligned_before_installing_apt_utils(tmp_path, entrypoin
 
 LONG_MADISON_APT_CACHE_STUB = """#!/usr/bin/env bash
 echo " $2 | 3.0.4+deb13u0+dhi0 | http://dhi.io/deb/debian/main trixie/main amd64 Packages"
+echo " $2 | 3.0.3+deb13u0+dhi0 | http://dhi.io/deb/debian/main trixie/main amd64 Packages"
 for _ in $(seq 5000); do
     echo " $2 |      3.0.4 | http://deb.debian.org/debian trixie/main amd64 Packages"
 done
