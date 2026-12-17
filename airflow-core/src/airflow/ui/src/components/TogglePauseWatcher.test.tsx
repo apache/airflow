@@ -98,4 +98,29 @@ describe("TogglePauseWatcher", () => {
       }),
     );
   });
+
+  it("confirms the watcher and the change it asked about, even if a refresh changes them meanwhile", async () => {
+    mocks.requireConfirmation = true;
+    const { rerender } = render(
+      <TogglePauseWatcher assetId={1} isPaused={false} triggerId={42} watcherName="my_watcher" />,
+      { wrapper: BaseWrapper },
+    );
+
+    fireEvent.click(screen.getByTestId("toggle-pause-watcher"));
+    const confirm = await screen.findByTestId("confirmation-confirm-button");
+
+    rerender(<TogglePauseWatcher assetId={2} isPaused={true} triggerId={43} watcherName="other_watcher" />);
+
+    expect(screen.getByText("common:pause my_watcher?")).toBeInTheDocument();
+
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(mocks.mutate).toHaveBeenCalledWith({
+        assetId: 1,
+        requestBody: { is_paused: true },
+        triggerId: 42,
+      }),
+    );
+  });
 });
