@@ -13569,6 +13569,11 @@ components:
             type: object
           - type: 'null'
           title: Extra
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
         created_at:
           type: string
           format: date-time

@@ -98,6 +98,7 @@ class AssetResponse(BaseModel):
     uri: str
     group: str
     extra: dict[str, JsonValue] | None = None
+    description: str | None = None
     created_at: datetime
     updated_at: datetime
     scheduled_dags: list[DagScheduleAssetReference]

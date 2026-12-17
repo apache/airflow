@@ -563,6 +563,17 @@ export const $AssetResponse = {
             ],
             title: 'Extra'
         },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
         created_at: {
             type: 'string',
             format: 'date-time',
