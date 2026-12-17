@@ -710,17 +710,91 @@ def test_only_the_newest_remote_files_of_a_triggerer_without_a_job_are_read_for_
 
 @pytest.mark.usefixtures("base_log_folder")
 def test_remote_files_of_a_triggerer_without_a_job_are_not_read_while_a_job_holds_the_watcher(
-    no_remote, triggerer_jobs
+    fetch, no_remote, triggerer_jobs
 ):
     # Nothing records which triggerers without a Job ran a trigger, so their remote files are only
-    # found while no Job holds it.
+    # found while no live Job holds it.
     triggerer_jobs.return_value = [4]
     jobless = get_trigger_log_dir(7, uuid.UUID(int=1))
+    fetch.return_value = _response(404, "")
     no_remote.side_effect = _remote(
         {f"{_dir(4)}/trigger.log": [_line(1, "job 4")], f"{jobless}/trigger.log": [_line(2, "no job")]}
     )
 
-    assert _events(_read(trigger=_trigger(7, None, triggerer_id=4))) == ["job 4"]
+    assert _events(_read(trigger=_trigger(7, (4, "trig-a"), triggerer_id=4))) == ["job 4"]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+@mock.patch.object(
+    trigger_log_reader, "get_remote_task_log", autospec=True, return_value=mock.Mock(spec=object)
+)
+def test_stopped_last_triggerer_with_missing_stream_reads_jobless_and_reports_notice(
+    _get_remote, _streaming, no_remote, triggerer_jobs
+):
+    # Repro for #78773: graceful stop leaves triggerer_id pointing to the stopped job (3).
+    # Job 3's CloudWatch stream was never created, while a jobless triggerer and older jobs stored lines.
+    triggerer_jobs.return_value = [3, 2, 1]
+    jobless = get_trigger_log_dir(7, uuid.UUID(int=1))
+    missing_notice = json.dumps(
+        {
+            "timestamp": "2026-10-21T12:01:00Z",
+            "event": f"No log stream found in CloudWatch (log_group=g, log_stream={_dir(3)}/trigger.log).",
+        }
+    )
+    no_remote.side_effect = _remote(
+        {
+            f"{_dir(1)}/trigger.log": [_line(1, "A run 1")],
+            f"{_dir(2)}/trigger.log": [_line(2, "B run")],
+            f"{jobless}/trigger.log": [_line(3, "jobless run")],
+            f"{_dir(3)}/trigger.log": [missing_notice],
+        }
+    )
+    trigger = _trigger(7, None, triggerer_id=3)
+    trigger.triggerer_job = mock.Mock(spec=Job, id=3, hostname="trig-a", end_date=_at(10))
+
+    messages = _read(trigger=trigger, tail_lines=10)
+
+    assert _events(messages) == [
+        "A run 1",
+        "B run",
+        "jobless run",
+        "No logs found in remote storage for the last triggerer (job 3).",
+    ]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize(
+    ("remote_files", "remote_enabled", "expected"),
+    [
+        pytest.param(
+            {f"{_dir(3)}/trigger.log": [_line(1, "job 3")]},
+            True,
+            ["job 3"],
+            id="has-remote-lines",
+        ),
+        pytest.param({}, False, ["No logs found."], id="remote-logging-off"),
+        pytest.param(
+            {f"{_dir(3)}/trigger.log": ["Could not read logs from s3://b/x with error: SlowDown"]},
+            True,
+            ["No logs found.", "Could not read logs from s3://b/x with error: SlowDown"],
+            id="remote-read-error",
+        ),
+    ],
+)
+@mock.patch.object(trigger_log_reader, "get_remote_task_log", autospec=True)
+def test_stopped_last_triggerer_notice_is_only_shown_when_remote_has_no_lines(
+    get_remote_task_log, no_remote, triggerer_jobs, remote_files, remote_enabled, expected
+):
+    get_remote_task_log.return_value = mock.Mock(spec=object) if remote_enabled else None
+    triggerer_jobs.return_value = [3]
+    no_remote.side_effect = _remote(remote_files)
+    trigger = _trigger(7, None, triggerer_id=3)
+    trigger.triggerer_job = mock.Mock(spec=Job, id=3, hostname="trig-a", end_date=_at(10))
+
+    messages = _read(trigger=trigger, tail_lines=10)
+
+    assert _events(messages) == expected
 
 
 @pytest.mark.usefixtures("no_remote")
@@ -957,6 +1031,29 @@ def test_what_azure_blob_storage_could_not_read_is_shown(get_remote_task_log, tr
     # As when S3's or GCS's listing raises, a failed listing stops the remote reads of older jobs.
     assert _events(messages) == shown
     assert shown[-1] in messages[0].sources
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize(
+    "list_failed",
+    [
+        pytest.param(
+            f"Could not list OSS objects under {TRY_LOG}.trigger.: Http Status Code: 403 AccessDenied",
+            id="oss",
+        ),
+        pytest.param(
+            "Could not list HDFS directory /logs/dag_id=d/run_id=r/task_id=t: Permission denied", id="hdfs"
+        ),
+    ],
+)
+def test_a_listing_a_handler_could_not_make_is_shown(task_trigger, no_remote, list_failed):
+    # OSSRemoteLogIO.read and HdfsRemoteLogIO.read say so in their sources, then look for the exact name.
+    no_remote.return_value = ([list_failed, f"{TRY_LOG}.trigger."], [])
+
+    messages = _read(trigger=task_trigger(None))
+
+    assert _events(messages) == ["No logs found.", list_failed]
+    assert list_failed in messages[0].sources
 
 
 def _blob_not_read(job_id: int, name: str) -> str:

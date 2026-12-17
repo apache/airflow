@@ -79,7 +79,9 @@ export const Security = () => {
 
   const { data: authLinks, isLoading } = useAuthLinksServiceGetAuthMenus();
 
-  const link = authLinks?.extra_menu_items.find((mi) => mi.text.toLowerCase().replace(" ", "-") === page);
+  const link = authLinks?.extra_menu_items.find(
+    (menuItem) => menuItem.text.toLowerCase().replace(" ", "-") === page,
+  );
 
   if (!link) {
     if (isLoading) {
