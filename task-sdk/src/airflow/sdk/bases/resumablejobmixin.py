@@ -67,6 +67,19 @@ class ResumeDecision(NamedTuple):
     status: str | None = None
 
 
+class StartedJob(NamedTuple):
+    """
+    Result of :meth:`ResumableJobMixin.start_or_reconnect_job`: the job to wait on and how this try got it.
+
+    ``previous_external_id`` is the job this one replaced: the failed job on a resubmit, or the failed job
+    on a resume under a new ID. It is ``None`` otherwise.
+    """
+
+    decision: DurableDecision
+    external_id: JsonValue
+    previous_external_id: JsonValue | None = None
+
+
 class ResumableJobMixin(ABC):
     """
     Mixin for operators that submit one long-running job to an external system and poll for completion.
@@ -86,7 +99,8 @@ class ResumableJobMixin(ABC):
 
     Usage: call ``execute_resumable(context)`` from the operator's ``execute()`` when reconnection
     is supported. An operator that cannot poll inline (e.g. one that defers) calls
-    ``get_resume_decision(context)`` and ``persist_job_id(context, external_id)`` instead.
+    ``start_or_reconnect_job(context)`` before ``defer()`` and ``record_deferred_job_outcome`` once the
+    trigger fires.
 
     Subclasses must implement all the methods specific to their external system. The mixin owns
     only ``execute_resumable()`` and the task_state_store read/write logic.
@@ -158,51 +172,96 @@ class ResumableJobMixin(ABC):
         Closing this window would require atomic "submit + persist", which is not possible across
         an external system boundary.
         """
+        job = self.start_or_reconnect_job(context)
+        if job.decision == DurableDecision.ALREADY_SUCCEEDED:
+            return self.get_job_result(job.external_id, context)
+        if job.decision in (DurableDecision.RECONNECTED, DurableDecision.RESUMED):
+            try:
+                result = self.poll_until_complete(job.external_id, context)
+            except Exception:
+                self._record_poll_failure(
+                    context, job.decision, job.external_id, previous_external_id=job.previous_external_id
+                )
+                raise
+            self._record_poll_outcome(
+                context, job.decision, job.external_id, previous_external_id=job.previous_external_id
+            )
+            if job.decision == DurableDecision.RECONNECTED:
+                return result
+            return self.get_job_result(job.external_id, context)
+
+        self.poll_until_complete(job.external_id, context)
+        return self.get_job_result(job.external_id, context)
+
+    def start_or_reconnect_job(self, context: Context) -> StartedJob:
+        """
+        Reconnect to the stored job, resume it or submit a new one, and return the job to wait on.
+
+        Never polls, so a deferrable operator calls it before ``defer()``. When ``decision`` is
+        ``already_succeeded`` there is nothing to wait on: take the job's result instead. Every decision is
+        recorded for the logs banner. Once the trigger fires, call :meth:`record_deferred_job_outcome`.
+        """
         if not self.durable:
-            external_id = self.submit_job(context)
-            self.poll_until_complete(external_id, context)
-            return self.get_job_result(external_id, context)
+            return StartedJob(DurableDecision.SUBMITTED, self.submit_job(context))
 
         decision = self.get_resume_decision(context)
         if decision.action == "reconnect":
-            try:
-                result = self.poll_until_complete(decision.external_id, context)
-            except Exception:
-                self._record_poll_failure(context, DurableDecision.RECONNECTED, decision.external_id)
-                raise
-            self._record_poll_outcome(context, DurableDecision.RECONNECTED, decision.external_id)
-            return result
+            return StartedJob(DurableDecision.RECONNECTED, decision.external_id)
         if decision.action == "already_succeeded":
-            return self.get_job_result(decision.external_id, context)
+            return StartedJob(DurableDecision.ALREADY_SUCCEEDED, decision.external_id)
         if decision.action == "resume":
             resumed_id = self.resume_stored_job(context, decision)
             if resumed_id is not None:
                 previous_id = decision.external_id if resumed_id != decision.external_id else None
-                try:
-                    self.poll_until_complete(resumed_id, context)
-                except Exception:
-                    self._record_poll_failure(
-                        context, DurableDecision.RESUMED, resumed_id, previous_external_id=previous_id
-                    )
-                    raise
-                self._record_poll_outcome(
-                    context, DurableDecision.RESUMED, resumed_id, previous_external_id=previous_id
-                )
-                return self.get_job_result(resumed_id, context)
+                return StartedJob(DurableDecision.RESUMED, resumed_id, previous_id)
 
         # The replaced job's ID is kept in the history record; the banner does not show resubmits.
         failed_id = decision.external_id
         external_id = self.submit_job(context)
         self.persist_job_id(context, external_id)
+        if failed_id is None:
+            job = StartedJob(DurableDecision.SUBMITTED, external_id)
+        else:
+            job = StartedJob(DurableDecision.RESUBMITTED, external_id, failed_id)
         if external_id is not None:
-            if failed_id is None:
-                self._record_try(context, DurableDecision.SUBMITTED, external_id)
-            else:
-                self._record_try(
-                    context, DurableDecision.RESUBMITTED, external_id, previous_external_id=failed_id
-                )
-        self.poll_until_complete(external_id, context)
-        return self.get_job_result(external_id, context)
+            self._record_try(
+                context, job.decision, external_id, previous_external_id=job.previous_external_id
+            )
+        return job
+
+    def record_deferred_job_outcome(self, context: Context, *, succeeded: bool) -> None:
+        """
+        Record how the job this try deferred on ended, for the logs banner.
+
+        Call it from the method the trigger resumes, with ``succeeded`` set from the trigger event. Like
+        ``execute_resumable``, it records an outcome only for a reconnected or resumed job, and reads the
+        job's status once to do it.
+        """
+        task_state_store = context.get("task_state_store")
+        if not self.durable or task_state_store is None:
+            return
+        try:
+            stored = task_state_store.get(DURABLE_RECORD_KEY)
+        except Exception:
+            self.log.warning("Could not read durable execution history", exc_info=True)
+            return
+        try_number = getattr(context.get("ti"), "try_number", None)
+        record: dict[str, Any] = stored if isinstance(stored, dict) else {}
+        entry = next(
+            (t for t in reversed(record.get("tries", [])) if t.get("try_number") == try_number), None
+        )
+        if entry is None or entry.get("decision") not in (
+            DurableDecision.RECONNECTED,
+            DurableDecision.RESUMED,
+        ):
+            return
+        record_outcome = self._record_poll_outcome if succeeded else self._record_poll_failure
+        record_outcome(
+            context,
+            DurableDecision(entry["decision"]),
+            entry["external_id"],
+            previous_external_id=entry.get("previous_external_id"),
+        )
 
     def get_resume_decision(self, context: Context) -> ResumeDecision:
         """

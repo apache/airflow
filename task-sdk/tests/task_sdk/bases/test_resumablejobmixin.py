@@ -29,7 +29,12 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from airflow.sdk import ResumableJobMixin
 from airflow.sdk.bases.operator import BaseOperator
-from airflow.sdk.bases.resumablejobmixin import DURABLE_RECORD_KEY, ResumeDecision
+from airflow.sdk.bases.resumablejobmixin import (
+    DURABLE_RECORD_KEY,
+    DurableDecision,
+    ResumeDecision,
+    StartedJob,
+)
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
@@ -1137,3 +1142,144 @@ class TestPersistJobId:
         op.persist_job_id(make_context(task_state), external_id)
 
         assert task_state._store == {}
+
+
+class TestStartOrReconnectJob:
+    @pytest.mark.parametrize(
+        ("stored_status", "expected_job", "expected_record"),
+        [
+            pytest.param(
+                None, StartedJob(DurableDecision.SUBMITTED, "job-002"), ("submitted", None), id="fresh"
+            ),
+            pytest.param(
+                "RUNNING",
+                StartedJob(DurableDecision.RECONNECTED, "job-001"),
+                ("reconnected", "running"),
+                id="running",
+            ),
+            pytest.param(
+                "SUCCEEDED",
+                StartedJob(DurableDecision.ALREADY_SUCCEEDED, "job-001"),
+                ("already_succeeded", "success"),
+                id="succeeded",
+            ),
+            pytest.param(
+                "FAILED",
+                StartedJob(DurableDecision.RESUBMITTED, "job-002", "job-001"),
+                ("resubmitted", None),
+                id="failed",
+            ),
+        ],
+    )
+    def test_returns_the_job_to_wait_on_and_records_it_without_polling(
+        self, stored_status, expected_job, expected_record
+    ):
+        op = ConcreteResumableOperator(task_id="test_task")
+        op._next_id = "job-002"
+        task_state = FakeTaskState()
+        if stored_status:
+            op._status_map["job-001"] = stored_status
+            task_state.set("test_job_id", "job-001")
+
+        job = op.start_or_reconnect_job(make_context(task_state))
+
+        assert job == expected_job
+        assert op.polled_ids == []
+        assert task_state.get("test_job_id") == job.external_id
+        last_try = task_state.get(DURABLE_RECORD_KEY)["tries"][-1]
+        assert (last_try["decision"], last_try["status"]) == expected_record
+
+    def test_resumes_a_failed_job_under_a_new_id(self):
+        op = ResumingOperator(task_id="test_task", resumed_id="job-001-repair")
+        op._status_map["job-001"] = "FAILED"
+        task_state = FakeTaskState({"test_job_id": "job-001"})
+
+        job = op.start_or_reconnect_job(make_context(task_state))
+
+        assert job == StartedJob(DurableDecision.RESUMED, "job-001-repair", "job-001")
+        assert op.submitted_ids == []
+        assert op.polled_ids == []
+
+    def test_submits_without_touching_the_store_when_not_durable(self):
+        op = ConcreteResumableOperator(task_id="test_task", durable=False)
+        task_state = MagicMock(spec=FakeTaskState)
+
+        assert op.start_or_reconnect_job(make_context(task_state)) == StartedJob(
+            DurableDecision.SUBMITTED, "job-001"
+        )
+        task_state.get.assert_not_called()
+        task_state.set.assert_not_called()
+
+
+class TestRecordDeferredJobOutcome:
+    def test_reconnect_records_the_full_job_time_once_the_trigger_fires(self):
+        task_state = FakeTaskState()
+        ti = FakeTI()
+        ctx = {"task_state_store": task_state, "ti": ti}
+        ti.try_number = 1
+        with time_machine.travel("2026-11-10 10:00:00+00:00", tick=False):
+            ConcreteResumableOperator(task_id="t").start_or_reconnect_job(ctx)
+
+        op = ConcreteResumableOperator(task_id="t")
+        op._status_map = {"job-001": "RUNNING"}
+        ti.try_number = 2
+        with time_machine.travel("2026-11-10 10:01:00+00:00", tick=False):
+            op.start_or_reconnect_job(ctx)
+
+        op._status_map["job-001"] = "SUCCEEDED"
+        with time_machine.travel("2026-11-10 10:20:00+00:00", tick=False):
+            op.record_deferred_job_outcome(ctx, succeeded=True)
+
+        last_try = task_state.get(DURABLE_RECORD_KEY)["tries"][-1]
+        assert (last_try["decision"], last_try["status"], last_try["saved_seconds"]) == (
+            "reconnected",
+            "success",
+            1200.0,
+        )
+
+    @pytest.mark.parametrize(
+        ("succeeded", "status_at_trigger_end", "expected_status"),
+        [
+            pytest.param(False, "FAILED", "failed", id="job-failed"),
+            pytest.param(False, "RUNNING", "running", id="trigger-gave-up-while-job-runs"),
+            pytest.param(True, "RUNNING", "running", id="trigger-returned-early"),
+        ],
+    )
+    def test_records_an_ended_job_only(self, succeeded, status_at_trigger_end, expected_status):
+        op = ConcreteResumableOperator(task_id="t")
+        op._status_map = {"job-001": "RUNNING"}
+        ctx = make_context(FakeTaskState({"test_job_id": "job-001"}))
+        op.start_or_reconnect_job(ctx)
+
+        op._status_map["job-001"] = status_at_trigger_end
+        op.record_deferred_job_outcome(ctx, succeeded=succeeded)
+
+        last_try = ctx["task_state_store"].get(DURABLE_RECORD_KEY)["tries"][-1]
+        assert (last_try["decision"], last_try["status"]) == ("reconnected", expected_status)
+
+    def test_resume_under_new_id_keeps_the_failed_job(self):
+        op = ResumingOperator(task_id="t", resumed_id="job-001-repair")
+        op._status_map["job-001"] = "FAILED"
+        ctx = make_context(FakeTaskState({"test_job_id": "job-001"}))
+        op.start_or_reconnect_job(ctx)
+
+        op._status_map["job-001-repair"] = "SUCCEEDED"
+        op.record_deferred_job_outcome(ctx, succeeded=True)
+
+        last_try = ctx["task_state_store"].get(DURABLE_RECORD_KEY)["tries"][-1]
+        assert (last_try["decision"], last_try["status"], last_try["previous_external_id"]) == (
+            "resumed",
+            "success",
+            "job-001",
+        )
+
+    def test_submitted_try_gets_no_outcome(self):
+        op = ConcreteResumableOperator(task_id="t")
+        ctx = make_context(FakeTaskState())
+        op.start_or_reconnect_job(ctx)
+        op._status_map["job-001"] = "SUCCEEDED"
+
+        op.record_deferred_job_outcome(ctx, succeeded=True)
+
+        last_try = ctx["task_state_store"].get(DURABLE_RECORD_KEY)["tries"][-1]
+        assert (last_try["decision"], last_try["status"]) == ("submitted", None)

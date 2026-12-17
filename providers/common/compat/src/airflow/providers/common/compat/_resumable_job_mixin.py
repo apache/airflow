@@ -17,13 +17,13 @@
 """
 ``ResumableJobMixin`` for every Airflow version a provider supports.
 
-``ResumableJobMixin`` and the ``task_state_store`` it relies on arrived in Airflow 3.3, but
-``get_resume_decision`` and ``persist_job_id``, which a deferrable operator needs to reconnect before it
-calls ``defer()``, only arrived in Task SDK 1.5 (Airflow 3.5). :mod:`airflow.providers.common.compat.sdk`
-hands out the class built here:
+``ResumableJobMixin`` and the ``task_state_store`` it relies on arrived in Airflow 3.3, but the methods a
+deferrable operator needs to reconnect before it calls ``defer()`` only arrived in Task SDK 1.5
+(Airflow 3.5). :mod:`airflow.providers.common.compat.sdk` hands out the class built here:
 
 - Airflow 3.5 and later: the SDK class itself.
-- Airflow 3.3 and 3.4: the SDK class with ``get_resume_decision`` and ``persist_job_id`` added.
+- Airflow 3.3 and 3.4: the SDK class with ``get_resume_decision``, ``persist_job_id``,
+  ``start_or_reconnect_job`` and ``record_deferred_job_outcome`` added.
 - Below Airflow 3.3: a stand-in that submits a new job on every try, exactly what the operator did
   before it became durable.
 """
@@ -50,9 +50,18 @@ class ResumeDecision(NamedTuple):
 
 
 # TODO: Remove when Airflow 3.5.0 is the minimum version
+class StartedJob(NamedTuple):
+    """Stand-in for ``airflow.sdk.bases.resumablejobmixin.StartedJob`` on Airflow versions below 3.5."""
+
+    decision: Literal["submitted", "resubmitted", "reconnected", "already_succeeded"]
+    external_id: JsonValue
+    previous_external_id: JsonValue | None = None
+
+
+# TODO: Remove when Airflow 3.5.0 is the minimum version
 class _ResumeDecisionBackport:
     """
-    ``get_resume_decision`` and ``persist_job_id`` as Task SDK 1.5 has them.
+    The deferrable operator methods of ``ResumableJobMixin`` as Task SDK 1.5 has them.
 
     The SDK's ``"resume"`` action is never returned, because ``resume_failed_job`` does not exist before
     Task SDK 1.5. The SDK's metrics, spans and logs banner records are left out.
@@ -119,6 +128,24 @@ class _ResumeDecisionBackport:
         if task_state_store is None:
             return
         task_state_store.set(self.external_id_key, external_id)
+
+    def start_or_reconnect_job(self, context: Context) -> StartedJob:
+        """Reconnect to the stored job or submit a new one, and return the job to wait on."""
+        if not self.durable:
+            return StartedJob("submitted", self.submit_job(context))
+        decision = self.get_resume_decision(context)
+        if decision.action == "reconnect":
+            return StartedJob("reconnected", decision.external_id)
+        if decision.action == "already_succeeded":
+            return StartedJob("already_succeeded", decision.external_id)
+        external_id = self.submit_job(context)
+        self.persist_job_id(context, external_id)
+        if decision.external_id is None:
+            return StartedJob("submitted", external_id)
+        return StartedJob("resubmitted", external_id, decision.external_id)
+
+    def record_deferred_job_outcome(self, context: Context, *, succeeded: bool) -> None:
+        """Do nothing: the logs banner this feeds arrived in Airflow 3.5."""
 
 
 class StandInResumableJobMixin(_ResumeDecisionBackport):

@@ -26,6 +26,7 @@ from airflow.providers.common.compat import _resumable_job_mixin, sdk
 from airflow.providers.common.compat._resumable_job_mixin import (
     ResumeDecision,
     StandInResumableJobMixin,
+    StartedJob,
     build_resumable_job_mixin,
 )
 
@@ -85,6 +86,11 @@ class _BackportedOperator(BackportedResumableJobMixin, _Base):
         self.log = MagicMock(spec=["info", "warning", "debug"])
         self.status = status
         self.status_calls = []
+        self.submitted = []
+
+    def submit_job(self, context):
+        self.submitted.append("job-2")
+        return "job-2"
 
     def get_job_status(self, external_id, context):
         self.status_calls.append(external_id)
@@ -97,8 +103,8 @@ class _BackportedOperator(BackportedResumableJobMixin, _Base):
         return status == "SUCCEEDED"
 
 
-def test_resumable_job_mixin_and_resume_decision_are_exported():
-    assert {"ResumableJobMixin", "ResumeDecision"} <= set(sdk.__all__)
+def test_resumable_job_mixin_types_are_exported():
+    assert {"ResumableJobMixin", "ResumeDecision", "StartedJob"} <= set(sdk.__all__)
 
 
 def test_sdk_hands_out_the_class_built_here():
@@ -112,6 +118,8 @@ def test_sdk_class_gets_resume_decision_from_airflow_3_3():
     assert issubclass(sdk.ResumableJobMixin, ResumableJobMixin)
     assert hasattr(sdk.ResumableJobMixin, "get_resume_decision")
     assert hasattr(sdk.ResumableJobMixin, "persist_job_id")
+    assert hasattr(sdk.ResumableJobMixin, "start_or_reconnect_job")
+    assert hasattr(sdk.ResumableJobMixin, "record_deferred_job_outcome")
 
 
 @pytest.mark.skipif(AIRFLOW_V_3_3_PLUS, reason="The SDK has ResumableJobMixin from Airflow 3.3")
@@ -130,6 +138,8 @@ class TestBuildResumableJobMixin:
         assert issubclass(BackportedResumableJobMixin, _SdkMixinWithoutResumeDecision)
         assert hasattr(BackportedResumableJobMixin, "get_resume_decision")
         assert hasattr(BackportedResumableJobMixin, "persist_job_id")
+        assert hasattr(BackportedResumableJobMixin, "start_or_reconnect_job")
+        assert hasattr(BackportedResumableJobMixin, "record_deferred_job_outcome")
 
 
 class _FakeTaskStateStore:
@@ -252,6 +262,41 @@ class TestBackportedPersistJobId:
 
     def test_without_task_state_store_does_nothing(self):
         _BackportedOperator().persist_job_id({}, "job-2")
+
+
+class TestBackportedStartOrReconnectJob:
+    @pytest.mark.parametrize(
+        ("stored", "status", "expected"),
+        [
+            pytest.param(None, None, StartedJob("submitted", "job-2"), id="fresh"),
+            pytest.param("job-1", "RUNNING", StartedJob("reconnected", "job-1"), id="running"),
+            pytest.param("job-1", "SUCCEEDED", StartedJob("already_succeeded", "job-1"), id="succeeded"),
+            pytest.param("job-1", "FAILED", StartedJob("resubmitted", "job-2", "job-1"), id="failed"),
+        ],
+    )
+    def test_returns_the_job_to_wait_on(self, stored, status, expected):
+        operator = _BackportedOperator(status=status)
+        store = _FakeTaskStateStore({"job_id": stored} if stored else None)
+
+        assert operator.start_or_reconnect_job({"task_state_store": store}) == expected
+        assert store.values["job_id"] == expected.external_id
+        assert operator.submitted == (["job-2"] if expected.external_id == "job-2" else [])
+
+    def test_submits_without_store_when_not_durable(self):
+        operator = _BackportedOperator(durable=False)
+        store = _FakeTaskStateStore()
+
+        assert operator.start_or_reconnect_job({"task_state_store": store}) == StartedJob(
+            "submitted", "job-2"
+        )
+        assert store.values == {}
+
+    def test_record_deferred_job_outcome_writes_nothing(self):
+        store = _FakeTaskStateStore({"job_id": "job-1"})
+
+        _BackportedOperator().record_deferred_job_outcome({"task_state_store": store}, succeeded=True)
+
+        assert store.values == {"job_id": "job-1"}
 
 
 class TestStandIn:
