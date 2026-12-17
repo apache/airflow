@@ -35,6 +35,11 @@ import time_machine
 import airflow.providers.cncf.oras.bundles.oras as bundle_module
 from airflow.dag_processing.bundles.base import BaseDagBundle, BundleUsageTrackingManager, BundleVersionLock
 from airflow.providers.cncf.oras.bundles.oras import OrasDagBundle
+from airflow.providers.cncf.oras.credentials import (
+    RegistryCredentialProvider,
+    RegistryCredentialRequest,
+    RegistryCredentials,
+)
 from airflow.providers.cncf.oras.exceptions import OrasTimeoutError
 
 from tests_common.test_utils.config import conf_vars
@@ -1262,3 +1267,70 @@ def test_tracking_revision_cleanup_failure_does_not_fail_bundle(
     assert first_revision.is_dir()
     assert get_current_version(bundle) == DIGEST_A
     assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
+
+
+class StaticCredentialProvider(RegistryCredentialProvider):
+    def __init__(self, token: str) -> None:
+        self.token = token
+
+    def get_credentials(self, request: RegistryCredentialRequest) -> RegistryCredentials:
+        return RegistryCredentials(identity_token=f"{self.token}:{request.repository}")
+
+
+@mock.patch.object(shutil, "which", autospec=True, return_value="/usr/bin/oras")
+@mock.patch.object(subprocess, "run", autospec=True)
+def test_bundle_uses_configured_credential_provider_for_oras_cli(
+    run: mock.Mock,
+    which: mock.Mock,
+    bundle_storage: Path,
+) -> None:
+    run.side_effect = [
+        subprocess.CompletedProcess([], 0, "Version: 1.4.0\n", ""),
+        subprocess.CompletedProcess([], 0, json.dumps({"digest": DIGEST_A}), ""),
+        subprocess.CompletedProcess([], 0, "", ""),
+    ]
+    bundle = OrasDagBundle(
+        name="credential-provider",
+        repository="registry.test/example/dags",
+        tracking_ref="latest",
+        credential_provider={
+            "classpath": f"{__name__}.StaticCredentialProvider",
+            "kwargs": {"token": "bundle-token"},
+        },
+    )
+
+    bundle.initialize()
+
+    which.assert_called_once_with("oras")
+    assert [call.args[0][:2] for call in run.call_args_list] == [
+        ["/usr/bin/oras", "version"],
+        ["/usr/bin/oras", "manifest"],
+        ["/usr/bin/oras", "pull"],
+    ]
+    for call in run.call_args_list[1:]:
+        assert "--identity-token-stdin" in call.args[0]
+        assert call.kwargs["input"] == "bundle-token:registry.test/example/dags\n"
+    assert get_current_version(bundle) == DIGEST_A
+
+
+@pytest.mark.usefixtures("bundle_storage")
+def test_bundle_rejects_invalid_credential_provider_configuration() -> None:
+    with pytest.raises(ValueError, match="dotted path"):
+        OrasDagBundle(
+            name="credential-provider",
+            repository="registry.test/example/dags",
+            tracking_ref="latest",
+            credential_provider={"classpath": "invalid"},
+        )
+
+
+@pytest.mark.usefixtures("bundle_storage")
+def test_bundle_rejects_combining_connection_and_credential_provider() -> None:
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        OrasDagBundle(
+            name="credential-provider",
+            repository="registry.test/example/dags",
+            tracking_ref="latest",
+            oras_conn_id="oras_default",
+            credential_provider=StaticCredentialProvider("bundle-token"),
+        )

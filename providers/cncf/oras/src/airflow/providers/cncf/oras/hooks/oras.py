@@ -29,6 +29,11 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from airflow.providers.cncf.oras.credentials.base import (
+    RegistryCredentialProvider,
+    RegistryCredentialRequest,
+    RegistryCredentials,
+)
 from airflow.providers.cncf.oras.exceptions import OrasTimeoutError
 from airflow.providers.cncf.oras.validators import (
     get_reference_digest,
@@ -43,6 +48,7 @@ _MINIMUM_ORAS_VERSION = (1, 3, 4)
 _VERSION_CHECK_TIMEOUT = 5
 _ALLOWED_ORAS_ENV_VARS = frozenset({"ORAS_CACHE"})
 DEFAULT_OPERATION_TIMEOUT = 60
+_UNSET: Any = object()
 
 
 def _build_oras_env() -> dict[str, str]:
@@ -93,14 +99,17 @@ class OrasHook(BaseHook):
     Run ORAS CLI operations against a configured OCI repository.
 
     :param repository: Tagless OCI repository including its registry hostname.
-    :param oras_conn_id: Optional Airflow Connection containing registry credentials.
-        Pass ``None`` for anonymous access.
+    :param oras_conn_id: Optional Airflow Connection containing registry credentials. Defaults to
+        ``oras_default`` when ``credential_provider`` is not set. Pass ``None`` for anonymous
+        access. Cannot be combined with ``credential_provider``.
     :param plain_http: Use plain HTTP for registry communication.
     :param insecure: Skip TLS certificate verification.
     :param ca_file: Path to a custom certificate authority bundle.
     :param cert_file: Path to a client certificate. Must be used with ``key_file``.
     :param key_file: Path to a client key. Must be used with ``cert_file``.
     :param operation_timeout: Maximum seconds allowed for each registry command.
+    :param credential_provider: Supplies registry credentials before every ORAS CLI command.
+        Cannot be combined with ``oras_conn_id``.
     """
 
     conn_name_attr = "oras_conn_id"
@@ -129,17 +138,17 @@ class OrasHook(BaseHook):
         self,
         *,
         repository: str,
-        oras_conn_id: str | None = default_conn_name,
+        oras_conn_id: str | None = _UNSET,
         plain_http: bool = False,
         insecure: bool = False,
         ca_file: str | None = None,
         cert_file: str | None = None,
         key_file: str | None = None,
         operation_timeout: float = DEFAULT_OPERATION_TIMEOUT,
+        credential_provider: RegistryCredentialProvider | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
-        self.oras_conn_id = oras_conn_id
         self.repository, self.registry = validate_repository(repository)
         if not operation_timeout > 0:
             raise ValueError("operation_timeout must be positive")
@@ -157,8 +166,22 @@ class OrasHook(BaseHook):
         if (self.cert_file is None) != (self.key_file is None):
             raise ValueError("cert_file and key_file must be provided together")
 
-        if oras_conn_id is not None:
-            self._configure_connection(oras_conn_id)
+        if credential_provider is not None and not isinstance(
+            credential_provider, RegistryCredentialProvider
+        ):
+            raise TypeError("credential_provider must be a RegistryCredentialProvider")
+        self.credential_provider = credential_provider
+
+        if oras_conn_id is _UNSET:
+            resolved_conn_id: str | None = None if credential_provider is not None else self.default_conn_name
+        else:
+            resolved_conn_id = oras_conn_id
+            if credential_provider is not None and resolved_conn_id is not None:
+                raise ValueError("oras_conn_id and credential_provider are mutually exclusive")
+        self.oras_conn_id = resolved_conn_id
+
+        if self.oras_conn_id is not None:
+            self._configure_connection(self.oras_conn_id)
 
     def resolve(self, reference: str) -> str:
         """Resolve a tag, digest, or ``tag@digest`` reference to an immutable digest."""
@@ -210,6 +233,19 @@ class OrasHook(BaseHook):
         if extras:
             raise ValueError("ORAS Connection must not define extras")
 
+    def _get_credentials(self) -> tuple[str | None, str | None]:
+        if self.credential_provider is None:
+            return self.username, self.password
+        credentials = self.credential_provider.get_credentials(
+            RegistryCredentialRequest(registry=self.registry, repository=self.repository)
+        )
+        if not isinstance(credentials, RegistryCredentials):
+            raise TypeError("credential_provider must return RegistryCredentials")
+        # Ephemeral tokens stay local to stdin and _sanitize_cli_error; avoid unbounded SecretsMasker growth.
+        if credentials.identity_token is not None:
+            return None, credentials.identity_token
+        return credentials.username, credentials.password
+
     @staticmethod
     def _validate_bool(value: bool, name: str) -> bool:
         if not isinstance(value, bool):
@@ -222,6 +258,7 @@ class OrasHook(BaseHook):
 
     def _run_oras(self, args: list[str], target: str, *, operation: str) -> str:
         executable = get_oras_executable()
+        username, secret = self._get_credentials()
         with tempfile.TemporaryDirectory(prefix="airflow-oras-") as temporary_directory:
             registry_config = Path(temporary_directory, "config.json")
             descriptor = os.open(registry_config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -231,7 +268,7 @@ class OrasHook(BaseHook):
             command = [
                 executable,
                 *args,
-                *self._build_connection_args(),
+                *self._build_connection_args(username, secret),
                 "--registry-config",
                 str(registry_config),
             ]
@@ -240,7 +277,7 @@ class OrasHook(BaseHook):
             try:
                 result = subprocess.run(
                     command,
-                    input=f"{self.password}\n" if self.password is not None else "",
+                    input=f"{secret}\n" if secret is not None else "",
                     env=_build_oras_env(),
                     text=True,
                     capture_output=True,
@@ -255,18 +292,18 @@ class OrasHook(BaseHook):
                 raise OSError(f"Could not {operation} with the ORAS CLI") from error
 
             if result.returncode != 0:
-                detail = self._sanitize_cli_error(result.stderr)
+                detail = self._sanitize_cli_error(result.stderr, secret)
                 message = f"ORAS CLI failed to {operation} (exit code {result.returncode})"
                 if detail:
                     message = f"{message}: {detail}"
                 raise RuntimeError(message)
             return result.stdout
 
-    def _build_connection_args(self) -> list[str]:
+    def _build_connection_args(self, username: str | None, secret: str | None) -> list[str]:
         args: list[str] = []
-        if self.username:
-            args.extend(["--username", self.username, "--password-stdin"])
-        elif self.password is not None:
+        if username:
+            args.extend(["--username", username, "--password-stdin"])
+        elif secret is not None:
             args.append("--identity-token-stdin")
         if self.plain_http:
             args.append("--plain-http")
@@ -278,7 +315,8 @@ class OrasHook(BaseHook):
             args.extend(["--cert-file", self.cert_file, "--key-file", self.key_file])
         return args
 
-    def _sanitize_cli_error(self, stderr: str) -> str:
-        if self.password:
-            stderr = stderr.replace(self.password, "***")
+    @staticmethod
+    def _sanitize_cli_error(stderr: str, secret: str | None) -> str:
+        if secret:
+            stderr = stderr.replace(secret, "***")
         return " ".join(str(redact(stderr)).split())[:1000]

@@ -24,15 +24,21 @@ import shutil
 import stat
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from airflow.dag_processing.bundles import base as bundle_base
 from airflow.dag_processing.bundles.base import BaseDagBundle
+from airflow.providers.cncf.oras.credentials.base import build_credential_provider
 from airflow.providers.cncf.oras.hooks.oras import DEFAULT_OPERATION_TIMEOUT, OrasHook
 from airflow.providers.cncf.oras.validators import is_digest, validate_reference, validate_repository
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from airflow.providers.cncf.oras.credentials.base import RegistryCredentialProvider
 
 if AIRFLOW_V_3_3_PLUS:
     from airflow.dag_processing.bundles.base import BundleVersion
@@ -61,6 +67,10 @@ class OrasDagBundle(BaseDagBundle):
     :param key_file: Path to a client key. Must be used with ``cert_file``.
     :param operation_timeout: Maximum seconds allowed for each registry command.
     :param view_url_template: Optional registry-specific URL template containing ``{version}``.
+    :param credential_provider: Registry credential provider used instead of ``oras_conn_id``: a
+        :class:`~airflow.providers.cncf.oras.credentials.base.RegistryCredentialProvider`, or a
+        mapping with its ``classpath`` and optional ``kwargs`` in bundle configuration. Cannot be
+        combined with ``oras_conn_id``.
     """
 
     supports_versioning = True
@@ -78,6 +88,7 @@ class OrasDagBundle(BaseDagBundle):
         key_file: str | None = None,
         operation_timeout: float = DEFAULT_OPERATION_TIMEOUT,
         view_url_template: str | None = None,
+        credential_provider: RegistryCredentialProvider | Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         if AIRFLOW_V_3_1_PLUS:
@@ -91,6 +102,9 @@ class OrasDagBundle(BaseDagBundle):
             raise ValueError("version must be a sha256 or sha512 OCI manifest digest")
 
         self.oras_conn_id = oras_conn_id
+        self.credential_provider = build_credential_provider(credential_provider)
+        if self.oras_conn_id is not None and self.credential_provider is not None:
+            raise ValueError("oras_conn_id and credential_provider are mutually exclusive")
         self.plain_http = plain_http
         self.insecure = insecure
         self.ca_file = ca_file
@@ -216,6 +230,7 @@ class OrasDagBundle(BaseDagBundle):
             cert_file=self.cert_file,
             key_file=self.key_file,
             operation_timeout=self.operation_timeout,
+            credential_provider=self.credential_provider,
         )
 
     def _can_reuse_materialization(self, destination: Path, digest: str, *, warn: bool = True) -> bool:
