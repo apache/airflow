@@ -674,6 +674,38 @@ class TestCliDags:
         dag_command.dag_unpause(args)
         assert not DagModel.get_dagmodel("example_bash_operator").is_paused
 
+    @pytest.mark.parametrize("output", ["table", "plain", "json", "yaml"])
+    @pytest.mark.parametrize("use_regex", [False, True])
+    @pytest.mark.parametrize(("subcommand", "is_paused"), [("pause", True), ("unpause", False)])
+    def test_pause_unpause_output(self, subcommand, is_paused, use_regex, output, stdout_capture):
+        dag_ids = ["example_bash_operator", "example_bash_decorator"]
+        with create_session() as session:
+            for dag_id in dag_ids:
+                session.get(DagModel, dag_id).set_scheduling_state(
+                    DagSchedulingState.ACTIVE if is_paused else DagSchedulingState.PAUSED
+                )
+
+        args = ["dags", subcommand, "^example_bash_" if use_regex else dag_ids[0], "--output", output]
+        if use_regex:
+            args.extend(["--treat-dag-id-as-regex", "--yes"])
+        with stdout_capture as temp_stdout:
+            getattr(dag_command, f"dag_{subcommand}")(self.parser.parse_args(args))
+
+        expected_ids = dag_ids if use_regex else dag_ids[:1]
+        out = temp_stdout.getvalue()
+        if output in ("json", "yaml"):
+            rows = json.loads(out) if output == "json" else yaml.safe_load(out)
+            assert sorted(rows, key=lambda row: row["dag_id"]) == [
+                {"dag_id": dag_id, "is_paused": str(is_paused)} for dag_id in sorted(expected_ids)
+            ]
+        else:
+            rows = [line.replace("|", " ").split() for line in out.splitlines() if "example_bash_" in line]
+            assert sorted(rows) == [[dag_id, str(is_paused)] for dag_id in sorted(expected_ids)]
+        for dag_id in dag_ids:
+            assert DagModel.get_dagmodel(dag_id).is_paused is (
+                is_paused if dag_id in expected_ids else not is_paused
+            )
+
     def test_pause_unpause_from_dag_cli(self):
         """``DAG.cli()`` passes the Dag positionally and its parser drops ``--dag-id``."""
         parser = cli_parser.get_parser(dag_parser=True)

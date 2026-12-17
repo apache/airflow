@@ -222,9 +222,12 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             level = structlog.stdlib.NAME_TO_LEVEL.get(method_name.lower(), logging.INFO)
             msg = copy.copy(event)
             created = None
-            if ts := msg.pop("timestamp", None):
-                with contextlib.suppress(Exception):
-                    created = datetime.fromisoformat(ts)
+            if ts := msg.get("timestamp"):
+                if isinstance(ts, datetime):
+                    created = ts
+                else:
+                    with contextlib.suppress(Exception):
+                        created = datetime.fromisoformat(ts)
             record = logRecordFactory(
                 name, level, pathname="", lineno=0, msg=msg, args=(), exc_info=None, func=None, sinfo=None
             )
@@ -445,7 +448,8 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         event_msg = event["message"]
         try:
             message = json.loads(event_msg)
-            message["timestamp"] = event_dt
+            if not message.get("timestamp"):
+                message["timestamp"] = event_dt
         except Exception:
             message = {"timestamp": event_dt, "event": event_msg}
 

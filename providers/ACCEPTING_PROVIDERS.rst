@@ -63,9 +63,11 @@ The discussion thread should include:
 * Commitment to meet incubation health metrics within 6 months
 * Plan for participating in quarterly governance updates
 * Sponsoring committer(s) if you already have alignment with one or asking for a volunteer
+* Link to the working implementation, ideally a draft PR. Keep it in draft until the proposal
+  is accepted.
 
 If no objections are raised within 7 days, the proposal is considered accepted and the
-contributor may proceed with opening a PR.
+contributor may mark their draft PR ready for review, or open a PR if they have not yet.
 
 Discussion thread template
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
