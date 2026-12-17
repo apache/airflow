@@ -52,10 +52,11 @@ def _make_bundle_class(base, log_context: dict[str, Any] | None = None):
 
     if log_context is None:
         return _DummyBundle
+    context: dict[str, Any] = log_context
 
     class _DummyBundleWithContext(_DummyBundle):
         def _get_log_context(self) -> dict[str, Any]:
-            return log_context
+            return context
 
     return _DummyBundleWithContext
 
