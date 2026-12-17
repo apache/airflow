@@ -43,7 +43,7 @@ from airflow.models.asset import (
 )
 from airflow.models.deadline import Deadline
 from airflow.models.dynamic_region import DynamicRegion
-from airflow.models.taskinstance import TaskInstance
+from airflow.models.taskinstance import TaskInstance, clear_task_instances
 from airflow.models.team import Team
 from airflow.models.trigger import Trigger
 from airflow.sdk import task
@@ -263,6 +263,7 @@ def _mapped_task_triggers(session, dag_maker, job, mapped):
     region = DynamicRegion.get_or_create(dag_id=dr.dag_id, run_id=dr.run_id, node_id="wait", session=session)
     session.add(region)
     session.flush()
+    attempts = []
     for i in range(mapped):
         trigger = _trigger(session, f"mapped{i}", job=job)
         ti = TaskInstance(
@@ -276,7 +277,9 @@ def _mapped_task_triggers(session, dag_maker, job, mapped):
         session.add(ti)
         session.flush()
         trigger.dag_id, trigger.used_by_ref = ti.dag_id, {"ti_id": str(ti.id)}
+        attempts.append((trigger, ti))
     session.commit()
+    return attempts
 
 
 def _delete_mapped_task_instances_then_get_public_map_indexes(page, *, session, extra_task_instances=()):
@@ -897,15 +900,56 @@ class TestGetTriggers:
             "state": "scheduled",
         }
 
-    def test_a_finished_task_trigger_survives_its_deleted_task_instance(
-        self, test_client, session, create_task_instance
+    @pytest.mark.parametrize("action", ["retry", "clear"])
+    def test_finished_triggers_keep_archived_attempts(self, test_client, session, dag_maker, action):
+        attempts = _mapped_task_triggers(session, dag_maker, job=None, mapped=2)
+        for trigger, ti in attempts:
+            trigger.finished_at = NOW
+            ti.trigger_id = None
+            if action == "clear":
+                ti.state = TaskInstanceState.FAILED
+                clear_task_instances([ti], session, dag_run_state=False)
+            else:
+                ti.state = TaskInstanceState.UP_FOR_RETRY
+                ti.prepare_db_for_next_try(session=session)
+        session.commit()
+        session.expire_all()
+
+        with count_queries() as one:
+            test_client.get("/triggers", params={"limit": 1})
+        with count_queries() as page:
+            listed = test_client.get("/triggers")
+
+        assert listed.status_code == 200
+        assert sum(page.values()) == sum(one.values())
+        by_id = _by_id(listed.json())
+        for index, (trigger, ti) in enumerate(attempts):
+            detail = test_client.get(f"/triggers/{trigger.id}")
+            assert detail.status_code == 200
+            expected = {
+                "dag_id": ti.dag_id,
+                "dag_run_id": ti.run_id,
+                "task_id": "wait",
+                "map_index": index,
+                "try_number": 1,
+                "state": "failed",
+            }
+            assert by_id[trigger.id]["task_instance"] == expected
+            assert detail.json()["task_instance"] == expected
+
+    @pytest.mark.parametrize("reference", ["deleted", "malformed"])
+    def test_a_finished_task_trigger_survives_an_unresolvable_reference(
+        self, test_client, session, create_task_instance, reference
     ):
         trigger = _trigger(session, "finished_task", consecutive_failures=1, last_failed_at=NOW)
         ti = _deferred_task(session, create_task_instance, "finished_task", trigger, resumed=True)
+        if reference == "malformed":
+            trigger.used_by_ref = {"ti_id": "invalid-uuid"}
         session.commit()
 
         Trigger.clean_unused()
-        session.execute(delete(TaskInstance).where(TaskInstance.id == ti.id))
+        if reference == "deleted":
+            session.execute(delete(TaskInstance).where(TaskInstance.id == ti.id))
         session.commit()
         session.expire_all()
 
@@ -916,6 +960,7 @@ class TestGetTriggers:
         assert [(t["id"], t["kind"], t["status"]) for t in listed["triggers"]] == [
             (trigger.id, "task", "finished")
         ]
+        assert listed["triggers"][0]["task_instance"] is None
         assert detail["task_instance"] is None
 
     def test_should_respond_401(self, unauthenticated_test_client):

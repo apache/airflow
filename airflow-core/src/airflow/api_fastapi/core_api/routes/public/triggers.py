@@ -231,7 +231,11 @@ def _get_finished_task_instances(triggers: Iterable[Trigger], *, session: Sessio
         return {}
     task_instances = {
         ti.id: ti
-        for ti in session.scalars(select(TaskInstance).where(TaskInstance.id.in_(set(recorded.values()))))
+        for ti in session.scalars(
+            select(TaskInstance)
+            .where(TaskInstance.id.in_(set(recorded.values())))
+            .execution_options(include_all_attempts=True)
+        )
     }
     return {
         trigger_id: task_instances[task_instance_id]
