@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import create_autospec, patch
+from unittest.mock import call, create_autospec, patch
 
 import pytest
 
@@ -271,6 +271,52 @@ class TestResolveTableName:
         client._client.isTableEnabled.assert_called_once_with(expected)
         client._client.disableTable.assert_not_called()
         client._client.deleteTable.assert_called_once_with(expected)
+
+
+class TestScan:
+    @staticmethod
+    def _row(key):
+        return ttypes.TResult(
+            row=key.encode(),
+            columnValues=[ttypes.TColumnValue(family=b"cf", qualifier=b"v", value=b"value")],
+        )
+
+    def test_limit_with_short_and_oversized_batches(self):
+        client = HBaseThrift2Client(host="localhost")
+        client._client = create_autospec(THBaseService.Client, instance=True)
+        client._client.openScanner.return_value = 42
+        client._client.getScannerRows.side_effect = [
+            [self._row("one")],
+            [self._row("two"), self._row("three"), self._row("extra")],
+        ]
+
+        results = client.scan("table", limit=3)
+        assert [row["row"] for row in results] == ["one", "two", "three"]
+
+        assert client._client.getScannerRows.call_args_list == [call(42, 3), call(42, 2)]
+        client._client.closeScanner.assert_called_once_with(42)
+
+    def test_scan_without_limit_reads_until_empty(self):
+        client = HBaseThrift2Client(host="localhost")
+        client._client = create_autospec(THBaseService.Client, instance=True)
+        client._client.openScanner.return_value = 42
+        client._client.getScannerRows.side_effect = [[self._row("one")], [self._row("two")], []]
+
+        results = client.scan("table")
+        assert [row["row"] for row in results] == ["one", "two"]
+
+        assert client._client.getScannerRows.call_args_list == [call(42, 100)] * 3
+        client._client.closeScanner.assert_called_once_with(42)
+
+    def test_scanner_closed_on_read_error(self):
+        client = HBaseThrift2Client(host="localhost")
+        client._client = create_autospec(THBaseService.Client, instance=True)
+        client._client.openScanner.return_value = 42
+        client._client.getScannerRows.side_effect = RuntimeError("read failed")
+
+        with pytest.raises(RuntimeError, match="read failed"):
+            client.scan("table", limit=3)
+        client._client.closeScanner.assert_called_once_with(42)
 
 
 class TestCreateTable:

@@ -567,10 +567,13 @@ class HBaseThrift2Client:
         try:
             results = []
             while True:
-                rows = self._client.getScannerRows(scanner_id, limit or 100)
+                remaining = limit - len(results) if limit and limit > 0 else limit or 100
+                rows = self._client.getScannerRows(scanner_id, remaining)
                 if not rows:
                     break
 
+                if limit and limit > 0:
+                    rows = rows[:remaining]
                 for row in rows:
                     results.append(self._parse_result(row))
 
