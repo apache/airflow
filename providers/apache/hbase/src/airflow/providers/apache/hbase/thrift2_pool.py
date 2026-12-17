@@ -28,7 +28,7 @@ from contextlib import contextmanager, suppress
 from typing import Any
 
 from airflow.providers.apache.hbase.client import HBaseThrift2Client
-from airflow.providers.apache.hbase.connection_config import create_connection_config
+from airflow.providers.apache.hbase.connection_config import HBaseConnectionConfig
 from airflow.providers.apache.hbase.hbase_thrift2_generated.ttypes import TIllegalArgument, TIOError
 
 logger = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ class Thrift2ConnectionPool:
         """
         self.size = size
         self.borrow_timeout = borrow_timeout if borrow_timeout is not None else POOL_CONNECTION_TIMEOUT
-        self.config = create_connection_config(
+        self.config = HBaseConnectionConfig(
             host=host,
             port=port,
             timeout=timeout,

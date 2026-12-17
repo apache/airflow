@@ -90,6 +90,7 @@ class TestHBaseThrift2Client:
     def test_open_http_connection(self, mock_transport, mock_protocol, mock_service):
         mock_service.return_value.tableExists.return_value = False
         client = HBaseThrift2Client(host="localhost", use_http=True)
+        assert client.config.use_http is True
 
         client.open()
 

@@ -18,14 +18,11 @@
 
 from __future__ import annotations
 
-import pytest
-
-from airflow.providers.apache.hbase.connection_config import HBaseConnectionConfig, create_connection_config
+from airflow.providers.apache.hbase.connection_config import HBaseConnectionConfig
 
 
-@pytest.mark.parametrize("create_config", [HBaseConnectionConfig, create_connection_config])
-def test_connection_config_defaults(create_config):
-    config = create_config(host="hbase")
+def test_connection_config_defaults():
+    config = HBaseConnectionConfig(host="hbase")
 
     assert isinstance(config, HBaseConnectionConfig)
     assert config.host == "hbase"
@@ -39,10 +36,9 @@ def test_connection_config_defaults(create_config):
     assert config.use_http is False
 
 
-@pytest.mark.parametrize("create_config", [HBaseConnectionConfig, create_connection_config])
-def test_connection_config_custom_values(create_config):
+def test_connection_config_custom_values():
     ssl_options = {"ca_certs": "/path/to/ca.pem", "validate": True}
-    config = create_config(
+    config = HBaseConnectionConfig(
         host="hbase.example.com",
         port=9091,
         timeout=12000,
