@@ -1154,7 +1154,6 @@ providers/oracle/tests/unit/oracle/transfers/test_oracle_to_oracle.py::2
 providers/pagerduty/tests/unit/pagerduty/hooks/test_pagerduty.py::1
 providers/pagerduty/tests/unit/pagerduty/hooks/test_pagerduty_events.py::4
 providers/pagerduty/tests/unit/pagerduty/notifications/test_pagerduty.py::4
-providers/papermill/tests/unit/papermill/hooks/test_kernel.py::1
 providers/papermill/tests/unit/papermill/operators/test_papermill.py::7
 providers/pgvector/tests/unit/pgvector/hooks/test_pgvector.py::14
 providers/pgvector/tests/unit/pgvector/operators/test_pgvector.py::10
