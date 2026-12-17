@@ -165,6 +165,7 @@ class SqsSensorTrigger(BaseEventTrigger):
 
     async def poke(self, client: Any):
         message_batch: list[Any] = []
+        received_batches: list[list[Any]] = []
         self.log.debug(
             "Starting poke operation with %d batch(es) for queue '%s'",
             self.num_batches,
@@ -187,8 +188,12 @@ class SqsSensorTrigger(BaseEventTrigger):
 
             self.log.info("Found %d message(s) in batch %d", len(messages), batch_num + 1)
             message_batch.extend(messages)
+            received_batches.append(messages)
 
-            if self.delete_message_on_reception:
+        # Delete only once every batch is received, so a failure in a later batch
+        # leaves the earlier ones in the queue instead of losing them.
+        if self.delete_message_on_reception:
+            for messages in received_batches:
                 self.log.info("Deleting %d messages from queue '%s'", len(messages), self.sqs_queue)
 
                 entries = [

@@ -100,6 +100,42 @@ class TestSqsTriggers:
         messages = await self.sqs_trigger.poke(client=mock_client)
         assert len(messages) == 0
 
+    @pytest.mark.asyncio
+    async def test_poke_keeps_earlier_batches_when_a_later_receive_fails(self):
+        self.sqs_trigger.num_batches = 2
+        self.sqs_trigger.delete_message_on_reception = True
+        self.sqs_trigger.message_filtering = None
+        mock_client = AsyncMock()
+        message = {"MessageId": "1", "ReceiptHandle": "handle-1", "Body": "test"}
+        mock_client.receive_message.side_effect = [{"Messages": [message]}, RuntimeError("throttled")]
+        mock_client.delete_message_batch.return_value = {"Successful": [{"Id": "1"}]}
+
+        with pytest.raises(RuntimeError, match="throttled"):
+            await self.sqs_trigger.poke(client=mock_client)
+
+        mock_client.delete_message_batch.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_poke_deletes_each_batch_after_all_batches_are_received(self):
+        self.sqs_trigger.num_batches = 2
+        self.sqs_trigger.delete_message_on_reception = True
+        self.sqs_trigger.message_filtering = None
+        mock_client = AsyncMock()
+        first = {"MessageId": "1", "ReceiptHandle": "handle-1", "Body": "a"}
+        second = {"MessageId": "2", "ReceiptHandle": "handle-2", "Body": "b"}
+        mock_client.receive_message.side_effect = [{"Messages": [first]}, {"Messages": [second]}]
+        mock_client.delete_message_batch.return_value = {"Successful": [{"Id": "1"}]}
+
+        messages = await self.sqs_trigger.poke(client=mock_client)
+
+        assert messages == [first, second]
+        assert mock_client.delete_message_batch.await_args_list[0].kwargs["Entries"] == [
+            {"Id": "1", "ReceiptHandle": "handle-1"}
+        ]
+        assert mock_client.delete_message_batch.await_args_list[1].kwargs["Entries"] == [
+            {"Id": "2", "ReceiptHandle": "handle-2"}
+        ]
+
 
 @mark_common_msg_queue_test
 class TestMessageQueueTrigger:
