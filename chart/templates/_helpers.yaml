@@ -81,7 +81,7 @@ If release name contains chart name it will be used as a full name.
         name: {{ template "api_secret_key_secret" . }}
         key: api-secret-key
   {{- end }}
-  {{- if contains "CeleryExecutor" .Values.executor }}
+  {{- if include "airflow.executorContains" (list "CeleryExecutor" .) }}
     {{- if and .Values.enableBuiltInSecretEnvVars.AIRFLOW__CELERY__RESULT_BACKEND (or .Values.data.resultBackendSecretName .Values.data.resultBackendConnection) }}
   - name: AIRFLOW__CELERY__RESULT_BACKEND
     valueFrom:
@@ -1147,24 +1147,34 @@ Check if the current executor launches pods
 This helper function returns true if the executor can launch pods (Kubernetes-based executors)
 */}}
 {{- define "airflow.podLaunchingExecutor" -}}
-  {{- if or (contains "CeleryExecutor" .Values.executor) (contains "KubernetesExecutor" .Values.executor) -}}
+  {{- if or (include "airflow.executorContains" (list "CeleryExecutor" .)) (include "airflow.executorContains" (list "KubernetesExecutor" .)) -}}
     {{- print "true" -}}
   {{- end -}}
 {{- end -}}
 
 {{/*
-Get the class names of all configured executors as a comma-separated list,
-with team prefixes (`team=`), aliases (`alias:`) and module paths removed.
-E.g. "my_local:LocalExecutor;team1=my.module.CustomExecutor" -> "LocalExecutor,CustomExecutor"
+Return "true" if an executor with the given class name is configured, ignoring
+team prefixes (`team=`), aliases (`alias:`) and module paths.
+E.g. "my_local:LocalExecutor;team1=my.module.CustomExecutor" contains both
+LocalExecutor and CustomExecutor.
+
+Usage:
+  include "airflow.executorContains" (list "LocalExecutor" .)
 */}}
-{{- define "airflow.executorClassNames" -}}
-  {{- $names := list -}}
-  {{- range $teamExecutors := splitList ";" .Values.executor -}}
+{{- define "airflow.executorContains" -}}
+  {{- $executorClass := index . 0 -}}
+  {{- $root := index . 1 -}}
+  {{- $found := false -}}
+  {{- range $teamExecutors := splitList ";" $root.Values.executor -}}
     {{- range $executor := splitList "," (last (splitList "=" $teamExecutors)) -}}
-      {{- $names = append $names (last (splitList "." (last (splitList ":" $executor)))) -}}
+      {{- if eq (last (splitList "." (last (splitList ":" $executor)))) $executorClass -}}
+        {{- $found = true -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
-  {{- join "," $names -}}
+  {{- if $found -}}
+    {{- print "true" -}}
+  {{- end -}}
 {{- end -}}
 
 {{/*

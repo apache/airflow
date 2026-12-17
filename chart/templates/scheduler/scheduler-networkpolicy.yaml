@@ -42,7 +42,7 @@ spec:
       release: {{ .Release.Name }}
   policyTypes:
   - Ingress
-  {{- if contains "LocalExecutor" .Values.executor }}
+  {{- if include "airflow.executorContains" (list "LocalExecutor" .) }}
   ingress:
   - from:
     - podSelector:
