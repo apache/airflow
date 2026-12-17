@@ -12144,7 +12144,7 @@ export const $AssetGroupCollectionResponse = {
     type: 'object',
     required: ['asset_groups', 'total_entries'],
     title: 'AssetGroupCollectionResponse',
-    description: 'Asset group collection serializer.'
+    description: 'Collection of asset groups.'
 } as const;
 
 export const $AssetGroupResponse = {
@@ -12173,7 +12173,7 @@ export const $AssetGroupResponse = {
     type: 'object',
     required: ['group', 'asset_count'],
     title: 'AssetGroupResponse',
-    description: 'Asset group summary serializer.'
+    description: 'Summary of a single asset group.'
 } as const;
 
 export const $AssetPartitionCollectionResponse = {

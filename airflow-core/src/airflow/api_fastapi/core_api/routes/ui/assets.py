@@ -85,11 +85,10 @@ from airflow.models.asset import (
     TaskOutletAssetReference,
 )
 from airflow.models.dagrun import DagRun
-from airflow.utils.db import get_query_count
 from airflow.utils.state import DagRunState
 
 if TYPE_CHECKING:
-    from sqlalchemy import Subquery
+    from sqlalchemy import SQLColumnExpression, Subquery
 
     from airflow.partition_mappers.base import RollupMapper
 
@@ -232,24 +231,31 @@ def get_asset_groups(
         .group_by(AssetModel.group)
     )
 
-    filtered_query = apply_filters_to_select(
-        statement=base_query,
-        filters=[
-            only_active,
-            group_pattern,
-            group_prefix_pattern,
-            readable_assets_filter,
-        ],
+    group_filters = (
+        only_active,
+        group_pattern,
+        group_prefix_pattern,
+        readable_assets_filter,
     )
 
-    total_entries = get_query_count(filtered_query, session=session)
+    filtered_query = apply_filters_to_select(
+        statement=base_query,
+        filters=group_filters,
+    )
 
-    sort_col_map: dict[str, Any] = {
-        "group": AssetModel.group,
-        "asset_count": asset_count_col,
-        "last_asset_event_timestamp": last_event_ts_col,
-    }
-    sort_col = sort_col_map[sort_name]
+    count_query = apply_filters_to_select(
+        statement=select(func.count(func.distinct(AssetModel.group))),
+        filters=group_filters,
+    )
+    total_entries = session.scalar(count_query) or 0
+
+    sort_col: SQLColumnExpression[Any]
+    if sort_name == "group":
+        sort_col = AssetModel.group
+    elif sort_name == "asset_count":
+        sort_col = asset_count_col
+    else:
+        sort_col = last_event_ts_col
     is_desc = order_by.startswith("-")
 
     order_clauses: list[ColumnElement[Any]] = []

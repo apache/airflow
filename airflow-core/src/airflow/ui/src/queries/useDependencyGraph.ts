@@ -47,7 +47,7 @@ export const useDependencyGraph = (
     undefined,
     {
       ...queryOptions,
-      enabled: (queryOptions.enabled ?? true) && (!isMulti || nodeIdOrIds.length > 0),
+      enabled: isMulti && nodeIdOrIds.length === 0 ? false : queryOptions.enabled,
     },
   );
 

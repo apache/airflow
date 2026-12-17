@@ -106,7 +106,7 @@ class AssetPartitionCollectionResponse(BaseModel):
 
 
 class AssetGroupResponse(BaseModel):
-    """Asset group summary serializer."""
+    """Summary of a single asset group."""
 
     group: str
     asset_count: int
@@ -114,7 +114,7 @@ class AssetGroupResponse(BaseModel):
 
 
 class AssetGroupCollectionResponse(BaseModel):
-    """Asset group collection serializer."""
+    """Collection of asset groups."""
 
     asset_groups: list[AssetGroupResponse]
     total_entries: int

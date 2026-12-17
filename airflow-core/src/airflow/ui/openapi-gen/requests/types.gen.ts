@@ -3079,7 +3079,7 @@ export type XComUpdateBody = {
 };
 
 /**
- * Asset group collection serializer.
+ * Collection of asset groups.
  */
 export type AssetGroupCollectionResponse = {
     asset_groups: Array<AssetGroupResponse>;
@@ -3087,7 +3087,7 @@ export type AssetGroupCollectionResponse = {
 };
 
 /**
- * Asset group summary serializer.
+ * Summary of a single asset group.
  */
 export type AssetGroupResponse = {
     group: string;
