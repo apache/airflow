@@ -166,7 +166,9 @@ class ExtractorManager(LoggingMixin):
                 # If no inputs and outputs are present - check Hook Lineage if enabled
                 if (not task_metadata.inputs) and (not task_metadata.outputs):
                     if controls.hook_lineage:
-                        hook_lineage = self.get_hook_lineage(task_instance, task_instance_state, controls)
+                        hook_lineage = self._get_hook_lineage_or_none(
+                            task_instance, task_instance_state, controls, task_info
+                        )
                         if hook_lineage is not None:
                             task_metadata = task_metadata.merge(hook_lineage)
                         else:  # Last resort - check manual annotations
@@ -193,20 +195,9 @@ class ExtractorManager(LoggingMixin):
         else:
             # No extractor found.
             if controls.hook_lineage:
-                # Fall back to hook lineage. This call must be wrapped in try/except: it runs
-                # emit_lineage_from_sql_extras → _create_ol_event_pair which is not guarded
-                # internally. An uncaught exception here would propagate up to the listener's
-                # @print_warning decorator, silently suppressing the task-level event.
-                try:
-                    hook_lineage = self.get_hook_lineage(task_instance, task_instance_state, controls)
-                except Exception as e:
-                    self.log.warning(
-                        "Failed to extract OpenLineage hook lineage %s: %s. Task event will be emitted without lineage.",
-                        task_info,
-                        e,
-                    )
-                    self.log.debug("OpenLineage hook lineage failure details:", exc_info=True)
-                    hook_lineage = None
+                hook_lineage = self._get_hook_lineage_or_none(
+                    task_instance, task_instance_state, controls, task_info
+                )
 
                 if hook_lineage is not None:
                     return hook_lineage
@@ -226,6 +217,22 @@ class ExtractorManager(LoggingMixin):
             return task_metadata
 
         return OperatorLineage()
+
+    def _get_hook_lineage_or_none(
+        self, task_instance, task_instance_state: TaskInstanceState, controls: EmissionPolicy, task_info: str
+    ) -> OperatorLineage | None:
+        # SQL hook extras emit their own events; a failure must not discard the
+        # task's existing metadata or prevent its manual asset fallback.
+        try:
+            return self.get_hook_lineage(task_instance, task_instance_state, controls)
+        except Exception as e:
+            self.log.warning(
+                "Failed to extract OpenLineage hook lineage %s: %s. Falling back to inlets/outlets.",
+                task_info,
+                e,
+            )
+            self.log.debug("OpenLineage hook lineage failure details:", exc_info=True)
+            return None
 
     def get_extractor_class(self, task: BaseOperator) -> type[BaseExtractor] | None:
         if task.task_type in self.extractors:
