@@ -469,6 +469,38 @@ class TestGetDependencies:
             "detail": "Unique connected component not found, got [] for connected components of node missing_node_id, expected only 1 connected component.",
         }
 
+    @pytest.mark.usefixtures("make_primary_connected_component", "make_secondary_connected_component")
+    def test_with_node_ids_merges_multiple_connected_components(self, test_client):
+        response = test_client.get(
+            "/dependencies",
+            params=[("node_ids", "dag:upstream"), ("node_ids", "dag:upstream_secondary")],
+        )
+        assert response.status_code == 200
+        node_ids = {node["id"] for node in response.json()["nodes"]}
+        assert "dag:upstream" in node_ids
+        assert "dag:downstream" in node_ids
+        assert "dag:upstream_secondary" in node_ids
+        assert "dag:downstream_secondary" in node_ids
+
+    @pytest.mark.usefixtures("make_primary_connected_component", "make_secondary_connected_component")
+    def test_with_node_ids_returns_connected_components_ignoring_unconnected_nodes(self, test_client):
+        response = test_client.get(
+            "/dependencies",
+            params=[("node_ids", "dag:upstream"), ("node_ids", "asset:999999")],
+        )
+        assert response.status_code == 200
+        node_ids = {node["id"] for node in response.json()["nodes"]}
+        assert "dag:upstream" in node_ids
+        assert "dag:upstream_secondary" not in node_ids
+
+    @pytest.mark.usefixtures("make_primary_connected_component")
+    def test_with_node_ids_all_missing_returns_404(self, test_client):
+        response = test_client.get(
+            "/dependencies",
+            params=[("node_ids", "missing_a"), ("node_ids", "missing_b")],
+        )
+        assert response.status_code == 404
+
     @pytest.mark.parametrize(
         ("dependency_type", "has_dag", "has_task"),
         [

@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import structlog
@@ -190,6 +191,38 @@ def extract_single_connected_component(
     ]
 
     return {"nodes": nodes, "edges": edges}
+
+
+def extract_connected_components_for_nodes(
+    node_ids: Sequence[str], nodes: list[dict], edges: list[dict]
+) -> dict[str, list[dict]]:
+    """Extract the union of connected components containing any of the given ``node_ids``."""
+    adjacency_matrix: dict[str, list[str]] = defaultdict(list)
+
+    for edge in edges:
+        adjacency_matrix[edge["source_id"]].append(edge["target_id"])
+        adjacency_matrix[edge["target_id"]].append(edge["source_id"])
+
+    connected_components = extract_connected_components(adjacency_matrix)
+    requested_ids = set(node_ids)
+
+    matched_node_ids: set[str] = set()
+    for component in connected_components:
+        component_set = set(component)
+        if component_set & requested_ids:
+            matched_node_ids.update(component_set)
+
+    if not matched_node_ids:
+        raise ValueError(f"No connected components found for nodes: {', '.join(node_ids)}.")
+
+    filtered_nodes = [node for node in nodes if node["id"] in matched_node_ids]
+    filtered_edges = [
+        edge
+        for edge in edges
+        if edge["source_id"] in matched_node_ids and edge["target_id"] in matched_node_ids
+    ]
+
+    return {"nodes": filtered_nodes, "edges": filtered_edges}
 
 
 def _is_readable_asset_node(node_id: str, readable_asset_ids: set[int]) -> bool:

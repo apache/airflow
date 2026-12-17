@@ -17,9 +17,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import Depends, status
+from fastapi import Depends, Query, status
 from fastapi.exceptions import HTTPException
 
 from airflow.api_fastapi.auth.managers.models.resource_details import AssetDetails, DagAccessEntity
@@ -36,6 +36,7 @@ from airflow.api_fastapi.core_api.security import (
 )
 from airflow.api_fastapi.core_api.services.ui.dependencies import (
     add_asset_watcher_nodes,
+    extract_connected_components_for_nodes,
     extract_single_connected_component,
     get_data_dependencies,
     get_scheduling_dependencies,
@@ -61,6 +62,7 @@ def get_dependencies(
     user: GetUserDep,
     auth_manager: AuthManagerDep,
     node_id: str | None = None,
+    node_ids: Annotated[list[str] | None, Query()] = None,
     dependency_type: Literal["scheduling", "data"] = "scheduling",
 ) -> BaseGraphResponse:
     """Dependencies graph."""
@@ -100,7 +102,12 @@ def get_dependencies(
         readable_asset_ids=readable_assets_filter.value or set(),
     )
 
-    if node_id is not None:
+    if node_ids:
+        try:
+            data = extract_connected_components_for_nodes(node_ids, data["nodes"], data["edges"])
+        except ValueError as e:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(e))
+    elif node_id is not None:
         try:
             data = extract_single_connected_component(node_id, data["nodes"], data["edges"])
         except ValueError as e:

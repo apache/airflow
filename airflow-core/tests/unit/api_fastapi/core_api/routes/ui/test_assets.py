@@ -904,6 +904,17 @@ class TestGetAssetsUi:
         assert response.status_code == 200
         assert [a["name"] for a in response.json()["assets"]] == ["billing_asset"]
 
+    def test_filter_by_exact_group(self, test_client, session):
+        model = AssetModel(name="model_asset", uri="s3://bucket/model", group="model")
+        model_v2 = AssetModel(name="model_v2_asset", uri="s3://bucket/model_v2", group="model_v2")
+        session.add_all([model, model_v2])
+        session.add_all([AssetActive.for_asset(model), AssetActive.for_asset(model_v2)])
+        session.commit()
+
+        response = test_client.get("/assets", params={"group": "model"})
+        assert response.status_code == 200
+        assert [a["name"] for a in response.json()["assets"]] == ["model_asset"]
+
     def test_filter_by_last_asset_event_timestamp_range(self, test_client, session):
         older = AssetModel(name="older", uri="s3://bucket/older_range", group="asset")
         newer = AssetModel(name="newer", uri="s3://bucket/newer_range", group="asset")
@@ -1609,3 +1620,128 @@ class TestGetAssetPartitions:
         ]
         assert body["total_entries"] == 2
         assert body["status_counts"] == {"materialized": 1, "in_progress": 0, "failed": 1}
+
+
+class TestGetAssetGroupsUi:
+    @pytest.fixture(autouse=True)
+    def cleanup_assets(self):
+        clear_db_assets()
+
+    def test_should_respond_200_with_counts_and_latest_timestamps(self, test_client, session):
+        base = pendulum.datetime(2025, 1, 1)
+        g1_a = AssetModel(name="g1_a", uri="s3://bucket/g1_a", group="alpha")
+        g1_b = AssetModel(name="g1_b", uri="s3://bucket/g1_b", group="alpha")
+        g2_a = AssetModel(name="g2_a", uri="s3://bucket/g2_a", group="beta")
+        g3_a = AssetModel(name="g3_a", uri="s3://bucket/g3_a", group="gamma")
+        session.add_all([g1_a, g1_b, g2_a, g3_a])
+        session.add_all([AssetActive.for_asset(a) for a in (g1_a, g1_b, g2_a, g3_a)])
+        session.flush()
+
+        session.add_all(
+            [
+                AssetEvent(asset_id=g1_a.id, timestamp=base),
+                AssetEvent(asset_id=g1_b.id, timestamp=base.add(hours=2)),
+                AssetEvent(asset_id=g2_a.id, timestamp=base.add(hours=5)),
+            ]
+        )
+        session.commit()
+
+        response = test_client.get("/asset_groups")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total_entries"] == 3
+        assert body["asset_groups"] == [
+            {
+                "group": "beta",
+                "asset_count": 1,
+                "last_asset_event_timestamp": base.add(hours=5).to_iso8601_string().replace("+00:00", "Z"),
+            },
+            {
+                "group": "alpha",
+                "asset_count": 2,
+                "last_asset_event_timestamp": base.add(hours=2).to_iso8601_string().replace("+00:00", "Z"),
+            },
+            {
+                "group": "gamma",
+                "asset_count": 1,
+                "last_asset_event_timestamp": None,
+            },
+        ]
+
+    @pytest.mark.parametrize(
+        ("params", "expected_groups", "expected_total"),
+        [
+            pytest.param({"order_by": "group"}, ["alpha", "beta", "gamma"], 3, id="order_group_asc"),
+            pytest.param({"order_by": "-group"}, ["gamma", "beta", "alpha"], 3, id="order_group_desc"),
+            pytest.param({"order_by": "-asset_count"}, ["alpha", "beta", "gamma"], 3, id="order_count_desc"),
+            pytest.param({"order_by": "asset_count"}, ["beta", "gamma", "alpha"], 3, id="order_count_asc"),
+            pytest.param(
+                {"order_by": "group", "limit": 2, "offset": 1}, ["beta", "gamma"], 3, id="paginated"
+            ),
+            pytest.param({"group_pattern": "a"}, ["alpha", "beta", "gamma"], 3, id="pattern_substring"),
+            pytest.param({"group_prefix_pattern": "al"}, ["alpha"], 1, id="prefix_pattern"),
+        ],
+    )
+    def test_sorting_filtering_and_pagination(
+        self, test_client, session, params, expected_groups, expected_total
+    ):
+        assets = [
+            AssetModel(name="a1", uri="s3://bucket/a1", group="alpha"),
+            AssetModel(name="a2", uri="s3://bucket/a2", group="alpha"),
+            AssetModel(name="b1", uri="s3://bucket/b1", group="beta"),
+            AssetModel(name="g1", uri="s3://bucket/g1", group="gamma"),
+        ]
+        session.add_all(assets)
+        session.add_all([AssetActive.for_asset(a) for a in assets])
+        session.commit()
+
+        response = test_client.get("/asset_groups", params=params)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total_entries"] == expected_total
+        assert [g["group"] for g in body["asset_groups"]] == expected_groups
+
+    def test_only_active_filter(self, test_client, session):
+        active_asset = AssetModel(name="active", uri="s3://bucket/active", group="active_group")
+        inactive_asset = AssetModel(name="inactive", uri="s3://bucket/inactive", group="inactive_group")
+        session.add_all([active_asset, inactive_asset])
+        session.add(AssetActive.for_asset(active_asset))
+        session.commit()
+
+        response = test_client.get("/asset_groups")
+        assert response.status_code == 200
+        assert [g["group"] for g in response.json()["asset_groups"]] == ["active_group"]
+
+        response = test_client.get("/asset_groups", params={"only_active": False, "order_by": "group"})
+        assert response.status_code == 200
+        assert [g["group"] for g in response.json()["asset_groups"]] == ["active_group", "inactive_group"]
+
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets",
+        autospec=True,
+    )
+    def test_respects_readable_assets_filter(self, mock_get_authorized_assets, test_client, session):
+        visible = AssetModel(name="visible", uri="s3://bucket/visible", group="visible_group")
+        hidden = AssetModel(name="hidden", uri="s3://bucket/hidden", group="hidden_group")
+        session.add_all([visible, hidden])
+        session.add_all([AssetActive.for_asset(visible), AssetActive.for_asset(hidden)])
+        session.commit()
+
+        mock_get_authorized_assets.return_value = {visible.id}
+
+        response = test_client.get("/asset_groups")
+        assert response.status_code == 200
+        assert response.json()["total_entries"] == 1
+        assert [g["group"] for g in response.json()["asset_groups"]] == ["visible_group"]
+
+    def test_invalid_order_by_returns_400(self, test_client):
+        response = test_client.get("/asset_groups", params={"order_by": "invalid_col"})
+        assert response.status_code == 400
+
+    def test_should_respond_401(self, unauthenticated_test_client):
+        response = unauthenticated_test_client.get("/asset_groups")
+        assert response.status_code == 401
+
+    def test_should_respond_403(self, unauthorized_test_client):
+        response = unauthorized_test_client.get("/asset_groups")
+        assert response.status_code == 403

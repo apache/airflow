@@ -21,6 +21,8 @@ import { FiBookOpen, FiDatabase } from "react-icons/fi";
 
 import type { AssetResponse } from "openapi/requests/types.gen";
 
+import { RouterLink } from "src/system-components";
+
 import { AliasesPopover, WatchersPopover } from "src/components/Assets/ListPopover";
 import DisplayMarkdownButton from "src/components/DisplayMarkdownButton";
 import { HeaderCard } from "src/components/HeaderCard";
@@ -34,7 +36,14 @@ export const Header = ({ asset }: { readonly asset?: AssetResponse }) => {
   const watchers = asset?.watchers ?? [];
 
   const stats = [
-    { label: translate("group"), value: asset?.group },
+    {
+      label: translate("group"),
+      value: asset?.group ? (
+        <RouterLink fontWeight="bold" to={`/asset_groups/${encodeURIComponent(asset.group)}`}>
+          {asset.group}
+        </RouterLink>
+      ) : undefined,
+    },
     {
       label: translate("producingTasks"),
       value: <DependencyPopover dependencies={asset?.producing_tasks ?? []} type="Task" />,
