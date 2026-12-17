@@ -22,6 +22,9 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime
+from uuid import uuid4
+
+from requests.auth import AuthBase
 
 from airflow import DAG
 from airflow.providers.http.operators.http import HttpOperator
@@ -123,7 +126,32 @@ task_http_sensor_check_async = HttpSensor(
     poke_interval=5,
     dag=dag,
 )
+
+
 # [END howto_operator_http_http_sensor_check_deferrable]
+# [START howto_operator_http_http_sensor_check_auth_type]
+class RequestIdAuth(AuthBase):
+    """Send a new request id with every request, the way a session or token would be obtained per request."""
+
+    def __init__(self, login=None, password=None):
+        self.login = login
+        self.password = password
+
+    def __call__(self, request):
+        request.headers["X-Request-Id"] = uuid4().hex
+        return request
+
+
+task_http_sensor_check_auth_type = HttpSensor(
+    task_id="http_sensor_check_auth_type",
+    http_conn_id="http_default",
+    endpoint="",
+    auth_type=RequestIdAuth,
+    request_params={},
+    poke_interval=5,
+    dag=dag,
+)
+# [END howto_operator_http_http_sensor_check_auth_type]
 # [START howto_operator_http_pagination_function]
 
 
@@ -151,6 +179,7 @@ task_get_paginated = HttpOperator(
 (
     task_http_sensor_check
     >> task_http_sensor_check_async
+    >> task_http_sensor_check_auth_type
     >> task_post_op
     >> task_get_op
     >> task_get_op_response_filter

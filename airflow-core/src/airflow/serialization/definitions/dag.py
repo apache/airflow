@@ -760,6 +760,9 @@ class SerializedDAG:
             session=session,
         )
 
+        # callers like DAGRunResponse need the run's own Dag to redact conf
+        orm_dagrun.dag = params_dag
+
         if params_dag.deadline:
             evaluation_timings: tuple[str, ...] = (
                 DAGRUN_CREATED_TIMING,
