@@ -1353,10 +1353,10 @@ repos:
         files: \.py$
         exclude: >
           (?x)
-          ^airflow-core/src/airflow/configuration\.py$|
           ^airflow-core/tests/.*$|
           ^providers/.*/src/airflow/providers/|
           ^scripts/in_container/verify_providers\.py$|
+          ^shared/configuration/src/airflow_shared/configuration/warning_filters\.py$|
           ^providers/.*/tests/.*$|
           ^scripts/tests/.*$|
           ^devel-common/
