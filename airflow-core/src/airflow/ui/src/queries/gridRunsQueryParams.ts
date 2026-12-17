@@ -16,3 +16,21 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import type { GetGridRunsData } from "openapi/requests/types.gen";
+
+/**
+ * The Grid's runs query arguments, shared by `useGridRuns` and the Dag route loader so the prefetched first
+ * page has the key the Grid requests.
+ */
+export const getGridRunsParams = ({
+  dagId,
+  limit,
+  offset,
+  ...filters
+}: Omit<GetGridRunsData, "orderBy">): GetGridRunsData => ({
+  dagId,
+  limit,
+  offset,
+  orderBy: ["-run_after"],
+  ...filters,
+});

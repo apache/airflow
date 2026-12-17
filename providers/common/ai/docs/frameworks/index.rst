@@ -76,14 +76,17 @@ is Airflow's and which part stays yours.
      - Included
    * - Pydantic AI, your own agent
      - A model from a connection through ``PydanticAIHook``, and every toolset, since they
-       are Pydantic AI toolsets. Guide: :doc:`pydantic_ai`.
+       are Pydantic AI toolsets. ``AirflowDurability`` adds durable replay
+       (:doc:`../durable_execution`). Guide: :doc:`pydantic_ai`.
      - You
      - Included
    * - Strands Agents
      - The :class:`~airflow.providers.common.ai.tools.strands.AirflowTools` plugin gives
        a Strands agent the tools of ``SQLToolset``, ``HookToolset``,
        ``ObjectStorageToolset`` and the other toolsets, with Airflow's secret masker
-       applied to every result. Guide: :doc:`strands`.
+       applied to every result. ``invoke_durably`` adds durable execution, with limits on
+       what a retry resumes (:ref:`howto/frameworks:strands-durable`). Guide:
+       :doc:`strands`.
      - You
      - ``strands-agents``
    * - Google ADK
@@ -100,7 +103,9 @@ is Airflow's and which part stays yours.
    * - OpenAI Agents SDK
      - :class:`~airflow.providers.common.ai.tools.openai_agents.AirflowTools` holds the
        same tools as ``FunctionTool`` objects for an ``Agent``, and makes a tool failure
-       the model cannot fix fail the task. Guide: :doc:`openai_agents`.
+       the model cannot fix fail the task. ``run_durably`` adds durable execution, with
+       limits on what a retry replays (:ref:`howto/frameworks:openai-agents-durable`).
+       Guide: :doc:`openai_agents`.
      - You
      - ``openai-agents``
    * - Claude Agent SDK
@@ -206,8 +211,11 @@ Start from the agent you already have:
 - **An existing LangChain agent**: build its model with ``LangChainHook`` and add
   Airflow's toolsets with ``airflow_toolset_to_langchain_tools``.
 - **No agent yet, or no preference**: use ``AgentOperator`` or ``@task.agent``. That route
-  is the only one with step-level durable replay across task retries and a built-in
-  human review step, because both are implemented on top of Pydantic AI.
+  is the only one with durable replay on by default for a task that can retry, on Airflow
+  3.3 and later, and the only one with a built-in human review step, because both are
+  implemented on top of Pydantic AI. The Pydantic AI, OpenAI Agents SDK and Strands routes
+  can opt in instead, with ``AirflowDurability`` (:doc:`../durable_execution`) and the
+  experimental ``run_durably`` and ``invoke_durably``.
 
 .. _howto/frameworks:other:
 
