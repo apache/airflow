@@ -46,42 +46,6 @@ TEST_CONN_ID = "google_cloud_default"
 TEST_POLL_INTERVAL = 4.0
 TEST_LOCATION = "global"
 TEST_IMPERSONATION_CHAIN = "impersonated-account@developer.gserviceaccount.com"
-TEST_BUILD_INSTANCE = dict(
-    id="test-build-id-9832662",
-    status=3,
-    steps=[
-        {
-            "name": "ubuntu",
-            "env": [],
-            "args": [],
-            "dir_": "",
-            "id": "",
-            "wait_for": [],
-            "entrypoint": "",
-            "secret_env": [],
-            "volumes": [],
-            "status": 0,
-            "script": "",
-            "allow_failure": False,
-            "exit_code": 0,
-            "allow_exit_codes": [],
-        }
-    ],
-    name="",
-    project_id="",
-    status_detail="",
-    images=[],
-    logs_bucket="",
-    build_trigger_id="",
-    log_url="",
-    substitutions={},
-    tags=[],
-    secrets=[],
-    timing={},
-    service_account="",
-    warnings=[],
-    dependencies=[],
-)
 
 
 @pytest.fixture
@@ -144,15 +108,15 @@ class TestCloudBuildCreateBuildTrigger:
         """
         Tests the CloudBuildCreateBuildTrigger only fires once the job execution reaches a successful state.
         """
-        mock_hook.return_value.get_cloud_build.return_value = self._mock_build_result(
-            Build(id=TEST_BUILD_ID, status=Build.Status.SUCCESS, steps=[BuildStep(name="ubuntu")])
-        )
+        build = Build(id=TEST_BUILD_ID, status=Build.Status.SUCCESS, steps=[BuildStep(name="ubuntu")])
+        mock_hook.return_value.get_cloud_build.return_value = self._mock_build_result(build)
         generator = trigger.run()
         actual = await generator.asend(None)
         assert (
             TriggerEvent(
                 {
-                    "instance": TEST_BUILD_INSTANCE,
+                    # The serialized fields differ between google-cloud-build releases.
+                    "instance": Build.to_dict(build),
                     "id_": TEST_BUILD_ID,
                     "status": "success",
                     "message": "Build completed",

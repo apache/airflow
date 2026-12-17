@@ -23,7 +23,6 @@ import os
 import re
 import sys
 import tomllib
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cached_property
@@ -34,13 +33,14 @@ from typing import TextIO
 import requests
 from click import Choice
 from in_container_utils import AIRFLOW_DIST_PATH, AIRFLOW_ROOT_PATH, click, console, run_command
+from packaging.requirements import Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
+from pypi_metadata import fetch_pypi_metadata, open_pypi_executor
 
 DEFAULT_BRANCH = os.environ.get("DEFAULT_BRANCH", "main")
 PYTHON_VERSION = os.environ.get("PYTHON_MAJOR_MINOR_VERSION", "3.11")
 GENERATED_PROVIDER_DEPENDENCIES_FILE = AIRFLOW_ROOT_PATH / "generated" / "provider_dependencies.json"
-PYPI_JSON_API_URL = "https://pypi.org/pypi/{distribution}/json"
 PYPI_LOOKUP_PARALLELISM = 8
 
 
@@ -591,7 +591,7 @@ def find_newest_version_in_pypi(
     (nothing installable at all, e.g. a provider whose first release is still in this wave) leaves
     the distribution unpinned rather than pinned to a version that cannot be had.
     """
-    response = requests.get(PYPI_JSON_API_URL.format(distribution=distribution), timeout=60)
+    response = fetch_pypi_metadata(distribution)
     if response.status_code == 404:
         console.print(f"[yellow]{distribution} is not published in PyPI - leaving it unpinned.")
         return None
@@ -691,7 +691,7 @@ def build_pinned_provider_requirements(
     distributions = get_all_active_provider_distributions(python_version)
     kept_pre_releases = kept_pre_releases or {}
     console.print(f"[bright_blue]Retrieving the newest PyPI version of {len(distributions)} providers.")
-    with ThreadPoolExecutor(max_workers=PYPI_LOOKUP_PARALLELISM) as executor:
+    with open_pypi_executor(PYPI_LOOKUP_PARALLELISM) as executor:
         newest_versions = list(
             executor.map(
                 find_newest_version_in_pypi,
@@ -744,6 +744,25 @@ def get_locally_build_distribution_specs() -> list[str]:
         distribution_name = dist_file_path.name.split("-")[0].replace("_", "-")
         all_distribution_specs.append(f"{distribution_name}=={version}")
     return all_distribution_specs
+
+
+def build_airflow_requirement(pinned_provider_requirements: list[str]) -> str:
+    with (AIRFLOW_ROOT_PATH / "pyproject.toml").open("rb") as f:
+        optional = tomllib.load(f)["project"]["optional-dependencies"]
+
+    # The generated "all" lists local extras in a self-reference alongside the full provider list.
+    root = next(req for req in map(Requirement, optional["all"]) if req.name == "apache-airflow")
+    pinned = {Requirement(pin).name for pin in pinned_provider_requirements}
+    extras = [
+        extra
+        for extra in sorted(root.extras)
+        if all(
+            req.name in pinned
+            for req in map(Requirement, optional[extra])
+            if req.name.startswith("apache-airflow-providers-")
+        )
+    ]
+    return f"apache-airflow[{','.join(extras)}]=={AIRFLOW_VERSION}"
 
 
 def generate_constraints_pypi_providers(config_params: ConfigParams) -> None:
@@ -820,7 +839,7 @@ def generate_constraints_pypi_providers(config_params: ConfigParams) -> None:
             "--no-sources",
             "--exact",
             "--strict",
-            f"apache-airflow[all]=={AIRFLOW_VERSION}",
+            build_airflow_requirement(pinned_provider_requirements),
             f"apache-airflow-core[all]=={AIRFLOW_CORE_VERSION}",
             f"apache-airflow-task-sdk=={AIRFLOW_TASK_SDK_VERSION}",
             "./airflow-ctl",

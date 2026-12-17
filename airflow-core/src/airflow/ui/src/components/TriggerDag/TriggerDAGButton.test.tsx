@@ -59,7 +59,6 @@ vi.mock("src/queries/useTrigger", () => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (translationKey: string) =>
       ({
         "triggerDag.button": "Trigger",

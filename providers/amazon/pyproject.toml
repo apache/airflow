@@ -81,6 +81,7 @@ dependencies = [
     # Capping sagemaker-studio under 1.1.0 temporarily until the NotebookOperator params are released to newer versions
     "sagemaker-studio>=1.0.25,<1.1.0",
     "marshmallow>=3",
+    "python-slugify>=5.0",
 ]
 
 # The optional dependencies should be modified in place in the generated file
