@@ -81,6 +81,14 @@ Set ``operation_timeout`` to a positive number of seconds to change the 60-secon
 The timeout applies to each registry command. A refresh that resolves a tag and pulls a new
 digest can use the timeout twice. The CLI version check has a separate five-second timeout.
 
+Registry authentication
+-----------------------
+
+Set ``oras_conn_id`` to authenticate with an :doc:`ORAS Connection <../connections/oras>`, or set
+``credential_provider`` to a mapping with a provider ``classpath`` and optional ``kwargs`` to get
+credentials when each registry command runs, without a stored secret. ``oras_conn_id`` and
+``credential_provider`` are mutually exclusive. See :doc:`../registry-credentials`.
+
 Artifact contents and media types
 ---------------------------------
 

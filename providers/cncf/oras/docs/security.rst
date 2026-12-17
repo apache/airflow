@@ -38,6 +38,12 @@ An ORAS Connection is bound to one normalized Registry Authority. The provider r
 credentials when that authority differs from the repository authority, rejects Connection extras,
 and fails closed when a configured Connection cannot be loaded or validated.
 
+A :doc:`registry credential provider <registry-credentials>` can replace the Connection. It is
+selected by the Hook or Dag bundle configuration, not by a Connection, so users who can edit
+Connections cannot make Airflow import a provider class. Credentials it returns are requested for
+the repository and its normalized Registry Authority, kept local to standard input, scrubbed from
+CLI error detail, and never written to disk or passed on the command line.
+
 Passwords and identity tokens are passed to ORAS over standard input. Each invocation uses a private
 temporary ORAS registry configuration file with mode ``0600``; it does not reuse a user's global
 ORAS login configuration. The provider strips ``ORAS_*`` environment variables other than

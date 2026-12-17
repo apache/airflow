@@ -57,3 +57,9 @@ Explicit anonymous access
 Pass ``oras_conn_id=None`` to :class:`~airflow.providers.cncf.oras.hooks.oras.OrasHook` to bypass
 Connection lookup. The :class:`~airflow.providers.cncf.oras.bundles.oras.OrasDagBundle` uses this
 anonymous mode by default.
+
+Credentials without a Connection
+--------------------------------
+
+To obtain registry credentials at runtime instead of storing them in a Connection, for example with
+Azure workload identity, use a :doc:`registry credential provider <../registry-credentials>`.

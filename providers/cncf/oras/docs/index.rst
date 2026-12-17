@@ -28,6 +28,7 @@
     Changelog <changelog>
     ORAS CLI prerequisite <oras-cli>
     Security <security>
+    Registry credentials <registry-credentials>
 
 .. toctree::
     :hidden:
