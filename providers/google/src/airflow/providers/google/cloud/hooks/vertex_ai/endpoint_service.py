@@ -25,8 +25,7 @@ from typing import TYPE_CHECKING
 from google.api_core.gapic_v1.method import DEFAULT, _MethodDefault
 from google.cloud.aiplatform_v1 import EndpointServiceClient
 
-from airflow.providers.google.cloud.hooks.vertex_ai.batch_prediction_job import MULTI_REGIONAL_LOCATIONS
-from airflow.providers.google.common.consts import CLIENT_INFO
+from airflow.providers.google.common.consts import CLIENT_INFO, VERTEX_AI_MULTI_REGIONAL_LOCATIONS
 from airflow.providers.google.common.hooks.base_google import GoogleBaseHook
 from airflow.providers.google.common.hooks.operation_helpers import OperationHelper
 
@@ -45,7 +44,9 @@ class EndpointServiceHook(GoogleBaseHook, OperationHelper):
         self,
         region: str | None = None,
     ) -> str | None:
-        return self.get_regional_api_endpoint("aiplatform", region, multi_regions=MULTI_REGIONAL_LOCATIONS)
+        return self.get_regional_api_endpoint(
+            "aiplatform", region, multi_regions=VERTEX_AI_MULTI_REGIONAL_LOCATIONS
+        )
 
     def get_endpoint_service_client(self, region: str | None = None) -> EndpointServiceClient:
         """Return EndpointServiceClient."""
