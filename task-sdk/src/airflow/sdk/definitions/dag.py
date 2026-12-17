@@ -1469,17 +1469,19 @@ def _run_dag_run_to_completion(
     # A marked-success upstream pushes no XCom, so expanding a mapped task over it raises
     # NotFullyPopulated and the scheduler marks the unexpanded TI UPSTREAM_FAILED.
     # If the mapped task is marked success too, promote its TI to map_index 0 so it is
-    # marked success as a single TI instead.
-    for ti in dr.get_task_instances(session=session):
-        task = dag.task_dict[ti.task_id]
-        if (
-            isinstance(task, MappedOperator)
-            and ti.map_index < 0
-            and is_marked_success(ti.task_id)
-            and any(is_marked_success(dep.task_id) for dep in task.iter_mapped_dependencies())
-        ):
-            ti.map_index = 0
-    session.commit()
+    # marked success as a single TI instead. The executor path runs every task, so there
+    # the upstream pushes its XCom and normal expansion applies.
+    if not use_executor and mark_success_re is not None:
+        for ti in dr.get_task_instances(session=session):
+            task = dag.task_dict[ti.task_id]
+            if (
+                isinstance(task, MappedOperator)
+                and ti.map_index < 0
+                and is_marked_success(ti.task_id)
+                and any(is_marked_success(dep.task_id) for dep in task.iter_mapped_dependencies())
+            ):
+                ti.map_index = 0
+        session.commit()
 
     previous_unfinished: set[tuple[UUID, str | None]] = set()
     while dr.state == DagRunState.RUNNING:

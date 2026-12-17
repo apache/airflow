@@ -46,6 +46,7 @@ from airflow.dag_processing.dagbag import BundleDagBag, DagBag
 from airflow.exceptions import AirflowException, DagNotPartitionedError, InvalidPartitionKeyError
 from airflow.executors.base_executor import BaseExecutor
 from airflow.executors.executor_loader import ExecutorLoader
+from airflow.executors.workloads import WorkloadType
 from airflow.models.asset import (
     AssetAliasModel,
     AssetDagRunQueue,
@@ -125,7 +126,8 @@ from tests_common.test_utils.db import (
     clear_db_serialized_dags,
     clear_db_teams,
 )
-from tests_common.test_utils.mapping import expand_mapped_task
+from tests_common.test_utils.mapping import expand_mapped_task, push_mapped_length
+from tests_common.test_utils.mock_executor import MockExecutor
 from tests_common.test_utils.mock_plugins import mock_plugin_manager
 from tests_common.test_utils.taskinstance import run_task_instance
 from tests_common.test_utils.timetables import cron_timetable, delta_timetable
@@ -2490,6 +2492,39 @@ class TestDag:
         )
         assert [(ti.map_index, ti.state) for ti in mapped_tis] == expected_mapped_tis
         assert mapped_calls == []
+
+    @mock.patch.object(ExecutorLoader, "get_default_executor", autospec=True)
+    def test_dag_test_mark_success_pattern_ignored_with_executor(
+        self, mock_get_default_executor, testing_dag_bundle
+    ):
+        class EmptyUpstreamExecutor(MockExecutor):
+            """Succeed every queued try, with ``make_items`` returning ``[]``."""
+
+            def heartbeat(self):
+                with create_session() as session:
+                    for workload in self.executor_queues[WorkloadType.EXECUTE_TASK].values():
+                        if workload.ti.task_id == "make_items":
+                            push_mapped_length(workload.ti, [], session=session)
+                super().heartbeat()
+
+        mock_get_default_executor.return_value = EmptyUpstreamExecutor()
+
+        @task_decorator
+        def make_items():
+            return []
+
+        with DAG(dag_id="test_dag", schedule=None, start_date=DEFAULT_DATE) as dag:
+            PythonOperator.partial(
+                task_id="process_item",
+                python_callable=lambda *args: None,
+            ).expand(op_args=make_items())
+        sync_dag_to_db(dag)
+
+        dr = dag.test(use_executor=True, mark_success_pattern="make_items|process_item")
+
+        assert dr.state == DagRunState.SUCCESS
+        mapped_tis = [ti for ti in dr.get_task_instances() if ti.task_id == "process_item"]
+        assert [(ti.map_index, ti.state) for ti in mapped_tis] == [(-1, TaskInstanceState.SKIPPED)]
 
     def test_dag_test_mark_success_pattern_literal_mapped_task(self, testing_dag_bundle):
         mapped_calls = []
