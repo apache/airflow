@@ -617,21 +617,16 @@ class TestStandaloneCommand:
         assert killpg == [(1234, signal.SIGKILL)]
         popen.assert_not_called()
 
-    @mock.patch("airflow.cli.commands.standalone_command.time", autospec=True)
-    @mock.patch("airflow.cli.commands.standalone_command.os.kill", autospec=True)
-    @mock.patch("airflow.cli.commands.standalone_command.os.getsid", autospec=True)
-    @mock.patch("airflow.cli.commands.standalone_command.psutil.process_iter", autospec=True)
-    def test_subcommand_kill_session_kills_the_session_until_nothing_is_left(
-        self, mock_process_iter, mock_getsid, mock_kill, _time
-    ):
-        # pid -> (session ID, status)
-        table: dict[int, tuple[int, str]] = {
-            1234: (1234, psutil.STATUS_RUNNING),
-            1300: (1234, psutil.STATUS_SLEEPING),
-            1301: (1, psutil.STATUS_RUNNING),
-            1302: (1234, psutil.STATUS_ZOMBIE),
-            1303: (1234, psutil.STATUS_RUNNING),
-        }
+    @staticmethod
+    def _fake_session(
+        monkeypatch, table: dict[int, tuple[int, str]], unkillable: frozenset[int] = frozenset()
+    ) -> list[int]:
+        """
+        Fake the process table ``pid -> (session ID, status)``; return the PIDs sent SIGKILL.
+
+        Killing 1300 makes it fork 1250 first, a PID the scan has already passed.
+        """
+        killed: list[int] = []
 
         def process_iter(attrs: list[str]) -> list[mock.Mock]:
             return [
@@ -640,41 +635,63 @@ class TestStandaloneCommand:
             ]
 
         def getsid(pid: int) -> int:
-            if pid == 1303:
-                raise PermissionError  # another user's process
             if pid not in table:
                 raise ProcessLookupError
             return table[pid][0]
 
         def kill(pid: int, signum: int) -> None:
+            assert signum == signal.SIGKILL
+            killed.append(pid)
+            if pid in unkillable:
+                raise PermissionError
             del table[pid]
             if pid == 1300:
-                # It had just forked a child, whose PID the scan has already passed.
                 table[1250] = (1234, psutil.STATUS_RUNNING)
 
-        mock_process_iter.side_effect = process_iter
-        mock_getsid.side_effect = getsid
-        mock_kill.side_effect = kill
+        monkeypatch.setattr("airflow.cli.commands.standalone_command.psutil.process_iter", process_iter)
+        monkeypatch.setattr("airflow.cli.commands.standalone_command.os.getsid", getsid)
+        monkeypatch.setattr("airflow.cli.commands.standalone_command.os.kill", kill)
+        return killed
+
+    def test_subcommand_kill_session_kills_the_session_until_nothing_new_turns_up(self, monkeypatch):
+        table = {
+            1234: (1234, psutil.STATUS_RUNNING),
+            1300: (1234, psutil.STATUS_SLEEPING),
+            1301: (1, psutil.STATUS_RUNNING),
+            1302: (1234, psutil.STATUS_ZOMBIE),
+        }
+        killed = self._fake_session(monkeypatch, table)
         cmd = SubCommand(mock.Mock(spec=StandaloneCommand), "scheduler", ["scheduler"], {})
         cmd.process = mock.Mock(spec=subprocess.Popen, pid=1234)
 
         cmd._kill_session()
 
-        assert mock_kill.call_args_list == [
-            mock.call(1234, signal.SIGKILL),
-            mock.call(1300, signal.SIGKILL),
-            mock.call(1250, signal.SIGKILL),
-        ]
+        assert sorted(killed[:2]) == [1234, 1300]
+        assert killed[2:] == [1250]
+        assert set(table) == {1301, 1302}
+
+    def test_subcommand_kill_session_returns_despite_a_process_it_cannot_kill(self, monkeypatch):
+        table = {1234: (1234, psutil.STATUS_RUNNING), 1400: (1234, psutil.STATUS_RUNNING)}
+        killed = self._fake_session(monkeypatch, table, unkillable=frozenset({1400}))
+        cmd = SubCommand(mock.Mock(spec=StandaloneCommand), "scheduler", ["scheduler"], {})
+        cmd.process = mock.Mock(spec=subprocess.Popen, pid=1234)
+
+        cmd._kill_session()
+
+        assert sorted(killed) == [1234, 1400]
 
     def test_subcommand_kills_descendants_that_moved_to_their_own_process_group(self, monkeypatch):
         """Task runners call setpgid(0, 0); they must die with their component all the same."""
         real_popen = subprocess.Popen
         spawned: list[subprocess.Popen[bytes]] = []
         orphan_pids: list[int] = []
-        grandchild = "import os, time; os.setpgid(0, 0); print(os.getpid(), flush=True); time.sleep(300)"
+        grandchild = "import os, time; os.setpgid(0, 0); time.sleep(300)"
+        # Exit only once the grandchild is in its own process group, then report its PID.
         script = (
-            "import subprocess, sys, time; "
-            f"subprocess.Popen([sys.executable, '-c', {grandchild!r}]); time.sleep(1); sys.exit(3)"
+            "import os, subprocess, sys, time; "
+            f"c = subprocess.Popen([sys.executable, '-c', {grandchild!r}]); "
+            "exec('while os.getpgid(c.pid) != c.pid: time.sleep(0.01)'); "
+            "print(c.pid, flush=True); sys.exit(3)"
         )
 
         def popen(_args: list[str], **kwargs) -> subprocess.Popen[bytes]:

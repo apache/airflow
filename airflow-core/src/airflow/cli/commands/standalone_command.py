@@ -383,7 +383,6 @@ class SubCommand(threading.Thread):
     stable_run_seconds = 60.0
     # How long children may keep running after the process exits during stop().
     stop_grace_seconds = 10.0
-    session_kill_rescan_seconds = 0.05
 
     def __init__(self, parent, name: str, command: list[str], env: dict[str, str]):
         super().__init__()
@@ -455,14 +454,15 @@ class SubCommand(threading.Thread):
         if self.process is None:
             return
         session_id = self.process.pid
-        # Scan until nothing is left: a process that forks during a scan can create a child whose PID
-        # the scan has already passed.
-        while pids := self._find_live_session_pids(session_id):
+        signalled: set[int] = set()
+        # Scan until nothing new turns up: a process that forks during a scan can create a child whose
+        # PID the scan has already passed. Processes already signalled are not waited for: one may be
+        # still dying, unkillable, or stuck in uninterruptible I/O.
+        while pids := set(self._find_live_session_pids(session_id)) - signalled:
             for pid in pids:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, signal.SIGKILL)
-            # Give the kills time to land rather than spinning on processes that are still dying.
-            time.sleep(self.session_kill_rescan_seconds)
+            signalled |= pids
 
     @staticmethod
     def _find_live_session_pids(session_id: int) -> list[int]:
