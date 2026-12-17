@@ -3911,7 +3911,8 @@ def find_relevant_relatives(
         # map index resolution and the paired setups and teardowns added by partial_subset.
         pending = {task_id for task_id in normal_tasks if dag.has_task(task_id)}
         pending.update(task_id for task_id, _ in mapped_tasks)
-        # A selected task can itself be a relative of another selected task.
+        # Track expansion separately from the result because a selected task
+        # can itself be a relative of another selected task.
         expanded: set[str] = set()
         while pending:
             task = dag.get_task(pending.pop())

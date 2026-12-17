@@ -5408,7 +5408,8 @@ def test_find_relevant_relatives(dag_maker, session, normal_tasks, mapped_tasks,
     ("direction", "normal_tasks", "indexed_tasks", "expected"),
     [
         ("downstream", [], [("a", -1), ("b", -1)], {"shared", "c", "d"}),
-        # Use the same overlapping selection in both directions to catch revisits in either pop order.
+        # set.pop() may return a parent or its child first. Test both directions
+        # to catch repeated visits regardless of which task comes first.
         ("downstream", ["a", "unknown"], [("shared", 0), ("c", -1)], {"shared", "c", "d"}),
         ("upstream", ["a", "unknown"], [("shared", 0), ("c", -1)], {"shared", "a", "b"}),
     ],
