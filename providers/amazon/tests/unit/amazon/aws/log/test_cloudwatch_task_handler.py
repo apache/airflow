@@ -20,8 +20,10 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import logging.config
 import os
 import textwrap
+import threading
 import time
 from datetime import UTC, datetime as dt, timedelta
 from pathlib import Path
@@ -80,6 +82,9 @@ def _cleanup_cloudwatch_handlers():
     # up to FLUSH_TIMEOUT waiting for an undrainable queue — mock_aws is gone.
     # Closing here while mock_aws is still active drains cleanly.
     yield
+    for handler in list(CloudWatchRemoteLogIO._live_handlers):
+        with contextlib.suppress(Exception):
+            handler.close()
     for handler_ref in logging._handlerList[:]:
         handler = handler_ref()
         if handler is not None and isinstance(handler, CloudWatchLogHandler):
@@ -1076,6 +1081,80 @@ class TestCloudWatchPerStreamFlush:
 
         assert fake_handler.flush.call_count == 2
         mock_warn.assert_called_once()
+
+    def test_upload_does_not_prevent_handler_rebuild_after_close(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream_a = "triggers/trigger_id=1/triggerer_job_id=1/trigger.log"
+        stream_b = "triggers/trigger_id=2/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, stream_a, "from-a")
+            subject.upload(stream_a, None)
+
+            closed = subject.handler
+            closed.close()
+            assert closed.shutting_down is True
+
+            self._emit(proc, tmp_path, stream_b, "from-b")
+            subject.upload(stream_b, None)
+
+            assert subject.handler is not closed
+            assert subject.handler.shutting_down is False
+            _, logs = subject.stream(stream_b, None)
+            assert _events(logs) == ["from-b"]
+
+    def test_dictconfig_reset_keeps_streaming_after_upload(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream_a = "triggers/trigger_id=1/triggerer_job_id=1/trigger.log"
+        stream_b = "triggers/trigger_id=2/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, stream_a, "from-a")
+            subject.upload(stream_a, None)
+
+            handler = subject.handler
+            logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
+            assert handler.shutting_down is False
+
+            self._emit(proc, tmp_path, stream_b, "from-b")
+            subject.upload(stream_b, None)
+
+            _, logs = subject.stream(stream_b, None)
+            assert _events(logs) == ["from-b"]
+
+    def test_dictconfig_reset_does_not_block_on_throttled_create_log_stream(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream = "triggers/trigger_id=3/triggerer_job_id=1/trigger.log"
+        in_create = threading.Event()
+        release_create = threading.Event()
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            handler = subject.handler
+            client = handler.cwl_client
+            real_create = client.create_log_stream
+
+            def blocked_create_log_stream(**kwargs):
+                in_create.set()
+                release_create.wait(timeout=5)
+                return real_create(**kwargs)
+
+            with mock.patch.object(
+                client, "create_log_stream", autospec=True, side_effect=blocked_create_log_stream
+            ):
+                try:
+                    self._emit(proc, tmp_path, stream, "queued-while-throttled")
+                    handler.queues[stream].put(handler.FLUSH)
+                    assert in_create.wait(timeout=5)
+
+                    logging.config.dictConfig({"version": 1, "disable_existing_loggers": False})
+
+                    assert not release_create.is_set()
+                    assert handler.shutting_down is False
+                finally:
+                    release_create.set()
 
 
 @pytest.mark.db_test
