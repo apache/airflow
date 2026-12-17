@@ -470,6 +470,7 @@ Parameters
 - ``emit_message_history``: Push the post-run transcript to XCom under the key
   ``message_history``. Defaults to ``True`` when ``message_history`` is set and ``False``
   otherwise; ``True`` records a single-turn run without seeding it. See :doc:`../message_history`.
+  With ``enable_hitl_review``, both push the transcript only once the reviewer approves.
 - ``serialize_output``: If ``True``, an output that is itself a Pydantic ``BaseModel`` is dumped with
   ``model_dump()`` before being pushed to XCom, so ``date`` and ``Decimal`` fields keep their types.
   Default ``False``: a model whose class the worker registers from ``output_type`` flows through XCom
@@ -479,8 +480,10 @@ Parameters
 **HITL review parameters**: ``enable_hitl_review``, ``max_hitl_iterations``,
 ``hitl_timeout`` and ``hitl_poll_interval`` turn on and bound the iterative review
 loop, which needs the ``hitl_review`` plugin. On Airflow 3.3+ the task waits for the
-reviewer in the ``awaiting_input`` state and holds no worker slot. :doc:`../hitl_review`
-documents each parameter and the review workflow.
+reviewer in the ``awaiting_input`` state and holds no worker slot, and
+``hitl_assigned_users`` limits who can answer it. ``fail_on_reject`` and
+``ignore_downstream_trigger_rules`` choose whether a rejection fails the task or skips its
+downstream tasks. :doc:`../hitl_review` documents each parameter and the review workflow.
 
 Logging
 -------

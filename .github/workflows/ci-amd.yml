@@ -81,7 +81,7 @@ jobs:
     # A scheduled canary is not needed when the last completed full run of this workflow on the
     # branch tested the same commit and succeeded: it would only repeat that run. A push run tests
     # the changes since the last successful run of this workflow on the branch, found here. Marking
-    # a draft pull request ready is not needed when its head already has a passing `CI passed`.
+    # a draft pull request ready is not needed when the latest `CI passed` of its head succeeded.
     # This job runs for every event, with no steps for the others: every other job depends on it
     # through `build-info`, and GitHub skips the whole dependency chain below a skipped job unless
     # each job in it has a status function such as `always()` in its `if:`.
@@ -117,12 +117,15 @@ jobs:
           # Draft pull requests get CI on `opened` and `synchronize`, so marking one ready usually
           # repeats a run that already passed. Only a job that ran as `CI passed` counts: a gate-only
           # run and a cancelled run succeed under another name of the job and did not test the head,
-          # while a run skipped here reports `CI passed` only when an earlier run already did. A head
-          # whose runs failed, were cancelled or wait for approval, such as a scheduled CI upgrade
-          # pull request's, is tested in full.
+          # while a run skipped here reports `CI passed` only when an earlier run already did. The
+          # latest `CI passed` of the head decides: the run skipped here reports it again, so an
+          # older pass must not turn a newer failure green, such as that of a run started by
+          # reopening the pull request. A head whose runs failed, were cancelled or wait for
+          # approval, such as a scheduled CI upgrade pull request's, is tested in full.
           if ! passed="$(gh api "repos/${REPOSITORY}/commits/${HEAD_SHA}/check-runs" -X GET \
             -f check_name="CI passed" -f filter=latest -F per_page=100 \
-            --jq '[.check_runs[] | select(.conclusion == "success")][0].html_url // ""')"; then
+            --jq '.check_runs | sort_by(.started_at) | last
+                  | select(.conclusion == "success") | .html_url')"; then
             # Fail open: a failed lookup must not skip the run.
             echo "::warning::Could not check the earlier runs of ${HEAD_SHA}, running CI"
             passed=""
@@ -321,6 +324,7 @@ jobs:
       'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 15
     outputs:
+      airflow-ctl-compat-tests-matrix: ${{ steps.selective-checks.outputs.airflow-ctl-compat-tests-matrix }}
       all-python-versions-list-as-string: >-
         ${{ steps.selective-checks.outputs.all-python-versions-list-as-string }}
       arm-runners: ${{ steps.selective-checks.outputs.arm-runners }}
@@ -330,6 +334,7 @@ jobs:
       core-test-types-list-as-strings-in-json: >-
         ${{ steps.selective-checks.outputs.core-test-types-list-as-strings-in-json }}
       debug-resources: ${{ steps.selective-checks.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ steps.selective-checks.outputs.diagnose-test-stalls }}
       default-branch: ${{ steps.selective-checks.outputs.default-branch }}
       default-constraints-branch: ${{ steps.selective-checks.outputs.default-constraints-branch }}
       default-helm-version: ${{ steps.selective-checks.outputs.default-helm-version }}
@@ -434,6 +439,10 @@ jobs:
       skip-providers-tests: ${{ steps.selective-checks.outputs.skip-providers-tests }}
       run-providers-compatibility-tests: >-
         ${{ steps.selective-checks.outputs.run-providers-compatibility-tests }}
+      run-providers-branch-tip-compatibility-tests: >-
+        ${{ steps.selective-checks.outputs.run-providers-branch-tip-compatibility-tests }}
+      providers-branch-tip-compatibility-tests-latest-release: >-
+        ${{ steps.selective-checks.outputs.providers-branch-tip-compatibility-tests-latest-release }}
       source-head-repo: ${{ steps.source-run-info.outputs.head-repo }}
       source-head-ref: ${{ steps.source-run-info.outputs.head-ref }}
       sqlite-exclude: ${{ steps.selective-checks.outputs.sqlite-exclude }}
@@ -874,6 +883,28 @@ jobs:
         ${{ needs.build-info.outputs.providers-test-types-list-as-strings-in-json }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
 
+  providers-branch-tip:
+    name: "Provider branch tip compatibility tests"
+    uses: ./.github/workflows/test-providers-branch-tip.yml
+    needs: [build-info, build-ci-images]
+    permissions:
+      contents: read
+      packages: read
+    if: >
+      needs.build-info.outputs.skip-providers-tests != 'true' &&
+      needs.build-info.outputs.run-unit-tests == 'true' &&
+      needs.build-info.outputs.run-providers-branch-tip-compatibility-tests == 'true'
+    with:
+      merge-with: ${{ needs.build-info.outputs.merge-with }}
+      runners: ${{ needs.build-info.outputs.runner-type }}
+      platform: ${{ needs.build-info.outputs.platform }}
+      # yamllint disable rule:line-length
+      latest-release: >
+        ${{ needs.build-info.outputs.providers-branch-tip-compatibility-tests-latest-release }}
+      providers-test-types-list-as-strings-in-json: >
+        ${{ needs.build-info.outputs.providers-test-types-list-as-strings-in-json }}
+      use-uv: ${{ needs.build-info.outputs.use-uv }}
+
   tests-helm:
     name: "Helm tests"
     uses: ./.github/workflows/helm-tests.yml
@@ -952,6 +983,7 @@ jobs:
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       run-migration-tests: "true"
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -981,6 +1013,7 @@ jobs:
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       run-migration-tests: "true"
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -1011,6 +1044,7 @@ jobs:
       run-migration-tests: "true"
       job-timeout-minutes: 80
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -1040,6 +1074,7 @@ jobs:
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       run-migration-tests: "true"
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -1071,6 +1106,7 @@ jobs:
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       run-migration-tests: "true"
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -1102,6 +1138,7 @@ jobs:
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       run-migration-tests: "true"
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -1132,6 +1169,7 @@ jobs:
         ${{ needs.build-info.outputs.core-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -1162,6 +1200,7 @@ jobs:
         ${{ needs.build-info.outputs.providers-xdist-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       default-branch: ${{ needs.build-info.outputs.default-branch }}
@@ -1254,6 +1293,7 @@ jobs:
         ${{ needs.build-info.outputs.core-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       monitor-delay-time-in-seconds: 120
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
@@ -1284,6 +1324,7 @@ jobs:
         ${{ needs.build-info.outputs.individual-providers-test-types-list-as-strings-in-json }}
       include-success-outputs: ${{ needs.build-info.outputs.include-success-outputs }}
       debug-resources: ${{ needs.build-info.outputs.debug-resources }}
+      diagnose-test-stalls: ${{ needs.build-info.outputs.diagnose-test-stalls }}
       monitor-delay-time-in-seconds: 120
       skip-providers-tests: ${{ needs.build-info.outputs.skip-providers-tests }}
       use-uv: ${{ needs.build-info.outputs.use-uv }}
@@ -1367,6 +1408,7 @@ jobs:
       use-uv: ${{ needs.build-info.outputs.use-uv }}
       run-ui-e2e-tests: ${{ needs.build-info.outputs.run-ui-e2e-tests }}
       run-airflow-ctl-integration-tests: ${{ needs.build-info.outputs.run-airflow-ctl-integration-tests }}
+      airflow-ctl-compat-tests-matrix: ${{ needs.build-info.outputs.airflow-ctl-compat-tests-matrix }}
       run-generic-prod-image-tests: ${{ needs.build-info.outputs.run-generic-prod-image-tests }}
     if: needs.build-info.outputs.prod-image-build == 'true'
 
@@ -2031,6 +2073,8 @@ jobs:
       # Waits for the gate job, which also fails when a CI job timed out.
       - ci-passed
       - finalize-tests
+      # Not needed by `ci-passed`, so without this, the post could go out before it finishes.
+      - providers-branch-tip
       - tests-agent-frameworks
     # A no-op canary (`run-needed` is 'false') does not post; a failed check does. A failing gate
     # skips build-info and everything after it, and must still be reported. A fork's scheduled run
