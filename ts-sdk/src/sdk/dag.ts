@@ -670,7 +670,7 @@ export type TaskOptions = TaskSpec;
  * A placed condition: name the task each outcome runs. `else` is optional.
  *
  * ```ts
- * dag.if(hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
+ * dag.if("has_rows", hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
  * ```
  */
 export interface Condition extends Node {
@@ -708,7 +708,7 @@ export type TaskArgs<TArgs extends object | void> = [TArgs] extends [void]
  * A placed multi-way branch: name each task the decider chooses between.
  *
  * ```ts
- * dag.switch(pickPath, { rows: extracted }).case(handleLong).case(handleShort);
+ * dag.switch("pick_path", pickPath, { rows: extracted }).case(handleLong).case(handleShort);
  * ```
  */
 export interface Branch extends Node {
@@ -979,7 +979,7 @@ export class Dag {
     taskIdOrHandler: unknown,
     args: readonly unknown[],
   ): Condition {
-    const condition = this.#addTask(groupId, taskIdOrHandler, args) as TaskRef<boolean>;
+    const condition = this.#addTask(groupId, taskIdOrHandler, args, method) as TaskRef<boolean>;
     const taskId = condition.taskId;
     const branches: ConditionRecord = {};
     this.#conditions.set(taskId, branches);
@@ -1117,7 +1117,7 @@ export class Dag {
     taskIdOrHandler: unknown,
     args: readonly unknown[],
   ): Branch {
-    const decider = this.#addTask(groupId, taskIdOrHandler, args) as TaskRef<TaskRef>;
+    const decider = this.#addTask(groupId, taskIdOrHandler, args, method) as TaskRef<TaskRef>;
     const taskId = decider.taskId;
     const candidates: TaskRef[] = [];
     this.#branches.set(taskId, candidates);
@@ -1178,7 +1178,13 @@ export class Dag {
     return this.#addGroup(undefined, groupId, options);
   }
 
-  #addTask(groupId: string | undefined, taskIdOrBody: unknown, rest: readonly unknown[]): TaskRef {
+  // `method` is the call the author made, so the hints below show the one they can copy.
+  #addTask(
+    groupId: string | undefined,
+    taskIdOrBody: unknown,
+    rest: readonly unknown[],
+    method = "dag.task",
+  ): TaskRef {
     const idGiven = typeof taskIdOrBody === "string";
     const body = idGiven ? rest[0] : taskIdOrBody;
     const args = idGiven ? rest.slice(1) : rest;
@@ -1214,7 +1220,7 @@ export class Dag {
     if (declared === undefined) {
       throw new Error(
         `A task of Dag "${this.dagId}" has no id: its handler has no name to take one from. ` +
-          'Pass an id — dag.task("my_task", handler) — or give the handler a name. A bundler ' +
+          `Pass an id — ${method}("my_task", handler) — or give the handler a name. A bundler ` +
           "that drops function names also lands here; airflow-ts-pack keeps them.",
       );
     }
@@ -1225,7 +1231,7 @@ export class Dag {
       throw new Error(
         `A task of Dag "${this.dagId}" would take the id "${defaulted}" from its handler's name, ` +
           "which Airflow does not accept; give it an id of letters, digits, dashes, dots and " +
-          'underscores — dag.task("my_task", handler)',
+          `underscores — ${method}("my_task", handler)`,
       );
     }
     // TypeScript already says so, but from plain JavaScript an extra argument would be dropped
@@ -1448,7 +1454,7 @@ export class Dag {
       dagId: this.dagId,
       groupId,
       task: (taskIdOrBody: unknown, ...args: readonly unknown[]) =>
-        this.#addTask(groupId, taskIdOrBody, args),
+        this.#addTask(groupId, taskIdOrBody, args, `taskGroup("${groupId}").task`),
       taskGroup: (childId: string, options?: TaskGroupOptions) =>
         this.#addGroup(groupId, childId, options),
       if: (taskIdOrHandler: unknown, ...args: readonly unknown[]) =>
