@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
+import os
 import signal
 from unittest import mock
 
@@ -23,6 +25,14 @@ import pytest
 
 from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.timeout import TimeoutPosix
+
+requires_sigalrm = pytest.mark.skipif(
+    not hasattr(signal, "SIGALRM"), reason="SIGALRM not supported on this platform"
+)
+
+
+def get_timeout_lines(captured_logs: list[dict]) -> list[dict]:
+    return [entry for entry in captured_logs if entry["event"] == "Process timed out"]
 
 
 class TestTimeoutPosix:
@@ -75,3 +85,64 @@ class TestTimeoutPosix:
         tp = TimeoutPosix(seconds=1, error_message="boom")
         with pytest.raises(AirflowTaskTimeout, match="boom"):
             tp.handle_timeout(signal.SIGALRM, None)
+
+    @requires_sigalrm
+    def test_timeout_is_logged_once_the_block_is_left_not_by_the_signal_handler(self, captured_logs):
+        logged_while_held = []
+
+        @contextlib.contextmanager
+        def held_by_the_main_thread():
+            try:
+                yield
+            finally:
+                logged_while_held.append(bool(get_timeout_lines(captured_logs)))
+
+        with (
+            pytest.raises(AirflowTaskTimeout, match="boom"),
+            TimeoutPosix(seconds=60, error_message="boom"),
+            held_by_the_main_thread(),
+        ):
+            signal.raise_signal(signal.SIGALRM)
+
+        assert logged_while_held == [False]
+        assert [(entry["level"], entry["pid"]) for entry in get_timeout_lines(captured_logs)] == [
+            ("error", os.getpid())
+        ]
+
+    @requires_sigalrm
+    def test_nothing_is_logged_when_the_block_ends_in_time(self, captured_logs):
+        with TimeoutPosix(seconds=60):
+            pass
+
+        assert get_timeout_lines(captured_logs) == []
+
+    @requires_sigalrm
+    def test_reused_instance_logs_only_the_block_that_timed_out(self, captured_logs):
+        tp = TimeoutPosix(seconds=60, error_message="boom")
+        with pytest.raises(AirflowTaskTimeout, match="boom"), tp:
+            signal.raise_signal(signal.SIGALRM)
+
+        with tp:
+            pass
+
+        assert len(get_timeout_lines(captured_logs)) == 1
+
+    @requires_sigalrm
+    def test_timeout_landing_while_the_timer_is_disarmed_is_still_logged(self, captured_logs):
+        tp = TimeoutPosix(seconds=60, error_message="boom")
+        tp.__enter__()
+        try:
+            with (
+                mock.patch.object(
+                    signal,
+                    "setitimer",
+                    autospec=True,
+                    side_effect=lambda *args: signal.raise_signal(signal.SIGALRM),
+                ),
+                pytest.raises(AirflowTaskTimeout, match="boom"),
+            ):
+                tp.__exit__(None, None, None)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+
+        assert len(get_timeout_lines(captured_logs)) == 1

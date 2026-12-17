@@ -20,14 +20,16 @@ from __future__ import annotations
 
 import inspect
 import logging
+import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, suppress
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pandas as pd
 import polars as pl
 import pytest
 from sqlalchemy import event
+from sqlalchemy.engine import Inspector
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
@@ -465,6 +467,65 @@ class TestDbApiHookGetTableSchema:
         mock_inspector.get_columns.assert_called_once_with("my_table", schema="my_schema")
 
 
+class TestDbApiHookGetTableComments:
+    @pytest.mark.db_test
+    @pytest.mark.parametrize(
+        ("inspector_result", "expected"),
+        [
+            pytest.param({"text": "Customer orders"}, "Customer orders", id="has-comment"),
+            pytest.param({"text": None}, None, id="comment-is-none"),
+            pytest.param({}, None, id="no-text-key"),
+            pytest.param(NotImplementedError(), None, id="dialect-unsupported"),
+        ],
+    )
+    def test_get_table_comment(self, inspector_result, expected):
+        dbapi_hook = mock_db_hook(DbApiHook)
+        mock_inspector = MagicMock(spec=Inspector)
+        if isinstance(inspector_result, Exception):
+            mock_inspector.get_table_comment.side_effect = inspector_result
+        else:
+            mock_inspector.get_table_comment.return_value = inspector_result
+        with patch.object(
+            type(dbapi_hook), "inspector", new_callable=PropertyMock, return_value=mock_inspector
+        ):
+            result = dbapi_hook.get_table_comment("orders", schema="sales")
+
+        assert result == expected
+        mock_inspector.get_table_comment.assert_called_once_with("orders", schema="sales")
+
+    @pytest.mark.db_test
+    def test_get_table_columns_with_comments(self):
+        dbapi_hook = mock_db_hook(DbApiHook)
+        mock_inspector = MagicMock(spec=Inspector)
+        mock_inspector.get_columns.return_value = [
+            {"name": "id", "type": "INTEGER", "comment": "Primary key"},
+            {"name": "name", "type": "VARCHAR(255)", "comment": None},
+            {"name": "note", "type": "TEXT", "comment": ""},
+            {"name": "created", "type": "TIMESTAMP"},
+        ]
+        with patch.object(
+            type(dbapi_hook), "inspector", new_callable=PropertyMock, return_value=mock_inspector
+        ):
+            result = dbapi_hook.get_table_columns_with_comments("users", schema="s")
+
+        assert result == [
+            {"name": "id", "type": "INTEGER", "comment": "Primary key"},
+            {"name": "name", "type": "VARCHAR(255)"},
+            {"name": "note", "type": "TEXT"},
+            {"name": "created", "type": "TIMESTAMP"},
+        ]
+        mock_inspector.get_columns.assert_called_once_with("users", schema="s")
+
+    def test_comment_methods_on_dialect_without_comment_support(self, tmp_path):
+        db_path = tmp_path / "plain.db"
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("CREATE TABLE users (id INTEGER)")
+        hook = DBApiHookForTests(conn_id=DEFAULT_CONN_ID)
+        with patch.object(hook, "get_uri", autospec=True, return_value=f"sqlite:///{db_path}"):
+            assert hook.get_table_comment("users") is None
+            assert hook.get_table_columns_with_comments("users") == [{"name": "id", "type": "INTEGER"}]
+
+
 def test_inspector_is_cached():
     """inspector should return the same object on repeated access (not create N engines)."""
     hook = DBApiHookForTests(conn_id=DEFAULT_CONN_ID)
@@ -508,6 +569,14 @@ def test_inspector_closes_its_dbapi_connections_after_each_inspection(tmp_path):
 
 CURSOR_SPEC = ["execute", "fetchall", "close", "description", "rowcount"]
 
+VERTICA_CURSOR_CANCEL_MESSAGE = (
+    "Cursor.cancel() is deprecated. Call Connection.cancel() to cancel the current database operation."
+)
+
+
+class NotSupportedError(Exception):
+    """Stand-in for ``vertica_python.errors.NotSupportedError``, which ``Cursor.cancel()`` always raises."""
+
 
 class TestDbApiHookCancelQuery:
     @staticmethod
@@ -517,34 +586,58 @@ class TestDbApiHookCancelQuery:
         return hook
 
     @staticmethod
-    def _cancel_during(hook: DbApiHook, cursor_method: MagicMock) -> list[bool]:
-        """Record what ``cancel_query`` returns when it is called from inside ``cursor_method``."""
+    def _cancel_during(hook: DbApiHook, method: MagicMock, error: Exception | None = None) -> list[bool]:
+        """
+        Record what ``cancel_query`` returns when it is called from inside ``method``.
+
+        ``method`` then raises ``error`` like ``psycopg`` does, or returns normally like ``trino`` does.
+        """
         outcome: list[bool] = []
 
         def cancel(*args, **kwargs):
             outcome.append(hook.cancel_query())
+            if error is not None:
+                raise error
             return []
 
-        cursor_method.side_effect = cancel
+        method.side_effect = cancel
         return outcome
 
-    def test_nothing_to_cancel_when_no_statement_is_running(self, caplog):
+    def test_nothing_to_cancel_when_no_statement_is_running(self):
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
         hook = self._hook_with_cursor(cursor)
 
-        with caplog.at_level(logging.INFO):
-            assert hook.cancel_query() is False
+        assert hook.cancel_query() is False
 
-        assert "there is nothing to cancel" in caplog.text
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
         cursor.cancel.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("cursor_spec", "tracked", "expected"),
+        [
+            pytest.param([*CURSOR_SPEC, "cancel"], False, False, id="no-statement-tracked"),
+            pytest.param([*CURSOR_SPEC, "cancel"], True, True, id="cancel-sent"),
+            pytest.param(CURSOR_SPEC, True, False, id="driver-cannot-cancel"),
+        ],
+    )
+    def test_cancel_query_does_not_log(self, cursor_spec, tracked, expected):
+        # ``on_kill`` calls it from the ``SIGTERM`` handler, where a log call can wait forever for the lock
+        # of the log output held by the log call it interrupted
+        cursor = MagicMock(spec=cursor_spec)
+        hook = self._hook_with_cursor(cursor)
+        if tracked:
+            hook._running_cursor = cursor
+        with patch.object(type(hook), "log", autospec=True) as log:
+            assert hook.cancel_query() is expected
+
+        assert log.method_calls == []
 
     def test_cancel_through_cursor(self):
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel", "connection"])
         hook = self._hook_with_cursor(cursor)
         outcome = self._cancel_during(hook, cursor.execute)
 
-        hook.run("select pg_sleep(600)")
+        with pytest.raises(RuntimeError, match="while the SQL statement was running"):
+            hook.run("select pg_sleep(600)")
 
         assert outcome == [True]
         cursor.cancel.assert_called_once_with()
@@ -556,50 +649,194 @@ class TestDbApiHookCancelQuery:
         hook = self._hook_with_cursor(cursor)
         outcome = self._cancel_during(hook, cursor.execute)
 
-        hook.run("select pg_sleep(600)")
+        with pytest.raises(RuntimeError, match="while the SQL statement was running"):
+            hook.run("select pg_sleep(600)")
 
         assert outcome == [True]
         cursor.connection.cancel.assert_called_once_with()
         assert hook._running_cursor is None
 
-    def test_cancel_not_supported_by_driver(self, caplog):
+    def test_cancel_falls_back_to_connection_when_cursor_cancel_raises(self):
+        # vertica-python: Cursor.cancel() always raises NotSupportedError, Connection.cancel() works
+        cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel", "connection"])
+        cursor.cancel.side_effect = NotSupportedError(VERTICA_CURSOR_CANCEL_MESSAGE)
+        hook = self._hook_with_cursor(cursor)
+        outcome = self._cancel_during(hook, cursor.execute)
+
+        with pytest.raises(RuntimeError, match="while the SQL statement was running"):
+            hook.run("select pg_sleep(600)")
+
+        assert outcome == [True]
+        cursor.connection.cancel.assert_called_once_with()
+
+    def test_cancel_raises_cursor_error_when_connection_cannot_cancel(self):
+        cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel", "connection"])
+        cursor.cancel.side_effect = NotSupportedError(VERTICA_CURSOR_CANCEL_MESSAGE)
+        cursor.connection = MagicMock(spec=["commit", "close"])
+        hook = self._hook_with_cursor(cursor)
+        hook._running_cursor = cursor
+
+        with pytest.raises(NotSupportedError, match=re.escape(VERTICA_CURSOR_CANCEL_MESSAGE)):
+            hook.cancel_query()
+
+    def test_cancel_raises_connection_error_caused_by_cursor_error_when_both_fail(self):
+        cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel", "connection"])
+        cursor.cancel.side_effect = NotSupportedError(VERTICA_CURSOR_CANCEL_MESSAGE)
+        cursor.connection.cancel.side_effect = ConnectionError("socket closed")
+        hook = self._hook_with_cursor(cursor)
+        hook._running_cursor = cursor
+
+        with pytest.raises(ConnectionError, match="socket closed") as exc_info:
+            hook.cancel_query()
+
+        assert isinstance(exc_info.value.__cause__, NotSupportedError)
+
+    def test_cancel_not_supported_by_driver(self):
         cursor = MagicMock(spec=[*CURSOR_SPEC, "connection"])
         cursor.connection = MagicMock(spec=["commit", "close"])
         hook = self._hook_with_cursor(cursor)
         outcome = self._cancel_during(hook, cursor.execute)
 
-        with caplog.at_level(logging.WARNING):
+        with pytest.raises(RuntimeError, match="while the SQL statement was running"):
             hook.run("select pg_sleep(600)")
 
         assert outcome == [False]
-        assert "does not support cancelling a running SQL statement" in caplog.text
 
     def test_cancel_while_handler_fetches_results(self):
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
         hook = self._hook_with_cursor(cursor)
         outcome = self._cancel_during(hook, cursor.fetchall)
 
-        hook.run("select * from big_table", handler=fetch_all_handler)
+        with pytest.raises(RuntimeError, match="while the SQL statement was running"):
+            hook.run("select * from big_table", handler=fetch_all_handler)
 
         assert outcome == [True]
         cursor.cancel.assert_called_once_with()
         assert hook._running_cursor is None
 
-    def test_cancel_when_run_command_is_called_directly(self):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(None, id="statement-returns"),
+            pytest.param(ValueError("canceling statement due to user request"), id="statement-fails"),
+        ],
+    )
+    def test_cancel_when_run_command_is_called_directly(self, error):
         # Hooks with their own ``run`` (e.g. ``DatabricksSqlHook``) only call ``_run_command``
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
         hook = self._hook_with_cursor(cursor)
-        outcome = self._cancel_during(hook, cursor.execute)
+        outcome = self._cancel_during(hook, cursor.execute, error)
 
-        hook._run_command(cursor, "select pg_sleep(600)", None)
+        with pytest.raises(RuntimeError if error is None else ValueError):
+            hook._run_command(cursor, "select pg_sleep(600)", None)
 
         assert outcome == [True]
         assert hook._running_cursor is None
+        # The request ended with the cancelled statement, so the hook's next statement runs
+        cursor.execute.side_effect = None
+        hook._run_command(cursor, "select 1", None)
+        cursor.execute.assert_called_with("select 1")
+
+    def test_cancel_before_run_command_only_stops_one_statement(self):
+        cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
+        hook = self._hook_with_cursor(cursor)
+        hook.cancel_query()
+
+        with pytest.raises(RuntimeError, match="before the SQL statement started"):
+            hook._run_command(cursor, "select pg_sleep(600)", None)
+        hook._run_command(cursor, "select 1", None)
+
+        cursor.execute.assert_called_once_with("select 1")
+
+    def test_statement_that_returns_normally_after_cancel_stops_the_run(self):
+        # ``trino``'s ``Cursor.cancel()`` only stops fetching: ``execute`` returns as if the statement had completed
+        cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
+        hook = self._hook_with_cursor(cursor)
+        self._cancel_during(hook, cursor.execute)
+
+        with pytest.raises(RuntimeError, match="while the SQL statement was running"):
+            hook.run(["insert into t select * from big_table", "insert into log values (1)"])
+
+        cursor.execute.assert_called_once_with("insert into t select * from big_table")
+        hook.get_conn().commit.assert_not_called()
+
+    def test_statement_is_not_started_after_cancel_before_run(self):
+        cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
+        hook = self._hook_with_cursor(cursor)
+        hook.cancel_query()
+
+        with pytest.raises(RuntimeError, match="before the SQL statement started"):
+            hook.run("select pg_sleep(600)")
+
+        cursor.execute.assert_not_called()
+        hook.get_conn().commit.assert_not_called()
+
+    def test_statement_is_not_started_after_cancel_between_tracking_and_execute(self):
+        # ``run`` tracks the cursor before ``_run_command`` logs the statement and executes it. A cancel in
+        # between reaches a cursor that has nothing running yet, which does not stop the statement.
+        cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
+        hook = self._hook_with_cursor(cursor)
+
+        def cancel_while_logging_the_statement(msg, *args, **kwargs):
+            if msg.startswith("Running statement"):
+                hook.cancel_query()
+
+        with patch.object(type(hook), "log", autospec=True) as log:
+            log.info.side_effect = cancel_while_logging_the_statement
+            with pytest.raises(RuntimeError, match="before the SQL statement started"):
+                hook.run("select pg_sleep(600)")
+
+        cursor.execute.assert_not_called()
+        hook.get_conn().commit.assert_not_called()
+
+    def test_next_statement_is_not_started_after_cancel_between_statements(self):
+        cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
+        hook = self._hook_with_cursor(cursor)
+
+        def cancel_after_statement():
+            hook.cancel_query()
+            return None
+
+        # ``run`` reads the description of a statement once the statement and its handler are done. The
+        # handler does not read it, unlike ``fetch_all_handler``.
+        type(cursor).description = PropertyMock(side_effect=cancel_after_statement)
+
+        with pytest.raises(RuntimeError, match="before the SQL statement started"):
+            hook.run(
+                ["select 1", "select pg_sleep(600)"], handler=lambda cur: cur.fetchall(), return_last=False
+            )
+
+        cursor.execute.assert_called_once_with("select 1")
+
+    @pytest.mark.parametrize(
+        ("cancelled_method", "error"),
+        [
+            pytest.param("execute", None, id="statement-returns"),
+            pytest.param(
+                "execute", ValueError("canceling statement due to user request"), id="statement-fails"
+            ),
+            pytest.param("commit", None, id="after-the-last-statement"),
+        ],
+    )
+    def test_cancel_does_not_stop_the_next_run(self, cancelled_method, error):
+        cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
+        hook = self._hook_with_cursor(cursor)
+        method = cursor.execute if cancelled_method == "execute" else hook.get_conn().commit
+        self._cancel_during(hook, method, error)
+        with suppress(RuntimeError, ValueError):
+            hook.run("select pg_sleep(600)")
+        method.side_effect = None
+
+        hook.run("select 1")
+
+        cursor.execute.assert_called_with("select 1")
 
     def test_running_cursor_is_cleared_when_statement_fails(self):
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
         cursor.execute.side_effect = RuntimeError("boom")
         hook = self._hook_with_cursor(cursor)
+        # A failing statement is not cancelled even when interruptions are
+        hook.cancel_on_interrupt = True
 
         with pytest.raises(RuntimeError, match="boom"):
             hook.run("select 1")
@@ -612,6 +849,7 @@ class TestDbApiHookCancelQuery:
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
         getattr(cursor, interrupted_method).side_effect = AirflowTaskTimeout()
         hook = self._hook_with_cursor(cursor)
+        hook.cancel_on_interrupt = True
 
         with pytest.raises(AirflowTaskTimeout):
             hook.run("select pg_sleep(600)", handler=fetch_all_handler)
@@ -619,11 +857,12 @@ class TestDbApiHookCancelQuery:
         cursor.cancel.assert_called_once_with()
         assert hook._running_cursor is None
 
-    def test_statement_is_not_cancelled_on_timeout_when_disabled(self):
+    def test_statement_is_not_cancelled_on_timeout_by_default(self):
+        # Callers of ``run`` other than ``SQLExecuteQueryOperator`` keep the statement running unless they opt in
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
         cursor.execute.side_effect = AirflowTaskTimeout()
         hook = self._hook_with_cursor(cursor)
-        hook.cancel_on_interrupt = False
+        assert hook.cancel_on_interrupt is False
 
         with pytest.raises(AirflowTaskTimeout):
             hook.run("select pg_sleep(600)")
@@ -636,9 +875,38 @@ class TestDbApiHookCancelQuery:
         cursor.execute.side_effect = AirflowTaskTimeout()
         cursor.cancel.side_effect = RuntimeError("connection is closed")
         hook = self._hook_with_cursor(cursor)
+        hook.cancel_on_interrupt = True
 
         with caplog.at_level(logging.ERROR), pytest.raises(AirflowTaskTimeout):
             hook.run("select pg_sleep(600)")
 
-        assert "Failed to cancel the running SQL statement" in caplog.text
+        assert "Failed to cancel the SQL statement interrupted by AirflowTaskTimeout" in caplog.text
         assert hook._running_cursor is None
+
+    @pytest.mark.parametrize(
+        ("cursor_spec", "level", "message"),
+        [
+            pytest.param(
+                [*CURSOR_SPEC, "cancel"],
+                logging.INFO,
+                "Cancelled the SQL statement interrupted by AirflowTaskTimeout",
+                id="cancel-sent",
+            ),
+            pytest.param(
+                CURSOR_SPEC,
+                logging.WARNING,
+                "could not cancel the SQL statement interrupted by AirflowTaskTimeout",
+                id="driver-cannot-cancel",
+            ),
+        ],
+    )
+    def test_timeout_logs_whether_the_statement_was_cancelled(self, caplog, cursor_spec, level, message):
+        cursor = MagicMock(spec=cursor_spec)
+        cursor.execute.side_effect = AirflowTaskTimeout()
+        hook = self._hook_with_cursor(cursor)
+        hook.cancel_on_interrupt = True
+
+        with caplog.at_level(logging.INFO), pytest.raises(AirflowTaskTimeout):
+            hook.run("select pg_sleep(600)")
+
+        assert [r.levelno for r in caplog.records if message in r.getMessage()] == [level]

@@ -25,6 +25,7 @@ import pytest
 import time_machine
 from sqlalchemy import delete, func, select, update
 
+from airflow._shared.secrets_masker import _secrets_masker, mask_secret
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
 from airflow.api_fastapi.auth.managers.models.resource_details import (
@@ -74,6 +75,7 @@ from tests_common.test_utils.db import (
     clear_db_logs,
     clear_db_runs,
     clear_db_teams,
+    clear_db_triggers,
 )
 from tests_common.test_utils.format_datetime import from_datetime_to_zulu_without_ms
 from tests_common.test_utils.logs import check_last_log
@@ -332,6 +334,20 @@ def _create_asset_dag_run(session, num: int = 2):
     session.commit()
 
 
+def _watch_assets(session, watched: dict[str, list[int]]) -> dict[str, int]:
+    """Create a trigger for each name, watching the assets with these ids; return the triggers' ids."""
+    triggers = {name: Trigger(classpath=name, kwargs={}) for name in watched}
+    session.add_all(triggers.values())
+    session.flush()
+    session.add_all(
+        AssetWatcherModel(name=f"{name}_{asset_id}", asset_id=asset_id, trigger_id=triggers[name].id)
+        for name, asset_ids in watched.items()
+        for asset_id in asset_ids
+    )
+    session.commit()
+    return {name: trigger.id for name, trigger in triggers.items()}
+
+
 class TestAssets:
     @pytest.fixture
     def time_freezer(self) -> Generator:
@@ -352,6 +368,7 @@ class TestAssets:
         yield
 
         clear_db_assets()
+        clear_db_triggers()
         clear_db_runs()
         clear_db_dags()
         clear_db_teams()
@@ -463,6 +480,26 @@ class TestGetAssets(TestAssets):
         assert [asset["id"] for asset in body["assets"]] == [1, 3]
         # The count must be scoped too, so the existence of hidden assets does not leak.
         assert body["total_entries"] == 2
+
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets"
+    )
+    def test_filter_by_trigger_id_returns_the_readable_assets_its_watchers_watch(
+        self, mock_get_authorized_assets, test_client, session
+    ):
+        self.create_assets(session=session, num=4)
+        trigger_ids = _watch_assets(session, {"shared": [1, 2, 3], "other": [4]})
+        mock_get_authorized_assets.return_value = {1, 2, 4}
+
+        def assets(trigger_id):
+            response = test_client.get("/assets", params={"trigger_id": trigger_id})
+            assert response.status_code == 200
+            body = response.json()
+            return [asset["id"] for asset in body["assets"]], body["total_entries"]
+
+        assert assets(trigger_ids["shared"]) == ([1, 2], 2)
+        assert assets(trigger_ids["other"]) == ([4], 1)
+        assert assets(trigger_ids["other"] + 1) == ([], 0)
 
     @mock.patch("airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids")
     def test_should_return_only_references_of_readable_dags(
@@ -815,6 +852,62 @@ class TestGetAssets(TestAssets):
         assert response.status_code == 200
         response_data = response.json()
         assert len(response_data["assets"]) == expected_num
+
+    @pytest.mark.parametrize(
+        ("dag_ids", "expected_uris"),
+        [
+            ("dag2", set()),
+            ("dag1,dag2", {"s3://folder/key"}),
+            ("dag2,dag3", {"somescheme://asset/key"}),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
+    @provide_session
+    def test_filter_assets_by_dag_ids_matches_only_readable_dags(
+        self,
+        mock_get_authorized_dag_ids,
+        test_client,
+        dag_ids,
+        expected_uris,
+        testing_dag_bundle,
+        *,
+        session,
+    ):
+        session.execute(delete(DagModel))
+        session.commit()
+        bundle_name = "testing"
+
+        asset1 = AssetModel("s3://folder/key")
+        asset2 = AssetModel("gcp://bucket/key")
+        asset3 = AssetModel("somescheme://asset/key")
+        session.add_all(
+            [
+                asset1,
+                asset2,
+                asset3,
+                AssetActive.for_asset(asset1),
+                AssetActive.for_asset(asset2),
+                AssetActive.for_asset(asset3),
+                DagModel(dag_id="dag1", bundle_name=bundle_name),
+                DagModel(dag_id="dag2", bundle_name=bundle_name),
+                DagModel(dag_id="dag3", bundle_name=bundle_name),
+                DagScheduleAssetReference(dag_id="dag1", asset=asset1),
+                DagScheduleAssetReference(dag_id="dag2", asset=asset2),
+                TaskOutletAssetReference(dag_id="dag3", task_id="task1", asset=asset3),
+            ],
+        )
+        session.commit()
+        mock_get_authorized_dag_ids.return_value = {"dag1", "dag3"}
+
+        response = test_client.get(f"/assets?dag_ids={dag_ids}")
+
+        assert response.status_code == 200
+        response_data = response.json()
+        assert {asset["uri"] for asset in response_data["assets"]} == expected_uris
+        assert response_data["total_entries"] == len(expected_uris)
 
     @pytest.mark.parametrize(
         ("dag_ids", "uri_pattern", "expected_num"),
@@ -1422,6 +1515,27 @@ class TestGetAssetEvents(TestAssets):
         response = test_client.get("/assets/events", params=params)
         assert response.status_code == 200
         assert response.json()["total_entries"] == total_entries
+
+    @provide_session
+    def test_filter_by_trigger_id_pages_the_events_of_its_watched_assets(self, test_client, *, session):
+        # However many assets a trigger watches, the request names only the trigger.
+        self.create_assets(num=3)
+        session.add_all(
+            AssetEvent(id=i, asset_id=asset_id, timestamp=DEFAULT_DATE + timedelta(days=i))
+            for i, asset_id in enumerate([1, 1, 1, 2, 2, 3], start=1)
+        )
+        trigger_ids = _watch_assets(session, {"shared": [1, 2], "other": [3]})
+
+        def events(trigger_id, **params):
+            response = test_client.get("/assets/events", params={"trigger_id": trigger_id, **params})
+            assert response.status_code == 200
+            body = response.json()
+            return [event["id"] for event in body["asset_events"]], body["total_entries"]
+
+        assert events(trigger_ids["shared"], offset=2, limit=2) == ([3, 4], 5)
+        assert events(trigger_ids["shared"], order_by="-timestamp", offset=1, limit=3) == ([4, 3, 2], 5)
+        assert events(trigger_ids["other"]) == ([6], 1)
+        assert events(trigger_ids["other"] + 1) == ([], 0)
 
     @pytest.mark.parametrize(
         ("params", "expected_ids"),
@@ -2046,6 +2160,28 @@ class TestGetAssetEndpoint(TestAssets):
             "watchers": [],
             "last_asset_event": {"id": None, "timestamp": None},
         }
+
+    @pytest.mark.enable_redact
+    def test_should_return_extra_values_of_non_sensitive_keys_as_written(self, test_client, session):
+        session.add(
+            AssetModel(
+                id=1,
+                name="asset1",
+                uri="s3://bucket/key/1",
+                extra={"note": "hunter2", "nested": [{"note": "hunter2"}]},
+            )
+        )
+        session.commit()
+        masker = _secrets_masker()
+        patterns, replacer = set(masker.patterns), masker.replacer
+        mask_secret("hunter2")
+        try:
+            response = test_client.get("/assets/1")
+        finally:
+            masker.patterns, masker.replacer = patterns, replacer
+
+        assert response.status_code == 200
+        assert response.json()["extra"] == {"note": "hunter2", "nested": [{"note": "hunter2"}]}
 
 
 class TestGetAssetAliasEndpoint(TestAssetAliases):
@@ -2834,6 +2970,28 @@ class TestPostAssetEvents(TestAssets):
             "created_dagruns": [],
             "timestamp": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
             "partition_key": None,
+        }
+
+    @pytest.mark.enable_redact
+    def test_should_return_extra_values_of_non_sensitive_keys_as_written(self, test_client, session):
+        (asset,) = self.create_assets(num=1, session=session)
+        masker = _secrets_masker()
+        patterns, replacer = set(masker.patterns), masker.replacer
+        mask_secret("hunter2")
+        try:
+            event_payload = {
+                "asset_id": asset.id,
+                "extra": {"note": "hunter2", "nested": [{"note": "hunter2"}]},
+            }
+            response = test_client.post("/assets/events", json=event_payload)
+        finally:
+            masker.patterns, masker.replacer = patterns, replacer
+
+        assert response.status_code == 200
+        assert response.json()["extra"] == {
+            "note": "hunter2",
+            "nested": [{"note": "hunter2"}],
+            "from_rest_api": True,
         }
 
     def test_should_update_asset_endpoint(self, test_client, session):

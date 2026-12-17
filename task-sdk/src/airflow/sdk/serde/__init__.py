@@ -231,7 +231,7 @@ def serialize(o: object, depth: int = 0) -> U | None:
         qn = "builtins.tuple"
         classname = qn
 
-    if is_pydantic_model(o):
+    if is_pydantic_model(o) and qn not in _serializers:
         # to match the generic Pydantic serializer and deserializer in _serializers and _deserializers
         qn = PYDANTIC_MODEL_QUALNAME
         # the actual Pydantic model class to encode
@@ -374,10 +374,8 @@ def deserialize(o: T | None, full=True, type_hint: Any = None) -> object:
         class_version = getattr(cls, "__version__", 0)
         if int(version) > class_version:
             raise TypeError(
-                "serialized version of %s is newer than module version (%s > %s)",
-                classname,
-                version,
-                class_version,
+                f"serialized version of {classname} is newer than module version "
+                f"({version} > {class_version})"
             )
 
         deserialize_value = deserialize(value)

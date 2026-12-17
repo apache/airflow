@@ -18,8 +18,9 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import Depends, status
-from sqlalchemy import select
+from fastapi import Depends, HTTPException, status
+from pydantic import NonNegativeInt
+from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 
 from airflow.api_fastapi.common.db.common import SessionDep, paginated_select
@@ -37,11 +38,18 @@ from airflow.api_fastapi.common.parameters import (
 )
 from airflow.api_fastapi.common.router import AirflowRouter
 from airflow.api_fastapi.core_api.datamodels.backfills import BackfillCollectionResponse, BackfillResponse
+from airflow.api_fastapi.core_api.datamodels.ui.backfills import BackfillProgressResponse
 from airflow.api_fastapi.core_api.openapi.exceptions import (
     create_openapi_http_exception_doc,
 )
-from airflow.api_fastapi.core_api.security import ReadableBackfillsFilterDep, requires_access_backfill
-from airflow.models.backfill import Backfill, ReprocessBehavior
+from airflow.api_fastapi.core_api.security import (
+    BACKFILL_NOT_FOUND,
+    ReadableBackfillsFilterDep,
+    requires_access_backfill,
+)
+from airflow.models.backfill import Backfill, BackfillDagRun, ReprocessBehavior
+from airflow.models.dagrun import DagRun
+from airflow.utils.state import DagRunState
 
 backfills_router = AirflowRouter(tags=["Backfill"], prefix="/backfills")
 
@@ -103,4 +111,34 @@ def list_backfills_ui(
     return BackfillCollectionResponse(
         backfills=backfills,
         total_entries=total_entries,
+    )
+
+
+@backfills_router.get(
+    path="/{backfill_id}/progress",
+    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
+    dependencies=[
+        Depends(requires_access_backfill(method="GET")),
+    ],
+)
+def get_backfill_progress(
+    backfill_id: NonNegativeInt,
+    session: SessionDep,
+) -> BackfillProgressResponse:
+    """Return Dag run progress counts for a backfill, excluding skipped slots."""
+    if not session.get(Backfill, backfill_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, BACKFILL_NOT_FOUND)
+
+    rows = session.execute(
+        select(DagRun.state, func.count())
+        .select_from(BackfillDagRun)
+        .join(BackfillDagRun.dag_run)
+        .where(BackfillDagRun.backfill_id == backfill_id)
+        .group_by(DagRun.state)
+    ).all()
+    counts: dict[str | None, int] = {state: count for state, count in rows}
+    return BackfillProgressResponse(
+        success=counts.get(DagRunState.SUCCESS, 0),
+        failed=counts.get(DagRunState.FAILED, 0),
+        total=sum(counts.values()),
     )

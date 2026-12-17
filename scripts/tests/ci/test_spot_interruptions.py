@@ -90,7 +90,8 @@ def test_get_failed_jobs_marks_spot_interruptions_by_annotation(spot):
 
 
 SPOT_ONLY = [("Tests A", True), ("CI passed", False)]
-BOT = "runsonairflow[bot]"
+BOT = "runs-on-airflow-2[bot]"
+OLD_BOT = "runsonairflow[bot]"
 
 
 @pytest.mark.parametrize(
@@ -98,6 +99,7 @@ BOT = "runsonairflow[bot]"
     [
         pytest.param(SPOT_ONLY, 1, "github-actions", True, id="spot-only-retried"),
         pytest.param(SPOT_ONLY, 2, BOT, True, id="spot-only-retried-again"),
+        pytest.param(SPOT_ONLY, 2, OLD_BOT, True, id="spot-only-retried-again-by-old-app-name"),
         pytest.param(SPOT_ONLY, 3, BOT, False, id="runs-on-gave-up"),
         pytest.param(
             [("Tests A", True), ("Tests B", False), ("CI passed", False)],
@@ -449,8 +451,8 @@ def test_build_comment_neutralises_job_names(spot):
 @pytest.mark.parametrize(
     ("actor", "previous", "expected_attempt_in_notice"),
     [
-        pytest.param("runsonairflow[bot]", [("Tests A", True)], 1, id="interruption-before-runs-on-re-run"),
-        pytest.param("runsonairflow[bot]", [("Tests B", False)], None, id="runs-on-re-run-of-real-failure"),
+        pytest.param(BOT, [("Tests A", True)], 1, id="interruption-before-runs-on-re-run"),
+        pytest.param(BOT, [("Tests B", False)], None, id="runs-on-re-run-of-real-failure"),
         pytest.param("a-maintainer", [("Tests A", True)], None, id="maintainer-re-run"),
     ],
 )

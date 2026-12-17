@@ -45,11 +45,24 @@ driver provides one, and only takes effect with drivers that handle signals whil
 example ``psycopg``, ``trino`` or ``oracledb`` in its default thin mode). Drivers that block in C until the statement completes, such as ``psycopg2``, ``sqlite3``,
 ``mysqlclient`` or ``mysql-connector-python``, do not run the cancellation while the statement is running, so the
 statement keeps running on the database until it completes. The same applies when the driver has no ``cancel()``
-extension, in which case a warning is logged, or when the hook runs statements without going through
-``DbApiHook.run``. Hooks can override ``cancel_query`` to cancel the statement in a database specific way.
+extension, or when the hook runs statements without going through ``DbApiHook.run``. The task log says whether a
+cancellation was sent, once ``run`` has returned: ``on_kill`` and ``cancel_query`` do not log, because they run in
+the ``SIGTERM`` handler, where a log call can wait forever for the log output's lock held by the call it
+interrupted. Hooks can override ``cancel_query`` to cancel the statement in a database specific way, and should not
+log from it either.
+A kill also keeps ``DbApiHook.run`` from going on to the next statement: a kill that comes while no statement is
+running (while connecting, or between two statements) keeps the next statement from starting, and a cancelled
+statement that the driver returns from normally (for example with ``trino``) raises ``RuntimeError`` instead of
+letting the run continue and commit.
 With ``cancel_on_kill=False`` the statement is not cancelled, but on ``execution_timeout`` the cursor and the
 connection are still closed, and some drivers stop the statement when that happens (for example ``trino``, whose
 cursor cancels its query when it is closed).
+
+The cancellation on ``execution_timeout`` is controlled by the ``cancel_on_interrupt`` attribute of
+:class:`~airflow.providers.common.sql.hooks.sql.DbApiHook`, which is ``False`` by default.
+``SQLExecuteQueryOperator`` sets it from ``cancel_on_kill``. Other callers of ``DbApiHook.run`` (the SQL check
+operators, ``SqlSensor``, ``GenericTransfer`` or your own tasks) keep leaving the statement running unless they set
+``hook.cancel_on_interrupt = True`` before running it.
 
 The example below shows how to instantiate the SQLExecuteQueryOperator task.
 
@@ -357,8 +370,8 @@ The Analytics Operator is ideal for performing efficient, high-performance analy
 
 Supported Storage Systems
 -------------------------
-- S3
-- GCS
+- S3 (requires ``apache-airflow-providers-amazon[datafusion]``)
+- GCS (requires ``apache-airflow-providers-google[datafusion]``)
 - Azure Blob Storage
 - Local File System
 

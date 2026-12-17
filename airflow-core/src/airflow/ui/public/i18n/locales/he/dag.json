@@ -89,6 +89,9 @@
     "upcomingCount_two": "{{count, number}} מועדים קרובים"
   },
   "extraLinks": "קישורים נוספים",
+  "failingWatcherTriggers_one": "{{count, number}} מפעיל צופה שנכשל",
+  "failingWatcherTriggers_other": "{{count, number}} מפעילי צופים שנכשלים",
+  "failingWatcherTriggers_two": "{{count, number}} מפעילי צופים שנכשלים",
   "grid": {
     "buttons": {
       "newerRuns": "הרצות חדשות יותר",
@@ -112,6 +115,28 @@
     "allSources": "כל המקורות",
     "critical": "CRITICAL",
     "debug": "DEBUG",
+    "durable": {
+      "detail": {
+        "already_succeeded": "העבודה כבר הסתיימה ולכן לא נדרשה הרצה נוספת.",
+        "reconnected": "נחסכה הרצה נוספת של עבודה שנמשכת כ-{{duration}}.",
+        "reconnectedFailed": "המערכת המתינה לסיום העבודה הקיימת במקום להפעיל אותה שוב, אך העבודה נכשלה.",
+        "reconnectedNoDuration": "המערכת השתמשה בעבודה הקיימת במקום להפעיל אותה שוב.",
+        "reconnectedRunning": "המערכת ממתינה לסיום העבודה שכבר רצה במקום להפעיל אותה שוב.",
+        "resumed": "רק חלקי העבודה שנכשלו הורצו מחדש.",
+        "resumedFailed": "רק חלקי העבודה שנכשלו הורצו מחדש, אך העבודה נכשלה שוב.",
+        "resumedRunning": "רק חלקי העבודה שנכשלו רצים כעת מחדש."
+      },
+      "job": {
+        "id": "מזהה עבודה: {{id}}",
+        "runTime": "משך ההרצה: {{duration}}",
+        "submittedAt": "מועד שליחה:"
+      },
+      "title": {
+        "already_succeeded": "נעשה שימוש בתוצאה של עבודה שכבר הסתיימה",
+        "reconnected": "החיבור לעבודה הקיימת חודש",
+        "resumed": "הרצת העבודה שנכשלה חודשה"
+      }
+    },
     "error": "ERROR",
     "info": "INFO",
     "noTryNumber": "אין מספר ניסיון",
@@ -376,10 +401,6 @@
     "summaryAtLeast_other": "לפחות {{count, number}} שינויים",
     "summaryAtLeast_two": "לפחות {{count, number}} שינויים",
     "target": "השווה אל",
-    "truncated": {
-      "description": "שינויים בנתיבים שלא הוצגו הושמטו כדי לעמוד במגבלה, ולכן הספירה היא חסם תחתון.",
-      "title": "חלק מהשינויים לא הוחזרו"
-    },
     "unavailable": {
       "description": "לא ניתן להשוות בין הגרסאות האלה. סיבה:",
       "title": "ההשוואה אינה זמינה",

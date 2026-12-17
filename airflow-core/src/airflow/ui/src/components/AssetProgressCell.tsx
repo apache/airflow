@@ -55,29 +55,31 @@ export const AssetProgressCell = ({
   const assetExpression = data?.asset_expression ?? undefined;
   const assets: Array<PartitionedDagRunAssetResponse> = data?.assets ?? [];
 
-  const hasRollup = assets.some((ak) => ak.is_rollup);
+  const hasRollup = assets.some((asset) => asset.is_rollup);
 
   // An asset the caller may not read arrives with its id, name and uri blanked, so it has nothing
   // to match an expression leaf on -- and the leaf it would have matched is redacted to `id: null`
   // too. Dropping it here keeps the event list to the assets that can actually line up with one.
-  const events: Array<NextRunAssetEventResponse> = assets.flatMap((ak: PartitionedDagRunAssetResponse) =>
-    ak.received_count > 0 && ak.asset_id !== null && ak.asset_name !== null && ak.asset_uri !== null
+  const events: Array<NextRunAssetEventResponse> = assets.flatMap((asset: PartitionedDagRunAssetResponse) =>
+    asset.received_count > 0 &&
+    asset.asset_id !== null &&
+    asset.asset_name !== null &&
+    asset.asset_uri !== null
       ? [
           {
-            id: ak.asset_id,
-            is_rollup: ak.is_rollup,
-            last_update: ak.received ? "received" : null,
-            name: ak.asset_name,
-            received_count: ak.received_count,
-            required_count: ak.required_count,
-            uri: ak.asset_uri,
+            id: asset.asset_id,
+            is_rollup: asset.is_rollup,
+            last_update: asset.received ? "received" : null,
+            name: asset.asset_name,
+            received_count: asset.received_count,
+            required_count: asset.required_count,
+            uri: asset.asset_uri,
           },
         ]
       : [],
   );
 
   return (
-    // eslint-disable-next-line jsx-a11y/no-autofocus
     <Popover.Root autoFocus={false} lazyMount positioning={{ placement: "bottom-end" }} unmountOnExit>
       <Popover.Trigger asChild>
         <Button loading={isLoading} paddingInline={0} variant="ghost">
@@ -91,22 +93,25 @@ export const AssetProgressCell = ({
           {hasRollup ? (
             <HStack align="start" gap={4} maxH="300px" overflowX="auto" overflowY="auto">
               {assets
-                .filter((ak) => ak.is_rollup)
-                .map((ak, index) => (
+                .filter((asset) => asset.is_rollup)
+                .map((asset, index) => (
                   // A hidden asset has no id to key on; the rows come back ordered by the asset's
                   // uri, so the position within one response is stable.
-                  <VStack align="start" gap={1} key={ak.asset_id ?? `hidden-${index}`}>
-                    {ak.hidden ? (
+                  <VStack align="start" gap={1} key={asset.asset_id ?? `hidden-${index}`}>
+                    {asset.hidden ? (
                       <HStack color="fg.muted" fontSize="xs" fontWeight="semibold" gap={1}>
                         <FiLock />
                         <Text>{translate("expression.hiddenAsset")}</Text>
                       </HStack>
                     ) : (
-                      <RouterLink fontSize="xs" fontWeight="semibold" to={`/assets/${ak.asset_id}`}>
-                        {ak.asset_name}
+                      <RouterLink fontSize="xs" fontWeight="semibold" to={`/assets/${asset.asset_id}`}>
+                        {asset.asset_name}
                       </RouterLink>
                     )}
-                    <RollupKeyChecklist receivedKeys={ak.received_keys} requiredKeys={ak.required_keys} />
+                    <RollupKeyChecklist
+                      receivedKeys={asset.received_keys}
+                      requiredKeys={asset.required_keys}
+                    />
                   </VStack>
                 ))}
             </HStack>

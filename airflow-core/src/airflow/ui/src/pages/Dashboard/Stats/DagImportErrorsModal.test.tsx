@@ -56,4 +56,30 @@ describe("DagImportErrorsModal", () => {
 
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(importError.stack_trace));
   });
+
+  it.each([
+    ["my-bundle", "team_a/etl", { bundle: "my-bundle", folder: "team_a/etl" }],
+    ["my-bundle", undefined, { bundle: "my-bundle", folder: null }],
+    [undefined, undefined, { bundle: null, folder: null }],
+  ])("requests import errors scoped to bundle %s and folder %s", async (bundleName, folder, expected) => {
+    const requestedScopes: Array<{ bundle: string | null; folder: string | null }> = [];
+
+    server.use(
+      http.get("/api/v2/importErrors", ({ request }) => {
+        const { searchParams } = new URL(request.url);
+
+        requestedScopes.push({
+          bundle: searchParams.get("bundle_name"),
+          folder: searchParams.get("filename_folder"),
+        });
+
+        return HttpResponse.json({ import_errors: [], total_entries: 0 });
+      }),
+    );
+    render(<DagImportErrorsModal bundleName={bundleName} folder={folder} onClose={vi.fn()} open />, {
+      wrapper: Wrapper,
+    });
+
+    await waitFor(() => expect(requestedScopes).toEqual([expected]));
+  });
 });

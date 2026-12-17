@@ -1,4 +1,3 @@
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -36,6 +35,7 @@
 
     Connection types <connections>
     GCSToSambaOperator types <transfer/gcs_to_samba>
+    Filesystems <filesystems/index>
 
 .. toctree::
     :hidden:
@@ -100,8 +100,9 @@ The minimum Apache Airflow version supported by this provider distribution is ``
 PIP package                                 Version required
 ==========================================  ==================
 ``apache-airflow``                          ``>=2.11.0``
-``apache-airflow-providers-common-compat``  ``>=1.10.1``
-``smbprotocol``                             ``>=1.5.0``
+``apache-airflow-providers-common-compat``  ``>=1.12.0``
+``fsspec``                                  ``>=2024.6.0``
+``smbprotocol``                             ``>=1.17.0``
 ==========================================  ==================
 
 Optional cross provider package dependencies
@@ -134,12 +135,12 @@ Install them when installing from PyPI. For example:
     pip install apache-airflow-providers-samba[google]
 
 
-============  =================================================
+============  ==================================================
 Extra         Dependencies
-============  =================================================
+============  ==================================================
 ``google``    ``apache-airflow-providers-google``
-``kerberos``  ``krb5>=0.8.0``, ``smbprotocol[kerberos]>=1.5.0``
-============  =================================================
+``kerberos``  ``krb5>=0.8.0``, ``smbprotocol[kerberos]>=1.17.0``
+============  ==================================================
 
 Downloading official packages
 -----------------------------

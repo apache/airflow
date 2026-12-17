@@ -57,3 +57,51 @@ Airflow-specific modifications to framework workflows live in
 the installed plugin reads them at run time, so they apply to every
 contributor without anyone editing the framework. Framework changes go via
 PR to [`apache/magpie`](https://github.com/apache/magpie).
+
+## Adding a skill to this repository
+
+Airflow's own skills live in `.agents/skills/<name>/`. Agents that look in
+`.claude/skills/` or `.github/skills/` find them through symlinks. The
+`check-agent-skills` prek hook checks every step below.
+
+1. Create `.agents/skills/<name>/SKILL.md`. Start it with a header whose
+   `name` is the folder name and whose `description` says what the skill
+   does and when an agent should use it. Put the license comment after the
+   header, because agents read the header only when it is the first thing
+   in the file:
+
+   ```markdown
+   ---
+   name: <name>
+   description: What the skill does. Use when ...
+   ---
+
+   <!-- SPDX-License-Identifier: Apache-2.0
+        https://www.apache.org/licenses/LICENSE-2.0 -->
+   ```
+
+2. From the repository root, link the skill into both agent folders:
+
+   ```bash
+   ln -s ../../.agents/skills/<name> .claude/skills/<name>
+   ln -s ../../.agents/skills/<name> .github/skills/<name>
+   ```
+
+3. Add `!.claude/skills/<name>` to `.gitignore`, next to the other
+   `!.claude/skills/` lines. Git ignores `.claude/skills/` so that personal
+   skills stay out of the repository. Without this line, `git add` skips
+   the symlink without telling you.
+
+4. Stage all of it:
+
+   ```bash
+   git add .agents/skills/<name> .claude/skills/<name> .github/skills/<name> .gitignore
+   ```
+
+To rename or remove a skill, rename or delete both symlinks and the
+`.gitignore` line as well.
+
+On Windows, turn on Developer Mode and run `git config core.symlinks true`
+before step 2. In Git Bash, also run `export MSYS=winsymlinks:nativestrict`,
+because `ln -s` copies the folder instead of linking it by default. The hook
+reports a copied folder or a plain file in place of a symlink.
