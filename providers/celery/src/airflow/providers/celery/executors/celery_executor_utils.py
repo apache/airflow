@@ -518,7 +518,13 @@ def send_workload_to_executor(
         # With a Redis result backend, publishing subscribes to the task's result and, after a
         # lost connection, reads the stored results of every subscribed task.
         with _disable_exception_rebuild(celery_app.backend), timeout(seconds=OPERATION_TIMEOUT):
-            result = celery_task.apply_async(args=args, queue=queue, task_id=celery_task_id)
+            # Workload JSON contains a bearer token. Keep it out of Celery event headers.
+            result = celery_task.apply_async(
+                args=args,
+                queue=queue,
+                task_id=celery_task_id,
+                argsrepr="(<workload>,)" if AIRFLOW_V_3_0_PLUS else None,
+            )
     except (Exception, AirflowTaskTimeout) as e:
         exception_traceback = f"Celery Task ID: {key}\n{traceback.format_exc()}"
         result = ExceptionWithTraceback(e, exception_traceback)

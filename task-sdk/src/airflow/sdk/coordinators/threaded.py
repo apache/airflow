@@ -29,11 +29,15 @@ import structlog
 
 from airflow.sdk._shared.secrets_masker import isolated_secrets_masker
 from airflow.sdk.configuration import conf
-from airflow.sdk.coordinators._thread_hosts import HostPool
+from airflow.sdk.coordinators._thread_hosts import (
+    HostPool,
+    ThreadHostCapacityError as ThreadHostCapacityError,
+)
 from airflow.sdk.execution_time.coordinator import BaseCoordinator, TaskLaunchError
 from airflow.sdk.execution_time.supervisor import ActivitySubprocess, ProcessTracker
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from os import PathLike
 
     from structlog.typing import FilteringBoundLogger
@@ -117,9 +121,14 @@ class ThreadCoordinator(BaseCoordinator):
         logger: FilteringBoundLogger | None = None,
         sentry_integration: str = "",
         subprocess_logs_to_stdout: bool,
+        before_start: Callable[[], None] | None = None,
         **kwargs: Any,
     ) -> BaseCoordinator.ExecutionResult:
-        """Pass only the task side of each channel to the bundle process."""
+        """
+        Pass only the task side of each channel to the bundle process.
+
+        Once the host is ready, ``before_start`` can raise to release it without claiming the task.
+        """
         with (
             self._hosts.acquire((bundle_info.name, bundle_info.version)) as host,
             isolated_secrets_masker(),
@@ -153,6 +162,8 @@ class ThreadCoordinator(BaseCoordinator):
             )
             worker.callback(supervisor.selector.close)
             supervisor._register_pipe_readers(stdout, stderr, requests, logs, data={})
+            if before_start is not None:
+                before_start()
             supervisor._on_child_started(
                 ti=what,
                 dag_rel_path=dag_rel_path,

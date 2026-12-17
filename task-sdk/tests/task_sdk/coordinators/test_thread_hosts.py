@@ -25,6 +25,7 @@ from unittest import mock
 import pytest
 
 from airflow.sdk.coordinators._thread_hosts import HostPool
+from airflow.sdk.coordinators.threaded import ThreadHostCapacityError
 from airflow.sdk.execution_time.coordinator import TaskLaunchError
 
 
@@ -77,11 +78,12 @@ def test_pass_task_channels_and_expire_after_last_task(start, monkeypatch):
                         channel.sendall(b"ok")
                     parent.settimeout(10)
                     assert parent.recv(2) == b"ok"
-            with pytest.raises(TaskLaunchError, match="busy"), pool.acquire(("bundle", "v2")):
+            with pytest.raises(ThreadHostCapacityError, match="busy"), pool.acquire(("bundle", "v2")):
                 pytest.fail("A busy host was evicted")
             assert not reaped.is_set()
-        with pytest.raises(TaskLaunchError, match="Cannot send"):
+        with pytest.raises(TaskLaunchError, match="Cannot send") as exc:
             host.submit([])
+        assert not isinstance(exc.value, ThreadHostCapacityError)
     assert reaped.wait(10)
     start.assert_called_once()
 
@@ -119,5 +121,6 @@ def test_replace_idle_version_at_capacity_or_expiry(start, version, idle_seconds
 
 @mock.patch("airflow.sdk.coordinators._thread_hosts.subprocess.Popen", autospec=True, side_effect=OSError)
 def test_launch_failure(start):
-    with pytest.raises(TaskLaunchError, match="Cannot start"), HostPool().acquire(("bundle", "v1")):
+    with pytest.raises(TaskLaunchError, match="Cannot start") as exc, HostPool().acquire(("bundle", "v1")):
         pytest.fail("Acquired a host that failed to start")
+    assert not isinstance(exc.value, ThreadHostCapacityError)

@@ -96,14 +96,17 @@ operators to it with ``queue="io_tasks"``.
 .. code-block:: bash
 
     export AIRFLOW__CELERY__POOL=threads
-    export AIRFLOW__SDK__COORDINATORS='{"threads":{"classpath":"airflow.sdk.coordinators.threaded.ThreadCoordinator","kwargs":{"max_hosts":8,"idle_seconds":600}}}'
+    export AIRFLOW__SDK__COORDINATORS='{"threads":{"classpath":"airflow.providers.celery.executors.threaded.CeleryThreadCoordinator","kwargs":{"max_hosts":24,"idle_seconds":60}}}'
     export AIRFLOW__SDK__QUEUE_TO_COORDINATOR='{"io_tasks":"threads"}'
 
 The coordinator uses Unix sockets to pass file descriptors. It keeps at most
 ``max_hosts`` bundle processes and closes each after ``idle_seconds`` without
-work. A new version can replace an idle process. If every process is busy, a
-new version gets a retryable launch error. Restart workers after changing
-unversioned code, as imported modules can stay in memory.
+work. A new version can replace the oldest idle process. If all hosts are busy,
+the Celery coordinator above returns the workload to its original queue after
+a short delay. It preserves the pinned version and the Airflow try number.
+The generic ``airflow.sdk.coordinators.threaded.ThreadCoordinator`` reports a
+retryable launch error in this case, which can consume a task try. Restart
+workers after changing unversioned code, as imported modules can stay in memory.
 
 * Use ``get_current_context()`` for task details. Threads do not export
   ``AIRFLOW_CTX_*``. Avoid changing the environment, working directory or

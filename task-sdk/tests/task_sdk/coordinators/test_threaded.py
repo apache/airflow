@@ -102,7 +102,7 @@ def make_client(make_ti_context):
     return create_client
 
 
-def _execute(coordinator, client, task_id="probe", version="v1"):
+def _execute(coordinator, client, task_id="probe", version="v1", before_start=None):
     ti = TaskInstance(
         id=uuid7(),
         dag_version_id=uuid7(),
@@ -120,6 +120,7 @@ def _execute(coordinator, client, task_id="probe", version="v1"):
         client=client,
         logger=structlog.wrap_logger(None, processors=[capture]).bind(),
         subprocess_logs_to_stdout=False,
+        before_start=before_start,
     )
     return result, capture.entries
 
@@ -214,6 +215,28 @@ def test_deferred_task_preserves_the_resume_method(coordinator, make_client):
 def test_remote_logging_is_rejected():
     with pytest.raises(ValueError, match="local logging"):
         ThreadCoordinator()
+
+
+def test_before_start_can_release_the_host_without_claiming_the_task(coordinator, make_client):
+    client = make_client()
+    with coordinator._hosts.acquire(("tests", "v1")) as host:
+
+        def check_deadline():
+            assert host.active == 2
+            raise TimeoutError("retry expired")
+
+        with pytest.raises(TimeoutError, match="retry expired"):
+            _execute(coordinator, client, before_start=check_deadline)
+        assert host.active == 1
+        client.task_instances.start.assert_not_called()
+        client.task_instances.finish.assert_not_called()
+        client.xcoms.set.assert_not_called()
+
+        ready = threading.Event()
+        result, events = _execute(coordinator, client, before_start=ready.set)
+        assert ready.is_set()
+        assert result.final_state == TaskInstanceState.SUCCESS, events
+        client.task_instances.start.assert_called_once()
 
 
 def test_redelivery_preserves_the_running_task(coordinator, make_client):

@@ -590,7 +590,7 @@ def test_send_workload_uses_external_executor_id_as_celery_task_id():
         )
 
     mock_celery_task.apply_async.assert_called_once_with(
-        args=("{}",), queue="default", task_id=pre_assigned_id
+        args=("{}",), queue="default", task_id=pre_assigned_id, argsrepr="(<workload>,)"
     )
     assert result.task_id == pre_assigned_id
 

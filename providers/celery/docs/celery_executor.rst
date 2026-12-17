@@ -88,6 +88,41 @@ Some caveats:
 - Tasks can consume resources. Make sure your worker has enough resources to run ``worker_concurrency`` tasks
 - Queue names are limited to 256 characters, but each broker backend might have its own restrictions
 
+Threaded tasks with many Git bundle versions
+--------------------------------------------
+
+For short, trusted, thread-safe tasks, a dedicated worker can run several task
+instances in one Python process per Dag bundle version. This experimental mode
+requires a Task SDK that provides ``ThreadCoordinator``. Set these variables on
+a worker that consumes only the ``io_tasks`` queue.
+
+.. code-block:: bash
+
+    export AIRFLOW__CELERY__POOL=threads
+    export AIRFLOW__SDK__COORDINATORS='{"threads":{"classpath":"airflow.providers.celery.executors.threaded.CeleryThreadCoordinator","kwargs":{"max_hosts":24,"idle_seconds":60}}}'
+    export AIRFLOW__SDK__QUEUE_TO_COORDINATOR='{"io_tasks":"threads"}'
+
+Use local logging. Tasks share memory and file descriptors. Use separate process
+workers for tasks that need isolation, impersonation or hard timeouts. Set a
+timeout on each external call because cancellation cannot interrupt a blocked thread.
+
+Each coordinator keeps up to ``max_hosts`` processes (default 24). It reuses a
+process for the same bundle name and pinned version. It closes idle processes
+after ``idle_seconds`` (default 60), or sooner when a new version needs room.
+Size the limit for worker memory. It is independent of Celery concurrency.
+
+If every host is busy with other versions, Celery sends the same workload to
+its original queue with a random delay of 2 to 5 seconds. The task stays queued
+and keeps its Airflow try number. The worker reserves 30 seconds for startup
+before the earlier of token expiry and the token issue time plus
+``[scheduler] task_queued_timeout``. When time runs out it leaves the queued
+task for scheduler recovery. Genuine launch failures follow the usual task
+retry policy.
+
+The worker logs a warning at most once a minute after a successful requeue.
+The ``thread_worker.host_capacity_retries`` gauge counts requeues per worker.
+It returns to zero when a task completes successfully on its first delivery.
+
 Visibility timeout and long-running tasks
 -----------------------------------------
 

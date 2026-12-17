@@ -34,6 +34,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
+class ThreadHostCapacityError(TaskLaunchError):
+    """Every host is busy with a different Dag bundle or version."""
+
+
 class _Host:
     def __init__(self) -> None:
         self.active = 0
@@ -104,7 +108,9 @@ class HostPool:
                 if host is not None or len(self._hosts) == self._max_hosts:
                     replace = key if host is not None else self._find_oldest_idle()
                     if replace is None:
-                        raise TaskLaunchError("All thread hosts are busy. Check the max_hosts setting.")
+                        raise ThreadHostCapacityError(
+                            "All thread hosts are busy. Check the max_hosts setting."
+                        )
                     self._hosts[replace].close()
                 else:
                     replace = None
