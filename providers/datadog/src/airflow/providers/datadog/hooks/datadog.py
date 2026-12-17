@@ -23,10 +23,9 @@ from typing import Any
 from datadog import api, initialize
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook
-from airflow.utils.log.logging_mixin import LoggingMixin
 
 
-class DatadogHook(BaseHook, LoggingMixin):
+class DatadogHook(BaseHook):
     """
     Uses datadog API to send metrics of practically anything measurable.
 
