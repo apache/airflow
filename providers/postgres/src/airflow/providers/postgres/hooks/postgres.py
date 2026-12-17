@@ -426,8 +426,8 @@ class PostgresHook(DbApiHook):
         cur = self._running_cursor
         if not USE_PSYCOPG3 and getattr(getattr(cur, "connection", None), "closed", False):
             # The wait callback cancelled the statement when it was interrupted, then psycopg2 closed the
-            # connection, so there is nothing left to cancel
-            self.log.info("The running SQL statement was cancelled when it was interrupted")
+            # connection, so there is nothing left to cancel. No logging here, see DbApiHook.cancel_query
+            self._cancel_requested = True
             return True
         return super().cancel_query()
 

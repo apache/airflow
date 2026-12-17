@@ -1410,6 +1410,8 @@ class TestPostgresHookPsycopg2WaitCallback:
         import psycopg2.extensions
 
         hook = mock_db_hook(PostgresHook)
+        # What SQLExecuteQueryOperator sets from cancel_on_kill
+        hook.cancel_on_interrupt = True
         seen: list = []
         cursor = hook.get_conn().cursor.return_value
         cursor.execute.side_effect = lambda *args, **kwargs: seen.append(
@@ -1431,6 +1433,7 @@ class TestPostgresHookPsycopg2WaitCallback:
         import psycopg2.extensions
 
         hook = mock_db_hook(PostgresHook)
+        hook.cancel_on_interrupt = True
         hook.get_conn().cursor.return_value.execute.side_effect = RuntimeError("boom")
 
         with pytest.raises(RuntimeError, match="boom"):
@@ -1472,8 +1475,12 @@ class TestPostgresHookPsycopg2WaitCallback:
         assert seen == [other_callback]
 
     def test_wait_callback_cancels_the_statement_when_interrupted(self, mocker):
-        mocker.patch.object(postgres_module._psycopg2_extras, "wait_select", side_effect=AirflowTaskTimeout())
-        conn = mock.MagicMock()
+        import psycopg2.extensions
+
+        mocker.patch.object(
+            postgres_module._psycopg2_extras, "wait_select", autospec=True, side_effect=AirflowTaskTimeout()
+        )
+        conn = mock.MagicMock(spec=psycopg2.extensions.connection)
 
         with pytest.raises(AirflowTaskTimeout):
             postgres_module._wait_select_cancel_on_interrupt(conn)
@@ -1481,8 +1488,10 @@ class TestPostgresHookPsycopg2WaitCallback:
         conn.cancel.assert_called_once_with()
 
     def test_wait_callback_waits_in_wait_select(self, mocker):
-        wait_select = mocker.patch.object(postgres_module._psycopg2_extras, "wait_select")
-        conn = mock.MagicMock()
+        import psycopg2.extensions
+
+        wait_select = mocker.patch.object(postgres_module._psycopg2_extras, "wait_select", autospec=True)
+        conn = mock.MagicMock(spec=psycopg2.extensions.connection)
 
         postgres_module._wait_select_cancel_on_interrupt(conn)
 
@@ -1497,6 +1506,7 @@ class TestPostgresHookPsycopg2WaitCallback:
 
         assert hook.cancel_query() is True
         cursor.connection.cancel.assert_not_called()
+        assert hook._cancel_requested is True
 
     def test_cancel_query_on_an_open_connection(self):
         hook = mock_db_hook(PostgresHook)
@@ -1562,10 +1572,13 @@ class TestPostgresHookPsycopg2CancelRunningStatement:
         def raise_timeout(signum, frame):
             raise AirflowTaskTimeout()
 
+        hook = PostgresHook()
+        hook.cancel_on_interrupt = True
+
         signal_after(raise_timeout)
         start = time.monotonic()
         with pytest.raises(AirflowTaskTimeout):
-            PostgresHook().run(f"SELECT pg_sleep({self.SLEEP_SECONDS}) -- {tag}")
+            hook.run(f"SELECT pg_sleep({self.SLEEP_SECONDS}) -- {tag}")
 
         assert time.monotonic() - start < self.SLEEP_SECONDS / 2
         assert not self.statement_is_running(tag)
@@ -1576,6 +1589,7 @@ class TestPostgresHookPsycopg2CancelRunningStatement:
 
         tag = f"cancel-test-{uuid.uuid4().hex}"
         hook = PostgresHook()
+        hook.cancel_on_interrupt = True
 
         def cancel(signum, frame):
             # What SQLExecuteQueryOperator.on_kill does when the task receives SIGTERM
