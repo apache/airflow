@@ -275,14 +275,14 @@ class HBaseThrift2Client:
         table_name_obj = self._table_name_object(table_name)
         return self._client.tableExists(table_name_obj)
 
-    def create_table(self, table_name: str, families: dict[str, dict[str, int]]) -> None:
+    def create_table(self, table_name: str, families: dict[str, dict[str, int | str]]) -> None:
         """
         Create table.
 
         Args:
             table_name: Name of the table
-            families: Mapping of family names to max_versions, min_versions and time_to_live settings.
-                time_to_live is measured in seconds.
+            families: Mapping of family names to max_versions, min_versions, time_to_live
+                (seconds), and compression_type settings.
         """
         if not self._client:
             raise RuntimeError("Client not connected")
@@ -295,11 +295,20 @@ class HBaseThrift2Client:
         }
         column_families = []
         for family_name, settings in families.items():
-            unknown = settings.keys() - option_fields.keys()
+            unknown = settings.keys() - (option_fields.keys() | {"compression_type"})
             if unknown:
                 raise ValueError(f"Unknown settings for column family {family_name!r}: {sorted(unknown)}")
             options = {}
             for name, value in settings.items():
+                if name == "compression_type":
+                    algorithms = ttypes.TCompressionAlgorithm._NAMES_TO_VALUES
+                    if not isinstance(value, str) or value not in algorithms:
+                        raise ValueError(
+                            f"Column family {family_name!r}: compression_type must be one of "
+                            f"{', '.join(algorithms)}"
+                        )
+                    options["compressionType"] = algorithms[value]
+                    continue
                 field, minimum = option_fields[name]
                 if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= 2**31 - 1:
                     raise ValueError(

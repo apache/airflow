@@ -156,7 +156,7 @@ class HBaseThriftHook(BaseHook):
             return False, f"HBase Thrift2 connection test failed: {err}"
         return True, "HBase Thrift2 connection test succeeded."
 
-    def create_table(self, table_name: str, families: dict[str, dict[str, int]]) -> None:
+    def create_table(self, table_name: str, families: dict[str, dict[str, int | str]]) -> None:
         """Create an HBase table with per-family version and TTL settings"""
 
         self._get_strategy().create_table(table_name, families)

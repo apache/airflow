@@ -99,9 +99,11 @@ Create an HBase table with column families.
      - ``IfExistsAction.IGNORE`` or ``.ERROR``
 
 Each family configuration supports ``max_versions`` (positive integer),
-``min_versions`` (non-negative integer), and ``time_to_live`` (positive integer,
-in seconds). Values must fit in a signed 32-bit integer. An empty configuration
-uses HBase defaults; unknown settings are rejected
+``min_versions`` (non-negative integer), ``time_to_live`` (positive integer,
+in seconds) and ``compression_type`` (``LZO``, ``GZ``, ``NONE``, ``SNAPPY``,
+``LZ4``, ``BZIP2``, or ``ZSTD``). Numeric values must fit in a signed 32-bit
+integer. Codec availability depends on the HBase cluster. An empty configuration
+uses HBase defaults; unknown settings are rejected.
 
 **HBaseDeleteTableOperator**
 
