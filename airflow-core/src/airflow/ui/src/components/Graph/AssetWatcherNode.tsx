@@ -77,7 +77,7 @@ export const AssetWatcherNode = ({
           )}
           {triggerStatus === undefined || triggerStatus === null ? undefined : (
             <Box>
-              <TriggerStatusBadge size="sm" status={triggerStatus} />
+              <TriggerStatusBadge isWatcherStatus size="sm" status={triggerStatus} />
             </Box>
           )}
         </HStack>
