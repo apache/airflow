@@ -191,9 +191,8 @@ Where it differs from ``AgentSkillsToolset``:
   ``allowed-tools``, and lists them in a ``UserWarning`` when a run starts. With Python's default
   warning filter, the same warning is shown only once in a process.
 - ``read_skill_resource`` reads UTF-8 text files of up to 1,000,000 bytes in the skill, except the
-  files the ``exclude_resources`` patterns match; a larger file is refused. It returns text, except
-  that ``.json``, ``.yaml`` and ``.yml`` files are returned parsed (content that does not parse is
-  returned as text), so the model and the durable journal see the parsed value.
+  files the ``exclude_resources`` patterns match; a larger file is refused. It always returns the
+  file's text as it is, including for ``.json``, ``.yaml`` and ``.yml`` files.
 - ``run_skill_script`` runs a file in the skill's root or its ``scripts`` directory if the
   file has a ``.py``, ``.sh``, ``.bash`` or ``.zsh`` suffix or is executable. It refuses
   ``SKILL.md`` and ``__init__.py``, and a script path that ``exclude_resources`` matches.

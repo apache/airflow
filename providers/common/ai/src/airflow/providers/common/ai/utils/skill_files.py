@@ -28,7 +28,6 @@ import asyncio
 import contextlib
 import fnmatch
 import itertools
-import json
 import os
 import re
 import shlex
@@ -148,24 +147,6 @@ def _read_resource_text(path: Path, resource: str) -> str:
         return data.decode("utf-8")
     except UnicodeDecodeError:
         raise ModelRetry(f"{resource!r} is not UTF-8 text.") from None
-
-
-def _parse_resource(path: Path, text: str) -> Any:
-    suffix = path.suffix.lower()
-    if suffix == ".json":
-        try:
-            return json.loads(text)
-        except json.JSONDecodeError:
-            return text
-    if suffix in (".yaml", ".yml"):
-        # PyYAML is only a transitive dependency; importing it here keeps it off the AgentOperator import path.
-        import yaml
-
-        try:
-            return yaml.safe_load(text)
-        except yaml.YAMLError:
-            return text
-    return text
 
 
 class _ScriptCommand(NamedTuple):
@@ -348,7 +329,7 @@ class _SkillFilesToolset(FunctionToolset[Any]):
             )
         return skill_dirs[skill_name]
 
-    async def read_skill_resource(self, ctx: RunContext[Any], skill_name: str, resource: str) -> Any:
+    async def read_skill_resource(self, ctx: RunContext[Any], skill_name: str, resource: str) -> str:
         """
         Read a file bundled with a loaded skill, such as a reference document or a template.
 
@@ -358,8 +339,7 @@ class _SkillFilesToolset(FunctionToolset[Any]):
                 names the skill directory itself.
         """
         path = _resolve_skill_file(self._get_skill_dir(ctx, skill_name), resource, self._exclude_patterns)
-        text = await asyncio.to_thread(_read_resource_text, path, resource)
-        return _parse_resource(path, text)
+        return await asyncio.to_thread(_read_resource_text, path, resource)
 
     async def run_skill_script(
         self,

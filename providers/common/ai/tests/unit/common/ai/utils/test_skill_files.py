@@ -344,18 +344,21 @@ class TestSkillLookup:
 
 class TestReadSkillResource:
     @pytest.mark.parametrize(
-        ("name", "content", "expected"),
+        ("name", "content"),
         [
-            pytest.param("notes.md", "# Notes\n", "# Notes\n", id="text"),
-            pytest.param("data.json", '{"a": 1}', {"a": 1}, id="json"),
-            pytest.param("broken.json", "{not json", "{not json", id="invalid-json-stays-text"),
-            pytest.param("data.yaml", "a: 1\nb: [x]\n", {"a": 1, "b": ["x"]}, id="yaml"),
-            pytest.param("data.yml", "a: 1\n", {"a": 1}, id="yml"),
-            pytest.param("broken.yaml", "a: [1\n", "a: [1\n", id="invalid-yaml-stays-text"),
+            pytest.param("notes.md", "# Notes\n", id="text"),
+            pytest.param("data.json", '{"a": 1}', id="json"),
+            pytest.param("broken.json", "{not json", id="invalid-json"),
+            pytest.param(
+                "data.yaml",
+                "# trigger\non: push\nenabled: no\nb: [x]\n",
+                id="yaml",
+            ),
+            pytest.param("data.yml", "a: 1\n", id="yml"),
         ],
     )
     @pytest.mark.asyncio
-    async def test_reads_a_resource(self, skill_dir, name, content, expected):
+    async def test_reads_a_resource_as_written(self, skill_dir, name, content):
         (skill_dir / "references" / name).write_text(content)
 
         result = await call(
@@ -365,7 +368,7 @@ class TestReadSkillResource:
             resource=f"references/{name}",
         )
 
-        assert result == expected
+        assert result == content
 
     @pytest.mark.parametrize("prefix", ["${SKILL_DIR}/", "${CLAUDE_SKILL_DIR}/"])
     @pytest.mark.asyncio
