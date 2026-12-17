@@ -19,12 +19,15 @@
 import { defineConfig, type SystemConfig } from "@chakra-ui/react";
 
 import { colors } from "./colors";
+import { recipes, slotRecipes } from "./recipes";
 import { semanticColors } from "./semanticColors";
 
-/** Flo's part of the system: the tokens. The app merges it after Chakra's config. */
+/** Flo's part of the system: the tokens and the recipes. The app merges it after Chakra's config. */
 export const floConfig: SystemConfig = defineConfig({
   theme: {
+    recipes,
     semanticTokens: { colors: semanticColors },
+    slotRecipes,
     tokens: { colors },
   },
 });
