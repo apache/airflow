@@ -90,21 +90,19 @@ class S3RemoteLogIO(LoggingMixin):  # noqa: D101
     def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> None:
         """Upload the given log path to the remote storage."""
         path = pathlib.Path(path)
-        if path.is_absolute():
-            local_loc = path
-            remote_loc = os.path.join(self.remote_base, path.relative_to(self.base_log_folder))
-        else:
-            local_loc = self.base_log_folder.joinpath(path)
-            remote_loc = os.path.join(self.remote_base, path)
+        local_loc = path if path.is_absolute() else self.base_log_folder.joinpath(path)
 
         # ``joinpath``/``relative_to`` are lexical and do not normalise ``..``, so a caller-supplied
-        # path can escape ``base_log_folder``. Mirrors the check in ``CloudWatchRemoteLogIO.upload``.
+        # path can escape ``base_log_folder`` (or an absolute path outside it can fail ``relative_to``
+        # before reaching this guard). Mirrors the check in ``CloudWatchRemoteLogIO.upload``.
         base = self.base_log_folder.resolve()
         try:
-            local_loc.resolve().relative_to(base)
+            rel_path = local_loc.resolve().relative_to(base)
         except ValueError:
             self.log.warning("Skipping upload: path %s is outside base_log_folder %s", local_loc, base)
             return
+
+        remote_loc = os.path.join(self.remote_base, rel_path)
 
         if local_loc.is_file():
             # read log and remove old logs to get just the latest additions

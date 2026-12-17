@@ -624,12 +624,15 @@ class TestS3TaskHandler:
         S3TaskHandler(self.local_log_location, self.remote_log_base, filename_template=None)
 
 
-def test_upload_skips_path_outside_base_log_folder(tmp_path, caplog):
-    """A traversing log path is refused before the file is read or its parent removed.
+@pytest.mark.parametrize("use_absolute", [False, True], ids=["relative", "absolute"])
+def test_upload_skips_path_outside_base_log_folder(tmp_path, caplog, use_absolute):
+    """A traversing or external log path is refused before the file is read or its parent removed.
 
     ``base_log_folder.joinpath(path)`` is purely lexical, so a ``..``-bearing relative path
-    escapes the log folder. Without the containment check the file would be uploaded to the
-    remote log store and, with ``delete_local_copy``, its parent directory deleted.
+    escapes the log folder, while an absolute path outside ``base_log_folder`` previously
+    raised ``ValueError`` before reaching the containment check. Without the containment check
+    the file would be uploaded to the remote log store and, with ``delete_local_copy``, its
+    parent directory deleted.
     """
     base = tmp_path / "logs"
     base.mkdir()
@@ -639,8 +642,9 @@ def test_upload_skips_path_outside_base_log_folder(tmp_path, caplog):
     secret.write_text("sensitive")
 
     subject = S3RemoteLogIO(remote_base="s3://bucket/remote", base_log_folder=base, delete_local_copy=True)
+    target = secret if use_absolute else os.path.join("..", "outside", "secret.log")
     with caplog.at_level(logging.WARNING):
-        subject.upload(os.path.join("..", "outside", "secret.log"))
+        subject.upload(target)
 
     assert secret.exists()
     assert outside.exists()
