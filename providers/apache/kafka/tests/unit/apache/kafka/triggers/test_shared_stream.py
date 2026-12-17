@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import pytest
+from confluent_kafka import KafkaError
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
 
@@ -85,17 +86,32 @@ class _FakeConsumer:
 
 
 class _FakeProducer:
-    """A minimal stand-in for confluent_kafka.Producer."""
+    """
+    A minimal stand-in for confluent_kafka.Producer.
 
-    def __init__(self):
+    ``flush()`` serves the delivery report of every message produced since the last flush, failing the
+    ones whose value is in ``fail``, and returns ``remaining`` as the number of messages still queued.
+    """
+
+    def __init__(self, fail=(), remaining=0):
         self.produced: list = []
         self.flushed = 0
+        self._fail = set(fail)
+        self._remaining = remaining
+        self._pending: list = []
 
-    def produce(self, topic, value=None, key=None):
+    def produce(self, topic, value=None, key=None, on_delivery=None):
         self.produced.append((topic, value, key))
+        self._pending.append((value, on_delivery))
 
     def flush(self, *args, **kwargs):
         self.flushed += 1
+        for value, on_delivery in self._pending:
+            if on_delivery is not None:
+                err = KafkaError(KafkaError.UNKNOWN_TOPIC_OR_PART) if value in self._fail else None
+                on_delivery(err, None)
+        self._pending.clear()
+        return self._remaining
 
 
 def _item(topic, partition, offset, outcome, value=b"v", key=None):
@@ -281,6 +297,43 @@ class TestKafkaSharedStreamProducer:
         # The acked and both dead-lettered offsets are committed past.
         tp = producer._consumer.committed[0][0]
         assert (tp.topic, tp.partition, tp.offset) == ("orders", 0, 13)
+
+    @pytest.mark.asyncio
+    async def test_advance_does_not_commit_past_a_failed_dead_letter_write(self, mocker):
+        dlq = _FakeProducer(fail={b"v12"})
+        mocker.patch.object(KafkaProducerHook, "get_producer", autospec=True, return_value=dlq)
+        producer = KafkaSharedStreamProducer(topics=["orders"], dlq_topic="orders.dlq")
+        producer._consumer = _FakeConsumer()
+
+        with pytest.raises(
+            RuntimeError,
+            match=r"1 of 2 rejected messages did not reach dead-letter topic 'orders.dlq' \(first error: ",
+        ):
+            await producer.advance(
+                [
+                    _acked("orders", 0, 10),
+                    _rejected("orders", 0, 11, value=b"v11"),
+                    _rejected("orders", 0, 12, value=b"v12"),
+                ]
+            )
+
+        # Both were produced and flushed once, but the batch is redelivered instead of committed past.
+        assert dlq.produced == [("orders.dlq", b"v11", None), ("orders.dlq", b"v12", None)]
+        assert dlq.flushed == 1
+        assert producer._consumer.committed == []
+
+    @pytest.mark.asyncio
+    async def test_advance_does_not_commit_past_dead_letters_still_queued(self, mocker):
+        mocker.patch.object(
+            KafkaProducerHook, "get_producer", autospec=True, return_value=_FakeProducer(remaining=1)
+        )
+        producer = KafkaSharedStreamProducer(topics=["orders"], dlq_topic="orders.dlq")
+        producer._consumer = _FakeConsumer()
+
+        with pytest.raises(RuntimeError, match=r"\(still queued after the flush\)"):
+            await producer.advance([_rejected("orders", 0, 10)])
+
+        assert producer._consumer.committed == []
 
     @pytest.mark.asyncio
     async def test_advance_drops_rejected_without_dlq(self, mocker):
