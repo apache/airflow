@@ -56,7 +56,7 @@ PIP package                                 Version required
 ``apache-airflow-providers-common-compat``  ``>=1.23.0``
 ``datasets``                                ``>=5.0.0``
 ``dill``                                    ``>=0.3.8``
-``huggingface-hub``                         ``>=0.24.0``
+``huggingface-hub``                         ``>=0.24``
 ``multiprocess``                            ``>=0.70.16``
 ==========================================  ==================
 
