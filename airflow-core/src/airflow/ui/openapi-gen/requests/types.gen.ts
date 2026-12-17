@@ -53,9 +53,14 @@ export type AssetDeadlineAlertResponse = {
     id: string;
     name?: string | null;
     cron?: string | null;
-    interval?: {
-    [key: string]: unknown;
-} | null;
+    /**
+     * Interval in seconds between the reference time and the deadline. Null for a dynamic interval (e.g. a VariableInterval) whose value is only resolved at scheduler evaluation time.
+     */
+    interval?: number | null;
+    /**
+     * Airflow Variable key when the deadline interval is configured as a dynamic VariableInterval.
+     */
+    interval_variable_key?: string | null;
     is_producer?: boolean;
     created_at: string;
 };

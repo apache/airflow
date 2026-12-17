@@ -774,9 +774,9 @@ class SerializedDagModel(Base):
             else:
                 prior_version_alerts_by_key.setdefault(key, []).append(alert)
 
-        if stale_alerts:
-            stale_alert_ids = [a.id for a in stale_alerts]
-            # Delete unmissed pending deadlines before deleting alerts so ON DELETE SET NULL
+        stale_alert_ids = [a.id for a in stale_alerts]
+        if stale_alert_ids:
+            # Delete unmissed pending deadlines before modifying/deleting alerts so ON DELETE SET NULL
             # cannot orphan them first.
             session.execute(
                 delete(Deadline).where(
@@ -784,9 +784,9 @@ class SerializedDagModel(Base):
                     ~Deadline.missed,
                 )
             )
-            for alert in stale_alerts:
-                session.delete(alert)
 
+        reassigned_alert_ids: set[Any] = set()
+        created_by_target: dict[tuple[int | None, bool], list[DeadlineAlertModel]] = {}
         for key, (asset_id, is_prod, enc) in desired.items():
             matched = current_matched.get(key)
             if matched is not None:
@@ -794,6 +794,8 @@ class SerializedDagModel(Base):
                     matched.is_producer = is_prod
                 if matched.name != enc.get("name"):
                     matched.name = enc.get("name")
+                if matched.is_retired:
+                    matched.is_retired = False
                 continue
 
             new_alert = DeadlineAlertModel(
@@ -808,14 +810,62 @@ class SerializedDagModel(Base):
                 on_resolve_callback_def=enc.get("on_resolve"),
             )
             session.add(new_alert)
+            created_by_target.setdefault((asset_id, is_prod), []).append(new_alert)
             if key in prior_version_alerts_by_key:
                 session.flush()
                 prior_ids = [a.id for a in prior_version_alerts_by_key[key]]
                 session.execute(
                     update(Deadline)
-                    .where(Deadline.deadline_alert_id.in_(prior_ids), ~Deadline.missed)
+                    .where(
+                        Deadline.deadline_alert_id.in_(prior_ids),
+                        (~Deadline.missed) | (Deadline.missed & Deadline.resolved_at.is_(None)),
+                    )
                     .values(deadline_alert_id=new_alert.id)
                 )
+                reassigned_alert_ids.add(new_alert.id)
+
+        if stale_alerts:
+            session.flush()
+            unresolved_stale_ids = set(
+                session.scalars(
+                    select(Deadline.deadline_alert_id)
+                    .where(
+                        Deadline.deadline_alert_id.in_(stale_alert_ids),
+                        Deadline.missed.is_(True),
+                        Deadline.resolved_at.is_(None),
+                    )
+                    .distinct()
+                ).all()
+            )
+            for alert in stale_alerts:
+                if alert.id not in unresolved_stale_ids:
+                    session.delete(alert)
+                    continue
+
+                replacements = created_by_target.get((alert.asset_id, alert.is_producer))
+                if replacements:
+                    target_id = replacements[0].id
+                    session.execute(
+                        update(Deadline)
+                        .where(
+                            Deadline.deadline_alert_id == alert.id,
+                            Deadline.missed.is_(True),
+                            Deadline.resolved_at.is_(None),
+                        )
+                        .values(deadline_alert_id=target_id)
+                    )
+                    reassigned_alert_ids.add(target_id)
+                    session.flush()
+                    session.delete(alert)
+                else:
+                    # Keep the retired alert row alive so unresolved late deadlines retain
+                    # Dag/alert attribution and on_resolve behavior until resolved.
+                    alert.is_retired = True
+
+        if reassigned_alert_ids:
+            for obj in list(session.identity_map.values()):
+                if isinstance(obj, Deadline) and obj.deadline_alert_id in reassigned_alert_ids:
+                    session.expire(obj, ["deadline_alert"])
 
         session.flush()
         session.expire(serialized_dag, ["deadline_alerts"])

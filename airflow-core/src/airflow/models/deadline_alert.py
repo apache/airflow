@@ -54,6 +54,7 @@ class DeadlineAlert(Base):
     )
     asset = relationship("AssetModel")
     is_producer: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_retired: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     cron: Mapped[str | None] = mapped_column(String(250), nullable=True)
 
     name: Mapped[str | None] = mapped_column(String(250), nullable=True)

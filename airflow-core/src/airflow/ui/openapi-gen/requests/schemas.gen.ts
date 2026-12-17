@@ -175,14 +175,26 @@ export const $AssetDeadlineAlertResponse = {
         interval: {
             anyOf: [
                 {
-                    additionalProperties: true,
-                    type: 'object'
+                    type: 'number'
                 },
                 {
                     type: 'null'
                 }
             ],
-            title: 'Interval'
+            title: 'Interval',
+            description: 'Interval in seconds between the reference time and the deadline. Null for a dynamic interval (e.g. a VariableInterval) whose value is only resolved at scheduler evaluation time.'
+        },
+        interval_variable_key: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Interval Variable Key',
+            description: 'Airflow Variable key when the deadline interval is configured as a dynamic VariableInterval.'
         },
         is_producer: {
             type: 'boolean',

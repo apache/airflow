@@ -563,11 +563,17 @@ class Deadline(Base):
     def _enqueue_resolution_callback(
         cls, *, session: Session, deadline: Deadline, resolved_at: datetime
     ) -> None:
+        from airflow.models.deadline_alert import DeadlineAlert
         from airflow.serialization.decoders import _decode_deadline_callback
 
-        if deadline.deadline_alert is None or not deadline.deadline_alert.on_resolve_callback_def:
+        alert = (
+            session.get(DeadlineAlert, deadline.deadline_alert_id)
+            if deadline.deadline_alert_id is not None
+            else deadline.deadline_alert
+        )
+        if alert is None or not alert.on_resolve_callback_def:
             return
-        callback_def = _decode_deadline_callback(deadline.deadline_alert.on_resolve_callback_def)
+        callback_def = _decode_deadline_callback(alert.on_resolve_callback_def)
         cb = Callback.create_from_sdk_def(callback_def=callback_def, prefix=CALLBACK_METRICS_PREFIX)
         asset_payload = (
             {"id": deadline.asset.id, "name": deadline.asset.name, "uri": deadline.asset.uri}
@@ -719,6 +725,7 @@ class Deadline(Base):
             SerializedDagModel.id
         )
         alert_query = select(DeadlineAlert).where(
+            DeadlineAlert.is_retired.is_(False),
             (DeadlineAlert.asset_id.isnot(None))
             | (DeadlineAlert.cron.isnot(None))
             | (DeadlineAlert.reference.isnot(None)),
