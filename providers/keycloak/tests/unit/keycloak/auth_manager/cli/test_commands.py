@@ -737,6 +737,7 @@ def test_default_attachment_cleans_up_legacy_read_only(
         "logic": "POSITIVE",
         "decisionStrategy": "UNANIMOUS",
         "description": "Legacy read access",
+        "config": {"scopes": '["GET","MENU"]'},
     }
     client.get_client_authz_permissions.return_value = [
         *(
@@ -773,7 +774,12 @@ def test_default_attachment_cleans_up_legacy_read_only(
                 client_id="test-id",
                 scope_id="permission-ReadOnly",
                 payload={
-                    **legacy_permission,
+                    "id": "permission-ReadOnly",
+                    "name": "ReadOnly",
+                    "description": "Legacy read access",
+                    "type": "scope",
+                    "logic": "POSITIVE",
+                    "decisionStrategy": "UNANIMOUS",
                     "scopes": ["scope-GET", "scope-MENU"],
                     "resources": [],
                     "policies": expected_policy_ids,

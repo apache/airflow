@@ -555,7 +555,12 @@ def _attach_default_role_permissions(
         # An update replaces the scopes and resources of the permission, so send back the scopes.
         scopes = _get_keycloak_list(client, f"{policy_url}/scopes")
         payload = {
-            **legacy_permission,
+            "id": legacy_permission["id"],
+            "name": LEGACY_READ_ONLY_PERMISSION_NAME,
+            "description": legacy_permission.get("description", ""),
+            "type": "scope",
+            "logic": legacy_permission.get("logic", "POSITIVE"),
+            "decisionStrategy": legacy_permission.get("decisionStrategy", "UNANIMOUS"),
             "scopes": [scope["id"] for scope in scopes],
             "resources": [],
             "policies": remaining_policy_ids,
