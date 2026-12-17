@@ -16,8 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-/* THIS FILE IS A COPY OF THE AIRFLOW UI THEME FILE LOCATED IN
-   airflow-core/src/airflow/ui/src/theme.ts
+/* THIS FILE IS A COPY OF THE AIRFLOW UI'S COLOR TOKENS, LOCATED IN
+   airflow-core/src/airflow/ui/libs/flo/theme/colors.ts AND semanticColors.ts
 */
 /* eslint-disable perfectionist/sort-objects */
 /* eslint-disable max-lines */

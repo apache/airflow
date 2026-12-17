@@ -20,4 +20,4 @@
 /**
  * Flo, the Airflow UI's layer over Chakra. App code imports it only from `flo`.
  */
-export {};
+export { floConfig } from "./theme";
