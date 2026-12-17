@@ -3904,8 +3904,9 @@ callbacks:
         where supported by the executor. A Dag's callbacks run on the default executor of the
         Dag's team. Callbacks for a task that never started, such as one failed while stuck in
         the queue, run on the team's default executor and queue. The worker parses the Dag file
-        at the bundle version recorded in the callback request, or the current file in an unversioned
-        bundle. Workers on the team's default queue need all dependencies imported by those Dag files.
+        at the bundle version recorded in the callback request, or the current file if the bundle
+        has no versions. Workers on the team's default queue need all dependencies imported by
+        those Dag files.
 
         No Dag processor runs these callbacks while this is on, so every executor must be able to run
         callbacks: the scheduler doesn't start otherwise. Callbacks no executor can run, such as those

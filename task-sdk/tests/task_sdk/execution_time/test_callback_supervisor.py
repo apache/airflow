@@ -584,7 +584,7 @@ class TestCallbackHandleRequest:
         proc.client.dag_runs.get_detail.return_value = DAG_RUN
         send_msg = mocker.patch.object(CallbackSubprocess, "send_msg", autospec=True)
 
-        generator = proc.handle_requests(log=mocker.Mock())
+        generator = proc.handle_requests(log=structlog.get_logger())
         next(generator)
         generator.send(_RequestFrame(id=7, body=GetDagRun(dag_id="ctx_dag", run_id="ctx_run").model_dump()))
 

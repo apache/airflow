@@ -24,6 +24,7 @@ from unittest import mock
 import pytest
 import structlog
 
+from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.sdk import DAG, BaseOperator
 from airflow.sdk.api.datamodels._generated import (
     BundleInfo,
@@ -35,6 +36,7 @@ from airflow.sdk.api.datamodels._generated import (
     TaskInstanceState,
     TIRunContext,
 )
+from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
 from airflow.sdk.definitions.context import CallbackSource
 from airflow.sdk.execution_time.dag_attribute_callbacks import run_dag_attribute_callbacks
 
@@ -105,7 +107,7 @@ def dag(calls):
 
 
 def _run(context, dag):
-    bundle = mock.Mock(path=Path("/bundle"), version=None)
+    bundle = mock.Mock(spec=BaseDagBundle, path=Path("/bundle"), version=None)
     bundle.name = "test-bundle"
     with (
         mock.patch(
@@ -348,7 +350,7 @@ class TestLoadingTheDag:
                 """
             )
         )
-        bundle = mock.Mock(path=tmp_path, version=None)
+        bundle = mock.Mock(spec=BaseDagBundle, path=tmp_path, version=None)
         bundle.name = "test-bundle"
         with mock.patch(
             "airflow.sdk.execution_time.bundles.initialize_ti_bundle", autospec=True, return_value=bundle
@@ -373,7 +375,7 @@ class TestLoadingTheDag:
         assert error.startswith("ValueError: Dag 'other_dag' was not found in")
 
     def test_a_lang_sdk_dag_fails(self, bundle):
-        importer = mock.Mock(coordinator_classpath="my.Coordinator")
+        importer = mock.Mock(spec=CoordinatorDagImporter, coordinator_classpath="my.Coordinator")
         with mock.patch(
             "airflow.sdk.execution_time.task_runner._find_native_dag_importer",
             autospec=True,

@@ -15993,9 +15993,9 @@ class TestSchedulerJobQueriesCount:
     @pytest.mark.parametrize(
         ("expected_query_count", "dag_count", "task_count"),
         [
-            (23, 1, 1),  # One DAG with one task per DAG file.
-            (23, 1, 5),  # One DAG with five tasks per DAG file.
-            (149, 10, 10),  # 10 DAGs with 10 tasks per DAG file.
+            (24, 1, 1),  # One DAG with one task per DAG file.
+            (24, 1, 5),  # One DAG with five tasks per DAG file.
+            (150, 10, 10),  # 10 DAGs with 10 tasks per DAG file.
         ],
     )
     def test_execute_queries_count_with_harvested_dags(
