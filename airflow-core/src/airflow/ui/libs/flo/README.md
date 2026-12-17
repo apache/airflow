@@ -21,8 +21,7 @@
 
 Flo is the Airflow UI's layer over [Chakra UI](https://chakra-ui.com): a home for the theme that styles every
 Chakra component the UI uses, and for the few components whose interface Airflow narrows. App code imports most
-components straight from Chakra, and the theme, once it moves into Flo, makes them look the same wherever they
-are used.
+components straight from Chakra, and the theme makes them look the same wherever they are used.
 
 ## What belongs in Flo
 
@@ -45,17 +44,49 @@ are used.
 Layout primitives such as `Box`, `Flex` and `Stack`, and any component Airflow has no opinion on, stay in
 Chakra. So do the wrappers in `src/system-components/`, until one meets the bar above.
 
+## Where a look goes
+
+When a look repeats, put it in the theme, at the first level that fits:
+
+1. **A token,** for a single value: a color, a spacing, a radius.
+2. **A recipe default,** when most uses of a component share it, such as a table's size.
+3. **A recipe variant,** when a component has a few looks for different jobs. Restyle a variant name
+   Chakra's recipe already has: Chakra types `variant` from its own theme, so a new name fails `tsc` unless
+   a Flo component types it.
+4. **A text style or layer style,** when the same type or surface settings repeat across components.
+5. **A Flo component,** only when the interface itself needs narrowing, as above.
+
 ## Using Flo
 
 - Import Flo's components from `flo`, never from a path inside `libs/flo`, and not from `@chakra-ui/react`.
-- Import everything else from Chakra.
+- Import everything else from Chakra. The theme styles it.
+- Use a token, a variant or a style for colors, spacing, radii and font sizes.
 
 The `airflow/flo-boundary` lint rule holds the imports, and `ratchet.test.ts` records how many override
 comments turn it off.
 
+## Changing the theme
+
+Recipes live in `theme/recipes.ts`, and the color tokens beside them. A change there that alters a look
+changes every place that uses it, so the PR attaches before and after screenshots of those places. Plugins render with the
+host's theme, so a change restyles them too.
+
+How Chakra merges a theme change:
+
+- A recipe merges over Chakra's own, so it names only what Airflow changes. Slot lists merge by position, so
+  `slots: []` keeps Chakra's list.
+- A `colorPalette` in `defaultVariants` sets nothing; put it in `base`. A default for a property a Chakra
+  variant already sets goes in that variant, since the variant overrides `base`.
+- On some recipes the size variant applies after the variant, so a size can override what a variant sets,
+  such as padding.
+- A text style or layer style overrides a style prop on the same element. Chakra applies props in the order
+  they are written, and lint sorts props alphabetically, so
+  `<Text fontSize="md" textStyle="xs">` renders `xs`.
+
 ## Making a component opinionated
 
-1. Give it a folder in Flo, such as `libs/flo/button/`.
+1. Give it a folder in Flo, such as `libs/flo/button/`. Move its recipe there from `theme/recipes.ts`, at the
+   same values, and add it to `floConfig` in `theme/index.ts`.
 2. Export the component from that folder, typed to the values its guidance allows, and export the folder
    from Flo's barrel, `index.ts`.
 3. Add the Chakra exports it replaces to `owned` in the `airflow/flo-boundary` options in `.oxlintrc.json`.
@@ -93,4 +124,7 @@ which job.
   says why.
 - `ratchet.json` doesn't grow unless the PR says why.
 - A new override comment says why, even when the total holds.
+- A repeated look goes in the theme at the first level that fits, not in a new component.
 - A Flo component takes Chakra's documented props, except the props and values its guidance narrows.
+- A token or recipe change that alters a look attaches before and after screenshots, since it changes every
+  place that uses it.
