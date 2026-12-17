@@ -378,6 +378,7 @@ class ExternalTaskSensor(BaseSensorOperator):
         from airflow.providers.standard.utils.sensor_helper import (
             _count_runs_by_task_states,
             _get_count_by_matched_states,
+            _read_task_group_states,
             _states_by_run_and_task,
             _unambiguous_task_id_groups,
         )
@@ -417,7 +418,8 @@ class ExternalTaskSensor(BaseSensorOperator):
             if self.external_task_group_id:
                 # Read once per poke for the failed, skipped and allowed checks.
                 if group_task_states is None:
-                    group_task_states = ti.get_task_states(
+                    group_task_states = _read_task_group_states(
+                        ti,
                         dag_id=self.external_dag_id,
                         task_group_id=self.external_task_group_id,
                         logical_dates=list(dttm_filter),

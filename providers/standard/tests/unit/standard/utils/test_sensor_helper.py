@@ -666,3 +666,98 @@ def test_states_by_run_and_task_keeps_ids_of_one_key_apart():
     )
 
     assert states_by_run == {"run": {"load": ["success", "success"], "load_1": ["running"]}}
+
+
+def _execution_api(task_instances):
+    """
+    Return a stand-in for a task instance that answers like the Execution API.
+
+    :param task_instances: ``{run_id: [(task_id, map_index, state)]}``, all in the task group. As in the API,
+        a later task instance overwrites an earlier one with the same key.
+    """
+
+    def get_task_states(*, dag_id, task_ids=None, task_group_id=None, logical_dates=None, run_ids=None):
+        states = {
+            run_id: {
+                task_id if map_index < 0 else f"{task_id}_{map_index}": state
+                for task_id, map_index, state in tis
+                if task_ids is None or task_id in task_ids
+            }
+            for run_id, tis in task_instances.items()
+        }
+        return {run_id: task_states for run_id, task_states in states.items() if task_states}
+
+    ti = mock.MagicMock(spec=["get_task_states", "get_ti_count"])
+    ti.get_task_states.side_effect = get_task_states
+    ti.get_ti_count.return_value = sum(len(tis) for tis in task_instances.values())
+    return ti
+
+
+@pytest.mark.parametrize(
+    ("task_instances", "expected_state_reads", "expected_count_reads"),
+    [
+        pytest.param({"r1": [("a", -1, "s1"), ("b", -1, "s2")]}, 1, 0, id="no-key-ends-in-digits"),
+        pytest.param({"r1": [("load_1", -1, "s1"), ("load_2", -1, "s2")]}, 1, 0, id="no-map-index-0"),
+        pytest.param({"r1": [("load", 0, "s1"), ("load", 1, "s2")]}, 1, 1, id="only-a-mapped-task"),
+        pytest.param({"r1": [("load_0", -1, "s1"), ("load_1", -1, "s2")]}, 1, 1, id="only-numbered-tasks"),
+        pytest.param(
+            {"r1": [("load", 0, "s1"), ("load", 1, "s2"), ("load_1", -1, "s3"), ("a", -1, "s4")]},
+            3,
+            1,
+            id="shared-key",
+        ),
+        pytest.param(
+            {"r1": [("load", 0, "s1"), ("load_0", -1, "s2")]},
+            3,
+            1,
+            id="shared-key-of-map-index-0",
+        ),
+        pytest.param(
+            {
+                "r1": [("load", 0, "s1"), ("load", 1, "s2"), ("load_1", -1, "s3")],
+                "r2": [("load", -1, "s4"), ("load_1", -1, "s5")],
+            },
+            3,
+            1,
+            id="shared-key-in-one-of-two-runs",
+        ),
+        pytest.param(
+            {"r1": [("load", 0, "s1"), ("load", 1, "s2"), ("load_1", 0, "s3"), ("load_1_0", -1, "s4")]},
+            3,
+            1,
+            id="numbered-task-is-mapped-itself",
+        ),
+    ],
+)
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test only for AF3")
+def test_read_task_group_states(task_instances, expected_state_reads, expected_count_reads):
+    from airflow.providers.standard.utils.sensor_helper import _read_task_group_states
+
+    ti = _execution_api(task_instances)
+
+    states = _read_task_group_states(ti, dag_id="dag", task_group_id="group", run_ids=list(task_instances))
+
+    assert {run_id: sorted(task_states.values()) for run_id, task_states in states.items()} == {
+        run_id: sorted(state for _, _, state in tis) for run_id, tis in task_instances.items()
+    }
+    assert ti.get_task_states.call_count == expected_state_reads
+    assert ti.get_ti_count.call_count == expected_count_reads
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test only for AF3")
+def test_read_task_group_states_limits_task_ids_per_request():
+    from airflow.providers.standard.utils.sensor_helper import (
+        MAX_TASK_IDS_PER_REQUEST,
+        _read_task_group_states,
+    )
+
+    map_indexes = 2 * MAX_TASK_IDS_PER_REQUEST + 1
+    ti = _execution_api(
+        {"r1": [*(("load", index, "success") for index in range(map_indexes)), ("load_150", -1, "failed")]}
+    )
+
+    states = _read_task_group_states(ti, dag_id="dag", task_group_id="group", run_ids=["r1"])
+
+    assert sorted(states["r1"].values()) == ["failed", *["success"] * map_indexes]
+    by_task_id = [c.kwargs["task_ids"] for c in ti.get_task_states.call_args_list if "task_ids" in c.kwargs]
+    assert sorted(len(task_ids) for task_ids in by_task_id) == [1, 1, 100, 100]

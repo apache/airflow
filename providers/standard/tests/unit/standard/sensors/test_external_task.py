@@ -1762,12 +1762,57 @@ class TestExternalTaskSensorV3:
         )
         ti = mock.MagicMock(spec=["get_ti_count", "get_task_states", "xcom_push"])
         ti.get_task_states.return_value = {"run_id": task_states}
+        ti.get_ti_count.return_value = len(task_states)
 
         with expectation as expected:
             assert op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti}) is expected
 
         # One read for the failed, skipped and allowed checks and for the run IDs of the External Dag link.
         ti.get_task_states.assert_called_once_with(
+            dag_id=EXTERNAL_DAG_ID, task_group_id="group", logical_dates=[DEFAULT_DATE]
+        )
+        if expected is False:
+            ti.xcom_push.assert_not_called()
+        else:
+            ti.xcom_push.assert_called_once_with(key=XCOM_EXTERNAL_RUN_IDS, value=["run_id"])
+
+    @pytest.mark.parametrize("plain_task_last", [True, False])
+    @pytest.mark.parametrize(
+        ("mapped_state", "plain_state", "expectation"),
+        [
+            pytest.param("success", "running", contextlib.nullcontext(False), id="load_1-still-running"),
+            pytest.param(
+                "success", "failed", pytest.raises(ExternalTaskGroupFailedError), id="load_1-failed"
+            ),
+            pytest.param(
+                "failed", "success", pytest.raises(ExternalTaskGroupFailedError), id="map-index-failed"
+            ),
+            pytest.param("success", "skipped", pytest.raises(AirflowSkipException), id="load_1-skipped"),
+            pytest.param("success", "success", contextlib.nullcontext(True), id="both-done"),
+        ],
+    )
+    def test_poke_with_task_group_whose_state_keys_are_shared(
+        self, mapped_state, plain_state, expectation, plain_task_last
+    ):
+        # The group has a mapped task "load" and a task "load_1", whose state has the key of map index 1 of
+        # "load". Whichever the API writes last hides the other.
+        op = ExternalTaskSensor(
+            task_id=TASK_ID,
+            external_dag_id=EXTERNAL_DAG_ID,
+            external_task_group_id="group",
+            failed_states=[State.FAILED],
+            skipped_states=[State.SKIPPED],
+        )
+        task_instances = [("group.load", 0, "success"), ("group.load", 1, mapped_state)]
+        task_instances.insert(2 if plain_task_last else 0, ("group.load_1", -1, plain_state))
+        ti = mock.MagicMock(spec=["get_ti_count", "get_task_states", "xcom_push"])
+        ti.get_task_states.side_effect = task_states_response(task_instances)
+        ti.get_ti_count.return_value = len(task_instances)
+
+        with expectation as expected:
+            assert op.poke(context={"logical_date": DEFAULT_DATE, "ti": ti}) is expected
+
+        ti.get_ti_count.assert_called_once_with(
             dag_id=EXTERNAL_DAG_ID, task_group_id="group", logical_dates=[DEFAULT_DATE]
         )
         if expected is False:

@@ -352,10 +352,12 @@ class TestWorkflowTrigger:
     )
     @mock.patch("airflow.providers.standard.triggers.external_task.asyncio.sleep", autospec=True)
     @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_ti_count", autospec=True)
     @pytest.mark.asyncio
     async def test_task_workflow_trigger_with_task_group_partial_outcomes(
-        self, mock_get_task_states, mock_sleep, polls, expected_status
+        self, mock_get_ti_count, mock_get_task_states, mock_sleep, polls, expected_status
     ):
+        mock_get_ti_count.side_effect = [len(poll) for poll in polls]
         # Each poll reads the task states once, for the failed, skipped and allowed checks.
         mock_get_task_states.side_effect = [
             *({self.RUN_ID: poll} for poll in polls),
@@ -379,6 +381,50 @@ class TestWorkflowTrigger:
         assert event == TriggerEvent({"status": expected_status})
         assert mock_sleep.await_count == len(polls) - 1
         assert mock_get_task_states.call_count == len(polls)
+
+    @pytest.mark.parametrize(
+        ("final_state", "expected_status"),
+        [pytest.param("success", "success", id="succeeds"), pytest.param("failed", "failed", id="fails")],
+    )
+    @mock.patch("airflow.providers.standard.triggers.external_task.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_ti_count", autospec=True)
+    @pytest.mark.asyncio
+    async def test_task_workflow_trigger_with_task_group_whose_state_keys_are_shared(
+        self, mock_get_ti_count, mock_get_task_states, mock_sleep, final_state, expected_status
+    ):
+        # The state of map index 1 of "load" hides the one of the task "load_1" in the response for the
+        # group; the trigger must wait for "load_1" and report its outcome.
+        load = {"group.load_0": "success", "group.load_1": "success"}
+        mock_get_ti_count.return_value = 3
+        mock_get_task_states.side_effect = [
+            *({self.RUN_ID: load}, {self.RUN_ID: load}, {self.RUN_ID: {"group.load_1": "running"}}),
+            *({self.RUN_ID: load}, {self.RUN_ID: load}, {self.RUN_ID: {"group.load_1": final_state}}),
+            AssertionError("polled again after the last expected poll"),
+        ]
+        trigger = WorkflowTrigger(
+            external_dag_id=self.DAG_ID,
+            run_ids=[self.RUN_ID],
+            external_task_group_id="group",
+            allowed_states=["success"],
+            failed_states=["failed"],
+            poke_interval=0.2,
+        )
+
+        event = await trigger.run().__anext__()
+
+        assert event == TriggerEvent({"status": expected_status})
+        assert mock_sleep.await_count == 1
+        runs = {"logical_dates": None, "run_ids": [self.RUN_ID]}
+        assert (
+            mock_get_task_states.call_args_list
+            == [
+                mock.call(dag_id=self.DAG_ID, task_group_id="group", **runs),
+                mock.call(dag_id=self.DAG_ID, task_ids=["group.load"], **runs),
+                mock.call(dag_id=self.DAG_ID, task_ids=["group.load_0", "group.load_1"], **runs),
+            ]
+            * 2
+        )
 
     @pytest.mark.parametrize(
         (
