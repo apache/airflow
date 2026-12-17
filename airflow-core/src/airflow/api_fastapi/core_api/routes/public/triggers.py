@@ -17,7 +17,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import TYPE_CHECKING, Annotated
+from itertools import groupby
+from operator import itemgetter
+from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Query, Request, status
@@ -26,7 +28,7 @@ from itsdangerous import BadSignature, URLSafeSerializer
 from sqlalchemy import or_, select
 from sqlalchemy.orm import contains_eager, defer, selectinload
 
-from airflow.api_fastapi.common.db.common import SessionDep, paginated_select
+from airflow.api_fastapi.common.db.common import SessionDep, apply_filters_to_select
 from airflow.api_fastapi.common.headers import HeaderAcceptJsonOrNdjson
 from airflow.api_fastapi.common.parameters.base import QueryLimit, QueryOffset
 from airflow.api_fastapi.common.parameters.sort import SortParam
@@ -81,6 +83,8 @@ if TYPE_CHECKING:
 
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import ColumnElement, Select
+
+    from airflow.api_fastapi.core_api.base import OrmClause
 
 triggers_router = AirflowRouter(tags=["Trigger"], prefix="/triggers")
 
@@ -416,24 +420,73 @@ def get_triggers(
     if asset_id.value is not None and asset_id.value not in readable_triggers_filter.asset_ids:
         # Which triggers watch an asset is the asset's to show.
         return TriggerCollectionResponse(triggers=[], total_entries=0)
-    triggers_select, total_entries = paginated_select(
-        statement=_build_triggers_select(),
-        filters=[
-            kind,
-            trigger_status,
-            triggerer_hostname,
-            dag_id,
-            asset_id,
-            scheduled_dag_id,
-            teams,
-            readable_triggers_filter,
-        ],
-        order_by=order_by,
-        offset=offset,
-        limit=limit,
-        session=session,
+    filters: list[OrmClause[Any] | None] = [
+        kind,
+        trigger_status,
+        triggerer_hostname,
+        dag_id,
+        asset_id,
+        scheduled_dag_id,
+        teams,
+    ]
+
+    candidates = apply_filters_to_select(
+        statement=select(
+            Trigger.id,
+            Trigger.dag_id,
+            Trigger.used_by_ref,
+            Trigger.finished_at.is_not(None),
+            AssetWatcherModel.asset_id,
+        )
+        .outerjoin(Trigger.triggerer_job)
+        .outerjoin(AssetWatcherModel, AssetWatcherModel.trigger_id == Trigger.id)
+        .where(or_(Trigger.still_used_expression(), Trigger.finished_at.is_not(None))),
+        filters=filters,
     )
-    triggers = session.scalars(triggers_select).unique().all()
+    candidates = order_by.to_orm(candidates)
+    candidates = candidates.order_by(Trigger.id)
+
+    candidate_rows = session.execute(candidates)
+
+    visible_ids: list[int] = []
+    total_entries = 0
+    page_offset = offset.value or 0
+    page_limit = limit.value
+
+    for candidate_id, group in groupby(candidate_rows, key=itemgetter(0)):
+        rows = iter(group)
+        _, candidate_dag_id, used_by_ref, is_finished, first_asset_id = next(rows)
+
+        watched_asset_ids = set()
+        if first_asset_id is not None:
+            watched_asset_ids.add(first_asset_id)
+
+        watched_asset_ids.update(asset_id for _, _, _, _, asset_id in rows if asset_id is not None)
+
+        if not readable_triggers_filter.allows(
+            dag_id=candidate_dag_id,
+            used_by_ref=used_by_ref,
+            is_finished=is_finished,
+            watched_asset_ids=watched_asset_ids,
+        ):
+            continue
+
+        if total_entries >= page_offset and (page_limit is None or len(visible_ids) < page_limit):
+            visible_ids.append(candidate_id)
+
+        total_entries += 1
+
+    if visible_ids:
+        triggers_by_id = {
+            trigger.id: trigger
+            for trigger in session.scalars(_build_triggers_select().where(Trigger.id.in_(visible_ids)))
+            .unique()
+            .all()
+        }
+        triggers = [triggers_by_id[trigger_id] for trigger_id in visible_ids if trigger_id in triggers_by_id]
+    else:
+        triggers = []
+
     finished_callbacks = _get_finished_callbacks(triggers, session=session)
     callback_dag_run_ids = _get_callback_dag_run_ids(
         triggers, session=session, finished_callbacks=finished_callbacks.values()
@@ -485,9 +538,13 @@ def get_trigger(
     session: SessionDep,
 ) -> TriggerDetailResponse:
     """Get a trigger, who it runs for, and how it is doing."""
-    trigger = session.scalars(
-        readable_triggers_filter.to_orm(_build_triggers_select()).where(Trigger.id == trigger_id).limit(1)
-    ).one_or_none()
+    trigger = (
+        session.scalars(_build_triggers_select().where(Trigger.id == trigger_id).limit(1))
+        .unique()
+        .one_or_none()
+    )
+    if trigger is not None and not readable_triggers_filter.permits(trigger):
+        trigger = None
     if trigger is None:
         response = None
     else:
