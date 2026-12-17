@@ -25,6 +25,7 @@ import textwrap
 import time
 from datetime import UTC, datetime as dt, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import ANY, call
 
@@ -778,6 +779,217 @@ class TestCloudRemoteLogIO:
         subject.stream(path, None)
 
         assert mock_list.call_count == expected_calls
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="This path only works on Airflow 3")
+class TestCloudWatchPerStreamFlush:
+    @pytest.fixture(autouse=True)
+    def _close_handlers(self, logmock):
+        # Depend on logmock so teardown closes watchtower handlers before mock_aws exits.
+        self._ios: list[CloudWatchRemoteLogIO] = []
+        yield
+        for io in self._ios:
+            if isinstance(io._cached_handler, CloudWatchLogHandler):
+                io._cached_handler.close()
+
+    def _make_io(self, tmp_path: Path) -> CloudWatchRemoteLogIO:
+        boto3.client("logs", region_name="us-west-2").create_log_group(logGroupName="tasks")
+        io = CloudWatchRemoteLogIO(
+            base_log_folder=tmp_path,
+            log_group_arn=TASKS_ARN,
+            delete_local_copy=False,
+        )
+        self._ios.append(io)
+        return io
+
+    @staticmethod
+    def _emit(proc, base: Path, rel_path: str, event: str) -> None:
+        logger = SimpleNamespace(_file=SimpleNamespace(name=str(base / rel_path), fileno=lambda: 99))
+        proc(logger, "info", {"event": event})
+
+    def test_upload_flushes_only_its_own_stream(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        paths = [f"triggers/trigger_id={i}/triggerer_job_id=1/trigger.log" for i in range(50)]
+        boto3.client("logs", region_name="us-west-2").create_log_stream(
+            logGroupName="tasks", logStreamName=paths[0]
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            client = subject.handler.cwl_client
+            with mock.patch.object(
+                client, "put_log_events", autospec=True, side_effect=client.put_log_events
+            ) as mock_put:
+                for i, rel in enumerate(paths):
+                    self._emit(proc, tmp_path, rel, f"line-{i}")
+
+                subject.upload(paths[0], None)
+
+            assert mock_put.call_count == 1
+            assert mock_put.call_args.kwargs["logStreamName"] == paths[0]
+            _, logs = subject.stream(paths[0], None)
+            assert _events(logs) == ["line-0"]
+
+    def test_n_uploads_flush_n_times_not_n_squared(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        paths = [f"triggers/trigger_id={i}/triggerer_job_id=1/trigger.log" for i in range(20)]
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            handler = subject.handler
+            with (
+                mock.patch.object(
+                    handler, "_submit_batch", autospec=True, side_effect=handler._submit_batch
+                ) as mock_submit,
+                mock.patch.object(handler, "flush", autospec=True) as mock_flush,
+            ):
+                for i, rel in enumerate(paths):
+                    self._emit(proc, tmp_path, rel, f"line-{i}")
+
+                for rel in paths:
+                    subject.upload(rel, None)
+
+            assert mock_submit.call_count == len(paths)
+            mock_flush.assert_not_called()
+
+    def test_upload_flushes_exact_task_stream_among_siblings(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream_a = "dag_id=a/run_id=r/task_id=t/attempt=1:0.log"
+        stream_b = "dag_id=a/run_id=r/task_id=t/attempt=2:0.log"
+        boto3.client("logs", region_name="us-west-2").create_log_stream(
+            logGroupName="tasks", logStreamName=stream_a.replace(":", "_")
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            client = subject.handler.cwl_client
+            with mock.patch.object(
+                client, "put_log_events", autospec=True, side_effect=client.put_log_events
+            ) as mock_put:
+                self._emit(proc, tmp_path, stream_a, "from-a")
+                self._emit(proc, tmp_path, stream_b, "from-b")
+
+                subject.upload(stream_a, None)
+
+            assert mock_put.call_count == 1
+            assert mock_put.call_args.kwargs["logStreamName"] == stream_a.replace(":", "_")
+            _, logs = subject.stream(stream_a, None)
+            assert _events(logs) == ["from-a"]
+
+    def test_upload_with_absolute_path_flushes_its_stream(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        rel = "dag_id=a/attempt=1.log"
+        other = "dag_id=b/attempt=1.log"
+        boto3.client("logs", region_name="us-west-2").create_log_stream(
+            logGroupName="tasks", logStreamName=rel
+        )
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            client = subject.handler.cwl_client
+            with mock.patch.object(
+                client, "put_log_events", autospec=True, side_effect=client.put_log_events
+            ) as mock_put:
+                self._emit(proc, tmp_path, rel, "abs-line")
+                self._emit(proc, tmp_path, other, "other-line")
+
+                subject.upload(tmp_path / rel, None)
+
+            assert mock_put.call_count == 1
+            assert mock_put.call_args.kwargs["logStreamName"] == rel
+            _, logs = subject.stream(rel, None)
+            assert _events(logs) == ["abs-line"]
+
+    @pytest.mark.parametrize(
+        "upload_paths",
+        [
+            pytest.param(
+                [
+                    "triggers/trigger_id=7/triggerer_job_id=3/rotated/trigger.log",
+                    TRIGGER_STREAM,
+                ],
+                id="rotated-then-live",
+            ),
+            pytest.param(
+                ["triggers/trigger_id=7/triggerer_job_id=3/rotated/trigger.000001.log"],
+                id="numbered-rotated-keep-live",
+            ),
+            pytest.param(
+                ["triggers/trigger_id=7/triggerer_job_id=3/trigger.held.log"],
+                id="held-keep-live",
+            ),
+        ],
+    )
+    def test_upload_of_rotated_or_held_watcher_file_flushes_live_stream(self, tmp_path, upload_paths):
+        subject = self._make_io(tmp_path)
+        other = "triggers/trigger_id=8/triggerer_job_id=3/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            client = subject.handler.cwl_client
+            with mock.patch.object(
+                client, "put_log_events", autospec=True, side_effect=client.put_log_events
+            ) as mock_put:
+                self._emit(proc, tmp_path, TRIGGER_STREAM, "before-rotate")
+                self._emit(proc, tmp_path, TRIGGER_STREAM, "after-rotate")
+                self._emit(proc, tmp_path, other, "other-watcher")
+
+                for rel in upload_paths:
+                    subject.upload(rel, None)
+
+            flushed_streams = {c.kwargs["logStreamName"] for c in mock_put.call_args_list}
+            assert flushed_streams == {TRIGGER_STREAM}
+            _, logs = subject.stream(TRIGGER_STREAM, None)
+            assert _events(logs) == ["before-rotate", "after-rotate"]
+
+    def test_upload_of_path_that_never_wrote_is_noop(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        written = "triggers/trigger_id=1/triggerer_job_id=1/trigger.log"
+        unwritten = "triggers/trigger_id=99/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            handler = subject.handler
+            client = handler.cwl_client
+            with (
+                mock.patch.object(client, "put_log_events", autospec=True) as mock_put,
+                mock.patch.object(handler, "flush", autospec=True) as mock_flush,
+            ):
+                self._emit(proc, tmp_path, written, "still-queued")
+
+                subject.upload(unwritten, None)
+
+            mock_put.assert_not_called()
+            mock_flush.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "extra_attrs",
+        [
+            pytest.param({}, id="missing-queues"),
+            pytest.param(
+                {"queues": {TRIGGER_STREAM: object()}, "FLUSH": object(), "FLUSH_TIMEOUT": 10},
+                id="unexpected-queue-type",
+            ),
+        ],
+    )
+    def test_upload_falls_back_to_handler_flush_when_watchtower_shape_changes(self, tmp_path, extra_attrs):
+        subject = self._make_io(tmp_path)
+        base_spec = ["log_stream_name", "handle", "flush", "shutting_down"]
+        fake_handler = mock.Mock(spec=[*base_spec, *extra_attrs], shutting_down=False, **extra_attrs)
+        subject._cached_handler = fake_handler
+
+        with (
+            conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}),
+            mock.patch.object(subject.log, "warning", autospec=True) as mock_warn,
+        ):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, TRIGGER_STREAM, "fallback-line")
+
+            subject.upload(TRIGGER_STREAM, None)
+            subject.upload(TRIGGER_STREAM, None)
+
+        assert fake_handler.flush.call_count == 2
+        mock_warn.assert_called_once()
 
 
 @pytest.mark.db_test
