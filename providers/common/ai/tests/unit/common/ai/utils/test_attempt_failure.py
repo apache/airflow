@@ -27,6 +27,7 @@ from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelRetry, ToolFailed
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.tools import RunContext
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai_harness.code_mode import CodeMode
 
@@ -156,7 +157,7 @@ class TestRunIsolation:
     @pytest.mark.asyncio
     async def test_a_run_without_an_id_keeps_no_record(self):
         capability = AttemptFailureCapability()
-        ctx = MagicMock(run_id=None)
+        ctx = MagicMock(spec=RunContext, run_id=None)
 
         async def failing(args):
             raise SQLToolsetConnectionError("down")
@@ -228,10 +229,10 @@ class TestHookControlFlow:
                 raise error
 
         toolset = HookToolset(Hook(), allowed_methods=["fetch"])
-        tool = (await toolset.get_tools(MagicMock()))["fetch"]
+        tool = (await toolset.get_tools(MagicMock(spec=RunContext)))["fetch"]
 
         with pytest.raises(type(error)) as caught:
-            await toolset.execute_tool("fetch", {"name": "a"}, ctx=MagicMock(), tool=tool)
+            await toolset.execute_tool("fetch", {"name": "a"}, ctx=MagicMock(spec=RunContext), tool=tool)
 
         assert not fails_attempt(caught.value)
 
