@@ -36,6 +36,8 @@ import type {
   LoopOptions,
   LoopRef,
   Node,
+  Param,
+  Params,
   SetXComOpts,
   TaskClient,
   Registerable,
@@ -507,6 +509,25 @@ describe("public API", () => {
     // not: it is also what an anonymous handler sets instead of being named.
     expectTypeOf<DagSpec>().not.toHaveProperty("dagId");
     expectTypeOf<TaskSpec["taskId"]>().toEqualTypeOf<string | undefined>();
+  });
+
+  it("takes params as a value or required: true, and never both or neither", () => {
+    expectTypeOf<DagSpec["params"]>().toEqualTypeOf<Params | undefined>();
+    expectTypeOf<TaskSpec["params"]>().toEqualTypeOf<Params | undefined>();
+    // `null` is a default like any other.
+    const params: Params = {
+      region: { value: "us", schema: { enum: ["us", "eu"] } },
+      note: { value: null, description: "Optional note" },
+      owner: { required: true, schema: { type: "string" } },
+    };
+    expectTypeOf(params["owner"]).toEqualTypeOf<Param | undefined>();
+    // @ts-expect-error a param needs a value or required: true
+    const neither: Param = { description: "Where" };
+    // @ts-expect-error a param with a default is not required
+    const both: Param = { value: "us", required: true };
+    // @ts-expect-error required is only ever true
+    const notRequired: Param = { required: false };
+    expect([neither, both, notRequired]).toHaveLength(3);
   });
 
   it("uses idiomatic TypeScript names for public client types", () => {

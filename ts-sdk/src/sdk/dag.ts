@@ -37,6 +37,7 @@ import { createLoopGate } from "./loop-gate.js";
 import type { XComSequence } from "./xcom-sequence.js";
 import { getCurrentModuleSource } from "./module-source.js";
 import { isOperator, isOwnOperator, type Operator } from "./operator.js";
+import { checkParams, type Params } from "./param.js";
 import { getClient, type TaskFunction } from "./task.js";
 
 /** Internal: whether `value` is an object literal, not an array or a class instance. */
@@ -91,10 +92,18 @@ function kindOf(value: object): string {
   return prototype?.constructor?.name ?? "value";
 }
 
-const DAG_SPEC_KEYS: ReadonlySet<string> = new Set([...Object.keys(DAG_SCHEMA_FIELDS), "queue"]);
+const DAG_SPEC_KEYS: ReadonlySet<string> = new Set([
+  ...Object.keys(DAG_SCHEMA_FIELDS),
+  "queue",
+  "params",
+]);
 // `taskId` is hand-written rather than generated: the schema's task_id is
 // serializer-owned, and this is the authoring surface's own way to set it.
-const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([...Object.keys(TASK_SCHEMA_FIELDS), "taskId"]);
+const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([
+  ...Object.keys(TASK_SCHEMA_FIELDS),
+  "taskId",
+  "params",
+]);
 
 /**
  * Dag-level options: the schedule, the tags, how many runs may be active, and
@@ -118,6 +127,11 @@ export interface DagSpec extends GeneratedDagFields {
    * A `queue` that is set cannot be blank.
    */
   readonly queue?: string;
+  /**
+   * The Dag's params, by name. A run's `conf` is validated against them, and the trigger form is
+   * built from them. Each task of the Dag carries them too, with the task's own `params` on top.
+   */
+  readonly params?: Params;
 }
 
 /**
@@ -140,6 +154,11 @@ export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "wei
    * no name to take one from.
    */
   readonly taskId?: string;
+  /**
+   * The task's own params, by name, added on top of the Dag's. A task's param of the same name
+   * replaces the Dag's for that task.
+   */
+  readonly params?: Params;
 }
 
 // Carries a reference's return type without carrying a value. Not exported, so
@@ -1335,6 +1354,9 @@ export class Dag {
       spec[key] = value[key];
     }
     rejectBlankQueue(spec["queue"], `Dag "${this.dagId}" task "${taskId}"`);
+    if (spec["params"] !== undefined) {
+      spec["params"] = checkParams(spec["params"], `Dag "${this.dagId}" task "${taskId}"`);
+    }
     rejectUnknownRules(spec, `Dag "${this.dagId}" task "${taskId}"`);
     return spec as TaskSpec;
   }
@@ -2132,6 +2154,7 @@ function validateDagSpec(dagId: string, spec: DagSpec): void {
     }
   }
   rejectBlankQueue(value["queue"], `Dag "${dagId}"`);
+  checkParams(value["params"], `Dag "${dagId}"`);
 }
 
 function rejectBlankQueue(queue: unknown, owner: string): void {

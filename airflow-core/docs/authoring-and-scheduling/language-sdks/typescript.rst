@@ -254,6 +254,35 @@ Every task of the Dag runs on the Node.js coordinator, so it needs a queue that
 :ref:`queue_to_coordinator <typescript-sdk/coordinator-config>` sends there. Set ``queue`` once on the Dag and
 each task inherits it. A task's own ``queue`` wins over the Dag's. A ``queue`` that is set cannot be blank.
 
+Dag and task params
+~~~~~~~~~~~~~~~~~~~
+
+``params`` on a Dag declares the values a run may set through its ``conf``, as :doc:`Params
+</core-concepts/params>` do in Python. Each param is an object with a ``value``, its default, and an optional
+``description`` and ``schema``. The ``schema`` is a JSON Schema, such as ``{ type: "integer", minimum: 1 }``.
+A param with no default is ``{ required: true }``: a run that does not supply it in ``conf`` is rejected.
+A ``value`` of ``null`` is a default like any other, so the run passes when the schema allows null.
+
+.. code-block:: typescript
+
+    const dag = new Dag("report", {
+      params: {
+        region: { value: "us", schema: { enum: ["us", "eu"] } },
+        days: { value: 7, description: "Days to report", schema: { type: "integer", minimum: 1 } },
+        owner: { required: true, schema: { type: "string" } },
+      },
+    });
+
+    dag.task("report", report, undefined, { params: { dryRun: { value: false } } });
+
+Airflow builds the trigger form from the Dag's params and validates the ``conf`` of each run against them, so a
+run with ``region: "asia"`` or without ``owner`` is refused with a ``400``. A task's own ``params`` are added
+on top of the Dag's, and a task's param replaces a Dag param of the same name for that task.
+
+A param is a ``value`` or ``required: true``, never both and never neither, and the ``value`` and the
+``schema`` have to be JSON. A ``schema`` cannot have a ``default``, ``description`` or ``source`` key, which
+Airflow reads as the param's own. A task cannot read its params yet.
+
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
 
