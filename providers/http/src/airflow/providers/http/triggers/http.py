@@ -310,9 +310,16 @@ class HttpEventTrigger(HttpTrigger, BaseEventTrigger):
     :param headers: Additional headers to be passed through as a dict.
     :param data: Payload to be uploaded or request parameters.
     :param extra_options: Additional kwargs to pass when creating a request.
-    :param poll_interval: How often, in seconds, the trigger should send a request to the API.
+        A ``timeout`` value overrides the timeout configured in the HTTP connection's
+        Extra field. The timeout applies to an individual HTTP request, not the
+        entire polling iteration.
+    :param poll_interval: Delay in seconds before the next polling attempt when no
+        event is emitted and the consecutive failure limit has not been reached.
+        The first polling attempt starts without an initial polling delay.
     :param max_consecutive_failures: Maximum number of consecutive polling failures before the
-        trigger raises. The effective failure tolerance is roughly this times ``poll_interval``.
+        trigger raises. The elapsed time before escalation includes the duration of
+        polling attempts and the delays between them. A polling iteration that completes
+        without an exception resets the count.
     """
 
     def __init__(
