@@ -19,9 +19,10 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest import mock
 
 import pytest
@@ -412,6 +413,100 @@ class TestResolveTaskArgs:
 
         assert request.get_fallback("The Python sidecar exited before it answered") == ArgBindingsFailed(
             outcome="fail", error="The Python sidecar exited before it answered"
+        )
+
+
+_DAG: dict[str, Any] = {
+    "tasks": [
+        {"__type": "operator", "__var": {"task_id": "rows"}},
+        {
+            "__type": "operator",
+            "__var": {
+                "task_id": "load",
+                "_is_mapped": True,
+                "_expand_input_attr": "op_kwargs_expand_input",
+                "op_kwargs_expand_input": {
+                    "type": "dict-of-lists",
+                    "value": {
+                        "__type": "dict",
+                        "__var": {"path": {"__type": "xcomref", "__var": {"task_id": "rows"}}},
+                    },
+                },
+                "_arg_bindings": [_PARAM],
+            },
+        },
+    ],
+    "task_group": {
+        "_group_id": None,
+        "children": {"rows": ["operator", "rows"], "load": ["operator", "load"]},
+    },
+}
+
+
+def _dag_definition_request(make_ti_context, entries: list[dict], map_index: int = 0) -> ResolveTaskArgs:
+    request = _request(make_ti_context, entries, map_index)
+    return ResolveTaskArgs(ti=request.ti, ti_context=request.ti_context, dag=copy.deepcopy(_DAG))
+
+
+class TestResolveTaskArgsOfADagDefinition:
+    def test_comes_from_the_dag_or_from_the_dag_file(self, make_ti_context):
+        request = _request(make_ti_context, [_PARAM])
+
+        assert _dag_definition_request(make_ti_context, [_PARAM]).dag == _DAG
+        with pytest.raises(ValueError, match="either the Dag file"):
+            ResolveTaskArgs(ti=request.ti, ti_context=request.ti_context)
+        with pytest.raises(ValueError, match="either the Dag file"):
+            ResolveTaskArgs(
+                ti=request.ti,
+                ti_context=request.ti_context,
+                bundle_info=request.bundle_info,
+                dag_rel_path=request.dag_rel_path,
+                dag=_DAG,
+            )
+
+    @pytest.mark.parametrize("given", ["bundle_info", "dag_rel_path"])
+    def test_names_the_bundle_and_the_dag_file_together(self, make_ti_context, given):
+        request = _request(make_ti_context, [_PARAM])
+
+        with pytest.raises(ValueError, match="come together"):
+            ResolveTaskArgs(ti=request.ti, ti_context=request.ti_context, **{given: getattr(request, given)})
+
+    def test_keeps_the_dag_on_the_wire_and_out_of_its_repr(self, make_ti_context):
+        request = _dag_definition_request(make_ti_context, [_PARAM])
+
+        received = ResolveTaskArgs.model_validate(request.model_dump(mode="json"))
+
+        assert received == request
+        assert "rows" not in repr(request)
+
+    @mock.patch("airflow.sdk.execution_time.task_runner.load_dag_task", autospec=True)
+    def test_resolves_from_the_dag_without_importing_a_dag_file(self, mock_load, rows, make_ti_context):
+        reply = resolve_task_args(_dag_definition_request(make_ti_context, [_PARAM], 1))
+
+        assert reply == ArgBindingsResult.model_validate(
+            {"bindings": [{"name": "path", "kind": "literal", "value": "skip"}]}
+        )
+        mock_load.assert_not_called()
+
+    def test_fails_without_a_retry_when_the_dag_declares_other_bindings(self, rows, make_ti_context):
+        reply = resolve_task_args(
+            _dag_definition_request(make_ti_context, [{"name": "other", "kind": "param"}])
+        )
+
+        assert isinstance(reply, ArgBindingsFailed)
+        assert reply.outcome == "fail_without_retry"
+        assert "do not match" in reply.error
+
+    def test_fails_with_its_retries_when_an_argument_has_no_value(self, make_ti_context):
+        request = _dag_definition_request(make_ti_context, [_PARAM])
+        request.dag["tasks"][1]["__var"]["op_kwargs_expand_input"]["value"]["__var"]["path"]["__var"] = {
+            "task_id": "gone"
+        }
+
+        reply = resolve_task_args(request)
+
+        assert reply == ArgBindingsFailed(
+            outcome="fail", error="ArgResolutionError: Task 'gone' is not in the Dag"
         )
 
 

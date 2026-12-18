@@ -22,6 +22,9 @@ The sidecar resolves a mapped stub task's arguments at one map index with the Ta
 resolution, the code a Python task resolves itself with, and tells the supervisor what each argument
 resolved to. It renders no templates, so a ``partial()`` literal stays literal, as it does for an
 unmapped stub.
+
+A Python Dag's task comes from importing its Dag file. A Dag definition has no Python file, so its task
+is rebuilt from the serialized Dag its runtime sends, and the runtime finishes any ``map()`` callables.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import structlog
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, JsonValue, field_validator, model_validator
 
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, TIRunContext
 from airflow.sdk.coordinators._sidecar.app import SidecarRouter
@@ -43,6 +46,8 @@ from airflow.sdk.execution_time.comms import ArgBindingsFailed, ArgBindingsResul
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 
 if TYPE_CHECKING:
+    from typing import Self
+
     from airflow.sdk.api.datamodels._generated import TaskArgBinding
     from airflow.sdk.bases.decorator import DecoratedMappedOperator, DecoratedOperator
     from airflow.sdk.coordinators._sidecar.context import SidecarContext
@@ -67,8 +72,10 @@ class ResolveTaskArgs(UnsetSafeMessage, SidecarCall[ArgBindingsResult | ArgBindi
     """
     Resolve the arguments of a mapped stub task at one map index.
 
-    The sidecar imports the Dag file of a Python Dag with a stub TaskHandler, and resolves the bindings in
-    ``ti_context`` from the task it finds there. It replies with ``ArgBindingsFailed`` to tell the
+    The task comes from one of two places. For a Python Dag with a stub TaskHandler, ``bundle_info`` and
+    ``dag_rel_path`` name the Dag file, which the sidecar imports. For a Dag definition, ``dag`` is the
+    serialized Dag its runtime sent, and the sidecar rebuilds the task from it. The sidecar resolves the
+    bindings in ``ti_context`` from that task. It replies with ``ArgBindingsFailed`` to tell the
     supervisor how to end a task that cannot be resolved. The call dumps with ``exclude_unset=True``
     unless told otherwise, so a stored ``default`` of ``null`` keeps its key.
     """
@@ -76,8 +83,9 @@ class ResolveTaskArgs(UnsetSafeMessage, SidecarCall[ArgBindingsResult | ArgBindi
     type: Literal["ResolveTaskArgs"] = "ResolveTaskArgs"
     ti: TaskInstance
     ti_context: TIRunContext = Field(repr=False)
-    bundle_info: BundleInfo
-    dag_rel_path: str
+    bundle_info: BundleInfo | None = None
+    dag_rel_path: str | None = None
+    dag: dict[str, JsonValue] | None = Field(default=None, repr=False)
 
     @field_validator("ti", "bundle_info", mode="before")
     @classmethod
@@ -87,8 +95,19 @@ class ResolveTaskArgs(UnsetSafeMessage, SidecarCall[ArgBindingsResult | ArgBindi
             return value.model_dump()
         return value
 
+    @model_validator(mode="after")
+    def _check_where_the_task_comes_from(self) -> Self:
+        in_file = (self.bundle_info is not None) + (self.dag_rel_path is not None)
+        if in_file == 1:
+            raise ValueError("bundle_info and dag_rel_path come together")
+        if (in_file == 2) == (self.dag is not None):
+            raise ValueError(
+                "Give either the Dag file as bundle_info and dag_rel_path, or the serialized dag"
+            )
+        return self
+
     def get_timeout(self) -> float | None:
-        """Allow ``[core] dagbag_import_timeout``, as the call imports the Dag file. 0 or less is no limit."""
+        """Allow ``[core] dagbag_import_timeout``, as the call builds the task's Dag. 0 or less is no limit."""
         from airflow.sdk.configuration import conf
 
         timeout = conf.getfloat("core", "dagbag_import_timeout", fallback=30.0)
@@ -118,14 +137,8 @@ def should_resolve_mapped_bindings(ti: TaskInstance, arg_bindings: Iterable[Task
 
 def resolve_task_args(request: ResolveTaskArgs) -> ArgBindingsResult | ArgBindingsFailed:
     """Resolve the arguments *request* asks for, or say how to end the task when they cannot be."""
-    from airflow.sdk.bases.decorator import DecoratedMappedOperator, DecoratedOperator
-    from airflow.sdk.execution_time.task_runner import load_dag_task
-
     try:
-        task = load_dag_task(request.bundle_info, request.dag_rel_path, request.ti.dag_id, request.ti.task_id)
-        if not isinstance(task, (DecoratedOperator, DecoratedMappedOperator)):
-            raise BindingsMismatchError(f"Task {request.ti.task_id!r} is not a TaskFlow task in its Dag")
-        entries = resolve_python_dag_bindings(request.ti, request.ti_context, task)
+        entries = _resolve_request(request)
         return ArgBindingsResult.model_validate({"bindings": entries})
     except AirflowSkipException as e:
         return ArgBindingsFailed(outcome="skip", error=str(e))
@@ -134,6 +147,22 @@ def resolve_task_args(request: ResolveTaskArgs) -> ArgBindingsResult | ArgBindin
     except Exception as e:
         log.exception("Failed to resolve the task's arguments", task_id=request.ti.task_id)
         return ArgBindingsFailed(outcome="fail", error=f"{type(e).__name__}: {e}")
+
+
+def _resolve_request(request: ResolveTaskArgs) -> list[dict[str, Any]]:
+    if request.dag is not None:
+        from airflow.sdk.coordinators._dag_definition_mapping import resolve_dag_definition_bindings
+
+        return resolve_dag_definition_bindings(request.ti, request.ti_context, request.dag)
+    from airflow.sdk.bases.decorator import DecoratedMappedOperator, DecoratedOperator
+    from airflow.sdk.execution_time.task_runner import load_dag_task
+
+    if request.bundle_info is None or request.dag_rel_path is None:
+        raise ValueError("A Python Dag's task needs its bundle and Dag file to be resolved")
+    task = load_dag_task(request.bundle_info, request.dag_rel_path, request.ti.dag_id, request.ti.task_id)
+    if not isinstance(task, (DecoratedOperator, DecoratedMappedOperator)):
+        raise BindingsMismatchError(f"Task {request.ti.task_id!r} is not a TaskFlow task in its Dag")
+    return resolve_python_dag_bindings(request.ti, request.ti_context, task)
 
 
 def dump_entries(ti_context: TIRunContext) -> list[dict[str, Any]]:
@@ -227,18 +256,34 @@ def resolve_value(value: Any, context: Context) -> Any:
 
 
 def resolve_entries(
-    task: Any, entries: Sequence[Mapping[str, Any]], context: Context
+    task: Any,
+    entries: Sequence[Mapping[str, Any]],
+    context: Context,
+    *,
+    apply_map_names: Collection[str] = (),
+    overrides: Mapping[int, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """
     Bind each stored entry to what *task* resolves it to at this map index.
 
+    :param apply_map_names: The parameters whose value is the element under a ``map()`` that the runtime
+        applies, which each get ``apply_map``.
+    :param overrides: Bindings built elsewhere, by index of the entry they replace.
     :raises ArgResolutionError: if an argument has no value at this map index.
     """
     bound, given = bind_call_arguments(task, context)
-    return [
-        dict(entry) if entry["kind"] == "literal" else build_argument_binding(entry, bound, given)
-        for entry in entries
-    ]
+    bindings = []
+    for index, entry in enumerate(entries):
+        if overrides and index in overrides:
+            bindings.append(overrides[index])
+        elif entry["kind"] == "literal":
+            bindings.append(dict(entry))
+        else:
+            binding = build_argument_binding(entry, bound, given)
+            if entry["name"] in apply_map_names and binding["kind"] == "literal":
+                binding["apply_map"] = True
+            bindings.append(binding)
+    return bindings
 
 
 def build_argument_binding(
