@@ -519,7 +519,7 @@ providers/apache/iceberg/tests/unit/apache/iceberg/hooks/test_iceberg.py::43
 providers/apache/iceberg/tests/unit/apache/iceberg/triggers/test_iceberg.py::21
 providers/apache/impala/tests/unit/apache/impala/hooks/test_impala.py::13
 providers/apache/impala/tests/unit/apache/impala/hooks/test_impala_sql.py::9
-providers/apache/kafka/tests/unit/apache/kafka/hooks/test_base.py::35
+providers/apache/kafka/tests/unit/apache/kafka/hooks/test_base.py::31
 providers/apache/kafka/tests/unit/apache/kafka/hooks/test_client.py::12
 providers/apache/kafka/tests/unit/apache/kafka/hooks/test_consume.py::3
 providers/apache/kafka/tests/unit/apache/kafka/hooks/test_produce.py::2

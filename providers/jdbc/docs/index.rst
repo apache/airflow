@@ -110,7 +110,8 @@ PIP package                                 Version required
 ``jpype1``                                  ``>=1.5.0; python_version == "3.12" and (sys_platform != "darwin" or platform_machine != "arm64")``
 ``jpype1``                                  ``>=1.5.1,!=1.7.0; python_version == "3.13" and sys_platform == "darwin" and platform_machine == "arm64"``
 ``jpype1``                                  ``>=1.5.1; python_version == "3.13" and (sys_platform != "darwin" or platform_machine != "arm64")``
-``jpype1``                                  ``>=1.7.0; python_version >= "3.14"``
+``jpype1``                                  ``>=1.7.0; python_version == "3.14"``
+``jpype1``                                  ``>=1.8.1; python_version >= "3.15"``
 ==========================================  ==========================================================================================================
 
 Optional cross provider package dependencies

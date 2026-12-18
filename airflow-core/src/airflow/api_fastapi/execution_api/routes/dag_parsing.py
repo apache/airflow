@@ -77,7 +77,7 @@ from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.utils.sqlalchemy import with_row_locks
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
+    from collections.abc import Callable, Coroutine, Sequence
 
     from pydantic import BaseModel
     from sqlalchemy.orm import Session
@@ -559,7 +559,7 @@ def _claim_work(
         )
     if not replaying:
         query = with_row_locks(query.limit(body.limit), session=session, skip_locked=True)
-    replay = session.scalars(query).all()
+    replay: Sequence[WorkT] = session.scalars(query).all()
     if not replaying:
         for work in replay:
             work.processor_job_id = job_id
