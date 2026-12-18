@@ -2224,17 +2224,16 @@ def clear_lru_cache():
         yield
         return
 
-    try:
-        from airflow_shared.module_loading import _get_grouped_entry_points
-    except ImportError:
-        # compat for airflow < 3.2
-        from airflow.utils.entry_points import _get_grouped_entry_points
+    from tests_common.test_utils.devel_compat import get_grouped_entry_points_caches
 
-    _get_grouped_entry_points.cache_clear()
+    caches = get_grouped_entry_points_caches()
+    for cache in caches:
+        cache.cache_clear()
     try:
         yield
     finally:
-        _get_grouped_entry_points.cache_clear()
+        for cache in caches:
+            cache.cache_clear()
 
 
 @pytest.fixture(autouse=True)
