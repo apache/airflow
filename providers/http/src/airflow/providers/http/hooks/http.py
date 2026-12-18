@@ -780,15 +780,23 @@ class AsyncHttpSession(LoggingMixin):
                 _build_connection_header_middleware(connection_header_names),
                 *other_middlewares,
             )
-        return await self._request(
-            url,
-            params=data if self.method == "GET" else None,
-            data=data if self.method in {"POST", "PUT", "PATCH", "DELETE"} else None,
-            json=json,
-            headers=headers,
-            auth=self.auth,
-            **extra_options,
-        )
+        extra_headers = extra_options.pop("headers", None)
+        merged_headers = {**extra_headers, **headers} if isinstance(extra_headers, dict) else headers
+        # Populate defaults only when extra_options did not supply them to avoid duplicate kwargs.
+        explicit_kwargs: dict[str, Any] = {
+            "params": data if self.method == "GET" else None,
+            "data": data if self.method in {"POST", "PUT", "PATCH", "DELETE"} else None,
+            "json": json,
+            "headers": merged_headers,
+            "auth": self.auth,
+        }
+        for key, value in explicit_kwargs.items():
+            if value is not None:
+                extra_options[key] = value
+            else:
+                extra_options.setdefault(key, None)
+
+        return await self._request(url, **extra_options)
 
 
 class HttpAsyncHook(BaseHook):
