@@ -637,7 +637,7 @@ providers/common/ai/tests/unit/common/ai/toolsets/test_datafusion.py::5
 providers/common/ai/tests/unit/common/ai/toolsets/test_hook.py::16
 providers/common/ai/tests/unit/common/ai/toolsets/test_logging.py::31
 providers/common/ai/tests/unit/common/ai/toolsets/test_mcp.py::13
-providers/common/ai/tests/unit/common/ai/toolsets/test_skills.py::7
+providers/common/ai/tests/unit/common/ai/toolsets/test_skills.py::5
 providers/common/ai/tests/unit/common/ai/toolsets/test_sql.py::88
 providers/common/ai/tests/unit/common/ai/utils/test_file_analysis.py::2
 providers/common/ai/tests/unit/common/ai/utils/test_logging.py::2
@@ -741,7 +741,6 @@ providers/fab/tests/unit/fab/auth_manager/cli_commands/test_permissions_command.
 providers/fab/tests/unit/fab/auth_manager/cli_commands/test_sync_perm_command.py::4
 providers/fab/tests/unit/fab/auth_manager/cli_commands/test_user_command.py::1
 providers/fab/tests/unit/fab/auth_manager/models/test_db.py::30
-providers/fab/tests/unit/fab/auth_manager/security_manager/test_fab_alignment.py::13
 providers/fab/tests/unit/fab/auth_manager/security_manager/test_override.py::76
 providers/fab/tests/unit/fab/auth_manager/test_fab_auth_manager.py::57
 providers/fab/tests/unit/fab/auth_manager/test_middleware.py::26

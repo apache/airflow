@@ -3215,6 +3215,18 @@ triggerer:
       type: float
       example: ~
       default: "30"
+    shutdown_drain_timeout:
+      description: |
+        Seconds the triggerer spends draining queued events and failures after a stop request
+        or runner exit. Set to 0 to skip draining. Unprocessed triggers may run again.
+
+        Choose a value that leaves time for runner termination and log uploads within your
+        deployment's shutdown grace period. The deadline cannot interrupt a database call
+        already in progress.
+      version_added: 3.5.0
+      type: float
+      example: ~
+      default: "5"
     blocked_main_thread_warning_threshold:
       description: |
         Threshold in seconds for logging a warning when the Triggerer's async thread appears blocked.

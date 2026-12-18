@@ -975,6 +975,29 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
         assert deferred.value.trigger.region_name == "task-region"
         assert deferred.value.trigger.log_region_name == "logs-region"
 
+    @pytest.mark.parametrize(
+        ("options", "expected"),
+        [
+            pytest.param({}, True, id="default"),
+            pytest.param({"cancel_on_kill": False}, False, id="preserve-task"),
+        ],
+    )
+    def test_with_defer_passes_cancel_on_kill_to_trigger(self, monkeypatch, options, expected):
+        monkeypatch.setattr(
+            self.client,
+            "run_task",
+            mock.create_autospec(self.client.run_task, return_value=RESPONSE_WITHOUT_FAILURES),
+        )
+        self.set_up_operator(deferrable=True, **options)
+
+        mock_ti = mock.MagicMock(spec=["xcom_push"])
+        mock_context = {"ti": mock_ti, "task_instance": mock_ti}
+
+        with pytest.raises(TaskDeferred) as deferred:
+            self.ecs.execute(mock_context)
+
+        assert deferred.value.trigger.cancel_on_kill is expected
+
     @mock.patch.object(EcsRunTaskOperator, "client", new_callable=PropertyMock)
     def test_execute_complete(self, client_mock):
         event = {"status": "success", "task_arn": "my_arn", "cluster": "test_cluster"}
