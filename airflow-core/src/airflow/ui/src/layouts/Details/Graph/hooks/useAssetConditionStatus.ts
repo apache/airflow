@@ -19,6 +19,7 @@
 import { useDagRunServiceGetUpstreamAssetEvents, useDagServiceGetDagDetails } from "openapi/queries";
 import type { DAGRunResponse, EdgeResponse, NodeResponse } from "openapi/requests/types.gen";
 
+import type { ExpressionType } from "src/components/AssetExpression/types";
 import { evaluateAssetConditions } from "src/components/Graph/evaluateAssetConditions";
 
 import { useNextRunAssetEvents } from "src/queries/useNextRunAssetEvents";
@@ -31,6 +32,20 @@ const getAssetNodeIds = ({ id, name, uri }: AssetRef) => [
   ...(name === undefined || name === null ? [] : [`asset-name-ref:${name}`]),
   ...(uri === undefined || uri === null ? [] : [`asset-uri-ref:${uri}`]),
 ];
+
+const hasHiddenAsset = (expression: ExpressionType): boolean => {
+  if ("asset" in expression) {
+    return expression.asset.hidden === true;
+  }
+  if ("all" in expression) {
+    return expression.all.some(hasHiddenAsset);
+  }
+  if ("any" in expression) {
+    return expression.any.some(hasHiddenAsset);
+  }
+
+  return false;
+};
 
 type Props = {
   readonly dagId: string;
@@ -62,7 +77,7 @@ export const useAssetConditionStatus = ({ dagId, dagRun, edges, nodes, runId }: 
   );
 
   const { data: dag } = useDagServiceGetDagDetails({ dagId }, undefined, {
-    enabled: hasConditions && !runId,
+    enabled: hasConditions && (isAssetTriggeredRun || !runId),
   });
   // Partitioned Dags queue per partition key, which a single met/total count can't show.
   const isNextRun = hasConditions && !runId && dag?.timetable_partitioned === false;
@@ -84,7 +99,23 @@ export const useAssetConditionStatus = ({ dagId, dagRun, edges, nodes, runId }: 
     metAssets = pendingEvents;
   }
 
-  if (!hasConditions || metAssets === undefined) {
+  // The graph drops assets the user can't read, so a gate would count fewer inputs than the
+  // scheduler waits on; the Dag's asset_expression marks those leaves as hidden.
+  const hasHiddenInput =
+    dag?.asset_expression !== null &&
+    dag?.asset_expression !== undefined &&
+    hasHiddenAsset(dag.asset_expression);
+  // next_run_assets only lists assets scheduled directly, not through an Asset.ref, so a queued
+  // event for a ref would show as unmet.
+  const hasRefInput =
+    isNextRun &&
+    edges.some(
+      (edge) =>
+        conditionIds.has(edge.target_id) &&
+        (edge.source_id.startsWith("asset-name-ref:") || edge.source_id.startsWith("asset-uri-ref:")),
+    );
+
+  if (!hasConditions || metAssets === undefined || dag === undefined || hasHiddenInput || hasRefInput) {
     return undefined;
   }
 
@@ -97,6 +128,18 @@ export const useAssetConditionStatus = ({ dagId, dagRun, edges, nodes, runId }: 
   });
 
   if (status === undefined) {
+    return undefined;
+  }
+
+  // An asset-triggered run met its condition when it was created. Events that don't meet it now come
+  // from a changed schedule or a producer the user can't read, not from an unmet input.
+  const missesCurrentCondition =
+    isAssetTriggeredRun &&
+    edges.some(
+      (edge) => edge.target_id === dagNodeId && status.conditions.get(edge.source_id)?.satisfied === false,
+    );
+
+  if (missesCurrentCondition) {
     return undefined;
   }
 
