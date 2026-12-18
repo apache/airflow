@@ -862,8 +862,11 @@ breeze workflow-run publish-docs --ref ${VERSION_RC} --workflow-branch main --si
 
 The `--ref` parameter should be the tag of the release candidate you are publishing.
 
-The `--workflow-branch main` parameter is required: the docs of a tag from this branch are built and
-published by the workflows of `main`, as this branch no longer has publishing workflows of its own.
+The `--workflow-branch main` parameter is required: Airflow is tagged on a `v3-*-test` branch, which has
+no publishing workflows of its own, so its docs are built and published by the workflows of `main`.
+These workflows build refs from Airflow 3.4 onwards. Refs of older releases, including `-docs` branches
+made from them, lack Breeze options and scripts that the workflows use, so they cannot be republished
+this way unless those are backported to the ref first.
 
 The `--site-env` parameter should be set to `staging` for pre-release versions or `live` for final releases. the default option is `auto`
 if the tag is rc it publishes to `staging` bucket, otherwise it publishes to `live` bucket.
@@ -887,8 +890,8 @@ building it. (don't forget to add --skip-write-to-stable-folder if you are publi
 previous version of the distribution). Example:
 
 ```shell script
-breeze workflow-run publish-docs --ref 3.0.3 --workflow-branch main --site-env staging \
-  --apply-commits 4ae273cbedec66c87dc40218c7a94863390a380d,e61e9618bdd6be8213d277b1427f67079fcb1d9b \
+breeze workflow-run publish-docs --ref 3.4.0 --workflow-branch main --site-env staging \
+  --apply-commits <commit-sha-1>,<commit-sha-2> \
   --skip-write-to-stable-folder \
   apache-airflow docker-stack task-sdk
 ```
