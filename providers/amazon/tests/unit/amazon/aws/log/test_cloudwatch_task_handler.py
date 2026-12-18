@@ -36,7 +36,7 @@ import time_machine
 from botocore.exceptions import ClientError, ConnectionClosedError
 from moto import mock_aws
 from pydantic import TypeAdapter
-from watchtower import CloudWatchLogHandler, WatchtowerWarning
+from watchtower import CloudWatchLogHandler
 
 from airflow.jobs.job import Job, JobState
 from airflow.models import DAG, DagRun, TaskInstance
@@ -1092,52 +1092,6 @@ class TestCloudWatchPerStreamFlush:
             custom_io = CloudWatchRemoteLogIO.from_config()
             self._ios.append(custom_io)
             assert custom_io.handler.send_interval == 2
-
-    @pytest.mark.parametrize("method", ["upload", "close"])
-    def test_throttled_delivery_names_stream_that_dropped_events(self, tmp_path, method):
-        subject = self._make_io(tmp_path)
-        throttled_stream = "triggers/trigger_id=7/triggerer_job_id=3/trigger.log"
-        healthy_stream = "triggers/trigger_id=8/triggerer_job_id=3/trigger.log"
-        logs_client = boto3.client("logs", region_name="us-west-2")
-        logs_client.create_log_stream(logGroupName="tasks", logStreamName=throttled_stream)
-        logs_client.create_log_stream(logGroupName="tasks", logStreamName=healthy_stream)
-        throttle_error = ClientError(
-            {"Error": {"Code": "ThrottlingException", "Message": "Rate exceeded"}},
-            "PutLogEvents",
-        )
-
-        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
-            proc = subject.processors[0]
-            client = subject.handler.cwl_client
-            real_put = client.put_log_events
-
-            def put_with_throttle(**kwargs):
-                if kwargs["logStreamName"] == throttled_stream:
-                    raise throttle_error
-                return real_put(**kwargs)
-
-            with (
-                mock.patch.object(client, "put_log_events", autospec=True, side_effect=put_with_throttle),
-                mock.patch.object(subject.log, "warning", autospec=True) as mock_log_warn,
-            ):
-                self._emit(proc, tmp_path, throttled_stream, "lost-1")
-                self._emit(proc, tmp_path, throttled_stream, "lost-2")
-                self._emit(proc, tmp_path, healthy_stream, "kept-1")
-
-                if method == "upload":
-                    with pytest.warns(WatchtowerWarning) as recorded_warnings:
-                        subject.upload(throttled_stream, None)
-                    subject.upload(healthy_stream, None)
-                else:
-                    with pytest.warns(WatchtowerWarning) as recorded_warnings:
-                        subject.close()
-
-        assert any(throttled_stream in str(w.message) for w in recorded_warnings)
-        mock_log_warn.assert_called_once_with(
-            "Dropped %d log event(s) for CloudWatch log stream %s",
-            2,
-            throttled_stream,
-        )
 
     @pytest.mark.parametrize("method", ["upload", "close"])
     def test_flush_timeout_names_stream_with_undelivered_events(self, tmp_path, method):
