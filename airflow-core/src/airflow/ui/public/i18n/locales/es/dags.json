@@ -22,6 +22,7 @@
     },
     "favoriteState": "Estado de Favorito",
     "favoriteStatePlaceholder": "Seleccionar estado de favorito…",
+    "hasAssetSchedule": "Tiene Programación Basada en Assets",
     "hasImportErrors": "Tiene Errores de Importación",
     "noTimetableTypesFound": "No se encontraron tipos de programación",
     "paused": {
@@ -97,6 +98,7 @@
       "downstream": "Downstream",
       "existingTasks": "Limpiar tareas existentes",
       "future": "Futuro",
+      "includeDependentDags": "Limpiar tareas en Dags dependientes",
       "keepTaskState": "Conservar el estado de tarea y reanudar",
       "laterIterations": "Iteraciones posteriores",
       "onlyFailed": "Limpiar solo tareas fallidas",

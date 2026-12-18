@@ -25,6 +25,7 @@
     "partitionsAffected_other": "Se aplicará backfill a {{count, number}} particiones:",
     "partitionsNone": "No hay particiones que coincidan con el rango seleccionado.",
     "permissionDenied": "Ejecución en Seco Fallida: el usuario no tiene permiso para crear backfills.",
+    "progressSummary": "{{success, number}} exitosas, {{failed, number}} fallidas, {{remaining, number}} restantes",
     "reprocessBehavior": "Comportamiento de Reprocesamiento",
     "run": "Ejecutar Backfill",
     "running": "En Ejecución",
@@ -63,13 +64,16 @@
   "dagWarnings": {
     "error_one": "1 Error",
     "errorAndWarning": "1 Error y {{warningText}}",
+    "failingWatcher": "El watcher {{watcherName}} en {{assetName}} está fallando",
     "types": {
       "asset conflict": "Conflicto de Asset",
+      "asset partition pending": "Ejecuciones del Dag particionadas pendientes",
       "duplicate dag id": "Dag ID duplicado",
       "non-existent pool": "Pool inexistente",
       "runtime varying value": "Valor variable en tiempo de ejecución",
       "task group cycle": "Ciclo en el grupo de tareas"
     },
+    "viewTrigger": "Ver trigger",
     "warning_many": "{{count, number}} de Advertencias",
     "warning_one": "1 Advertencia",
     "warning_other": "{{count, number}} Advertencias"
@@ -101,6 +105,7 @@
   },
   "flexibleForm": {
     "durationPlaceholder": "Ingresa la duración en formato ISO 8601",
+    "objectInputFormat": "Formato de entrada para {{name}}",
     "placeholder": "Seleccionar Valor",
     "placeholderArray": "Ingresa cada cadena en una nueva línea",
     "placeholderExamples": "Comience a escribir para ver opciones",
@@ -110,7 +115,9 @@
     "validationErrorArrayNotNumbers": "Todos los elementos en el array deben ser números.",
     "validationErrorArrayNotObject": "Todos los elementos en el array deben ser objetos.",
     "validationErrorDuration": "Formato de duración ISO 8601 inválido",
-    "validationErrorRequired": "Este campo es requerido"
+    "validationErrorRequired": "Este campo es requerido",
+    "validationErrorYamlNumber": "Usa números finitos en la configuración de la ejecución.",
+    "validationErrorYamlObject": "Introduce un mapeo YAML para este parámetro de objeto."
   },
   "graph": {
     "directionDown": "De Arriba a Abajo",
@@ -120,6 +127,9 @@
     "downloadImage": "Descargar imagen",
     "downloadImageError": "Error al descargar la imagen.",
     "downloadImageErrorTitle": "Descarga Fallida",
+    "mappedCount_many": "{{count, number}} Mapeados",
+    "mappedCount_one": "{{count, number}} Mapeado",
+    "mappedCount_other": "{{count, number}} Mapeados",
     "otherDagRuns": "+Otras Ejecuciones de Dag",
     "taskCount_many": "{{count, number}} de Tareas",
     "taskCount_one": "{{count, number}} Tarea",
@@ -230,6 +240,7 @@
     "bundleName": "Nombre del Bundle",
     "bundleVersion": "Versión del Bundle",
     "createdAt": "Creado en",
+    "dagVersionIndicator": "Indicador de la versión {{version}}",
     "versionId": "ID de la Versión"
   },
   "versionSelect": {

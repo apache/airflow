@@ -24,6 +24,7 @@
     "noData": "No hay datos disponibles",
     "noFailedRuns": "Sin ejecuciones fallidas",
     "noRuns": "No hay ejecuciones",
+    "plannedRunsCapped": "Este Dag tiene demasiadas ejecuciones planificadas para mostrarlas; solo se muestran las primeras.",
     "totalRuns": "Total de Ejecuciones",
     "week": "Semana {{weekNumber}}",
     "weekdays": {
@@ -66,6 +67,7 @@
     "count_other": "{{count, number}} plazos",
     "referenceType": {
       "AverageRuntimeDeadline": "duración promedio de ejecución",
+      "DagRunExecutionStartedDeadline": "inicio de la ejecución",
       "DagRunLogicalDateDeadline": "fecha lógica",
       "DagRunQueuedAtDeadline": "hora de cola"
     }
@@ -89,12 +91,16 @@
     "upcomingCount_other": "{{count, number}} Plazos Próximos"
   },
   "extraLinks": "Enlaces Extra",
+  "failingWatcherTriggers_many": "{{count, number}} de triggers de watcher con fallos",
+  "failingWatcherTriggers_one": "{{count, number}} trigger de watcher con fallos",
+  "failingWatcherTriggers_other": "{{count, number}} triggers de watcher con fallos",
   "grid": {
     "buttons": {
       "newerRuns": "Ejecuciones más recientes",
       "olderRuns": "Ejecuciones más antiguas",
       "resetToLatest": "Reiniciar a la última",
-      "toggleGroup": "Alternar grupo"
+      "toggleGroup": "Alternar grupo",
+      "toggleMappedTask": "Alternar tarea mapeada"
     },
     "runTypeLegend": "Leyenda de Tipo de Ejecución"
   },
@@ -112,6 +118,28 @@
     "allSources": "Todas las Fuentes",
     "critical": "CRÍTICO",
     "debug": "DEPURACIÓN",
+    "durable": {
+      "detail": {
+        "already_succeeded": "El job ya había finalizado, así que no fue necesaria una nueva ejecución.",
+        "reconnected": "Se evitó ejecutar una segunda copia de un job de ~{{duration}}.",
+        "reconnectedFailed": "Se esperó al job existente en lugar de iniciar una segunda copia, pero falló.",
+        "reconnectedNoDuration": "Se usó el job existente en lugar de iniciar una segunda copia.",
+        "reconnectedRunning": "Esperando al job en ejecución en lugar de iniciarlo de nuevo.",
+        "resumed": "Se volvieron a ejecutar solo las partes fallidas del job en lugar de empezarlo de nuevo.",
+        "resumedFailed": "Se volvieron a ejecutar solo las partes fallidas del job, pero volvió a fallar.",
+        "resumedRunning": "Volviendo a ejecutar solo las partes fallidas del job en lugar de empezarlo de nuevo."
+      },
+      "job": {
+        "id": "ID del Job: {{id}}",
+        "runTime": "Tiempo de ejecución: {{duration}}",
+        "submittedAt": "Enviado:"
+      },
+      "title": {
+        "already_succeeded": "Se usó el resultado de un job ya finalizado",
+        "reconnected": "Reconectado a un job existente",
+        "resumed": "Job fallido reanudado"
+      }
+    },
     "error": "ERROR",
     "info": "INFO",
     "noTryNumber": "No hay número de intento",
@@ -123,6 +151,10 @@
       "previousMatch": "Coincidencia anterior"
     },
     "settings": "Configuración de Logs",
+    "trigger": {
+      "forbidden": "No tienes permiso para leer los logs de este trigger. Para leerlos se necesita acceso a los logs de la tarea, el callback o el Dag para el que se ejecuta.",
+      "openOwnerLog": "Abrir el log completo"
+    },
     "tryNotStarted": "Este intento aún no ha comenzado.",
     "viewFailedTry": "Ver los logs del intento fallido {{tryNumber}}",
     "viewInExternal": "Ver logs en {{name}} (intento {{attempt}})",

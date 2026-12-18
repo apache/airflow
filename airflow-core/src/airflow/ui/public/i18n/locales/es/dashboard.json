@@ -1,5 +1,9 @@
 {
   "alerts": {
+    "collapseAlerts": "Mostrar menos alertas",
+    "expandAlerts_many": "Mostrar {{count, number}} de alertas más",
+    "expandAlerts_one": "Mostrar {{count, number}} alerta más",
+    "expandAlerts_other": "Mostrar {{count, number}} alertas más",
     "seeLessContext": "Ver menos",
     "seeMoreContext": "Ver más",
     "showMoreAlerts_many": "+{{count, number}} de alertas más",
@@ -58,6 +62,7 @@
   "history": "Historial",
   "importErrors": {
     "bundle": "Bundle",
+    "copyStackTrace": "Copiar traza de la pila",
     "dagImportError_many": "Errores de Importación de Dags",
     "dagImportError_one": "Error de Importación de Dag",
     "dagImportError_other": "Errores de Importación de Dags",
@@ -76,6 +81,7 @@
   "stats": {
     "activeDags": "Dags Activos",
     "failedDags": "Dags Fallidos",
+    "failingTriggers": "Triggers con Fallos",
     "queuedDags": "Dags en Cola",
     "requiredActions": "Acciones Requeridas",
     "runningDags": "Dags en Ejecución",
