@@ -20,7 +20,7 @@
 Add source_trigger_id and source_watcher_name columns to asset_event.
 
 Revision ID: a7f3e21b9c04
-Revises: 000829a451e8
+Revises: 1d032b08a6d1
 Create Date: 2026-12-15 11:25:00.000000
 
 """
@@ -34,7 +34,7 @@ from airflow.migrations.utils import disable_sqlite_fkeys
 
 # revision identifiers, used by Alembic.
 revision = "a7f3e21b9c04"
-down_revision = "000829a451e8"
+down_revision = "1d032b08a6d1"
 branch_labels = None
 depends_on = None
 airflow_version = "3.5.0"

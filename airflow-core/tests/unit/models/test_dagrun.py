@@ -2539,12 +2539,12 @@ def test_mutation_hook_committing_session_crashes_under_prohibit_commit(dag_make
     This pins the exact scheduler crash path: during mapped-task expansion (TaskInstance.expand_mapped_task)
     the hook is invoked while the outer session is wrapped in prohibit_commit. A hook that calls the
     @provide_session-decorated TaskInstance.get_dagrun() with no session argument reuses the
-    guarded scoped session; the create_session() context manager then commits on exit, tripping the
-    before_commit guard with RuntimeError("UNEXPECTED COMMIT - THIS WILL BREAK HA LOCKS!").
+    guarded scoped session, and create_session() refuses that with
+    RuntimeError("UNEXPECTED COMMIT - THIS WILL BREAK HA LOCKS! ...").
     """
 
     def naive_hook(task_instance, dag_run=None):
-        # Reads DagRun.conf the unsafe way -- opens a fresh @provide_session session that commits on exit.
+        # Reads DagRun.conf the unsafe way -- lets @provide_session open a session inside the guard.
         task_instance.get_dagrun()
 
     dag, mapped, dr = _make_mapped_dag_for_expansion(
@@ -2553,8 +2553,8 @@ def test_mutation_hook_committing_session_crashes_under_prohibit_commit(dag_make
 
     with _registered_mutation_hook(naive_hook):
         with prohibit_commit(session):
-            # The guard fires inside expand_mapped_task when the hook's nested create_session()
-            # commits on exit -- expansion never completes, so there is nothing to guard.commit().
+            # The hook's nested create_session() raises inside expand_mapped_task -- expansion never
+            # completes, so there is nothing to guard.commit().
             with pytest.raises(RuntimeError, match="UNEXPECTED COMMIT"):
                 expand_mapped_task(dag.task_dict[mapped.task_id], dr.run_id, "op1", length=3, session=session)
 
@@ -2694,7 +2694,7 @@ def test_naive_committing_hook_crashes_on_verify_integrity_under_guard(dag_maker
     actual scheduler method dr.verify_integrity(...) -- which re-invokes the mutation hook on every
     task instance -- inside the guard, proving the guard is genuinely live on the production path. A
     hook calling the @provide_session-decorated get_dagrun() with no session reuses the guarded scoped
-    session; create_session() commits on exit and trips the before_commit guard.
+    session, which create_session() refuses.
     """
 
     def naive_hook(task_instance, dag_run=None):
