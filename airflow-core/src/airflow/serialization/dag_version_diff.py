@@ -350,6 +350,7 @@ _DIFF_V1_DAG_FIELD_CATEGORIES: dict[str, DiffCategory] = {
     "tasks": "task",
     "timetable": "schedule",
     "timezone": "schedule",
+    "user_defined_macros": "task",
 }
 # Fields dropped from the current schema that a stored payload can still carry. Every entry must
 # survive _canonicalize_payload_v1, or it classifies nothing.
