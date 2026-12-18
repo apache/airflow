@@ -52,7 +52,7 @@ class TestHPA:
             show_only=["templates/workers/worker-hpa.yaml"],
         )
 
-        assert jmespath.search("spec.minReplicas", docs[0]) == 0
+        assert jmespath.search("spec.minReplicas", docs[0]) == 1
         assert jmespath.search("spec.maxReplicas", docs[0]) == 5
 
     def test_min_max_replicas(self):
