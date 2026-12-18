@@ -1094,6 +1094,53 @@ class TestConf:
         assert expected_raw_output in content
 
     @pytest.mark.parametrize(
+        "value_equals_default",
+        [
+            pytest.param(False, id="changed-value-written-as-option"),
+            pytest.param(True, id="default-value-written-as-comment"),
+        ],
+    )
+    def test_write_custom_config_keeps_multiline_values_readable(self, value_equals_default):
+        test_conf = AirflowConfigParser()
+        test_conf.read_string(
+            textwrap.dedent(
+                """\
+                [dag_processor]
+                refresh_interval = 30
+                dag_bundle_config_list = [
+                        {
+                            "name": "dags-folder",
+                            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                            "kwargs": {}
+                        }
+                    ]
+                """
+            )
+        )
+        if value_equals_default:
+            test_conf.set(
+                "dag_processor",
+                "dag_bundle_config_list",
+                test_conf.get_default_value("dag_processor", "dag_bundle_config_list"),
+            )
+
+        with StringIO() as string_file:
+            test_conf.write_custom_config(string_file)
+            content = string_file.getvalue()
+
+        written_conf = AirflowConfigParser()
+        written_conf.read_string(content)
+        for option in ("refresh_interval", "dag_bundle_config_list"):
+            assert written_conf.get("dag_processor", option) == test_conf.get("dag_processor", option)
+        assert written_conf.getjson("dag_processor", "dag_bundle_config_list") == [
+            {
+                "name": "dags-folder",
+                "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                "kwargs": {},
+            }
+        ]
+
+    @pytest.mark.parametrize(
         ("input_scheme", "expected_scheme"),
         [
             pytest.param(
