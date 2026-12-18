@@ -507,6 +507,15 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     resolveField(key, prop, override)?.let { add(it) }
                 }
             }.let(::constrained)
+        // Only a teardown has on_failure_fail_dagrun, and a teardown has no trigger_rule: it always gets
+        // all_done_setup_success. So @Airflow.Teardown has the attributes of @Airflow.Task, with the
+        // one swapped for the other.
+        val teardownFields =
+            taskFields.filter { it.key != "trigger_rule" } +
+                (
+                    resolveField("on_failure_fail_dagrun", operator.path("properties").path("on_failure_fail_dagrun"), null)
+                        ?: throw GradleException("on_failure_fail_dagrun is missing from the schema or is not a boolean")
+                )
         (excludedTaskKeys - excludedSeen).takeIf { it.isNotEmpty() }?.let {
             throw GradleException("Excluded task keys match no eligible schema property; remove or fix: $it")
         }
@@ -594,6 +603,48 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |    /** Task ID. Empty derives it from the annotated function's name. */
             |    val id: String = "",
             |${attrLines(taskFields)}
+            |  )
+            |
+            |  /**
+            |   * Annotation to declare a setup task, which provisions what the tasks after it use.
+            |   * It stands where [Task] does, inside a [TaskGroup] class too, and has [Task]'s
+            |   * attributes. Airflow reads the task's role from the Dag, so the Dag run and
+            |   * clearing treat it as a setup, as they do Python's `@setup`.
+            |   *
+            |   * ```java
+            |   * @Airflow.Setup(id = "create_cluster")
+            |   * public String createCluster() { return Clusters.start(); }
+            |   * ```
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Setup(
+            |    /** Task ID. Empty derives it from the annotated function's name. */
+            |    val id: String = "",
+            |${attrLines(taskFields)}
+            |  )
+            |
+            |  /**
+            |   * Annotation to declare a teardown task, which cleans up what a setup task provisioned.
+            |   * It stands where [Task] does, inside a [TaskGroup] class too, and has [Task]'s
+            |   * attributes, except that it has no `triggerRule`, because a teardown always gets
+            |   * `all_done_setup_success`, and it has `onFailureFailDagrun`, which only a teardown has.
+            |   *
+            |   * A teardown pairs with the setup tasks upstream of it, whether the edge carries a value
+            |   * or only orders the two, so a teardown whose parameter takes a setup's result, or that
+            |   * runs `after` it, is paired with it.
+            |   *
+            |   * ```java
+            |   * @Airflow.Teardown(id = "delete_cluster", onFailureFailDagrun = true)
+            |   * public void deleteCluster(String clusterId) { Clusters.stop(clusterId); }
+            |   * ```
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Teardown(
+            |    /** Task ID. Empty derives it from the annotated function's name. */
+            |    val id: String = "",
+            |${attrLines(teardownFields)}
             |  )
             |
             |  /**

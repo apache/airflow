@@ -218,6 +218,10 @@ private fun buildDag(case: JsonNode): DagDef {
       }
     val ref =
       when {
+        task.path("role").asText() == "setup" ->
+          if (groupId.isEmpty()) dag.setup<Any?>(localId, definition) else groups.getValue(groupId).setup<Any?>(localId, definition)
+        task.path("role").asText() == "teardown" ->
+          if (groupId.isEmpty()) dag.teardown<Any?>(localId, definition) else groups.getValue(groupId).teardown<Any?>(localId, definition)
         !trigger.isMissingNode ->
           triggerDagRun(trigger).let {
             if (groupId.isEmpty()) dag.task(localId, it) else groups.getValue(groupId).task(localId, it)
@@ -228,7 +232,10 @@ private fun buildDag(case: JsonNode): DagDef {
     if (!branch.isMissingNode) {
       deciders += (if (branch.has("cases")) SwitchRef.of(ref) else asCondition(ref)) to branch
     }
-    task.path("spec").fields().forEach { (key, value) -> ref.config(key, toValue(SchemaFields.TASK, key, value)) }
+    // on_failure_fail_dagrun is a setting of a teardown alone, so the generated task table leaves it out.
+    task.path("spec").fields().forEach { (key, value) ->
+      ref.config(key, if (key == "on_failure_fail_dagrun") value.asBoolean() else toValue(SchemaFields.TASK, key, value))
+    }
     // A task's `upstream` handles and its `literals` are its call arguments, in that order, so the
     // Dag carries the binding spec a stub call would. Names are positional, as the Go SDK names
     // them: the interface API has no signature to read parameter names from.

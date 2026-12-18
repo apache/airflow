@@ -3597,4 +3597,144 @@ class AirflowProcessorTest {
       assertThat(compilation).hadErrorContaining("@Airflow.OnKill method 'stop' must not be private, static or abstract")
     }
   }
+
+  @Test
+  @DisplayName("declare a setup and a teardown through the TaskDef verbs, with the teardown's option lowered")
+  fun generateSetupAndTeardown() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Setup(id = "create_cluster", retries = 2)
+          public String createCluster() { return "c"; }
+
+          @Airflow.Task public void query(String cluster) {}
+
+          @Airflow.Teardown(id = "delete_cluster", onFailureFailDagrun = true)
+          public void deleteCluster(String cluster) {}
+
+          @Airflow.TaskGroup
+          static class Job {
+            @Airflow.Setup public void create() {}
+            @Airflow.Teardown public void delete() {}
+          }
+
+          @Airflow.Deps
+          static class Wiring implements TestExampleDeps {
+            void depends() {
+              var cluster = createCluster();
+              var queried = query(cluster);
+              deleteCluster(cluster).after(queried);
+              job().create().before(job().delete());
+            }
+          }
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    val view = assertThat(compilation).generatedSourceFile("org.apache.airflow.example.TestExampleDeps")
+    view.contentsAsUtf8String().contains(
+      "TaskDef.setup(\"create_cluster\", TestExampleBuilder.CreateCluster.class).config(\"retries\", 2)",
+    )
+    view.contentsAsUtf8String().contains(
+      "TaskDef.teardown(\"delete_cluster\", TestExampleBuilder.DeleteCluster.class)" +
+        ".config(\"on_failure_fail_dagrun\", true)",
+    )
+    view.contentsAsUtf8String().contains("TaskDef.setup(\"Job.create\", TestExampleBuilder.Job_Create.class)")
+    view.contentsAsUtf8String().contains("TaskDef.teardown(\"Job.delete\", TestExampleBuilder.Job_Delete.class)")
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .contains("public static final class DeleteCluster implements Task {")
+  }
+
+  @Test
+  @DisplayName("fail to compile a teardown that sets a trigger rule")
+  fun rejectTriggerRuleOnTeardown() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Teardown(triggerRule = "all_done") public void cleanup() {}
+        }
+      """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining("triggerRule")
+  }
+
+  @Test
+  @DisplayName("fail to compile on_failure_fail_dagrun on a task or a setup")
+  fun rejectOnFailureFailDagrunOutsideTeardown() {
+    listOf("Task", "Setup").forEach { annotation ->
+      val compilation =
+        compile(
+          """
+          package org.apache.airflow.example;
+          import org.apache.airflow.sdk.Airflow;
+          @Airflow.Dag
+          public class TestExample {
+            @Airflow.$annotation(onFailureFailDagrun = true) public void t() {}
+          }
+        """,
+        )
+
+      assertThat(compilation).failed()
+      assertThat(compilation).hadErrorContaining("onFailureFailDagrun")
+    }
+  }
+
+  @Test
+  @DisplayName("reject a setup or teardown method that returns a TriggerDagRun")
+  fun rejectTriggerDagRunOnSetupAndTeardown() {
+    listOf("Setup", "Teardown").forEach { annotation ->
+      val compilation =
+        compile(
+          """
+          package org.apache.airflow.example;
+          import org.apache.airflow.sdk.Airflow;
+          import org.apache.airflow.sdk.TriggerDagRun;
+          @Airflow.Dag
+          public class TestExample {
+            @Airflow.$annotation public TriggerDagRun start() { return new TriggerDagRun("other"); }
+            @Airflow.Deps
+            static class Wiring implements TestExampleDeps { void depends() { start(); } }
+          }
+        """,
+        )
+
+      assertThat(compilation).failed()
+      assertThat(compilation).hadErrorContaining(
+        "@Airflow.$annotation method 'start' returns a TriggerDagRun; a setup or teardown runs a task body, " +
+          "so declare the trigger with @Airflow.Task",
+      )
+    }
+  }
+
+  @Test
+  @DisplayName("reject a method that declares a setup and a teardown")
+  fun rejectSetupAndTeardownOnOneMethod() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Setup @Airflow.Teardown public void both() {}
+        }
+      """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining("carries @Airflow.Setup, @Airflow.Teardown")
+  }
 }

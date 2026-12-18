@@ -168,6 +168,13 @@ private fun serializeTask(
       data[key] = unwrapTypeEncoding(serializeValue(value))
     }
   }
+  // The role comes from the verb that declared the task, never from configuration.
+  if (def.isSetup) data["is_setup"] = true
+  if (def.isTeardown) {
+    data["is_teardown"] = true
+    data["trigger_rule"] = TEARDOWN_TRIGGER_RULE
+    if (def.onFailureFailDagrun) data["on_failure_fail_dagrun"] = true
+  }
   if (!downstream.isNullOrEmpty()) {
     data["downstream_task_ids"] = downstream.sorted()
   }
@@ -176,6 +183,9 @@ private fun serializeTask(
     "__var" to data,
   )
 }
+
+/** The trigger rule of every teardown, as Python's `as_teardown` sets it. */
+private const val TEARDOWN_TRIGGER_RULE = "all_done_setup_success"
 
 // Fixed operator identity for every Java task, as the Go and TypeScript SDKs write.
 // Airflow never imports _task_module; it names the coordinator that runs the task.

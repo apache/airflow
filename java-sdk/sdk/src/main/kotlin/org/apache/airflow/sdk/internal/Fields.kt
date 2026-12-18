@@ -81,6 +81,13 @@ class Field(
 }
 
 /**
+ * The `on_failure_fail_dagrun` key of a task. It is not in [SchemaFields.TASK], because only a
+ * teardown takes it: `TaskDef.config` accepts it on a teardown, and `@Airflow.Teardown` has the
+ * attribute. Public so that the annotation processor can lower the attribute; not user-facing API.
+ */
+val ON_FAILURE_FAIL_DAGRUN = Field("on_failure_fail_dagrun", "onFailureFailDagrun", FieldType.BOOLEAN, "false")
+
+/**
  * Validates one `config(key, value)` call against a schema field table and
  * returns the value to store.
  *

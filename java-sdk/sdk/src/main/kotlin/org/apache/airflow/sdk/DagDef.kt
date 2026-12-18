@@ -21,6 +21,7 @@ package org.apache.airflow.sdk
 
 import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.GROUP_ID
+import org.apache.airflow.sdk.internal.ON_FAILURE_FAIL_DAGRUN
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.checkConfigValue
 import org.apache.airflow.sdk.internal.deriveJoinNodeIds
@@ -143,6 +144,61 @@ class DagDef(
     definition: Class<out Task>,
   ): TaskRef<T> {
     val def = TaskDef(id, definition)
+    addTask(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Declares a setup task, which provisions what the tasks after it use: Python's `@setup`.
+   *
+   * ```java
+   * var createCluster = dag.setup("create_cluster", CreateCluster.class);
+   * ```
+   *
+   * A setup task runs like any other task. Airflow reads its role from the Dag, so the Dag run
+   * and clearing treat it as a setup.
+   *
+   * @param id Task identifier, unique within this Dag.
+   * @param definition Class that implements [Task]. Must have a public no-arg
+   *    constructor.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if a task with the same ID is already
+   *    registered.
+   */
+  fun <T> setup(
+    id: String,
+    definition: Class<out Task>,
+  ): TaskRef<T> {
+    val def = TaskDef.setup(id, definition)
+    addTask(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Declares a teardown task, which cleans up what a setup task provisioned: Python's `@teardown`.
+   *
+   * A teardown pairs with the setup tasks upstream of it, whether the edge carries a value or only
+   * orders the two. It always gets the `all_done_setup_success` trigger rule, so `trigger_rule` cannot
+   * be configured on it. `on_failure_fail_dagrun` can be, and only on a teardown:
+   *
+   * ```java
+   * dag.teardown("delete_cluster", DeleteCluster.class)
+   *     .config("on_failure_fail_dagrun", true)
+   *     .after(createCluster, runQuery);
+   * ```
+   *
+   * @param id Task identifier, unique within this Dag.
+   * @param definition Class that implements [Task]. Must have a public no-arg
+   *    constructor.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if a task with the same ID is already
+   *    registered.
+   */
+  fun <T> teardown(
+    id: String,
+    definition: Class<out Task>,
+  ): TaskRef<T> {
+    val def = TaskDef.teardown(id, definition)
     addTask(def)
     return TaskRef(def)
   }
@@ -367,11 +423,36 @@ class DagDef(
       return members.filter { task -> upstreamIds(task).none { it in ids } }
     }
 
+    // Python's TaskGroup.get_leaves: the tasks nothing else in the group runs after, except that a
+    // teardown is not a leaf. In its place stands the first task before it that is not a teardown, and
+    // that no other task of the group that is not a teardown runs after.
     fun leaves(group: TaskGroupRef): List<TaskDef> {
       val members = group.nodes()
       val ids = members.mapTo(mutableSetOf()) { it.id }
-      val fedInside = members.flatMapTo(mutableSetOf()) { task -> upstreamIds(task).filter { it in ids } }
-      return members.filter { it.id !in fedInside }
+      val upstreamInGroup = members.associate { task -> task.id to upstreamIds(task).filter { it in ids } }
+      val downstreamInGroup = members.associate { task -> task.id to members.filter { task.id in upstreamInGroup.getValue(it.id) } }
+      val byId = members.associateBy { it.id }
+
+      fun hasNonTeardownDownstream(
+        task: TaskDef,
+        exclude: String,
+      ): Boolean = downstreamInGroup.getValue(task.id).any { it.id != exclude && !it.isTeardown }
+
+      fun firstNonTeardownBefore(task: TaskDef): List<TaskDef> =
+        upstreamInGroup.getValue(task.id).map { byId.getValue(it) }.flatMap { upstream ->
+          when {
+            upstream.isTeardown -> firstNonTeardownBefore(upstream)
+            // Not through the path from a setup to its teardown.
+            task.isTeardown && upstream.isSetup -> emptyList()
+            hasNonTeardownDownstream(upstream, task.id) -> emptyList()
+            else -> listOf(upstream)
+          }
+        }
+
+      return members
+        .filter { downstreamInGroup.getValue(it.id).isEmpty() }
+        .flatMap { if (it.isTeardown) firstNonTeardownBefore(it) else listOf(it) }
+        .distinct()
     }
 
     // Python's find_leaves: the group's own leaves, else whatever already runs
@@ -535,6 +616,17 @@ class TaskDef(
   internal val upstreamLabels = mutableMapOf<TaskDef, EdgeLabel>()
   internal var owner: DagDef? = null
 
+  /** Whether this task is a setup, as declared by [setup]; it never changes afterwards. */
+  var isSetup: Boolean = false
+    private set
+
+  /** Whether this task is a teardown, as declared by [teardown]; it never changes afterwards. */
+  var isTeardown: Boolean = false
+    private set
+
+  /** Whether a failure of this teardown fails the Dag run, as `on_failure_fail_dagrun` says. */
+  internal var onFailureFailDagrun: Boolean = false
+
   /** What this task decides to run, for a condition or a switch; null otherwise. */
   internal var decider: DeciderDef? = null
 
@@ -554,15 +646,55 @@ class TaskDef(
    *    [java.time.Duration], date-times [java.time.OffsetDateTime] or
    *    [java.time.Instant].
    * @return This task definition, for chaining.
+   *
+   * `"on_failure_fail_dagrun"` is a setting of a teardown alone, and `"trigger_rule"` is not one: a
+   * teardown always gets `all_done_setup_success`.
+   *
    * @throws IllegalArgumentException if the key is unknown, the value type
-   *    does not match, or `"queue"` is blank.
+   *    does not match, or `"queue"` is blank. Also if the key is `"on_failure_fail_dagrun"` and
+   *    this task is not a teardown, or `"trigger_rule"` and it is.
    */
   fun config(
     key: String,
     value: Any?,
   ): TaskDef {
-    configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
+    when (key) {
+      "on_failure_fail_dagrun" -> {
+        require(isTeardown) { "Cannot set on_failure_fail_dagrun on task '$id' because it is not a teardown task" }
+        onFailureFailDagrun =
+          checkConfigValue("task", mapOf(key to ON_FAILURE_FAIL_DAGRUN), key, value) as Boolean
+      }
+      "trigger_rule" -> {
+        require(!isTeardown) { "Cannot set trigger_rule on teardown task '$id'; a teardown always gets all_done_setup_success" }
+        configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
+      }
+      else -> configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
+    }
     return this
+  }
+
+  companion object {
+    /**
+     * Creates a setup task, as [DagDef.setup] does for a Dag.
+     *
+     * [DagDef.setup] is the spelling user code uses; this is what a generated builder calls.
+     */
+    @JvmStatic
+    fun setup(
+      id: String,
+      definition: Class<out Task>,
+    ): TaskDef = TaskDef(id, definition).also { it.isSetup = true }
+
+    /**
+     * Creates a teardown task, as [DagDef.teardown] does for a Dag.
+     *
+     * [DagDef.teardown] is the spelling user code uses; this is what a generated builder calls.
+     */
+    @JvmStatic
+    fun teardown(
+      id: String,
+      definition: Class<out Task>,
+    ): TaskDef = TaskDef(id, definition).also { it.isTeardown = true }
   }
 
   /** Records that this task runs after [upstreams], backing [Deps.Flow.before] and [Deps.Flow.after]. */

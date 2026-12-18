@@ -152,6 +152,11 @@ capabilities:
     sdk_version: "1.0.0"
   task-loops:
     supported: false
+  setup-teardown:
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.0.0"
+    note: "DagDef.setup / DagDef.teardown or @Airflow.Setup / @Airflow.Teardown"
   if-else-branching:
     supported: true
     since: "3.4.0"
