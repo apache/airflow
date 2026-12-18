@@ -19,6 +19,8 @@ from __future__ import annotations
 import datetime
 import json
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
@@ -40,6 +42,7 @@ from airflow.models import TaskInstance, Trigger
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.callback import Callback, TriggererCallback
 from airflow.models.dag_version import DagVersion
+from airflow.models.dagrun import lock_dag_runs
 from airflow.models.db_callback_request import DbCallbackRequest
 from airflow.models.trigger import RecordedFailure, TriggerStatus, handle_event_submit
 from airflow.models.xcom import XComModel, XComModelV2
@@ -58,7 +61,7 @@ from airflow.triggers.base import (
 )
 from airflow.triggers.callback import PAYLOAD_BODY_KEY, PAYLOAD_STATUS_KEY
 from airflow.utils.session import create_session
-from airflow.utils.sqlalchemy import with_row_locks
+from airflow.utils.sqlalchemy import get_dialect_name, with_row_locks
 from airflow.utils.state import CallbackState, State, TaskInstanceState
 
 from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
@@ -554,26 +557,22 @@ def test_submit_event_rechecks_mapped_attempts(session, dag_maker, change):
         ti.next_method = "execute_complete"
     session.commit()
 
-    # Consume the candidate read before the other connection commits, even on SQLite.
-    @event.listens_for(session, "do_orm_execute", once=True)
-    def change_after_read(execute_state):
-        candidates = execute_state.invoke_statement().freeze()
-        with create_session(scoped=False) as other:
-            if change == "mark_success":
-                task = dag_maker.serialized_dag.get_task("wait")
-                marked = set_state(
-                    tasks=[(task, target.map_index)], run_id=run.run_id, commit=True, session=other
-                )
-                assert [ti.id for ti in marked] == [target.id]
+    # The submitting session still holds both original attempts in its identity map.
+    with create_session(scoped=False) as other:
+        if change == "mark_success":
+            task = dag_maker.serialized_dag.get_task("wait")
+            marked = set_state(
+                tasks=[(task, target.map_index)], run_id=run.run_id, commit=True, session=other
+            )
+            assert [ti.id for ti in marked] == [target.id]
+        else:
+            current = other.get(TaskInstance, target.id)
+            if change == "reassign":
+                current.trigger_id = replacement.id
+            elif change == "archive":
+                current.working_set = None
             else:
-                current = other.get(TaskInstance, target.id)
-                if change == "reassign":
-                    current.trigger_id = replacement.id
-                elif change == "archive":
-                    current.working_set = None
-                else:
-                    current.next_kwargs = {"new": True}
-        return candidates()
+                current.next_kwargs = {"new": True}
 
     Trigger.submit_event(trigger.id, TriggerEvent("payload"), session=session)
     session.commit()
@@ -592,28 +591,62 @@ def test_submit_event_rechecks_mapped_attempts(session, dag_maker, change):
             assert result.next_kwargs is None
 
 
-def test_submit_event_rolls_back_when_claim_count_unknown(session, create_task_instance):
+@pytest.mark.backend("postgres")
+def test_submit_event_locks_task_without_relocking_run(session, create_task_instance):
     trigger = Trigger(classpath="test.trigger", kwargs={})
     session.add(trigger)
     ti = create_task_instance(session=session, state=State.DEFERRED)
     ti.trigger_id = trigger.id
     session.commit()
 
-    with create_session(scoped=False) as writer:
+    with create_session(scoped=False) as api, create_session(scoped=False) as writer:
+        api.execute(text("SET LOCAL lock_timeout = '2s'"))
+        writer.execute(text("SET LOCAL lock_timeout = '2s'"))
 
-        @event.listens_for(writer, "do_orm_execute")
-        def hide_rowcount(execute_state):
-            if execute_state.is_update:
-                result = execute_state.invoke_statement()
-                result.rowcount = -1
-                return result
+        @event.listens_for(writer, "before_flush", once=True)
+        def mark_while_resuming(*args):
+            # The PATCH endpoint locks the run first. Probe its second lock without
+            # blocking this thread, keeping the run locked across the triggerer flush.
+            lock_dag_runs(api, [(ti.dag_id, ti.run_id)])
+            with pytest.raises(OperationalError) as error, api.begin_nested():
+                api.execute(
+                    select(TaskInstance.id).where(TaskInstance.id == ti.id).with_for_update(nowait=True)
+                )
+            assert error.value.orig.diag.sqlstate == "55P03"
 
-        with pytest.raises(RuntimeError, match="Unexpected row count"):
-            Trigger.submit_event(trigger.id, TriggerEvent("payload"), session=writer)
-        writer.rollback()
+        Trigger.submit_event(trigger.id, TriggerEvent("payload"), session=writer)
+        writer.flush()
+        assert writer.get(TaskInstance, ti.id).state == State.SCHEDULED
+
+
+def test_submit_event_concurrent_task_end(session, create_task_instance):
+    trigger = Trigger(classpath="test.trigger", kwargs={})
+    session.add(trigger)
+    ti = create_task_instance(session=session, state=State.DEFERRED, on_success_callback=_noop_callback)
+    ti.trigger_id = trigger.id
+    ti_id, trigger_id = ti.id, trigger.id
+    count_callbacks = select(func.count()).select_from(DbCallbackRequest)
+    before = session.scalar(count_callbacks)
+    session.commit()
+    barrier = Barrier(2, timeout=30)
+
+    def deliver(value):
+        with create_session(scoped=False) as writer:
+
+            @event.listens_for(writer, "do_orm_execute", once=True)
+            def start_together(state):
+                barrier.wait()
+
+            Trigger.submit_event(trigger_id, TaskSuccessEvent(xcoms={value: value}), session=writer)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(deliver, ["a", "b"]))
+
     session.refresh(ti)
-    assert ti.state == State.DEFERRED
-    assert ti.trigger_id == trigger.id
+    assert ti.state == State.SUCCESS
+    assert session.scalar(count_callbacks) == before + 1
+    values = session.scalars(select(XComModelV2.value).where(XComModelV2.task_instance_id == ti_id)).all()
+    assert values in (["a"], ["b"])
 
 
 @pytest.mark.parametrize("used_by", ["task", "asset_watcher", "callback", "none"])
@@ -765,6 +798,10 @@ def test_submit_event_no_n_plus_one_for_assets(
     # The triggerer submits events in a new session, with no Trigger loaded yet.
     session.expunge_all()
 
+    # SQLite also reserves the writer once per event, regardless of asset count.
+    if get_dialect_name(session) == "sqlite":
+        expected_query_count += 1
+
     # Count at the engine, and flush inside the block: the watchers query loads the Trigger, so its
     # last_event_at UPDATE is flushed later rather than executed by submit_event itself.
     with assert_queries_count(expected_query_count):
@@ -789,7 +826,9 @@ def test_submit_event_query_budget_for_deferred_task(session, create_task_instan
     trigger_id = trigger.id
     session.expire_all()
 
-    with assert_queries_count(5):
+    # SQLite also reserves the writer before the deferred-TI select.
+    expected_query_count = 6 if get_dialect_name(session) == "sqlite" else 5
+    with assert_queries_count(expected_query_count):
         Trigger.submit_event(trigger_id, TriggerEvent("payload"), session=session)
 
     session.refresh(task_instance)
@@ -1266,6 +1305,13 @@ def test_submit_event_task_end_pushes_xcoms_in_the_caller_transaction(session, c
     assert session.scalar(select(TaskInstance.state).where(TaskInstance.id == ti_id)) == State.DEFERRED
     assert session.scalars(xcom_ids).all() == []
     assert session.scalar(count_callback_requests) == callback_requests_before
+
+    Trigger.submit_event(
+        trigger.id, TaskSuccessEvent(xcoms={"return_value": "x", "other": "y"}), session=session
+    )
+    session.commit()
+    assert session.scalar(count_callback_requests) == callback_requests_before + 1
+    assert len(session.scalars(xcom_ids).all()) == 2
 
 
 @patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")
