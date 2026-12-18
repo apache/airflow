@@ -907,21 +907,22 @@ gh workflow run start-providers-pypi-publish.yml --repo apache/airflow --ref mai
 ```
 
 When the dry run passes, start it again with `-f dry_run=false`. Its publish job waits for another
-provider release manager to approve it in the `providers-pypi` environment; you cannot approve your
-own run.
+provider release manager to approve it in the `providers-pypi` environment. GitHub does not stop you
+from approving it yourself, because `github-actions[bot]` triggers every publish run, so do not.
 
 **Approving a publish run.** Any committer can push a `providers/*` tag, and a tag can carry its own
-copy of the publish workflow, without the checks it makes. Your approval is what stops such a run, so
-before you approve:
+copy of the publish workflow, without its checks and with a summary that says whatever it likes. Your
+approval is what stops such a run, so check what GitHub itself shows at the top of the run pages, not
+what their summaries say, before you approve:
 
-1. The summary of the run's build job starts with "Started by", linking a run of
-   `Start providers PyPI publish`. Open that run. It must have run on `main`, from a
-   `workflow_dispatch`, and passed.
-2. The starter run's summary names the same wave tag and commit as the line "Building
-   providers/<date> at <commit>" in the publish run's summary. If it says that
+1. The publish run page shows the wave tag, `providers/<date>`, and its commit.
+2. Open the `Start providers PyPI publish` run that started it: the publish run's summary links it,
+   or find it in the list of that workflow's runs. Its page shows that it ran on `main`, was
+   triggered by someone other than you, and passed. That run's code comes from `main`, so its summary
+   can be trusted: it must name the same wave tag and commit as the publish run page. If it says that
    `publish-providers-to-pypi.yml` differs from `main`, read the diff.
 3. The build job's file list and SHA-256 sums contain exactly the distributions and versions of the
-   wave.
+   wave. Once points 1 and 2 hold, the run is the reviewed workflow, so this list can be trusted.
 
 If any of these does not hold, do not approve: reject the deployment and tell the PMC on its private
 list.

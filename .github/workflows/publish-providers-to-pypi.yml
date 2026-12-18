@@ -76,7 +76,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-providers-to-pypi
+  group: publish-providers-to-pypi-${{ github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -95,8 +95,10 @@ jobs:
     outputs:
       artifact_name: ${{ steps.manifest.outputs.artifact_name }}
       manifest_sha256: ${{ steps.manifest.outputs.manifest_sha256 }}
+      starter_actor: ${{ steps.starter.outputs.starter_actor }}
     steps:
       - name: Require a start by start-providers-pypi-publish.yml
+        id: starter
         env:
           GH_TOKEN: ${{ github.token }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
@@ -116,9 +118,11 @@ jobs:
           [[ "${STARTER_RUN_ID}" =~ ^[0-9]+$ ]] || fail "starter_run_id '${STARTER_RUN_ID}' is not a run id"
           [[ "${TAG_COMMIT}" == "${DISPATCH_SHA}" ]] || fail "tag_commit is not the dispatched commit"
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${STARTER_RUN_ID}" \
-            --jq '[.path, .head_branch, .event, .display_name, .status, (.conclusion // "")] | @tsv' \
+            --jq '[.path, .head_branch, .event, .display_name, .triggering_actor.login, .status,
+                   (.conclusion // "")] | @tsv' \
             > "${RUNNER_TEMP}/starter.tsv"
-          IFS=$'\t' read -r path branch event name status conclusion < "${RUNNER_TEMP}/starter.tsv"
+          # Tab is IFS whitespace, so read merges empty fields: only the last one, conclusion, may be empty.
+          IFS=$'\t' read -r path branch event name actor status conclusion < "${RUNNER_TEMP}/starter.tsv"
           [[ "${path%%@*}" == "${starter}" ]] || fail "Run ${STARTER_RUN_ID} is of ${path}"
           [[ "${branch}" == "main" && "${event}" == "workflow_dispatch" ]] ||
             fail "Run ${STARTER_RUN_ID} was a ${event} on ${branch}, not a dispatch on main"
@@ -127,11 +131,13 @@ jobs:
           # The starter dispatches this run in its last step, so it may still be finishing.
           [[ "${status}" != "completed" || "${conclusion}" == "success" ]] ||
             fail "Run ${STARTER_RUN_ID} ended with ${conclusion}"
+          echo "starter_actor=${actor}" >> "${GITHUB_OUTPUT}"
           starter_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${STARTER_RUN_ID}"
           {
-            echo "## Started by [${name}](${starter_url})"
+            echo "## Started by [${name}](${starter_url}), run by ${actor}"
             echo
-            echo "Approvers: open that run, check that it passed and names commit \`${TAG_COMMIT}\`."
+            echo "Approvers: follow the checklist in dev/README_RELEASE_PROVIDERS.md. It checks what"
+            echo "GitHub shows on the run pages, not this summary. Do not approve if you are ${actor}."
             echo
           } >> "${GITHUB_STEP_SUMMARY}"
       - name: Validate the wave tag and inputs
@@ -352,8 +358,32 @@ jobs:
       name: providers-pypi
     permissions:
       contents: read
+      # Reads the approvals of this run.
+      actions: read
       id-token: write
     steps:
+      - name: Require an approver other than the release manager who started the publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STARTER_ACTOR: ${{ needs.build-and-verify.outputs.starter_actor }}
+        run: |
+          set -euo pipefail
+          # prevent_self_review cannot do this: github-actions[bot] triggers every publish run.
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/approvals" \
+            --jq '.[] | select(.state == "approved") | .user.login' > "${RUNNER_TEMP}/approvers"
+          cat "${RUNNER_TEMP}/approvers"
+          if [[ -z "${STARTER_ACTOR}" ]]; then
+            echo "The build job did not report who started the publish" >&2
+            exit 1
+          fi
+          if [[ ! -s "${RUNNER_TEMP}/approvers" ]]; then
+            echo "No approval of this run found" >&2
+            exit 1
+          fi
+          if grep -qxF -- "${STARTER_ACTOR}" "${RUNNER_TEMP}/approvers"; then
+            echo "${STARTER_ACTOR} started the publish and approved it; another release manager must" >&2
+            exit 1
+          fi
       - name: Download the distributions
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -378,3 +408,5 @@ jobs:
         with:
           packages-dir: dist/
           print-hash: true
+          # A retry after an upload that stopped halfway skips the files already on PyPI.
+          skip-existing: true

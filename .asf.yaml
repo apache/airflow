@@ -345,8 +345,10 @@ github:
     # environment. The workflow runs on a `providers/<release date>` wave tag, which the "Protect release
     # tags" ruleset above keeps from moving. Any committer can create such a tag, so the reviewers, the
     # provider release managers, are the gate: one other than the release manager who started the
-    # publish approves it, after checking that the run links a passed start-providers-pypi-publish.yml
-    # run on main for the same tag and commit, and after reading the build job's list of files.
+    # publish approves it, after checking that a passed start-providers-pypi-publish.yml run on main
+    # names the tag and commit that GitHub shows for the run, and after reading the build job's list of
+    # files. prevent_self_review does not enforce "other": github-actions[bot] triggers every publish
+    # run, so the publish job refuses an approval by the release manager who started the publish.
     providers-pypi:
       wait_timer: 0
       prevent_self_review: true
