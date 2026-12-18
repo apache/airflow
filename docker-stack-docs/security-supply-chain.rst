@@ -31,7 +31,7 @@ An attestation is a statement about an image - what is in it, or how it was buil
 by its digest. It follows the `in-toto <https://in-toto.io/>`_ format: a *subject* (the image digest), a
 *predicate type* saying what kind of statement it is, and the *predicate*, the statement itself.
 
-Each released image carries four of them, two stored in the image itself and two signed ones stored next
+Each released image carries five of them, two stored in the image itself and three signed ones stored next
 to it:
 
 .. list-table::
@@ -63,6 +63,11 @@ to it:
      - Yes, with Sigstore
      - The SBOM without its list of files: every package, with its version, license and package URL, but
        not the files each package installed.
+   * - Signed VEX
+     - The multi-platform image
+     - Yes, with Sigstore
+     - `OpenVEX <https://openvex.dev/>`_ statements on vulnerabilities that scanners report for the
+       image but that do not affect it - see `VEX statements`_.
 
 The SBOM and the build provenance are what Docker Hub, Docker Scout and other scanners read: a scanner
 that finds an SBOM lists the packages from it rather than guessing them from the files of the image.
@@ -179,6 +184,35 @@ Show the build provenance and the SBOM of the ``linux/amd64`` image:
 ``docker scout sbom apache/airflow:3.5.0-python3.13`` lists the packages from the SBOM, and
 ``docker scout cves`` checks them for known vulnerabilities.
 
+VEX statements
+--------------
+
+A scanner matches the versions of the packages it finds against vulnerability databases. It cannot tell
+whether the vulnerable code is actually in the image. A VEX statement records the answer for one
+vulnerability and one package: ``not_affected``, with the reason.
+
+The release workflow publishes VEX statements only where the vulnerable code is not in the image at all.
+They are kept in
+`vex-statements.json <https://github.com/apache/airflow/blob/main/.github/actions/attest-prod-image/vex-statements.json>`_,
+with the reason for each. For example, ``pip`` bundles the ``pkg_resources`` module of ``setuptools``
+70.3.0 and declares ``setuptools`` 70.3.0 in its own SBOM, so scanners report the vulnerabilities of that
+version of ``setuptools``, although the modules they are in are not part of ``pip``.
+
+Docker Scout reads the statements and leaves these vulnerabilities out of its results. The signed copy
+can be verified like the signed provenance, with its predicate type:
+
+.. code-block:: bash
+
+    gh attestation verify "oci://docker.io/apache/airflow@${DIGEST}" \
+        --repo apache/airflow \
+        --signer-workflow apache/airflow/.github/workflows/release_single_dockerhub_image.yml \
+        --predicate-type https://openvex.dev/ns/v0.2.0 \
+        --bundle-from-oci --format json \
+        | jq '.[0].verificationResult.statement.predicate'
+
+A statement does not make a vulnerability go away from an image released before it was written: VEX
+statements are published with each release and apply to the images of that release.
+
 What the attestations do not tell you
 -------------------------------------
 
@@ -194,5 +228,5 @@ What comes from the base image
 The hardened base image has supply chain metadata of its own, published by Docker: its SBOM,
 provenance, signatures and VEX statements, which say which vulnerabilities reported for its packages do
 not affect it. The Airflow image does not copy them: the build provenance of the Airflow image records the
-digest of the base image, where they can be looked up. Airflow does not publish VEX statements for its
-own images.
+digest of the base image, where they can be looked up. The VEX statements Airflow publishes cover only
+what the Airflow image adds to its base image.

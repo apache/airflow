@@ -1,0 +1,21 @@
+[
+  {
+    "vulnerability": {
+      "name": "CVE-2025-47273",
+      "aliases": ["GHSA-5rjg-fvgr-3xxf"]
+    },
+    "subcomponents": ["pkg:pypi/setuptools@70.3.0"],
+    "status": "not_affected",
+    "justification": "vulnerable_code_not_present",
+    "impact_statement": "setuptools 70.3.0 is listed only because pip vendors its pkg_resources module (pip/_vendor/pkg_resources) and declares it in pip/_vendor/bom.cdx.json. The vulnerability is in setuptools/package_index.py, which pip does not vendor. The setuptools distribution installed in the image is a fixed version."
+  },
+  {
+    "vulnerability": {
+      "name": "GHSA-xmj3-9gf7-h52w"
+    },
+    "subcomponents": ["pkg:pypi/setuptools@70.3.0"],
+    "status": "not_affected",
+    "justification": "vulnerable_code_not_present",
+    "impact_statement": "setuptools 70.3.0 is listed only because pip vendors its pkg_resources module (pip/_vendor/pkg_resources) and declares it in pip/_vendor/bom.cdx.json. The vulnerability is in setuptools/wheel.py, which pip does not vendor, and affects Windows only. The setuptools distribution installed in the image is a fixed version."
+  }
+]
