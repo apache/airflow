@@ -25,11 +25,25 @@ from unittest import mock
 import pytest
 from openai.types import Batch
 
-from airflow.providers.openai.hooks.openai import BatchStatus
+from airflow.providers.openai.hooks.openai import BatchStatus, OpenAIHook
 from airflow.providers.openai.triggers.openai import OpenAIBatchTrigger
 from airflow.triggers.base import TriggerEvent
 
 openai = pytest.importorskip("openai")
+
+
+@pytest.fixture
+def mock_client():
+    """Patch the async OpenAI client the trigger polls with."""
+    client = mock.AsyncMock()
+    with mock.patch.object(OpenAIHook, "aget_conn", return_value=client):
+        yield client
+
+
+@pytest.fixture
+def mock_batch(mock_client):
+    """The client's ``batches.retrieve``; set ``return_value`` to the batch it returns."""
+    return mock_client.batches.retrieve
 
 
 class TestOpenAIBatchTrigger:
@@ -138,7 +152,6 @@ class TestOpenAIBatchTrigger:
             ),
         ],
     )
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
     async def test_openai_batch_for_terminal_status(
         self, mock_batch, mock_batch_status, mock_status, mock_termination_reason, mock_message
     ):
@@ -170,7 +183,6 @@ class TestOpenAIBatchTrigger:
             (str(BatchStatus.VALIDATING)),
         ],
     )
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
     @mock.patch("airflow.providers.openai.triggers.openai.time.monotonic")
     async def test_openai_batch_for_timeout(self, mock_monotonic, mock_batch, mock_batch_status):
         """Trigger reports a timeout error once the monotonic elapsed time exceeds ``timeout``.
@@ -199,7 +211,6 @@ class TestOpenAIBatchTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
     @mock.patch("airflow.providers.openai.triggers.openai.time.monotonic")
     @mock.patch("airflow.providers.openai.triggers.openai.time.time")
     async def test_timeout_uses_monotonic_not_wall_clock(self, mock_wall, mock_monotonic, mock_batch):
@@ -228,7 +239,6 @@ class TestOpenAIBatchTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
     async def test_openai_batch_yields_single_terminal_event(self, mock_batch):
         """A terminal batch must produce exactly one event, not a success followed by an error."""
         mock_batch.return_value = self.mock_get_batch(str(BatchStatus.COMPLETED))
@@ -251,7 +261,6 @@ class TestOpenAIBatchTrigger:
         ]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
     async def test_openai_batch_for_unexpected_error(self, mock_batch):
         """Assert that run trigger messages in case of unexpected error"""
         mock_batch.return_value = 1.0  # FORCE FAILURE TO TEST EXCEPTION
@@ -273,7 +282,6 @@ class TestOpenAIBatchTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.openai.hooks.openai.OpenAIHook.get_batch")
     async def test_openai_batch_for_unexpected_status(self, mock_batch):
         """A batch status outside the known terminal set falls into the `unexpected_status` branch."""
         mock_batch.return_value = self.mock_get_batch("validating")
@@ -294,3 +302,19 @@ class TestOpenAIBatchTrigger:
         await asyncio.sleep(0.1)
         assert TriggerEvent(expected_result) == task.result()
         asyncio.get_event_loop().stop()
+
+    @pytest.mark.asyncio
+    async def test_openai_batch_polls_with_async_client_and_closes_it(self, mock_client, mock_batch):
+        mock_batch.return_value = self.mock_get_batch(str(BatchStatus.COMPLETED))
+        trigger = OpenAIBatchTrigger(
+            conn_id=self.CONN_ID,
+            batch_id=self.BATCH_ID,
+            poll_interval=self.POLL_INTERVAL,
+            timeout=self.TIMEOUT,
+        )
+
+        events = [event async for event in trigger.run()]
+
+        assert events[0].payload["status"] == "success"
+        mock_batch.assert_awaited_once_with(batch_id=self.BATCH_ID)
+        mock_client.close.assert_awaited_once()
