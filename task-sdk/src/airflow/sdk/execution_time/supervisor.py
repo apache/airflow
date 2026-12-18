@@ -1717,10 +1717,12 @@ class ActivitySubprocess(WatchedSubprocess):
         **kwargs,
     ) -> Self:
         """Fork and start a new subprocess to execute the given task."""
-        # fork+exec where the platform needs it (macOS) or the deployment opted in.
+        # A bare fork from a worker thread could inherit locks held by other tasks.
         # Tests override `target` with a local stub to exercise the base
         # infrastructure; keep bare fork for those.
-        use_exec = target is _subprocess_main and task_process_uses_exec()
+        use_exec = target is _subprocess_main and (
+            threading.current_thread() is not threading.main_thread() or task_process_uses_exec()
+        )
         if target is _subprocess_main and not use_exec:
             _import_task_runner_before_fork()
         proc: Self = super().start(
@@ -3274,7 +3276,7 @@ def supervise_task(
     """
     _make_process_nondumpable()
 
-    from airflow.sdk._shared.secrets_masker import reset_secrets_masker
+    from airflow.sdk._shared.secrets_masker import isolated_secrets_masker, reset_secrets_masker
     from airflow.sdk.definitions._internal.abstractoperator import DEFAULT_QUEUE
 
     if not client:
@@ -3323,7 +3325,12 @@ def supervise_task(
         )
         raise
 
-    with _ensure_client(server, token, client=client, dry_run=dry_run) as client:
+    # Resetting the shared masker from a worker thread would clear other tasks' secrets.
+    in_worker_thread = threading.current_thread() is not threading.main_thread()
+    with (
+        isolated_secrets_masker() if in_worker_thread else contextlib.nullcontext(),
+        _ensure_client(server, token, client=client, dry_run=dry_run) as client,
+    ):
         start = time.monotonic()
 
         # TODO: Use logging providers to handle the chunked upload for us etc.
@@ -3340,7 +3347,8 @@ def supervise_task(
             backend_classes=[type(b).__name__ for b in backends],
         )
 
-        reset_secrets_masker()
+        if not in_worker_thread:
+            reset_secrets_masker()
 
         try:
             result = coordinator.execute_task(

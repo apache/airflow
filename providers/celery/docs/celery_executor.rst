@@ -91,6 +91,10 @@ Some caveats:
 Threaded tasks with many Git bundle versions
 --------------------------------------------
 
+With the default Python coordinator, the Celery ``threads`` pool starts a
+fresh Python process for each task. The main worker thread handles shutdown
+signals.
+
 For short, trusted, thread-safe tasks, a dedicated worker can run several task
 instances in one Python process per Dag bundle version. This experimental mode
 requires a Task SDK that provides ``ThreadCoordinator``. Set these variables on

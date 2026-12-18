@@ -35,6 +35,7 @@ from __future__ import annotations
 import contextlib
 import os
 import signal
+import threading
 from typing import TYPE_CHECKING, Any
 
 import attrs
@@ -74,6 +75,10 @@ def _warm_shutdown_signals() -> Generator[None, None, None]:
     process (e.g. a reused Celery prefork worker) does not leak the handler into
     later tasks or clobber the worker's own signal handling.
     """
+    # Only the worker's main thread can own process-wide signal handlers.
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
 
     def _warm_shutdown(signum, frame):
         log.info(

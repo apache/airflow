@@ -29,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -58,7 +59,7 @@ from uuid6 import uuid7
 
 from airflow.executors.workloads import BundleInfo
 from airflow.sdk import DAG, BaseOperator, task_group, timezone
-from airflow.sdk._shared.secrets_masker import mask_secret
+from airflow.sdk._shared.secrets_masker import isolated_secrets_masker, mask_secret, redact
 from airflow.sdk.api import client as sdk_client
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import (
@@ -285,6 +286,40 @@ class TestSupervisor:
         with patch.dict(os.environ, local_dag_bundle_cfg(test_dags_dir, bundle_info.name)):
             with expectation:
                 supervise_task(**kw)
+
+    @pytest.mark.enable_redact
+    @patch.object(supervisor.WatchedSubprocess, "start", autospec=True)
+    @patch.object(supervisor, "task_process_uses_exec", autospec=True, return_value=False)
+    def test_default_coordinator_in_worker_thread(self, _uses_exec, start):
+        """Leave signals and masks with the worker and start a fresh interpreter for the task."""
+        ti = TaskInstance(
+            id=uuid7(),
+            task_id="extract",
+            dag_id="etl",
+            run_id="r",
+            try_number=1,
+            dag_version_id=uuid7(),
+            queue="default",
+        )
+        start.return_value = mock.Mock(spec=ActivitySubprocess, final_state=TaskInstanceState.SUCCESS)
+        start.return_value.wait.return_value = 0
+
+        @isolated_secrets_masker()
+        def run_in_worker():
+            mask_secret("worker-secret")
+            exit_code = supervise_task(
+                ti=ti,
+                dag_rel_path="etl.py",
+                bundle_info=FAKE_BUNDLE,
+                token="",
+                client=mock.Mock(spec=sdk_client.Client),
+            )
+            assert redact("worker-secret") == "***"
+            return exit_code
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(run_in_worker).result() == 0
+        assert start.call_args.kwargs["use_exec"] is True
 
     def test_supervise_task_logs_config_hint_on_connection_error(self, mocker, tmp_path):
         """Test that a connection failure reaching the Execution API is surfaced in the task
