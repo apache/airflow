@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock, patch
 
+import jinja2
 import pytest
 import time_machine
 from pydantic_ai import Agent
@@ -53,7 +54,12 @@ from airflow.providers.common.ai.sandbox.base import (
 )
 from airflow.providers.common.ai.tools import ToolCallError
 from airflow.providers.common.ai.toolsets import sandbox as sandbox_module
-from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory, has_jinja_markers
+from airflow.providers.common.ai.toolsets.sandbox import (
+    SandboxToolset,
+    _SpecFactory,
+    has_jinja_markers,
+    refuse_none_output,
+)
 from airflow.providers.common.compat.sdk import DAG, ObjectStoragePath, TaskGroup
 
 from unit.common.ai.sandbox.fake_tags import InMemoryTagStore
@@ -1192,8 +1198,10 @@ class TestSpecEnv:
     @pytest.mark.asyncio
     async def test_an_empty_string_value_is_passed_through(self):
         backend = _RecordingBackend()
-        ts = SandboxToolset(backend, spec=SandboxSpec(env={"FLAG": "{{ params.missing }}"}))
-        ts._spec_env = {"FLAG": ""}
+        ts = SandboxToolset(backend, spec=SandboxSpec(env={"FLAG": "{{ '' }}"}))
+        jinja_env = jinja2.Environment(finalize=refuse_none_output)
+
+        ts.render_env(lambda value: jinja_env.from_string(value).render())
 
         async with ts:
             await _call(ts, "run_command", {"command": "x"})

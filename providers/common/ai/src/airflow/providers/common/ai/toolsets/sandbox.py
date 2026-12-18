@@ -212,8 +212,8 @@ def _check_env_values(env: Mapping[Any, Any] | None) -> None:
     if bad:
         raise SandboxTerminalError(
             f"SandboxSpec.env must map strings to strings; these entries do not: {bad!r}. Convert the "
-            "value with str(), or fix the template or function that produced it (a connection without "
-            "a password gives None)."
+            "value with str(), or fix the function that produced it (a connection without a password "
+            "gives None)."
         )
 
 
@@ -451,16 +451,16 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         # The same object as ``_backend``, narrowed once for the attach and release paths.
         self._attachable = backend if isinstance(backend, AttachableSandboxBackend) else None
         self._owner = owner
-        # Never None: the documented default is "no environment, no egress", and a
-        # backend reads None as "no requirements stated". Passing None through would
-        # silently skip the contract check and hand back an unrestricted sandbox,
-        # which is the opposite of what the default promises.
         # Fixed here for the same reason as ``_attach_mode``: after rendering,
         # ``_spec_factory`` holds the resolved spec, not the callable.
         self._spec_mode_callable = spec is not None and not isinstance(spec, SandboxSpec)
         # AgentOperator's templater calls this with the task context and replaces it with
         # the SandboxSpec the callable returns. None unless ``spec`` is a callable.
         self._spec_factory: _SpecFactory | SandboxSpec | None = _SpecFactory(spec) if callable(spec) else None
+        # Never None: the documented default is "no environment, no egress", and a
+        # backend reads None as "no requirements stated". Passing None through would
+        # silently skip the contract check and hand back an unrestricted sandbox,
+        # which is the opposite of what the default promises.
         self._spec = spec if isinstance(spec, SandboxSpec) else SandboxSpec()
         # The environment values lifted out of the spec so AgentOperator can render them
         # on its copy: ``render_env`` rewrites this dict, the generic templater never sees it.

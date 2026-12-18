@@ -62,7 +62,7 @@ from airflow.providers.common.ai.sandbox import (
     dag_run_owner,
 )
 from airflow.providers.common.ai.toolsets import SandboxToolset
-from airflow.providers.common.compat.sdk import BaseHook, ObjectStoragePath, TriggerRule, dag, task
+from airflow.providers.common.compat.sdk import BaseHook, ObjectStoragePath, Param, TriggerRule, dag, task
 
 try:
     from airflow.providers.common.ai.toolsets.sql import SQLToolset
@@ -607,7 +607,9 @@ def build_egress_spec(context):
     start_date=datetime(2024, 1, 1, tzinfo=UTC),
     catchup=False,
     tags=["example", "sandbox"],
-    params={"egress_host": "pypi.org"},
+    # Whoever triggers the Dag can override a param, so a param that picks the allowed host is
+    # limited to the hosts this Dag is meant to reach.
+    params={"egress_host": Param("pypi.org", enum=["pypi.org", "files.pythonhosted.org"])},
 )
 def example_sandbox_spec_callable():
     """Choose the one host the sandbox may reach from a Dag param, on a backend that cannot be attached to."""
@@ -661,6 +663,8 @@ def example_sandbox_spec_callable_credential():
         llm_conn_id="pydanticai_default",
         toolsets=[
             # Needs the server's egress sidecar in dns+nft mode, as in the OpenSandbox example above.
+            # The server receives ``env`` before the egress policy is read back, so a policy it
+            # cannot enforce is caught only after the credential has been sent.
             SandboxToolset(
                 OpenSandboxBackend(opensandbox_conn_id="opensandbox_default"),
                 spec=build_credentialed_spec,
