@@ -67,6 +67,7 @@ from airflow_breeze.utils.gh_workflow_utils import mirror_hardened_base_images
 from airflow_breeze.utils.git_remotes import find_remote, find_remote_for_repo, get_remotes
 from airflow_breeze.utils.github import format_github_token_scope_guidance, retrieve_github_token
 from airflow_breeze.utils.path_utils import AIRFLOW_HOME_PATH, AIRFLOW_ROOT_PATH
+from airflow_breeze.utils.reproduce_ci import SKIP_LOCAL_REPRODUCTION
 from airflow_breeze.utils.run_utils import run_command
 
 if TYPE_CHECKING:
@@ -1766,7 +1767,9 @@ def set_milestone(
 @option_github_repository
 @option_verbose
 @option_dry_run
+@click.pass_context
 def fork_ci_reconcile(
+    ctx: click.Context,
     config_path: Path | None,
     output_file: Path,
     reported_file: Path | None,
@@ -1783,6 +1786,8 @@ def fork_ci_reconcile(
     from airflow_breeze.utils.github import get_ga_output
     from airflow_breeze.utils.shared_options import get_dry_run
 
+    # It acts on apache/airflow with the monitor's token, so a local run reproduces nothing.
+    ctx.meta[SKIP_LOCAL_REPRODUCTION] = True
     has_alerts = run_reconcile(
         GitHubClient(github_repository, dry_run=get_dry_run()),
         load_config(config_path or AIRFLOW_ROOT_PATH / ".github" / "fork-ci-gate.toml"),
