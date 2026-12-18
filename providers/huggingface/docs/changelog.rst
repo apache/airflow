@@ -27,6 +27,19 @@
 Changelog
 ---------
 
+0.2.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Add OpenLineage Dataset Version Facet for Hugging Face Provider (#78299, #79321)``
+* ``Add async metadata calls to the Hugging Face hook (#77089)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Give the new Hugging Face hook async tests specced mocks (#78494)``
+
 0.1.1
 .....
 

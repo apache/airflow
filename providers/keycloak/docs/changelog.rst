@@ -25,6 +25,9 @@
 Changelog
 ---------
 
+0.15.0
+......
+
 .. note::
 
     Non-team provisioning now generates resource-specific read/write permissions and the
@@ -61,6 +64,27 @@ Changelog
     can authorize access despite another permission's denial. Review custom
     authorization rules that depend on ``UNANIMOUS`` before provisioning an
     existing client. ``--dry-run`` reports the proposed change without applying it.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Narrow default Keycloak role permissions without multi-team mode (#79082)``
+* ``Fix Keycloak default role permission hierarchy (#74371)``
+
+Features
+~~~~~~~~
+
+* ``Use PKCE for the Keycloak browser login (#78154)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Return 403 for every refused Keycloak password login (#78708)``
+* ``Return 503 from Keycloak login and logout when Keycloak is down (#78633)``
+* ``Return clear errors when Keycloak refuses the browser login (#78157)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
 
 0.14.0
 ......
