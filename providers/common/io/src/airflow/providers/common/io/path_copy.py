@@ -237,13 +237,28 @@ def resolve_filesystems(
 def _build_fs(name: str, path: ObjectStoragePath, options: Mapping[str, Any]) -> AbstractFileSystem:
     scheme = path.protocol or "file"
     try:
-        return _get_fs(scheme, _conn_id_of(path), options)
+        fs = _get_fs(scheme, _conn_id_of(path), options)
+        _start_client(fs)
+        return fs
     except TypeError as err:
         # The filesystem's own message names the key but not where it came from.
         raise TypeError(
             f"{name} {sorted(options)} were refused by the {scheme!r} filesystem: {err}. "
             f"Check which options the provider that registers {scheme!r} accepts for storage_options."
         ) from err
+
+
+def _start_client(fs: AbstractFileSystem) -> None:
+    """
+    Create the client of a filesystem that would otherwise create it on first use.
+
+    s3fs keeps the options and builds its botocore client only on the first call, so
+    an option the client refuses would surface later, from the copy itself, without
+    naming the side or the option. s3fs marks this with ``set_session``; its sync
+    ``connect`` builds the client now. Other filesystems are left as they are.
+    """
+    if callable(getattr(fs, "set_session", None)) and callable(getattr(fs, "connect", None)):
+        fs.connect()
 
 
 def list_prefix(src: ObjectStoragePath, *, fs: AbstractFileSystem | None = None) -> list[dict[str, Any]]:
