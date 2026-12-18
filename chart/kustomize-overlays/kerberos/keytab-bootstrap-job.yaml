@@ -21,7 +21,7 @@
 #      airflow service principal with a random key and write a
 #      keytab to /tmp inside the KDC container.
 #   3. Copies the keytab out via kubectl cp and stores it in a
-#      Secret named "<release>-kerberos-keytab" under key "airflow.keytab".
+#      Secret named "<release>-kerberos-keytab" under key "kerberos.keytab".
 #
 # Idempotent: the Job uses kubectl apply for the Secret and "addprinc
 # -randkey ... || true" so a re-apply rotates the key cleanly.
@@ -81,7 +81,7 @@ spec:
               echo "Writing Secret ${SECRET_NAME}..."
               kubectl create secret generic "${SECRET_NAME}" \
                 --namespace "${NAMESPACE}" \
-                --from-file=airflow.keytab="${TMPFILE}" \
+                --from-file=kerberos.keytab="${TMPFILE}" \
                 --dry-run=client -o yaml | kubectl apply -f -
 
               echo "Done."
