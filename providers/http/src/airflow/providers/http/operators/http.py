@@ -32,7 +32,6 @@ from airflow.providers.common.compat.sdk import (
 )
 from airflow.providers.http.exceptions import HttpErrorException
 from airflow.providers.http.triggers.http import HttpResponseSerializer, HttpTrigger, serialize_auth_type
-from airflow.utils.helpers import merge_dicts
 
 if TYPE_CHECKING:
     from requests.auth import AuthBase
@@ -44,6 +43,21 @@ if TYPE_CHECKING:
 # PUT and DELETE are idempotent even though they are not safe; PATCH is not idempotent.
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"})
 HTTP_DEFERRABLE_DOCS = "https://airflow.apache.org/docs/apache-airflow-providers-http/stable/deferrable.html"
+
+
+def _merge_dicts(dict1: dict, dict2: dict) -> dict:
+    """
+    Merge two dicts recursively, returning a new dict without mutating inputs.
+
+    Lists are not concatenated. Items in dict2 overwrite those also found in dict1.
+    """
+    merged = dict1.copy()
+    for k, v in dict2.items():
+        if k in merged and isinstance(v, dict) and isinstance(merged[k], dict):
+            merged[k] = _merge_dicts(merged[k], v)
+        else:
+            merged[k] = v
+    return merged
 
 
 class HttpOperator(BaseOperator):
@@ -371,14 +385,14 @@ class HttpOperator(BaseOperator):
         data: str | dict | None = None  # makes mypy happy
         next_page_data_param = next_page_params.get("data")
         if isinstance(self.data, dict) and isinstance(next_page_data_param, dict):
-            data = merge_dicts(self.data, next_page_data_param)
+            data = _merge_dicts(self.data, next_page_data_param)
         else:
             data = next_page_data_param or self.data
 
         return dict(
             endpoint=next_page_params.get("endpoint") or self.endpoint,
             data=data,
-            headers=merge_dicts(self.headers, next_page_params.get("headers", {})),
-            extra_options=merge_dicts(self.extra_options, next_page_params.get("extra_options", {})),
+            headers=_merge_dicts(self.headers, next_page_params.get("headers", {})),
+            extra_options=_merge_dicts(self.extra_options, next_page_params.get("extra_options", {})),
             **self.request_kwargs,
         )
