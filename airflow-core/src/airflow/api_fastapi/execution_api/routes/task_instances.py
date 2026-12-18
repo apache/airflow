@@ -559,6 +559,7 @@ def ti_update_state(
             DR.logical_date,
             DagModel.owners,
             TI.working_set,
+            TI.queue,
         )
         .select_from(TI)
         .join(DR, and_(TI.dag_id == DR.dag_id, TI.run_id == DR.run_id))
@@ -567,7 +568,7 @@ def ti_update_state(
         .with_for_update(of=TI)
         .execution_options(include_all_attempts=True)
     )
-    # A 12-column select exceeds SQLAlchemy's typed ``select()`` overloads, so the row is untyped.
+    # A 13-column select exceeds SQLAlchemy's typed ``select()`` overloads, so the row is untyped.
     previous_state: str | None
     try_number: int
     max_tries: int
@@ -580,6 +581,7 @@ def ti_update_state(
     logical_date: datetime | None
     owners: str | None
     working_set: bool | None
+    ti_queue: str | None
     try:
         (
             previous_state,
@@ -594,6 +596,7 @@ def ti_update_state(
             logical_date,
             owners,
             working_set,
+            ti_queue,
         ) = tuple(session.execute(old).one())
         log.debug(
             "Retrieved current task instance state",
@@ -688,6 +691,7 @@ def ti_update_state(
             query=query,
             dag_id=dag_id,
             dag_bag=dag_bag,
+            ti_queue=ti_queue,
         )
     except DataError:
         # Let DataErrorHandler return a 422 instead of silently marking the TI FAILED below.
@@ -898,6 +902,7 @@ def _create_ti_state_update_query_and_update_state(
     session: SessionDep,
     dag_bag: DagBagDep,
     dag_id: str,
+    ti_queue: str | None,
 ) -> tuple[Update, TaskInstanceState, Sequence[Callable[[], None]]]:
     asset_callbacks: Sequence[Callable[[], None]] = ()
     if isinstance(ti_patch_payload, (TITerminalStatePayload, TIRetryStatePayload, TISuccessStatePayload)):
@@ -945,10 +950,18 @@ def _create_ti_state_update_query_and_update_state(
         if ti_patch_payload.trigger_timeout is not None:
             timeout = timezone.utcnow() + ti_patch_payload.trigger_timeout
 
+        # Older Task SDKs send the Dag file's queue, which a cluster policy may have overridden, so
+        # that one is swapped for the task instance's queue. Any other queue the worker chose is kept.
+        trigger_queue = ti_patch_payload.queue
+        if trigger_queue is not None and ti_queue not in (None, trigger_queue):
+            task = get_task(dag_bag, session.get(TI, task_instance_id), session=session)
+            if task is not None and task.queue == trigger_queue:
+                trigger_queue = ti_queue
+
         trigger_row = Trigger.from_serialized_kwargs(
             classpath=ti_patch_payload.classpath,
             serialized_kwargs=ti_patch_payload.trigger_kwargs,
-            queue=ti_patch_payload.queue,
+            queue=trigger_queue,
             team_name=get_team_name_for_ti(task_instance_id, session),
         )
         session.add(trigger_row)
