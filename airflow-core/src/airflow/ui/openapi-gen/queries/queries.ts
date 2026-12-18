@@ -2229,8 +2229,13 @@ export const useTriggerServiceGetTrigger = <TData = Common.TriggerServiceGetTrig
 * it readable.
 *
 * A response has a continuation token while the trigger's triggerer is live. Passed back, it gets only the
-* lines that triggerer logged since, from it alone. An answer with no token means they can't be read that
-* way any more, as when the trigger moved to another triggerer: ask again without one.
+* lines logged since. A deferred task's or callback's token reads them from the triggerer that handed it out
+* alone. An asset watcher's also reads on while its triggerer is late and after it moves to another
+* triggerer: the rest of its lines on the one it left, then those on the one it is on now. An answer with no
+* token means the lines can't be read that way any more, as when a deferred task's or callback's trigger
+* moved to another triggerer: ask again without one. ``has_more``, or the ``Airflow-Has-More`` header of an
+* NDJSON answer, says the read stopped at the most one request reads: ask again with the token at once for
+* the rest.
 *
 * An API server reads a few trigger logs at once; past that it answers 429 at once: ask again shortly, with the
 * same token.
@@ -2239,7 +2244,7 @@ export const useTriggerServiceGetTrigger = <TData = Common.TriggerServiceGetTrig
 * @param data.tailLines Number of most recent log lines to return.
 * @param data.token The continuation token of an earlier response, to get only the lines logged since.
 * @param data.accept
-* @returns TaskInstancesLogResponse Successful Response
+* @returns TriggerLogsResponse Successful Response
 * @throws ApiError
 */
 export const useTriggerServiceGetTriggerLogs = <TData = Common.TriggerServiceGetTriggerLogsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ accept, tailLines, token, triggerId }: {

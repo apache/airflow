@@ -46,6 +46,12 @@ class TaskInstancesLogResponse(BaseModel):
     continuation_token: str | None
 
 
+class TriggerLogsResponse(TaskInstancesLogResponse):
+    """A trigger's log lines, and whether its continuation token has more to read at once."""
+
+    has_more: bool = False
+
+
 class ExternalLogUrlResponse(BaseModel):
     """Response for the external log URL endpoint."""
 
