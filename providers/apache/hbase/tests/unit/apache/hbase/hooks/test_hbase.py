@@ -254,18 +254,6 @@ class TestHBaseThriftHook:
             assert result is True
             mock_table_exists.assert_called_once_with("test_table")
 
-    def test_get_openlineage_database_info(self):
-        """Test get_openlineage_database_info method."""
-        hook = HBaseThriftHook()
-        mock_connection = Connection(host="localhost", port=9090)
-
-        result = hook.get_openlineage_database_info(mock_connection)
-
-        if result:  # Only test if OpenLineage is available
-            assert result.scheme == "hbase"
-            assert result.authority == "localhost:9090"
-            assert result.database == "default"
-
 
 class TestTestConnection:
     """Test the `airflow connections test` hook contract."""

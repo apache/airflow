@@ -226,21 +226,6 @@ class HBaseThriftHook(BaseHook):
         self._get_strategy().delete_row(table_name, row_key, columns)
         self.log.info("Deleted row %s from table %s", row_key, table_name)
 
-    def get_openlineage_database_info(self, connection):
-        """Return HBase specific information for OpenLineage."""
-        try:
-            from airflow.providers.openlineage.sqlparser import (
-                DatabaseInfo,
-            )
-
-            return DatabaseInfo(
-                scheme="hbase",
-                authority=f"{connection.host}:{connection.port or 9090}",
-                database="default",
-            )
-        except ImportError:
-            return None
-
     @classmethod
     def get_ui_field_behaviour(cls) -> dict[str, Any]:
         """Return custom UI field behaviour for HBase connection."""

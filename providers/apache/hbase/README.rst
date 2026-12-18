@@ -58,33 +58,5 @@ PIP package                                 Version required
 ``thrift``                                  ``>=0.13.0``
 ==========================================  ==================
 
-Optional cross provider package dependencies
---------------------------------------------
-
-Those are dependencies that might be needed in order to use all the features of the package.
-You need to install the specified providers in order to use them.
-
-You can install such cross-provider dependencies when installing from PyPI. For example:
-
-.. code-block:: bash
-
-    pip install apache-airflow-providers-apache-hbase[openlineage]
-
-
-==============================================================================================================  ===============
-Dependent package                                                                                               Extra
-==============================================================================================================  ===============
-`apache-airflow-providers-openlineage <https://airflow.apache.org/docs/apache-airflow-providers-openlineage>`_  ``openlineage``
-==============================================================================================================  ===============
-
-Optional dependencies
-----------------------
-
-===============  ========================================
-Extra            Dependencies
-===============  ========================================
-``openlineage``  ``apache-airflow-providers-openlineage``
-===============  ========================================
-
 The changelog for the provider package can be found in the
 `changelog <https://airflow.apache.org/docs/apache-airflow-providers-apache-hbase/1.0.0/changelog.html>`_.
