@@ -6542,13 +6542,9 @@ export type $OpenApiTs = {
                  */
                 404: HTTPExceptionResponse;
                 /**
-                 * Conflict
+                 * Unprocessable Entity
                  */
-                409: HTTPExceptionResponse;
-                /**
-                 * Validation Error
-                 */
-                422: HTTPValidationError;
+                422: HTTPExceptionResponse;
             };
         };
     };
