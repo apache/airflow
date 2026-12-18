@@ -68,7 +68,7 @@ from airflow.callbacks.database_callback_sink import DatabaseCallbackSink
 from airflow.dag_processing.collection import AssetModelOperation, DagModelOperation
 from airflow.dag_processing.dagbag import DagBag, sync_bag_to_db
 from airflow.dag_processing.maintenance import cleanup_processor_metadata
-from airflow.exceptions import AirflowException, DeserializationError, TaskNotFound
+from airflow.exceptions import AirflowConfigException, AirflowException, DeserializationError, TaskNotFound
 from airflow.executors.base_executor import BaseExecutor
 from airflow.executors.executor_constants import MOCK_EXECUTOR
 from airflow.executors.executor_loader import ExecutorLoader
@@ -4022,6 +4022,191 @@ class TestSchedulerJob:
 
         statement = session.execute.call_args.args[0]
         assert "FROM task_instance USE INDEX (ti_state)" in str(statement.compile(dialect=mysql.dialect()))
+
+    def test_concurrency_map_counts_queues_per_executor(self, dag_maker, session):
+        default = ExecutorName(alias="default_exec", module_path="default.exec.module.path")
+        secondary = ExecutorName(alias="secondary_exec", module_path="secondary.exec.module.path")
+        tasks = {
+            "running_default": (None, "q1", TaskInstanceState.RUNNING),
+            "queued_default_alias": ("default_exec", "q1", TaskInstanceState.QUEUED),
+            "deferred_default": (None, "q1", TaskInstanceState.DEFERRED),
+            "scheduled_default": (None, "q1", TaskInstanceState.SCHEDULED),
+            "running_secondary": ("secondary_exec", "q1", TaskInstanceState.RUNNING),
+            "running_default_q2": (None, "q2", TaskInstanceState.RUNNING),
+            "running_removed_executor": (None, "q1", TaskInstanceState.RUNNING),
+        }
+        with dag_maker(dag_id="queues", session=session):
+            for task_id, (executor, queue, _) in tasks.items():
+                EmptyOperator(task_id=task_id, executor=executor, queue=queue)
+        dag_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        for ti in dag_run.get_task_instances(session=session):
+            ti.state = tasks[ti.task_id][2]
+            if ti.task_id == "running_removed_executor":
+                ti.executor = "removed_exec"
+        session.flush()
+        concurrency_map = ConcurrencyMap()
+        with assert_queries_count(2, session=session):
+            concurrency_map.load(
+                session=session,
+                executor_queues=[(default, "q1"), (secondary, "q1")],
+                executor_names=[default, secondary],
+            )
+
+        # Only running and queued task instances count, per resolved executor, in the queues passed to
+        # load. A task instance without an executor is the default executor's; an unknown one is skipped.
+        assert concurrency_map.queue_active_tasks_map == {(default, "q1"): 2, (secondary, "q1"): 1}
+
+        scheduled = dag_run.get_task_instance("scheduled_default", session=session)
+        concurrency_map.add_selected_task_instance(scheduled, default)
+        concurrency_map.add_selected_task_instance(scheduled)
+
+        assert concurrency_map.queue_active_tasks_map[default, "q1"] == 3
+
+        # Without limits, the queues are not counted.
+        with assert_queries_count(1, session=session):
+            concurrency_map.load(session=session)
+
+        assert concurrency_map.queue_active_tasks_map == {}
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            pytest.param(None, {}, id="default"),
+            pytest.param(
+                '{"default_exec": {"q1": 20}, "secondary.exec.module.path": {"q1": 2, "q2": 0}}',
+                {("default", "q1"): 20, ("secondary", "q1"): 2, ("secondary", "q2"): 0},
+                id="limits",
+            ),
+        ],
+    )
+    def test_max_active_tasks_per_queue_config(self, value, expected, mock_executors):
+        names = {"default": mock_executors[0].name, "secondary": mock_executors[1].name}
+        config = {} if value is None else {("scheduler", "max_active_tasks_per_queue"): value}
+        with conf_vars(config):
+            limits = SchedulerJobRunner(job=Job())._max_active_tasks_per_queue
+
+        assert limits == {(names[executor], queue): limit for (executor, queue), limit in expected.items()}
+
+    @pytest.mark.parametrize(
+        ("value", "message"),
+        [
+            pytest.param('["q1"]', "must be a JSON object of executors", id="not-an-object"),
+            pytest.param('{"default_exec": ["q1"]}', "must be a JSON object of queue names", id="not-queues"),
+            pytest.param(
+                '{"unknown_exec": {"q1": 1}}', "Unknown executor 'unknown_exec'", id="unknown-executor"
+            ),
+            pytest.param('{"default_exec": {"q1": -1}}', "Invalid limit -1", id="negative"),
+            pytest.param('{"default_exec": {"q1": 1.5}}', "Invalid limit 1.5", id="float"),
+            pytest.param('{"default_exec": {"q1": "2"}}', "Invalid limit '2'", id="string"),
+            pytest.param('{"default_exec": {"q1": true}}', "Invalid limit True", id="boolean"),
+            pytest.param('{"default_exec": {"": 1}}', "for queue ''", id="empty-queue"),
+            pytest.param(
+                '{"default_exec": {"q1": 1}, "default.exec.module.path": {"q1": 2}}',
+                "set twice",
+                id="set-twice",
+            ),
+        ],
+    )
+    def test_max_active_tasks_per_queue_rejects_invalid_config(self, value, message, mock_executors):
+        with conf_vars({("scheduler", "max_active_tasks_per_queue"): value}):
+            with pytest.raises(AirflowConfigException, match=re.escape(message)):
+                SchedulerJobRunner(job=Job())
+
+    def test_max_active_tasks_per_queue_rejects_multi_team(self, mock_executors):
+        with conf_vars(
+            {
+                ("core", "multi_team"): "true",
+                ("scheduler", "max_active_tasks_per_queue"): '{"default_exec": {"q1": 1}}',
+            }
+        ):
+            with pytest.raises(AirflowConfigException, match=r"not supported with \[core\] multi_team"):
+                SchedulerJobRunner(job=Job())
+
+    @conf_vars({("scheduler", "max_active_tasks_per_queue"): '{"default_exec": {"default": 2}}'})
+    def test_find_executable_task_instances_max_active_tasks_per_queue(
+        self, dag_maker, mock_executors, session
+    ):
+        running = ["running_default", "running_secondary_1", "running_secondary_2", "running_secondary_3"]
+        with dag_maker(dag_id="queue_limits", session=session):
+            EmptyOperator(task_id="running_default")
+            EmptyOperator(task_id="default_first", priority_weight=3)
+            EmptyOperator(task_id="default_second", priority_weight=2)
+            for task_id in ("running_secondary_1", "running_secondary_2", "running_secondary_3"):
+                EmptyOperator(task_id=task_id, executor="secondary_exec")
+            EmptyOperator(task_id="secondary_first", executor="secondary_exec")
+            EmptyOperator(task_id="secondary_second", executor="secondary_exec")
+        dag_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        for ti in dag_run.get_task_instances(session=session):
+            ti.state = State.RUNNING if ti.task_id in running else State.SCHEDULED
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        queued = self.job_runner._select_task_instances_to_queue(
+            32, make_pool_stats(), set(), session=session
+        )
+
+        # Every task instance is in [operators] default_queue, as none sets a queue. The default executor
+        # has room for one more next to its running one; the secondary executor's running task instances
+        # don't count, and its own queue has no limit.
+        assert {ti.queue for ti in dag_run.get_task_instances(session=session)} == {"default"}
+        assert sorted(ti.task_id for ti in queued) == ["default_first", "secondary_first", "secondary_second"]
+
+    @conf_vars({("scheduler", "max_active_tasks_per_queue"): '{"default_exec": {"full": 1, "one_slot": 1}}'})
+    def test_find_executable_task_instances_full_queue_does_not_starve_other_queues(
+        self, dag_maker, mock_executors, session
+    ):
+        with dag_maker(dag_id="queue_starvation", session=session):
+            EmptyOperator(task_id="running_full", queue="full")
+            EmptyOperator(task_id="full", queue="full", priority_weight=20)
+            for i in range(5):
+                EmptyOperator(task_id=f"one_slot_{i}", queue="one_slot", priority_weight=10 - i)
+            EmptyOperator(task_id="other", queue="other", priority_weight=1)
+        dag_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        for ti in dag_run.get_task_instances(session=session):
+            ti.state = State.RUNNING if ti.task_id == "running_full" else State.SCHEDULED
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        queued = self.job_runner._select_task_instances_to_queue(2, make_pool_stats(), set(), session=session)
+
+        # The first candidate query only brings task instances of "one_slot" (the Dag run gives at most
+        # 2 * max_tis candidates); the refill query leaves out "one_slot" once its slot is taken.
+        assert sorted(ti.task_id for ti in queued) == ["one_slot_0", "other"]
+
+    @pytest.mark.parametrize(
+        ("starved_executor", "expected"),
+        [
+            pytest.param("default", ["default_q2", "no_queue", "secondary_q1"], id="default-executor"),
+            pytest.param(
+                "secondary",
+                ["default_alias_q1", "default_module_q1", "default_q1", "default_q2", "no_queue"],
+                id="secondary-executor",
+            ),
+        ],
+    )
+    def test_build_schedulable_tis_query_excludes_starved_executor_queues(
+        self, dag_maker, mock_executors, session, starved_executor, expected
+    ):
+        with dag_maker(dag_id="starved_queue", session=session):
+            EmptyOperator(task_id="default_q1", queue="q1")
+            EmptyOperator(task_id="default_alias_q1", queue="q1", executor="default_exec")
+            EmptyOperator(task_id="default_module_q1", queue="q1", executor="default.exec.module.path")
+            EmptyOperator(task_id="secondary_q1", queue="q1", executor="secondary_exec")
+            EmptyOperator(task_id="default_q2", queue="q2")
+            EmptyOperator(task_id="no_queue")
+        dag_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        for ti in dag_run.get_task_instances(session=session):
+            ti.state = State.SCHEDULED
+            if ti.task_id == "no_queue":
+                ti.queue = None
+        session.flush()
+        executor_name = {"default": mock_executors[0].name, "secondary": mock_executors[1].name}
+
+        query = SchedulerJobRunner(job=Job())._build_schedulable_tis_query(
+            set(), set(), set(), set(), 32, starved_executor_queues={(executor_name[starved_executor], "q1")}
+        )
+
+        assert sorted(ti.task_id for ti in session.scalars(query)) == expected
 
     @pytest.mark.parametrize(
         ("task_limit", "expected_queued", "expected_counted_dags"),
