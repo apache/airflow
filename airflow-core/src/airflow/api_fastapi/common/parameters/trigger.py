@@ -138,21 +138,22 @@ class _TriggerAssetIdFilter(BaseParam[int]):
 class _TriggerScheduledDagIdFilter(BaseParam[str]):
     """Filter asset watchers' triggers on a Dag scheduled on a watched asset, as the watchers' scheduled_dag_ids."""
 
-    def __init__(self, asset_ids: set[int] | None = None) -> None:
+    def __init__(self, asset_ids: set[int] | None = None, *, skip_paused_watchers: bool = False) -> None:
         super().__init__()
         self.asset_ids = asset_ids or set()
+        self.skip_paused_watchers = skip_paused_watchers
 
     def to_orm(self, select: Select) -> Select:
         if self.value is None:
             return select
-        # A paused watcher sends the Dag nothing, even when its trigger runs, and fails, for another watcher.
+        watchers = sql_select(AssetWatcherModel.trigger_id).where(
+            AssetWatcherModel.asset_id.in_(self.asset_ids)
+        )
+        if self.skip_paused_watchers:
+            watchers = watchers.where(~AssetWatcherModel.is_paused)
         return select.where(
             or_(
-                Trigger.id.in_(
-                    sql_select(AssetWatcherModel.trigger_id).where(
-                        AssetWatcherModel.asset_id.in_(self.asset_ids), ~AssetWatcherModel.is_paused
-                    )
-                ),
+                Trigger.id.in_(watchers),
                 and_(
                     Trigger.finished_at.is_not(None),
                     Trigger.used_by_ref["asset_id"].as_integer().in_(self.asset_ids),
@@ -166,10 +167,12 @@ class _TriggerScheduledDagIdFilter(BaseParam[str]):
         readable: ReadableTriggersFilterDep,
         readable_dag_ids: ReadableDagIdsDep,
         session: SessionDep,
+        status_filter: Annotated[_TriggerStatusFilter, Depends(_TriggerStatusFilter.depends)],
         scheduled_dag_id: str | None = Query(
             default=None,
-            description="Return only the triggers of unpaused watchers on assets this Dag is scheduled on, "
-            "directly or by an asset name or URI reference.",
+            description="Return only the triggers of watchers on assets this Dag is scheduled on, directly or "
+            "by an asset name or URI reference. With a status filter that leaves out ``paused``, only the "
+            "triggers of those watchers that are not paused.",
         ),
     ) -> _TriggerScheduledDagIdFilter:
         asset_ids: set[int] = set()
@@ -177,7 +180,12 @@ class _TriggerScheduledDagIdFilter(BaseParam[str]):
         if scheduled_dag_id is not None and scheduled_dag_id in readable_dag_ids():
             scheduled = set(session.scalars(select_scheduled_asset_ids(dag_id=scheduled_dag_id)))
             asset_ids = scheduled & readable.asset_ids
-        return cls(asset_ids).set_value(scheduled_dag_id)
+        # A paused watcher sends the Dag nothing, even while its trigger runs, or fails, for another watcher:
+        # asked for running or failing triggers, the Dag has none through it. Asked for paused ones or for
+        # every status, the Dag's paused watchers are what is asked for.
+        statuses = status_filter.value or []
+        skip_paused_watchers = bool(statuses) and TriggerStatus.PAUSED not in statuses
+        return cls(asset_ids, skip_paused_watchers=skip_paused_watchers).set_value(scheduled_dag_id)
 
 
 class _TriggerTeamsFilter(BaseParam[list[str]]):

@@ -623,9 +623,17 @@ class TestGetTriggers:
         assert [t["id"] for t in body["triggers"]] == expected
         assert body["total_entries"] == len(expected)
 
-    @pytest.mark.parametrize(("paused", "found"), [(True, False), (False, True)], ids=["paused", "active"])
-    def test_filter_by_a_scheduled_dag_leaves_out_its_paused_watchers(
-        self, test_client, session, triggers, paused, found
+    @pytest.mark.parametrize(
+        ("statuses", "paused", "found"),
+        [
+            pytest.param(["failing"], True, False, id="failing-paused"),
+            pytest.param(["failing"], False, True, id="failing-active"),
+            pytest.param([], True, True, id="any-status-paused"),
+            pytest.param(["failing", "paused"], True, True, id="failing-or-paused-paused"),
+        ],
+    )
+    def test_filter_by_a_scheduled_dag_leaves_out_its_paused_watchers_only_for_other_statuses(
+        self, test_client, session, triggers, statuses, paused, found
     ):
         # dag_queued's own watcher shares the failing trigger, which keeps failing for the other watcher.
         asset = _watcher(session, "paused", triggers["failing"])
@@ -634,11 +642,26 @@ class TestGetTriggers:
         )
         _schedule(session, "dag_queued", asset, "direct")
         session.commit()
-        params = {"kind": "asset_watcher", "status": "failing", "scheduled_dag_id": "dag_queued"}
+        params = {"kind": "asset_watcher", "status": statuses, "scheduled_dag_id": "dag_queued"}
 
         body = test_client.get("/triggers", params=params).json()
 
-        assert [t["id"] for t in body["triggers"]] == ([triggers["failing"].id] if found else [])
+        assert (triggers["failing"].id in [t["id"] for t in body["triggers"]]) is found
+
+    def test_filter_by_a_scheduled_dag_finds_its_paused_triggers(self, test_client, session, triggers):
+        trigger = _trigger(session, "all_paused")
+        asset = _watcher(session, "all_paused", trigger)
+        session.execute(
+            update(AssetWatcherModel).where(AssetWatcherModel.asset_id == asset.id).values(is_paused=True)
+        )
+        _schedule(session, "dag_queued", asset, "direct")
+        session.commit()
+        params = {"kind": "asset_watcher", "status": "paused", "scheduled_dag_id": "dag_queued"}
+
+        body = test_client.get("/triggers", params=params).json()
+
+        assert [t["id"] for t in body["triggers"]] == [trigger.id]
+        assert [t["status"] for t in body["triggers"]] == ["paused"]
 
     @pytest.mark.parametrize(
         ("readable", "expected", "never_sent"),
