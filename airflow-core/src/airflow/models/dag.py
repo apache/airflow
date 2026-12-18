@@ -95,6 +95,7 @@ if TYPE_CHECKING:
     )
     from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.serialization.serialized_objects import LazyDeserializedDAG
+    from airflow.timetables.base import DagRunInfo
     from airflow.utils.sqlalchemy import Select
 
     UKey: TypeAlias = SerializedAssetUniqueKey
@@ -863,24 +864,30 @@ class DagModel(Base):
         dag: SerializedDAG | LazyDeserializedDAG,
         *,
         reference_run: DagRun | None,
+        reference_run_info: DagRunInfo | None = None,
     ) -> None:
         """
         Calculate ``next_dagrun`` and `next_dagrun_create_after``.
 
         :param dag: The DAG object
         :param reference_run: The automated run used as the basis for computing the
-            next run, or None if not yet scheduled. This is the run the scheduler is
-            currently processing, which is not necessarily the latest run of the dag:
-            scheduler processing order and concurrent run creation in a distributed
-            system mean a newer run may already exist.
+            next run, or None if not yet scheduled (or if ``reference_run_info`` is given).
+            This is the run the scheduler is currently processing, which is not necessarily
+            the latest run of the dag: scheduler processing order and concurrent run creation
+            in a distributed system mean a newer run may already exist.
+        :param reference_run_info: Run info used as the basis instead of ``reference_run``,
+            for a scheduled slot that no automated run describes (for example, when a manual
+            run already holds its logical date). Cannot be combined with ``reference_run``.
         """
         if isinstance(reference_run, datetime):
             raise ValueError(
                 "Passing a datetime to `DagModel.calculate_dagrun_date_fields` is not supported. "
                 "Provide a data interval instead."
             )
+        if reference_run and reference_run_info:
+            raise ValueError("Pass either `reference_run` or `reference_run_info`, not both.")
 
-        last_run_info = None
+        last_run_info = reference_run_info
         if reference_run:
             last_run_info = dag.timetable.run_info_from_dag_run(dag_run=reference_run)
         next_dagrun_info = dag.next_dagrun_info(last_automated_run_info=last_run_info)
