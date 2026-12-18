@@ -145,6 +145,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     report_project_ci_passed,
     report_project_ci_runs_started,
     run_reconcile,
+    search_discovery_candidates,
     stale_floor_reason,
     status_state,
 )
@@ -3118,6 +3119,43 @@ def test_state_comment_is_found_beyond_the_first_page(client):
     assert found.marker_comment_id == 3
     assert found.comments_cursor is None
     assert [c.args[1]["cursor"] for c in client.graphql.call_args_list] == ["c1", "c2"]
+
+
+def test_search_asks_for_smaller_pages_while_github_times_out(client):
+    timeout = GitHubError("gh api graphql still failing after 4 attempts: gh: HTTP 504")
+    client.graphql.side_effect = [
+        timeout,
+        timeout,
+        {"search": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"}, "nodes": [{"number": 1}]}},
+        _search_result({"number": 2}),
+        _search_result({"number": 3}),
+    ]
+
+    nodes = list(search_discovery_candidates(client, repo=REPO, now=NOW))
+
+    assert [node["number"] for node in nodes] == [1, 2, 3]
+    assert [
+        (c.args[1].get("first"), c.args[1]["cursor"], "$first: Int = 100" in c.args[0])
+        for c in client.graphql.call_args_list
+    ] == [(None, None, True), (25, None, True), (10, None, True), (10, "c1", True), (None, None, True)]
+
+
+@pytest.mark.parametrize(
+    ("errors", "expected_calls"),
+    [
+        pytest.param(
+            ["gh api graphql failed: Could not resolve to a Repository"], 1, id="not-a-server-error"
+        ),
+        pytest.param(["gh: HTTP 504"] * 3, 3, id="smallest-page-fails-too"),
+    ],
+)
+def test_search_gives_up(client, errors, expected_calls):
+    client.graphql.side_effect = [GitHubError(error) for error in errors]
+
+    with pytest.raises(GitHubError):
+        list(search_discovery_candidates(client, repo=REPO, now=NOW))
+
+    assert client.graphql.call_count == expected_calls
 
 
 def test_unreadable_fork_is_an_error_observation(client):
