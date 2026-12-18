@@ -29,12 +29,13 @@ from click.testing import CliRunner
 from airflow_breeze import global_constants
 from airflow_breeze.commands import release_management_commands
 from airflow_breeze.commands.release_management_commands import (
-    ISSUE_MATCH_IN_BODY,
     _build_local_build_image,
     _ensure_default_python_for_reproducible_client,
     _is_initial_provider_release,
     _should_include_provider_in_issue,
+    find_linked_issue_numbers,
     get_commented_out_prs_from_provider_changelogs,
+    get_linked_issues,
     get_package_version_possibly_from_stable_txt,
     get_prs_for_package,
     get_prs_from_git_log_for_new_provider,
@@ -368,14 +369,53 @@ def test_get_package_version_possibly_from_stable_txt_for_ts_sdk(
         ("Some description closes: #12345 and more text", [12345]),
         # reference at the very end of the body (e.g. "Fixes #53843" as the last line)
         ("Generated-by: some agent Fixes #53843", [53843]),
-        ("related: #111, also see #222", [111, 222]),
-        ("adjacent references see #111 #222", [111, 222]),
+        ("related: #111, also see #222", [111]),
+        ("related: #111, #222 and apache/airflow#333", [111, 222, 333]),
+        ("related: #111, #222, and #333", [111, 222, 333]),
+        ("These changes are related\n\n#111 is out of scope", []),
+        ("See tools/fix#111", []),
+        ("closes #222 #111\n#333 is another matter", [111, 222]),
+        ("closes: #111\nrelated: #222", [111, 222]),
+        ("Resolved #111 and solves #222", [111, 222]),
+        ("**Closes:** #111", [111]),
+        ("Related to #111", [111]),
+        ("fixes https://github.com/apache/airflow/issues/111", [111]),
+        ("closes apache/airflow#111", [111]),
+        ("follow-up of #111, same approach as #222", []),
+        ("unrelated #111 and a prefix #222", []),
+        ("closes https://github.com/apache/airflow/pull/111", []),
         ("no references here", []),
         ("PR#123 without space is not a reference", []),
     ],
 )
-def test_issue_match_in_body(body: str, expected: list[int]):
-    assert [int(m.group(1)) for m in ISSUE_MATCH_IN_BODY.finditer(body)] == expected
+def test_find_linked_issue_numbers(body: str, expected: list[int]):
+    assert find_linked_issue_numbers(body) == expected
+
+
+def test_get_linked_issues_keeps_only_existing_issues_outside_code_blocks():
+    from github import UnknownObjectException
+
+    issue = SimpleNamespace(number=111, pull_request=None)
+    pull_request = SimpleNamespace(number=222, pull_request=SimpleNamespace(url="pull/222"))
+
+    def get_issue(number: int):
+        if number == 333:
+            raise UnknownObjectException(404, None, None)
+        return {111: issue, 222: pull_request}[number]
+
+    repo = mock.Mock(spec_set=["get_issue"])
+    repo.get_issue.side_effect = get_issue
+    pr = SimpleNamespace(body="closes: #111\nrelated: #222\nfixes #333\n`closes #444`\n```\nfixes #555\n```")
+
+    assert get_linked_issues(repo, pr) == [issue]
+    assert [call.args[0] for call in repo.get_issue.call_args_list] == [111, 222, 333]
+
+
+def test_get_linked_issues_without_body():
+    repo = mock.Mock(spec_set=["get_issue"])
+
+    assert get_linked_issues(repo, SimpleNamespace(body=None)) == []
+    repo.get_issue.assert_not_called()
 
 
 @pytest.mark.parametrize(
