@@ -47,6 +47,9 @@ Toolsets
    * - :doc:`DataFusionToolset <toolsets/datafusion>`
      - Object storage (S3, GCS, Azure Blob Storage, local filesystem, Apache Iceberg) via
        Apache DataFusion
+   * - :doc:`LlamaIndexRetrievalToolset <toolsets/llamaindex_retrieval>`
+     - Any LlamaIndex vector store that keeps each chunk's text, such as Postgres with
+       pgvector, or an index persisted to object storage, read-only
    * - :doc:`ToolLoggingCapability <toolsets/logging>`
      - Airflow task logs
    * - :doc:`MCPToolset <toolsets/mcp>`

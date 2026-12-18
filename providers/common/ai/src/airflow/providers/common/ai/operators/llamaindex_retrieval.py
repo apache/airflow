@@ -19,10 +19,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from airflow.providers.common.ai.utils.vector_store import check_vector_store_factory, open_vector_store
+from airflow.providers.common.ai.utils.vector_store import (
+    check_vector_store_factory,
+    open_storage_context,
+    open_vector_store,
+    resolve_embed_model,
+)
 from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseOperator,
@@ -170,70 +174,12 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         }
 
     def _resolve_embed_model(self) -> BaseEmbedding:
-        """
-        Return a ready-to-use ``BaseEmbedding``.
-
-        Three cases:
-
-        * ``None`` or ``str`` -- build an ``OpenAIEmbedding`` via
-          ``LlamaIndexHook`` (the framework's documented ``default``
-          behaviour).
-        * Has ``get_text_embedding`` / ``_get_query_embedding`` -- treat as
-          a pre-built ``BaseEmbedding`` (duck-typed to avoid forcing a
-          ``llama_index`` import here).
-        * Anything else -- ``TypeError`` with a clear pointer.
-        """
-        if self.embed_model is None or isinstance(self.embed_model, str):
-            from airflow.providers.common.ai.hooks.llamaindex import LlamaIndexHook
-
-            return LlamaIndexHook(
-                llm_conn_id=self.llm_conn_id,
-                embed_conn_id=self.embed_conn_id,
-                embed_model=self.embed_model,
-                embedding_kwargs=self.embedding_kwargs,
-            ).get_embedding_model()
-
-        # ``BaseEmbedding`` always exposes these two methods (see
-        # ``llama_index.core.base.embeddings.base``). Duck-typing avoids
-        # importing ``llama_index`` here and also catches the case where an
-        # unresolved ``XComArg`` slips through.
-        if hasattr(self.embed_model, "get_text_embedding") and hasattr(
-            self.embed_model, "_get_query_embedding"
-        ):
-            if self.embedding_kwargs:
-                self.log.warning(
-                    "embedding_kwargs is ignored when embed_model is a pre-built embedding model"
-                )
-            return self.embed_model
-
-        raise TypeError(
-            "embed_model must be a string model name, a LlamaIndex "
-            f"``BaseEmbedding`` instance, or None. Got {type(self.embed_model).__name__!r}."
+        return resolve_embed_model(
+            self.embed_model,
+            llm_conn_id=self.llm_conn_id,
+            embed_conn_id=self.embed_conn_id,
+            embedding_kwargs=self.embedding_kwargs,
         )
 
     def _open_storage_context(self, storage_context_cls: Any, persist_dir: str) -> Any:
-        """Open a ``StorageContext`` from a local path or storage URI."""
-        if "://" in persist_dir:
-            from airflow.providers.common.compat.sdk import ObjectStoragePath
-
-            source = ObjectStoragePath(persist_dir, conn_id=self.persist_conn_id)
-            if not source.is_dir():
-                raise FileNotFoundError(
-                    f"Persisted LlamaIndex index not found at '{persist_dir}'. "
-                    "Did you run LlamaIndexEmbeddingOperator with the same persist_dir first?"
-                )
-            # ``str(source)`` returns ``s3://<conn_id>@<bucket>/...`` when
-            # ``conn_id`` is set (see ``task-sdk/.../io/path.py``), which
-            # fsspec misinterprets. Pass the raw user URI as the path string
-            # and the authenticated filesystem separately.
-            return storage_context_cls.from_defaults(
-                persist_dir=persist_dir,
-                fs=source.fs,
-            )
-
-        if not Path(persist_dir).is_dir():
-            raise FileNotFoundError(
-                f"Persisted LlamaIndex index not found at '{persist_dir}'. "
-                "Did you run LlamaIndexEmbeddingOperator with the same persist_dir first?"
-            )
-        return storage_context_cls.from_defaults(persist_dir=persist_dir)
+        return open_storage_context(storage_context_cls, persist_dir, conn_id=self.persist_conn_id)

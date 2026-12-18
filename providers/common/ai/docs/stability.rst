@@ -249,9 +249,9 @@ Everything this provider ships that is not in the table above is experimental.
    * - LangChain and LlamaIndex hooks and the LangChain tool bridge
        (:doc:`hooks/langchain`, :doc:`toolsets/langchain`, :doc:`hooks/llamaindex`)
      - Each follows the API of a framework that changes often.
-   * - The retrieval operators: ``DocumentLoaderOperator``,
-       ``LlamaIndexEmbeddingOperator`` and ``LlamaIndexRetrievalOperator``
-       (:doc:`rag_pipelines`)
+   * - The retrieval operators and toolset: ``DocumentLoaderOperator``,
+       ``LlamaIndexEmbeddingOperator``, ``LlamaIndexRetrievalOperator`` and
+       ``LlamaIndexRetrievalToolset`` (:doc:`rag_pipelines`, :doc:`toolsets/llamaindex_retrieval`)
      - Whether retrieval pipelines belong in this provider, which bridges Airflow to agent
        frameworks rather than replacing them, is still open.
    * - :class:`~airflow.providers.common.ai.toolsets.datafusion.DataFusionToolset`

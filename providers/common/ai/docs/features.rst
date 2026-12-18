@@ -116,6 +116,10 @@ checklist.
    * - :doc:`ObjectStorageToolset <toolsets/object_storage>`
      - Lists and reads files under one object storage path.
      - None
+   * - :doc:`LlamaIndexRetrievalToolset <toolsets/llamaindex_retrieval>`
+     - Searches a LlamaIndex vector store or persisted index for the passages the agent
+       asks for.
+     - ``llamaindex``
    * - :doc:`MCPToolset <toolsets/mcp>`
      - Gives the agent the tools of an MCP server.
      - ``mcp``
