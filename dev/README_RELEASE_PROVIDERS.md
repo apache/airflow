@@ -2228,7 +2228,7 @@ This should normally not be needed unless there is some problem with the workflo
 > workflow manually. See [`registry/README.md`](../registry/README.md) for details.
 >
 > These workflows only build: the upload to S3 runs afterwards, in a `Publish artifacts of run <id>` run
-> of [`publish-artifacts-to-s3.yml`](../.github/workflows/publish-artifacts-to-s3.yml) that starts when
+> of [`publish-artifacts-to-s3.yml`](https://github.com/apache/airflow/blob/main/.github/workflows/publish-artifacts-to-s3.yml) that starts when
 > the build succeeds. `breeze workflow-run publish-docs` waits for it; when you dispatch a workflow by
 > hand, check that run too.
 >
