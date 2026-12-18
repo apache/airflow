@@ -15,7 +15,6 @@
     specific language governing permissions and limitations
     under the License.
 
-
 .. _howto/frameworks:strands:
 
 Strands Agents
@@ -218,8 +217,9 @@ Each toolset gives the model a fixed set of tools, and you set its limits when y
         :ref:`howto/frameworks:strands-hooks`
 
 A query that names a table outside ``allowed_tables``, or a path outside the storage
-root, never reaches the database or the store. The model gets the reason back, and can
-try again. ``max_rows`` and ``max_output_bytes`` work differently: the query or read
+root, is rejected before it runs. The model gets the reason back, and can try again.
+The table check reads the SQL with sqlglot, so treat it as one layer of defense and not
+as the only one. ``max_rows`` and ``max_output_bytes`` work differently: the query or read
 still runs, and the result is cut to fit, with a note to the model that it was. A file
 larger than ``max_read_bytes`` is refused. With the example's two toolsets over a
 SQLite database that also holds a ``salaries`` table, and a local directory with a
@@ -330,6 +330,11 @@ Where an agent's tools come from decides how they behave in a task:
       - A server tool that raises is also a result with ``status="error"``, and the run
         carries on
 
+The last two rows, like the table under
+:ref:`howto/frameworks:strands-multi-agent`, describe what Strands does by itself, as
+observed on Strands 1.56.0 and 1.69.0. Nothing in this provider fixes that behavior, so
+check it against the release you run.
+
 Toolsets for ``AirflowTools``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -429,9 +434,14 @@ A refusal the tool reports as final, such as a path that is not a file, comes ba
 
 Bound a model that keeps asking with the task's ``execution_timeout``.
 
-Any other failure, such as a hook method raising, or a database that cannot be reached
-or that rejects the connection's credentials, ends the run with ``EventLoopException``
-on the first call, and the task fails. Strands on
+A failure the tool does not report as correctable ends the run with
+``EventLoopException`` on the first call, and the task fails. For the toolsets that is
+any exception the toolset did not turn into one of the results above, such as a hook
+method raising, or a database that cannot be reached or that rejects the connection's
+credentials. For an
+:class:`~airflow.providers.common.ai.tools.AirflowTool` of your own it is any exception
+the function raises, so return ``ToolResult(..., is_error=True)`` for a failure the
+model should get the chance to correct. Strands on
 its own would hand such an error to the model and let the run carry on, as it does for
 your own ``@tool`` functions. A function that raised ``RuntimeError("crm is down")``
 reached the model as:
@@ -496,6 +506,8 @@ masker knows the secrets Airflow has registered, such as connection passwords an
 sensitive connection extras. It does not recognize a credential that exists only in the
 data a tool returns, such as an API key stored in a table row. To keep one from the
 agent, deny the connection's database role or cloud identity access to it.
+
+.. _howto/frameworks:strands-multi-agent:
 
 Agents as tools, swarms and graphs
 ----------------------------------
