@@ -35,6 +35,15 @@ if TYPE_CHECKING:
 # (Antarctica/Troll); Casey's 3 hours was a change of standard time, not DST.
 _MAX_DST_SHIFT = datetime.timedelta(hours=2)
 
+# NOTE: Keep the never-matches check in sync with task-sdk/src/airflow/sdk/definitions/timetables/_cron.py
+# croniter's year field accepts 1970 to 2099, and by default croniter stops looking after
+# 50 years without a match. Searching that whole range tells an expression that never
+# matches (such as February 30) apart from one that matches rarely, without newly
+# rejecting expressions that have a year field. A fixed start keeps the result
+# independent of the clock; get_next() skips its start, so begin one second early.
+_CRON_SEARCH_START = datetime.datetime(1970, 1, 1) - datetime.timedelta(seconds=1)
+_CRON_SEARCH_YEARS = 2099 - 1970 + 1
+
 
 def _localize_all_folds(naive: datetime.datetime, timezone: Timezone | FixedTimezone) -> list[DateTime]:
     """
@@ -160,9 +169,20 @@ class CronMixin:
 
     def validate(self) -> None:
         try:
-            croniter(self._expression)
+            cron = croniter(
+                self._expression,
+                start_time=_CRON_SEARCH_START,
+                max_years_between_matches=_CRON_SEARCH_YEARS,
+            )
         except (CroniterBadCronError, CroniterBadDateError) as e:
             raise AirflowTimetableInvalid(str(e))
+        try:
+            cron.get_next(datetime.datetime)
+        except CroniterBadDateError:
+            raise AirflowTimetableInvalid(
+                f"Cron expression {self._expression!r} never matches a date, so it is never scheduled; "
+                "use schedule=None for a Dag that only runs when triggered"
+            ) from None
 
     def localize_partition_datetime(self, dt: datetime.datetime) -> DateTime:
         """

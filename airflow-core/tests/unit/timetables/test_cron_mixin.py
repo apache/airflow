@@ -21,6 +21,7 @@ import datetime
 import pendulum
 import pytest
 
+from airflow.exceptions import AirflowTimetableInvalid
 from airflow.timetables._cron import CronMixin, _localize_all_folds
 
 SAMPLE_TZ = "UTC"
@@ -35,6 +36,34 @@ def test_valid_cron_expression():
 def test_invalid_cron_expression():
     cm = CronMixin("invalid cron", SAMPLE_TZ)
     assert cm.description == ""
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("0 0 30 2 *", id="feb-30"),
+        pytest.param("0 0 31 2 *", id="feb-31"),
+        pytest.param("0 0 31 4 *", id="apr-31"),
+        pytest.param("0 0 31 4,6,9,11 *", id="31st-of-30-day-months"),
+        pytest.param("0 0 29 2 * 0 2025", id="feb-29-in-a-non-leap-year"),
+    ],
+)
+def test_cron_expression_that_never_fires_is_invalid(expression):
+    with pytest.raises(AirflowTimetableInvalid, match="never matches a date"):
+        CronMixin(expression, SAMPLE_TZ).validate()
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("0 0 29 2 *", id="leap-day"),
+        pytest.param("0 0 31 * *", id="31st-of-months-that-have-one"),
+        pytest.param("0 0 31 2 1", id="day-of-month-or-day-of-week"),
+        pytest.param("0 0 29 2 1#5", id="leap-day-on-a-fifth-monday"),
+    ],
+)
+def test_cron_expression_that_rarely_fires_is_valid(expression):
+    CronMixin(expression, SAMPLE_TZ).validate()
 
 
 def test_dom_and_dow_conflict():
