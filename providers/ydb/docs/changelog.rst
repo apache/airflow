@@ -27,6 +27,25 @@
 Changelog
 ---------
 
+2.6.2
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep TLS for YDB login requests on grpcs endpoints (#78224)``
+
+Doc-only
+~~~~~~~~
+
+* ``Fix typos and grammar errors across documentation (#78438)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 2.6.1
 .....
 

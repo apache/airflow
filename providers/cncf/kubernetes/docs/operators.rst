@@ -1,19 +1,19 @@
  .. Licensed to the Apache Software Foundation (ASF) under one
-  or more contributor license agreements.  See the NOTICE file
-  distributed with this work for additional information
-  regarding copyright ownership.  The ASF licenses this file
-  to you under the Apache License, Version 2.0 (the
-  "License"); you may not use this file except in compliance
-  with the License.  You may obtain a copy of the License at
+    or more contributor license agreements.  See the NOTICE file
+    distributed with this work for additional information
+    regarding copyright ownership.  The ASF licenses this file
+    to you under the Apache License, Version 2.0 (the
+    "License"); you may not use this file except in compliance
+    with the License.  You may obtain a copy of the License at
 
  ..   http://www.apache.org/licenses/LICENSE-2.0
 
  .. Unless required by applicable law or agreed to in writing,
-  software distributed under the License is distributed on an
-  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-  KIND, either express or implied.  See the License for the
-  specific language governing permissions and limitations
-  under the License.
+    software distributed under the License is distributed on an
+    "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+    KIND, either express or implied.  See the License for the
+    specific language governing permissions and limitations
+    under the License.
 
 
 .. contents:: Table of Contents
@@ -92,14 +92,11 @@ pods in one namespace this adds noticeable API server load.
 Keeping unrelated high-churn pods (for example Spark executors) in a separate namespace reduces the cost.
 
 To turn it off, set ``log_events_on_startup=False``. The parameter is honoured by ``KubernetesPodOperator``,
-``KubernetesPodTrigger``, ``@task.kubernetes`` and ``@task.kubernetes_cmd``. In deferrable mode the opt-out
-is sent to the trigger, so the triggerer needs a provider version that knows the parameter. ``GKEStartPodOperator`` and
-``EksPodOperator`` apply it in synchronous mode only; in deferrable mode their own triggers do not receive
-it yet. It is separate from ``log_events_on_failure``, which controls the one-shot read of events after a
-failure.
-
-.. Forwarding the parameter to the GKE and EKS triggers is tracked at
-   https://github.com/apache/airflow/issues/75014
+``KubernetesPodTrigger``, ``@task.kubernetes`` and ``@task.kubernetes_cmd``, as well as the ``GKEStartPodOperator``
+and ``EksPodOperator`` in both synchronous and deferrable mode. In deferrable mode the opt-out
+is sent to the trigger, so the triggerer needs a provider version that knows the parameter (for ``EksPodOperator``,
+the triggerer also needs a version of the Amazon provider that supports the parameter). It is separate
+from ``log_events_on_failure``, which controls the one-shot read of events after a failure.
 
 .. code-block:: python
 
@@ -242,6 +239,19 @@ worker crashed in the narrow window after the pod was created but before its ide
 persisted, the operator falls back to the same label search ``reattach_on_restart`` has always
 used, so a running pod from a prior attempt is still found and reattached to rather than
 duplicated. Once an identity is persisted, subsequent retries skip the label search entirely.
+
+By default, a try interrupted by ``execution_timeout`` deletes the pod (per ``on_finish_action``), so the retry
+starts a fresh pod. To let the retry reattach instead, set ``on_kill_action="keep_pod"``: the pod is left running
+and is not marked as already checked. On the last try no retry follows, so the pod is cleaned up as usual.
+With a ``retry_policy`` set, the pod is cleaned up on timeout as well, since the policy may not retry.
+If the retry never starts, for example because ``dagrun_timeout`` passes during ``retry_delay`` or the task
+is marked failed while up for retry, nothing cleans up the kept pod and it runs until it finishes. Set
+``active_deadline_seconds`` to bound it, long enough for the whole job across tries, since Kubernetes counts it
+from the pod's start and the retry reattaches to the same pod.
+A clear also reattaches to a kept pod: the cleared run finds it like a retry would, and with
+``do_xcom_push=False`` a pod that already succeeded marks the cleared task successful without running it again.
+Delete the pod before clearing to start the work over.
+This applies to sync mode with ``durable=True`` (or ``reattach_on_restart=True`` below Airflow 3.3) only.
 
 To always create a fresh pod on retry rather than reattaching, set ``durable=False``:
 
@@ -817,6 +827,11 @@ Kubernetes API to launch a job in a Kubernetes cluster. The operator uses the Ku
 request that dynamically launches this Job.
 Users can specify a kubeconfig file using the ``config_file`` parameter, otherwise the operator will default
 to ``~/.kube/config``. It also allows users to supply a template YAML file using the ``job_template_file`` parameter.
+
+With ``wait_until_job_complete=True``, the operator lists the Job's Pods before monitoring them.
+By default it tries once immediately and waits two seconds between each of three retries if the
+expected number of Pods has not appeared. Set ``discover_pods_retry_delay`` to adjust the wait in
+seconds, or set it to ``0`` for immediate retries.
 
 .. exampleinclude:: /../tests/system/cncf/kubernetes/example_kubernetes_job.py
     :language: python

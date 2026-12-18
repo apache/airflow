@@ -51,7 +51,6 @@ from airflow.providers.google.cloud.hooks.bigquery import (
     BigQueryHook,
     BigQueryTableAsyncHook,
     _api_resource_configs_duplication_check,
-    _cleanse_time_partitioning,
     _format_schema_for_description,
     _validate_src_fmt_configs,
     _validate_value,
@@ -1675,22 +1674,6 @@ class TestDatasetsOperations(_BigQueryBaseTestClass):
             retry=DEFAULT_RETRY,
         )
         assert result == dataset
-
-
-@pytest.mark.db_test
-class TestTimePartitioningInRunJob(_BigQueryBaseTestClass):
-    def test_dollar_makes_partition(self):
-        tp_out = _cleanse_time_partitioning("test.teast$20170101", {})
-        expect = {"type": "DAY"}
-        assert tp_out == expect
-
-    def test_extra_time_partitioning_options(self):
-        tp_out = _cleanse_time_partitioning(
-            "test.teast", {"type": "DAY", "field": "test_field", "expirationMs": 1000}
-        )
-
-        expect = {"type": "DAY", "field": "test_field", "expirationMs": 1000}
-        assert tp_out == expect
 
 
 @pytest.mark.db_test

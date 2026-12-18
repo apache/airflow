@@ -23,7 +23,11 @@ import re
 from typing import TYPE_CHECKING, Any
 
 try:
-    from airflow.providers.common.ai.utils.sql_validation import SQLSafetyError, validate_sql as _validate_sql
+    from airflow.providers.common.ai.utils.sql_validation import (
+        DATAFUSION_DIALECT_READINGS,
+        SQLSafetyError,
+        validate_sql as _validate_sql,
+    )
     from airflow.providers.common.sql.datafusion.engine import DataFusionEngine
     from airflow.providers.common.sql.datafusion.exceptions import QueryExecutionException
 except ImportError as e:
@@ -247,12 +251,7 @@ class DataFusionToolset(ToolPrefixMixin, AirflowToolset):
         # that would not be captured there.
         if not engine.session_context.table_exist(table_name):
             return dumps_masked({"error": f"Table {table_name!r} is not available"})
-        # Intentionally using session_context instead of engine.get_schema() —
-        # the latter returns a pre-formatted string intended for other operators,
-        # not a JSON-compatible format.
-        # TODO: refactor engine.get_schema() to return JSON and update this accordingly
-        table = engine.session_context.table(table_name)
-        columns = [{"name": f.name, "type": str(f.type)} for f in table.schema()]
+        columns = engine.get_table_schema(table_name)
         return build_schema_result(
             columns,
             max_columns=self._max_columns,
@@ -264,7 +263,7 @@ class DataFusionToolset(ToolPrefixMixin, AirflowToolset):
     def _query(self, sql: str) -> str:
         try:
             if not self._allow_writes:
-                _validate_sql(sql)
+                _validate_sql(sql, dialect_readings=DATAFUSION_DIALECT_READINGS)
 
             engine = self._get_engine()
             try:

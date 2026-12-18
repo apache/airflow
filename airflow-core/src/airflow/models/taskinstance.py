@@ -65,7 +65,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.associationproxy import association_proxy
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.ext.mutable import MutableDict
@@ -102,6 +102,7 @@ from airflow.models.base import Base, StringID
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.deadline import (
+    DAGRUN_EXECUTION_STARTED_TIMING,
     DAGRUN_QUEUED_TIMING,
     EVALUATION_TIMING_FIELD,
     Deadline,
@@ -168,6 +169,9 @@ _PER_ATTEMPT_COLUMNS = (
     "queued_by_job_id",
     "last_heartbeat_at",
 )
+# Task instances per batch of ``_reset_orphaned_attempts``: its archive UPDATE binds up to 3 parameters
+# per task instance, and SQLite before 3.32 allows 999 per statement.
+_RESET_BATCH_SIZE = 250
 tracer = trace.get_tracer(__name__)
 
 if TYPE_CHECKING:
@@ -620,7 +624,7 @@ def clear_task_instances(
             )
         ).all()
         if reset_dag_runs:
-            dag_run_state = DagRunState(dag_run_state)  # Validate the state value.
+            dag_run_state = DagRunState(str(dag_run_state))  # Validate the state value.
         for dr in drs:
             was_finished = dr.state in State.finished_dr_states
             if reset_dag_runs:
@@ -637,7 +641,16 @@ def clear_task_instances(
                 _recalculate_dagrun_queued_at_deadlines(dr, session=session)
 
                 if was_finished:
-                    dr.state = dag_run_state
+                    if dag_run_state == DagRunState.QUEUED:
+                        dr.requeue(session=session)
+                    else:
+                        if dag_run_state == DagRunState.RUNNING:
+                            Deadline.remove_pending_execution_started_deadlines(
+                                dr.id,
+                                session=session,
+                            )
+                        dr.state = dag_run_state
+
                     dr.start_date = timezone.utcnow()
 
             # The run selects the code for cleared tasks, including successors of restarting attempts.
@@ -659,6 +672,18 @@ def clear_task_instances(
                     )
             elif was_finished and not scheduler_dagbag.get_dag_for_run(dag_run=dr, session=session):
                 log.warning("No serialized dag found for dag '%s'", dr.dag_id)
+
+            if reset_dag_runs and was_finished and dag_run_state == DagRunState.RUNNING:
+                execution_dag = scheduler_dagbag.get_dag_for_run(
+                    dag_run=dr,
+                    session=session,
+                )
+                if execution_dag is not None:
+                    execution_dag._process_dagrun_deadline_alerts(
+                        dr,
+                        session,
+                        evaluation_timings=(DAGRUN_EXECUTION_STARTED_TIMING,),
+                    )
 
             if reset_dag_runs and was_finished and dag_run_state == DagRunState.QUEUED:
                 dr.last_scheduling_decision = None
@@ -1099,6 +1124,49 @@ def uuid7() -> UUID:
     return uuid6.uuid7()
 
 
+def _get_successor_overrides(
+    *, try_number: int, state: TaskInstanceState | str | None, retry_at: datetime | None
+) -> dict[str, Any]:
+    """Return the columns of a successor attempt that are not copied from the attempt it succeeds."""
+    return {
+        **dict.fromkeys(_PER_ATTEMPT_COLUMNS),
+        "id": uuid7(),
+        "try_number": try_number + 1,
+        "working_set": True,
+        "archived_reason": None,
+        "trigger_id": None,
+        "external_executor_id": None,
+        "state": state,
+        "retry_at": retry_at,
+    }
+
+
+def _get_archived_changes(
+    *,
+    reason: str,
+    state: TaskInstanceState | str | None,
+    start_date: datetime | None,
+    end_date: datetime | None,
+    now: datetime,
+) -> dict[str, Any]:
+    """Return the columns ``archive()`` changes on an attempt, besides taking it out of the working set."""
+    never_started = reason == "superseded" and state in (
+        None,
+        TaskInstanceState.SCHEDULED,
+        TaskInstanceState.QUEUED,
+        TaskInstanceState.UP_FOR_RETRY,
+    )
+    if state in State.finished or never_started:
+        return {}
+    if end_date is not None:
+        return {"state": TaskInstanceState.FAILED}
+    return {
+        "state": TaskInstanceState.FAILED,
+        "end_date": now,
+        "duration": (now - start_date).total_seconds() if start_date else None,
+    }
+
+
 class LegacyTaskDataOwner(Base):
     """Map the dag, task, run and map index of pre-3.4 XCom and rendered fields rows to their attempt UUID."""
 
@@ -1254,13 +1322,15 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
     retry_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
     __table_args__ = (
+        # Do not index last_heartbeat_at or updated_at: every heartbeat writes both, and an index on either
+        # stops PostgreSQL from applying heartbeats as HOT updates (see
+        # test_ti_heartbeat_fast_path_writes_no_indexed_column).
         Index("ti_dag_state", dag_id, state),
         Index("ti_dag_run", dag_id, run_id),
         Index("ti_state", state),
         Index("ti_state_lkp", dag_id, task_id, run_id, state),
         Index("ti_pool", pool, state, priority_weight),
         Index("ti_trigger_id", trigger_id),
-        Index("ti_heartbeat", last_heartbeat_at),
         Index("ti_dag_version_id", dag_version_id),
         Index(
             "ti_current_state",
@@ -1740,17 +1810,15 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         for name in ("state", "start_date", "end_date"):
             if not state.attrs[name].history.has_changes():
                 setattr(self, name, getattr(current, name))
-        never_started = reason == "superseded" and self.state in (
-            None,
-            TaskInstanceState.SCHEDULED,
-            TaskInstanceState.QUEUED,
-            TaskInstanceState.UP_FOR_RETRY,
+        changes = _get_archived_changes(
+            reason=reason,
+            state=self.state,
+            start_date=self.start_date,
+            end_date=self.end_date,
+            now=timezone.utcnow(),
         )
-        if self.state not in State.finished and not never_started:
-            self.state = TaskInstanceState.FAILED
-            if self.end_date is None:
-                self.end_date = timezone.utcnow()
-                self.set_duration()
+        for name, value in changes.items():
+            setattr(self, name, value)
         self.working_set = None
         self.archived_reason = reason
         self.trigger_id = None
@@ -1815,6 +1883,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
 
     def prepare_db_for_next_try(self, session: Session) -> TaskInstance:
         """Archive this UUID and return its successor in the caller's transaction."""
+        # _reset_orphaned_attempts writes the same rows in bulk; change both.
         successor_state = self.state
         dag_version_id = self.dag_version_id
         retry_at = None
@@ -1832,16 +1901,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             for attribute in inspect(TaskInstance).column_attrs
         }
         values.update(
-            {name: None for name in _PER_ATTEMPT_COLUMNS},
-            id=uuid7(),
-            try_number=self.try_number + 1,
-            working_set=True,
-            archived_reason=None,
-            trigger_id=None,
-            external_executor_id=None,
+            _get_successor_overrides(try_number=self.try_number, state=successor_state, retry_at=retry_at),
             dag_version_id=dag_version_id,
-            state=successor_state,
-            retry_at=retry_at,
         )
         session.execute(insert(TaskInstance.__table__).values(values))
         successor = session.scalars(select(TaskInstance).where(TaskInstance.id == values["id"])).one()
@@ -1853,6 +1914,128 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             carried.created_at, carried.updated_at = note.created_at, note.updated_at
             successor.task_instance_note = carried
         return successor
+
+    @classmethod
+    def _reset_orphaned_attempts(cls, tis: Sequence[TaskInstance], *, session: Session) -> None:
+        """
+        Reset the attempts a dead scheduler left, in bulk.
+
+        Equivalent to ``prepare_db_for_next_try`` on each task instance, followed by clearing the
+        successor's ``state``, ``next_method`` and ``next_kwargs``, in a few statements per batch of
+        ``_RESET_BATCH_SIZE`` task instances.
+
+        Only meant for ``SchedulerJobRunner.adopt_or_reset_orphaned_tasks``: ``tis`` are current attempts
+        attached to ``session``, loaded with every column but ``executor_config``, ``next_method`` and
+        ``next_kwargs``. Like ``archive()``,
+        each batch is locked and its archived outcome decided from what the rows hold then, and an
+        attempt that is no longer current raises ``ValueError``. Attempts whose state is ``up_for_retry``
+        go through ``prepare_db_for_next_try`` itself, which computes the successor's retry deadline.
+        Afterwards the objects hold their archived row, as after ``archive()``.
+        """
+        table = cls.__table__
+        note_table = TaskInstanceNote.__table__
+        # Not loaded by the orphan query: read for the batch below, or cleared on the successor.
+        not_loaded = {"executor_config", "next_method", "next_kwargs"}
+        copied_attributes = [attr for attr in inspect(cls).column_attrs if attr.key not in not_loaded]
+        archived_values = {"working_set": None, "archived_reason": "retry", "trigger_id": None}
+        for batch in chunks(list(tis), _RESET_BATCH_SIZE):
+            # Write what was changed in memory first, so the locked rows below hold it.
+            session.flush()
+            in_bulk = []
+            for ti in batch:
+                if ti.state == TaskInstanceState.UP_FOR_RETRY:
+                    successor = ti.prepare_db_for_next_try(session)
+                    successor.state = None
+                    successor.clear_next_method_args()
+                else:
+                    in_bulk.append(ti)
+            if not in_bulk:
+                continue
+            current = {
+                row.id: row
+                for row in session.execute(
+                    select(
+                        table.c.id,
+                        table.c.working_set,
+                        table.c.state,
+                        table.c.start_date,
+                        table.c.end_date,
+                        table.c.executor_config,
+                    )
+                    .where(table.c.id.in_([ti.id for ti in in_bulk]))
+                    .with_for_update()
+                )
+            }
+            if any(ti.id not in current or current[ti.id].working_set is not True for ti in in_bulk):
+                raise ValueError("An archived task instance cannot be archived again")
+            now = timezone.utcnow()
+            changes = {
+                ti.id: _get_archived_changes(
+                    reason="retry",
+                    state=current[ti.id].state,
+                    start_date=current[ti.id].start_date,
+                    end_date=current[ti.id].end_date,
+                    now=now,
+                )
+                for ti in in_bulk
+            }
+            # One UPDATE per kind of change: within one, only the duration differs between rows.
+            by_columns: defaultdict[tuple[str, ...], list[TaskInstance]] = defaultdict(list)
+            for ti in in_bulk:
+                by_columns[tuple(changes[ti.id])].append(ti)
+            for columns, group in by_columns.items():
+                values: dict[str, Any] = {name: changes[group[0].id][name] for name in columns}
+                if "duration" in columns:
+                    values["duration"] = case(
+                        *((table.c.id == ti.id, changes[ti.id]["duration"]) for ti in group),
+                        else_=table.c.duration,
+                    )
+                session.execute(
+                    update(table)
+                    .where(table.c.id.in_([ti.id for ti in group]))
+                    .values(**archived_values, updated_at=now, **values)
+                )
+            successors = [
+                {
+                    **{attr.columns[0].name: getattr(ti, attr.key) for attr in copied_attributes},
+                    "executor_config": current[ti.id].executor_config,
+                    **_get_successor_overrides(try_number=ti.try_number, state=None, retry_at=None),
+                    "next_method": None,
+                    "next_kwargs": None,
+                    "updated_at": now,
+                }
+                for ti in in_bulk
+            ]
+            # After the archive: only one attempt of a task instance may be in the working set.
+            session.execute(insert(table), successors)
+            successor_id_by_archived_id = {
+                ti.id: successor["id"] for ti, successor in zip(in_bulk, successors)
+            }
+            if notes := (
+                session.execute(
+                    select(note_table).where(note_table.c.ti_id.in_(list(successor_id_by_archived_id)))
+                )
+                .mappings()
+                .all()
+            ):
+                session.execute(
+                    insert(note_table),
+                    [{**note, "ti_id": successor_id_by_archived_id[note["ti_id"]]} for note in notes],
+                )
+            # The objects hold the archived rows, as after archive().
+            for ti in in_bulk:
+                row = current[ti.id]
+                for key, value in {
+                    "state": row.state,
+                    "start_date": row.start_date,
+                    "end_date": row.end_date,
+                    **changes[ti.id],
+                    **archived_values,
+                    "updated_at": now,
+                }.items():
+                    set_committed_value(ti, key, value)
+        # The successors of attempts reset through prepare_db_for_next_try.
+        session.flush()
 
     def complete_restart(
         self, *, session: Session, terminal_outcome: TaskInstanceState | None = None
@@ -2252,16 +2435,18 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         :param session: SQLAlchemy ORM Session
         :return: DagRun
         """
-        info: Any = inspect(self)
         # If dag_run is loaded and not None, return it.
         # In early lifecycle phases (e.g. task_instance_mutation_hook),
         # dag_run may be marked as loaded but still be None.
-        if info.attrs.dag_run.loaded_value is not NO_VALUE and self.dag_run is not None:
+        # Not ``inspect(self).attrs``: it builds an AttributeState for every mapped attribute on first use, and
+        # this runs in the scheduler's dependency checks of every task instance.
+        loaded_dag_run: DagRun | None = inspect(self).dict.get("dag_run")
+        if loaded_dag_run is not None:
             if getattr(self, "task", None) is not None:
                 if TYPE_CHECKING:
                     assert self.task
-                self.dag_run.dag = self.task.dag
-            return self.dag_run
+                loaded_dag_run.dag = self.task.dag
+            return loaded_dag_run
 
         dr = self._get_dagrun(self.dag_id, self.run_id, session)
         if getattr(self, "task", None) is not None:
@@ -2485,7 +2670,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                 return
             timing = timezone.utcnow() - self.scheduled_dttm
         else:
-            raise NotImplementedError("no metric emission setup for state %s", new_state)
+            raise NotImplementedError(f"no metric emission setup for state {new_state}")
 
         stats.timing(
             f"task.{metric_name}",
@@ -2695,9 +2880,12 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                 )
                 if event is None:
                     ti.log.info("Dynamically creating AssetModel %s", asset_key)
-                    session.add(AssetModel.from_serialized(asset))
-                    session.flush()  # So event can set up its asset fk.
-                    asset_manager.register_asset_change(
+                    try:
+                        with session.begin_nested():
+                            session.add(AssetModel.from_serialized(asset))
+                    except IntegrityError:
+                        ti.log.info("AssetModel %s was created concurrently; reusing it", asset_key)
+                    event = asset_manager.register_asset_change(
                         task_instance=ti,
                         asset=asset,
                         source_alias_names=event_aliase_names,
@@ -2707,6 +2895,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                         callback_sink=callback_sink,
                         session=session,
                     )
+                    if event is None:
+                        ti.log.error("Could not register asset event for %s", asset_key)
 
         return callback_sink
 
@@ -2768,9 +2958,12 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
 
                 team_name = DagModel.get_team_name(self.dag_id, session=session)
 
+            # The scheduler has only the classpath, so unlike the Task SDK's `_defer_task` it cannot
+            # skip trigger classes that set `trigger_queue_inherited_from_task = False`.
             trigger_row = Trigger(
                 classpath=start_trigger_args.trigger_cls,
                 kwargs=trigger_kwargs,
+                queue=self.queue if conf.getboolean("triggerer", "queues_enabled") else None,
                 team_name=team_name,
                 dag_id=self.dag_id,
                 used_by_ref={"ti_id": str(self.id)},
@@ -3257,6 +3450,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         *,
         session: Session,
         producer_contexts: Mapping[str, ProducerContext] | None = None,
+        count_mapped_tis: Callable[..., int] | None = None,
     ) -> int | range | None:
         if TYPE_CHECKING:
             assert self.task
@@ -3268,6 +3462,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             relative=upstream,
             session=session,
             producer_contexts=producer_contexts,
+            count_mapped_tis=count_mapped_tis,
         )
 
     def clear_db_references(self, session: Session):
@@ -3610,6 +3805,7 @@ def _get_relevant_map_indexes(
     ti_count: int | None,
     session: Session,
     producer_contexts: Mapping[str, ProducerContext] | None = None,
+    count_mapped_tis: Callable[..., int] | None = None,
 ) -> int | range | None:
     """
     Infer the map indexes of a relative that's "relevant" to this ti.
@@ -3654,6 +3850,8 @@ def _get_relevant_map_indexes(
     :param relative: The relative task to find relevant map indexes for.
     :param ti_count: The total count of task instance this task was expanded
         by the scheduler, i.e. ``expanded_ti_count`` in the template context.
+    :param count_mapped_tis: A callable that replaces ``get_mapped_ti_count`` for the common ancestor's count,
+        e.g. a memoized one shared by every task instance checked in a scheduling pass.
     :return: Specific map index or map indexes to pull, or ``None`` if we
         want to "whole" return value (i.e. no mapped task groups involved).
     """
@@ -3678,7 +3876,7 @@ def _get_relevant_map_indexes(
     # should use a "partial" value. Let's break down the mapped ti count
     # between the ancestor and further expansion happened inside it.
 
-    ancestor_ti_count = get_mapped_ti_count(
+    ancestor_ti_count = (count_mapped_tis or get_mapped_ti_count)(
         common_ancestor, run_id, session=session, producer_contexts=producer_contexts
     )
     ancestor_map_index = map_index * ancestor_ti_count // ti_count

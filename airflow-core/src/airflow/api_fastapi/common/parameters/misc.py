@@ -29,8 +29,10 @@ from sqlalchemy import func, select as sql_select
 from airflow.api_fastapi.common.parameters.base import BaseParam
 from airflow.api_fastapi.common.parameters.filter import FilterOptionEnum, FilterParam, filter_param_factory
 from airflow.api_fastapi.common.parameters.search import (
+    _FolderPrefixFilter,
     _PrefixSearchParam,
     _SearchParam,
+    folder_prefix_filter_factory,
     prefix_search_param_factory,
     search_param_factory,
 )
@@ -90,12 +92,15 @@ class _IsAliveFilter(BaseParam[bool]):
 
         from sqlalchemy import case
 
-        from airflow.jobs.job import Job
+        from airflow.jobs.job import EXECUTOR_JOB_TYPE, Job
 
         # The case wraps the result so it is always True/False (never NULL), keeping the negated
         # is_alive=False query exact.
         alive = case(
-            (Job.is_alive_clause(("SchedulerJob", "TriggererJob", "DagProcessorJob")), True),
+            (
+                Job.is_alive_clause(("SchedulerJob", "TriggererJob", "DagProcessorJob", EXECUTOR_JOB_TYPE)),
+                True,
+            ),
             else_=False,
         )
         return select.where(alive if self.value else ~alive)
@@ -319,6 +324,23 @@ QueryParseImportErrorBundleNameFilter = Annotated[
             str | None,
             filter_name="bundle_name",
             description="Exact bundle name match. Returns only import errors from this specific bundle.",
+        )
+    ),
+]
+
+QueryParseImportErrorFilenameFolderFilter = Annotated[
+    _FolderPrefixFilter,
+    Depends(
+        folder_prefix_filter_factory(
+            ParseImportError.filename,
+            "filename_folder",
+            description=(
+                "Filter import errors by the folder (directory of the bundle-relative ``filename``) "
+                "the file lives in. Matches the given folder and all of its subfolders; files at the "
+                "bundle root never match. The value is literal (no wildcards or ``|``). The same "
+                "folder may exist in several bundles, so combine it with ``bundle_name`` to scope to "
+                "one bundle. Case sensitivity follows the database column collation."
+            ),
         )
     ),
 ]

@@ -23,9 +23,11 @@ import type { CoordinatorClient } from "../../src/coordinator/client.js";
 import type { LogChannel } from "../../src/coordinator/log-channel.js";
 import { buildOperatorContext, runOperator } from "../../src/coordinator/operator-runner.js";
 import type { StartupDetails } from "../../src/coordinator/protocol.js";
+import type { TIRunContext } from "../../src/generated/supervisor.js";
 import { Dag } from "../../src/sdk/dag.js";
 import type { Operator, OperatorContext, OperatorOutcome } from "../../src/sdk/operator.js";
-import type { TaskContext } from "../../src/sdk/task.js";
+import { getContext, type TaskContext } from "../../src/sdk/task.js";
+import { fakeOf, type DeepPartial } from "../helpers/casts.js";
 
 const SUCCEEDED = {
   type: "SucceedTask",
@@ -34,25 +36,33 @@ const SUCCEEDED = {
   outlet_events: [],
 } satisfies OperatorOutcome;
 
-function makeDetails(tiContext: Record<string, unknown> = {}): StartupDetails {
-  return {
+function makeDetails(tiContext: DeepPartial<TIRunContext> = {}): StartupDetails {
+  return fakeOf<StartupDetails>({
     ti: { id: "ti-1", queue: "typescript" },
     ti_context: tiContext,
-  } as unknown as StartupDetails;
+  });
 }
 
-function makeContext(tiContext: Record<string, unknown> = {}) {
+function makeContext(tiContext: DeepPartial<TIRunContext> = {}) {
   const setXCom = vi.fn(async () => undefined);
   const skipDownstreamTasks = vi.fn(async () => undefined);
   const error = vi.fn();
-  const fail = vi.fn((message: string) => ({ type: "TaskState", state: "failed", message }));
+  const fail = vi.fn<OperatorContext["fail"]>((message) => ({
+    type: "TaskState",
+    state: "failed",
+    message,
+  }));
+  const ctx = fakeOf<TaskContext>({ taskId: "t", signal: new AbortController().signal });
+  const client = fakeOf<CoordinatorClient>({ setXCom, skipDownstreamTasks });
   const op = buildOperatorContext({
     details: makeDetails(tiContext),
     dag: new Dag("d"),
-    ctx: { taskId: "t", signal: new AbortController().signal } as TaskContext,
-    client: { setXCom, skipDownstreamTasks } as unknown as CoordinatorClient,
-    logs: { error } as unknown as LogChannel,
-    fail: fail as unknown as OperatorContext["fail"],
+    ctx,
+    client,
+    scope: { ctx, client },
+    logs: fakeOf<LogChannel>({ error }),
+    fail,
+    doXcomPush: true,
   });
   return { op, setXCom, skipDownstreamTasks, error, fail };
 }
@@ -140,6 +150,12 @@ describe("buildOperatorContext", () => {
     await op.succeed({ ok: true });
 
     expect(setXCom).toHaveBeenCalledWith({ key: "return_value", value: { ok: true } });
+  });
+
+  it("runs a callable in the task's scope", () => {
+    const { op } = makeContext();
+
+    expect(op.runInScope(() => getContext().taskId)).toBe("t");
   });
 
   it("skips tasks as SkipMixin does", async () => {

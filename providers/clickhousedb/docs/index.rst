@@ -1,4 +1,3 @@
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -77,7 +76,7 @@ apache-airflow-providers-clickhousedb package
 `ClickHouse <https://clickhouse.com/>`__
 
 
-Release: 1.0.1
+Release: 2.0.0
 
 Provider package
 ----------------
@@ -102,7 +101,7 @@ PIP package                              Version required
 =======================================  ==================
 ``apache-airflow``                       ``>=2.11.0``
 ``apache-airflow-providers-common-sql``  ``>=1.32.0``
-``clickhouse-connect``                   ``>=1.3.0``
+``clickhouse-connect``                   ``>=1.5.0``
 =======================================  ==================
 
 Downloading official packages
@@ -111,5 +110,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-clickhousedb 1.0.1 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_clickhousedb-1.0.1.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_clickhousedb-1.0.1.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_clickhousedb-1.0.1.tar.gz.sha512>`__)
-* `The apache-airflow-providers-clickhousedb 1.0.1 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_clickhousedb-1.0.1-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_clickhousedb-1.0.1-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_clickhousedb-1.0.1-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-clickhousedb 2.0.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_clickhousedb-2.0.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_clickhousedb-2.0.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_clickhousedb-2.0.0.tar.gz.sha512>`__)
+* `The apache-airflow-providers-clickhousedb 2.0.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_clickhousedb-2.0.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_clickhousedb-2.0.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_clickhousedb-2.0.0-py3-none-any.whl.sha512>`__)

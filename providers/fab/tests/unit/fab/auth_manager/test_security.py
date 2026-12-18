@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import importlib.metadata
 import json
 import logging
 from typing import TYPE_CHECKING
@@ -30,7 +31,9 @@ import time_machine
 from flask_appbuilder import expose, has_access
 from flask_appbuilder.models.sqla.interface import SQLAInterface
 from flask_appbuilder.views import BaseView, ModelView
-from sqlalchemy import Date, Float, Integer, String, delete
+from packaging.version import Version
+from sqlalchemy import Date, Float, Integer, String, delete, inspect, select
+from werkzeug.security import generate_password_hash
 
 try:
     from sqlalchemy.orm import DeclarativeBase, Mapped
@@ -53,6 +56,7 @@ from airflow.models.dag import DAG
 from airflow.models.dagbundle import DagBundleModel
 from airflow.providers.common.compat.sqlalchemy.orm import mapped_column
 from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
+from airflow.providers.fab.auth_manager.models import Group, User
 from airflow.providers.fab.auth_manager.models.anonymous_user import AnonymousUser
 from airflow.providers.fab.auth_manager.security_manager.override import (
     DagAccessControlValidationError,
@@ -695,6 +699,29 @@ def test_sync_perm_for_dag_creates_permissions_on_resources(security_manager):
     security_manager.sync_perm_for_dag(test_dag_id, access_control=None)
     assert security_manager.get_permission(permissions.ACTION_CAN_READ, prefixed_test_dag_id) is not None
     assert security_manager.get_permission(permissions.ACTION_CAN_EDIT, prefixed_test_dag_id) is not None
+
+
+@pytest.mark.parametrize(
+    ("missing_permissions", "expected_query_count"),
+    [
+        pytest.param(set(), 1, id="all-exist"),
+        pytest.param({(permissions.ACTION_CAN_EDIT, "DAG:TEST_DAG_RESYNC")}, 7, id="one-missing"),
+    ],
+)
+def test_sync_perm_for_dag_only_creates_missing_permissions(
+    security_manager, missing_permissions, expected_query_count
+):
+    test_dag_id = "TEST_DAG_RESYNC"
+    security_manager.sync_perm_for_dag(test_dag_id, access_control=None)
+    for action_name, resource_name in missing_permissions:
+        security_manager.delete_permission(action_name, resource_name)
+        assert security_manager.get_permission(action_name, resource_name) is None
+
+    with assert_queries_count(expected_query_count):
+        security_manager.sync_perm_for_dag(test_dag_id, access_control=None)
+
+    for action_name, resource_name in missing_permissions:
+        assert security_manager.get_permission(action_name, resource_name) is not None
 
 
 def test_sync_perm_for_dag_creates_permissions_for_specified_roles(app, security_manager):
@@ -1354,7 +1381,188 @@ def test_add_user_uses_configured_hash_method(mock_hash, app, security_manager):
                 delete_user(app, "hash_method_add_test")
 
 
+USERNAME_WITHOUT_PASSWORD = "user_without_password"
+
+
+@pytest.mark.parametrize("password", ["", "\x00"])
+def test_reset_password_to_blank_stores_no_password_hash(password, app, security_manager):
+    try:
+        user = create_user(app, USERNAME_WITHOUT_PASSWORD)
+        with app.test_request_context():
+            assert security_manager.reset_password(user.id, password)
+            assert security_manager.find_user(username=USERNAME_WITHOUT_PASSWORD).password is None
+    finally:
+        delete_user(app, USERNAME_WITHOUT_PASSWORD)
+
+
+@pytest.mark.parametrize(
+    "hash_method",
+    [
+        pytest.param(
+            "scrypt",
+            marks=pytest.mark.skipif(
+                Version(importlib.metadata.version("werkzeug")) < Version("3.0.0"),
+                reason="werkzeug < 3 has no scrypt",
+            ),
+        ),
+        "pbkdf2:sha256",
+    ],
+)
+@pytest.mark.parametrize("password", ["", "\x00", "\x00" * 8])
+def test_blank_password_does_not_match_hash_of_empty_password(password, hash_method, app, security_manager):
+    email = f"{USERNAME_WITHOUT_PASSWORD}@example.org"
+    with app.test_request_context():
+        delete_user(app, USERNAME_WITHOUT_PASSWORD)
+        security_manager.add_user(
+            username=USERNAME_WITHOUT_PASSWORD,
+            first_name="No",
+            last_name="Password",
+            email=email,
+            hashed_password=generate_password_hash("", method=hash_method),
+        )
+        try:
+            assert security_manager.auth_user_db(USERNAME_WITHOUT_PASSWORD, password) is None
+            assert security_manager.auth_user_db(email, password) is None
+            assert not security_manager.check_password(USERNAME_WITHOUT_PASSWORD, password)
+        finally:
+            delete_user(app, USERNAME_WITHOUT_PASSWORD)
+
+
+@pytest.mark.parametrize("password", ["", "\x00"])
+def test_add_user_without_password_stores_no_password_hash(password, app, security_manager):
+    with app.test_request_context():
+        delete_user(app, USERNAME_WITHOUT_PASSWORD)
+        try:
+            user = security_manager.add_user(
+                username=USERNAME_WITHOUT_PASSWORD,
+                first_name="No",
+                last_name="Password",
+                email=f"{USERNAME_WITHOUT_PASSWORD}@example.org",
+                password=password,
+            )
+            assert user.password is None
+        finally:
+            delete_user(app, USERNAME_WITHOUT_PASSWORD)
+
+
+@pytest.mark.parametrize("password", ["", "\x00"])
+def test_add_register_user_without_password_stores_no_password_hash(password, app, security_manager):
+    with app.test_request_context():
+        register_user = security_manager.add_register_user(
+            USERNAME_WITHOUT_PASSWORD,
+            "No",
+            "Password",
+            f"{USERNAME_WITHOUT_PASSWORD}@example.org",
+            password=password,
+        )
+        try:
+            assert register_user.password is None
+        finally:
+            security_manager.del_register_user(register_user)
+
+
 def test_resource_name_does_not_collide_with_reserved_resource_names():
     # Regression: a Dag literally named "DAGs" (the global resource name, and a valid
     # dag_id) must resolve to its own per-DAG resource, never the global one.
     assert permissions.resource_name(permissions.RESOURCE_DAG, permissions.RESOURCE_DAG) == "DAG:DAGs"
+
+
+def test_update_user_detached_instance(app, security_manager):
+    """update_user must succeed when passed a detached User with unloaded lazy relationships."""
+    try:
+        created_user = create_user(app, "detached_user_before")
+        user_id = created_user.id
+
+        security_manager.session.expunge_all()
+        detached_user = security_manager.session.scalar(select(User).where(User.id == user_id))
+        assert detached_user is not None
+        security_manager.session.expunge(detached_user)
+
+        detached_state = inspect(detached_user)
+        assert detached_state.detached
+        assert "groups" in detached_state.unloaded
+
+        detached_user.username = "detached_user_after"
+        assert security_manager.update_user(detached_user) is True
+
+        security_manager.update_user_auth_stat(detached_user)
+
+        updated_user = security_manager.find_user("detached_user_after")
+        assert updated_user is not None
+        assert updated_user.id == user_id
+        assert updated_user.login_count == 1
+        assert security_manager.find_user("detached_user_before") is None
+    finally:
+        delete_user(app, "detached_user_before")
+        delete_user(app, "detached_user_after")
+
+
+def test_update_user_expired_detached_instance(app, security_manager):
+    """update_user must succeed when passed an expired detached User."""
+    try:
+        created_user = create_user(app, "expired_detached_user")
+        user_id = created_user.id
+
+        security_manager.session.expire(created_user)
+        security_manager.session.expunge(created_user)
+
+        detached_state = inspect(created_user)
+        assert detached_state.detached
+        assert "id" in detached_state.unloaded
+        assert "roles" in detached_state.unloaded
+        assert "groups" in detached_state.unloaded
+
+        assert security_manager.update_user(created_user) is True
+        assert security_manager.find_user("expired_detached_user").id == user_id
+    finally:
+        delete_user(app, "expired_detached_user")
+
+
+def test_update_user_changed_on(app, security_manager):
+    """update_user must update changed_on only when roles or groups change."""
+    group = None
+    try:
+        user = create_user(app, "attached_role_user", role_name="Public")
+        original_changed_on = user.changed_on
+
+        user.first_name = "Updated"
+        with time_machine.travel(datetime.datetime(2029, 1, 1, tzinfo=datetime.UTC), tick=False):
+            assert security_manager.update_user(user) is True
+
+        refreshed_user = security_manager.find_user("attached_role_user")
+        assert refreshed_user is not None
+        assert refreshed_user.changed_on == original_changed_on
+
+        viewer_role = security_manager.find_role("Viewer")
+        assert viewer_role is not None
+        refreshed_user.roles = [viewer_role]
+        with time_machine.travel(datetime.datetime(2030, 1, 1, tzinfo=datetime.UTC), tick=False):
+            assert security_manager.update_user(refreshed_user) is True
+
+        refreshed_user = security_manager.find_user("attached_role_user")
+        assert refreshed_user is not None
+        assert refreshed_user.changed_on != original_changed_on
+        assert refreshed_user.changed_on.replace(tzinfo=datetime.UTC) == datetime.datetime(
+            2030, 1, 1, tzinfo=datetime.UTC
+        )
+
+        group = Group(name="changed_on_test_group")
+        security_manager.session.add(group)
+        security_manager.session.commit()
+
+        refreshed_user = security_manager.find_user("attached_role_user")
+        assert refreshed_user is not None
+        refreshed_user.groups = [group]
+        with time_machine.travel(datetime.datetime(2030, 1, 2, tzinfo=datetime.UTC), tick=False):
+            assert security_manager.update_user(refreshed_user) is True
+
+        refreshed_user = security_manager.find_user("attached_role_user")
+        assert refreshed_user is not None
+        assert refreshed_user.changed_on.replace(tzinfo=datetime.UTC) == datetime.datetime(
+            2030, 1, 2, tzinfo=datetime.UTC
+        )
+    finally:
+        delete_user(app, "attached_role_user")
+        if group is not None:
+            security_manager.session.execute(delete(Group).where(Group.name == "changed_on_test_group"))
+            security_manager.session.commit()

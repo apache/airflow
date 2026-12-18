@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from airflow.callbacks.callback_requests import DagCallbackRequest
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
     from uuid import UUID
@@ -28,10 +30,15 @@ if TYPE_CHECKING:
     from airflow.dag_processing.manager import DagFileInfo
 
 
+def get_callback_target(request: CallbackRequest) -> str:
+    if isinstance(request, DagCallbackRequest):
+        return f"dag_id={request.dag_id} run_id={request.run_id}"
+    ti = request.ti
+    return f"dag_id={ti.dag_id} run_id={ti.run_id} task_id={ti.task_id}"
+
+
 class RequestedWorkSource:
     """Supply requested parses and callbacks, and track their delivery lifecycle."""
-
-    requires_acknowledgment = False
 
     def claim_priority_files(
         self,
@@ -49,13 +56,24 @@ class RequestedWorkSource:
         """Claim callbacks for the configured bundles."""
         return []
 
-    def attempt_finished(self, attempt_id: UUID, *, had_callbacks: bool) -> None:
-        """
-        Finish claims for this attempt's work kind.
+    def drain_started(self) -> None:
+        """Record that a finite run claims no new work and only finishes the work it holds."""
 
-        Callback completion must not release priority claims. Ordinary parses finish only after
-        publication reaches a terminal outcome or the parse fails without producing a result.
+    def attempt_finished(self, attempt_id: UUID) -> None:
         """
+        Finish the priority claims assigned to this attempt.
+
+        Callbacks finish through ``callbacks_settled`` and ``callbacks_interrupted`` instead. Ordinary
+        parses finish only after publication reaches a terminal outcome or the parse fails without
+        producing a result.
+        """
+
+    def callbacks_settled(self, attempt_id: UUID, positions: Collection[int]) -> None:
+        """Finish the attempt's callbacks at these positions, which started or had nothing to run."""
+
+    def callbacks_interrupted(self, attempt_id: UUID) -> bool:
+        """Retry interrupted callbacks and return whether any were retained for another attempt."""
+        return False
 
     def flush(self, *, deadline: float | None = None) -> None:
         """Deliver pending acknowledgments within the supplied time budget."""
@@ -99,6 +117,9 @@ class RequestedWorkSource:
     def callback_discarded(self, request: CallbackRequest) -> None:
         """Finish a callback that cannot be executed."""
 
+    def callback_released(self, request: CallbackRequest) -> None:
+        """Give up a claimed callback without acknowledging it, so it is offered again once this Job ends."""
+
     def inventory_published(
         self,
         bundle_name: str,
@@ -106,11 +127,19 @@ class RequestedWorkSource:
         sequence: int,
         files: Collection[str],
         failed_sources: Collection[str],
-    ) -> None:
-        """Reconcile priority requests against the bundle's accepted inventory."""
+        parse_files: Collection[DagFileInfo] = (),
+    ) -> list[DagFileInfo]:
+        """Reconcile claims with accepted inventory and return physical files needing priority parses."""
+        return []
 
-    def bundle_unusable(self, bundle_name: str, *, active_attempts: Collection[UUID]) -> None:
-        """Finish requests for an unusable bundle unless their attempts are still active."""
+    def bundle_unusable(
+        self, bundle_name: str, *, active_attempts: Collection[UUID], acknowledge: bool = True
+    ) -> None:
+        """
+        Finish requests for an unusable bundle unless their attempts are still active.
+
+        Without acknowledgment the requests stay claimed by this Job, and are offered again once it ends.
+        """
 
 
 class DatabaseRequestedWorkSource(RequestedWorkSource):

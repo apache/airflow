@@ -1,0 +1,14 @@
+Rendered fields cleanup after each task execution no longer removes every older record
+
+After each task execution, Airflow deletes the task's rendered template fields from Dag runs older than the
+most recent ``[core] num_dag_runs_to_retain_rendered_fields`` runs. Since Airflow 3.4.0 this cleanup read
+every attempt the task ever had, which made it one of the most expensive database statements on busy
+deployments and could stall the API server.
+
+The cleanup now only deletes the task's records from the next ``num_dag_runs_to_retain_rendered_fields``
+older Dag runs, so its cost no longer grows with the task's history. Records from older runs than that are
+no longer deleted during task execution. This affects tasks that skip many Dag runs, for example a weekly
+task in an hourly Dag, and records left behind after lowering ``num_dag_runs_to_retain_rendered_fields``.
+
+**Action:** to keep the rendered fields table bounded, run ``airflow db clean`` periodically. It removes
+these records together with their task instances.

@@ -27,6 +27,27 @@
 Changelog
 ---------
 
+9.11.2
+......
+
+Misc
+~~~~
+
+* ``Remove airflow.utils.helpers import from Slack provider (#79122)``
+* ``Remove unused provider dependencies (#77289)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Render each notifier call from a copy (#78348)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``Fix mock assertions in provider tests that never ran (#77510)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 9.11.1
 ......
 

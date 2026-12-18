@@ -20,6 +20,9 @@ from __future__ import annotations
 from airflow.configuration import conf
 from airflow.exceptions import AirflowConfigException
 
+# An in-flight request retains its read/write timeout after the budget for starting sends expires.
+API_SEND_BUDGET_SECONDS = 1.0
+
 
 def get_job_heartbeat_timeout() -> int:
     timeout = conf.getint("dag_processor", "job_heartbeat_timeout")
