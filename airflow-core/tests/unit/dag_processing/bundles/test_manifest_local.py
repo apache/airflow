@@ -1372,15 +1372,14 @@ class TestStaleVersionCleanup:
             cached_dag.unlink()
             raise PermissionError("partial stale cleanup")
 
-        with (
-            mock.patch(
-                "airflow.dag_processing.bundles.base.shutil.rmtree",
-                autospec=True,
-                side_effect=remove_cache_partially,
-            ),
-            pytest.raises(PermissionError, match="partial stale cleanup"),
-        ):
+        with mock.patch(
+            "airflow.dag_processing.bundles.base.shutil.rmtree",
+            autospec=True,
+            side_effect=remove_cache_partially,
+        ) as mock_rmtree:
             self._remove_stale_versions(bundle)
+
+        mock_rmtree.assert_called_once_with(first_path)
 
         assert first_path.is_dir()
         assert not cached_dag.exists()
