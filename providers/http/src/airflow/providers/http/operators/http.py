@@ -21,7 +21,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import BasicAuth
-from requests import Response
+from requests import PreparedRequest, Response
 
 from airflow.providers.common.compat.sdk import (
     AirflowException,
@@ -338,6 +338,13 @@ class HttpOperator(BaseOperator):
         """
         if event["status"] == "success":
             response = HttpResponseSerializer.deserialize(event["response"])
+            if response.request is None:
+                # The trigger event does not carry the request. Restore the method this
+                # operator sent, so a pagination_function can check it as on the sync path.
+                request = PreparedRequest()
+                request.method = self.method.upper()
+                request.url = response.url
+                response.request = request
             return self.paginate_async(
                 context=context, response=response, previous_responses=paginated_responses
             )

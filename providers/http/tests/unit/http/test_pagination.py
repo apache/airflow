@@ -126,6 +126,39 @@ def _get(requests_mock, url: str, payload: Any) -> Response:
     return requests.get(url, timeout=5)
 
 
+def _post(requests_mock, url: str, payload: Any) -> Response:
+    requests_mock.post(url, json=payload)
+    return requests.post(url, timeout=5)
+
+
+ODATA_USERS = [{"id": n} for n in range(1, 6)]
+
+
+def _odata_payload(request) -> dict[str, Any]:
+    skip = int(_query(request).get("$skiptoken", ["0"])[0])
+    window = ODATA_USERS[skip : skip + 2]
+    payload: dict[str, Any] = {"@odata.context": "users", "value": window}
+    if skip + 2 < len(ODATA_USERS):
+        payload["@odata.nextLink"] = f"{BASE}/v1.0/users?$skiptoken={skip + 2}"
+    return payload
+
+
+# Every helper with a full page that asks for another one, and the parameter it pages with.
+HELPERS_WITH_MORE = [
+    pytest.param(offset_pagination(page_size=2), [1, 2], "offset", id="offset"),
+    pytest.param(page_number_pagination(page_size=2), [1, 2], "page", id="page_number"),
+    pytest.param(
+        cursor_pagination(param="cursor", cursor_path="next"), {"next": "c2"}, "cursor", id="cursor"
+    ),
+    pytest.param(
+        keyset_pagination(param="after", field="id", page_size=2),
+        [{"id": 1}, {"id": 2}],
+        "after",
+        id="keyset",
+    ),
+]
+
+
 def _serialized_page(url: str, payload: dict[str, Any]) -> dict[str, Any]:
     response = Response()
     response.status_code = 200
@@ -396,6 +429,76 @@ class TestNextLinkPagination:
         assert next_link_pagination(path="page.next")(response) is None
 
 
+class TestPositionMustBeReadable:
+    """The helpers read the position from ``response.url``; a request that cannot carry it must fail."""
+
+    @pytest.mark.parametrize(("pager", "payload", "param"), HELPERS_WITH_MORE)
+    def test_non_get_request_raises(self, requests_mock, pager, payload, param):
+        response = _post(requests_mock, f"{BASE}/rows", payload)
+        with pytest.raises(
+            ValueError, match=r"only work on GET requests, but this request was sent with POST"
+        ):
+            pager(response)
+
+    def test_next_link_non_get_request_raises(self, requests_mock):
+        response = _post(requests_mock, f"{BASE}/feeds", {"next": "/feeds?cursor=2"})
+        with pytest.raises(ValueError, match="only work on GET requests"):
+            next_link_pagination(path="next")(response)
+
+    def test_non_get_last_page_does_not_raise(self, requests_mock):
+        """Nothing loops when there is no next page, so a single-page POST still succeeds."""
+        response = _post(requests_mock, f"{BASE}/rows", [1])
+        assert offset_pagination(page_size=2)(response) is None
+
+    @pytest.mark.parametrize(("pager", "payload", "param"), HELPERS_WITH_MORE)
+    def test_repeated_paging_parameter_raises(self, requests_mock, pager, payload, param):
+        # endpoint="rows?<param>=1" plus the helper's data puts the parameter twice on the URL.
+        response = _get(requests_mock, f"{BASE}/rows?{param}=1&{param}=2", payload)
+        with pytest.raises(ValueError, match=rf"query parameter '{param}' appears 2 times"):
+            pager(response)
+
+    def test_page_param_in_endpoint_raises_instead_of_repeating_page_two(self, requests_mock):
+        requests_mock.get(re.compile(rf"{BASE}/orders"), text=_json_body(lambda request: {"orders": [1, 2]}))
+        with pytest.raises(ValueError, match="query parameter 'page' appears 2 times"):
+            _walk("/orders?page=1", page_number_pagination(page_size=2, records_key="orders"))
+        assert len(requests_mock.request_history) == 2
+
+
+class TestKeyPaths:
+    def test_odata_next_link_is_followed(self, requests_mock):
+        requests_mock.get(re.compile(rf"{BASE}/v1\.0/users"), text=_json_body(_odata_payload))
+        pager = next_link_pagination(path="@odata.nextLink", base_path="")
+        responses = _walk("/v1.0/users", pager)
+        assert [row["id"] for r in responses for row in r.json()["value"]] == [1, 2, 3, 4, 5]
+        assert len(responses) == 3
+
+    def test_literal_dotted_key_wins_over_nesting(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/items", {"meta.next": "flat", "meta": {"next": "nested"}})
+        assert cursor_pagination(param="c", cursor_path="meta.next")(response) == {"data": {"c": "flat"}}
+
+    def test_dotted_key_below_another_key(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/items", {"page": {"odata.next": "c2"}})
+        assert cursor_pagination(param="c", cursor_path="page.odata.next")(response) == {"data": {"c": "c2"}}
+
+    def test_sequence_of_keys(self, requests_mock):
+        response = _get(
+            requests_mock,
+            f"{BASE}/orders",
+            {"d.v": {"rows": [1, 2]}, "@odata.more": True},
+        )
+        pager = offset_pagination(page_size=5, records_key=("d.v", "rows"), has_more_key=["@odata.more"])
+        assert pager(response) == {"data": {"offset": 2, "limit": 5}}
+
+    def test_sequence_does_not_split_on_dots(self, requests_mock):
+        response = _get(requests_mock, f"{BASE}/items", {"meta": {"next": "c2"}})
+        assert cursor_pagination(param="c", cursor_path=("meta.next",))(response) is None
+
+    @pytest.mark.parametrize("bad", [None, 3, ("meta", ""), ("meta", 1), ()])
+    def test_invalid_key_paths_are_rejected(self, bad):
+        with pytest.raises(ValueError, match="cursor_path"):
+            cursor_pagination(param="c", cursor_path=bad)
+
+
 @mock.patch.dict("os.environ", AIRFLOW_CONN_HTTP_EXAMPLE="http://www.example.com")
 class TestHttpOperatorWithHelpers:
     @pytest.fixture(autouse=True)
@@ -435,6 +538,60 @@ class TestHttpOperatorWithHelpers:
         assert result == [0, 1, 2, 3]
         assert len(requests_mock.request_history) == 2
         assert _warning("HttpOperator reached max_pages=2 with further pages available") in caplog
+
+    def test_default_post_method_raises_instead_of_looping(self, requests_mock):
+        """``HttpOperator`` defaults to POST, where ``data`` goes in the body and the offset never advances."""
+        requests_mock.post(
+            re.compile(r"http://www\.example\.com/orders"),
+            text=_json_body(lambda request: {"orders": [1, 2], "has_more": True}),
+        )
+        operator = HttpOperator(
+            task_id="default_post",
+            endpoint="/orders",
+            http_conn_id="HTTP_EXAMPLE",
+            pagination_function=offset_pagination(page_size=2, records_key="orders", has_more_key="has_more"),
+        )
+        with pytest.raises(ValueError, match="sent with POST"):
+            operator.execute({})
+        assert len(requests_mock.request_history) == 1
+
+    def test_paging_parameter_in_endpoint_raises(self, requests_mock):
+        requests_mock.get(
+            re.compile(r"http://www\.example\.com/orders"),
+            text=_json_body(lambda request: {"orders": [1, 2]}),
+        )
+        operator = HttpOperator(
+            task_id="page_in_endpoint",
+            method="GET",
+            endpoint="/orders?page=1",
+            http_conn_id="HTTP_EXAMPLE",
+            pagination_function=page_number_pagination(page_size=2, records_key="orders"),
+        )
+        with pytest.raises(ValueError, match="query parameter 'page' appears 2 times"):
+            operator.execute({})
+        assert len(requests_mock.request_history) == 2
+
+    def test_odata_next_link(self, requests_mock):
+        requests_mock.get(
+            re.compile(r"http://www\.example\.com/v1\.0/users"),
+            text=_json_body(
+                lambda request: {
+                    key: (
+                        value.replace(BASE, "http://www.example.com") if key == "@odata.nextLink" else value
+                    )
+                    for key, value in _odata_payload(request).items()
+                }
+            ),
+        )
+        operator = HttpOperator(
+            task_id="odata",
+            method="GET",
+            endpoint="/v1.0/users",
+            http_conn_id="HTTP_EXAMPLE",
+            pagination_function=next_link_pagination(path="@odata.nextLink"),
+            response_filter=lambda responses: [row["id"] for r in responses for row in r.json()["value"]],
+        )
+        assert operator.execute({}) == [1, 2, 3, 4, 5]
 
     def test_sync_does_not_warn_when_the_listing_ends_on_the_cap(self, requests_mock, caplog):
         requests_mock.get(
@@ -654,6 +811,35 @@ class TestHttpOperatorWithHelpers:
             )
         assert result == [1, 2]
         assert _warning("HttpOperator reached max_pages=2 with further pages available") in caplog
+
+    def test_deferrable_post_raises_instead_of_looping(self):
+        """The trigger event does not carry the request, so the operator restores the method it sent."""
+        operator = HttpOperator(
+            task_id="defer_post",
+            endpoint="/orders",
+            deferrable=True,
+            pagination_function=offset_pagination(page_size=2, records_key="orders", has_more_key="has_more"),
+        )
+        with pytest.raises(ValueError, match="sent with POST"):
+            operator.execute_complete(
+                **_serialized_page("http://www.example.com/orders", {"orders": [1, 2], "has_more": True})
+            )
+
+    def test_deferrable_response_carries_the_operator_method(self):
+        seen: list[str | None] = []
+
+        def pagination_function(response: Response) -> None:
+            seen.append(response.request.method if response.request else None)
+
+        operator = HttpOperator(
+            task_id="defer_method",
+            method="get",
+            endpoint="/orders",
+            deferrable=True,
+            pagination_function=pagination_function,
+        )
+        operator.execute_complete(**_serialized_page("http://www.example.com/orders", {"orders": []}))
+        assert seen == ["GET"]
 
     def test_deferrable_fresh_callback_advances_from_the_response_url(self):
         """Each resume builds a new callback, so the next offset has to come from ``response.url``."""

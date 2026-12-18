@@ -272,7 +272,8 @@ on the operator, including when you write the callback yourself.
 * ``keyset_pagination`` sends the largest value of a record field (``?after=<max id>``), or the
   smallest with ``descending=True`` for a newest-first listing. Integer-like values are compared as
   integers unless ``numeric=False``.
-* ``next_link_pagination`` follows a next URL in the body (``path="page.next"``). The link's query
+* ``next_link_pagination`` follows a next URL in the body (``path="page.next"``, or
+  ``path="@odata.nextLink"`` for OData and Microsoft Graph). The link's query
   parameters replace the operator's ``data`` values of the same name; operator ``data`` the link does
   not carry is still sent on every page. A link on another host is ignored, so connection
   credentials are not sent elsewhere. Pass ``base_path`` when the connection host already contains a
@@ -286,8 +287,18 @@ the walk. When a walk ends because the response contradicts the helper (a cursor
 advance, an empty page that says it has more), a warning is logged, so a partial result does not
 look like a complete one.
 
+Every ``*_key`` and ``*_path`` argument is a dotted path (``"meta.next_cursor"``) or a sequence of keys
+(``("meta", "next_cursor")``). A dotted path first looks up the rest of the path as a single key, so a key
+that contains dots, such as ``"@odata.nextLink"``, is found as it is. Use the sequence form for a key with
+dots that sits below another key.
+
 ``HttpHook`` puts ``data`` in the query string for ``GET`` and in the body for other methods, so the
-helpers target GET listings. A cursor that lives only in a POST body still needs a custom callback.
+helpers only work on GET listings: set ``method="GET"``, since ``HttpOperator`` defaults to ``POST``. The
+helpers read the position of the page just served from ``response.url``, so instead of requesting the same
+page forever they raise ``ValueError`` when the request was not a GET, or when the paging parameter appears
+more than once in the query string. Pass the first page through ``data``, not in ``endpoint``. A cursor that
+lives only in a POST body, or a next link in the ``Link`` response header
+(`RFC 8288 <https://www.rfc-editor.org/rfc/rfc8288>`__), still needs a custom callback.
 
 .. exampleinclude:: /../../http/tests/system/http/example_http.py
     :language: python
