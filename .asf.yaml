@@ -342,10 +342,11 @@ github:
             type: tag
     # Gates the PyPI upload of provider distributions (.github/workflows/publish-providers-to-pypi.yml):
     # the trusted-publisher entry of every apache-airflow-providers-* project on PyPI accepts only this
-    # environment. The workflow is dispatched on a `providers/<release date>` wave tag, which the "Protect
-    # release tags" ruleset above keeps from moving, and a release manager other than the one who
-    # dispatched it approves the upload after reading the build job's list of files. The reviewers are
-    # the provider release managers.
+    # environment. The workflow runs on a `providers/<release date>` wave tag, which the "Protect release
+    # tags" ruleset above keeps from moving. Any committer can create such a tag, so the reviewers, the
+    # provider release managers, are the gate: one other than the release manager who started the
+    # publish approves it, after checking that the run links a passed start-providers-pypi-publish.yml
+    # run on main for the same tag and commit, and after reading the build job's list of files.
     providers-pypi:
       wait_timer: 0
       prevent_self_review: true

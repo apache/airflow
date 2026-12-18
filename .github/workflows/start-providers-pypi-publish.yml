@@ -1,0 +1,184 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+---
+# Starts publish-providers-to-pypi.yml on a `providers/<release date>` wave tag. That workflow runs
+# from the tag, so the checks it makes on the tag run in code that whoever pushed the tag chose. This
+# one runs from main, so its checks run in reviewed code: the tag is signed by a key in the Airflow
+# KEYS file and is on main. The approvers of the `providers-pypi` environment approve a publish only
+# when the run of this workflow that it names passed for the same tag.
+name: Start providers PyPI publish
+run-name: "Start ${{ inputs.release_type }} PyPI publish of providers/${{ inputs.release_date }}"
+
+on:  # yamllint disable-line rule:truthy
+  workflow_dispatch:
+    inputs:
+      release_date:
+        description: "Release date of the wave: the publish runs on the tag providers/<release date>"
+        required: true
+        type: string
+      release_type:
+        description: "rc: build with the rcN suffix and publish. final: rebuild, compare with SVN, publish"
+        required: true
+        type: choice
+        options:
+          - rc
+          - final
+      distributions:
+        description: "Space separated provider ids to publish (for example: amazon cncf.kubernetes)"
+        required: true
+        type: string
+      rc_suffix:
+        description: "rc only: the rcN suffix to start from; providers with that RC tag move to the next one"
+        required: false
+        default: "rc1"
+        type: string
+      dry_run:
+        description: "Build and verify only, without publishing"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  KEYS_URL: "https://dist.apache.org/repos/dist/release/airflow/KEYS"
+  PUBLISH_WORKFLOW: ".github/workflows/publish-providers-to-pypi.yml"
+
+jobs:
+  check-and-start:
+    name: "Check providers/${{ inputs.release_date }} and start the publish"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Require dispatch from main
+        env:
+          DISPATCH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "${DISPATCH_REF}" != "refs/heads/main" ]]; then
+            echo "Dispatch this workflow from main, not ${DISPATCH_REF}" >&2
+            exit 1
+          fi
+      - name: Validate inputs
+        env:
+          RELEASE_DATE: ${{ inputs.release_date }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          DISTRIBUTIONS: ${{ inputs.distributions }}
+          RC_SUFFIX: ${{ inputs.rc_suffix }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${RELEASE_DATE}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "release_date must look like 2026-12-18, got '${RELEASE_DATE}'" >&2
+            exit 1
+          fi
+          if [[ "${RELEASE_TYPE}" == "rc" && ! "${RC_SUFFIX}" =~ ^rc[1-9][0-9]*$ ]]; then
+            echo "rc_suffix must look like rc1, got '${RC_SUFFIX}'" >&2
+            exit 1
+          fi
+          read -ra providers <<< "${DISTRIBUTIONS}"
+          if [[ "${#providers[@]}" -eq 0 ]]; then
+            echo "distributions is empty" >&2
+            exit 1
+          fi
+          for provider in "${providers[@]}"; do
+            if [[ ! "${provider}" =~ ^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)*$ ]]; then
+              echo "'${provider}' is not a provider id" >&2
+              exit 1
+            fi
+          done
+      - name: Checkout main with history and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Import the Airflow KEYS
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="${RUNNER_TEMP}/gnupg"
+          mkdir -m 700 "${GNUPGHOME}"
+          curl -fsSL --retry 3 "${KEYS_URL}" -o "${RUNNER_TEMP}/KEYS"
+          gpg --batch --import "${RUNNER_TEMP}/KEYS"
+      - name: Check the wave tag
+        id: tag
+        env:
+          RELEASE_DATE: ${{ inputs.release_date }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="${RUNNER_TEMP}/gnupg"
+          tag="providers/${RELEASE_DATE}"
+          git verify-tag "${tag}"
+          commit="$(git rev-parse "refs/tags/${tag}^{commit}")"
+          # On main, every file at the tag passed review, the publish workflow included.
+          if ! git merge-base --is-ancestor "${commit}" HEAD; then
+            echo "${tag} (${commit}) is not on main" >&2
+            exit 1
+          fi
+          if ! git cat-file -e "${commit}:${PUBLISH_WORKFLOW}" 2>/dev/null; then
+            echo "${tag} has no ${PUBLISH_WORKFLOW}: it was cut before the workflow existed" >&2
+            exit 1
+          fi
+          {
+            echo "## ${tag}"
+            echo
+            echo "* Commit: \`${commit}\`, on main"
+            echo "* Tag signature: verified against the Airflow KEYS"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          # A changed workflow on main after the wave was tagged does not stop the publish, or a fix
+          # merged during the vote would block the final release, but the approver sees it.
+          if git diff --quiet "${commit}" HEAD -- "${PUBLISH_WORKFLOW}"; then
+            echo "* ${PUBLISH_WORKFLOW}: identical to main" >> "${GITHUB_STEP_SUMMARY}"
+          else
+            {
+              echo "* **${PUBLISH_WORKFLOW} differs from main**; the run uses the version at the tag:"
+              echo
+              echo '```diff'
+              git diff "${commit}" HEAD -- "${PUBLISH_WORKFLOW}"
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+      - name: Start the publish workflow on the wave tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_DATE: ${{ inputs.release_date }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          DISTRIBUTIONS: ${{ inputs.distributions }}
+          RC_SUFFIX: ${{ inputs.rc_suffix }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TAG_COMMIT: ${{ steps.tag.outputs.commit }}
+        run: |
+          set -euo pipefail
+          gh workflow run "$(basename "${PUBLISH_WORKFLOW}")" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref "providers/${RELEASE_DATE}" \
+            -f release_type="${RELEASE_TYPE}" \
+            -f distributions="${DISTRIBUTIONS}" \
+            -f rc_suffix="${RC_SUFFIX}" \
+            -f dry_run="${DRY_RUN}" \
+            -f starter_run_id="${GITHUB_RUN_ID}" \
+            -f tag_commit="${TAG_COMMIT}"
+          {
+            echo
+            echo "Started $(basename "${PUBLISH_WORKFLOW}") on providers/${RELEASE_DATE}" \
+              "(dry run: ${DRY_RUN}). Approve its upload only if that run names this run" \
+              "(${GITHUB_RUN_ID}) and commit \`${TAG_COMMIT}\`."
+          } >> "${GITHUB_STEP_SUMMARY}"

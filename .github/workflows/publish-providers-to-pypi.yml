@@ -29,7 +29,15 @@
 #
 # PyPI's trusted publisher entry of every provider project names this workflow file and the
 # `providers-pypi` environment, whose reviewers approve each publish (see .asf.yaml).
+#
+# Start it with start-providers-pypi-publish.yml from main, which checks the tag in reviewed code
+# first. This workflow refuses runs that the starter did not start, which stops a mistaken direct
+# dispatch. It cannot stop a run from a tag whose copy of this file leaves that check out: approvers
+# approve only runs whose summary links a passed starter run on main for the same tag and commit.
 name: Publish providers to PyPI
+run-name: >-
+  Publish ${{ inputs.release_type }} providers from ${{ github.ref_name }}
+  (starter run ${{ inputs.starter_run_id }})
 
 on:  # yamllint disable-line rule:truthy
   workflow_dispatch:
@@ -55,6 +63,14 @@ on:  # yamllint disable-line rule:truthy
         required: true
         default: true
         type: boolean
+      starter_run_id:
+        description: "Set by start-providers-pypi-publish.yml: the id of its run that started this one"
+        required: true
+        type: string
+      tag_commit:
+        description: "Set by start-providers-pypi-publish.yml: the wave tag commit that it checked"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -72,10 +88,52 @@ jobs:
   build-and-verify:
     name: "Build and verify ${{ inputs.release_type }} distributions"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Reads the starter's run.
+      actions: read
     outputs:
       artifact_name: ${{ steps.manifest.outputs.artifact_name }}
       manifest_sha256: ${{ steps.manifest.outputs.manifest_sha256 }}
     steps:
+      - name: Require a start by start-providers-pypi-publish.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          STARTER_RUN_ID: ${{ inputs.starter_run_id }}
+          TAG_COMMIT: ${{ inputs.tag_commit }}
+          DISPATCH_SHA: ${{ github.sha }}
+          DISPATCH_REF_NAME: ${{ github.ref_name }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+        run: |
+          set -euo pipefail
+          starter=".github/workflows/start-providers-pypi-publish.yml"
+          fail() {
+            echo "$1. Start this workflow with ${starter} from main." >&2
+            exit 1
+          }
+          [[ "${TRIGGERING_ACTOR}" == "github-actions[bot]" ]] || fail "Started by ${TRIGGERING_ACTOR}"
+          [[ "${STARTER_RUN_ID}" =~ ^[0-9]+$ ]] || fail "starter_run_id '${STARTER_RUN_ID}' is not a run id"
+          [[ "${TAG_COMMIT}" == "${DISPATCH_SHA}" ]] || fail "tag_commit is not the dispatched commit"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${STARTER_RUN_ID}" \
+            --jq '[.path, .head_branch, .event, .display_name, .status, (.conclusion // "")] | @tsv' \
+            > "${RUNNER_TEMP}/starter.tsv"
+          IFS=$'\t' read -r path branch event name status conclusion < "${RUNNER_TEMP}/starter.tsv"
+          [[ "${path%%@*}" == "${starter}" ]] || fail "Run ${STARTER_RUN_ID} is of ${path}"
+          [[ "${branch}" == "main" && "${event}" == "workflow_dispatch" ]] ||
+            fail "Run ${STARTER_RUN_ID} was a ${event} on ${branch}, not a dispatch on main"
+          [[ "${name}" == "Start ${RELEASE_TYPE} PyPI publish of ${DISPATCH_REF_NAME}" ]] ||
+            fail "Run ${STARTER_RUN_ID} is '${name}', not a ${RELEASE_TYPE} start for ${DISPATCH_REF_NAME}"
+          # The starter dispatches this run in its last step, so it may still be finishing.
+          [[ "${status}" != "completed" || "${conclusion}" == "success" ]] ||
+            fail "Run ${STARTER_RUN_ID} ended with ${conclusion}"
+          starter_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${STARTER_RUN_ID}"
+          {
+            echo "## Started by [${name}](${starter_url})"
+            echo
+            echo "Approvers: open that run, check that it passed and names commit \`${TAG_COMMIT}\`."
+            echo
+          } >> "${GITHUB_STEP_SUMMARY}"
       - name: Validate the wave tag and inputs
         id: inputs
         env:

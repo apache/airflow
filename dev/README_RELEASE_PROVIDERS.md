@@ -886,6 +886,48 @@ cd "$AIRFLOW_REPO_ROOT"
 > needs it for the vote email's completeness gate and body, and the Delegate resumes at [Push the RC
 > tags](#push-the-rc-tags).
 
+### Publish with the PyPI publish workflow
+
+> [!NOTE]
+> This replaces the token upload below once the trusted publisher of every
+> `apache-airflow-providers-*` project on PyPI names `publish-providers-to-pypi.yml` and the
+> `providers-pypi` environment. Until then, use the token upload. The workflow serves only waves whose
+> `providers/${RELEASE_DATE}` tag includes it.
+
+The workflow builds the distributions on GitHub from the wave tag, so you do not upload anything.
+Start it through `start-providers-pypi-publish.yml`, which runs from `main` and checks the wave tag
+before it starts the publish run on the tag. Start a dry run first: it builds and checks without
+publishing. Use `release_type=rc` here and `release_type=final` for the [final
+release](#publish-the-packages-to-pypi):
+
+```shell script
+gh workflow run start-providers-pypi-publish.yml --repo apache/airflow --ref main \
+  -f release_date="${RELEASE_DATE}" -f release_type=rc -f rc_suffix=rc1 \
+  -f distributions="${DISTRIBUTIONS_LIST}" -f dry_run=true
+```
+
+When the dry run passes, start it again with `-f dry_run=false`. Its publish job waits for another
+provider release manager to approve it in the `providers-pypi` environment; you cannot approve your
+own run.
+
+**Approving a publish run.** Any committer can push a `providers/*` tag, and a tag can carry its own
+copy of the publish workflow, without the checks it makes. Your approval is what stops such a run, so
+before you approve:
+
+1. The summary of the run's build job starts with "Started by", linking a run of
+   `Start providers PyPI publish`. Open that run. It must have run on `main`, from a
+   `workflow_dispatch`, and passed.
+2. The starter run's summary names the same wave tag and commit as the line "Building
+   providers/<date> at <commit>" in the publish run's summary. If it says that
+   `publish-providers-to-pypi.yml` differs from `main`, read the diff.
+3. The build job's file list and SHA-256 sums contain exactly the distributions and versions of the
+   wave.
+
+If any of these does not hold, do not approve: reject the deployment and tell the PMC on its private
+list.
+
+### Publish with a PyPI token
+
 In order to publish release candidate to PyPI you just need to build and release packages.
 The packages should however contain the rcN suffix in the version file name but not internally in the package,
 so you need to use `--version-suffix` switch to prepare those packages.
@@ -2003,6 +2045,11 @@ This is simply by removing the relevant files locally.
 > Under the [delegated process](#delegating-release-duties-to-a-non-pmc-committer) this final PyPI
 > upload is owned by the **PMC member**, using the same trusted publishing identity as the RC upload
 > — it is not delegated.
+
+Once trusted publishing is set up, publish with the [PyPI publish
+workflow](#publish-with-the-pypi-publish-workflow) with `release_type=final` instead: it rebuilds the
+distributions from the wave tag, checks that they are identical to the voted files in SVN, and
+publishes the SVN files. Otherwise, upload them with a token as follows.
 
 By that time the packages should be in your dist folder.
 
