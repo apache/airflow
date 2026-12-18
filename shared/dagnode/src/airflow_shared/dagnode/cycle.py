@@ -17,13 +17,11 @@
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Iterator
 
-# default of int is 0 which corresponds to _NEW
 _NEW = 0
 _IN_PROGRESS = 1
 _DONE = 2
@@ -42,32 +40,29 @@ def detect_cycle(node_ids: Iterable[str], downstream_of: Callable[[str], Iterabl
     :param downstream_of: Returns the ids directly downstream of the given node id.
     :return: The id of the node whose downstream edge closes a cycle, or None when acyclic.
     """
-    visited: dict[str, int] = defaultdict(int)
-    path_stack: deque[str] = deque()
+    visited: dict[str, int] = {}
 
     for node_id in node_ids:
-        if visited[node_id] == _DONE:
+        if visited.get(node_id, _NEW) == _DONE:
             continue
-        path_stack.append(node_id)
+        visited[node_id] = _IN_PROGRESS
         # Iterative rather than recursive: Python's stack depth limit is easily
-        # reached by a graph with long chains.
+        # reached by a graph with long chains. Each frame keeps its downstream
+        # iterator so a node with many downstream edges is scanned only once.
+        path_stack: list[tuple[str, Iterator[str]]] = [(node_id, iter(downstream_of(node_id)))]
+
         while path_stack:
-            current_id = path_stack[-1]
-            if visited[current_id] == _NEW:
-                visited[current_id] = _IN_PROGRESS
-
-            child_to_check = None
-            for downstream_id in downstream_of(current_id):
-                if visited[downstream_id] == _IN_PROGRESS:
+            current_id, downstream_ids = path_stack[-1]
+            for downstream_id in downstream_ids:
+                state = visited.get(downstream_id, _NEW)
+                if state == _IN_PROGRESS:
                     return current_id
-                if visited[downstream_id] == _NEW:
-                    child_to_check = downstream_id
+                if state == _NEW:
+                    visited[downstream_id] = _IN_PROGRESS
+                    path_stack.append((downstream_id, iter(downstream_of(downstream_id))))
                     break
-
-            if child_to_check is None:
+            else:
                 visited[current_id] = _DONE
                 path_stack.pop()
-            else:
-                path_stack.append(child_to_check)
 
     return None
