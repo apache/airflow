@@ -28,16 +28,19 @@ Changelog
 ---------
 
 .. note::
-   With ``[celery] ssl_active = True`` and a RabbitMQ (AMQP) broker, the host name in the broker
-   certificate is now checked against the host in ``broker_url``. If the certificate does not
+   With ``[celery] ssl_active = True`` and a RabbitMQ (AMQP) or Redis broker, the host name in the
+   broker certificate is now checked against the host in ``broker_url``. If the certificate does not
    contain that host name or IP address, set the new ``[celery] ssl_check_hostname`` option to
-   ``False``. The check is not made when the broker host is ``localhost``, ``127.0.0.1`` or ``::1``,
-   when ``broker_url``, ``broker_read_url`` or ``broker_write_url`` lists several brokers (separated
+   ``False``. For RabbitMQ, the check is not made when the broker host is ``localhost``,
+   ``127.0.0.1`` or ``::1``, when ``broker_url``, ``broker_read_url`` or ``broker_write_url`` lists several brokers (separated
    by ``;`` or given as a list), or when ``broker_read_url`` or ``broker_write_url`` points to a
    different host. The broker URLs are read from ``[celery]``, ``extra_celery_config``, the
    ``celery_config_options`` module and the ``CELERY_BROKER_URL``, ``CELERY_BROKER_READ_URL`` and
    ``CELERY_BROKER_WRITE_URL`` environment variables. A skipped check is logged as a warning unless
-   the broker is local.
+   the broker is local. For Redis, ``ssl_*`` query parameters in the broker URL replace all
+   ``[celery]`` SSL options, ``ssl_check_hostname`` included, and a warning says so; set
+   ``ssl_check_hostname`` in the URL then. For Redis Sentinel (``sentinel://``), the certificate is
+   checked against the master address that Sentinel reports.
 
 4.0.1
 .....
