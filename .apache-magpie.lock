@@ -1,4 +1,5 @@
-# .apache-magpie.lock — committed; the project's floor.
+##
+.apache-magpie.lock — committed; the project's floor.
 
 method:       marketplace
 url:          apache/magpie
