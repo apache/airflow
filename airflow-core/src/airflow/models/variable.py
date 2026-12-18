@@ -286,6 +286,19 @@ class Variable(Base, LoggingMixin):
         else:
             stored_value = str(value)
 
+        for secrets_backend in ensure_secrets_loaded():
+            if not isinstance(secrets_backend, MetastoreBackend):
+                set_var = getattr(secrets_backend, "set_variable", None)
+                if callable(set_var):
+                    try:
+                        call_secrets_backend_method(
+                            set_var, team_name=team_name, key=key, value=stored_value
+                        )
+                    except NotImplementedError:
+                        continue
+                    SecretCache.invalidate(key, team_name=team_name)
+                    return
+
         ctx: contextlib.AbstractContextManager
         if session is not None:
             ctx = contextlib.nullcontext(session)
