@@ -865,7 +865,7 @@ providers/google/tests/unit/google/cloud/operators/test_datafusion.py::39
 providers/google/tests/unit/google/cloud/operators/test_datapipeline.py::4
 providers/google/tests/unit/google/cloud/operators/test_dataplex.py::107
 providers/google/tests/unit/google/cloud/operators/test_dataprep.py::21
-providers/google/tests/unit/google/cloud/operators/test_dataproc.py::301
+providers/google/tests/unit/google/cloud/operators/test_dataproc.py::290
 providers/google/tests/unit/google/cloud/operators/test_dataproc_metastore.py::28
 providers/google/tests/unit/google/cloud/operators/test_datastore.py::17
 providers/google/tests/unit/google/cloud/operators/test_dlp.py::70

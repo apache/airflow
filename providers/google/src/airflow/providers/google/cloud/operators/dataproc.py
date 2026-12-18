@@ -36,7 +36,13 @@ from google.api_core.retry import Retry, exponential_sleep_generator
 from google.cloud.dataproc_v1 import Batch, Cluster, ClusterStatus, JobStatus
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
-from airflow.providers.common.compat.sdk import AirflowException, AirflowTaskTimeout, conf, timezone
+from airflow.providers.common.compat.sdk import (
+    AirflowException,
+    AirflowTaskTimeout,
+    ResumableJobMixin,
+    conf,
+    timezone,
+)
 from airflow.providers.google.cloud.hooks.dataproc import (
     DataprocHook,
     DataProcJobBuilder,
@@ -2423,7 +2429,7 @@ class DataprocDiagnoseClusterOperator(GoogleCloudBaseOperator):
             )
 
 
-class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
+class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
     """
     Create a batch workload.
 
@@ -2432,9 +2438,11 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
     :param batch: Required. The batch to create. (templated)
     :param batch_id: Optional. The ID to use for the batch, which will become the final component
         of the batch's resource name.
-        This value must be 4-63 characters. Valid characters are /[a-z][0-9]-/. (templated)
-    :param batch_id_prefix: Optional. Prefix for a batch ID generated on each task attempt, in the form
-        ``<batch_id_prefix>-<8 hex characters>``, so a retried attempt submits a new batch.
+        This value must be 4-63 characters. Valid characters are /[a-z][0-9]-/. When a durable retry
+        creates a new batch and this ID is taken, the new batch gets a ``-<8 hex characters>`` suffix.
+        (templated)
+    :param batch_id_prefix: Optional. Prefix for a batch ID generated each time the operator creates a
+        batch, in the form ``<batch_id_prefix>-<8 hex characters>``.
         Mutually exclusive with ``batch_id`` and ``request_id``. (templated)
     :param request_id: Optional. A unique id used to identify the request. If the server receives two
         ``CreateBatchRequest`` requests with the same id, then the second request will be ignored and
@@ -2462,6 +2470,10 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
         waiting on them asynchronously using the DataprocBatchSensor
     :param deferrable: Run operator in the deferrable mode.
     :param polling_interval_seconds: Time (seconds) to wait between calls to check the run status.
+    :param durable: In synchronous mode, when ``True`` (the default), the created batch id is persisted to
+        task state before waiting begins. On retry, the operator uses the saved id to reconnect to the
+        existing batch rather than creating a duplicate. Set to ``False`` to always create a new batch on retry.
+        Requires Airflow 3.3+; no-op on earlier versions.
     """
 
     template_fields: Sequence[str] = (
@@ -2475,6 +2487,7 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
     )
     operator_extra_links = (DataprocBatchLink(),)
     _BATCH_ID_SUFFIX_LENGTH = 8
+    external_id_key = "dataproc_batch_id"
 
     def __init__(
         self,
@@ -2501,8 +2514,12 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
         openlineage_inject_transport_info: bool = conf.getboolean(
             "openlineage", "spark_inject_transport_info", fallback=False
         ),
+        durable: bool | None = None,
         **kwargs,
     ):
+        # Named here (not left to **kwargs) so default_args reaches it on every supported Airflow version.
+        if durable is not None:
+            kwargs["durable"] = durable
         super().__init__(**kwargs)
         if deferrable and polling_interval_seconds <= 0:
             raise ValueError("Invalid value for polling_interval_seconds. Expected value greater than 0")
@@ -2520,6 +2537,9 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
         self.gcp_conn_id = gcp_conn_id
         self.impersonation_chain = impersonation_chain
         self.operation: operation.Operation | None = None
+        self._requested_batch_id: str | None = None
+        self._batch: Batch | None = None
+        self._attached_batch_id: str | None = None
         self.asynchronous = asynchronous
         self.deferrable = deferrable
         self.polling_interval_seconds = polling_interval_seconds
@@ -2532,7 +2552,45 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
                 "Both asynchronous and deferrable parameters were passed. Please, provide only one."
             )
 
+        if not (self.asynchronous or self.deferrable):
+            # A reconnect returns what poll_until_complete returns, so build the result from self._batch.
+            self.execute_resumable(context)
+            return Batch.to_dict(self._batch)
+
+        batch_id = self.submit_job(context)
+
+        if self.asynchronous:
+            batch = self.hook.get_batch(
+                batch_id=batch_id,
+                region=self.region,
+                project_id=self.project_id,
+                retry=self.retry,
+                timeout=self.timeout,
+                metadata=self.metadata,
+            )
+            self.log.info("The batch %s was created asynchronously. Exiting.", batch_id)
+            return Batch.to_dict(batch)
+
+        self.defer(
+            trigger=DataprocBatchTrigger(
+                batch_id=batch_id,
+                project_id=self.project_id,
+                region=self.region,
+                gcp_conn_id=self.gcp_conn_id,
+                impersonation_chain=self.impersonation_chain,
+                polling_interval_seconds=self.polling_interval_seconds,
+            ),
+            method_name="execute_complete",
+        )
+
+    def submit_job(self, context: Context) -> str:
+        """Create the batch (or attach to an existing one with the same id) and return its id."""
         requested_batch_id = self._resolve_requested_batch_id()
+        request_id = self.request_id
+        starting_over = bool(self._get_stored_batch_id(context))
+        if starting_over:
+            # A repeated request_id returns the stored batch instead of creating a new one.
+            request_id = None
         batch_id: str = ""
         if requested_batch_id:
             batch_id = requested_batch_id
@@ -2553,21 +2611,27 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
 
         self.__update_batch_labels()
 
+        created = True
         try:
-            self.operation = self.hook.create_batch(
-                region=self.region,
-                project_id=self.project_id,
-                batch=self.batch,
-                batch_id=requested_batch_id,
-                request_id=self.request_id,
-                retry=self.retry,
-                timeout=self.timeout,
-                metadata=self.metadata,
-            )
+            self.operation = self._create_batch(requested_batch_id, request_id)
         except AlreadyExists:
-            self.log.info("Batch with given id already exists.")
-            self.log.info("Attaching to the job %s if it is still running.", batch_id)
-        else:
+            if starting_over and self.batch_id:
+                # Usually taken by the stored batch, and Dataproc never reuses a batch id. Trying the
+                # user's id first keeps it when it is still free, e.g. a templated per-try id.
+                requested_batch_id = self._build_unique_batch_id_from_prefix(
+                    self.batch_id[: 63 - self._BATCH_ID_SUFFIX_LENGTH - 1]
+                )
+                self.log.info(
+                    "Batch %s already exists. Starting batch %s instead.", batch_id, requested_batch_id
+                )
+                batch_id = requested_batch_id
+                self.operation = self._create_batch(requested_batch_id, request_id)
+            else:
+                created = False
+                self.log.info("Batch with given id already exists.")
+                self.log.info("Attaching to the job %s if it is still running.", batch_id)
+                self._attached_batch_id = batch_id
+        if created:
             if self.operation and self.operation.metadata:
                 batch_id = self.operation.metadata.batch.split("/")[-1]
             else:
@@ -2580,32 +2644,53 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
             region=self.region,
             batch_id=batch_id,
         )
+        self._requested_batch_id = requested_batch_id
+        return batch_id
 
-        if self.asynchronous:
-            batch = self.hook.get_batch(
-                batch_id=batch_id,
+    def _create_batch(self, batch_id: str | None, request_id: str | None) -> operation.Operation:
+        return self.hook.create_batch(
+            region=self.region,
+            project_id=self.project_id,
+            batch=self.batch,
+            batch_id=batch_id,
+            request_id=request_id,
+            retry=self.retry,
+            timeout=self.timeout,
+            metadata=self.metadata,
+        )
+
+    def _get_stored_batch_id(self, context: Context) -> Any:
+        task_state_store = context.get("task_state_store")
+        if not self.durable or self.asynchronous or self.deferrable or task_state_store is None:
+            return None
+        return task_state_store.get(self.external_id_key)
+
+    def get_job_status(self, external_id: Any, context: Context) -> str:
+        """Read the batch state name; a missing batch degrades to a NOT_FOUND sentinel."""
+        try:
+            self._batch = self.hook.get_batch(
+                batch_id=external_id,
                 region=self.region,
                 project_id=self.project_id,
                 retry=self.retry,
                 timeout=self.timeout,
                 metadata=self.metadata,
             )
-            self.log.info("The batch %s was created asynchronously. Exiting.", batch_id)
-            return Batch.to_dict(batch)
+        except NotFound:
+            return "NOT_FOUND"
+        DataprocBatchLink.persist(
+            context=context, project_id=self.project_id, region=self.region, batch_id=external_id
+        )
+        return self._batch.state.name
 
-        if self.deferrable:
-            self.defer(
-                trigger=DataprocBatchTrigger(
-                    batch_id=batch_id,
-                    project_id=self.project_id,
-                    region=self.region,
-                    gcp_conn_id=self.gcp_conn_id,
-                    impersonation_chain=self.impersonation_chain,
-                    polling_interval_seconds=self.polling_interval_seconds,
-                ),
-                method_name="execute_complete",
-            )
+    def is_job_active(self, status: str) -> bool:
+        return status in ("PENDING", "RUNNING")
 
+    def is_job_succeeded(self, status: str) -> bool:
+        return status == "SUCCEEDED"
+
+    def poll_until_complete(self, external_id: Any, context: Context) -> None:
+        batch_id = external_id
         self.log.info("Waiting for the completion of batch job %s", batch_id)
         batch = self.hook.wait_for_batch(
             batch_id=batch_id,
@@ -2623,13 +2708,17 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
                 attempt -= 1
                 batch, batch_id = self.retry_batch_creation(
                     previous_batch_id=batch_id,
-                    requested_batch_id=requested_batch_id,
+                    requested_batch_id=self._requested_batch_id or external_id,
+                    context=context,
                 )
                 if not self.hook.check_error_for_resource_is_not_ready_msg(batch.state_message):
                     break
 
+        self._batch = batch
         self.handle_batch_status(context, batch.state.name, batch_id, batch.state_message)
-        return Batch.to_dict(batch)
+
+    def get_job_result(self, external_id: Any, context: Context) -> Batch | None:
+        return self._batch
 
     def _resolve_requested_batch_id(self) -> str | None:
         if self.batch_id and self.batch_id_prefix:
@@ -2668,6 +2757,16 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
     def on_kill(self):
         if self.operation:
             self.operation.cancel()
+            return
+        batch = self._batch
+        if batch is None and self._attached_batch_id:
+            # Read here, not when attaching, so a transient error can't fail the try.
+            batch = self.hook.get_batch(
+                batch_id=self._attached_batch_id, region=self.region, project_id=self.project_id
+            )
+        if batch is not None and batch.operation:
+            # A reconnected or attached attempt has no operation of its own, so cancel the batch's.
+            self.hook.get_operations_client(self.region).cancel_operation(name=batch.operation)
 
     def handle_batch_status(
         self, context: Context, state: str, batch_id: str, state_message: str | None = None
@@ -2690,6 +2789,7 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
         self,
         previous_batch_id: str,
         requested_batch_id: str | None = None,
+        context: Context | None = None,
     ):
         requested_batch_id = requested_batch_id or self.batch_id
         self.log.info("Retrying creation process for batch_id %s", previous_batch_id)
@@ -2705,16 +2805,8 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
         self.log.info("Starting a new creation for batch_id %s", requested_batch_id)
         batch_id = requested_batch_id or previous_batch_id
         try:
-            self.operation = self.hook.create_batch(
-                region=self.region,
-                project_id=self.project_id,
-                batch=self.batch,
-                batch_id=requested_batch_id,
-                request_id=self.request_id,
-                retry=self.retry,
-                timeout=self.timeout,
-                metadata=self.metadata,
-            )
+            # A repeated request_id returns the deleted batch's operation.
+            self.operation = self._create_batch(requested_batch_id, request_id=None)
         except AlreadyExists:
             self.log.info("Batch with given id already exists.")
             self.log.info("Attaching to the job %s if it is still running.", requested_batch_id)
@@ -2725,6 +2817,10 @@ class DataprocCreateBatchOperator(GoogleCloudBaseOperator):
             else:
                 raise AirflowException("Operation metadata is not available.")
 
+        if context is not None:
+            # Stored before the wait: the previous batch is already deleted, so a crash during the
+            # wait must reconnect to this one.
+            self.persist_job_id(context, batch_id)
         self.log.info("Waiting for the completion of batch job %s", batch_id)
         batch = self.hook.wait_for_batch(
             batch_id=batch_id,

@@ -74,7 +74,8 @@ from airflow.providers.google.common.consts import GOOGLE_DEFAULT_DEFERRABLE_MET
 
 from tests_common.test_utils.compat import DagSerialization, timezone
 from tests_common.test_utils.db import clear_db_runs, clear_db_xcom
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from tests_common.test_utils.task_state import get_non_reserved_task_state_writes
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_3_PLUS
 
 if AIRFLOW_V_3_0_PLUS:
     from airflow.sdk.execution_time.comms import XComResult
@@ -3786,6 +3787,11 @@ class TestDataprocCreateWorkflowTemplateOperator:
             )
 
 
+def _build_batch_context(operator):
+    # "task" is read by BaseGoogleLink.persist on Airflow 2.
+    return {"ti": MagicMock(spec_set=["stats_tags", "xcom_push"], stats_tags={}), "task": operator}
+
+
 class TestDataprocCreateBatchOperator:
     @pytest.mark.parametrize(
         ("extra_kwargs", "match"),
@@ -3805,7 +3811,7 @@ class TestDataprocCreateBatchOperator:
             **extra_kwargs,
         )
         with pytest.raises(ValueError, match=match):
-            operator.execute(context=MagicMock())
+            operator.execute(context=_build_batch_context(operator))
         mock_hook.return_value.create_batch.assert_not_called()
 
     @mock.patch(DATAPROC_PATH.format("uuid.uuid4"))
@@ -3838,7 +3844,7 @@ class TestDataprocCreateBatchOperator:
         batch_state_succeeded = Batch(state=Batch.State.SUCCEEDED)
         mock_hook.return_value.wait_for_batch.return_value = batch_state_succeeded
 
-        operator.execute(context=MagicMock())
+        operator.execute(context=_build_batch_context(operator))
 
         mock_hook.return_value.create_batch.assert_called_once_with(
             region=GCP_REGION,
@@ -3879,8 +3885,8 @@ class TestDataprocCreateBatchOperator:
         )
         mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
 
-        operator.execute(context=MagicMock())
-        operator.execute(context=MagicMock())
+        operator.execute(context=_build_batch_context(operator))
+        operator.execute(context=_build_batch_context(operator))
 
         assert [c.kwargs["batch_id"] for c in mock_hook.return_value.create_batch.call_args_list] == [
             "batch-prefix-aaaaaaaa",
@@ -3913,7 +3919,7 @@ class TestDataprocCreateBatchOperator:
         ]
         mock_hook.return_value.check_error_for_resource_is_not_ready_msg.side_effect = [True, False]
 
-        operator.execute(context=MagicMock())
+        operator.execute(context=_build_batch_context(operator))
 
         mock_uuid.assert_called_once()
         mock_hook.return_value.delete_batch.assert_called_once_with(
@@ -3928,6 +3934,30 @@ class TestDataprocCreateBatchOperator:
             expected_batch_id,
             expected_batch_id,
         ]
+
+    @mock.patch(DATAPROC_PATH.format("DataprocHook"), autospec=True)
+    def test_resource_not_ready_retry_creates_without_request_id(self, mock_hook):
+        operator = DataprocCreateBatchOperator(
+            task_id=TASK_ID,
+            region=GCP_REGION,
+            project_id=GCP_PROJECT,
+            batch=BATCH,
+            batch_id=BATCH_ID,
+            request_id=REQUEST_ID,
+            num_retries_if_resource_is_not_ready=1,
+        )
+        mock_hook.return_value.create_batch.return_value.metadata.batch = f"prefix/{BATCH_ID}"
+        mock_hook.return_value.wait_for_batch.side_effect = [
+            Batch(state=Batch.State.FAILED, state_message="resource not ready"),
+            Batch(state=Batch.State.SUCCEEDED),
+        ]
+        mock_hook.return_value.check_error_for_resource_is_not_ready_msg.side_effect = [True, False]
+
+        operator.execute(context=_build_batch_context(operator))
+
+        first_create, retry_create = mock_hook.return_value.create_batch.call_args_list
+        assert first_create.kwargs["request_id"] == REQUEST_ID
+        assert retry_create.kwargs["request_id"] is None
 
     @mock.patch(DATAPROC_PATH.format("DataprocHook"))
     def test_retry_batch_creation_already_exists_attaches_to_batch_id(self, mock_hook):
@@ -3978,7 +4008,7 @@ class TestDataprocCreateBatchOperator:
         batch_state_succeeded = Batch(state=Batch.State.SUCCEEDED)
         mock_hook.return_value.wait_for_batch.return_value = batch_state_succeeded
 
-        op.execute(context=MagicMock())
+        op.execute(context=_build_batch_context(op))
         mock_hook.assert_called_once_with(gcp_conn_id=GCP_CONN_ID, impersonation_chain=IMPERSONATION_CHAIN)
         mock_hook.return_value.create_batch.assert_called_once_with(
             region=GCP_REGION,
@@ -4019,7 +4049,7 @@ class TestDataprocCreateBatchOperator:
             metadata=METADATA,
         )
         mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
-        op.execute(context=MagicMock())
+        op.execute(context=_build_batch_context(op))
         mock_hook.assert_called_once_with(gcp_conn_id=GCP_CONN_ID, impersonation_chain=IMPERSONATION_CHAIN)
         mock_hook.return_value.create_batch.assert_called_once_with(
             region=GCP_REGION,
@@ -4050,7 +4080,7 @@ class TestDataprocCreateBatchOperator:
         )
         mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.FAILED)
         with pytest.raises(AirflowException):
-            op.execute(context=MagicMock())
+            op.execute(context=_build_batch_context(op))
 
     @mock.patch.object(DataprocCreateBatchOperator, "log", new_callable=mock.MagicMock)
     @mock.patch(DATAPROC_PATH.format("DataprocHook"))
@@ -4072,7 +4102,7 @@ class TestDataprocCreateBatchOperator:
         mock_hook.return_value.create_batch.return_value.metadata.batch = f"prefix/{BATCH_ID}"
         mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.SUCCEEDED.name)
 
-        op.execute(context=MagicMock())
+        op.execute(context=_build_batch_context(op))
         mock_hook.return_value.wait_for_batch.assert_called_once_with(
             batch_id=BATCH_ID,
             region=GCP_REGION,
@@ -4116,7 +4146,7 @@ class TestDataprocCreateBatchOperator:
         mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.FAILED.name)
 
         with pytest.raises(AirflowException) as exc:
-            op.execute(context=MagicMock())
+            op.execute(context=_build_batch_context(op))
         # Check msg for FAILED batch state
         logs_link = DATAPROC_BATCH_LINK.format(region=GCP_REGION, project_id=GCP_PROJECT, batch_id=BATCH_ID)
         assert str(exc.value) == (f"Batch job {BATCH_ID} failed with error: .\nDriver logs: {logs_link}")
@@ -4152,7 +4182,7 @@ class TestDataprocCreateBatchOperator:
         mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.CANCELLED)
 
         with pytest.raises(AirflowException) as exc:
-            op.execute(context=MagicMock())
+            op.execute(context=_build_batch_context(op))
         # Check msg for CANCELLED batch state
         logs_link = DATAPROC_BATCH_LINK.format(region=GCP_REGION, project_id=GCP_PROJECT, batch_id=BATCH_ID)
         assert str(exc.value) == f"Batch job {BATCH_ID} was cancelled.\nDriver logs: {logs_link}"
@@ -4735,6 +4765,243 @@ class TestDataprocCreateBatchOperator:
         ).execute(context=EXAMPLE_CONTEXT)
 
         TestDataprocCreateBatchOperator.__assert_batch_create(mock_hook, expected_batch)
+
+
+@pytest.mark.skipif(
+    not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+)
+@mock.patch(DATAPROC_PATH.format("DataprocHook"), autospec=True)
+class TestDataprocCreateBatchOperatorDurable:
+    @staticmethod
+    def _context(stored_batch_id):
+        task_store = MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = stored_batch_id
+        return {
+            "ti": MagicMock(spec_set=["stats_tags", "xcom_push"], stats_tags={}),
+            "task_state_store": task_store,
+        }
+
+    @staticmethod
+    def _make_operator(**kwargs):
+        return DataprocCreateBatchOperator(
+            task_id=TASK_ID, region=GCP_REGION, project_id=GCP_PROJECT, batch=BATCH, **kwargs
+        )
+
+    @staticmethod
+    def _create_batch_echoing_id(**kwargs):
+        return MagicMock(
+            spec_set=["metadata"],
+            metadata=MagicMock(spec_set=["batch"], batch=f"prefix/{kwargs['batch_id']}"),
+        )
+
+    @classmethod
+    def _raise_already_exists_for(cls, taken_batch_id):
+        def create_batch(**kwargs):
+            if kwargs["batch_id"] == taken_batch_id:
+                raise AlreadyExists("taken")
+            return cls._create_batch_echoing_id(**kwargs)
+
+        return create_batch
+
+    def test_persists_batch_id_before_waiting(self, mock_hook):
+        mock_hook.return_value.create_batch.return_value.metadata.batch = f"prefix/{BATCH_ID}"
+        mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
+        context = self._context(None)
+
+        self._make_operator().execute(context)
+
+        assert get_non_reserved_task_state_writes(context["task_state_store"]) == [
+            mock.call("dataproc_batch_id", BATCH_ID)
+        ]
+
+    def test_reconnects_to_running_batch_without_creating(self, mock_hook):
+        mock_hook.return_value.get_batch.side_effect = [
+            Batch(state=Batch.State.RUNNING),
+            Batch(state=Batch.State.SUCCEEDED),
+        ]
+        mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
+        context = self._context(BATCH_ID)
+
+        result = self._make_operator(batch_id=BATCH_ID).execute(context)
+
+        mock_hook.return_value.create_batch.assert_not_called()
+        assert mock_hook.return_value.wait_for_batch.call_args.kwargs["batch_id"] == BATCH_ID
+        assert result["state"] == Batch.State.SUCCEEDED
+
+    def test_returns_succeeded_batch_without_creating_or_waiting(self, mock_hook):
+        mock_hook.return_value.get_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
+        context = self._context(BATCH_ID)
+
+        result = self._make_operator(batch_id=BATCH_ID).execute(context)
+
+        mock_hook.return_value.create_batch.assert_not_called()
+        mock_hook.return_value.wait_for_batch.assert_not_called()
+        assert result["state"] == Batch.State.SUCCEEDED
+
+    @pytest.mark.parametrize(
+        "get_batch_result",
+        [Batch(state=Batch.State.FAILED), Batch(state=Batch.State.CANCELLED), NotFound("gone")],
+    )
+    def test_starts_over_with_user_batch_id_when_it_is_free(self, mock_hook, get_batch_result):
+        if isinstance(get_batch_result, Exception):
+            mock_hook.return_value.get_batch.side_effect = get_batch_result
+        else:
+            mock_hook.return_value.get_batch.return_value = get_batch_result
+        mock_hook.return_value.create_batch.side_effect = self._create_batch_echoing_id
+        mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
+        context = self._context(f"{BATCH_ID}-try1")
+
+        self._make_operator(batch_id=BATCH_ID).execute(context)
+
+        mock_hook.return_value.create_batch.assert_called_once()
+        assert mock_hook.return_value.create_batch.call_args.kwargs["batch_id"] == BATCH_ID
+        assert get_non_reserved_task_state_writes(context["task_state_store"]) == [
+            mock.call("dataproc_batch_id", BATCH_ID)
+        ]
+
+    def test_starts_over_with_suffixed_batch_id_when_user_batch_id_is_taken(self, mock_hook):
+        mock_hook.return_value.get_batch.return_value = Batch(state=Batch.State.FAILED)
+        mock_hook.return_value.create_batch.side_effect = self._raise_already_exists_for(BATCH_ID)
+        mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
+        context = self._context(BATCH_ID)
+
+        self._make_operator(batch_id=BATCH_ID).execute(context)
+
+        new_batch_id = mock_hook.return_value.create_batch.call_args.kwargs["batch_id"]
+        assert new_batch_id.startswith(f"{BATCH_ID}-")
+        assert mock_hook.return_value.wait_for_batch.call_args.kwargs["batch_id"] == new_batch_id
+        assert get_non_reserved_task_state_writes(context["task_state_store"]) == [
+            mock.call("dataproc_batch_id", new_batch_id)
+        ]
+
+    def test_starts_over_without_request_id(self, mock_hook):
+        mock_hook.return_value.get_batch.return_value = Batch(state=Batch.State.FAILED)
+        mock_hook.return_value.create_batch.return_value.metadata.batch = f"prefix/{BATCH_ID}-new"
+        mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
+
+        self._make_operator(batch_id=BATCH_ID, request_id=REQUEST_ID).execute(self._context(BATCH_ID))
+
+        assert mock_hook.return_value.create_batch.call_args.kwargs["request_id"] is None
+
+    def test_starts_over_with_long_batch_id_within_63_chars(self, mock_hook):
+        long_batch_id = "b" * 63
+        mock_hook.return_value.get_batch.return_value = Batch(state=Batch.State.FAILED)
+        mock_hook.return_value.create_batch.side_effect = self._raise_already_exists_for(long_batch_id)
+        mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
+
+        self._make_operator(batch_id=long_batch_id).execute(self._context(long_batch_id))
+
+        new_batch_id = mock_hook.return_value.create_batch.call_args.kwargs["batch_id"]
+        assert len(new_batch_id) <= 63
+        assert new_batch_id.startswith(long_batch_id[:54] + "-")
+
+    def test_not_durable_creates_batch_without_reading_stored_id(self, mock_hook):
+        mock_hook.return_value.create_batch.return_value.metadata.batch = f"prefix/{BATCH_ID}"
+        mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
+        context = self._context(BATCH_ID)
+
+        self._make_operator(batch_id=BATCH_ID, durable=False).execute(context)
+
+        mock_hook.return_value.create_batch.assert_called_once()
+        mock_hook.return_value.get_batch.assert_not_called()
+        context["task_state_store"].get.assert_not_called()
+
+    def test_resource_not_ready_retry_after_start_over_keeps_ids_and_persists_before_wait(self, mock_hook):
+        mock_hook.return_value.get_batch.return_value = Batch(state=Batch.State.FAILED)
+        mock_hook.return_value.create_batch.side_effect = [
+            MagicMock(spec_set=["metadata"], metadata=MagicMock(spec_set=["batch"], batch=f"prefix/{name}"))
+            for name in ("first-batch", "replacement-batch")
+        ]
+        mock_hook.return_value.check_error_for_resource_is_not_ready_msg.side_effect = [True, False]
+        context = self._context(BATCH_ID)
+        stored_ids_at_wait = []
+
+        def wait_for_batch(batch_id, **kwargs):
+            stored_ids_at_wait.append(
+                get_non_reserved_task_state_writes(context["task_state_store"])[-1].args[1]
+            )
+            return Batch(state=Batch.State.SUCCEEDED)
+
+        mock_hook.return_value.wait_for_batch.side_effect = wait_for_batch
+
+        self._make_operator(
+            batch_id=BATCH_ID, request_id=REQUEST_ID, num_retries_if_resource_is_not_ready=1
+        ).execute(context)
+
+        first_create, retry_create = mock_hook.return_value.create_batch.call_args_list
+        assert retry_create.kwargs["request_id"] is None
+        assert retry_create.kwargs["batch_id"] == first_create.kwargs["batch_id"]
+        assert stored_ids_at_wait == ["first-batch", "replacement-batch"]
+
+    def test_resource_not_ready_retry_after_reconnect_reuses_stored_batch_id(self, mock_hook):
+        stored_batch_id = f"{BATCH_ID}-1a2b3c4d"
+        mock_hook.return_value.get_batch.return_value = Batch(state=Batch.State.RUNNING)
+        mock_hook.return_value.create_batch.return_value.metadata.batch = f"prefix/{stored_batch_id}"
+        mock_hook.return_value.check_error_for_resource_is_not_ready_msg.side_effect = [True, False]
+        mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
+
+        self._make_operator(
+            batch_id=BATCH_ID, request_id=REQUEST_ID, num_retries_if_resource_is_not_ready=1
+        ).execute(self._context(stored_batch_id))
+
+        retry_create = mock_hook.return_value.create_batch.call_args
+        assert retry_create.kwargs["batch_id"] == stored_batch_id
+        assert retry_create.kwargs["request_id"] is None
+
+    def test_on_kill_after_reconnect_cancels_stored_batch_operation(self, mock_hook):
+        operation_name = f"projects/{GCP_PROJECT}/regions/{GCP_REGION}/operations/op-1"
+        mock_hook.return_value.get_batch.return_value = Batch(
+            state=Batch.State.RUNNING, operation=operation_name
+        )
+        op = self._make_operator(batch_id=BATCH_ID)
+
+        def kill_during_wait(**kwargs):
+            op.on_kill()
+            return Batch(state=Batch.State.SUCCEEDED)
+
+        mock_hook.return_value.wait_for_batch.side_effect = kill_during_wait
+
+        op.execute(self._context(BATCH_ID))
+
+        mock_hook.return_value.create_batch.assert_not_called()
+        mock_hook.return_value.get_operations_client.assert_called_once_with(GCP_REGION)
+        mock_hook.return_value.get_operations_client.return_value.cancel_operation.assert_called_once_with(
+            name=operation_name
+        )
+
+    def test_attaching_to_existing_batch_waits_without_reading_it_first(self, mock_hook):
+        mock_hook.return_value.create_batch.side_effect = AlreadyExists("exists")
+        get_batch_calls_at_wait = []
+
+        def wait_for_batch(**kwargs):
+            get_batch_calls_at_wait.append(mock_hook.return_value.get_batch.call_count)
+            return Batch(state=Batch.State.SUCCEEDED)
+
+        mock_hook.return_value.wait_for_batch.side_effect = wait_for_batch
+
+        self._make_operator(batch_id=BATCH_ID).execute(self._context(None))
+
+        assert get_batch_calls_at_wait == [0]
+
+    def test_on_kill_after_attaching_to_existing_batch_cancels_its_operation(self, mock_hook):
+        operation_name = f"projects/{GCP_PROJECT}/regions/{GCP_REGION}/operations/op-1"
+        mock_hook.return_value.create_batch.side_effect = AlreadyExists("exists")
+        mock_hook.return_value.get_batch.return_value = Batch(
+            state=Batch.State.RUNNING, operation=operation_name
+        )
+        op = self._make_operator(batch_id=BATCH_ID)
+
+        def kill_during_wait(**kwargs):
+            op.on_kill()
+            return Batch(state=Batch.State.SUCCEEDED)
+
+        mock_hook.return_value.wait_for_batch.side_effect = kill_during_wait
+
+        op.execute(self._context(None))
+
+        mock_hook.return_value.get_operations_client.return_value.cancel_operation.assert_called_once_with(
+            name=operation_name
+        )
 
 
 class TestDataprocDeleteBatchOperator:
