@@ -342,7 +342,8 @@ github:
             type: tag
     # Gates the PyPI upload of provider distributions (.github/workflows/publish-providers-to-pypi.yml):
     # the trusted-publisher entry of every apache-airflow-providers-* project on PyPI accepts only this
-    # environment. The workflow is dispatched from main, and a PMC member other than the one who
+    # environment. The workflow is dispatched on a `providers/<release date>` wave tag, which the "Protect
+    # release tags" ruleset above keeps from moving, and a release manager other than the one who
     # dispatched it approves the upload after reading the build job's list of files. The reviewers are
     # the provider release managers.
     providers-pypi:
@@ -366,8 +367,8 @@ github:
       deployment_branch_policy:
         protected_branches: false
         policies:
-          - name: main
-            type: branch
+          - name: "providers/*"
+            type: tag
 
   collaborators:
     # Max 10 collaborators allowed

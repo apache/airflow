@@ -17,8 +17,9 @@
 #
 ---
 # Publishes provider distributions of one release wave to PyPI with PyPI Trusted Publishing, so no
-# release manager needs a PyPI API token. The distributions are always built here, from the signed
-# `providers/<release date>` wave tag:
+# release manager needs a PyPI API token. It is dispatched on the signed `providers/<release date>`
+# wave tag, so the PyPI attestations of the files name the commit they were built from. The
+# distributions are always built here, from that commit:
 #
 #  * rc:    built with the rcN suffix and published. These files carry rcN in their version, so they
 #           cannot match the SVN files of the vote, which have none.
@@ -40,10 +41,6 @@ on:  # yamllint disable-line rule:truthy
         options:
           - rc
           - final
-      release_date:
-        description: "Release date of the wave: the tag providers/<release date> is built"
-        required: true
-        type: string
       distributions:
         description: "Space separated provider ids to publish (for example: amazon cncf.kubernetes)"
         required: true
@@ -79,28 +76,20 @@ jobs:
       artifact_name: ${{ steps.manifest.outputs.artifact_name }}
       manifest_sha256: ${{ steps.manifest.outputs.manifest_sha256 }}
     steps:
-      - name: Require dispatch from main
-        env:
-          DISPATCH_REF: ${{ github.ref }}
-        run: |
-          set -euo pipefail
-          if [[ "${DISPATCH_REF}" != "refs/heads/main" ]]; then
-            echo "Dispatch this workflow from main, not ${DISPATCH_REF}" >&2
-            exit 1
-          fi
-      - name: Validate inputs
+      - name: Validate the wave tag and inputs
         id: inputs
         env:
+          DISPATCH_REF: ${{ github.ref }}
           RELEASE_TYPE: ${{ inputs.release_type }}
-          RELEASE_DATE: ${{ inputs.release_date }}
           DISTRIBUTIONS: ${{ inputs.distributions }}
           RC_SUFFIX: ${{ inputs.rc_suffix }}
         run: |
           set -euo pipefail
-          if [[ ! "${RELEASE_DATE}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-            echo "release_date must look like 2026-12-18, got '${RELEASE_DATE}'" >&2
+          if [[ ! "${DISPATCH_REF}" =~ ^refs/tags/providers/([0-9]{4}-[0-9]{2}-[0-9]{2})$ ]]; then
+            echo "Dispatch this workflow on a wave tag such as providers/2026-12-18, not ${DISPATCH_REF}" >&2
             exit 1
           fi
+          echo "release_date=${BASH_REMATCH[1]}" >> "${GITHUB_OUTPUT}"
           if [[ "${RELEASE_TYPE}" == "rc" && ! "${RC_SUFFIX}" =~ ^rc[1-9][0-9]*$ ]]; then
             echo "rc_suffix must look like rc1, got '${RC_SUFFIX}'" >&2
             exit 1
@@ -117,7 +106,7 @@ jobs:
             fi
           done
           echo "providers=${providers[*]}" >> "${GITHUB_OUTPUT}"
-      - name: Checkout main with tags
+      - name: Checkout the wave tag with history and tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
@@ -130,21 +119,22 @@ jobs:
           mkdir -m 700 "${GNUPGHOME}"
           curl -fsSL --retry 3 "${KEYS_URL}" -o "${RUNNER_TEMP}/KEYS"
           gpg --batch --import "${RUNNER_TEMP}/KEYS"
-      - name: Verify and check out the signed wave tag
-        id: tag
+      - name: Verify the signed wave tag
         env:
-          RELEASE_DATE: ${{ inputs.release_date }}
+          DISPATCH_SHA: ${{ github.sha }}
+          RELEASE_DATE: ${{ steps.inputs.outputs.release_date }}
         run: |
           set -euo pipefail
           export GNUPGHOME="${RUNNER_TEMP}/gnupg"
           tag="providers/${RELEASE_DATE}"
           git verify-tag "${tag}"
           commit="$(git rev-parse "refs/tags/${tag}^{commit}")"
+          # The attestations name the dispatched commit, so it must be the commit that is built.
+          test "${DISPATCH_SHA}" = "${commit}"
+          test "$(git rev-parse HEAD)" = "${commit}"
           # Provider waves are cut from main; a tag on any other history is not one.
           git merge-base --is-ancestor "${commit}" refs/remotes/origin/main
-          git checkout --detach "${commit}"
           echo "Building ${tag} at ${commit}" >> "${GITHUB_STEP_SUMMARY}"
-          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
       - name: Check the providers exist at the wave tag
         env:
           PROVIDERS: ${{ steps.inputs.outputs.providers }}
@@ -273,7 +263,7 @@ jobs:
         id: manifest
         env:
           RELEASE_TYPE: ${{ inputs.release_type }}
-          RELEASE_DATE: ${{ inputs.release_date }}
+          RELEASE_DATE: ${{ steps.inputs.outputs.release_date }}
         run: |
           set -euo pipefail
           (cd dist && sha256sum -- * > "${RUNNER_TEMP}/SHA256SUMS")
