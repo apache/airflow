@@ -20,7 +20,7 @@
 ##########################
 ## Pgbouncer NetworkPolicy
 ##########################
-{{- $workersKedaEnabled := and .Values.workers.celery.keda.enabled (contains "CeleryExecutor" .Values.executor) }}
+{{- $workersKedaEnabled := and .Values.workers.celery.keda.enabled (include "airflow.executorContains" (list "CeleryExecutor" .)) }}
 {{- $triggererKedaEnabled := and .Values.triggerer.enabled .Values.triggerer.keda.enabled }}
 {{- if and .Values.pgbouncer.enabled .Values.networkPolicies.enabled }}
 apiVersion: networking.k8s.io/v1

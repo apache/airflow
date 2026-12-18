@@ -20,7 +20,7 @@
 ############################
 ## Airflow Redis StatefulSet
 ############################
-{{- if and .Values.redis.enabled (contains "CeleryExecutor" .Values.executor) }}
+{{- if and .Values.redis.enabled (include "airflow.executorContains" (list "CeleryExecutor" .)) }}
 {{- $nodeSelector := or .Values.redis.nodeSelector .Values.nodeSelector }}
 {{- $affinity := or .Values.redis.affinity .Values.affinity }}
 {{- $tolerations := or .Values.redis.tolerations .Values.tolerations }}

@@ -327,6 +327,9 @@ rbac:
 # One or multiple of: LocalExecutor, CeleryExecutor, KubernetesExecutor
 # Specify executors in a prioritized list to leverage multiple execution environments as needed:
 # https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/executor/index.html#using-multiple-executors-concurrently
+# Executors can be given an alias to refer to them from Dags, e.g.:
+#   executor: "my_local_exec:LocalExecutor,short_name:my.custom.module.ExecutorClass"
+# https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/executor/index.html#aliases
 executor: "CeleryExecutor"
 
 # If this is true and using LocalExecutor/KubernetesExecutor, the scheduler's

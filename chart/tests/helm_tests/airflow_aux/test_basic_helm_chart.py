@@ -489,6 +489,10 @@ class TestBaseChartTest:
             "CustomExecutor",
             "my.org.CustomExecutor",
             "CeleryExecutor,CustomExecutor",
+            "my_local_exec:LocalExecutor,my_celery_exec:CeleryExecutor",
+            "LocalExecutor,short_name:my.custom.module.ExecutorClass",
+            "global_celery_exec:CeleryExecutor;team1=team_celery_exec:CeleryExecutor",
+            "test.alias:LocalExecutor",
         ],
     )
     def test_supported_executor(self, executor):
@@ -505,6 +509,9 @@ class TestBaseChartTest:
             "Executor",  # class name must include more than just Executor
             "ExecutorCustom",  # class name must end with Executor
             "Customexecutor",  # lowercase Executor is disallowed
+            "a:b:LocalExecutor",  # only one alias per executor
+            "my alias:LocalExecutor",  # alias must not contain spaces
+            "team1=LocalExecutor",  # require at least one global executor
         ],
     )
     def test_unsupported_executor(self, invalid_executor):
@@ -515,6 +522,32 @@ class TestBaseChartTest:
                     "executor": invalid_executor,
                 },
             )
+
+    @pytest.mark.parametrize(
+        ("aliased_executor", "executor"),
+        [
+            ("KubernetesExecutor:CeleryExecutor", "CeleryExecutor"),
+            ("CeleryExecutor:KubernetesExecutor", "KubernetesExecutor"),
+            ("CeleryExecutor:LocalExecutor", "LocalExecutor"),
+            (
+                "LocalExecutor:airflow.providers.celery.executors.celery_executor.CeleryExecutor;"
+                "team1=CeleryExecutor:KubernetesExecutor",
+                "CeleryExecutor,KubernetesExecutor",
+            ),
+        ],
+    )
+    def test_executor_aliases_do_not_affect_rendered_objects(self, aliased_executor, executor):
+        values = {
+            "networkPolicies": {"enabled": True},
+            "cleanup": {"enabled": True},
+            "flower": {"enabled": True},
+        }
+
+        def render_kind_names(executor_value):
+            k8s_objects = render_chart("test-basic", {**values, "executor": executor_value})
+            return {(obj["kind"], obj["metadata"]["name"]) for obj in k8s_objects}
+
+        assert render_kind_names(aliased_executor) == render_kind_names(executor)
 
     @pytest.mark.parametrize(
         "image",
