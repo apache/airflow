@@ -29,6 +29,7 @@ import { Overview } from "./Overview";
 vi.mock("openapi/queries", () => ({
   useAssetServiceGetAssetEvents: () => ({ data: undefined, isLoading: false }),
   useDagRunServiceGetDagRuns: () => ({ data: { dag_runs: [], total_entries: 0 }, isLoading: false }),
+  useEventLogServiceGetEventLogs: () => ({ data: undefined, isLoading: false }),
   usePluginServiceGetPlugins: () => ({
     data: {
       plugins: [
