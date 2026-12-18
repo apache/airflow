@@ -604,9 +604,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     :param enable_tool_logging: When ``True`` (default), the operator appends a
         ``ToolLoggingCapability``, whose ``get_wrapper_toolset`` wraps the agent's
         assembled function toolset so that tool calls are logged
-        with timing at INFO level and arguments at DEBUG level. If ``capabilities``
-        already holds a ``ToolLoggingCapability``, the operator adds none and that
-        one's ``logger`` is used. Logging includes
+        at INFO level with their arguments, timing and the size of their result. If
+        ``capabilities`` already holds a ``ToolLoggingCapability``, the operator adds none
+        and that one's options are used, for example ``log_results=True`` to log results
+        as well. Logging includes
         tools supplied through ``toolsets=``, ``agent_params["tools"]``, and
         capabilities, but not output tools, provider-native tools that run
         server-side, or tools another capability adds through its own wrapper

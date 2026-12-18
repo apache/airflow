@@ -235,7 +235,8 @@ written against:
 
 - :class:`~airflow.providers.common.ai.tools.AirflowTool` is one operation: a name, a
   description, a JSON Schema for its arguments and an async function. Call it through
-  ``AirflowTool.call``, which applies the secret masker to what the tool returns. A
+  ``AirflowTool.call``, which applies the secret masker to what the tool returns and
+  writes the call, with its arguments, to the task log (see :doc:`/toolsets/logging`). A
   failure the model can correct comes back as an error result; any other failure raises
   :class:`~airflow.providers.common.ai.tools.ToolCallError`, which should end the run.
 - :class:`~airflow.providers.common.ai.tools.ToolResult` is what a call returns:

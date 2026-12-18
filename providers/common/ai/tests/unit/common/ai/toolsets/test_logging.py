@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import BaseModel
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import (
@@ -32,7 +34,7 @@ from pydantic_ai.exceptions import (
     SkipToolValidation,
     ToolFailed,
 )
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelResponse, RetryPromptPart, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.toolsets import FunctionToolset, PrefixedToolset
 from pydantic_ai.toolsets.abstract import AbstractToolset, ToolsetTool
@@ -71,16 +73,39 @@ class TestLoggingToolset:
         assert any("::group::Tool call: list_tables" in r.message for r in caplog.records)
 
     @pytest.mark.asyncio
-    async def test_logs_args_at_debug_level(self, logging_toolset, wrapped_toolset, logger, caplog):
+    async def test_log_args_false_keeps_args_at_debug(self, wrapped_toolset, logger, caplog):
         wrapped_toolset.call_tool = AsyncMock(return_value="result")
-        ctx = MagicMock()
-        tool = MagicMock()
+        toolset = _LoggingToolset(wrapped=wrapped_toolset, logger=logger, log_args=False)
 
         with caplog.at_level(logging.DEBUG, logger="test.logging_toolset"):
-            await logging_toolset.call_tool("list_tables", {"schema": "public"}, ctx, tool)
+            await toolset.call_tool(
+                "list_tables", {"schema": "public"}, MagicMock(spec=RunContext), MagicMock(spec=ToolsetTool)
+            )
 
-        debug_records = [r for r in caplog.records if r.levelno == logging.DEBUG]
-        assert any('Tool args: {"schema": "public"}' in r.message for r in debug_records)
+        assert [r.levelno for r in caplog.records if r.message == 'Tool args: {"schema": "public"}'] == [
+            logging.DEBUG
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_result_that_cannot_be_rendered_does_not_fail_the_call(
+        self, wrapped_toolset, logger, caplog
+    ):
+        result = Unrenderable()
+        wrapped_toolset.call_tool = AsyncMock(spec=AbstractToolset.call_tool, return_value=result)
+        toolset = _LoggingToolset(wrapped=wrapped_toolset, logger=logger, log_results=True)
+
+        with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
+            returned = await toolset.call_tool(
+                "make_handle", {"handle": result}, MagicMock(spec=RunContext), MagicMock(spec=ToolsetTool)
+            )
+
+        assert returned is result
+        messages = [r.message for r in caplog.records]
+        assert messages[1] == "Tool args: (could not be rendered)"
+        assert re.fullmatch(
+            r"Tool make_handle returned in \d+\.\d\ds \(result could not be rendered\)", messages[2]
+        )
+        assert not any(r.levelno >= logging.ERROR for r in caplog.records)
 
     @pytest.mark.asyncio
     async def test_logs_timing(self, logging_toolset, wrapped_toolset, logger, caplog):
@@ -212,15 +237,158 @@ class TestLoggingToolset:
         assert not any("Tool args:" in r.message for r in caplog.records)
 
 
+class Row(BaseModel):
+    id: int
+    name: str
+
+
+class Unrenderable:
+    def __str__(self) -> str:
+        raise RuntimeError("no text")
+
+
+def _run_tool_call(tool, tool_args: dict[str, Any], capability: ToolLoggingCapability) -> None:
+    """Run an agent whose model calls ``tool`` once with ``tool_args`` and then finishes."""
+
+    def model_fn(messages, info):
+        if any(
+            isinstance(part, (ToolReturnPart, RetryPromptPart))
+            for message in messages
+            for part in message.parts
+        ):
+            return ModelResponse(parts=[TextPart(content="done")])
+        return ModelResponse(
+            parts=[ToolCallPart(tool_name=tool.__name__, args=tool_args, tool_call_id="call-1")]
+        )
+
+    Agent(FunctionModel(model_fn), tools=[tool], capabilities=[capability]).run_sync("go")
+
+
+def _get_info_messages(caplog) -> list[str]:
+    return [
+        r.message for r in caplog.records if r.levelno == logging.INFO and r.name == "test.logging_toolset"
+    ]
+
+
+class TestToolCallContent:
+    """What one tool call writes about its arguments and its result, through a real agent run."""
+
+    def test_default_logs_args_and_the_size_of_the_result_only(self, logger, caplog):
+        def run_command(command: str) -> str:
+            return "customers.csv\norders.csv"
+
+        with caplog.at_level(logging.DEBUG, logger="test.logging_toolset"):
+            _run_tool_call(run_command, {"command": "ls /data"}, ToolLoggingCapability(logger=logger))
+
+        messages = _get_info_messages(caplog)
+        assert messages[:2] == ["::group::Tool call: run_command", 'Tool args: {"command": "ls /data"}']
+        assert re.fullmatch(r"Tool run_command returned in \d+\.\d\ds \(24 characters\)", messages[2])
+        assert messages[3] == "::endgroup::"
+        assert not any("customers.csv" in message for message in messages)
+        assert (logging.DEBUG, "Tool result: customers.csv\norders.csv") in [
+            (r.levelno, r.message) for r in caplog.records
+        ]
+
+    def test_log_results_logs_the_result_inside_the_group(self, logger, caplog):
+        def run_command(command: str) -> str:
+            return "customers.csv\norders.csv"
+
+        with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
+            _run_tool_call(
+                run_command, {"command": "ls /data"}, ToolLoggingCapability(logger=logger, log_results=True)
+            )
+
+        messages = _get_info_messages(caplog)
+        assert messages[2] == "Tool result: customers.csv\norders.csv"
+        assert messages[3].startswith("Tool run_command returned in ")
+        assert messages[4] == "::endgroup::"
+
+    def test_a_structured_result_is_logged_as_json(self, logger, caplog):
+        def count_rows(table: str) -> dict[str, Any]:
+            return {"table": table, "rows": 3}
+
+        with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
+            _run_tool_call(
+                count_rows, {"table": "orders"}, ToolLoggingCapability(logger=logger, log_results=True)
+            )
+
+        messages = _get_info_messages(caplog)
+        assert 'Tool result: {"table": "orders", "rows": 3}' in messages
+        assert any(message.endswith("(30 characters)") for message in messages)
+
+    @pytest.mark.parametrize("level", [logging.INFO, logging.DEBUG], ids=["info", "debug"])
+    def test_the_size_is_the_same_whether_or_not_the_result_is_logged(self, logger, caplog, level):
+        def get_row(id: int) -> Row:
+            return Row(id=id, name="x")
+
+        with caplog.at_level(level, logger="test.logging_toolset"):
+            _run_tool_call(get_row, {"id": 1}, ToolLoggingCapability(logger=logger))
+
+        assert any(message.endswith("(22 characters)") for message in _get_info_messages(caplog))
+
+    def test_long_args_and_results_keep_their_start_and_end(self, logger, caplog):
+        def write_file(path: str, content: str) -> str:
+            return "r" * 30 + "END"
+
+        with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
+            _run_tool_call(
+                write_file,
+                {"path": "/tmp/a.txt", "content": "c" * 100},
+                ToolLoggingCapability(logger=logger, log_results=True, max_chars=20),
+            )
+
+        messages = _get_info_messages(caplog)
+        assert messages[1] == 'Tool args: {"path": " [... 117 characters omitted ...] cccccccc"}'
+        assert messages[2] == "Tool result: rrrrrrrrrr [... 13 characters omitted ...] rrrrrrrEND"
+        assert messages[3].endswith("(33 characters)")
+
+    def test_an_error_for_the_model_keeps_its_end(self, logger, caplog):
+        def run_query(sql: str) -> str:
+            raise ModelRetry("x" * 50 + ' column "nme" does not exist')
+
+        with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
+            _run_tool_call(
+                run_query, {"sql": "SELECT nme FROM t"}, ToolLoggingCapability(logger=logger, max_chars=28)
+            )
+
+        reason = next(
+            m for m in _get_info_messages(caplog) if m.startswith("Tool run_query requested ModelRetry")
+        )
+        assert reason.endswith(': [... 50 earlier characters omitted ...]  column "nme" does not exist')
+
+    @pytest.mark.enable_redact
+    def test_registered_secrets_are_masked_before_the_cut(self, logger, caplog, registered_secret):
+        def run_command(command: str) -> str:
+            return f"PGPASSWORD={registered_secret}"
+
+        with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
+            _run_tool_call(
+                run_command,
+                {"command": f"psql postgresql://app:{registered_secret}@db/app"},
+                ToolLoggingCapability(logger=logger, log_results=True, max_chars=44),
+            )
+
+        messages = _get_info_messages(caplog)
+        # Cut first, the kept end would start inside the password and no longer match it.
+        assert messages[1] == (
+            'Tool args: {"command": "psql post [... 3 characters omitted ...] sql://app:***@db/app"}'
+        )
+        assert messages[2] == "Tool result: PGPASSWORD=***"
+        assert not any(registered_secret[-4:] in message for message in messages)
+
+
 class TestToolLoggingCapability:
     def test_wraps_assembled_toolset(self, logger):
         toolset = FunctionToolset()
 
-        wrapped = ToolLoggingCapability(logger=logger).get_wrapper_toolset(toolset)
+        wrapped = ToolLoggingCapability(
+            logger=logger, log_args=False, log_results=True, max_chars=100
+        ).get_wrapper_toolset(toolset)
 
         assert isinstance(wrapped, _LoggingToolset)
         assert wrapped.wrapped is toolset
         assert wrapped.logger is logger
+        assert (wrapped.log_args, wrapped.log_results, wrapped.max_chars) == (False, True, 100)
 
     def test_ordering_keeps_logging_inside_other_capability_wrappers(self, logger, caplog):
         class PrefixingCapability(AbstractCapability[Any]):

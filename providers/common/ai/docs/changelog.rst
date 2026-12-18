@@ -26,6 +26,22 @@ Changelog
 ---------
 
 .. warning::
+  **Agent tool calls now log their arguments at INFO**
+
+  ``ToolLoggingCapability``, which ``AgentOperator`` and ``@task.agent`` add by default, now
+  writes each tool call's arguments to the task log at INFO instead of DEBUG, along with the
+  size of its result. Registered secrets are masked and long values are cut; anything else
+  in an argument, such as the literal values in a SQL statement, is logged as it is. Pass
+  ``capabilities=[ToolLoggingCapability(log_args=False)]`` to keep arguments at DEBUG, or
+  ``ToolLoggingCapability(log_results=True)`` to log results as well.
+
+  ``AirflowTool.call``, which the Strands, ADK, Anthropic, OpenAI Agents, Claude Agent SDK,
+  OpenAI Codex SDK and LangChain integrations call tools through, logged no arguments before
+  and now logs them at INFO the same way. It has no option for this: to hide them, set the
+  ``airflow.providers.common.ai.tools`` logger to ``WARNING`` in ``[logging] namespace_levels``,
+  which also hides the other lines of each call.
+
+.. warning::
   ``DocumentLoaderOperator`` **settings it cannot use now fail the task without retrying**
 
   A ``parser`` or file type with no parser ("No parser found for backend", "No parser
