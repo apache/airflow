@@ -43,14 +43,26 @@ from airflow.providers.http.pagination import (
 )
 from airflow.providers.http.triggers.http import HttpResponseSerializer
 
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS
+
 BASE = "https://api.example.com"
 EVENTS = ("997", "998", "999", "1000", "1001", "1002")
 ORDERS = list(range(1, 8))
 
 
-def _warning(prefix: str) -> dict[str, Any]:
-    """Match a warning whose message starts with ``prefix`` in the structured ``caplog``."""
-    return {"event": re.compile(re.escape(prefix)), "log_level": "warning"}
+def _warned(caplog, prefix: str) -> bool:
+    """
+    Return whether a warning starting with ``prefix`` was logged.
+
+    ``caplog`` is the structlog capture from Airflow 3.1 and pytest's own fixture before
+    that, which the compat test jobs run against.
+    """
+    if AIRFLOW_V_3_1_PLUS:
+        return {"event": re.compile(re.escape(prefix)), "log_level": "warning"} in caplog
+    return any(
+        record.levelno == logging.WARNING and record.getMessage().startswith(prefix)
+        for record in caplog.records
+    )
 
 
 def _query(request) -> dict[str, list[str]]:
@@ -82,11 +94,14 @@ def _orders_payload(request, *, served_page_size: int | None = None) -> dict[str
     return {"orders": window, "has_more": offset + len(window) < len(ORDERS)}
 
 
+_EVENTS_CALLS = {"count": 0}
+
+
 def _events_payload(request) -> dict[str, Any]:
     limit = _query_int(request, "limit", 2)
     after = _query(request).get("after")
-    calls = getattr(_events_payload, "calls", 0) + 1
-    _events_payload.calls = calls
+    _EVENTS_CALLS["count"] += 1
+    calls = _EVENTS_CALLS["count"]
     if calls > 12:
         raise AssertionError("keyset pagination did not stop")
     if after is not None and after[0] == "":
@@ -218,7 +233,7 @@ class TestOffsetPagination:
         pager = offset_pagination(page_size=2, records_key="orders", has_more_key="has_more")
         with caplog.at_level(logging.WARNING):
             assert pager(response) is None
-        assert _warning("Stopping pagination: the page is empty although has_more is true") in caplog
+        assert _warned(caplog, "Stopping pagination: the page is empty although has_more is true")
 
     def test_dotted_records_and_has_more_paths(self, requests_mock):
         response = _get(
@@ -301,7 +316,7 @@ class TestCursorPagination:
         response = _get(requests_mock, f"{BASE}/items?cursor=c2", {"next_cursor": "c2"})
         with caplog.at_level(logging.WARNING):
             assert cursor_pagination(param="cursor", cursor_path="next_cursor")(response) is None
-        assert _warning("Stopping pagination: the response returned the cursor already requested") in caplog
+        assert _warned(caplog, "Stopping pagination: the response returned the cursor already requested")
 
 
 class TestKeysetPagination:
@@ -345,21 +360,21 @@ class TestKeysetPagination:
         pager = keyset_pagination(param="after", field="id", page_size=2, records_key="events")
         with caplog.at_level(logging.WARNING):
             assert pager(response) is None
-        assert _warning("Stopping pagination: the cursor did not advance (after=10)") in caplog
+        assert _warned(caplog, "Stopping pagination: the cursor did not advance (after=10)")
 
     def test_never_sends_an_empty_cursor(self, requests_mock, caplog):
         response = _get(requests_mock, f"{BASE}/events", {"events": [{"id": ""}, {"id": None}]})
         pager = keyset_pagination(param="after", field="id", page_size=2, records_key="events")
         with caplog.at_level(logging.WARNING):
             assert pager(response) is None
-        assert _warning("Stopping pagination: no record on the page has a usable 'id' value") in caplog
+        assert _warned(caplog, "Stopping pagination: no record on the page has a usable 'id' value")
 
     def test_values_that_cannot_be_compared_stop_and_warn(self, requests_mock, caplog):
         response = _get(requests_mock, f"{BASE}/events", {"events": [{"id": 1}, {"id": "x"}]})
         pager = keyset_pagination(param="after", field="id", page_size=2, records_key="events")
         with caplog.at_level(logging.WARNING):
             assert pager(response) is None
-        assert _warning("Stopping pagination: the 'id' values on the page cannot be compared") in caplog
+        assert _warned(caplog, "Stopping pagination: the 'id' values on the page cannot be compared")
 
     @pytest.mark.parametrize(
         ("numeric", "expected_ids"),
@@ -370,7 +385,7 @@ class TestKeysetPagination:
         ],
     )
     def test_walk_string_ids(self, requests_mock, caplog, numeric, expected_ids):
-        _events_payload.calls = 0
+        _EVENTS_CALLS["count"] = 0
         requests_mock.get(re.compile(rf"{BASE}/events"), text=_json_body(_events_payload))
         pager = keyset_pagination(
             param="after", field="id", page_size=2, records_key="events", numeric=numeric
@@ -378,7 +393,7 @@ class TestKeysetPagination:
         with caplog.at_level(logging.WARNING):
             responses = _walk("/events", pager, data={"limit": 2})
         assert _distinct_ids(responses, "events") == expected_ids
-        stopped_early = _warning("Stopping pagination: the cursor did not advance (after=999)") in caplog
+        stopped_early = _warned(caplog, "Stopping pagination: the cursor did not advance (after=999)")
         assert stopped_early is (numeric is False)
 
 
@@ -402,9 +417,7 @@ class TestNextLinkPagination:
         response = _get(requests_mock, f"{BASE}/feeds", {"page": {"next": "https://evil.invalid/steal"}})
         with caplog.at_level(logging.WARNING):
             assert next_link_pagination(path="page.next")(response) is None
-        assert (
-            _warning("Stopping pagination: ignoring a next-page URL on another host (evil.invalid)") in caplog
-        )
+        assert _warned(caplog, "Stopping pagination: ignoring a next-page URL on another host (evil.invalid)")
 
     def test_protocol_relative_other_host_is_refused(self, requests_mock):
         response = _get(requests_mock, f"{BASE}/feeds", {"page": {"next": "//evil.invalid/steal"}})
@@ -537,7 +550,7 @@ class TestHttpOperatorWithHelpers:
 
         assert result == [0, 1, 2, 3]
         assert len(requests_mock.request_history) == 2
-        assert _warning("HttpOperator reached max_pages=2 with further pages available") in caplog
+        assert _warned(caplog, "HttpOperator reached max_pages=2 with further pages available")
 
     def test_default_post_method_raises_instead_of_looping(self, requests_mock):
         """``HttpOperator`` defaults to POST, where ``data`` goes in the body and the offset never advances."""
@@ -610,7 +623,7 @@ class TestHttpOperatorWithHelpers:
         with caplog.at_level(logging.WARNING):
             result = operator.execute({})
         assert json.loads(result[0]) == {"rows": [1], "has_more": False}
-        assert not any(entry["event"].startswith("HttpOperator reached max_pages") for entry in caplog)
+        assert not _warned(caplog, "HttpOperator reached max_pages")
 
     def test_fresh_callback_each_page_keeps_advancing(self, requests_mock):
         """A new factory per page must read the offset from the response, not from a counter."""
@@ -637,7 +650,7 @@ class TestHttpOperatorWithHelpers:
         [(None, list(EVENTS)), (False, ["997", "998", "999", "1000"])],
     )
     def test_keyset_string_ids(self, requests_mock, numeric, expected_ids):
-        _events_payload.calls = 0
+        _EVENTS_CALLS["count"] = 0
         requests_mock.get(re.compile(r"http://www\.example\.com/events"), text=_json_body(_events_payload))
         operator = HttpOperator(
             task_id="events",
@@ -720,9 +733,7 @@ class TestHttpOperatorWithHelpers:
         with caplog.at_level(logging.WARNING):
             assert operator.execute({}) == ["t1"]
         assert len(requests_mock.request_history) == 1
-        assert (
-            _warning("Stopping pagination: ignoring a next-page URL on another host (evil.invalid)") in caplog
-        )
+        assert _warned(caplog, "Stopping pagination: ignoring a next-page URL on another host (evil.invalid)")
 
     def test_connection_base_path_is_not_doubled(self, requests_mock):
         def payload(request):
@@ -810,7 +821,7 @@ class TestHttpOperatorWithHelpers:
                 paginated_responses=first.value.kwargs["paginated_responses"],
             )
         assert result == [1, 2]
-        assert _warning("HttpOperator reached max_pages=2 with further pages available") in caplog
+        assert _warned(caplog, "HttpOperator reached max_pages=2 with further pages available")
 
     def test_deferrable_post_raises_instead_of_looping(self):
         """The trigger event does not carry the request, so the operator restores the method it sent."""
