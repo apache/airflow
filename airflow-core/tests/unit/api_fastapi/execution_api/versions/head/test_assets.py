@@ -141,14 +141,26 @@ class TestGetAssetsByAlias:
         )
 
     _EXPECTED_BY_ALIAS = [
-        {"name": "b_second", "uri": "s3://bucket/b_second", "group": "asset", "extra": {}},
-        {"name": "a_first", "uri": "s3://bucket/a_first", "group": "asset", "extra": {"foo": "bar"}},
+        {
+            "name": "b_second",
+            "uri": "s3://bucket/b_second",
+            "group": "asset",
+            "extra": {},
+            "description": None,
+        },
+        {
+            "name": "a_first",
+            "uri": "s3://bucket/a_first",
+            "group": "asset",
+            "extra": {"foo": "bar"},
+            "description": "One row per order",
+        },
     ]
 
     def _create_alias_with_assets(self, session):
         # The ids are the reverse of both the creation order and the name order, so only the
         # ORDER BY on the asset id gives the response order in ``_EXPECTED_BY_ALIAS``.
-        first = self._asset("a_first", id=20, extra={"foo": "bar"})
+        first = self._asset("a_first", id=20, extra={"foo": "bar"}, description="One row per order")
         second = self._asset("b_second", id=10)
         other = self._asset("other", id=30)
         alias = AssetAliasModel(name="the_alias", group="asset")
@@ -173,7 +185,11 @@ class TestGetAssetsByAlias:
         response = client.get("/execution/assets/by-alias", params={"alias_name": "the_alias"})
 
         assert response.status_code == 200
-        assert response.json() == self._EXPECTED_BY_ALIAS
+        # ``description`` was added to the asset response in a later version, so it is dropped for this one.
+        assert response.json() == [
+            {key: value for key, value in asset.items() if key != "description"}
+            for asset in self._EXPECTED_BY_ALIAS
+        ]
 
     def test_get_assets_by_alias_across_several_batches(self, client, session, monkeypatch):
         monkeypatch.setattr(assets_routes, "_BY_ALIAS_BATCH_SIZE", 2)

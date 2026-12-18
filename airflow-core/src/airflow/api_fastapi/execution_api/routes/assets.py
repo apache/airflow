@@ -73,7 +73,7 @@ async def get_assets_by_alias(
     # read in bounded batches so that a large alias doesn't buffer every row, ``extra`` included, and build
     # every response model in one uninterrupted pass on the event loop.
     result = await session.stream(
-        select(AssetModel.name, AssetModel.uri, AssetModel.group, AssetModel.extra)
+        select(AssetModel.name, AssetModel.uri, AssetModel.group, AssetModel.extra, AssetModel.description)
         .select_from(AssetAliasModel)
         .join(AssetAliasModel.assets)
         .where(AssetAliasModel.name == alias_name)
@@ -84,8 +84,8 @@ async def get_assets_by_alias(
     try:
         async for rows in result.partitions():
             assets.extend(
-                AssetResponse(name=name, uri=uri, group=group, extra=extra)
-                for name, uri, group, extra in rows
+                AssetResponse(name=name, uri=uri, group=group, extra=extra, description=description)
+                for name, uri, group, extra, description in rows
             )
     finally:
         # Close the cursor before the session rolls back, also when building a model fails with rows
