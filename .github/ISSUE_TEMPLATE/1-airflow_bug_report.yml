@@ -177,6 +177,7 @@ body:
         - jenkins
         - keycloak
         - microsoft-azure
+        - microsoft-identity
         - microsoft-mssql
         - microsoft-psrp
         - microsoft-winrm
