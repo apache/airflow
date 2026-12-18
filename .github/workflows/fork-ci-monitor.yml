@@ -196,6 +196,7 @@ jobs:
 
   reconcile:
     name: "Reconcile pull requests gated to fork CI"
+    environment: slack-notify
     if: github.repository == 'apache/airflow' && github.event_name != 'workflow_run'
     permissions:
       # Listing the runs and jobs of the gate tampering check, and deleting the runs that only
@@ -312,6 +313,7 @@ jobs:
   # dependencies. This job runs no code but `gh` and `jq` on the reconciler's list.
   draft-state:
     name: "Change the draft state of pull requests gated to fork CI"
+    environment: slack-notify
     needs: reconcile
     # Runs whenever the reconciler wrote its list, even when only its Slack post failed, and for a
     # scheduled run with an empty list too, so that a failure set that cleared is recorded as cleared.

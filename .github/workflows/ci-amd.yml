@@ -2000,6 +2000,7 @@ jobs:
 
   notify-slack:
     name: "Notify Slack"
+    environment: slack-notify
     needs:
       - build-info
       - check-run-needed
