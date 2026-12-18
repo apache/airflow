@@ -927,6 +927,29 @@ what their summaries say, before you approve:
 If any of these does not hold, do not approve: reject the deployment and tell the PMC on its private
 list.
 
+#### After the publish run passes
+
+The token upload leaves the distributions in `dist/` and writes `files/packages.txt`; with the
+workflow, download both from the publish run. Its publish job lists the PyPI URLs in its summary and
+saves them as the `providers-<date>-<release type>-packages` artifact, which holds `packages.txt`.
+[Push the RC tags](#push-the-rc-tags) tags each wheel it finds in `dist/`, and the SVN step above
+moved the files out of `dist/`, so also download the build job's artifact into `dist/`. GitHub keeps
+the artifacts for 7 days.
+
+```shell script
+# The id of the publish run, from its URL or from:
+#   gh run list --repo apache/airflow --workflow publish-providers-to-pypi.yml
+PUBLISH_RUN_ID=<run id>
+mkdir -p "${AIRFLOW_REPO_ROOT}/files"
+rm -f "${AIRFLOW_REPO_ROOT}/files/packages.txt"
+gh run download "${PUBLISH_RUN_ID}" --repo apache/airflow \
+  --name "providers-${RELEASE_DATE}-rc-packages" --dir "${AIRFLOW_REPO_ROOT}/files"
+rm -rf "${AIRFLOW_REPO_ROOT}/dist"
+gh run download "${PUBLISH_RUN_ID}" --repo apache/airflow \
+  --name "providers-${RELEASE_DATE}-rc" --dir "${AIRFLOW_REPO_ROOT}/dist"
+(cd "${AIRFLOW_REPO_ROOT}/dist" && shasum -a 256 -c SHA256SUMS)
+```
+
 ### Publish with a PyPI token
 
 In order to publish release candidate to PyPI you just need to build and release packages.
@@ -2051,7 +2074,10 @@ This is simply by removing the relevant files locally.
 Once trusted publishing is set up, publish with the [PyPI publish
 workflow](#publish-with-the-pypi-publish-workflow) with `release_type=final` instead: it rebuilds the
 distributions from the wave tag, checks that they are identical to the voted files in SVN, and
-publishes the SVN files. Otherwise, upload them with a token as follows.
+publishes the SVN files. Then download `files/packages.txt` for the announcement as in [After the
+publish run passes](#after-the-publish-run-passes), with `final` in place of `rc` in the artifact
+name. Skip the download into `dist/`: the SVN step above already put the final files there for the
+final tags. Otherwise, upload them with a token as follows.
 
 By that time the packages should be in your dist folder.
 

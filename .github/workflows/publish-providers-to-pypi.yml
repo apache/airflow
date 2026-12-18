@@ -33,7 +33,8 @@
 # Start it with start-providers-pypi-publish.yml from main, which checks the tag in reviewed code
 # first. This workflow refuses runs that the starter did not start, which stops a mistaken direct
 # dispatch. It cannot stop a run from a tag whose copy of this file leaves that check out: approvers
-# approve only runs whose summary links a passed starter run on main for the same tag and commit.
+# check the tag and commit that GitHub shows for the run against a passed starter run on main (see
+# the approver checklist in dev/README_RELEASE_PROVIDERS.md).
 name: Publish providers to PyPI
 run-name: >-
   Publish ${{ inputs.release_type }} providers from ${{ github.ref_name }}
@@ -410,3 +411,34 @@ jobs:
           print-hash: true
           # A retry after an upload that stopped halfway skips the files already on PyPI.
           skip-existing: true
+      - name: List the published packages
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [[ "${#wheels[@]}" -eq 0 ]]; then
+            echo "No wheels in dist/" >&2
+            exit 1
+          fi
+          # The release guide's files/packages.txt: one https://pypi.org/project/<name>/<version>/ a line.
+          mkdir "${RUNNER_TEMP}/packages"
+          for wheel in "${wheels[@]}"; do
+            file="${wheel##*/}"
+            name="${file%%-*}"
+            rest="${file#*-}"
+            echo "https://pypi.org/project/${name//_/-}/${rest%%-*}/"
+          done | sort -u > "${RUNNER_TEMP}/packages/packages.txt"
+          {
+            echo "### Published packages"
+            echo
+            echo '```'
+            cat "${RUNNER_TEMP}/packages/packages.txt"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+      - name: Upload the list of published packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ needs.build-and-verify.outputs.artifact_name }}-packages
+          path: ${{ runner.temp }}/packages/packages.txt
+          if-no-files-found: error
+          retention-days: 7
