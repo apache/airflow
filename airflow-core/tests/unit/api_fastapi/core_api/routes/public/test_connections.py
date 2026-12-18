@@ -1057,6 +1057,43 @@ class TestPatchConnection(TestConnectionEndpoint):
     @mock.patch(
         "airflow.api_fastapi.core_api.datamodels.connections._sensitive_extra_keys",
         autospec=True,
+        return_value=frozenset({"extra_credential", "extra__trino__extra_credential"}),
+    )
+    @pytest.mark.parametrize(
+        "stored_value",
+        [
+            pytest.param([["a.username", "user"], ["a.password", "secret"]], id="list"),
+            pytest.param('[["a.username", "user"], ["a.password", "secret"]]', id="json-string"),
+        ],
+    )
+    def test_patch_keeps_masked_provider_sensitive_extra_of_any_type(
+        self, _, test_client, session, stored_value
+    ):
+        session.add(
+            Connection(
+                conn_id=TEST_CONN_ID,
+                conn_type="trino",
+                extra=json.dumps({"extra_credential": stored_value, "catalog": "hive"}),
+            )
+        )
+        session.commit()
+        masked_extra = test_client.get(f"/connections/{TEST_CONN_ID}").json()["extra"]
+        assert json.loads(masked_extra) == {"extra_credential": "***", "catalog": "hive"}
+
+        response = test_client.patch(
+            f"/connections/{TEST_CONN_ID}",
+            json={"connection_id": TEST_CONN_ID, "conn_type": "trino", "extra": masked_extra},
+        )
+
+        assert response.status_code == 200
+        assert json.loads(response.json()["extra"]) == {"extra_credential": "***", "catalog": "hive"}
+        session.expire_all()
+        db_conn = session.scalar(select(Connection).filter_by(conn_id=TEST_CONN_ID))
+        assert json.loads(db_conn.extra) == {"extra_credential": stored_value, "catalog": "hive"}
+
+    @mock.patch(
+        "airflow.api_fastapi.core_api.datamodels.connections._sensitive_extra_keys",
+        autospec=True,
         return_value=frozenset({"config", "extra__apprise__config"}),
     )
     def test_patch_does_not_carry_provider_sensitive_extra_to_another_type(self, _, test_client, session):
