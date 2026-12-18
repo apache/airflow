@@ -1,0 +1,1 @@
+Fix team-scoped connections of a Dag bundle (such as its Git connection) not being found: a bundle is now built with its team so the connection lookup is scoped to it.
