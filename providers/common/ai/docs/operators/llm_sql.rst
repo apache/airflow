@@ -150,7 +150,8 @@ Human-in-the-Loop Approval
 Set ``require_approval=True`` to pause the task after SQL generation and wait
 for a human reviewer to approve the query before it is returned.
 When ``allow_modifications=True``, the reviewer can also edit the SQL; the
-modified query is re-validated against the same safety rules automatically.
+modified query is re-validated against the same safety rules automatically, unless
+``validate_sql=False``.
 ``approval_timeout`` and ``on_approval_timeout`` behave as on
 :ref:`LLMOperator <howto/operator:llm>`:
 
@@ -172,6 +173,8 @@ By default, the operator validates generated SQL using an allowlist approach:
 
 - Only ``SELECT``, ``UNION``, ``INTERSECT``, and ``EXCEPT`` statements are allowed.
 - Multi-statement SQL (semicolon-separated) is rejected.
+- SQL comments, ``/*+ ... */`` optimizer hints included, and Unicode-escaped identifiers
+  or strings (``U&"..."``, ``U&'...'``) are rejected, also when ``allowed_sql_types`` is customized.
 - Disallowed statements (``INSERT``, ``UPDATE``, ``DELETE``, ``DROP``, etc.) raise
   :class:`~airflow.providers.common.ai.utils.sql_validation.SQLSafetyError`.
 

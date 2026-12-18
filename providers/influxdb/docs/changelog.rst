@@ -1,5 +1,3 @@
-
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -27,6 +25,24 @@
 
 Changelog
 ---------
+
+2.13.1
+......
+
+Misc
+~~~~
+
+* ``Remove unused provider dependencies (#77289)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
 
 2.13.0
 ......

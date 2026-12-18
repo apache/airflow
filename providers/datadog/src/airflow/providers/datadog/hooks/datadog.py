@@ -23,10 +23,13 @@ from typing import Any
 from datadog import api, initialize
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook
-from airflow.utils.log.logging_mixin import LoggingMixin
 
 
-class DatadogHook(BaseHook, LoggingMixin):
+class DatadogApiError(AirflowException):
+    """Datadog answered a request with an error."""
+
+
+class DatadogHook(BaseHook):
     """
     Uses datadog API to send metrics of practically anything measurable.
 
@@ -64,9 +67,11 @@ class DatadogHook(BaseHook, LoggingMixin):
 
     def validate_response(self, response: dict[str, Any]) -> None:
         """Validate Datadog response."""
-        if response["status"] != "ok":
+        # The datadog client does not raise on an HTTP error: it returns the body, {"errors": [...]},
+        # which has no "status".
+        if response.get("errors") or response.get("status") != "ok":
             self.log.error("Datadog returned: %s", response)
-            raise AirflowException("Error status received from Datadog")
+            raise DatadogApiError(f"Error received from Datadog: {response.get('errors') or response}")
 
     def send_metric(
         self,

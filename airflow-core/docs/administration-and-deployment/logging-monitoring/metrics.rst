@@ -140,6 +140,21 @@ Add the Collector details to your configuration file e.g. ``airflow.cfg``
     `SDK environment variable documentation <https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/#periodic-exporting-metricreader>`_ for more information.
 
 
+Custom metrics endpoint
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Some backends expose an OTLP-compatible endpoint at a custom path instead of the
+default ``/v1/metrics``. Set ``OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`` to the full
+URL; it is used as-is. For example, to send metrics to VictoriaMetrics:
+
+.. code-block:: bash
+
+    export OTEL_EXPORTER_OTLP_METRICS_ENDPOINT="http://vm:8428/opentelemetry/api/v1/push"
+
+The generic ``OTEL_EXPORTER_OTLP_ENDPOINT`` works differently: the SDK appends
+``/v1/metrics`` to it, so use the metrics-specific variable when the backend
+expects a custom path.
+
 .. _identifying-components-and-their-instances:
 
 Identifying components and their instances

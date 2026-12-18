@@ -27,6 +27,41 @@
 Changelog
 ---------
 
+3.2.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Add raise_on_delivery_failure option to ProduceToTopicOperator (#69646)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Match Google Managed Kafka bootstrap hosts by domain suffix (#78222)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Give the new Kafka hook host-matching test specced mocks (#78401)``
+
+3.1.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Split dagrun and task_instance events into separate kafka topics (#73276)``
+
+Doc-only
+~~~~~~~~
+
+* ``Recommend KafkaSharedStreamTrigger in Kafka provider docs for busy asset watchers (#77632)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add an integration test for performance and regression testing (#77032)``
+
 3.0.0
 .....
 

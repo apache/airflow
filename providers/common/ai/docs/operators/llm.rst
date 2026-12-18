@@ -180,6 +180,8 @@ it kills, and this is not a hard guarantee). To keep the old per-attempt headroo
 scale each limit by ``retries + 1`` or set ``usage_limits=None``. See
 :ref:`the cross-attempt usage budget <agent-usage-budget>` for how that budget is
 persisted and how to reset it.
+A retry after a request, token or cost limit trips fails before its first model request;
+:ref:`retry-policy-spent-usage-budget` shows how to fail the task without those retries.
 
 Clearing and rerunning a *finished* (failed or succeeded) task instance gets a
 fresh budget automatically; clearing a *running* task instance does not bump
@@ -287,7 +289,7 @@ Parameters
 - ``fallback_conn_ids``: Connection IDs to fail over to, in order, when the primary
   provider is unavailable. Overrides the list in the connection's extra; an explicit
   ``[]`` disables a chain configured there. See :doc:`../provider_fallback`.
-- ``model_id``: Model identifier (e.g. ``"openai:gpt-5"``). Overrides the connection's extra field.
+- ``model_id``: Model identifier (e.g. ``"openai:gpt-6.1-sol"``). Overrides the connection's extra field.
 - ``system_prompt``: System-level instructions for the agent. Supports Jinja templating.
 - ``output_type``: Expected output type (default: ``str``). Set to a Pydantic ``BaseModel``
   for structured output.

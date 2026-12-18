@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -37,11 +38,12 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import ValidationError
-from sqlalchemy import delete, select, update
+from sqlalchemy import Column, PrimaryKeyConstraint, UniqueConstraint, delete, select, update
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
+from sqlalchemy.sql import visitors
 from sqlalchemy.sql.selectable import Select
 
 from airflow._shared.observability.traces import OverrideableRandomIdGenerator
@@ -58,6 +60,7 @@ from airflow.api_fastapi.execution_api.datamodels.token import ExecutionToken, T
 from airflow.api_fastapi.execution_api.routes import task_instances as task_instances_route
 from airflow.api_fastapi.execution_api.routes.task_instances import _emit_task_span, ti_update_state
 from airflow.api_fastapi.execution_api.security import require_auth
+from airflow.crypto import get_fernet
 from airflow.exceptions import AirflowSkipException, TaskNotFound
 from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.models import DagRun, RenderedTaskInstanceFields, TaskReschedule, Trigger
@@ -128,6 +131,28 @@ def _where_column_keys(statement) -> set[str]:
             keys.add(left.key)
         stack.extend(clause.get_children())
     return keys
+
+
+def _get_indexed_column_names(table) -> set[str]:
+    """Columns read by an index of ``table`` (predicates and INCLUDE columns too), its primary or unique keys."""
+    clauses = []
+    for index in table.indexes:
+        clauses.extend(index.expressions)
+        clauses.extend(index.dialect_kwargs.get(f"{dialect}_where") for dialect in ("postgresql", "sqlite"))
+        clauses.extend(
+            table.c[column] if isinstance(column, str) else column
+            for column in index.dialect_kwargs.get("postgresql_include") or []
+        )
+    for constraint in table.constraints:
+        if isinstance(constraint, (PrimaryKeyConstraint, UniqueConstraint)):
+            clauses.extend(constraint.columns)
+    return {
+        element.name
+        for clause in clauses
+        if clause is not None
+        for element in visitors.iterate(clause)
+        if isinstance(element, Column)
+    }
 
 
 def _is_task_instance_update(statement) -> bool:
@@ -3772,24 +3797,34 @@ class TestTIUpdateState:
             "message": "Task Instance not found",
         }
 
-    def test_ti_update_state_running_errors(self, client, session, create_task_instance, time_machine):
+    @pytest.mark.parametrize(
+        "payload_state",
+        [State.RUNNING, State.SCHEDULED, State.QUEUED, State.RESTARTING],
+    )
+    def test_ti_update_state_rejects_unsupported_payload_state(
+        self, client, session, create_task_instance, payload_state
+    ):
         """
-        Test that a 422 error is returned when the Task Instance state is RUNNING in the payload.
+        Test that a 422 error is returned when the Task Instance state is unsupported in the payload.
 
-        Task should be set to Running state via the /execution/task-instances/{task_instance_id}/run endpoint.
+        Task states owned by the scheduler or executor should not be accepted as worker-reported
+        state transitions.
         """
         ti = create_task_instance(
-            task_id="test_ti_update_state_running_errors",
-            state=State.QUEUED,
+            task_id="test_ti_update_state_rejects_unsupported_payload_state",
+            state=State.RUNNING,
             session=session,
             start_date=DEFAULT_START_DATE,
         )
 
         session.commit()
 
-        response = client.patch(f"/execution/task-instances/{ti.id}/state", json={"state": "running"})
+        response = client.patch(f"/execution/task-instances/{ti.id}/state", json={"state": payload_state})
 
         assert response.status_code == 422
+        session.expire_all()
+        assert session.get(TaskInstance, ti.id).state == State.RUNNING
+        assert session.scalars(select(Log).where(Log.dag_id == ti.dag_id)).all() == []
 
     def test_ti_update_state_database_error(self, client, session, create_task_instance):
         """
@@ -4013,6 +4048,8 @@ class TestTIUpdateState:
             assert len(t) == 1
             assert t[0].created_date == instant
             assert t[0].classpath == "my-classpath"
+            stored = get_fernet().decrypt(t[0].encrypted_kwargs.encode("utf-8"))
+            assert json.loads(stored) == payload["trigger_kwargs"]
             assert t[0].kwargs == {
                 "key": "value",
                 "moment": datetime(2024, 12, 18, 00, 00, 1, tzinfo=timezone.utc),
@@ -4022,6 +4059,88 @@ class TestTIUpdateState:
             else:
                 assert t[0].queue is None
             assert (t[0].dag_id, t[0].used_by_ref) == (ti.dag_id, {"ti_id": str(ti.id)})
+
+    @pytest.mark.parametrize(
+        ("task_queue", "serialized", "ti_queue", "payload_queue", "expected_trigger_queue"),
+        [
+            pytest.param(
+                "dag_file_q", True, "policy_q", "dag_file_q", "policy_q", id="dag-file-queue-swapped"
+            ),
+            pytest.param(None, True, "policy_q", "default", "policy_q", id="default-queue-swapped"),
+            pytest.param(
+                "dag_file_q", True, "policy_q", "worker_q", "worker_q", id="worker-chosen-queue-kept"
+            ),
+            pytest.param(
+                "dag_file_q", False, "policy_q", "dag_file_q", "dag_file_q", id="no-serialized-task"
+            ),
+            pytest.param("dag_file_q", True, "policy_q", None, None, id="trigger-does-not-inherit"),
+            pytest.param(
+                "dag_file_q", True, None, "dag_file_q", "dag_file_q", id="task-instance-queue-unset"
+            ),
+        ],
+    )
+    def test_ti_update_state_to_deferred_trigger_queue(
+        self,
+        client,
+        session,
+        create_task_instance,
+        task_queue,
+        serialized,
+        ti_queue,
+        payload_queue,
+        expected_trigger_queue,
+    ):
+        """Only the Dag file's queue, which older Task SDKs send, is swapped for the task instance's."""
+        task_kwargs = {"queue": task_queue} if task_queue else {}
+        ti = create_task_instance(
+            task=EmptyOperator(task_id="test_ti_update_state_to_deferred_trigger_queue", **task_kwargs),
+            state=State.RUNNING,
+            session=session,
+        )
+        ti.queue = ti_queue
+        if not serialized:
+            ti.dag_version_id = None
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={
+                "state": "deferred",
+                "trigger_kwargs": {"key": "value"},
+                "queue": payload_queue,
+                "classpath": "my-classpath",
+                "next_method": "execute_callback",
+            },
+        )
+
+        assert response.status_code == 204
+        session.expire_all()
+        assert session.scalars(select(Trigger)).one().queue == expected_trigger_queue
+
+    def test_ti_update_state_to_deferred_rejects_string_trigger_kwargs(
+        self, client, session, create_task_instance
+    ):
+        ti = create_task_instance(
+            task_id="test_ti_update_state_to_deferred_rejects_string_trigger_kwargs",
+            state=State.RUNNING,
+            session=session,
+        )
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={
+                "state": "deferred",
+                "trigger_kwargs": '{"key": "value"}',
+                "classpath": "my-classpath",
+                "next_method": "execute_callback",
+            },
+        )
+
+        assert response.status_code == 422
+        session.expire_all()
+        assert session.scalar(select(TaskInstance.state).where(TaskInstance.id == ti.id)) == State.RUNNING
+        assert session.scalars(select(Trigger)).all() == []
 
     @staticmethod
     def _defer_ti_in_team_bundle(client, session, create_task_instance):
@@ -5582,6 +5701,52 @@ class TestTIHealthEndpoint:
         assert len(for_update_selects) == 0
         session.refresh(ti)
         assert ti.last_heartbeat_at == new_time
+
+    def test_ti_heartbeat_fast_path_writes_no_indexed_column(
+        self, client, session, create_task_instance, monkeypatch
+    ):
+        """
+        The heartbeat UPDATE changes no column that an index or key of task_instance reads.
+
+        PostgreSQL can then apply it as a heap-only tuple (HOT) update: the new row version goes on the same
+        page and no index gets a new entry. If one of these columns ever needs an index, the cost is that
+        every heartbeat also writes an entry into every index on task_instance.
+        """
+        ti = create_task_instance(
+            task_id="test_ti_heartbeat_fast_path_writes_no_indexed_column",
+            state=State.RUNNING,
+            hostname="random-hostname",
+            pid=1547,
+            session=session,
+        )
+        session.commit()
+
+        original_execute = Session.execute
+        task_instance_updates = []
+
+        def capturing_execute(session_obj, statement, *args, **kwargs):
+            if _is_task_instance_update(statement):
+                task_instance_updates.append(statement)
+            return original_execute(session_obj, statement, *args, **kwargs)
+
+        monkeypatch.setattr(Session, "execute", capturing_execute)
+
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/heartbeat",
+            json={"hostname": "random-hostname", "pid": 1547},
+        )
+
+        assert response.status_code == 204
+        [heartbeat_update] = task_instance_updates
+        # Columns set from a parameter, including an ``onupdate`` default like updated_at, are in the compiled
+        # params, whose WHERE parameters get suffixed names (id_1, state_1, ...) that match no column. Columns
+        # set to a SQL expression, such as func.now(), are in postfetch.
+        compiled = heartbeat_update.compile(dialect=session.get_bind().dialect)
+        written_columns = set(compiled.params) & set(TaskInstance.__table__.c.keys())
+        written_columns |= {column.name for column in compiled.postfetch}
+        assert written_columns >= {"last_heartbeat_at", "updated_at"}
+        indexed_columns = _get_indexed_column_names(TaskInstance.__table__)
+        assert not written_columns & indexed_columns
 
     def test_ti_heartbeat_fallback_updates_on_fast_path_miss(
         self, client, session, create_task_instance, monkeypatch, time_machine

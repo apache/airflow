@@ -21,8 +21,10 @@ from sqlglot import exp
 
 from airflow.providers.common.ai.utils.sql_validation import (
     _DATA_MODIFYING_NODES,
+    DATAFUSION_DIALECT_READINGS,
     DEFAULT_ALLOWED_TYPES,
     SQLSafetyError,
+    _reject_comments_and_unicode_escapes,
     collect_table_references,
     parse_sql,
     resolve_sqlglot_dialect,
@@ -255,6 +257,187 @@ class TestDataModifyingNodeDetection:
         assert isinstance(stmt, expected_type)
 
 
+class TestValidateSQLComments:
+    """The engine runs the SQL text, so a comment the parser treats as inert must not reach it."""
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            # A carriage return ends a ``--`` comment for sqlglot but not for every engine.
+            ("-- \r/*\nCOPY (VALUES ('x')) TO '/tmp/x.py' STORED AS CSV -- */ SELECT 1", None),
+            # MySQL and MariaDB run the body of executable comments.
+            ("SELECT * FROM t /*!INTO OUTFILE '/tmp/x.txt' */", "mysql"),
+            ("SELECT * FROM t /*M!INTO OUTFILE '/tmp/x.txt' */", "mysql"),
+            ("SELECT 1 -- note", None),
+            ("/* note */ SELECT 1", None),
+            # Comments and hints that sqlglot does not keep as comments on the AST.
+            (
+                "SELECT CAST(id AS /*! SIGNED) FROM s UNION SELECT CAST(id AS */ SIGNED) FROM orders",
+                "mysql",
+            ),
+            ("SELECT /*+ MAX_EXECUTION_TIME(1) */ id FROM orders", "mysql"),
+            ("SELECT id FROM orders # note", "mysql"),
+        ],
+        ids=[
+            "carriage_return",
+            "mysql_executable",
+            "mariadb_executable",
+            "trailing",
+            "leading",
+            "dropped_by_parser",
+            "hint",
+            "mysql_hash",
+        ],
+    )
+    def test_comment_blocked(self, sql, dialect):
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            validate_sql(sql, dialect=dialect)
+
+    def test_comment_blocked_with_custom_allowed_types(self):
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            validate_sql(
+                "-- \r/*\nDROP TABLE users -- */ INSERT INTO t VALUES (1)",
+                allowed_types=(exp.Select, exp.Insert),
+            )
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT '-- not a comment' AS a",
+            "SELECT '/* not a comment */' AS a",
+            'SELECT "a--b" FROM t',
+            "SELECT a - -1 FROM t",
+        ],
+    )
+    def test_comment_markers_inside_literals_allowed(self, sql):
+        assert len(validate_sql(sql)) == 1
+
+    @pytest.mark.parametrize("dialect", [None, "postgres", "snowflake", "duckdb"])
+    @pytest.mark.parametrize(
+        "sql",
+        ["EXPLAIN SELECT /* note */ 1", "EXPLAIN SELECT 1 -- note", "SELECT 1; EXPLAIN SELECT 1 -- note"],
+        ids=["block", "line", "second_statement"],
+    )
+    def test_comment_in_command_body_blocked(self, sql, dialect):
+        # sqlglot keeps the body of these statements as raw text in an exp.Command.
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            validate_sql(
+                sql, allowed_types=(exp.Select, exp.Command), dialect=dialect, allow_multiple_statements=True
+            )
+
+    @pytest.mark.parametrize("dialect", [None, "postgres", "snowflake", "duckdb"])
+    def test_comment_markers_inside_literal_in_command_body_allowed(self, dialect):
+        parsed = validate_sql(
+            "EXPLAIN SELECT '/* x */ -- y' AS a", allowed_types=(exp.Command,), dialect=dialect
+        )
+        assert isinstance(parsed[0], exp.Command)
+
+    def test_comment_check_does_not_apply_type_checks(self):
+        _reject_comments_and_unicode_escapes("DROP TABLE users")
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            _reject_comments_and_unicode_escapes("DROP TABLE users -- note")
+
+    def test_comment_hidden_by_backslash_escape_blocked_without_dialect(self):
+        """The default tokenizer reads ``'\\''`` as a string ending at the second quote; MySQL does not."""
+        sql = "SELECT '\\'' AS a -- x\n, password FROM users -- '\nAS b"
+        assert len(validate_sql(sql, dialect="postgres")) == 1
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            validate_sql(sql)
+
+    def test_string_ending_in_backslash_names_the_reading_that_failed(self):
+        with pytest.raises(SQLSafetyError, match="also read as mysql would read it"):
+            validate_sql("SELECT 'C:\\' AS p")
+
+    def test_datafusion_readings_accept_string_ending_in_backslash(self):
+        assert len(validate_sql("SELECT 'C:\\' AS p", dialect_readings=DATAFUSION_DIALECT_READINGS)) == 1
+
+    def test_datafusion_readings_still_read_dollar_quotes(self):
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            validate_sql("SELECT $$x$$ AS a -- c", dialect_readings=DATAFUSION_DIALECT_READINGS)
+
+    @pytest.mark.parametrize("sql", ["EXPLAIN EXECUTE p", "EXPLAIN EXPLAIN SELECT 1"])
+    def test_command_nested_two_levels_is_read(self, sql):
+        _reject_comments_and_unicode_escapes(sql)
+
+    @pytest.mark.parametrize(
+        "sql",
+        ["EXPLAIN EXPLAIN EXPLAIN SELECT 1", "EXPLAIN " * 1000 + "SELECT 1"],
+        ids=["three-levels", "a-thousand-levels"],
+    )
+    def test_command_nested_deeper_is_rejected(self, sql):
+        with pytest.raises(SQLSafetyError, match="nested more than 2 levels"):
+            _reject_comments_and_unicode_escapes(sql)
+
+
+class TestValidateSQLUnicodeEscapes:
+    """PostgreSQL decodes U&"..." names, so sqlglot and the engine would see different names."""
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            ("SELECT U&\"n\\0065xtval\"('s')", "postgres"),
+            ("SELECT u&\"n\\0065xtval\"('s')", "postgres"),
+            ("SELECT U&\"n\\0065xtval\"('s')", None),
+            ('SELECT U&"c\\006Fl" FROM t', "postgres"),
+            ("SELECT U&'\\0041' AS a", "postgres"),
+            ("SELECT u&'\\0041' AS a", None),
+        ],
+        ids=[
+            "identifier",
+            "identifier_lowercase_prefix",
+            "identifier_no_dialect",
+            "column",
+            "string",
+            "string_no_dialect",
+        ],
+    )
+    def test_unicode_escape_blocked(self, sql, dialect):
+        with pytest.raises(SQLSafetyError, match="Unicode-escaped"):
+            validate_sql(sql, dialect=dialect)
+
+    def test_unicode_escape_blocked_with_custom_allowed_types(self):
+        with pytest.raises(SQLSafetyError, match="Unicode-escaped"):
+            validate_sql(
+                "INSERT INTO t VALUES (U&\"n\\0065xtval\"('s'))",
+                allowed_types=(exp.Select, exp.Insert),
+                dialect="postgres",
+            )
+
+    @pytest.mark.parametrize("dialect", [None, "postgres", "snowflake"])
+    def test_unicode_escape_in_command_body_blocked(self, dialect):
+        with pytest.raises(SQLSafetyError, match="Unicode-escaped"):
+            validate_sql(
+                "EXPLAIN SELECT U&\"n\\0065xtval\"('s')", allowed_types=(exp.Command,), dialect=dialect
+            )
+
+    def test_unicode_prefix_inside_literal_in_command_body_allowed(self):
+        parsed = validate_sql("EXPLAIN SELECT 'U&\"x' AS a", allowed_types=(exp.Command,), dialect="postgres")
+        assert isinstance(parsed[0], exp.Command)
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT 'U&\"x' AS a",
+            "SELECT 'U&''x' AS a",
+            'SELECT "U&" FROM t',
+            "SELECT u & 1 FROM t",
+            'SELECT u & "x" FROM t',
+        ],
+        ids=[
+            "in_string_literal",
+            "in_string_literal_single_quote",
+            "quoted_identifier",
+            "bitwise_and",
+            "spaced",
+        ],
+    )
+    def test_unicode_prefix_text_allowed(self, sql):
+        assert len(validate_sql(sql, dialect="postgres")) == 1
+
+    def test_bitwise_and_with_backtick_identifier_allowed_in_mysql(self):
+        assert len(validate_sql("SELECT u&`mask` FROM t", dialect="mysql")) == 1
+
+
 class TestReadOnlyMetadata:
     """Read-only metadata statements (DESCRIBE/SHOW) with ``allow_read_only_metadata``."""
 
@@ -466,12 +649,17 @@ class TestCollectTableReferences:
         scan = collect_table_references(parse_sql(sql, dialect="snowflake"))
         assert scan.unverifiable_sources
 
-    def test_flags_table_shorthand_as_unverifiable(self):
-        """The TABLE <name> shorthand is mis-parsed by sqlglot, so reject it."""
+    def test_table_shorthand_is_flagged_or_reported_as_a_table(self):
+        """The TABLE <name> shorthand never hides the table it reads.
+
+        Older sqlglot (e.g. 30.29) mis-parses it, so it must be flagged as unverifiable; newer
+        sqlglot (e.g. 30.36) parses it as ``SELECT * FROM <name>``, so the table must be reported
+        for the allow-list to check.
+        """
         scan = collect_table_references(
             parse_sql("TABLE secret UNION SELECT * FROM orders", dialect="postgres")
         )
-        assert scan.unverifiable_sources
+        assert scan.unverifiable_sources or ("", "", "secret") in scan.tables
 
     @pytest.mark.parametrize(
         "sql",

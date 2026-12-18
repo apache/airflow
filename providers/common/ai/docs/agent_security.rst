@@ -116,7 +116,10 @@ No single layer is sufficient on its own. They work together.
      - ``allow_writes=False`` (default) validates every SQL query through
        ``validate_sql()``: SELECT-family and read-only metadata
        (``DESCRIBE``/``SHOW``) statements pass; INSERT, UPDATE, DELETE, DROP,
-       and writes hidden behind ``EXPLAIN`` are rejected.
+       writes hidden behind ``EXPLAIN``, SQL comments (``/*+ ... */`` hints included)
+       and Unicode-escaped identifiers or strings (``U&"..."``, ``U&'...'``) are
+       rejected. With ``allow_writes=True`` comments and Unicode escapes are rejected
+       only when ``allowed_tables`` is set; without it the SQL is sent as written.
      - Does not prevent the agent from reading sensitive data that the
        database user has SELECT access to. Without ``allowed_tables`` the check is
        statement-level only: a side-effecting function inside a SELECT
@@ -132,7 +135,8 @@ No single layer is sufficient on its own. They work together.
    * - **DataFusionToolset: read-only by default**
      - ``allow_writes=False`` (default) validates every SQL query through
        ``validate_sql()`` and rejects CREATE TABLE, CREATE VIEW, INSERT
-       INTO, and other non-SELECT statements.
+       INTO, other non-SELECT statements, and any query with a SQL comment or a
+       Unicode-escaped identifier or string.
      - Does not prevent the agent from reading any registered data source.
    * - **SQLToolset: allowed_tables**
      - Restricts the agent to listed tables across ``list_tables``,
@@ -201,9 +205,12 @@ When ``allowed_tables`` is set it governs every tool, not just discovery:
 - Constructs the list cannot describe are rejected outright while it is active:
   table-valued functions (``dblink``), ``TABLE('name')`` row sources, the
   ``TABLE <name>`` shorthand, ``SHOW``, dynamic SQL (``EXEC``), ``COPY``
-  (file/program I/O), and **inline comments** -- because parser-vs-engine differences
-  hide in comments (MySQL executes ``/*! ... */`` while sqlglot and other engines
-  ignore it).
+  (file/program I/O), and **comments and Unicode escapes** (``U&"..."``), even with
+  ``allow_writes=True`` -- because parser-vs-engine differences hide in them (MySQL
+  executes ``/*! ... */`` while sqlglot and other engines ignore it, and PostgreSQL
+  decodes ``U&"n\0065xtval"`` to ``nextval`` while whether sqlglot does depends on its
+  release and the dialect). With
+  ``allow_writes=False`` these are rejected whether or not ``allowed_tables`` is set.
 - **Any function sqlglot does not recognize is rejected (fail-closed).** A function
   whose string argument reaches data outside the table graph --
   ``pg_read_file('/etc/passwd')`` (a file), ``query_to_xml('SELECT * FROM other_table', ...)``

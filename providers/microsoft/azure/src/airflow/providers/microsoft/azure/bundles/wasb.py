@@ -23,18 +23,14 @@ import tempfile
 from abc import abstractmethod
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-import structlog
 from azure.core import MatchConditions
 from azure.core.exceptions import ResourceNotFoundError
 
-from airflow.dag_processing.bundles.base import BaseDagBundle
+from airflow.providers.common.compat.bundles import BaseDagBundle
 from airflow.providers.microsoft.azure.hooks.wasb import WasbHook
-
-if TYPE_CHECKING:
-    from structlog.typing import FilteringBoundLogger
 
 
 def _require_tar_data_filter() -> None:
@@ -67,20 +63,10 @@ class _WasbDagBundleBase(BaseDagBundle):
         self.wasb_conn_id = wasb_conn_id
         self.container_name = container_name
         self.wasb_dags_dir: Path = self.base_dir
-        self._log = self._get_logger()
 
-    def _log_bindings(self) -> dict[str, str | None]:
+    def _get_log_context(self) -> dict[str, Any]:
         """Return log context shared by every WASB Dag bundle."""
-        return {
-            "bundle_name": self.name,
-            "version": self.version,
-            "container_name": self.container_name,
-            "wasb_conn_id": self.wasb_conn_id,
-        }
-
-    def _get_logger(self) -> FilteringBoundLogger:
-        """Return a logger bound with the context common to every WASB Dag bundle."""
-        return structlog.get_logger(__name__).bind(**self._log_bindings())
+        return {"container_name": self.container_name, "wasb_conn_id": self.wasb_conn_id}
 
     def _view_url_key(self) -> str:
         return ""
@@ -180,9 +166,9 @@ class WasbDagBundle(_WasbDagBundleBase):
         self.prefix = prefix
         super().__init__(wasb_conn_id=wasb_conn_id, container_name=container_name, **kwargs)
 
-    def _get_logger(self) -> FilteringBoundLogger:
-        """Return a logger bound with this prefix bundle's context."""
-        return structlog.get_logger(__name__).bind(**self._log_bindings(), prefix=self.prefix)
+    def _get_log_context(self) -> dict[str, Any]:
+        """Add the prefix to the shared log context."""
+        return {**super()._get_log_context(), "prefix": self.prefix}
 
     def _view_url_key(self) -> str:
         return self.prefix
@@ -248,9 +234,9 @@ class WasbArchiveDagBundle(_WasbDagBundleBase):
         # Keep the Dag tree and its staging dirs under the bundle's own base_dir.
         self.wasb_dags_dir = self.base_dir / "dags"
 
-    def _get_logger(self) -> FilteringBoundLogger:
-        """Return a logger bound with this archive bundle's context."""
-        return structlog.get_logger(__name__).bind(**self._log_bindings(), archive_blob=self.archive_blob)
+    def _get_log_context(self) -> dict[str, Any]:
+        """Add the archive blob to the shared log context."""
+        return {**super()._get_log_context(), "archive_blob": self.archive_blob}
 
     def _view_url_key(self) -> str:
         return self.archive_blob

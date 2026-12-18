@@ -1,4 +1,3 @@
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -67,7 +66,7 @@ apache-airflow-providers-celery package
 `Celery <https://docs.celeryq.dev/en/stable/>`__
 
 
-Release: 4.0.0
+Release: 4.1.0
 
 Provider package
 ----------------
@@ -94,6 +93,7 @@ PIP package                                 Version required
 ``apache-airflow-providers-common-compat``  ``>=1.15.0``
 ``celery[redis]``                           ``>=5.5.0,<6``
 ``flower``                                  ``>=1.0.0``
+``lockfile``                                ``>=0.12.2``
 ==========================================  ==================
 
 Optional cross provider package dependencies
@@ -138,5 +138,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-celery 4.0.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_celery-4.0.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_celery-4.0.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_celery-4.0.0.tar.gz.sha512>`__)
-* `The apache-airflow-providers-celery 4.0.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_celery-4.0.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_celery-4.0.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_celery-4.0.0-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-celery 4.1.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_celery-4.1.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_celery-4.1.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_celery-4.1.0.tar.gz.sha512>`__)
+* `The apache-airflow-providers-celery 4.1.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_celery-4.1.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_celery-4.1.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_celery-4.1.0-py3-none-any.whl.sha512>`__)

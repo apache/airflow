@@ -33,7 +33,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pendulum
+import structlog
 from pendulum.parsing import ParserError
+from pydantic import BaseModel, JsonValue
 
 from airflow.configuration import conf
 
@@ -223,7 +225,9 @@ class BundleUsageTrackingManager:
 
         log.info("checking for stale bundle versions locally")
 
-        bundles = list(DagBundlesManager().get_all_dag_bundles())
+        manager = DagBundlesManager()
+        manager.refresh()
+        bundles = list(manager.get_all_dag_bundles())
         for bundle in bundles:
             if not bundle.supports_versioning:
                 continue
@@ -274,6 +278,16 @@ def unpack_bundle_version(
     return result, None
 
 
+class BundleParseContext(BaseModel):
+    """The accepted settings that the files of a Dag bundle are parsed with."""
+
+    importers: JsonValue = None
+    """The bundle's ``importers`` entry, checked when the importer registry is built so that a
+    malformed entry fails only the parsing of this bundle."""
+
+    team_name: str | None = None
+
+
 class DagBundleRefreshError(RuntimeError):
     """A refresh failure with an explicit guarantee about the previous source files."""
 
@@ -314,6 +328,8 @@ class BaseDagBundle(ABC):
     """Set by ``super().initialize()``; overrides must call it last."""
 
     _locked: bool = False
+
+    __log: Any = None
 
     def __init__(
         self,
@@ -363,6 +379,24 @@ class BaseDagBundle(ABC):
                 self.name,
                 bundle_path,
             )
+
+    def _get_log_context(self) -> dict[str, Any]:
+        """Return extra structlog context fields for this bundle. Override in subclasses."""
+        return {}
+
+    @property
+    def _log(self) -> Any:
+        """Lazy structlog logger bound with common bundle context plus subclass-specific fields."""
+        if self.__log is None:
+            self.__log = structlog.get_logger(type(self).__module__).bind(
+                bundle_name=self.name, version=self.version, **self._get_log_context()
+            )
+        return self.__log
+
+    @_log.setter
+    def _log(self, value) -> None:
+        """Allow subclasses to bind their own logger (kept for bundles released before the lazy property)."""
+        self.__log = value
 
     @property
     @abstractmethod

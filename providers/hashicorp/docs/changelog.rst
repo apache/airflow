@@ -27,12 +27,33 @@
 Changelog
 ---------
 
-.. warning::
-  In multi-team mode with ``use_team_secrets_path`` enabled (the default), a connection or variable
-  looked up with no team is no longer resolved when its id contains ``/`` below the mount point. Such an
-  id resolves under the same base path that team-scoped secrets are stored under, so it could name a
-  team's secret. Store secrets used outside any team under ids without ``/``, or set
-  ``use_team_secrets_path=False`` if the deployment does not use team-scoped Vault paths.
+4.8.6
+.....
+
+Misc
+~~~~
+
+* ``Bump minimum boto3 in the optional 'boto3' extra to 1.43.26 (#78151, #78321)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+
+4.8.5
+.....
+
+Misc
+~~~~
+
+* ``Raise the boto3 extra minimum to 1.43.6 (#75270, #76278, #76334)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
 
 4.8.4
 .....
@@ -47,6 +68,13 @@ Misc
 
 4.8.3
 .....
+
+.. warning::
+  In multi-team mode with ``use_team_secrets_path`` enabled (the default), a connection or variable
+  looked up with no team is no longer resolved when its id contains ``/`` below the mount point. Such an
+  id resolves under the same base path that team-scoped secrets are stored under, so it could name a
+  team's secret. Store secrets used outside any team under ids without ``/``, or set
+  ``use_team_secrets_path=False`` if the deployment does not use team-scoped Vault paths.
 
 Bug Fixes
 ~~~~~~~~~

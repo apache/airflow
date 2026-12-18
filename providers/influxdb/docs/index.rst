@@ -1,4 +1,3 @@
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -79,7 +78,7 @@ apache-airflow-providers-influxdb package
 `InfluxDB <https://www.influxdata.com/>`__
 
 
-Release: 2.13.0
+Release: 2.13.1
 
 Provider package
 ----------------
@@ -109,7 +108,6 @@ PIP package                                 Version required
 ``pandas``                                  ``>=2.3.3; python_version >= "3.14"``
 ``influxdb-client``                         ``>=1.19.0``
 ``influxdb3-python``                        ``>=0.12.0``
-``requests``                                ``>=2.32.0,<3``
 ==========================================  =================================================================
 
 Downloading official packages
@@ -118,5 +116,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-influxdb 2.13.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_influxdb-2.13.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_influxdb-2.13.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_influxdb-2.13.0.tar.gz.sha512>`__)
-* `The apache-airflow-providers-influxdb 2.13.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_influxdb-2.13.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_influxdb-2.13.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_influxdb-2.13.0-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-influxdb 2.13.1 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_influxdb-2.13.1.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_influxdb-2.13.1.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_influxdb-2.13.1.tar.gz.sha512>`__)
+* `The apache-airflow-providers-influxdb 2.13.1 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_influxdb-2.13.1-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_influxdb-2.13.1-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_influxdb-2.13.1-py3-none-any.whl.sha512>`__)

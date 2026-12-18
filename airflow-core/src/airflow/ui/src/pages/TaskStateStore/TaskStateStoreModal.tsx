@@ -245,7 +245,7 @@ export const TaskStateStoreModal = ({
               <DateTimeInput
                 min={minDateTime}
                 mt={2}
-                onChange={(ev) => setCustomExpiresAt(ev.target.value)}
+                onChange={(event) => setCustomExpiresAt(event.target.value)}
                 value={customExpiresAt}
               />
             )}
