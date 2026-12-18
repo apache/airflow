@@ -220,7 +220,7 @@ dev/registry/tests/test_extract_parameters.py::35
 devel-common/tests/unit/sphinx_exts/test_airflow_spelling.py::1
 kubernetes-tests/tests/kubernetes_tests/test_kubernetes_pod_operator.py::31
 providers/airbyte/tests/unit/airbyte/hooks/test_airbyte.py::22
-providers/airbyte/tests/unit/airbyte/operators/test_airbyte.py::20
+providers/airbyte/tests/unit/airbyte/operators/test_airbyte.py::16
 providers/airbyte/tests/unit/airbyte/sensors/test_airbyte.py::5
 providers/airbyte/tests/unit/airbyte/triggers/test_airbyte.py::11
 providers/akeyless/tests/unit/akeyless/hooks/test_akeyless.py::43
