@@ -25,7 +25,7 @@ end-to-end test. It shows a non-Java JVM language driving Spark from a
 
 Scala projects can also be built with sbt. See
 [Using the Java SDK from Scala](../../airflow-core/docs/authoring-and-scheduling/language-sdks/java.rst)
-in the Java SDK guide for the interface call site, `TaskInput` and XCom limits,
+in the Java SDK guide for the interface call site, `TaskInput`, Scala XCom values,
 and an sbt thin-bundle recipe, including how to align `jackson-module-scala`
 when Spark is on the classpath
 ([#66329](https://github.com/apache/airflow/issues/66329)).

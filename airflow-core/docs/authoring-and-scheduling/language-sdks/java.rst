@@ -1224,12 +1224,30 @@ A case class fails earlier, even when its parameters have defaults:
 XCom values
 ~~~~~~~~~~~
 
-``setXCom`` stores a JSON value. Pass boxed numbers, ``String``, or a
-``java.util.Map`` / ``java.util.Collection``. Convert Scala collections with
-``.asJava`` from ``scala.jdk.CollectionConverters``, as in the ``Score`` example
-above. A Scala ``Map``, ``Seq``, ``Option`` or case class is rejected with
-``IllegalArgumentException`` rather than being stored as bean properties or as
-``{}``; convert a case class to a ``java.util.Map`` or list.
+``setXCom`` and the task-state store encode a value with Jackson and the
+Jackson modules in the bundle (see :ref:`java-sdk/types`). With
+``jackson-module-scala`` in the bundle, a Scala ``Map``, ``Seq``, ``Option`` or
+case class is stored as JSON. Spark bundles already include the module; any
+other Scala bundle should add it:
+
+.. code-block:: scala
+
+    libraryDependencies +=
+      "com.fasterxml.jackson.module" %% "jackson-module-scala" % "<jackson-databind version>"
+
+Without the module, a Scala collection or ``Option`` is stored as its bean
+properties, such as ``{"empty": false, "traversableAgain": true}``, and a case
+class is rejected with ``IllegalArgumentException``. Converting a collection
+with ``.asJava``, as in the ``Score`` example above, works either way.
+
+The module must match the minor version of the ``jackson-databind`` that
+``airflow-sdk`` uses. A module built for another Jackson version is skipped
+with a warning in the task log, and Scala values then fall back to the
+behaviour without it. See the end of the next section for aligning it in sbt.
+
+A value read back with ``getXCom``, or declared as ``Any``, is a ``java.util``
+map or list even with the module, so convert it with ``.asScala``. A field or
+parameter declared with a Scala collection type receives that type.
 
 Building a thin bundle with sbt
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1296,9 +1314,10 @@ attribute is already on the ``airflow-sdk`` JAR.
 
 If the project also depends on Apache Spark, or on any other library that pins
 ``jackson-module-scala``, align that module to the ``jackson-databind`` version
-``airflow-sdk`` uses. Gradle often does this through Jackson's published
-platform metadata; sbt and Maven do not. ``airflow-sdk`` 1.0.0 pulls in
-``jackson-databind`` 2.22.2:
+``airflow-sdk`` uses; otherwise the module is skipped and Scala values are not
+encoded as described in the XCom section above. Gradle often does this through
+Jackson's published platform metadata; sbt and Maven do not. ``airflow-sdk``
+1.0.0 pulls in ``jackson-databind`` 2.22.2:
 
 .. code-block:: scala
 
