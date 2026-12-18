@@ -30,7 +30,7 @@ from airflow.models.base import Base, StringID
 from airflow.models.dag import DagModel
 from airflow.utils.retries import retry_db_transaction
 from airflow.utils.session import NEW_SESSION, provide_session
-from airflow.utils.sqlalchemy import UtcDateTime, get_dialect_name
+from airflow.utils.sqlalchemy import UtcDateTime
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -100,15 +100,8 @@ class DagWarning(Base):
 
         :return: None
         """
-        if get_dialect_name(session) == "sqlite":
-            dag_ids_stmt = select(DagModel.dag_id).where(DagModel.is_stale == true())
-            query = delete(cls).where(
-                cls.dag_id.in_(dag_ids_stmt.scalar_subquery()), cls.bundle_name.is_(None)
-            )
-        else:
-            query = delete(cls).where(
-                cls.dag_id == DagModel.dag_id, DagModel.is_stale == true(), cls.bundle_name.is_(None)
-            )
+        dag_ids_stmt = select(DagModel.dag_id).where(DagModel.is_stale == true())
+        query = delete(cls).where(cls.dag_id.in_(dag_ids_stmt.scalar_subquery()), cls.bundle_name.is_(None))
 
         session.execute(query.execution_options(synchronize_session=False))
         session.commit()
