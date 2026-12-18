@@ -17,12 +17,21 @@
 # under the License.
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+import requests
+
+from airflow.jobs.job import Job
+from airflow.models.taskinstance import TaskInstance
+from airflow.models.trigger import Trigger
+from airflow.utils.log import trigger_log_reader
 from airflow.utils.log.file_task_handler import FileTaskHandler, fetch_logs_from_service
 from airflow.utils.state import TaskInstanceState
 
+from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.file_task_handler import convert_list_to_stream, extract_events
 
 
@@ -124,6 +133,57 @@ class TestFileTaskHandlerLogServer:
         assert "trigger" in sources[0]
         assert streams == []
         mock_fetch.assert_not_called()
+
+
+@pytest.fixture
+def late_unanswered():
+    trigger_log_reader._late_unanswered.clear()
+    yield
+    trigger_log_reader._late_unanswered.clear()
+
+
+@pytest.mark.usefixtures("late_unanswered")
+@conf_vars({("triggerer", "triggerer_health_check_threshold"): "30"})
+@patch("airflow.utils.session.create_session", autospec=True)
+@patch("airflow.utils.log.file_task_handler.fetch_logs_from_service", autospec=True)
+@patch.object(trigger_log_reader, "_get_served_jobs", autospec=True)
+def test_a_deferred_tasks_earlier_triggerer_jobs_are_read_where_they_are_served(served_jobs, fetch, _):
+    # Job 4 runs the trigger now; job 3 ran it on trig-a before a restart in place; trig-b, where jobs 1 and 2 ran
+    # it, is late and does not answer: it is asked once, and named once per read.
+    served_jobs.return_value = {
+        4: ("trig-a", False),
+        3: ("trig-a", False),
+        2: ("trig-b", True),
+        1: ("trig-b", True),
+    }
+    ti = MagicMock(spec=TaskInstance, triggerer_job=MagicMock(spec=Job, id=4))
+
+    def log_server(url, rel_path, timeout=None):
+        if "trig-b" in url:
+            raise requests.exceptions.ReadTimeout("Read timed out")
+        return MagicMock(
+            spec=requests.Response,
+            status_code=200,
+            headers={"Content-Length": "5"},
+            raw=io.BytesIO(b"line\n"),
+        )
+
+    fetch.side_effect = log_server
+    handler = FileTaskHandler(base_log_folder="/tmp/test_logs")
+    first, again = [], []
+    trigger = MagicMock(spec=Trigger)
+    handler._read_from_earlier_triggerers(ti, trigger, "dag/run/task/1.log", first, [])
+    handler._read_from_earlier_triggerers(ti, trigger, "dag/run/task/1.log", again, [])
+
+    on_trig_a = "http://trig-a:8794/log/dag/run/task/1.log.trigger.3.log"
+    assert first == [on_trig_a, "Could not read served logs: Read timed out"]
+    assert again[0] == on_trig_a
+    assert again[1].endswith("its log server could not be read in the last 30 s")
+    assert len(again) == 2
+    asked = [c.args[0] for c in fetch.call_args_list]
+    assert asked.count("http://trig-b:8794/log/dag/run/task/1.log.trigger.2.log") == 1
+    assert sum("trig-b" in url for url in asked) == 1
+    assert fetch.call_args_list[1].kwargs["timeout"] == trigger_log_reader.LATE_OWNER_TIMEOUT
 
 
 class TestFileTaskHandlerReadFromLocal:

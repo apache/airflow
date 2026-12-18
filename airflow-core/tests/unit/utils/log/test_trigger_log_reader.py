@@ -37,9 +37,14 @@ from airflow.models.taskinstance import TaskInstance
 from airflow.models.trigger import Trigger, TriggerKind
 from airflow.utils.log import trigger_log_reader
 from airflow.utils.log.file_task_handler import FileTaskHandler
-from airflow.utils.log.trigger_log import get_trigger_log_dir, get_trigger_log_rotated_mark_path
+from airflow.utils.log.trigger_log import (
+    get_trigger_log_dir,
+    get_trigger_log_rotated_mark_path,
+    get_trigger_log_rotated_path,
+)
 from airflow.utils.log.trigger_log_reader import (
     _get_last_dead_jobs_on_live_hosts,
+    _get_served_jobs,
     _get_triggerer_job_ends,
     _get_triggerer_job_ids,
     read_trigger_logs,
@@ -158,6 +163,19 @@ def dead_jobs_on_live_hosts():
 def log_servers_gone():
     with mock.patch.dict(trigger_log_reader._log_servers_gone, clear=True):
         yield
+
+
+@pytest.fixture(autouse=True)
+def served_jobs():
+    with mock.patch.object(trigger_log_reader, "_get_served_jobs", autospec=True, return_value={}) as jobs:
+        yield jobs
+
+
+@pytest.fixture(autouse=True)
+def late_unanswered():
+    trigger_log_reader._late_unanswered.clear()
+    yield trigger_log_reader._late_unanswered
+    trigger_log_reader._late_unanswered.clear()
 
 
 @pytest.fixture
@@ -431,9 +449,8 @@ def test_only_a_few_reads_wait_at_once_for_a_late_triggerer_that_does_not_answer
     assert _events(other_late) == ["trig-b answers"]
     assert all(_events(messages)[-1].endswith("Read timed out") for messages in timed_out)
     fetch.side_effect = lambda *args, **kwargs: _response(404, "")
-    assert _events(_read(trigger=frozen)) == ["No logs found."]
-    # The live, held and rotated files, and the next two part names.
-    assert asked_trig_a() == waiting + 5
+    assert _events(_read(trigger=frozen))[-1].endswith("its log server could not be read in the last 30 s")
+    assert asked_trig_a() == waiting
 
 
 @pytest.mark.usefixtures("base_log_folder")
@@ -518,6 +535,31 @@ def test_a_task_trigger_log_is_named_as_the_task_log_handler_names_it(
     no_remote.assert_called_once_with(f"{TRY_LOG}.trg.", tail_lines=10)
 
 
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_task_triggers_files_of_other_jobs_are_read_from_the_hosts_that_serve_them(
+    fetch, task_trigger, served_jobs
+):
+    # Job 3 ran the trigger on trig-a before a restart in place as job 4, the owner now; job 2 on trig-b, now late.
+    served_jobs.return_value = {4: ("trig-a", False), 3: ("trig-a", False), 2: ("trig-b", True)}
+    files = {
+        _url(f"{TRY_LOG}.trigger.4.log"): _task_line(5, "after the restart"),
+        _url(f"{TRY_LOG}.trigger.3.log"): _task_line(3, "before the restart"),
+        f"http://trig-b:8794/log/{TRY_LOG}.trigger.2.log": _task_line(1, "on the late one"),
+    }
+    fetch.side_effect = lambda url, relative_path, **_: (
+        _live(files[url]) if url in files else _response(404, "")
+    )
+
+    messages = _read(trigger=task_trigger((4, "trig-a")))
+
+    assert _events(messages) == ["on the late one", "before the restart", "after the restart"]
+    timeouts = {c.args[0]: c.kwargs["timeout"] for c in fetch.call_args_list}
+    assert (
+        timeouts[f"http://trig-b:8794/log/{TRY_LOG}.trigger.2.log"] == trigger_log_reader.LATE_OWNER_TIMEOUT
+    )
+    assert timeouts[_url(f"{TRY_LOG}.trigger.3.log")] is None
+
+
 def test_a_callback_trigger_reads_the_callback_log(fetch, base_log_folder, no_remote):
     data = {"dag_id": "d", "kwargs": {"context": {"dag_run": {"dag_run_id": "r"}}}}
     callback = mock.Mock(spec=Callback, id="0199", data=data)
@@ -528,6 +570,221 @@ def test_a_callback_trigger_reads_the_callback_log(fetch, base_log_folder, no_re
     assert _events(messages) == ["callback ran"]
     fetch.assert_not_called()
     no_remote.assert_called_once_with("triggerer_callbacks/d/r/0199/callback.log", tail_lines=10)
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_callbacks_file_on_a_host_that_ran_it_before_is_read_and_the_cursor_stays_on_the_owners(
+    fetch, served_jobs
+):
+    # Job 3 on trig-a ran the callback before job 4 on trig-b took it; both files have the same name.
+    data = {"dag_id": "d", "kwargs": {"context": {"dag_run": {"dag_run_id": "r"}}}}
+    callback = mock.Mock(spec=Callback, id="0199", data=data)
+    served_jobs.return_value = {4: ("trig-b", False), 3: ("trig-a", False)}
+    path = "triggerer_callbacks/d/r/0199/callback.log"
+    files = {
+        _url(path): _line(1, "before the handoff, a longer line"),
+        f"http://trig-b:8794/log/{path}": _line(5, "after"),
+    }
+    fetch.side_effect = lambda url, relative_path, **_: _live(files[url])
+
+    messages, cursor = _read(
+        trigger=_trigger(6, (4, "trig-b"), TriggerKind.CALLBACK, callback=callback),
+        read=read_trigger_logs_with_cursor,
+    )
+
+    assert _events(messages) == ["before the handoff, a longer line", "after"]
+    assert cursor["job_id"] == 4
+    assert cursor["offset"] == len(_line(5, "after")) + 1
+
+
+def _serve(files):
+    """Answer a Range request for any of ``files`` (url: bytes) as its log server does; 404 for any other."""
+
+    def answer(url, path, headers, **_):
+        if url not in files:
+            return _response(404, "")
+        return _log_server(files[url])(url, path, headers)
+
+    return answer
+
+
+_RESUMED = _task_line(6, "after the stall")
+
+
+@pytest.mark.parametrize(
+    ("late_after", "served_after", "stored", "shown", "watched"),
+    [
+        pytest.param(b"", None, None, [], True, id="as-it-was"),
+        pytest.param(f"{_RESUMED}\n".encode(), None, None, [_RESUMED], True, id="more-lines"),
+        pytest.param(
+            b'{"timestamp": "2026-10-21T12:00:06Z", "event": "cut sh', None, None, [], True, id="cut-short"
+        ),
+        pytest.param(None, None, [_RESUMED], [_RESUMED], False, id="uploaded-and-removed"),
+        pytest.param(
+            None, None, None, [trigger_log_reader._MOVED_LINES_NOT_FOUND], False, id="removed-and-not-stored"
+        ),
+        pytest.param(b"", {}, None, [], False, id="no-longer-served"),
+        pytest.param(
+            b"", {2: ("trig-a", True), 5: ("trig-c", False)}, None, [], True, id="another-host-starts"
+        ),
+        pytest.param(f"{_RESUMED}\n".encode(), {2: ("trig-a", False)}, None, [_RESUMED], True, id="back"),
+        pytest.param(ConnectionError, None, None, [], True, id="not-answering"),
+    ],
+)
+@pytest.mark.usefixtures("base_log_folder")
+def test_an_open_tab_reads_on_in_another_hosts_file_of_the_trigger_from_where_it_last_read_it(
+    fetch, no_remote, task_trigger, served_jobs, late_after, served_after, stored, shown, watched
+):
+    # Job 2 on trig-a is late and lost the trigger to job 4 on trig-b; the tab was opened during the stall.
+    served_jobs.return_value = {4: ("trig-b", False), 2: ("trig-a", True)}
+    owner_path, late_path = f"{TRY_LOG}.trigger.4.log", f"{TRY_LOG}.trigger.2.log"
+    owner_line, late_line = _task_line(5, "taken over"), _task_line(1, "before the stall")
+    fetch.side_effect = lambda url, path, **_: _live(owner_line if path == owner_path else late_line)
+    trigger = task_trigger((4, "trig-b"))
+    session = mock.Mock(spec=Session)
+    _, cursor = read_trigger_logs_with_cursor(trigger, tail_lines=10, session=session)
+    assert cursor["others"] == [
+        {
+            "host": "trig-a",
+            "path": late_path,
+            "offset": len(late_line) + 1,
+            "mark": trigger_log_reader._mark(f"{late_line}\n".encode()),
+        }
+    ]
+
+    if served_after is not None:
+        served_jobs.return_value = {4: ("trig-b", False), **served_after}
+    owner_after = f"{owner_line}\n{_task_line(7, 'owner on')}\n".encode()
+    files = {f"http://trig-b:8794/log/{owner_path}": owner_after}
+    if isinstance(late_after, bytes):
+        files[_url(late_path)] = f"{late_line}\n".encode() + late_after
+    no_remote.side_effect = lambda path, tail_lines: (
+        ([f"s3://b/{path}"], [(line for line in [late_line, *stored])])
+        if stored and path == late_path
+        else ([], [])
+    )
+    serve = _serve(files)
+
+    def log_server(url, path, headers, **kwargs):
+        if late_after is ConnectionError and url == _url(late_path):
+            raise requests.exceptions.ConnectionError("refused")
+        return serve(url, path, headers, **kwargs)
+
+    fetch.side_effect = log_server
+    lines, after, more = read_trigger_logs_since(trigger, cursor, session=session)
+
+    # Merged in time order with the owner's new line; a notice has no time, so it comes first.
+    notices = [line for line in shown if not line.startswith("{")]
+    assert [m.event for m in lines] == [
+        *notices,
+        *(json.loads(line)["event"] for line in sorted({*shown} - {*notices} | {_task_line(7, "owner on")})),
+    ]
+    assert ("others" in after, more) == (watched, False)
+    assert not any("trig-c" in c.args[0] for c in fetch.call_args_list)
+    # Each file is read on from where this read ended in it.
+    assert read_trigger_logs_since(trigger, after, session=session) == ([], after, False)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [_response(500, "error"), requests.exceptions.ConnectionError("refused")],
+    ids=["500", "refused"],
+)
+@pytest.mark.parametrize(
+    ("late_after", "shown", "watched"),
+    [
+        pytest.param([_task_line(1, "before the stall")], ["before the stall"], True, id="answers-again"),
+        pytest.param([], [], True, id="answers-again-with-an-empty-file"),
+        pytest.param(None, [], False, id="answers-again-without-the-file"),
+    ],
+)
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_an_open_tab_reads_another_hosts_file_from_its_start_once_its_log_server_answers_again(
+    fetch, task_trigger, served_jobs, failure, late_after, shown, watched
+):
+    # Job 2 on trig-a lost the trigger to job 4 on trig-b; trig-a's log server failed during the tab's first read.
+    served_jobs.return_value = {4: ("trig-b", False), 2: ("trig-a", False)}
+    owner_path, late_path = f"{TRY_LOG}.trigger.4.log", f"{TRY_LOG}.trigger.2.log"
+    owner_line = _task_line(5, "taken over")
+
+    def first_read(url, path, **_):
+        if path == owner_path:
+            return _live(owner_line)
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    fetch.side_effect = first_read
+    trigger = task_trigger((4, "trig-b"))
+    session = mock.Mock(spec=Session)
+    _, cursor = read_trigger_logs_with_cursor(trigger, tail_lines=10, session=session)
+    files = {f"http://trig-b:8794/log/{owner_path}": f"{owner_line}\n{_task_line(7, 'owner on')}\n".encode()}
+    if late_after is not None:
+        files[_url(late_path)] = _bytes(late_after)
+    fetch.side_effect = _serve(files)
+
+    lines, after, more = read_trigger_logs_since(trigger, cursor, session=session)
+
+    assert cursor["others"] == [{"host": "trig-a", "path": late_path, "offset": None, "mark": [0, ""]}]
+    assert [m.event for m in lines] == [*shown, "owner on"]
+    assert after.get("others") == ([_watched("trig-a", late_path, late_after)] if watched else None)
+    assert not more
+    assert read_trigger_logs_since(trigger, after, session=session) == ([], after, False)
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_an_open_tab_does_not_ask_another_host_for_a_file_it_did_not_have(fetch, task_trigger, served_jobs):
+    # Job 5 on trig-b runs beside job 4 on trig-a, which runs the trigger; trig-b never ran it.
+    served_jobs.return_value = {4: ("trig-a", False), 5: ("trig-b", False)}
+    owner_path, owner_line = f"{TRY_LOG}.trigger.4.log", _task_line(5, "owner")
+    fetch.side_effect = lambda url, path, **_: _live(owner_line) if path == owner_path else _response(404, "")
+    trigger = task_trigger((4, "trig-a"))
+    session = mock.Mock(spec=Session)
+    _, cursor = read_trigger_logs_with_cursor(trigger, tail_lines=10, session=session)
+    fetch.reset_mock()
+    fetch.side_effect = _serve({_url(owner_path): f"{owner_line}\n".encode()})
+
+    since = read_trigger_logs_since(trigger, cursor, session=session)
+
+    assert "others" not in cursor
+    assert since == ([], cursor, False)
+    assert [c.args[0] for c in fetch.call_args_list] == [_url(owner_path)]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+def test_a_task_triggers_lines_not_yet_in_a_streaming_store_are_read_from_the_hosts_that_serve_them(
+    _, fetch, no_remote, task_trigger, served_jobs
+):
+    # Job 2 on trig-a is late and has not sent its lines; job 4 on trig-b took the trigger.
+    served_jobs.return_value = {4: ("trig-b", False), 2: ("trig-a", True)}
+    no_remote.return_value = ([f"cw://{TRY_LOG}.trigger.4.log"], [iter([_task_line(3, "taken over")])])
+    late = f"http://trig-a:8794/log/{TRY_LOG}.trigger.2.log"
+    fetch.side_effect = lambda url, path, **_: (
+        _live(_task_line(1, "before the stall")) if url == late else _response(404, "")
+    )
+
+    assert _events(_read(trigger=task_trigger((4, "trig-b")))) == ["before the stall", "taken over"]
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_host_whose_log_server_fails_is_asked_and_named_once_per_read(fetch, task_trigger, served_jobs):
+    # Jobs 2 and 3 ran the trigger on trig-b before a restart in place; its log server fails.
+    served_jobs.return_value = {4: ("trig-a", False), 3: ("trig-b", False), 2: ("trig-b", False)}
+
+    def log_server(url, path, **_):
+        if "//trig-b:" in url:
+            raise requests.exceptions.ConnectionError("refused")
+        return _live(_task_line(5, "owner"))
+
+    fetch.side_effect = log_server
+    events = _events(_read(trigger=task_trigger((4, "trig-a"))))
+
+    assert events[0] == "owner"
+    assert [e for e in events if e.startswith("Could not read http://trig-b")] == [
+        f"Could not read http://trig-b:8794/log/{TRY_LOG}.trigger.3.log: refused"
+    ]
+    assert sum("//trig-b:" in c.args[0] for c in fetch.call_args_list) == 1
 
 
 @pytest.mark.usefixtures("base_log_folder")
@@ -654,6 +911,57 @@ def test_a_job_that_ended_before_the_oldest_line_kept_is_not_read(fetch, no_remo
     no_remote.assert_called_once_with(f"{_dir()}/", tail_lines=2)
     assert read == []
     assert messages[0].sources[-1] == "Older logs, of triggerer jobs 2 to 5, were not read."
+
+
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_watchers_files_on_a_live_triggerer_that_lost_it_are_read_there(fetch, triggerer_jobs, served_jobs):
+    # Job 3 on trig-a was late, job 5 on trig-b took the watcher; job 3 heartbeats again.
+    triggerer_jobs.return_value = [5, 3]
+    served_jobs.return_value = {5: ("trig-b", False), 3: ("trig-a", False)}
+    served = {
+        _url(f"{_dir(3)}/trigger.log"): _line(1, "before the takeover"),
+        f"http://trig-b:8794/log/{_dir(5)}/trigger.log": _line(5, "after the takeover"),
+    }
+    fetch.side_effect = lambda url, relative_path, **_: (
+        _live(served[url]) if url in served else _response(404, "")
+    )
+
+    assert _events(_read((5, "trig-b"))) == ["before the takeover", "after the takeover"]
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+@conf_vars({("triggerer", "triggerer_health_check_threshold"): "30"})
+def test_a_late_triggerer_that_does_not_answer_is_asked_once_per_threshold(
+    fetch, triggerer_jobs, served_jobs, late_unanswered
+):
+    # Job 4 on trig-b is late and does not answer; it ran neither watcher, both owned by job 3 on trig-a.
+    triggerer_jobs.return_value = [4, 3]
+    served_jobs.return_value = {3: ("trig-a", False), 4: ("trig-b", True)}
+
+    def log_server(url, *args, **kwargs):
+        if "trig-b" in url:
+            raise requests.exceptions.ReadTimeout("Read timed out")
+        return _live(_line(1, "trig-a answers", trigger_id=8 if "trigger_id=8/" in url else 7))
+
+    fetch.side_effect = log_server
+    first, second = _read((3, "trig-a")), _read(trigger=_trigger(8, (3, "trig-a")))
+    late_unanswered["trig-b"] -= 30
+    again = _read((3, "trig-a"))
+
+    def asked_trig_b():
+        return sum("trig-b" in call.args[0] for call in fetch.call_args_list)
+
+    assert _events(first) == [
+        "trig-a answers",
+        f"Could not read http://trig-b:8794/log/{_dir(4)}/trigger.log: Read timed out",
+    ]
+    assert _events(second) == [
+        "trig-a answers",
+        f"Could not read http://trig-b:8794/log/{_dir(4, 8)}/trigger.log: its triggerer is late to heartbeat and "
+        "its log server could not be read in the last 30 s",
+    ]
+    assert _events(again)[-1].endswith("Read timed out")
+    assert asked_trig_b() == 2
 
 
 @pytest.mark.usefixtures("base_log_folder")
@@ -939,6 +1247,45 @@ def test_a_triggerer_job_ended_at_its_end_else_its_last_heartbeat_and_the_health
         stopped.id: now + datetime.timedelta(seconds=1),
         killed.id: now + datetime.timedelta(seconds=30),
     }
+    session.rollback()
+
+
+@pytest.mark.db_test
+@conf_vars({("triggerer", "triggerer_health_check_threshold"): "30"})
+def test_every_job_on_a_host_a_triggerer_runs_on_is_served_with_whether_that_host_is_late(session):
+    now = timezone.utcnow()
+
+    def add_job(hostname, seconds_ago, state=JobState.RUNNING, ended=False):
+        job = Job(job_type="TriggererJob", hostname=hostname, state=state)
+        job.latest_heartbeat = now - datetime.timedelta(seconds=seconds_ago)
+        job.end_date = now if ended else None
+        session.add(job)
+        session.flush()
+        return job
+
+    restarted = add_job("trig-a", 0)
+    killed = add_job("trig-a", 60)
+    stopped_before = add_job("trig-a", 120, state=JobState.SUCCESS, ended=True)
+    alive_elsewhere = add_job("trig-b", 0)
+    stalled = add_job("trig-c", 60)
+    # Not served: a host whose only triggerer is long gone, one whose triggerer stopped, a job before the trigger.
+    gone = [
+        add_job("trig-d", 600).id,
+        add_job("trig-e", 60, state=JobState.SUCCESS, ended=True).id,
+        add_job("trig-a", 1000, state=JobState.SUCCESS, ended=True).id,
+    ]
+
+    trigger = mock.Mock(spec=Trigger, created_date=now - datetime.timedelta(seconds=900))
+    found = _get_served_jobs(trigger, session=session)
+
+    assert not found.keys() & set(gone)
+    assert {
+        restarted.id: ("trig-a", False),
+        killed.id: ("trig-a", False),
+        stopped_before.id: ("trig-a", False),
+        alive_elsewhere.id: ("trig-b", False),
+        stalled.id: ("trig-c", True),
+    }.items() <= found.items()
     session.rollback()
 
 
@@ -1582,6 +1929,17 @@ def _cursor(offset, job_id=3, trigger_id=7, before=""):
     return {"trigger_id": trigger_id, "job_id": job_id, "path": path, "offset": offset, "mark": mark}
 
 
+def _watched(host, path, lines):
+    """A file a cursor reads on in, on ``host``, where its ``lines`` end."""
+    data = _bytes(lines)
+    return {"host": host, "path": path, "offset": len(data), "mark": trigger_log_reader._mark(data)}
+
+
+def _watched_at(cursor, host="trig-a"):
+    """The live file a cursor was in, read on in on ``host`` from where it was."""
+    return {"host": host, "path": cursor["path"], "offset": cursor["offset"], "mark": cursor["mark"]}
+
+
 @pytest.mark.parametrize(
     ("live", "offset", "before"),
     [
@@ -1775,7 +2133,7 @@ def test_a_line_still_being_written_is_shown_once_whole_on_the_next_read(fetch):
     fetch.side_effect = None
     size = len(one) + len(two) + 2
     fetch.return_value = _response(206, f"{one}\n{two}\n", f"bytes 0-{size - 1}/{size}")
-    since, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+    since, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor, session=mock.Mock(spec=Session))
 
     assert (_events(lines), _events(since)) == (["one"], ["two"])
 
@@ -2146,7 +2504,7 @@ def test_a_cursor_after_a_full_read_during_a_rotation_reads_on_after_the_rotated
     fetch.side_effect = _log_server_files({_LIVE: _NEW, _part(1): _OLD})
     no_remote.side_effect = _remote({_part(1): _OLD})
 
-    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor, session=mock.Mock(spec=Session))
 
     assert _events(messages) == ["o0", "o1", "o2", "o3"]
     # It reads on in the file the live file was rotated to.
@@ -2172,7 +2530,7 @@ def test_a_cursor_after_a_full_read_during_a_rotation_reads_once_the_lines_of_a_
     fetch.side_effect = _log_server_files({_LIVE: _NEW, _part(1): _OLD})
     no_remote.side_effect = _remote({_part(1): _OLD})
 
-    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor, session=mock.Mock(spec=Session))
 
     assert _events(messages) + [m.event for m in lines] == ["o0", "o1", "o2", "o3", "n0", "n1"]
 
@@ -2208,7 +2566,9 @@ def test_a_cursor_after_a_full_read_during_two_rotations_reads_on_after_the_rota
             if streaming
             else _remote({_part(1): _OLD})
         )
-        lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+        lines, _, _ = read_trigger_logs_since(
+            _trigger(7, (3, "trig-a")), cursor, session=mock.Mock(spec=Session)
+        )
 
     assert _events(messages) == ["o0", "o1", "o2", "o3"]
     assert [m.event for m in lines] == ["m0", "m1", "n0", "n1"]
@@ -2258,7 +2618,7 @@ def test_a_full_read_during_two_rotations_shows_no_line_of_the_file_after_the_on
     fetch.side_effect = _log_server_files({_LIVE: _NEW, **on_owner})
     no_remote.side_effect = _remote(listing)
 
-    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor, session=mock.Mock(spec=Session))
 
     assert _events(messages) == ["o0", "o1"]
     assert [m.event for m in lines] == ["o2", "o3", "m0", "m1", "n0", "n1"]
@@ -2331,7 +2691,9 @@ def test_a_cursor_after_a_full_read_that_found_no_watcher_file_reads_on_after_a_
         fetch.side_effect = _log_server_files({_LIVE: _NEW, _ROTATED: _MIDDLE})
         if streaming:
             no_remote.side_effect = _stream_store(list(_streamed([*_OLD, *_MIDDLE, *_NEW])))
-        lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+        lines, _, _ = read_trigger_logs_since(
+            _trigger(7, (3, "trig-a")), cursor, session=mock.Mock(spec=Session)
+        )
 
     assert _events(messages) == (["o0", "o1", "o2", "o3"] if streaming else ["No logs found."])
     assert [m.event for m in lines] == ["m0", "m1", "n0", "n1"]
@@ -2367,7 +2729,7 @@ def test_a_cursor_after_a_full_read_of_a_live_file_with_no_line_yet_reads_on_aft
     fetch.side_effect = _log_server_files({_LIVE: _NEW})
     no_remote.side_effect = _remote({_part(1): _OLD, _part(2): _MIDDLE})
 
-    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+    lines, _, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor, session=mock.Mock(spec=Session))
 
     assert _events(messages) + [m.event for m in lines] == ["o0", "o1", "o2", "o3", "m0", "m1", "n0", "n1"]
 
@@ -3276,14 +3638,28 @@ _NEW_LIVE = _lines("q0", "q1", second=40)
 
 
 @pytest.mark.parametrize(
-    ("servers", "down", "stored", "moved_to", "shown"),
+    ("servers", "down", "stored", "moved_to", "shown", "watched"),
     [
         pytest.param(
-            {}, ["trig-a"], {_job_file(3): _OLD}, (4, "trig-a"), ["o2", "o3"], id="restarted-on-its-host"
+            {},
+            ["trig-a"],
+            {_job_file(3): _OLD},
+            (4, "trig-a"),
+            ["o2", "o3"],
+            _OLD,
+            id="restarted-on-its-host",
         ),
-        pytest.param({}, ["trig-a"], {_job_file(3): _OLD}, (4, "trig-b"), ["o2", "o3"], id="taken-over"),
         pytest.param(
-            {"trig-a": {_job_file(3): _OLD}}, [], {}, (4, "trig-a"), ["o2", "o3"], id="killed-and-restarted"
+            {}, ["trig-a"], {_job_file(3): _OLD}, (4, "trig-b"), ["o2", "o3"], _OLD, id="taken-over"
+        ),
+        pytest.param(
+            {"trig-a": {_job_file(3): _OLD}},
+            [],
+            {},
+            (4, "trig-a"),
+            ["o2", "o3"],
+            _OLD,
+            id="killed-and-restarted",
         ),
         pytest.param(
             {"trig-a": {_job_file(3): []}},
@@ -3291,6 +3667,7 @@ _NEW_LIVE = _lines("q0", "q1", second=40)
             {_job_file(3): _OLD},
             (4, "trig-a"),
             ["o2", "o3"],
+            _OLD,
             id="its-live-file-emptied-once-stored",
         ),
         pytest.param(
@@ -3299,13 +3676,41 @@ _NEW_LIVE = _lines("q0", "q1", second=40)
             {_job_file(3, 1): _OLD, _job_file(3): _MIDDLE},
             (4, "trig-b"),
             ["o2", "o3", "m0", "m1"],
+            _MIDDLE,
             id="rotated-before-it-stopped",
+        ),
+        pytest.param(
+            {},
+            ["trig-a"],
+            {_job_file(3, 1): _OLD},
+            (4, "trig-b"),
+            ["o2", "o3", trigger_log_reader._ROTATED_LINES_NOT_FOUND],
+            (_OLD, 1),
+            id="killed-just-after-a-rotation",
+        ),
+        pytest.param(
+            {},
+            ["trig-a"],
+            {_job_file(3, 1): _OLD, _job_file(3): []},
+            (4, "trig-b"),
+            ["o2", "o3"],
+            (_OLD, 1),
+            id="stopped-just-after-a-rotation",
+        ),
+        pytest.param(
+            {"trig-a": {_job_file(3): []}},
+            [],
+            {_job_file(3, 1): _OLD},
+            (4, "trig-a"),
+            ["o2", "o3"],
+            (_OLD, 1),
+            id="restarted-just-after-a-rotation",
         ),
     ],
 )
 @mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
 def test_a_watcher_cursor_read_after_it_moved_reads_on_where_it_was_then_from_the_start_where_it_is(
-    _, fetch, no_remote, servers, down, stored, moved_to, shown
+    _, fetch, no_remote, servers, down, stored, moved_to, shown, watched
 ):
     # The tab last read up to and with o1 on job 3; the watcher is now on job 4.
     new_host = moved_to[1]
@@ -3318,10 +3723,229 @@ def test_a_watcher_cursor_read_after_it_moved_reads_on_where_it_was_then_from_th
     lines, cursor, more = read_trigger_logs_since(trigger, _AFTER_O1, session=session)
     newer, cursor_after, more_after = read_trigger_logs_since(trigger, cursor, session=session)
 
-    assert ([m.event for m in lines], cursor, more) == (shown, _start_cursor(4), False)
+    # The file it left stays watched, from where this read ended in it, while its host serves it; past the file
+    # before a live file with no line yet.
+    read_up_to, part = watched if isinstance(watched, tuple) else (watched, None)
+    left = {**_watched("trig-a", _job_file(3), read_up_to), **({} if part is None else {"part": part})}
+    assert ([m.event for m in lines], cursor, more) == (shown, {**_start_cursor(4), "others": [left]}, False)
     assert [m.event for m in newer] == ["p0", "p1", "q0", "q1"]
     assert cursor_after == _cursor(len(_bytes(_NEW_LIVE)), job_id=4, before=f"{_NEW_LIVE[-1]}\n")
     assert not more_after
+
+
+@pytest.mark.parametrize("frozen", [False, True], ids=["stalled", "frozen-with-its-log-server"])
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_tab_shows_what_the_triggerer_it_moved_off_logs_once_it_resumes(
+    _, fetch, no_remote, served_jobs, frozen
+):
+    # Job 3 on trig-a stalled and lost the watcher to job 4 on trig-b; the tab last read up to and with o1.
+    servers = {"trig-a": {_job_file(3): _OLD}, "trig-b": {_job_file(4): _NEW_LIVE}}
+    fetch.side_effect = _log_servers(servers, down=["trig-a"] if frozen else [])
+    trigger = _trigger(7, (4, "trig-b"))
+    session = _session({3: "trig-a"})
+
+    lines, cursor, _ = read_trigger_logs_since(trigger, _AFTER_O1, session=session)
+    # It resumes, and logs a last line before it drops the watcher.
+    servers["trig-a"][_job_file(3)] = [*_OLD, _line(50, "r0")]
+    fetch.side_effect = _log_servers(servers)
+    served_jobs.return_value = {3: ("trig-a", False), 4: ("trig-b", False)}
+    newer, cursor, _ = read_trigger_logs_since(trigger, cursor, session=session)
+    again, _, _ = read_trigger_logs_since(trigger, cursor, session=session)
+
+    assert [m.event for m in lines] == (
+        [trigger_log_reader._ROTATED_LINES_NOT_FOUND] if frozen else ["o2", "o3"]
+    )
+    assert [m.event for m in newer] == [*(["o2", "o3"] if frozen else []), "q0", "q1", "r0"]
+    assert again == []
+
+
+_RESUMED_LINES = [*_OLD, _line(50, "r0")]
+
+
+@pytest.mark.parametrize(
+    ("servers", "stored", "shown", "watched"),
+    [
+        pytest.param(
+            {get_trigger_log_rotated_path(_job_file(3)): _RESUMED_LINES},
+            {},
+            ["q1", "r0"],
+            [],
+            id="moved-aside",
+        ),
+        pytest.param({}, {_job_file(3, 1): _RESUMED_LINES}, ["q1", "r0"], [], id="moved-into-a-stored-part"),
+        pytest.param(
+            {},
+            {
+                _job_file(3, 1): _RESUMED_LINES,
+                _job_file(3, 2): [_line(51, "r1")],
+                _job_file(3, 3): [_line(52, "r2")],
+            },
+            ["q1", "r0", "r1", "r2"],
+            [],
+            id="rotated-on-into-stored-parts",
+        ),
+        pytest.param(
+            {get_trigger_log_rotated_path(_job_file(3)): _RESUMED_LINES, _job_file(3): [_line(51, "r1")]},
+            {},
+            ["q1", "r0", "r1"],
+            [_watched("trig-a", _job_file(3), [_line(51, "r1")])],
+            id="rotated",
+        ),
+        pytest.param({}, {}, [trigger_log_reader._MOVED_LINES_NOT_FOUND, "q1"], [], id="not-found"),
+    ],
+)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_an_open_tab_reads_on_where_another_jobs_file_went_and_keeps_its_place_in_the_others(
+    _, fetch, no_remote, served_jobs, servers, stored, shown, watched
+):
+    # The tab read job 3's file on trig-a, which lost the watcher to job 4 on trig-b, up to o3; trig-a resumed, logged
+    # r0, and moved the file from where it was read.
+    fetch.side_effect = _log_servers({"trig-a": servers, "trig-b": {_job_file(4): _NEW_LIVE}})
+    no_remote.side_effect = _remote(stored)
+    served_jobs.return_value = {3: ("trig-a", False), 4: ("trig-b", False)}
+    trigger = _trigger(7, (4, "trig-b"))
+    own = _cursor(len(_bytes(_NEW_LIVE[:1])), job_id=4, before=f"{_NEW_LIVE[0]}\n")
+    cursor = {**own, "others": [_watched("trig-a", _job_file(3), _OLD)]}
+
+    lines, after, more = read_trigger_logs_since(trigger, cursor, session=_session({3: "trig-a"}))
+
+    assert [m.event for m in lines] == shown
+    own_after = _cursor(len(_bytes(_NEW_LIVE)), job_id=4, before=f"{_NEW_LIVE[-1]}\n")
+    assert (after, more) == ({**own_after, "others": watched} if watched else own_after, False)
+
+
+@pytest.mark.parametrize(
+    ("live", "watched"),
+    [
+        pytest.param([], [{**_watched("trig-a", _job_file(3), _NEW), "part": "rotated"}], id="rotated-twice"),
+        pytest.param(None, [], id="moved-aside-after-rotating-twice"),
+    ],
+)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+def test_an_open_tab_reads_another_jobs_lines_rotated_off_its_host_from_a_streaming_store(
+    _, fetch, no_remote, served_jobs, live, watched
+):
+    # The tab read job 3's file on trig-a up to o1; trig-a rotated it twice since, and kept the newest rotated file.
+    on_trig_a = {
+        get_trigger_log_rotated_path(_job_file(3)): _NEW,
+        **({} if live is None else {_job_file(3): live}),
+    }
+    fetch.side_effect = _log_servers({"trig-a": on_trig_a, "trig-b": {_job_file(4): _NEW_LIVE}})
+    streams = {_job_file(3): list(_streamed([*_OLD, *_MIDDLE, *_NEW]))}
+    no_remote.side_effect = lambda path, tail_lines: _stream_store(streams.get(path, []))(path, tail_lines)
+    served_jobs.return_value = {3: ("trig-a", False), 4: ("trig-b", False)}
+    own = _cursor(len(_bytes(_NEW_LIVE[:1])), job_id=4, before=f"{_NEW_LIVE[0]}\n")
+    cursor = {**own, "others": [_watched("trig-a", _job_file(3), _OLD[:2])]}
+
+    lines, after, more = read_trigger_logs_since(_trigger(7, (4, "trig-b")), cursor, session=_session({}))
+
+    assert [m.event for m in lines] == ["o2", "o3", "m0", "m1", "n0", "n1", "q1"]
+    own_after = _cursor(len(_bytes(_NEW_LIVE)), job_id=4, before=f"{_NEW_LIVE[-1]}\n")
+    assert (after, more) == ({**own_after, "others": watched} if watched else own_after, False)
+
+
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_tab_shows_what_the_triggerer_it_moved_off_logs_after_a_rotation_left_its_live_file_empty(
+    _, fetch, no_remote, served_jobs
+):
+    # Job 3 on trig-a stalled just after a rotation and lost the watcher to job 4 on trig-b; the tab last read up to
+    # and with o1, in the file the live file was rotated to.
+    rotated = get_trigger_log_rotated_path(_job_file(3))
+    servers = {"trig-a": {rotated: _OLD, _job_file(3): []}, "trig-b": {_job_file(4): _NEW_LIVE}}
+    fetch.side_effect = _log_servers(servers)
+    trigger = _trigger(7, (4, "trig-b"))
+    session = _session({3: "trig-a"})
+
+    lines, cursor, _ = read_trigger_logs_since(trigger, {**_AFTER_O1, "part": "rotated"}, session=session)
+    # It resumes, logs r0, rotates, logs r1, and moves its file aside as it drops the watcher.
+    servers["trig-a"] = {rotated: [_line(51, "r1")]}
+    no_remote.side_effect = _remote({_job_file(3, 1): _RESUMED_LINES})
+    served_jobs.return_value = {3: ("trig-a", False), 4: ("trig-b", False)}
+    newer, cursor, _ = read_trigger_logs_since(trigger, cursor, session=session)
+
+    assert [m.event for m in lines] == ["o2", "o3"]
+    assert [m.event for m in newer] == ["q0", "q1", "r0", "r1"]
+    assert "others" not in cursor
+
+
+@pytest.mark.parametrize(
+    ("moved_to", "after"),
+    [
+        pytest.param(
+            (4, "trig-b"),
+            {**_start_cursor(4), "others": [_watched("trig-a", _job_file(3), _NEW)]},
+            id="taken-over",
+        ),
+        pytest.param(None, _cursor(len(_bytes(_NEW)), before=f"{_NEW[-1]}\n"), id="none-took-it-over"),
+    ],
+)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+def test_a_watcher_cursor_read_after_its_triggerer_froze_reads_its_newest_file_there_past_a_streaming_store(
+    _, fetch, no_remote, moved_to, after
+):
+    # The tab read up to o1 on job 3. Its live file rotated, the rotated file was removed once in the store, and the
+    # triggerer froze before sending the store more than the new live file's first line.
+    fetch.side_effect = _log_servers({"trig-a": {_job_file(3): _NEW}, "trig-b": {_job_file(4): _NEW_LIVE}})
+    streams = {_job_file(3): list(_streamed([*_OLD, *_MIDDLE, *_NEW[:1]]))}
+    no_remote.side_effect = lambda path, tail_lines: _stream_store(streams.get(path, []))(path, tail_lines)
+
+    lines, cursor, more = read_trigger_logs_since(
+        _trigger(7, moved_to), _AFTER_O1, session=_session({3: "trig-a"})
+    )
+
+    assert ([m.event for m in lines], cursor, more) == (["o2", "o3", "m0", "m1", "n0", "n1"], after, False)
+
+
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_watcher_cursor_reads_on_in_another_jobs_files_after_the_file_before_its_live_file_with_no_line(
+    fetch, served_jobs
+):
+    # Job 3 on trig-a lost the watcher to job 4 on trig-b just after a rotation: its live file has no line yet.
+    served_jobs.return_value = {4: ("trig-b", False), 3: ("trig-a", False)}
+    rotated = get_trigger_log_rotated_path(_job_file(3))
+    on_hosts = {"trig-a": {_job_file(3): [], rotated: _OLD}, "trig-b": {_job_file(4): _NEW_LIVE}}
+
+    def answer(url, path, headers, **_):
+        files = on_hosts[url.removeprefix("http://").partition(":")[0]]
+        if path not in files:
+            return _response(404, "")
+        if headers["Range"].startswith("bytes=-"):
+            return _live(*files[path])
+        return _log_server(_bytes(files[path]))(url, path, headers)
+
+    fetch.side_effect = answer
+    trigger = _trigger(7, (4, "trig-b"))
+    session = _session({3: "trig-a"})
+    messages, cursor = read_trigger_logs_with_cursor(trigger, tail_lines=10, session=session)
+    # It resumes, logs r0, and moves its file aside as it drops the watcher.
+    on_hosts["trig-a"] = {rotated: _RESUMED_LINES}
+    lines, after, _ = read_trigger_logs_since(trigger, cursor, session=session)
+
+    assert _events(messages) == ["o0", "o1", "o2", "o3", "q0", "q1"]
+    assert cursor["others"] == [{**_watched("trig-a", _job_file(3), _OLD), "part": "rotated"}]
+    assert ([m.event for m in lines], "others" in after) == (["r0"], False)
+
+
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
+def test_a_watcher_cursor_read_after_it_moved_back_reads_on_where_the_tab_read_up_to_on_that_triggerer(
+    _, fetch, no_remote, served_jobs
+):
+    # The tab read job 4's file on trig-b up to q0 before the watcher moved back there from job 3 on trig-a.
+    fetch.side_effect = _log_servers({"trig-a": {_job_file(3): _OLD}, "trig-b": {_job_file(4): _NEW_LIVE}})
+    served_jobs.return_value = {3: ("trig-a", False), 4: ("trig-b", False)}
+    trigger = _trigger(7, (4, "trig-b"))
+    session = _session({3: "trig-a"})
+    cursor = {**_AFTER_O1, "others": [_watched("trig-b", _job_file(4), _NEW_LIVE[:1])]}
+
+    lines, cursor, _ = read_trigger_logs_since(trigger, cursor, session=session)
+    again = read_trigger_logs_since(trigger, cursor, session=session)
+
+    assert [m.event for m in lines] == ["o2", "o3", "q1"]
+    assert cursor == {
+        **_cursor(len(_bytes(_NEW_LIVE)), job_id=4, before=f"{_NEW_LIVE[-1]}\n"),
+        "others": [_watched("trig-a", _job_file(3), _OLD)],
+    }
+    assert again == ([], cursor, False)
 
 
 @mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
@@ -3338,7 +3962,10 @@ def test_a_watcher_cursor_read_after_it_moved_reads_a_streaming_stores_lines_of_
     lines, cursor, _ = read_trigger_logs_since(trigger, _AFTER_O1, session=session)
     newer, _, _ = read_trigger_logs_since(trigger, cursor, session=session)
 
-    assert ([m.event for m in lines], cursor) == (["o2", "o3"], _start_cursor(4))
+    assert ([m.event for m in lines], cursor) == (
+        ["o2", "o3"],
+        {**_start_cursor(4), "others": [_watched_at(_AFTER_O1)]},
+    )
     assert [m.event for m in newer] == ["p0", "p1", "q0", "q1"]
 
 
@@ -3439,7 +4066,8 @@ def test_a_watcher_cursor_read_keeps_its_place_on_the_triggerer_it_left_until_th
     assert ([m.event for m in lines], more) == (["o2", "o3"], False)
     assert cursor == _cursor(len(_bytes(_OLD)), before=f"{_OLD[-1]}\n")
     assert again == ([], cursor, False)
-    assert picked_up == ([], _start_cursor(4), False)
+    # Its log server can answer again: read on there from where the store's copy ended.
+    assert picked_up == ([], {**_start_cursor(4), "others": [_watched("trig-a", _job_file(3), _OLD)]}, False)
 
 
 @mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=False)
@@ -3508,7 +4136,11 @@ def test_a_watcher_cursor_read_does_not_wait_again_for_a_stopped_triggerer_whose
     [
         pytest.param(
             (4, "trig-b"),
-            ([trigger_log_reader._ROTATED_LINES_NOT_FOUND], _start_cursor(4), False),
+            (
+                [trigger_log_reader._ROTATED_LINES_NOT_FOUND],
+                {**_start_cursor(4), "others": [_watched_at(_AFTER_O1)]},
+                False,
+            ),
             id="on-another-triggerer",
         ),
         pytest.param(None, ([], _AFTER_O1, False), id="on-none-yet"),
@@ -3590,7 +4222,10 @@ def test_a_watcher_cursor_from_before_it_logged_on_the_triggerer_it_left_reads_i
     no_remote.side_effect = _remote({})
     nothing = read_trigger_logs_since(_trigger(7, (4, "trig-b")), _cursor(0), session=session)
 
-    assert ([m.event for m in lines], cursor) == (["o0", "o1", "o2", "o3"], _start_cursor(4))
+    assert ([m.event for m in lines], cursor) == (
+        ["o0", "o1", "o2", "o3"],
+        {**_start_cursor(4), "others": [_watched("trig-a", _job_file(3), _OLD)]},
+    )
     assert nothing == ([], _start_cursor(4), False)
 
 
@@ -3816,8 +4451,8 @@ def test_a_task_trigger_matches_cloudwatch_stream_names_with_colons_replaced(
     )
     fetch.return_value = _response(404, "")
 
-    with mock.patch.object(trigger_log_reader, "render_task_log_filename", return_value=colon_try):
-        messages = _read(trigger=task_trigger((2, "trig-a")))
+    trigger_log_reader.render_task_log_filename.return_value = colon_try
+    messages = _read(trigger=task_trigger((2, "trig-a")))
 
     no_remote.assert_called_once_with(f"{colon_try}.trigger.", tail_lines=10)
     assert read == [f"{cw_prefix}2.log", f"{cw_prefix}4.log"]
