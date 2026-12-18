@@ -36,14 +36,6 @@ from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.common.compat.triggers import BaseEventTrigger
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
-try:
-    from airflow.sdk.exceptions import AirflowRuntimeError
-except ImportError:
-    # Airflow 2 has no Task SDK, and no asset state store whose errors would need catching.
-    class AirflowRuntimeError(Exception):  # type: ignore[no-redef]
-        """Never raised; stands in for the Task SDK error on Airflow 2."""
-
-
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -68,6 +60,10 @@ _THROTTLING_ERROR_CODES = frozenset({"SlowDown", "Throttling", "ThrottlingExcept
 # Airflow 3.3.0 to 3.4.x refuse the store for a trigger shared by several assets with a
 # ValueError containing this text. Any other ValueError from the store is a real failure.
 _LEGACY_MULTI_ASSET_ERROR = "concrete inlets and outlets"
+
+
+def _is_legacy_multi_asset_error(error: Exception) -> bool:
+    return isinstance(error, ValueError) and _LEGACY_MULTI_ASSET_ERROR in str(error)
 
 
 def _get_status_code(error: ClientError) -> int:
@@ -474,15 +470,15 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
                 if hasattr(store, "aget"):
                     return await store.aget(self._watermark_key)
                 return await asyncio.to_thread(store.get, self._watermark_key)
-            except ValueError as error:
-                if _LEGACY_MULTI_ASSET_ERROR not in str(error):
-                    raise
-                self._log_watermark_warning_once(
-                    "Persisting the ETag requires a single watched asset on this Airflow version; "
-                    "keeping it in memory, so it is lost when the triggerer restarts"
-                )
-                return None
-            except AirflowRuntimeError as error:
+            # The store calls the API server and any configured [workers] state_store_backend,
+            # either of which can raise any exception.
+            except Exception as error:
+                if _is_legacy_multi_asset_error(error):
+                    self._log_watermark_warning_once(
+                        "Persisting the ETag requires a single watched asset on this Airflow version; "
+                        "keeping it in memory, so it is lost when the triggerer restarts"
+                    )
+                    return None
                 # Starting without the stored state would fire again for reported objects, or, for
                 # a prefix, miss uploads made while the triggerer was down.
                 self._log_store_failure("Reading", error)
@@ -498,21 +494,20 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
                 await store.aset(self._watermark_key, value)
             else:
                 await asyncio.to_thread(store.set, self._watermark_key, value)
-        except ValueError as error:
-            if _LEGACY_MULTI_ASSET_ERROR not in str(error):
-                raise
-            self._log_watermark_warning_once(
-                "Persisting the ETag requires a single watched asset on this Airflow version; "
-                "keeping it in memory, so it is lost when the triggerer restarts"
-            )
-        except AirflowRuntimeError as error:
+        except Exception as error:
+            if _is_legacy_multi_asset_error(error):
+                self._log_watermark_warning_once(
+                    "Persisting the ETag requires a single watched asset on this Airflow version; "
+                    "keeping it in memory, so it is lost when the triggerer restarts"
+                )
+                return True
             # Failing the trigger would restart it from the older stored state and fire the same
             # events again, on every poll if the store keeps refusing the value.
             self._log_store_failure("Saving", error)
             return False
         return True
 
-    def _log_store_failure(self, action: str, error: AirflowRuntimeError) -> None:
+    def _log_store_failure(self, action: str, error: Exception) -> None:
         self.log.warning(
             "%s the stored state for s3://%s/%s failed; retrying in %s seconds: %s",
             action,

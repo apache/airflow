@@ -31,8 +31,6 @@ from airflow.providers.amazon.aws.triggers.s3 import (
     S3KeyTrigger,
     S3KeyUpdateTrigger,
 )
-from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
-from airflow.sdk.execution_time.comms import ErrorResponse
 from airflow.triggers.base import TriggerEvent
 
 
@@ -325,9 +323,13 @@ LEGACY_MULTI_ASSET_ERROR = ValueError(
     "Task has 2 concrete inlets and outlets — use context['asset_state_store'][MY_ASSET] to specify which"
 )
 
-STORE_ERROR = AirflowRuntimeError(
-    ErrorResponse(error=ErrorType.API_SERVER_ERROR, detail={"status_code": 503})
-)
+# The store raises AirflowRuntimeError for an API server error, and a custom
+# [workers] state_store_backend can raise anything.
+STORE_ERRORS = [
+    pytest.param(OSError("backend unreachable"), id="backend_os_error"),
+    pytest.param(ValueError("backend refused the value"), id="backend_value_error"),
+    pytest.param(RuntimeError("API_SERVER_ERROR: 503"), id="api_server_error"),
+]
 
 TRANSIENT_ERRORS = [
     pytest.param(_client_error(503, "SlowDown"), id="5xx"),
@@ -730,28 +732,6 @@ class TestS3KeyUpdateTrigger:
         trigger._log.warning.assert_called_once()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("supports_async", [True, False], ids=["async", "sync_fallback"])
-    @pytest.mark.parametrize("failing", ["get", "set"])
-    @async_mock.patch(
-        "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
-        new_callable=async_mock.AsyncMock,
-    )
-    async def test_raises_other_store_value_errors(
-        self, mock_head, mock_get_async_conn, failing, supports_async
-    ):
-        """Only the legacy multi-asset refusal falls back to memory; other errors are real failures."""
-        self._conn(mock_get_async_conn)
-        mock_head.return_value = _head('"aaa"')
-        store = _store(supports_async=supports_async)
-        method = {"get": "aget", "set": "aset"}[failing] if supports_async else failing
-        getattr(store, method).side_effect = ValueError("backend refused the value")
-        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
-        trigger.asset_state_store = store
-
-        with pytest.raises(ValueError, match="backend refused"):
-            await _collect(trigger, 2)
-
-    @pytest.mark.asyncio
     @async_mock.patch(
         "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
         new_callable=async_mock.AsyncMock,
@@ -816,12 +796,13 @@ class TestS3KeyUpdateTrigger:
         "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
         new_callable=async_mock.AsyncMock,
     )
-    async def test_retries_a_failed_load(self, mock_head, mock_get_async_conn):
+    @pytest.mark.parametrize("error", STORE_ERRORS)
+    async def test_retries_a_failed_load(self, mock_head, mock_get_async_conn, error):
         """Starting without the stored ETag would fire again for an object already reported."""
         self._conn(mock_get_async_conn)
         mock_head.return_value = _head('"bbb"')
         store = _store()
-        store.aget.side_effect = [STORE_ERROR, '"bbb"']
+        store.aget.side_effect = [error, '"bbb"']
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
         trigger.asset_state_store = store
         trigger._log = async_mock.MagicMock(spec=logging.Logger)
@@ -837,12 +818,13 @@ class TestS3KeyUpdateTrigger:
         "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
         new_callable=async_mock.AsyncMock,
     )
-    async def test_retries_a_failed_save(self, mock_head, mock_get_async_conn):
+    @pytest.mark.parametrize("error", STORE_ERRORS)
+    async def test_retries_a_failed_save(self, mock_head, mock_get_async_conn, error):
         """A store error must not fail the trigger, which would replay events from the older state."""
         self._conn(mock_get_async_conn)
         mock_head.return_value = _head('"aaa"')
         store = _store()
-        store.aset.side_effect = [STORE_ERROR, None]
+        store.aset.side_effect = [error, None]
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
         trigger.asset_state_store = store
         trigger._log = async_mock.MagicMock(spec=logging.Logger)
