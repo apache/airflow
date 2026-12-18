@@ -389,6 +389,36 @@ class TestS3RemoteLogIO:
 
         assert body == b"previous \ntext"
 
+    def test_write_refuses_to_overwrite_when_existing_log_cannot_be_read(self):
+        """A failed read of the existing log must not be uploaded over as if the log were empty."""
+        self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"previous\n")
+        error = ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "GetObject")
+
+        with mock.patch.object(S3Hook, "read_key", autospec=True, side_effect=error):
+            assert self.subject.write("text", self.remote_log_location) is False
+
+        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
+        assert body == b"previous\n"
+
+    def test_upload_keeps_remote_and_local_log_when_existing_log_cannot_be_read(self):
+        """A transient read failure leaves both copies intact, and the next upload appends everything."""
+        self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"previous\n")
+        local_log = self.subject.base_log_folder / "1.log"
+        local_log.parent.mkdir(parents=True, exist_ok=True)
+        local_log.write_text("text\n")
+        error = ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "GetObject")
+
+        with mock.patch.object(S3Hook, "read_key", autospec=True, side_effect=error):
+            self.subject.upload(local_log, self.ti)
+
+        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
+        assert body == b"previous\n"
+        assert local_log.read_text() == "text\n"
+
+        self.subject.upload(local_log, self.ti)
+        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
+        assert body == b"previous\ntext\n"
+
     def test_write_does_not_expose_lineage(self, hook_lineage_collector):
         # Remote task logs are not task data assets, so uploading them must not add the S3 object
         # as a task output in OpenLineage events.
