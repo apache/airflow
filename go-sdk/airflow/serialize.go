@@ -213,6 +213,8 @@ var dagSpecRules = specRules{
 	skip: map[string]bool{
 		// serializeTaskLocked writes Queue as the queue of each task whose TaskSpec sets no Queue.
 		"Queue": true,
+		// serialize writes Params as params, which Python writes for every Dag.
+		"Params": true,
 		// serializeTimetable writes Schedule as the timetable.
 		"Schedule": true,
 	},
@@ -221,6 +223,9 @@ var dagSpecRules = specRules{
 var taskSpecRules = specRules{
 	fields: taskSpecFields,
 	skip: map[string]bool{
+		// serializeTaskLocked writes the params of the Dag with Params on top as params, as Python
+		// builds the params of a task.
+		"Params": true,
 		// Python writes email_on_failure and email_on_retry only for an operator that has an email
 		// recipient, and a TaskSpec has no field for a recipient.
 		"EmailOnFailure": true,
@@ -402,9 +407,9 @@ func (d *DagRef) serialize(fileloc, relativeFileloc string) map[string]any {
 		"dag_dependencies": d.serializeDagDependenciesLocked(),
 		"task_group":       d.serializeTaskGroupsLocked(),
 		"edge_info":        d.serializeEdgeInfoLocked(),
-		// Python's serializer writes params, deadline and allowed_run_types for every Dag. A Go Dag
-		// cannot set any of them yet.
-		"params":            []any{},
+		"params":           serializeParams(unsourcedParams(d.spec.Params)),
+		// Python's serializer writes deadline and allowed_run_types for every Dag. A Go Dag cannot
+		// set either of them yet.
 		"deadline":          nil,
 		"allowed_run_types": nil,
 	}
@@ -458,6 +463,11 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		spec.Queue = d.spec.Queue
 	}
 	writeSpecFields(data, spec, taskSpecRules)
+	// Python gives a task the params of its Dag, with its own on top, and writes params only for a
+	// task that has some.
+	if params := mergeParams(d.spec.Params, spec.Params); len(params) > 0 {
+		data["params"] = serializeParams(params)
+	}
 	if len(task.downstreams) > 0 {
 		downstreams := taskIDs(task.downstreams)
 		slices.Sort(downstreams)

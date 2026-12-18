@@ -61,6 +61,11 @@ type DagSpec struct {
 	// "max_consecutive_failed_dag_runs".
 	MaxConsecutiveFailedDagRuns *int
 
+	// Params are the params of the Dag. A run's conf is validated against them, and
+	// the trigger form is built from them. A Dag with a Schedule cannot have a Param
+	// with Required set, as in Python, because a scheduled run supplies no conf.
+	Params []Param
+
 	// Queue is the queue that each task of the Dag runs on, unless the TaskSpec of
 	// the task sets a Queue. The queue_to_coordinator option in the [sdk] section of
 	// the Airflow configuration maps the queue to the coordinator that runs Go code.
@@ -163,6 +168,10 @@ type TaskSpec struct {
 
 	// Owner corresponds to the JSON schema field "owner".
 	Owner string
+
+	// Params are the params of the task, added on top of the params of the Dag. A
+	// Param with the name of a Dag param replaces it for this task.
+	Params []Param
 
 	// Pool corresponds to the JSON schema field "pool".
 	Pool string
