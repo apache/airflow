@@ -109,6 +109,26 @@ class TestSQLToolsetInit:
         ts = SQLToolset("my_pg")
         assert ts.id == "sql-my_pg"
 
+    def test_id_tells_hook_params_apart(self):
+        """Tool approval and durable replay compare ids, so another database is another toolset."""
+        analytics = SQLToolset("my_pg", hook_params={"database": "ANALYTICS", "role": "analyst"})
+        same = SQLToolset("my_pg", hook_params={"role": "analyst", "database": "ANALYTICS"})
+        raw = SQLToolset("my_pg", hook_params={"database": "RAW", "role": "analyst"})
+
+        assert analytics.id == same.id
+        assert len({SQLToolset("my_pg").id, analytics.id, raw.id}) == 3
+        assert "ANALYTICS" not in analytics.id
+
+    @pytest.mark.parametrize(
+        "hook_params",
+        [{"session_parameters": {"QUERY_TAG": {"a", "b"}}}, {1: "a", "b": "c"}],
+        ids=["set-value", "mixed-key-types"],
+    )
+    def test_hook_params_the_id_cannot_represent_are_rejected_when_the_toolset_is_built(self, hook_params):
+        """A set's repr differs between processes, which would give the same toolset two ids."""
+        with pytest.raises(TypeError, match="hook_params"):
+            SQLToolset("my_pg", hook_params=hook_params)
+
     @pytest.mark.parametrize("value", [None, []], ids=["none", "empty-list"])
     def test_falsy_allowed_tables_raises(self, value):
         """Only omitting the argument grants allow-all; no explicit value does."""
@@ -811,6 +831,50 @@ class TestSQLToolsetHookResolution:
 
         # Only called once because result is cached.
         mock_base_hook.get_connection.assert_called_once()
+
+    @pytest.mark.parametrize("hook_params", [None, {"database": "ANALYTICS"}], ids=["default", "override"])
+    @patch("airflow.providers.common.ai.toolsets.sql.BaseHook", autospec=True)
+    def test_builds_the_hook_with_hook_params(self, mock_base_hook, hook_params):
+        mock_conn = MagicMock(spec=["get_hook"])
+        mock_conn.get_hook.return_value = MagicMock(spec=DbApiHook)
+        mock_base_hook.get_connection.return_value = mock_conn
+
+        SQLToolset("snowflake_default", hook_params=hook_params)._get_db_hook()
+
+        mock_conn.get_hook.assert_called_once_with(hook_params=hook_params)
+
+    @patch("airflow.providers.common.ai.toolsets.sql.BaseHook", autospec=True)
+    def test_a_hook_writing_into_a_nested_hook_param_does_not_change_the_id(self, mock_base_hook):
+        """The id is compared across an approval pause and across retries, so it cannot drift mid-run."""
+
+        def get_hook(*, hook_params):
+            # What Connection.get_hook does: unpack the top level, pass nested values as they are.
+            # The hook's driver then writes a default into the dict it was given.
+            hook_params["session_parameters"]["CLIENT_PREFETCH_THREADS"] = 4
+            return MagicMock(spec=DbApiHook)
+
+        mock_conn = MagicMock(spec=["get_hook"])
+        mock_conn.get_hook.side_effect = get_hook
+        mock_base_hook.get_connection.return_value = mock_conn
+        ts = SQLToolset(
+            "snowflake_default",
+            hook_params={"database": "ANALYTICS", "session_parameters": {"QUERY_TAG": "review"}},
+        )
+        id_before = ts.id
+
+        ts._get_db_hook()
+
+        assert ts.id == id_before
+
+    @patch("airflow.providers.common.ai.toolsets.sql.BaseHook", autospec=True)
+    def test_hook_param_the_hook_rejects_fails_the_call_instead_of_reaching_the_model(self, mock_base_hook):
+        mock_conn = MagicMock(spec=["get_hook"])
+        mock_conn.get_hook.side_effect = TypeError("__init__() got an unexpected keyword argument 'dbname'")
+        mock_base_hook.get_connection.return_value = mock_conn
+        ts = SQLToolset("pg_default", hook_params={"dbname": "ANALYTICS"})
+
+        with pytest.raises(SQLToolsetConnectionError, match="unexpected keyword argument 'dbname'"):
+            _call(ts, "list_tables", {})
 
 
 class TestSQLToolsetConnectionFailures:
@@ -1871,6 +1935,21 @@ class TestSQLToolsetAllowedTablesBypassRegressions:
             # MySQL executable comments execute on the engine but sqlglot treats them as inert.
             ("SELECT * FROM orders/*!UNION SELECT * FROM secret_salaries*/", "mysql", False),
             ("SELECT id FROM orders /*!50000 UNION SELECT id FROM secret_salaries */", "mysql", False),
+            # ... also where sqlglot keeps no comment on the AST, and in write mode.
+            (
+                "SELECT CAST(id AS /*! SIGNED) FROM secret_salaries UNION SELECT CAST(id AS */ SIGNED) "
+                "FROM orders",
+                "mysql",
+                False,
+            ),
+            (
+                "SELECT CAST(id AS /*! SIGNED) FROM secret_salaries UNION SELECT CAST(id AS */ SIGNED) "
+                "FROM orders",
+                "mysql",
+                True,
+            ),
+            # Unicode-escaped identifier in write mode.
+            ('SELECT id, U&"\\0069d" FROM orders', "postgresql", True),
             # TABLE <name> shorthand (mis-parsed) and TABLE('name') row source (string-named).
             ("TABLE secret_salaries UNION SELECT * FROM orders", "postgresql", False),
             ("SELECT * FROM TABLE('secret_salaries')", "snowflake", False),
@@ -1893,6 +1972,9 @@ class TestSQLToolsetAllowedTablesBypassRegressions:
             "mssql_empty_middle",
             "mysql_exec_comment",
             "mysql_versioned_comment",
+            "mysql_comment_dropped_by_parser",
+            "mysql_comment_dropped_by_parser_write",
+            "unicode_escape_write",
             "table_shorthand",
             "table_row_source",
             "write_cte_target",
@@ -1908,6 +1990,34 @@ class TestSQLToolsetAllowedTablesBypassRegressions:
         with pytest.raises(ModelRetry):
             _run_query(ts, sql)
         ts._hook.run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            ("SELECT * FROM t /*!INTO OUTFILE '/tmp/x.txt' */", "mysql"),
+            ("SELECT U&\"n\\0065xtval\"('s')", "postgresql"),
+        ],
+        ids=["comment", "unicode_escape"],
+    )
+    def test_read_only_without_allowed_tables_rejects(self, sql, dialect):
+        ts = SQLToolset("c")
+        ts._hook = _make_mock_db_hook()
+        ts._hook.dialect_name = dialect
+
+        with pytest.raises(ModelRetry):
+            _run_query(ts, sql)
+        ts._hook.run.assert_not_called()
+        assert _run_check(ts, sql)["valid"] is False
+
+    def test_comment_still_runs_in_write_mode_without_allowed_tables(self):
+        """Nothing is enforced without an allow-list in write mode, so a comment is not refused."""
+        ts = SQLToolset("c", allow_writes=True)
+        ts._hook = _make_mock_db_hook(records=[(1,)], last_description=[("id",)])
+
+        sql = "SELECT id FROM orders -- newest first"
+        _run_query(ts, sql)
+
+        _assert_executed(ts._hook, sql)
 
     def test_legit_cte_over_allowed_table_still_runs(self):
         """The scope-aware fix must not false-reject a genuine CTE over an allowed table."""

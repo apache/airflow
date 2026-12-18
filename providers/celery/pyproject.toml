@@ -66,6 +66,7 @@ dependencies = [
     # Updating min version to 5.5.0 to avoid redis import bug https://github.com/apache/airflow/issues/41359
     "celery[redis]>=5.5.0,<6",
     "flower>=1.0.0",
+    "lockfile>=0.12.2",
 ]
 
 # The optional dependencies should be modified in place in the generated file

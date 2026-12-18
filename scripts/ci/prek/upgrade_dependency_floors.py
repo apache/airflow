@@ -174,7 +174,7 @@ def get_exclusion_reason(name: str, sites: list[RequirementSite], config: FloorC
 
 
 def _parse_upload_time(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return datetime.fromisoformat(value)
 
 
 def get_eligible_versions(releases: dict[str, list[dict]], min_age: timedelta, now: datetime) -> set[Version]:

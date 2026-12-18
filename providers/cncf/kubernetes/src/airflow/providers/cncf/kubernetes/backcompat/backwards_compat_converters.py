@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from kubernetes.client import ApiClient, Configuration, models as k8s
 
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, XComArg
 
 
 def _convert_kube_model_object(obj, new_class):
@@ -68,6 +68,14 @@ def convert_port(port) -> k8s.V1ContainerPort:
     return _convert_kube_model_object(port, k8s.V1ContainerPort)
 
 
+def _convert_env_var(name: str, value: str | XComArg) -> k8s.V1EnvVar:
+    if isinstance(value, XComArg):
+        # Not resolved yet, and the client only accepts a string. Skip validation here, rendering
+        # assigns the resolved value afterwards and that assignment is validated.
+        return k8s.V1EnvVar.model_construct(name=name, value=value)
+    return k8s.V1EnvVar(name=name, value=value)
+
+
 def convert_env_vars(env_vars: list[k8s.V1EnvVar] | dict[str, str]) -> list[k8s.V1EnvVar]:
     """
     Coerce env var collection for kubernetes.
@@ -75,7 +83,7 @@ def convert_env_vars(env_vars: list[k8s.V1EnvVar] | dict[str, str]) -> list[k8s.
     If the collection is a str-str dict, convert it into a list of ``V1EnvVar`` variables.
     """
     if isinstance(env_vars, dict):
-        return [k8s.V1EnvVar(name=k, value=v) for k, v in env_vars.items()]
+        return [_convert_env_var(k, v) for k, v in env_vars.items()]
     return env_vars
 
 

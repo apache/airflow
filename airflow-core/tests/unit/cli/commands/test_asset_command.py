@@ -100,6 +100,7 @@ def test_cli_assets_details(parser: ArgumentParser, stdout_capture) -> None:
         "uri": "s3://bucket/asset1_producer",
         "group": "asset",
         "extra": {},
+        "description": None,
         "aliases": [],
         "watchers": [],
         "last_asset_event": None,

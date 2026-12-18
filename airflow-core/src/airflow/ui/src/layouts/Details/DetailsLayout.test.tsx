@@ -45,7 +45,6 @@ vi.mock("@xyflow/react", () => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { dir: () => "ltr" },
-    // eslint-disable-next-line id-length
     t: (key: string) => key,
   }),
 }));

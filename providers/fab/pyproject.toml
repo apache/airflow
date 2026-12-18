@@ -99,6 +99,7 @@ dependencies = [
     "flask_limiter>3",
     # Used directly to count API token logins against [fab] auth_rate_limit in the Flask-Limiter storage.
     "limits>=3.13",
+    "msgspec>=0.19.0",
 ]
 
 # The optional dependencies should be modified in place in the generated file

@@ -302,6 +302,25 @@ adopt a callback pod that is still running.  When such a pod has succeeded, the 
 successful and deletes the pod.  A callback pod that fails while no scheduler is tracking it is neither reported nor
 deleted.
 
+Testing connections
+-------------------
+
+On Airflow 3.3 and later, the KubernetesExecutor also runs
+`asynchronous connection tests <https://airflow.apache.org/docs/apache-airflow/stable/howto/connection.html#asynchronous-worker-dispatched-connection-testing>`__.
+Each test runs in its own pod, built from the ``pod_template_file`` and image configured for the executor.  The pod
+is labeled ``airflow-workload-type=connection-test`` and carries the ID of the test in a ``connection_test_id`` label
+and annotation instead of task labels and annotations.  As with callback pods, a ``pod_mutation_hook`` must not assume
+that the task labels exist.
+
+The result is only available after the pod has been scheduled and its image pulled.  The scheduler fails a connection
+test that no worker has picked up within ``[connection_test] timeout`` plus a grace period of half that value (at
+least 30 seconds), which is 90 seconds with the default configuration.  A test whose pod is still starting at that
+point is reported as failed with the message ``Connection test was queued but never started before timeout``, even if
+the connection itself is fine, and the executor deletes the pod.
+
+If you see that message, raise ``[connection_test] timeout`` so that the window covers your slowest pod start, for
+example when the cluster has to add a node first.  The same option also bounds how long the test itself may run.
+
 Fault Tolerance
 ---------------
 

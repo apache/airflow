@@ -95,7 +95,7 @@ fi
 GOLANG_MAJOR_MINOR_VERSION=${GOLANG_MAJOR_MINOR_VERSION:-1.24.4}
 TEMURIN_VERSION=${TEMURIN_VERSION:-11}
 NODEJS_VERSION=${NODEJS_VERSION:-22.23.1}
-PNPM_VERSION=${PNPM_VERSION:-10.28.1}
+PNPM_VERSION=${PNPM_VERSION:-10.34.9}
 RUSTUP_DEFAULT_TOOLCHAIN=${RUSTUP_DEFAULT_TOOLCHAIN:-stable}
 RUSTUP_VERSION=${RUSTUP_VERSION:-1.29.0}
 AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR:-hardened}
@@ -310,12 +310,6 @@ function prefer_hardened_apt_repository() {
     # The preference covers every apt run - this build's and those of images extending it.
     mkdir -p /etc/apt/preferences.d
     printf 'Package: *\nPin: origin "dhi.io"\nPin-Priority: 999\n' > /etc/apt/preferences.d/airflow-prefer-dhi
-    # dhi.io's curl 8.14.1-2+deb13u7+dhi2 needs libssl3t64 >= 3.5.10 while dhi.io only publishes 3.5.9,
-    # so curl cannot install (docker-hardened-images/catalog#774). Until dhi.io publishes 3.5.10, the
-    # OpenSSL packages come from Debian's security repository, all from the same source version.
-    # Remove this pin once https://github.com/docker-hardened-images/catalog/issues/774 is fixed.
-    printf 'Package: libssl3t64 libssl-dev openssl openssl-provider-legacy\nPin: release l=Debian-Security\nPin-Priority: 1000\n' \
-        > /etc/apt/preferences.d/airflow-openssl-from-debian-security
 }
 
 function align_image_packages_with_hardened_repository() {
@@ -2368,20 +2362,6 @@ function check_run_tests() {
     fi
 }
 
-function reinstall_shared_distributions() {
-    # The shared distributions under shared/<name>/ are workspace members that are not
-    # transitively required by airflow-core or any provider, so the lowest-direct
-    # `uv sync` above wipes them out from the environment. Re-install them with
-    # --no-deps so that the `airflow_shared.*` namespace used by devel-common test
-    # utils resolves at test collection time without disturbing the lowest-direct
-    # resolution that was just applied.
-    echo
-    echo "${COLOR_BLUE}Re-installing shared distributions (airflow_shared.*) after uv sync${COLOR_RESET}"
-    echo
-    # shellcheck disable=SC2046
-    uv pip install --no-deps $(ls -d /opt/airflow/shared/*/)
-}
-
 PROVIDERS_NEEDING_PRE_EXTRAS_INSTALL=()
 
 function run_pre_extras_install_if_registered() {
@@ -2465,7 +2445,6 @@ function check_force_lowest_dependencies() {
         uv sync --resolution lowest-direct --no-binary-package lxml --no-binary-package xmlsec --all-extras \
             --no-python-downloads --no-managed-python
     fi
-    reinstall_shared_distributions
 }
 
 function check_airflow_python_client_installation() {
@@ -2653,7 +2632,7 @@ ENV GOLANG_MAJOR_MINOR_VERSION="1.27.4"
 ENV TEMURIN_VERSION="11"
 ENV NODEJS_VERSION="22.23.1"
 # keep this in sync with package.json files
-ENV PNPM_VERSION="10.28.1"
+ENV PNPM_VERSION="10.34.9"
 ENV RUSTUP_HOME="/usr/local/rustup"
 ENV CARGO_HOME="/usr/local/cargo"
 ENV PATH="${CARGO_HOME}/bin:${PATH}"
