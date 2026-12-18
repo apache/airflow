@@ -24,8 +24,8 @@ from unittest import mock
 
 import pendulum
 import pytest
-from sqlalchemy import func, select, update
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import Select, delete, func, select, update
+from sqlalchemy.exc import OperationalError, StatementError
 from sqlalchemy.orm import Session
 
 from airflow import settings
@@ -44,6 +44,8 @@ from airflow.models.backfill import (
     NoBackfillRunsToCreate,
     ReprocessBehavior,
     _create_backfill,
+    _create_backfill_dag_run_non_partitioned,
+    _create_backfill_dag_run_partitioned,
     _create_runs_non_partitioned,
     _create_runs_partitioned,
     _do_dry_run,
@@ -55,10 +57,12 @@ from airflow.sdk import Asset, CronPartitionTimetable, Param, PartitionedAssetTi
 from airflow.settings import get_policy_plugin_manager
 from airflow.ti_deps.dep_context import DepContext
 from airflow.timetables.base import DagRunInfo, DataInterval
+from airflow.utils.session import create_session
 from airflow.utils.state import DagRunState, DagSchedulingState, TaskInstanceState
 from airflow.utils.strings import get_random_string
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
+from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.db import (
     clear_db_backfills,
     clear_db_dags,
@@ -1806,3 +1810,492 @@ def test_handle_clear_run_preserves_partition_key(dag_maker, session):
 def test_enum_str_is_value(member):
     # DB drivers may bind str-Enum members through str(); mysqlclient>=2.3.1 does.
     assert str(member) == member.value
+
+
+@pytest.mark.parametrize("partitioned", [False, True])
+@pytest.mark.parametrize(
+    "start",
+    [
+        pendulum.datetime(2024, 1, 1, tz="UTC"),
+        pendulum.datetime(2024, 1, 1, tz="Asia/Taipei"),
+    ],
+)
+def test_backfill_preview_batches_history_in_reverse_order(partitioned, start, dag_maker, session):
+    schedule = CronPartitionTimetable("0 * * * *", timezone=start.timezone_name) if partitioned else "@hourly"
+    with dag_maker(schedule=schedule, start_date=start) as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+
+    for offset in (0, 500):
+        tick = start.add(hours=offset)
+        dag_maker.create_dagrun(
+            run_id=f"scheduled_{offset}",
+            logical_date=None if partitioned else tick,
+            partition_key=str(offset) if partitioned else None,
+            partition_date=tick if partitioned else None,
+            run_type="scheduled",
+            state=DagRunState.SUCCESS,
+            session=session,
+        )
+    session.commit()
+
+    # One serialized Dag lookup and two batches, with an existing run on each side of the boundary.
+    with assert_queries_count(3, session=session):
+        infos = list(
+            _do_dry_run(
+                dag_id=dag.dag_id,
+                from_date=start,
+                to_date=start.add(hours=500),
+                reverse=True,
+                reprocess_behavior=ReprocessBehavior.NONE,
+                session=session,
+            )
+        )
+    assert [i.partition_date if partitioned else i.logical_date for i in infos] == [
+        start.add(hours=h) for h in range(499, 0, -1)
+    ]
+
+
+@pytest.mark.parametrize(("partitioned", "lookup_days"), [(False, [1]), (True, [2, 1])])
+@mock.patch(
+    "airflow.models.backfill._get_latest_dag_run_row_query", spec=True, wraps=_get_latest_dag_run_row_query
+)
+def test_missing_only_backfill_rechecks_gaps_and_ambiguous_partitions(
+    lookup, partitioned, lookup_days, dag_maker, session, caplog
+):
+    start = pendulum.datetime(2024, 1, 1, tz="UTC")
+    schedule = CronPartitionTimetable("0 0 * * *", timezone="UTC") if partitioned else "@daily"
+    with dag_maker(schedule=schedule) as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+
+    for offset, state in [(0, DagRunState.SUCCESS), (2, DagRunState.QUEUED)]:
+        tick = start.add(days=offset)
+        dag_maker.create_dagrun(
+            run_id=f"scheduled_{offset}",
+            logical_date=None if partitioned else tick,
+            partition_key=tick.isoformat() if partitioned else None,
+            partition_date=tick if partitioned else None,
+            run_type="scheduled",
+            state=state,
+            session=session,
+        )
+    if partitioned:
+        tick = start.add(days=2)
+        session.add(
+            DagRun(
+                dag_id=dag.dag_id,
+                run_id="scheduled__finished_partition",
+                run_type=DagRunType.SCHEDULED,
+                partition_date=tick,
+                partition_key=tick.isoformat(),
+                state=DagRunState.SUCCESS,
+            )
+        )
+    session.commit()
+
+    backfill = _create_backfill(
+        dag_id=dag.dag_id,
+        from_date=start,
+        to_date=start.add(days=2),
+        max_active_runs=1,
+        reverse=True,
+        triggering_user_name="pytest",
+        dag_run_conf={},
+        reprocess_behavior=ReprocessBehavior.NONE,
+    )
+    looked_up = [call.kwargs["info"] for call in lookup.call_args_list]
+    assert [info.partition_date if partitioned else info.logical_date for info in looked_up] == [
+        start.add(days=day) for day in lookup_days
+    ]
+    rows = session.scalars(
+        select(BackfillDagRun)
+        .where(BackfillDagRun.backfill_id == backfill.id)
+        .order_by(BackfillDagRun.sort_ordinal)
+    )
+    assert [(row.sort_ordinal, row.exception_reason, row.dag_run_id is not None) for row in rows] == [
+        (1, BackfillDagRunExceptionReason.IN_FLIGHT, False),
+        (2, None, True),
+        (3, BackfillDagRunExceptionReason.ALREADY_EXISTS, False),
+    ]
+    assert {
+        "event": "Skipped backfill Dag runs from batch history.",
+        "dag_id": dag.dag_id,
+        "backfill_id": backfill.id,
+        "skip_reasons": {"in flight": 1, "already exists": 1},
+    } in caplog
+
+
+@pytest.mark.parametrize(
+    ("behavior", "query_count"),
+    [(ReprocessBehavior.NONE, 3), (ReprocessBehavior.FAILED, 7), (ReprocessBehavior.COMPLETED, 3)],
+)
+def test_backfill_preview_preserves_retried_partition_priority(behavior, query_count, dag_maker, session):
+    start = pendulum.datetime(2024, 1, 1, tz="UTC")
+    with dag_maker(schedule=CronPartitionTimetable("0 0 * * *", timezone="UTC")) as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+
+    histories = [
+        [(DagRunState.FAILED, 0), (DagRunState.SUCCESS, 1)],
+        [(DagRunState.SUCCESS, 0), (DagRunState.FAILED, 1)],
+        [(DagRunState.SUCCESS, 1), (DagRunState.QUEUED, None)],
+        [(DagRunState.SUCCESS, 1), (DagRunState.FAILED, None)],
+        [(DagRunState.FAILED, 0), (DagRunState.FAILED, 1)],
+        [(DagRunState.SUCCESS, 1), (DagRunState.FAILED, 1)],
+    ]
+    for day, history in enumerate(histories):
+        tick = start.add(days=day)
+        for run, (state, hour) in enumerate(history):
+            session.add(
+                DagRun(
+                    dag_id=dag.dag_id,
+                    run_id=f"scheduled__{day}_{run}",
+                    run_type=DagRunType.SCHEDULED,
+                    partition_key=tick.isoformat(),
+                    partition_date=tick,
+                    state=state,
+                    start_date=tick.add(hours=hour) if hour is not None else None,
+                )
+            )
+    session.commit()
+
+    # _get_latest_dag_run_row_query has no tie-breaker for equal start dates; compare with its choice.
+    expected = []
+    eligible_states = {
+        ReprocessBehavior.NONE: set(),
+        ReprocessBehavior.FAILED: {DagRunState.FAILED},
+        ReprocessBehavior.COMPLETED: {DagRunState.SUCCESS, DagRunState.FAILED},
+    }[behavior]
+    for day in range(7):
+        tick = start.add(days=day)
+        info = DagRunInfo(run_after=tick, data_interval=None, partition_date=tick)
+        dr = session.scalar(_get_latest_dag_run_row_query(dag_id=dag.dag_id, info=info))
+        if dr is None or dr.state in eligible_states:
+            expected.append(tick)
+
+    with assert_queries_count(query_count, session=session):
+        infos = list(
+            _do_dry_run(
+                dag_id=dag.dag_id,
+                from_date=start,
+                to_date=start.add(days=6),
+                reverse=False,
+                reprocess_behavior=behavior,
+                session=session,
+            )
+        )
+    assert [info.partition_date for info in infos] == expected
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+@mock.patch("airflow.models.backfill._get_info_list", autospec=True)
+def test_backfill_preview_preserves_mixed_custom_timetable_predicates(get_infos, mixed, dag_maker, session):
+    start = pendulum.datetime(2024, 1, 1, tz="UTC")
+    with dag_maker(schedule="@hourly") as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+    logical = start.add(years=1)
+    partition = logical.add(days=10)
+    for run_id, logical_date, partition_date in [
+        ("scheduled__logical", logical, partition.add(days=1)),
+        ("scheduled__partition", logical.add(days=1), partition),
+    ]:
+        session.add(
+            DagRun(
+                dag_id=dag.dag_id,
+                run_id=run_id,
+                run_type=DagRunType.SCHEDULED,
+                logical_date=logical_date,
+                partition_date=partition_date,
+                state=DagRunState.SUCCESS,
+            )
+        )
+    session.commit()
+    prefix = [DagRunInfo.exact(start.add(hours=hour)) for hour in range(500)]
+    both = DagRunInfo(run_after=logical, data_interval=DataInterval.exact(logical), partition_date=partition)
+    tail = [
+        both,
+        DagRunInfo.exact(logical),
+        DagRunInfo(run_after=partition, data_interval=None, partition_date=partition),
+        DagRunInfo(run_after=logical, data_interval=None),
+    ]
+    get_infos.return_value = prefix + (tail if mixed else [both])
+    with assert_queries_count(6 if mixed else 3, session=session):
+        infos = list(
+            _do_dry_run(
+                dag_id=dag.dag_id,
+                from_date=start,
+                to_date=partition,
+                reverse=False,
+                reprocess_behavior=ReprocessBehavior.NONE,
+                session=session,
+            )
+        )
+    assert infos == prefix + [both]
+
+
+@pytest.mark.parametrize("partitioned", [False, True])
+@pytest.mark.parametrize(
+    "first",
+    [
+        pendulum.datetime(2024, 11, 3, 1, 30, tz="America/New_York", fold=0),
+        pendulum.datetime(2024, 4, 7, 1, 45, tz="Australia/Lord_Howe", fold=0),
+        pendulum.datetime(2024, 10, 27, 1, 30, tz="Antarctica/Troll", fold=0),
+    ],
+)
+@mock.patch("airflow.models.backfill._get_info_list", autospec=True)
+def test_backfill_preview_matches_custom_fold_dates(get_infos, first, partitioned, dag_maker, session):
+    second = first.replace(fold=1)
+    gap = second.add(hours=1)
+    with dag_maker(schedule="@hourly") as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+    session.add(
+        DagRun(
+            dag_id=dag.dag_id,
+            run_id="scheduled__second_fold",
+            run_type=DagRunType.SCHEDULED,
+            logical_date=None if partitioned else second.in_timezone("UTC"),
+            partition_date=second.in_timezone("UTC") if partitioned else None,
+            state=DagRunState.SUCCESS,
+        )
+    )
+    session.commit()
+    infos = [
+        DagRunInfo(run_after=tick, data_interval=None, partition_date=tick)
+        if partitioned
+        else DagRunInfo.exact(tick)
+        for tick in [first, second, gap]
+    ]
+    get_infos.return_value = infos
+    with assert_queries_count(2, session=session):
+        result = list(
+            _do_dry_run(
+                dag_id=dag.dag_id,
+                from_date=first,
+                to_date=gap,
+                reverse=False,
+                reprocess_behavior=ReprocessBehavior.NONE,
+                session=session,
+            )
+        )
+    assert result == [infos[0], infos[2]]
+    naive = pendulum.datetime(2024, 11, 3, 1, 30, tz=None)
+    get_infos.return_value = [
+        DagRunInfo(run_after=naive, data_interval=None, partition_date=naive)
+        if partitioned
+        else DagRunInfo.exact(naive)
+    ]
+    with pytest.raises(StatementError, match="naive datetime is disallowed"):
+        list(
+            _do_dry_run(
+                dag_id=dag.dag_id,
+                from_date=first,
+                to_date=gap,
+                reverse=False,
+                reprocess_behavior=ReprocessBehavior.NONE,
+                session=session,
+            )
+        )
+
+
+@mock.patch("airflow.models.backfill._get_info_list", autospec=True)
+def test_backfill_bounds_repeated_partition_history_and_omits_empty_skip_summary(
+    get_infos, dag_maker, session, caplog
+):
+    tick = pendulum.datetime(2024, 1, 1, tz="UTC")
+    with dag_maker(schedule=CronPartitionTimetable("0 0 * * *", timezone="UTC")) as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+    for run in range(100):
+        session.add(
+            DagRun(
+                dag_id=dag.dag_id,
+                run_id=f"scheduled__{run}",
+                run_type=DagRunType.SCHEDULED,
+                partition_date=tick,
+                state=DagRunState.SUCCESS,
+            )
+        )
+    session.commit()
+    get_infos.return_value = [DagRunInfo(run_after=tick, data_interval=None, partition_date=tick)]
+    execute = session.execute
+    history_row_counts = []
+
+    def record_history_rows(statement, *args, **kwargs):
+        result = execute(statement, *args, **kwargs)
+        if isinstance(statement, Select) and statement.selected_columns.keys() == ["tick", "state"]:
+            frozen = result.freeze()
+            history_row_counts.append(len(frozen.data))
+            return frozen()
+        return result
+
+    with mock.patch.object(session, "execute", autospec=True, side_effect=record_history_rows):
+        result = list(
+            _do_dry_run(
+                dag_id=dag.dag_id,
+                from_date=tick,
+                to_date=tick,
+                reverse=False,
+                reprocess_behavior=ReprocessBehavior.NONE,
+                session=session,
+            )
+        )
+        get_infos.return_value = [
+            DagRunInfo(
+                run_after=tick.add(days=1),
+                data_interval=None,
+                partition_date=tick.add(days=1),
+                partition_key="2024-01-02T00:00:00",
+            )
+        ]
+        _create_backfill(
+            dag_id=dag.dag_id,
+            from_date=tick.add(days=1),
+            to_date=tick.add(days=1),
+            max_active_runs=1,
+            reverse=False,
+            triggering_user_name="pytest",
+            dag_run_conf={},
+            reprocess_behavior=ReprocessBehavior.NONE,
+        )
+    assert result == []
+    assert history_row_counts == [1, 0]
+    assert {"event": "Skipped backfill Dag runs from batch history.", "dag_id": dag.dag_id} not in caplog
+
+
+@pytest.mark.parametrize(("partitioned", "has_retries"), [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    ("change", "last_row"),
+    [
+        ("delete", (3, None, True)),
+        ("finish", (3, None, True)),
+        ("insert", (3, BackfillDagRunExceptionReason.ALREADY_EXISTS, False)),
+    ],
+)
+@mock.patch(
+    "airflow.models.backfill._create_backfill_dag_run_non_partitioned",
+    spec=True,
+    wraps=_create_backfill_dag_run_non_partitioned,
+)
+@mock.patch(
+    "airflow.models.backfill._create_backfill_dag_run_partitioned",
+    spec=True,
+    wraps=_create_backfill_dag_run_partitioned,
+)
+def test_missing_backfill_uses_batch_snapshot_and_rechecks_gaps(
+    create_partitioned, create_non_partitioned, change, last_row, partitioned, has_retries, dag_maker, session
+):
+    start = pendulum.datetime(2024, 1, 1, tz="UTC")
+    schedule = CronPartitionTimetable("0 0 * * *", timezone="UTC") if partitioned else "@daily"
+    with dag_maker(schedule=schedule) as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+    session.add(
+        DagRun(
+            dag_id=dag.dag_id,
+            run_id="scheduled__existing",
+            run_type=DagRunType.SCHEDULED,
+            logical_date=None if partitioned else start.add(days=1),
+            partition_date=start.add(days=1) if partitioned else None,
+            state=DagRunState.QUEUED,
+        )
+    )
+    if has_retries:
+        session.add(
+            DagRun(
+                dag_id=dag.dag_id,
+                run_id="scheduled__prior_success",
+                run_type=DagRunType.SCHEDULED,
+                partition_date=start.add(days=1),
+                state=DagRunState.SUCCESS,
+            )
+        )
+    session.commit()
+    original = (
+        _create_backfill_dag_run_partitioned if partitioned else _create_backfill_dag_run_non_partitioned
+    )
+    create = create_partitioned if partitioned else create_non_partitioned
+
+    def change_history_before_creating_gap(**kwargs):
+        if kwargs["backfill_sort_ordinal"] == 1:
+            with create_session(scoped=False) as competitor:
+                date_column = DagRun.partition_date if partitioned else DagRun.logical_date
+                existing = (DagRun.dag_id == dag.dag_id) & (date_column == start.add(days=1))
+                actions = {
+                    "delete": lambda: competitor.execute(delete(DagRun).where(existing)),
+                    "finish": lambda: competitor.execute(
+                        update(DagRun).where(existing).values(state=DagRunState.SUCCESS)
+                    ),
+                    "insert": lambda: competitor.add(
+                        DagRun(
+                            dag_id=dag.dag_id,
+                            run_id="scheduled__concurrent",
+                            run_type=DagRunType.SCHEDULED,
+                            logical_date=None if partitioned else start.add(days=2),
+                            partition_date=start.add(days=2) if partitioned else None,
+                            state=DagRunState.SUCCESS,
+                        )
+                    ),
+                }
+                actions[change]()
+        return original(**kwargs)
+
+    create.side_effect = change_history_before_creating_gap
+    backfill = _create_backfill(
+        dag_id=dag.dag_id,
+        from_date=start,
+        to_date=start.add(days=2),
+        max_active_runs=1,
+        reverse=False,
+        triggering_user_name="pytest",
+        dag_run_conf={},
+        reprocess_behavior=ReprocessBehavior.NONE,
+    )
+    assert create.call_count == 2
+    rows = session.scalars(
+        select(BackfillDagRun)
+        .where(BackfillDagRun.backfill_id == backfill.id)
+        .order_by(BackfillDagRun.sort_ordinal)
+    ).all()
+    assert [(row.sort_ordinal, row.exception_reason, row.dag_run_id is not None) for row in rows] == [
+        (1, None, True),
+        (2, BackfillDagRunExceptionReason.IN_FLIGHT, False),
+        last_row,
+    ]
+
+
+@mock.patch("airflow.models.dagrun.DagRun.generate_run_id", autospec=True)
+def test_missing_backfill_savepoint_preserves_prior_skips(generate_run_id, dag_maker, session, caplog):
+    start = pendulum.datetime(2024, 1, 1, tz="UTC")
+    with dag_maker(schedule="@daily") as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+    dag_maker.create_dagrun(
+        run_id="scheduled__existing",
+        run_type=DagRunType.SCHEDULED,
+        logical_date=start,
+        state=DagRunState.SUCCESS,
+        session=session,
+    )
+    session.commit()
+    generate_run_id.side_effect = ["scheduled__existing", "backfill__last_gap"]
+    backfill = _create_backfill(
+        dag_id=dag.dag_id,
+        from_date=start,
+        to_date=start.add(days=2),
+        max_active_runs=1,
+        reverse=False,
+        triggering_user_name="pytest",
+        dag_run_conf={},
+        reprocess_behavior=ReprocessBehavior.NONE,
+    )
+    rows = session.scalars(
+        select(BackfillDagRun)
+        .where(BackfillDagRun.backfill_id == backfill.id)
+        .order_by(BackfillDagRun.sort_ordinal)
+    ).all()
+    assert [(row.sort_ordinal, row.exception_reason, row.dag_run_id is not None) for row in rows] == [
+        (1, BackfillDagRunExceptionReason.ALREADY_EXISTS, False),
+        (2, BackfillDagRunExceptionReason.IN_FLIGHT, False),
+        (3, None, True),
+    ]
+    assert {
+        "event": "Skipped backfill Dag runs from batch history.",
+        "dag_id": dag.dag_id,
+        "backfill_id": backfill.id,
+        "skip_reasons": {"already exists": 1},
+    } in caplog
