@@ -289,21 +289,30 @@ _IDLE_EVENT_SCAN_LIMIT = 100
 _IDLE_EVENT_PAGE_SIZE = 20
 
 
-def _check_event_for_idle_reason(event: Any, kickoff_event_id: str | None) -> tuple[bool, str | None]:
+class _IdleEventCheck(NamedTuple):
+    """
+    Verdict on one event while walking the log for the latest idle reason.
+
+    ``stop=False`` means look at the next (older) event. ``stop=True`` ends the walk with
+    ``idle_reason``, which is ``None`` when the kickoff event is reached first (the agent has
+    not responded yet -- defeats the start race).
+    """
+
+    stop: bool
+    idle_reason: str | None
+
+
+def _check_event_for_idle_reason(event: Any, kickoff_event_id: str | None) -> _IdleEventCheck:
     """
     Judge one event of the log, walked newest-first, when looking for the latest idle reason.
-
-    Returns ``(stop, reason)``. ``stop=False`` means look at the next (older) event.
-    ``stop=True`` ends the walk with ``reason``, which is ``None`` when the kickoff event is
-    reached first (the agent has not responded yet -- defeats the start race).
 
     Shared by the synchronous and asynchronous event walks, so each event is judged identically.
     """
     if kickoff_event_id is not None and event.id == kickoff_event_id:
-        return True, None
+        return _IdleEventCheck(stop=True, idle_reason=None)
     if event.type == "session.status_idle":
-        return True, event.stop_reason.type
-    return False, None
+        return _IdleEventCheck(stop=True, idle_reason=event.stop_reason.type)
+    return _IdleEventCheck(stop=False, idle_reason=None)
 
 
 def _build_session_poll_result(
@@ -1054,9 +1063,9 @@ class AnthropicHook(BaseHook):
         for event in self._first_party_conn.beta.sessions.events.list(
             session_id, order="desc", limit=_IDLE_EVENT_PAGE_SIZE
         ):
-            stop, reason = _check_event_for_idle_reason(event, kickoff_event_id)
-            if stop:
-                return reason
+            check = _check_event_for_idle_reason(event, kickoff_event_id)
+            if check.stop:
+                return check.idle_reason
             examined += 1
             if examined >= _IDLE_EVENT_SCAN_LIMIT:
                 break
@@ -1111,9 +1120,9 @@ class AnthropicHook(BaseHook):
         async for event in client.beta.sessions.events.list(
             session_id, order="desc", limit=_IDLE_EVENT_PAGE_SIZE
         ):
-            stop, reason = _check_event_for_idle_reason(event, kickoff_event_id)
-            if stop:
-                return reason
+            check = _check_event_for_idle_reason(event, kickoff_event_id)
+            if check.stop:
+                return check.idle_reason
             examined += 1
             if examined >= _IDLE_EVENT_SCAN_LIMIT:
                 break
