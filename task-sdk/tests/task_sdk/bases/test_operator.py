@@ -355,6 +355,44 @@ class TestBaseOperator:
                 xend_task.operator for xend_task in xend_tasks
             }
 
+    def test_set_dependencies_between_tasks_in_different_dags_raises(self):
+        dag1 = DAG(dag_id="test_dag1", schedule=None)
+        dag2 = DAG(dag_id="test_dag2", schedule=None)
+        op1 = BaseOperator(task_id="op1", dag=dag1)
+        op2 = BaseOperator(task_id="op2", dag=dag2)
+
+        with pytest.raises(RuntimeError, match="more than one Dag"):
+            op1 >> op2
+
+    def test_set_dependencies_between_equal_dags(self):
+        with DAG("same", schedule=None, start_date=DEFAULT_DATE) as dag:
+            a = BaseOperator(task_id="a")
+            BaseOperator(task_id="b")
+        other = copy.deepcopy(dag)
+        assert dag is not other
+        assert dag == other
+
+        b = other.get_task("b")
+        a >> b
+        assert a.downstream_task_ids == {"b"}
+        assert b.upstream_task_ids == {"a"}
+
+    @pytest.mark.parametrize("fan_out", [True, False])
+    def test_set_dependencies_does_not_hash_the_dag(self, fan_out):
+        with DAG("test_dag", schedule=None):
+            a, b, c = (BaseOperator(task_id=f"t_{i}") for i in range(3))
+
+        with mock.patch.object(DAG, "__hash__", side_effect=AssertionError("DAG hashed")):
+            if fan_out:
+                a >> [b, c]
+            else:
+                [b, c] >> a
+
+        if fan_out:
+            assert a.downstream_task_ids == {b.task_id, c.task_id}
+        else:
+            assert a.upstream_task_ids == {b.task_id, c.task_id}
+
     def test_chain(self):
         dag = DAG(dag_id="test_chain", schedule=None, start_date=datetime.now())
 

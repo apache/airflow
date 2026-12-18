@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 from abc import ABCMeta, abstractmethod
 from collections.abc import Sequence
@@ -28,7 +29,7 @@ from airflow.sdk.definitions._internal.mixins import DependencyMixin
 
 if TYPE_CHECKING:
     from airflow.sdk.api.datamodels._generated import DagAttributeTypes
-    from airflow.sdk.definitions.dag import DAG
+    from airflow.sdk.definitions.dag import DAG  # noqa: F401
     from airflow.sdk.definitions.edges import EdgeModifier
     from airflow.sdk.definitions.taskgroup import TaskGroup  # noqa: F401
     from airflow.sdk.types import Operator  # noqa: F401
@@ -111,11 +112,18 @@ class DAGNode(GenericDAGNode["DAG", "Operator", "TaskGroup"], DependencyMixin, m
 
         # relationships can only be set if the tasks share a single Dag. Tasks
         # without a Dag are assigned to that Dag.
-        dags: set[DAG] = {task.dag for task in [*self.roots, *task_list] if task.has_dag() and task.dag}
-
-        if len(dags) > 1:
-            raise RuntimeError(f"Tried to set relationships between tasks in more than one Dag: {dags}")
-        if len(dags) == 1:
+        # Hashing a Dag walks all task IDs. Deduplicate by identity before comparing distinct Dags.
+        by_identity = {
+            id(candidate): candidate
+            for task in itertools.chain(self.roots, task_list)
+            if task.has_dag() and (candidate := task.dag)
+        }
+        if len(by_identity) == 1:
+            dag = next(iter(by_identity.values()))
+        elif by_identity:
+            dags = set(by_identity.values())
+            if len(dags) > 1:
+                raise RuntimeError(f"Tried to set relationships between tasks in more than one Dag: {dags}")
             dag = dags.pop()
         else:
             raise ValueError(
