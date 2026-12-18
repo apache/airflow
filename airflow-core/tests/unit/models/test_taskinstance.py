@@ -5591,11 +5591,11 @@ def test_register_asset_changes_in_db_alias_skips_asset_conflicting_with_active(
     assert len(control_events) == 1
     assert [a.name for a in control_events[0].source_aliases] == ["conflict_alias"]
 
-    warnings = [
-        e for e in caplog if e["log_level"] == "warning" and e["event"].startswith("Skipping event for asset")
+    errors = [
+        e for e in caplog if e["log_level"] == "error" and e["event"].startswith("Skipping event for asset")
     ]
-    assert len(warnings) == 1
-    assert warnings[0]["event"] == (
+    assert len(errors) == 1
+    assert errors[0]["event"] == (
         f'Skipping event for asset "Asset(name={cand_name}, uri={cand_uri})" '
         f"from asset aliases conflict_alias: {expected_reason}"
     )
