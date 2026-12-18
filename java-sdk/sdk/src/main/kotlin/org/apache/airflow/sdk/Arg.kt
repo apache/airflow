@@ -91,4 +91,26 @@ class TaskRef<T> internal constructor(
     def.config(key, value)
     return this
   }
+
+  /**
+   * Declares a param of this task, which overrides the Dag's param of the same name for this task.
+   *
+   * ```java
+   * dag.task("report", Report.class).param("dry_run", Param.of(false));
+   * ```
+   *
+   * @param name Param name.
+   * @param param Default value, description and schema of the param.
+   * @return This handle, for chaining.
+   * @throws IllegalArgumentException if the task already has a param with that name.
+   *
+   * @see Param
+   */
+  fun param(
+    name: String,
+    param: Param,
+  ): TaskRef<T> {
+    require(def.params.putIfAbsent(name, param) == null) { "Task '${def.id}' already has a param named: $name" }
+    return this
+  }
 }

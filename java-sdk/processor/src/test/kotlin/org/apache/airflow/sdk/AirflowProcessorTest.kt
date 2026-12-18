@@ -3597,4 +3597,136 @@ class AirflowProcessorTest {
       assertThat(compilation).hadErrorContaining("@Airflow.OnKill method 'stop' must not be private, static or abstract")
     }
   }
+
+  private fun dagWithParams(methods: String) =
+    compile(
+      """
+      package org.apache.airflow.example;
+      import java.util.LinkedHashMap;
+      import java.util.List;
+      import java.util.Map;
+      import org.apache.airflow.sdk.Airflow;
+      import org.apache.airflow.sdk.Param;
+      @Airflow.Dag
+      public class TestExample {
+        @Airflow.Task(id = "report")
+        public void report() {}
+
+        @Airflow.Deps
+        static class Wiring implements TestExampleDeps {
+          void depends() { report(); }
+        }
+
+        $methods
+      }
+    """,
+    )
+
+  @Test
+  @DisplayName("call the @Airflow.Params methods from the builder, after the wiring ran")
+  fun generateBuilderCallsParamsMethods() {
+    val compilation =
+      dagWithParams(
+        """
+        @Airflow.Params
+        static Map<String, Param> params() {
+          var params = new LinkedHashMap<String, Param>();
+          params.put("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))));
+          params.put("owner", Param.required());
+          return params;
+        }
+
+        @Airflow.Params(task = "report")
+        static Map<String, Param> reportParams() { return Map.of("dry_run", Param.of(false)); }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .contains("Refs.record(dag, List.of(\"report\"), List.of(), new TestExample.Wiring()::depends);")
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .contains("Refs.dagParams(dag, TestExample.params());")
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .contains("Refs.taskParams(dag, \"report\", TestExample.reportParams());")
+
+    val build = loadGeneratedClasses(compilation).loadClass("org.apache.airflow.example.TestExampleBuilder").getMethod("build")
+
+    // DagDef's params and tasks are internal to the SDK module, so read them through their JVM getters.
+    fun Any.internal(name: String) =
+      javaClass.methods.first { it.name.startsWith("get$name") && it.name.contains('$') }.invoke(this) as Map<*, *>
+    val dag = build.invoke(null)
+    Assertions.assertEquals(listOf("region", "owner"), dag.internal("Params").keys.toList())
+    Assertions.assertEquals(
+      listOf("dry_run"),
+      dag
+        .internal("Tasks")["report"]!!
+        .internal("Params")
+        .keys
+        .toList(),
+    )
+  }
+
+  @Test
+  @DisplayName("leave the builder's return as it was for a Dag with no @Airflow.Params method")
+  fun generateBuilderWithoutParamsReturnsRecord() {
+    val compilation = dagWithParams("")
+
+    assertThat(compilation).succeeded()
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .contains("return Refs.record(dag,")
+  }
+
+  @Test
+  @DisplayName("reject an @Airflow.Params method the builder cannot call, or that names no task")
+  fun rejectBadParamsMethods() {
+    mapOf(
+      "private static Map<String, Param> p() { return Map.of(); }" to "must be static and not private",
+      "Map<String, Param> p() { return Map.of(); }" to "must be static and not private",
+      "static Map<String, Param> p(int x) { return Map.of(); }" to "must take no parameters",
+      "static Map<String, String> p() { return Map.of(); }" to "must return Map<String, Param>",
+      "static Param p() { return Param.required(); }" to "must return Map<String, Param>",
+      "static Map<String, Param> p() { return Map.of(); } " +
+        "@Airflow.Params static Map<String, Param> q() { return Map.of(); }" to
+        "more than one @Airflow.Params method for the Dag",
+    ).forEach { (method, message) ->
+      assertThat(dagWithParams("@Airflow.Params $method")).hadErrorContaining(message)
+    }
+
+    assertThat(dagWithParams("@Airflow.Params(task = \"nope\") static Map<String, Param> p() { return Map.of(); }"))
+      .hadErrorContaining("@Airflow.Params method 'p' names task 'nope', but Dag class TestExample declares no such task")
+    assertThat(
+      dagWithParams(
+        "@Airflow.Params(task = \"report\") static Map<String, Param> p() { return Map.of(); } " +
+          "@Airflow.Params(task = \"report\") static Map<String, Param> q() { return Map.of(); }",
+      ),
+    ).hadErrorContaining("more than one @Airflow.Params method for task 'report'")
+  }
+
+  @Test
+  @DisplayName("reject an @Airflow.Params method outside an @Airflow.Dag class")
+  fun rejectParamsOutsideDagClass() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import java.util.Map;
+        import org.apache.airflow.sdk.Airflow;
+        import org.apache.airflow.sdk.Param;
+        public class TestExample {
+          @Airflow.Params
+          static Map<String, Param> params() { return Map.of(); }
+        }
+      """,
+      )
+
+    assertThat(compilation).hadErrorContaining("@Airflow.Params method 'params' must be declared in an @Airflow.Dag class")
+  }
 }

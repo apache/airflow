@@ -164,7 +164,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | capability: `dag-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `timetable` | MAY † | ✗ | – | – | a schedule is a cron expression or preset only |
 | capability: `task-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
-| capability: `dag-params` | MUST † | ✗ | – | – |  |
+| capability: `dag-params` | MUST † | ✓ | 3.5.0 | 1.0.0 | Param.of / Param.required, declared with DagDef.param, TaskRef.param or @Airflow.Params |
 | capability: `dag-callbacks` | MAY † | ✗ | – | – |  |
 | capability: `explicit-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 | before / after, or @Airflow.Deps |
 | capability: `edge-labels` | MAY † | ✓ | 3.4.0 | 1.0.0 | Label.of(text).on(task) |

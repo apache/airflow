@@ -106,6 +106,10 @@ class AirflowClient:
     def get_dag(self, dag_id: str):
         return self._make_request(method="GET", endpoint=f"dags/{dag_id}")
 
+    def get_dag_details(self, dag_id: str):
+        """Get a Dag's details, which include its params."""
+        return self._make_request(method="GET", endpoint=f"dags/{dag_id}/details")
+
     def wait_for_dag(self, dag_id: str, timeout: int = 120, check_interval: int = 3):
         """Poll until *dag_id* is registered (parsed & serialized) and reachable via the API.
 

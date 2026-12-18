@@ -310,6 +310,52 @@ Every task of the Dag runs on the Java coordinator, so it needs a queue that
 task inherits it, including a ``TriggerDagRun`` task. A task's own ``queue`` wins over the Dag's, and the Dag's
 cannot be blank.
 
+Dag and task params
+~~~~~~~~~~~~~~~~~~~
+
+A Dag declares :doc:`params </core-concepts/params>` as Python's ``Param`` does: a default, a description and a
+JSON schema. Airflow builds the trigger form from them, and the server rejects a triggered run whose ``conf``
+does not match. ``Param.of(value)`` has a default, and ``Param.required()`` has none, so a run has to set it in
+its ``conf``. ``description`` and ``schema`` return a new ``Param``, and ``schema`` takes an ordinary ``Map``:
+
+.. code-block:: java
+
+    var days = Param.of(7).description("Days to report").schema(Map.of("type", "integer", "minimum", 1));
+    var owner = Param.required().schema(Map.of("type", "string"));
+
+``DagDef.param`` and ``TaskRef.param`` declare them with the interface. A param of a task overrides the Dag's
+param of the same name for that task:
+
+.. code-block:: java
+
+    var dag = new DagDef("report").param("days", days).param("owner", owner);
+    dag.task("report", Report.class).param("dry_run", Param.of(false));
+
+With annotations, mark a ``static`` method of the ``@Airflow.Dag`` class that returns a ``Map<String, Param>``
+with ``@Airflow.Params``, because an annotation attribute cannot hold a map. Name a task to give that task's
+params instead of the Dag's:
+
+.. code-block:: java
+
+    @Airflow.Params
+    static Map<String, Param> params() {
+      var params = new LinkedHashMap<String, Param>();
+      params.put("days", Param.of(7).description("Days to report").schema(Map.of("type", "integer", "minimum", 1)));
+      params.put("owner", Param.required().schema(Map.of("type", "string")));
+      return params;
+    }
+
+    @Airflow.Params(task = "report")
+    static Map<String, Param> reportParams() {
+      return Map.of("dry_run", Param.of(false));
+    }
+
+The trigger form lists the params in the order they are declared, so use a ``LinkedHashMap`` to choose it. A
+default is a string, number, boolean, list, map or ``null``, and ``Param.of`` rejects anything else. A param name
+can be declared once.
+
+A task cannot read its params yet.
+
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -1271,7 +1317,7 @@ Set ``java_executable`` to an absolute path in production, so tasks run on a kno
 Limitations
 -----------
 
-* **A Dag declared in Java cannot express everything yet.** Dag params, assets and dynamic task mapping have
+* **A Dag declared in Java cannot express everything yet.** Assets and dynamic task mapping have
   no Java form. Declare such a Dag in Python, and implement its tasks in Java with
   :func:`@task.stub <airflow.sdk.task.stub>`.
 * **Cluster policies do not apply to Dags declared in Java.** ``dag_policy`` and ``task_policy`` do not run when

@@ -21,6 +21,7 @@ package org.apache.airflow.sdk.internal
 
 import org.apache.airflow.sdk.Arg
 import org.apache.airflow.sdk.DagDef
+import org.apache.airflow.sdk.Param
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
@@ -78,6 +79,42 @@ object Refs {
         "every @Airflow.Task method must be called in the @Airflow.Deps class"
     }
     return dag
+  }
+
+  /**
+   * Declares the params of [dag] that an `@Airflow.Params` method returned, in the map's iteration order.
+   *
+   * @throws IllegalArgumentException if the method returned null, or a null param.
+   */
+  @JvmStatic
+  fun dagParams(
+    dag: DagDef,
+    params: Map<String, Param?>?,
+  ) {
+    requireNotNull(params) { "The @Airflow.Params method of Dag '${dag.id}' returned null" }
+    params.forEach { (name, param) ->
+      dag.param(name, requireNotNull(param) { "The @Airflow.Params method of Dag '${dag.id}' has a null param '$name'" })
+    }
+  }
+
+  /**
+   * Declares the params of the task [taskId] that an `@Airflow.Params(task = ...)` method returned, in the map's
+   * iteration order.
+   *
+   * @throws IllegalArgumentException if the method returned null or a null param, or [dag] has no such task.
+   */
+  @JvmStatic
+  fun taskParams(
+    dag: DagDef,
+    taskId: String,
+    params: Map<String, Param?>?,
+  ) {
+    requireNotNull(params) { "The @Airflow.Params method of task '$taskId' returned null" }
+    val task = requireNotNull(dag.tasks[taskId]) { "Dag '${dag.id}' has no task '$taskId'" }
+    params.forEach { (name, param) ->
+      requireNotNull(param) { "The @Airflow.Params method of task '$taskId' has a null param '$name'" }
+      require(task.params.putIfAbsent(name, param) == null) { "Task '$taskId' already has a param named: $name" }
+    }
   }
 
   /**
