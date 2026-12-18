@@ -657,6 +657,22 @@ class TestConf:
         message = "section/key [core/fernet_key] not found in config"
         assert message == exception
 
+    @patch("airflow.configuration.conf", new_callable=AirflowConfigParser)
+    def test_conf_vars_restores_bundle_config_and_its_default(self, parser):
+        option = ("dag_processor", "dag_bundle_config_list")
+        default = parser.get_default_value(*option)
+        assert default is not None
+
+        with conf_vars({option: "[]"}):
+            with conf_vars({option: None}):
+                assert not parser.has_option(*option)
+            assert parser.get(*option) == "[]"
+            assert parser.get_default_value(*option) == default
+
+        # A default restored as an explicit value would take precedence over the command.
+        parser.set("dag_processor", "dag_bundle_config_list_cmd", "echo []")
+        assert parser.getjson(*option) == []
+
     def test_config_override_original_when_non_empty_envvar_is_provided(self):
         key = "AIRFLOW__CORE__FERNET_KEY"
         value = "some value"
@@ -1934,6 +1950,7 @@ def test_sensitive_values():
         ("database", "sql_alchemy_conn_async"),
         ("core", "fernet_key"),
         ("core", "sql_alchemy_conn"),  # NOTE: Added for 3.2.1
+        ("dag_processor", "dag_bundle_config_list"),
         ("api_auth", "jwt_secret"),
         ("api", "secret_key"),
         ("secrets", "backend_kwargs"),
@@ -2302,6 +2319,21 @@ class TestWriteDefaultAirflowConfigurationIfNeeded:
             mock_mask_secret_sdk.assert_any_call("supersecret1")
             mock_mask_secret_sdk.assert_any_call("supersecret2")
             assert mock_mask_secret_sdk.call_count == 2
+
+
+@pytest.mark.parametrize("variant", ["core", "task-sdk"])
+def test_mask_secrets_tolerates_a_missing_bundle_command_only(variant, monkeypatch, tmp_path):
+    parser = create_fresh_airflow_config(variant)
+    monkeypatch.delenv("AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST", raising=False)
+    monkeypatch.setenv(
+        "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST_CMD", str(tmp_path / "missing-bundles")
+    )
+    parser.mask_secrets()
+
+    monkeypatch.delenv("AIRFLOW__CORE__FERNET_KEY", raising=False)
+    monkeypatch.setenv("AIRFLOW__CORE__FERNET_KEY_CMD", str(tmp_path / "missing-fernet-key"))
+    with pytest.raises(FileNotFoundError, match="missing-fernet-key"):
+        parser.mask_secrets()
 
 
 def test_default_api_secret_key_length():

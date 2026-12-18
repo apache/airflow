@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 
 from airflow.providers.common.compat.connection import get_async_connection
+from airflow.providers.discord.version_compat import AIRFLOW_V_3_0_PLUS
 from airflow.providers.http.hooks.http import HttpAsyncHook, HttpHook
 
 if TYPE_CHECKING:
@@ -48,7 +49,7 @@ class DiscordCommonHandler:
             endpoint = webhook_endpoint
         elif conn:
             extra = conn.extra_dejson
-            endpoint = extra.get("webhook_endpoint", "")
+            endpoint = extra.get("webhook_endpoint") or ""
         else:
             raise ValueError(
                 "Cannot get webhook endpoint: No valid Discord webhook endpoint or http_conn_id supplied."
@@ -169,15 +170,20 @@ class DiscordWebhookHook(HttpHook):
     @classmethod
     def get_connection_form_widgets(cls) -> dict[str, Any]:
         """Return connection widgets to add to Discord connection form."""
-        from flask_appbuilder.fieldwidgets import BS3TextFieldWidget
+        from flask_appbuilder.fieldwidgets import BS3PasswordFieldWidget, BS3TextFieldWidget
         from flask_babel import lazy_gettext
-        from wtforms import StringField
+        from wtforms import PasswordField, StringField
         from wtforms.validators import Optional
 
+        # The Airflow 2 edit form drops a password extra that is saved without being retyped.
+        if AIRFLOW_V_3_0_PLUS:
+            field_class, widget = PasswordField, BS3PasswordFieldWidget()
+        else:
+            field_class, widget = StringField, BS3TextFieldWidget()
         return {
-            "webhook_endpoint": StringField(
+            "webhook_endpoint": field_class(
                 lazy_gettext("Webhook Endpoint"),
-                widget=BS3TextFieldWidget(),
+                widget=widget,
                 validators=[Optional()],
                 default=None,
             ),

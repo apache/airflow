@@ -49,6 +49,12 @@ def get_provider_info():
                 "hook-class-name": "airflow.providers.papermill.hooks.kernel.KernelHook",
                 "hook-name": "Jupyter Kernel",
                 "connection-type": "jupyter_kernel",
+                "conn-fields": {
+                    "session_key": {
+                        "label": "Session Key",
+                        "schema": {"type": ["string", "null"], "format": "password"},
+                    }
+                },
             }
         ],
     }
