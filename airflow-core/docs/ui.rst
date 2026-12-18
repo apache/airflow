@@ -199,6 +199,16 @@ or click to drill down into logs and metadata.
         .. image:: img/ui-light/dag_overview_grid.png
            :alt: Grid View showing Dag run status matrix with varied task states (Light Mode)
 
+Gantt View
+''''''''''
+
+When the panel is wide enough, the Duration column shows the elapsed time of the latest
+attempt or loop iteration. Hover over an earlier bar to inspect its timing. Tasks that
+have not started show a gray label. The chart header displays the earliest available
+Dag run deadline. A dashed line marks its position on the timeline and turns red when
+Airflow reports a missed deadline. Distant deadlines stay in the header to keep short
+runs readable.
+
 .. _ui-graph-view:
 
 Graph View

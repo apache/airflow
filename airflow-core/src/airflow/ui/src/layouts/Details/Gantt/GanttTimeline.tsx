@@ -22,6 +22,7 @@ import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import { Badge, Box, Flex, Text } from "@chakra-ui/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import dayjs from "dayjs";
+import { useTranslation } from "react-i18next";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 
 import type { LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
@@ -43,6 +44,7 @@ import { useColorMode } from "src/context/colorMode";
 import { useGroupMembers } from "src/queries/useIsLoopGroup";
 import { useDurationFormat } from "src/utils";
 
+import { GanttHeader, type GanttDeadline } from "./GanttHeader";
 import {
   type GanttDataItem,
   GANTT_TIME_AXIS_TICK_COUNT,
@@ -72,6 +74,7 @@ const GANTT_AXIS_TICK_HEIGHT_PX = 6;
 
 type Props = {
   readonly dagId: string;
+  readonly deadline?: GanttDeadline | undefined;
   readonly flatNodes: Array<GridTask>;
   readonly gridSummaries: Array<LightGridTaskInstanceSummary>;
   readonly maxMs: number;
@@ -113,9 +116,10 @@ const toTooltipSummary = (
 
 export const GanttTimeline = ({
   dagId,
+  deadline,
   flatNodes,
   gridSummaries,
-  maxMs,
+  maxMs: rangeEnd,
   minMs,
   onSegmentClick,
   rowSegments,
@@ -123,7 +127,15 @@ export const GanttTimeline = ({
   scrollContainerRef,
   virtualizerScrollPaddingStart,
 }: Props) => {
-  const { locale } = useDurationFormat();
+  const { locale, renderDuration } = useDurationFormat();
+  const { t: translate } = useTranslation("components");
+  // Keep distant deadlines in the header without compressing short runs.
+  const showTarget =
+    deadline && rangeEnd > minMs && deadline.time >= minMs && deadline.time <= rangeEnd + (rangeEnd - minMs);
+  const maxMs = showTarget ? Math.max(rangeEnd, deadline.time + (rangeEnd - minMs) * 0.04) : rangeEnd;
+  const targetColor = deadline?.missed ? "error.fg" : "info.fg";
+  const targetLeft = showTarget ? `${((deadline.time - minMs) / (maxMs - minMs)) * 100}%` : undefined;
+
   const location = useLocation();
   const { groupId: selectedGroupId, mapIndex: selectedMapIndex, taskId: selectedTaskId } = useParams();
   const [searchParams] = useSearchParams();
@@ -137,7 +149,9 @@ export const GanttTimeline = ({
   // mapped expansion it is the map slot, so reading it here rings bars of an unrelated pass.
   const pinnedPass = searchParams.get(SearchParamsKeys.ITERATION);
   const pinnedOutline = SELECTED_TASK_OUTLINE_COLOR[colorMode];
-  const [bodyWidthPx, setBodyWidthPx] = useState(0);
+  const [chartWidth, setChartWidth] = useState(0);
+  const labelWidth = chartWidth >= 360 ? 108 : 0;
+  const bodyWidthPx = chartWidth - labelWidth;
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
@@ -148,10 +162,10 @@ export const GanttTimeline = ({
     }
 
     const resizeObserver = new ResizeObserver((entries) => {
-      const nextWidth = entries[0]?.contentRect.width;
+      const nextWidth = element.offsetWidth || entries[0]?.contentRect.width;
 
       if (nextWidth !== undefined) {
-        setBodyWidthPx(nextWidth);
+        setChartWidth(nextWidth);
       }
     });
 
@@ -166,11 +180,16 @@ export const GanttTimeline = ({
   const maxTryByKey = buildMaxTryByKey(rowSegments.flat());
   const spanMs = Math.max(1, maxMs - minMs);
 
-  // Derive tick count from available width so labels never overlap.
   // Allow MIN_TICK_SPACING_PX per tick so labels never overlap.
   const tickCount =
     bodyWidthPx > 0 ? Math.max(2, Math.floor(bodyWidthPx / MIN_TICK_SPACING_PX)) : GANTT_TIME_AXIS_TICK_COUNT;
-  const timeTicks = buildGanttTimeAxisTicks(minMs, maxMs, { locale, tickCount });
+  // Rounding can put the penultimate tick within the final timestamp's label.
+  const timeTicks = buildGanttTimeAxisTicks(minMs, maxMs, { locale, tickCount }).filter(
+    ({ labelAlign, leftPct }) =>
+      !bodyWidthPx ||
+      labelAlign !== "center" ||
+      ((100 - leftPct) * bodyWidthPx) / 100 >= MIN_TICK_SPACING_PX * 0.75,
+  );
 
   const rowVirtualizer = useVirtualizer({
     count: flatNodes.length,
@@ -207,7 +226,9 @@ export const GanttTimeline = ({
       maxW="100%"
       minW={0}
       overflow="clip"
+      pe={`${labelWidth}px`}
       position="relative"
+      ref={bodyRef}
       style={{ isolation: "isolate" }}
       w="100%"
       zIndex={0}
@@ -222,7 +243,7 @@ export const GanttTimeline = ({
         top={0}
         zIndex={3}
       >
-        <Box aria-hidden flexShrink={0} h={`${GANTT_TOP_PADDING_PX}px`} />
+        <GanttHeader deadline={deadline} labelWidth={labelWidth} minMs={minMs} />
         <Box
           borderBottomWidth={1}
           borderColor="border"
@@ -231,6 +252,18 @@ export const GanttTimeline = ({
           position="relative"
           w="100%"
         >
+          {targetLeft ? (
+            <Box
+              aria-hidden
+              bg={targetColor}
+              borderRadius="full"
+              bottom="-4px"
+              boxSize="7px"
+              left={targetLeft}
+              position="absolute"
+              transform="translateX(-50%)"
+            />
+          ) : undefined}
           {timeTicks.map(({ label, labelAlign, leftPct }) => (
             <Fragment key={`gantt-time-tick-${leftPct}`}>
               <Box
@@ -244,7 +277,7 @@ export const GanttTimeline = ({
               />
               <Text
                 bottom={`${GANTT_AXIS_TICK_HEIGHT_PX + 2}px`}
-                color="border.emphasized"
+                color="fg.muted"
                 fontSize="xs"
                 left={`${leftPct}%`}
                 lineHeight={1}
@@ -266,7 +299,7 @@ export const GanttTimeline = ({
         </Box>
       </Flex>
 
-      <Box maxW="100%" minW={0} overflow="hidden" position="relative" ref={bodyRef} w="100%" zIndex={0}>
+      <Box maxW="100%" minW={0} overflow="visible" position="relative" w="100%" zIndex={0}>
         <Box h={`${rowVirtualizer.getTotalSize()}px`} maxW="100%" position="relative" w="100%">
           <Box
             aria-hidden
@@ -291,6 +324,20 @@ export const GanttTimeline = ({
               />
             ))}
           </Box>
+          {targetLeft ? (
+            <Box
+              aria-hidden
+              borderColor={targetColor}
+              borderLeftWidth="2px"
+              borderStyle="dashed"
+              h="100%"
+              left={targetLeft}
+              pointerEvents="none"
+              position="absolute"
+              top={0}
+              zIndex={2}
+            />
+          ) : undefined}
           {virtualItems.map((vItem) => {
             const node = flatNodes[vItem.index];
 
@@ -309,6 +356,17 @@ export const GanttTimeline = ({
                       segmentLayout(segment).widthPx >= MIN_SEGMENT_RENDER_PX,
                   )
                 : allSegments;
+            // One label per row. Earlier attempts and loop passes keep their own tooltips.
+            const actual = segments.reduce<GanttDataItem | undefined>(
+              (latest, segment) =>
+                segment.state !== "queued" &&
+                segment.state !== "scheduled" &&
+                segment.state !== "upstream_failed" &&
+                (!latest || segment.x[1] > latest.x[1])
+                  ? segment
+                  : latest,
+              undefined,
+            );
             const taskId = node.id;
             const isSelected = isTaskRowSelected(node, {
               groupId: selectedGroupId,
@@ -468,6 +526,27 @@ export const GanttTimeline = ({
                     );
                   })}
                 </Box>
+                {labelWidth ? (
+                  <Flex
+                    align="center"
+                    fontSize="xs"
+                    fontVariantNumeric="tabular-nums"
+                    h="100%"
+                    justify="end"
+                    left="100%"
+                    position="absolute"
+                    top={0}
+                    w={`${labelWidth - 8}px`}
+                  >
+                    {actual ? (
+                      renderDuration((actual.x[1] - actual.x[0]) / 1000)
+                    ) : gridSummary?.state === null ? (
+                      <Badge bg="none.subtle" color="none.fg" size="xs">
+                        {translate("durationChart.notStarted")}
+                      </Badge>
+                    ) : undefined}
+                  </Flex>
+                ) : undefined}
               </Box>
             );
           })}

@@ -22,7 +22,7 @@ import type { RefObject } from "react";
 import { Box, Flex } from "@chakra-ui/react";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useGanttServiceGetGanttData } from "openapi/queries";
+import { useDeadlinesServiceGetDeadlines, useGanttServiceGetGanttData } from "openapi/queries";
 import type { DagRunState, DagRunType } from "openapi/requests/types.gen";
 
 import {
@@ -194,6 +194,17 @@ export const Gantt = ({
   const allDataItems = [...ganttDataItems, ...mappedDataItems];
   const rowSegments = buildGanttRowSegments(rows, allDataItems);
 
+  // Reuse the earliest deadline requested by the Run page for its Callbacks tab.
+  const { data: deadlines } = useDeadlinesServiceGetDeadlines(
+    { dagId, dagRunId: runId, limit: 1 },
+    undefined,
+    { enabled: false },
+  );
+  const first = deadlines?.deadlines[0];
+  const deadline =
+    first?.dag_run_id === runId && first.dag_id === dagId
+      ? { missed: first.missed, time: Date.parse(first.deadline_time) }
+      : undefined;
   const { maxMs, minMs } = computeGanttTimeRangeMs({
     ganttItems: allDataItems,
     selectedRun,
@@ -212,6 +223,7 @@ export const Gantt = ({
     Boolean(selectedRun) && dagId ? (
       <GanttTimeline
         dagId={dagId}
+        deadline={deadline}
         flatNodes={rows}
         gridSummaries={gridSummaries}
         maxMs={maxMs}

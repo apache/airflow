@@ -120,9 +120,59 @@ const getComputedStyleOf = (node: Element) => globalThis.getComputedStyle(node);
 
 const PASS_MEMBERS = ["refine.improve", "refine.evaluate"];
 
+const mockChartWidth = () => {
+  let observerCallback: ResizeObserverCallback | undefined;
+
+  vi.stubGlobal(
+    "ResizeObserver",
+    class MockResizeObserver {
+      public disconnect = vi.fn();
+      public observe = vi.fn();
+      public unobserve = vi.fn();
+      public constructor(callback: ResizeObserverCallback) {
+        observerCallback = callback;
+      }
+    },
+  );
+
+  return () =>
+    act(() => {
+      observerCallback?.([{ contentRect: { width: 1000 } } as ResizeObserverEntry], {} as ResizeObserver);
+    });
+};
+
 describe("GanttTimeline segment bars", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it.each([false, true])("shows only the latest duration (loop: %s)", (loop) => {
+    const resize = mockChartWidth();
+    const attempts = [1, 2, 3].map((index) => ({
+      ...buildSegment(String(index), MIN_MS + index * 60_000, MIN_MS + index * 60_000 + index * 10_000),
+      ...(loop ? { loopIteration: { iteration: index, loop_id: "refine" } } : { tryNumber: index }),
+    }));
+
+    render(
+      <GanttTimeline {...defaultProps} rowSegments={[attempts]} scrollContainerRef={makeScrollRef()} />,
+      { wrapper: TestWrapper },
+    );
+    resize();
+    expect(screen.getAllByRole("link")).toHaveLength(3);
+    expect(screen.getByText("30s")).toBeInTheDocument();
+    expect(screen.queryByText("20s")).not.toBeInTheDocument();
+  });
+
+  it("labels a missed deadline even when the panel is narrow", () => {
+    render(
+      <GanttTimeline
+        {...defaultProps}
+        deadline={{ missed: true, time: MIN_MS + 1000 }}
+        scrollContainerRef={makeScrollRef()}
+      />,
+      { wrapper: TestWrapper },
+    );
+    expect(screen.getByText(/durationChart.deadlineMissed/u)).toBeInTheDocument();
   });
 
   it.each([1, 3])("shows loop iteration %s in the hovered bar's tooltip", async (iteration) => {
@@ -368,25 +418,7 @@ describe("GanttTimeline segment bars", () => {
     // A 2-second bar → (2 000 / 600 000) * 1 000 ≈ 3.33 px  <  5 px threshold → hidden
     // A 5-minute execution bar → (300 000 / 600 000) * 1 000 = 500 px → visible
 
-    let observerCallback: ResizeObserverCallback | undefined;
-
-    vi.stubGlobal(
-      "ResizeObserver",
-      class MockResizeObserver {
-        public constructor(callback: ResizeObserverCallback) {
-          observerCallback = callback;
-        }
-        public disconnect() {
-          /* empty */
-        }
-        public observe() {
-          /* empty */
-        }
-        public unobserve() {
-          /* empty */
-        }
-      },
-    );
+    const resize = mockChartWidth();
 
     const scheduledSegment: GanttDataItem = {
       queued_when: new Date(MIN_MS + 2000).toISOString(),
@@ -426,9 +458,7 @@ describe("GanttTimeline segment bars", () => {
     );
 
     // Fire the ResizeObserver callback to set bodyWidthPx = 1000, enabling the filter.
-    act(() => {
-      observerCallback?.([{ contentRect: { width: 1000 } } as ResizeObserverEntry], {} as ResizeObserver);
-    });
+    resize();
 
     // Only the execution bar should be rendered; scheduled and queued are too narrow.
     expect(screen.getAllByRole("link")).toHaveLength(1);
