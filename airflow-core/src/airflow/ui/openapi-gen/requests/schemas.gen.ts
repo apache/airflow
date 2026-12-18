@@ -320,6 +320,16 @@ export const $AssetEventResponse = {
             ],
             title: 'Source Region Index'
         },
+        source_dag_run: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/AssetEventSourceDagRun'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         created_dagruns: {
             items: {
                 '$ref': '#/components/schemas/DagRunAssetReference'
@@ -348,6 +358,40 @@ export const $AssetEventResponse = {
     required: ['id', 'asset_id', 'source_map_index', 'created_dagruns', 'timestamp'],
     title: 'AssetEventResponse',
     description: 'Asset event serializer for responses.'
+} as const;
+
+export const $AssetEventSourceDagRun = {
+    properties: {
+        dag_id: {
+            type: 'string',
+            title: 'Dag Id'
+        },
+        run_id: {
+            type: 'string',
+            title: 'Run Id'
+        },
+        logical_date: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Logical Date'
+        },
+        run_after: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Run After'
+        }
+    },
+    type: 'object',
+    required: ['dag_id', 'run_id', 'logical_date', 'run_after'],
+    title: 'AssetEventSourceDagRun',
+    description: 'The Dag run that produced an asset event.'
 } as const;
 
 export const $AssetExpressionAlias = {
