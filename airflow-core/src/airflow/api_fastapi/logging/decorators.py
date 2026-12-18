@@ -194,32 +194,52 @@ def _mask_xcom_fields(extra_fields):
     return {k: "***" if k == "value" else v for k, v in extra_fields.items()}
 
 
-async def _resolve_team_name(params: dict, *, dag_id: str | None, session: AsyncSession) -> str | None:
+def _get_declared_body_fields(body: dict, route) -> dict:
+    """
+    Return the fields of ``body`` that the route's request body declares.
+
+    The audit row is written before the route validates the body, so a field the route would reject
+    with a 422 must not scope the row. A route declaring no body, or one that is not an object (a
+    bulk body is a list of actions), declares no field.
+    """
+    body_field = getattr(route, "body_field", None)
+    model_fields = getattr(getattr(body_field, "field_info", None), "annotation", None)
+    model_fields = getattr(model_fields, "model_fields", None) or {}
+    declared = {
+        field.validation_alias if isinstance(field.validation_alias, str) else field.alias or name
+        for name, field in model_fields.items()
+    }
+    return {key: value for key, value in body.items() if key in declared}
+
+
+async def _resolve_team_name(
+    path_params: Mapping, body: dict, *, dag_id: str | None, session: AsyncSession
+) -> str | None:
     """
     Return the team the audited action belongs to, for the resources that own no Dag.
 
-    A Dag-scoped event has its team stamped from ``dag_id`` when the row is inserted, and a request
-    whose body names a team carries it directly. What is left is an action on a team-scoped resource that
-    names no team -- a deletion, or a patch that does not touch ``team_name`` -- where the team can
-    only come from the resource being acted on. It is read here rather than in the routes because
-    this dependency runs before the endpoint, so the row is still there to read even when the action
-    is about to delete it.
+    The team is the one owning what the action acts on, never the one a request asks for: a patch
+    moving a resource to another team is filed under the team it leaves. A Dag-scoped event has its
+    team stamped from ``dag_id`` when the row is inserted. A resource named in the
+    path is read here rather than in the routes because this dependency runs before the endpoint, so
+    the row is still there to read even when the action is about to delete it. What names neither a
+    Dag nor a resource is a create, whose body names the team the new resource will belong to.
     """
-    team_name = params.get("team_name")
+    if dag_id:
+        # Left to the insert-time hook on ``Log``, which covers every writer of an audit row rather
+        # than only this one, and resolves a Dag's team through its bundle instead of a column.
+        return None
+    for param, (team_column, resource_column) in TEAM_SCOPED_RESOURCES.items():
+        if (resource_id := path_params.get(param)) is not None:
+            if not conf.getboolean("core", "multi_team"):
+                return None
+            return await session.scalar(select(team_column).where(resource_column == resource_id))
+    team_name = body.get("team_name")
     if isinstance(team_name, str):
         # The endpoint's own validation rejects a name that is too long or malformed, but this row
         # is committed before that runs, so recording it would fail the insert on a backend that
         # enforces the column width. The value stays visible in ``extra`` either way.
         return None if find_invalid_team_names([team_name]) else team_name
-    if dag_id:
-        # Left to the insert-time hook on ``Log``, which covers every writer of an audit row rather
-        # than only this one, and resolves a Dag's team through its bundle instead of a column.
-        return None
-    if not conf.getboolean("core", "multi_team"):
-        return None
-    for param, (team_column, resource_column) in TEAM_SCOPED_RESOURCES.items():
-        if (resource_id := params.get(param)) is not None:
-            return await session.scalar(select(team_column).where(resource_column == resource_id))
     return None
 
 
@@ -315,10 +335,9 @@ def action_logging(event: str | None = None):
         # takes one (a backfill names its dag_id in the body). A query parameter must never scope the
         # row, or ``POST /connections?dag_id=x`` would file that connection write among Dag x's rows.
         # The same holds for the row's team, which the team-scoped audit views filter on.
-        # The body only scopes the row on a route that declares one, and never overrides the path.
-        scope = {**request.path_params}
-        if has_json_body and getattr(request.scope.get("route"), "body_field", None) is not None:
-            scope = {**masked_body_json, **scope}
+        # The body only scopes the row through the fields its route declares, and never overrides the path.
+        declared_body = _get_declared_body_fields(masked_body_json, request.scope.get("route"))
+        scope = {**declared_body, **request.path_params}
         dag_id = scope.get("dag_id")
         # The run comes from the path when the route names one there, else from the body, which
         # calls it ``run_id`` or ``dag_run_id`` depending on the endpoint.
@@ -343,7 +362,9 @@ def action_logging(event: str | None = None):
             task_id=scope.get("task_id"),
             dag_id=dag_id,
             run_id=run_id,
-            team_name=await _resolve_team_name(scope, dag_id=dag_id, session=session),
+            team_name=await _resolve_team_name(
+                request.path_params, declared_body, dag_id=dag_id, session=session
+            ),
         )
 
         if "logical_date" in request.query_params:

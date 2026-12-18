@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from unittest.mock import MagicMock, sentinel
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import Request
@@ -30,6 +30,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from airflow import settings
 from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
+from airflow.api_fastapi.core_api.datamodels.backfills import BackfillPostBody
+from airflow.api_fastapi.core_api.datamodels.dag_run import (
+    ClearPartitionsBody,
+    DAGRunPatchBody,
+    TriggerDAGRunPostBody,
+)
+from airflow.api_fastapi.core_api.datamodels.pools import PoolBody
+from airflow.api_fastapi.core_api.datamodels.variables import VariableBody
 from airflow.api_fastapi.logging.decorators import (
     _mask_connection_fields,
     _mask_variable_fields,
@@ -73,25 +81,38 @@ def _run_log_action(event: str, request: Request) -> None:
     asyncio.run(_run())
 
 
-def _logged_row(*, event, query_string=b"", path_params=None, body=None, route_body_field=None):
-    """Run ``log_action`` for a POST request, and return the row it adds."""
+def _route_declaring(body_model) -> APIRoute:
+    """Return a route whose request body is ``body_model``, built by FastAPI as for a real endpoint."""
 
+    async def endpoint(body): ...
+
+    endpoint.__annotations__ = {"body": body_model}
+    return APIRoute("/", endpoint, methods=["POST"])
+
+
+def _request(*, method="POST", query_string=b"", path_params=None, body=None, body_model=None) -> Request:
     async def receive():
         return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
 
-    request = Request(
+    return Request(
         {
             "type": "http",
-            "method": "POST",
+            "method": method,
             "headers": [(b"content-type", b"application/json")] if body is not None else [],
             "query_string": query_string,
             "path_params": path_params or {},
-            "route": MagicMock(spec=APIRoute, body_field=route_body_field),
+            "route": _route_declaring(body_model)
+            if body_model
+            else MagicMock(spec=APIRoute, body_field=None),
         },
         receive=receive,
     )
+
+
+def _logged_row(*, event, **request_fields):
+    """Run ``log_action`` for a request, and return the row it adds."""
     session = MagicMock(spec=AsyncSession)
-    asyncio.run(action_logging(event=event)(request=request, session=session, user=None))
+    asyncio.run(action_logging(event=event)(request=_request(**request_fields), session=session, user=None))
     (logged,) = session.add.call_args.args
     return logged
 
@@ -407,9 +428,7 @@ class TestActionLoggingTeamName:
         ],
     )
     def test_team_name_is_taken_from_the_request_body(self, query_string, body, expected_team_name):
-        logged = _logged_row(
-            event="post_pool", query_string=query_string, body=body, route_body_field=sentinel.body_field
-        )
+        logged = _logged_row(event="post_pool", query_string=query_string, body=body, body_model=PoolBody)
 
         assert logged.team_name == expected_team_name
 
@@ -423,8 +442,17 @@ class TestActionLoggingTeamName:
     def test_a_name_no_team_can_have_is_not_recorded(self, team_name):
         """The row is committed before the endpoint validates the request, so a name the column
         cannot hold would fail the insert instead of the request."""
+        logged = _logged_row(event="post_pool", body={"team_name": team_name}, body_model=PoolBody)
+
+        assert logged.team_name is None
+
+    def test_a_dag_scoped_row_does_not_take_a_body_team_name(self):
+        """The Dag's team is stamped when the row is inserted, which keeps a team already set."""
         logged = _logged_row(
-            event="post_pool", body={"team_name": team_name}, route_body_field=sentinel.body_field
+            event="patch_dag_run",
+            path_params={"dag_id": "team_a_dag", "dag_run_id": "r"},
+            body={"state": "failed", "team_name": "some_team"},
+            body_model=DAGRunPatchBody,
         )
 
         assert logged.team_name is None
@@ -550,6 +578,34 @@ class TestActionLoggingResourceTeamName:
 
         assert session.scalar(select(Log).order_by(Log.id.desc())).team_name is None
 
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_a_body_team_name_does_not_override_the_resource_team(self, session):
+        """A patch moving ``team_var`` to another team is filed under the team that owns it."""
+        self._create_resources_owned_by_a_team(session)
+        request = _request(
+            method="PATCH",
+            path_params={"variable_key": "team_var"},
+            body={"key": "team_var", "value": "1", "team_name": "other_team"},
+            body_model=VariableBody,
+        )
+
+        _run_log_action("patch_variable", request)
+
+        assert session.scalar(select(Log).order_by(Log.id.desc())).team_name == "payments"
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_a_body_resource_does_not_set_the_team(self, session):
+        self._create_resources_owned_by_a_team(session)
+        request = _request(
+            path_params={},
+            body={"key": "k", "value": "v", "pool_name": "team_pool"},
+            body_model=VariableBody,
+        )
+
+        _run_log_action("post_variable", request)
+
+        assert session.scalar(select(Log).order_by(Log.id.desc())).team_name is None
+
 
 class TestActionLoggingDagScope:
     """``dag_id``/``task_id``/``run_id`` scope an audit row to a Dag, so a query parameter must not
@@ -585,7 +641,7 @@ class TestActionLoggingDagScope:
             event="patch_dag",
             path_params={"dag_id": "target_dag"},
             body={"dag_id": "victim_dag"},
-            route_body_field=sentinel.body_field,
+            body_model=BackfillPostBody,
         )
         assert logged.dag_id == "target_dag"
 
@@ -594,9 +650,19 @@ class TestActionLoggingDagScope:
             event="patch_dag_run",
             path_params={"dag_id": "target_dag", "dag_run_id": "target_run"},
             body={"run_id": "other_run"},
-            route_body_field=sentinel.body_field,
+            body_model=ClearPartitionsBody,
         )
         assert logged.run_id == "target_run"
+
+    def test_a_body_field_the_route_does_not_declare_does_not_scope_the_row(self):
+        # The row is written before the route rejects the field with a 422.
+        logged = _logged_row(
+            event="trigger_dag_run",
+            path_params={"dag_id": "target_dag"},
+            body={"dag_run_id": "target_run", "run_id": "other_run", "task_id": "other_task"},
+            body_model=TriggerDAGRunPostBody,
+        )
+        assert (logged.run_id, logged.task_id) == ("target_run", None)
 
 
 class TestActionLoggingUnparsableBody:
