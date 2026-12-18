@@ -45,9 +45,9 @@ def run_with_db_retries(max_retries: int = MAX_DB_RETRIES, logger: Logger | None
         wait=tenacity.wait_random_exponential(multiplier=0.5, max=5),
         stop=tenacity.stop_after_attempt(max_retries),
         reraise=True,
-        **kwargs,
     )
-    if logger is not None:
+    retry_kwargs.update(kwargs)
+    if logger is not None and "before_sleep" not in kwargs:
         retry_kwargs["before_sleep"] = tenacity.before_sleep_log(logger, logging.DEBUG, True)
 
     return tenacity.Retrying(**retry_kwargs)
