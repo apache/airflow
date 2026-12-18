@@ -22,11 +22,11 @@ Airflow® is tested with:
 
  .. Beginning of the auto-generated tested versions
 
-* Python: 3.10, 3.11, 3.12, 3.13, 3.14
+* Python: 3.11, 3.12, 3.13, 3.14
 
 * Databases:
 
-  * PostgreSQL: 14, 15, 16, 17, 18
+  * PostgreSQL: 15, 16, 17, 18, 19
   * MySQL: 8.0, 8.4, `Innovation <https://dev.mysql.com/blog-archive/introducing-mysql-innovation-and-long-term-support-lts-versions>`_
   * SQLite: 3.15.0+
 

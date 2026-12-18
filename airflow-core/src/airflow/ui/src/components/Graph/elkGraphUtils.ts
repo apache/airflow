@@ -21,6 +21,7 @@ import type { ElkNode, ElkExtendedEdge, ElkShape } from "elkjs";
 import type { EdgeResponse, NodeResponse } from "openapi/requests/types.gen";
 
 import type { Direction } from "./DirectionDropdown";
+import { MAPPED_NODE_MIN_WIDTH_PX, getMappedNodeHeight } from "./mappedNodeLayout";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -45,10 +46,14 @@ export type FormattedNode = {
   childCount?: number;
   edges?: Array<FormattedEdge>;
   isGroup: boolean;
+  isLoop?: boolean;
   isMapped?: boolean;
   isOpen?: boolean;
+  loopMaxIterations?: number;
   setupTeardownType?: NodeResponse["setup_teardown_type"];
   team?: string | null;
+  triggerId?: number | null;
+  triggerStatus?: NodeResponse["trigger_status"];
   uiColor?: string | null;
   uiFgcolor?: string | null;
 } & ElkShape &
@@ -58,6 +63,8 @@ export type GenerateElkProps = {
   direction: Direction;
   edges: Array<EdgeResponse>;
   font: string;
+  /** Map indexes listed in each expanded mapped task's node, which grows to hold them. */
+  mappedRowCounts?: Record<string, number>;
   nodes: Array<NodeResponse>;
   openGroupIds?: Array<string>;
 };
@@ -78,6 +85,26 @@ const getTextWidth = (text: string, font: string) => {
   }
 
   return Math.max(200, text.length * 9);
+};
+
+const HEADER_ICONS_WIDTH_PX = 16;
+// Extra slack for nodes with a toggle or loop badge, so the name never touches them, including when a translation of "N tasks" runs longer than English.
+const HEADER_TOGGLE_SLACK_PX = 48;
+const LOOP_ICON_WIDTH_PX = 20;
+
+// Width the node's header needs: name, loop badge and the group/mapped toggle that sits beside it.
+export const getNodeHeaderWidth = (node: NodeResponse, font: string): number => {
+  // The loop badge reads "ran/max" while a run is in view, so budget that widest form.
+  const loopBadge = node.is_loop
+    ? ` ${node.loop_max_iterations ?? ""}/${node.loop_max_iterations ?? ""}`
+    : "";
+  // A mapped task carries a group-style "+ 1000 Mapped" toggle in its header, so budget for it.
+  const toggle = node.children ? ` + ${node.children.length} tasks` : node.is_mapped ? " + 1000 Mapped" : "";
+  const text = `${node.label}${node.is_mapped ? "[1000]" : ""}${loopBadge}${toggle}`;
+
+  const slack = Boolean(node.children) || Boolean(node.is_loop) ? HEADER_TOGGLE_SLACK_PX : 0;
+
+  return getTextWidth(text, font) + HEADER_ICONS_WIDTH_PX + slack + (node.is_loop ? LOOP_ICON_WIDTH_PX : 0);
 };
 
 // ---------------------------------------------------------------------------
@@ -102,6 +129,19 @@ const formatElkEdge = (edge: EdgeResponse, font: string, node?: NodeResponse): F
   sources: [edge.source_id],
   targets: [edge.target_id],
 });
+
+const areSetsEqual = (left: Set<string>, right: Set<string>) => {
+  if (left.size !== right.size) {
+    return false;
+  }
+  for (const value of left) {
+    if (!right.has(value)) {
+      return false;
+    }
+  }
+
+  return true;
+};
 
 /**
  * Returns true when every child task with at least one external connection
@@ -181,22 +221,9 @@ export const hasUniformExternalConnectivity = (
     return false;
   }
 
-  const setsEqual = (left: Set<string>, right: Set<string>) => {
-    if (left.size !== right.size) {
-      return false;
-    }
-    for (const value of left) {
-      if (!right.has(value)) {
-        return false;
-      }
-    }
-
-    return true;
-  };
-
   return rest.every(
     (profile) =>
-      setsEqual(profile.sources, reference.sources) && setsEqual(profile.targets, reference.targets),
+      areSetsEqual(profile.sources, reference.sources) && areSetsEqual(profile.targets, reference.targets),
   );
 };
 
@@ -234,27 +261,27 @@ const rewriteGroupEdges = ({
   const seen = new Set<string>();
 
   return edges
-    .filter((fe) => preserveInternal || !(childIdSet.has(fe.source_id) && childIdSet.has(fe.target_id)))
-    .map((fe) => {
-      const sourceIsChild = childIdSet.has(fe.source_id);
-      const targetIsChild = childIdSet.has(fe.target_id);
+    .filter((edge) => preserveInternal || !(childIdSet.has(edge.source_id) && childIdSet.has(edge.target_id)))
+    .map((edge) => {
+      const sourceIsChild = childIdSet.has(edge.source_id);
+      const targetIsChild = childIdSet.has(edge.target_id);
 
       // Internal edges of an open group must pass through unchanged so the
       // caller can recognise and extract them. Rewriting both endpoints to
       // ``groupId`` would (a) collapse them to a self-loop and (b) hide them
       // from the subsequent internal-edge extraction loop.
       if (preserveInternal && sourceIsChild && targetIsChild) {
-        return fe;
+        return edge;
       }
 
       return {
-        ...fe,
-        source_id: sourceIsChild ? groupId : fe.source_id,
-        target_id: targetIsChild ? groupId : fe.target_id,
+        ...edge,
+        source_id: sourceIsChild ? groupId : edge.source_id,
+        target_id: targetIsChild ? groupId : edge.target_id,
       };
     })
-    .filter((fe) => {
-      const key = `${fe.source_id}-${fe.target_id}`;
+    .filter((edge) => {
+      const key = `${edge.source_id}-${edge.target_id}`;
 
       if (seen.has(key)) {
         return false;
@@ -290,6 +317,7 @@ export const generateElkGraph = ({
   direction,
   edges: unformattedEdges,
   font,
+  mappedRowCounts,
   nodes,
   openGroupIds,
 }: GenerateElkProps): ElkNode => {
@@ -348,12 +376,21 @@ export const generateElkGraph = ({
         edges: internalEdges,
         id: node.id,
         isGroup: true,
+        isLoop: node.is_loop === null ? undefined : node.is_loop,
         isOpen,
         label: node.label,
         layoutOptions: {
+          // An open group is sized by its children, so a loop group also needs room for its own header.
+          ...(node.is_loop
+            ? {
+                "elk.nodeSize.constraints": "MINIMUM_SIZE",
+                "elk.nodeSize.minimum": `(${getNodeHeaderWidth(node, font)}, 0)`,
+              }
+            : {}),
           "elk.padding": "[top=80,left=15,bottom=15,right=15]",
           ...(direction === "RIGHT" ? { "elk.portConstraints": "FIXED_SIDE" } : {}),
         },
+        loopMaxIterations: node.loop_max_iterations ?? undefined,
         uiColor: node.ui_color,
         uiFgcolor: node.ui_fgcolor,
       };
@@ -369,10 +406,15 @@ export const generateElkGraph = ({
       });
     }
 
-    const label = `${node.label}${node.is_mapped ? "[1000]" : ""}${node.children ? ` + ${node.children.length} tasks` : ""}`;
-    let width = getTextWidth(label, font) + 16; // 16 for icons
+    let width = getNodeHeaderWidth(node, font);
     const hasStateBar = Boolean(node.is_mapped) || Boolean(node.children);
     let height = hasStateBar ? 90 : 80;
+    const mappedRowCount = mappedRowCounts?.[node.id];
+
+    if (mappedRowCount !== undefined) {
+      height = getMappedNodeHeight(mappedRowCount);
+      width = Math.max(width, MAPPED_NODE_MIN_WIDTH_PX);
+    }
 
     if (node.type === "join") {
       width = 10;
@@ -388,13 +430,17 @@ export const generateElkGraph = ({
       height,
       id: node.id,
       isGroup: Boolean(node.children),
+      isLoop: node.is_loop === null ? undefined : node.is_loop,
       isMapped: node.is_mapped === null ? undefined : node.is_mapped,
       label: node.label,
       layoutOptions: direction === "RIGHT" ? { "elk.portConstraints": "FIXED_SIDE" } : undefined,
+      loopMaxIterations: node.loop_max_iterations ?? undefined,
       operator: node.operator,
       setupTeardownType: node.setup_teardown_type,
       team: node.team,
       tooltip: node.tooltip,
+      triggerId: node.trigger_id,
+      triggerStatus: node.trigger_status,
       type: node.type,
       uiColor: node.ui_color,
       uiFgcolor: node.ui_fgcolor,
@@ -403,7 +449,7 @@ export const generateElkGraph = ({
   };
 
   const children = nodes.map(formatChildNode);
-  const edges = filteredEdges.map((fe) => formatElkEdge(fe, font));
+  const edges = filteredEdges.map((edge) => formatElkEdge(edge, font));
 
   return {
     children: children as Array<ElkNode>,
@@ -412,16 +458,13 @@ export const generateElkGraph = ({
     layoutOptions: {
       "elk.core.options.EdgeLabelPlacement": "CENTER",
       "elk.direction": direction,
-      // SIMPLE placement is a single-pass algorithm — much faster than the
-      // default BRANDES_KOEPF four-pass approach with acceptable quality for DAGs.
-      "elk.layered.nodePlacement.strategy": "SIMPLE",
       // Crossing minimisation thoroughness (default 7) controls how many random
       // sweeps are attempted. Drop to 3 for large graphs where the extra passes
       // rarely pay off and add noticeable layout latency.
       ...(filteredEdges.length > 100 ? { "elk.layered.thoroughness": "3" } : {}),
       // hierarchyHandling is only needed when open groups create cross-hierarchy
       // edges. For flat DAGs (no open groups) omitting it simplifies ELK's task.
-      ...(Boolean(openGroupIds?.length) ? { hierarchyHandling: "INCLUDE_CHILDREN" } : {}),
+      ...(openGroupIds?.length ? { hierarchyHandling: "INCLUDE_CHILDREN" } : {}),
       "spacing.edgeLabel": "10.0",
     },
   };

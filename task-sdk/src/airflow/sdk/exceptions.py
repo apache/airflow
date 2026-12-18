@@ -25,6 +25,7 @@ from airflow.sdk import TriggerRule
 
 # Re exporting AirflowConfigException from shared configuration
 from airflow.sdk._shared.configuration.exceptions import AirflowConfigException as AirflowConfigException
+from airflow.sdk._shared.configuration.warning_filters import show_deprecation_warnings
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -101,6 +102,7 @@ class ErrorType(enum.Enum):
     PERMISSION_DENIED = "PERMISSION_DENIED"
     GENERIC_ERROR = "GENERIC_ERROR"
     API_SERVER_ERROR = "API_SERVER_ERROR"
+    XCOM_BACKEND_ERROR = "XCOM_BACKEND_ERROR"
 
 
 class XComForMappingNotPushed(TypeError):
@@ -427,3 +429,22 @@ class RemovedInAirflow4Warning(DeprecationWarning):
 
     deprecated_since: str | None = None
     "Indicates the airflow version that started raising this deprecation warning"
+
+
+# Done where the class is defined so that every process able to raise the warning also shows it.
+show_deprecation_warnings(RemovedInAirflow4Warning)
+
+
+class TaskGroupCycleDeprecationWarning(DeprecationWarning):
+    """Issued for Dags whose TaskGroups depend on each other in a cycle; Airflow 3.5 will reject them."""
+
+
+# FutureWarning since Python's default filters hide a DeprecationWarning raised from a Dag module.
+class DeprecatedVariableNoneValueWarning(FutureWarning):
+    """
+    Issued when a Variable is set to *None*.
+
+    This would store the string ``"None"``, which is likely unexpected. Setting
+    a variable to *None* (null) is not possible at the database level, and the
+    Execution API rejects it since 2027-02-28.
+    """

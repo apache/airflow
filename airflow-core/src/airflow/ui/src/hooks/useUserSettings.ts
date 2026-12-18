@@ -25,6 +25,7 @@ import {
   CLEAR_PREVENT_RUNNING_TASK_KEY,
   CLEAR_RUN_DEFAULT_OPTIONS_KEY,
   CLEAR_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
+  DAGS_LIST_SHOW_RECENT_TASKS_KEY,
   DEFAULT_GRAPH_DIRECTION_KEY,
   DEFAULT_MATCH_ANYWHERE_KEY,
   DEFAULT_TASK_GROUPS_EXPANDED_KEY,
@@ -33,6 +34,7 @@ import {
   MARK_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
 } from "src/constants/localStorage";
 import type { DefaultTaskInstanceTab } from "src/constants/tab";
+import { useConfig } from "src/queries/useConfig";
 
 /** Page shown at the app root. */
 export type LandingPageOption = "dags" | "dashboard";
@@ -52,9 +54,11 @@ export const useDefaultTaskGroupsExpanded = () =>
 
 /**
  * Fallback for the per-searchbar "match anywhere" (substring) toggle: the value a searchbar uses
- * when neither the URL nor its own localStorage entry says otherwise. Defaults to off (prefix).
+ * when neither the URL nor its own localStorage entry says otherwise. The user's stored choice wins;
+ * when they never saved one, the admin's server-side default ([api] default_match_anywhere) is used.
  */
-export const useDefaultMatchAnywhere = () => useLocalStorage<boolean>(DEFAULT_MATCH_ANYWHERE_KEY, false);
+export const useDefaultMatchAnywhere = () =>
+  useLocalStorage<boolean>(DEFAULT_MATCH_ANYWHERE_KEY, Boolean(useConfig("default_match_anywhere")));
 
 /** Default selection for the Dag-run Clear dialog toggle (existing / only-failed / queue-new). */
 export const useClearRunDefaultOptions = () =>
@@ -82,3 +86,7 @@ export const useDefaultTaskInstanceTab = () =>
 /** Page the app root ("/") lands on: the dashboard or the Dags list. */
 export const useDefaultLandingPage = () =>
   useLocalStorage<LandingPageOption>(DEFAULT_LANDING_PAGE_KEY, "dashboard");
+
+/** Whether the Dags list shows recent tasks; off also skips fetching them. */
+export const useShowDagsListRecentTasks = () =>
+  useLocalStorage<boolean>(DAGS_LIST_SHOW_RECENT_TASKS_KEY, true);

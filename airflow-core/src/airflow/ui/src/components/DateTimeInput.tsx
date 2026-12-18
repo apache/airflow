@@ -118,11 +118,10 @@ export const DateTimeInput = forwardRef<HTMLDivElement, Props>(
       if (fieldName === "start" && inputs.date !== "" && !validateDateInput(inputs.date)) {
         return { field: "start", message: translate("dateRangeFilter.validation.invalidDateFormat") };
       }
-      if (fieldName === "startTime" && inputs.time !== "" && !validateTimeInput(inputs.time)) {
-        return { field: "startTime", message: translate("dateRangeFilter.validation.invalidTimeFormat") };
-      }
 
-      return undefined;
+      return fieldName === "startTime" && inputs.time !== "" && !validateTimeInput(inputs.time)
+        ? { field: "startTime", message: translate("dateRangeFilter.validation.invalidTimeFormat") }
+        : undefined;
     };
 
     const getBorderColor = (fieldName: ValidationError["field"]) =>
@@ -139,12 +138,12 @@ export const DateTimeInput = forwardRef<HTMLDivElement, Props>(
       <Popover.Root lazyMount positioning={{ placement: "bottom-start" }} unmountOnExit>
         <Popover.Trigger asChild disabled={disabled}>
           <Box
-            _hover={Boolean(disabled) ? undefined : { borderColor: "border.emphasized" }}
+            _hover={disabled ? undefined : { borderColor: "border.emphasized" }}
             alignItems="center"
             borderColor="border"
             borderRadius="md"
             borderWidth="1px"
-            cursor={Boolean(disabled) ? "not-allowed" : "pointer"}
+            cursor={disabled ? "not-allowed" : "pointer"}
             data-testid="datetime-input"
             display="flex"
             gap={2}
@@ -152,7 +151,7 @@ export const DateTimeInput = forwardRef<HTMLDivElement, Props>(
             onBlur={onBlur}
             onFocus={onFocus}
             onKeyDown={onKeyDown}
-            opacity={Boolean(disabled) ? 0.5 : 1}
+            opacity={disabled ? 0.5 : 1}
             px={3}
             py={2}
             ref={ref}

@@ -20,7 +20,7 @@ import type { ReactNode } from "react";
 
 import { ChakraProvider, defaultSystem } from "@chakra-ui/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import "@testing-library/jest-dom";
+import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -37,7 +37,6 @@ import PausedDagOptions from "./PausedDagOptions";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    // eslint-disable-next-line id-length
     t: (key: string, opts?: { count?: number }) =>
       opts?.count === undefined ? key : `${key}:${String(opts.count)}`,
   }),

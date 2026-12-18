@@ -23,7 +23,7 @@ from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS
 if not AIRFLOW_V_3_1_PLUS:
     pytest.skip("Human in the loop is only compatible with Airflow >= 3.1.0", allow_module_level=True)
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from pydantic import ValidationError
 
@@ -38,6 +38,8 @@ from airflow.providers.common.ai.utils.hitl_review import (
     HumanActionData,
     HumanFeedbackRequest,
     SessionStatus,
+    unwrap_review_text,
+    wrap_review_text,
 )
 
 
@@ -52,6 +54,27 @@ class TestXComConstants:
         assert XCOM_AGENT_OUTPUT_PREFIX.endswith("_")
 
 
+class TestReviewTextXCom:
+    def test_text_is_wrapped_with_the_dag(self):
+        wrapped = wrap_review_text("s3://bucket/xcom/other_dag/run/task/key.json", dag_id="d")
+
+        assert wrapped == {"text": "s3://bucket/xcom/other_dag/run/task/key.json", "dag_id": "d"}
+        assert unwrap_review_text(wrapped, dag_id="d") == "s3://bucket/xcom/other_dag/run/task/key.json"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param("Plain text", id="unwrapped_text"),
+            pytest.param({"text": "Output", "dag_id": "other_dag"}, id="another_dag"),
+            pytest.param({"text": ["Output"], "dag_id": "d"}, id="text_not_a_string"),
+            pytest.param({"dag_id": "d"}, id="no_text"),
+            pytest.param(None, id="none"),
+        ],
+    )
+    def test_anything_not_wrapped_for_the_dag_has_no_text(self, value):
+        assert unwrap_review_text(value, dag_id="d") is None
+
+
 class TestConversationEntry:
     def test_from_fields(self):
         entry = ConversationEntry(role="assistant", content="Hello", iteration=1)
@@ -61,9 +84,9 @@ class TestConversationEntry:
         assert isinstance(entry.timestamp, datetime)
 
     def test_timestamp_defaults_to_utc_now(self):
-        before = datetime.now(timezone.utc)
+        before = datetime.now(UTC)
         entry = ConversationEntry(role="human", content="Hi", iteration=2)
-        after = datetime.now(timezone.utc)
+        after = datetime.now(UTC)
         assert before <= entry.timestamp <= after
 
 

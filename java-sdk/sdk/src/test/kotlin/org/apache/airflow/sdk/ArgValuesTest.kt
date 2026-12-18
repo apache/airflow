@@ -68,6 +68,15 @@ class TagsInput : TaskInput {
   var tags: List<String>? = null
 }
 
+/** Collections of untyped values: their elements have to come back as Java collections. */
+class UntypedInput : TaskInput {
+  @JvmField
+  var options: Map<String, Any?>? = null
+
+  @JvmField
+  var rows: List<Any?>? = null
+}
+
 class CollidingInput : TaskInput {
   @JvmField
   @ArgName("region_code")
@@ -122,6 +131,17 @@ internal class ArgValuesTest {
   }
 
   @Test
+  @DisplayName("Should bind the Dag's wired input over the runtime bindings")
+  fun shouldPreferWiredInputOverRuntimeBindings() {
+    val (client, _) = clientWith(listOf(literal("threshold", 9.0)))
+    val context = contextWiredWith(listOf(Arg.lit(mapOf("threshold" to 0.5))))
+
+    val input = ArgValues.bindInput(context, client, ThresholdInput::class.java)
+
+    assertEquals(0.5, input.threshold)
+  }
+
+  @Test
   @DisplayName("Should match a camelCase field to a snake_case argument through the fold")
   fun shouldFoldSnakeCaseArgument() {
     val input = bind(FoldedInput::class.java, listOf(literal("region_code", "emea")))
@@ -135,6 +155,18 @@ internal class ArgValuesTest {
     val input = bind(TagsInput::class.java, listOf(literal("tags", listOf("a", "b"))))
 
     assertEquals(listOf("a", "b"), input.tags)
+  }
+
+  @Test
+  @DisplayName("Should read untyped values as Java collections, also with jackson-module-scala on the classpath")
+  fun shouldReadUntypedValuesAsJavaCollections() {
+    val options = mapOf("rows" to listOf(mapOf("key" to "a")), "inner" to mapOf("key" to "b"))
+    val rows = listOf(mapOf("key" to "c"), listOf("d"))
+
+    val input = bind(UntypedInput::class.java, listOf(literal("options", options), literal("rows", rows)))
+
+    assertEquals(options, input.options)
+    assertEquals(rows, input.rows)
   }
 
   @Test

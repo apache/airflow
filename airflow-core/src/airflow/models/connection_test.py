@@ -19,8 +19,8 @@ from __future__ import annotations
 import secrets
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
-from typing import TYPE_CHECKING
+from enum import StrEnum
+from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
 import structlog
@@ -34,22 +34,25 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     select,
+    update,
 )
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from airflow._shared.timezones import timezone
+from airflow.crypto import get_fernet
 from airflow.models.base import Base
 from airflow.models.connection import Connection
-from airflow.models.crypto import FernetFieldsMixin, get_fernet
+from airflow.models.crypto import FernetFieldsMixin
 from airflow.utils.sqlalchemy import UtcDateTime
 
 if TYPE_CHECKING:
+    from sqlalchemy.engine import CursorResult
     from sqlalchemy.orm import Session
 
 log = structlog.get_logger(__name__)
 
 
-class ConnectionTestState(str, Enum):
+class ConnectionTestState(StrEnum):
     """All possible states of a connection test."""
 
     PENDING = "pending"
@@ -57,9 +60,6 @@ class ConnectionTestState(str, Enum):
     RUNNING = "running"
     SUCCESS = "success"
     FAILED = "failed"
-
-    def __str__(self) -> str:
-        return self.value
 
 
 ACTIVE_STATES = frozenset(
@@ -110,6 +110,12 @@ class ConnectionTestRequest(Base, FernetFieldsMixin):
     commit_on_success: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0"
     )
+    # Whether a successful commit may overwrite an existing connection. Set at enqueue time only
+    # when the connection already existed and the requester was authorized to edit it; otherwise
+    # the commit may only create the connection.
+    commit_allows_update: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
     is_encrypted: Mapped[bool] = mapped_column(
         Boolean, unique=False, default=False, nullable=False, server_default="0"
     )
@@ -118,6 +124,7 @@ class ConnectionTestRequest(Base, FernetFieldsMixin):
     )
 
     active_connection_id: Mapped[str | None] = mapped_column(String(250), nullable=True)
+    # For an existing connection, enqueueing copies its persisted team here; commit uses it as the snapshot.
     team_name: Mapped[str | None] = mapped_column(String(50), nullable=True)
 
     __table_args__ = (
@@ -140,6 +147,7 @@ class ConnectionTestRequest(Base, FernetFieldsMixin):
         port: int | None = None,
         extra: str | None = None,
         commit_on_success: bool = False,
+        commit_allows_update: bool = False,
         executor: str | None = None,
         queue: str | None = None,
         team_name: str | None = None,
@@ -155,6 +163,7 @@ class ConnectionTestRequest(Base, FernetFieldsMixin):
         self.port = port
         self.extra = extra
         self.commit_on_success = commit_on_success
+        self.commit_allows_update = commit_allows_update
         self.executor = executor
         self.queue = queue
         self.team_name = team_name
@@ -202,8 +211,16 @@ class ConnectionTestRequest(Base, FernetFieldsMixin):
             extra=self.extra,
         )
 
-    def commit_to_connection_table(self, *, session: Session) -> None:
-        """Upsert the tested connection into the real ``connection`` table."""
+    def commit_to_connection_table(self, *, session: Session) -> bool:
+        """
+        Write the tested connection into the real ``connection`` table.
+
+        An existing connection is only overwritten when ``commit_allows_update`` is set, i.e. the
+        connection existed when the test was enqueued and the requester was allowed to edit it,
+        and it still belongs to the team recorded at enqueue time.
+
+        :return: True if the connection was created or updated, False if it was left unchanged.
+        """
         conn = session.scalar(select(Connection).filter_by(conn_id=self.connection_id))
         if conn is None:
             conn = Connection(
@@ -219,12 +236,42 @@ class ConnectionTestRequest(Base, FernetFieldsMixin):
             )
             session.add(conn)
             log.info("Created new connection from successful test", connection_id=self.connection_id)
+        elif not self.commit_allows_update:
+            log.warning(
+                "Not updating connection created after the test was enqueued",
+                connection_id=self.connection_id,
+            )
+            return False
         else:
-            conn.conn_type = self.conn_type
-            conn.host = self.host
-            conn.login = self.login
-            conn.password = self.password
-            conn.schema = self.schema
-            conn.port = self.port
-            conn.extra = self.extra
+            tested = self.to_connection()
+            values = {
+                "conn_type": tested.conn_type,
+                "host": tested.host,
+                "login": tested.login,
+                "schema": tested.schema,
+                "port": tested.port,
+                "_extra": tested._extra,
+                "is_extra_encrypted": tested.is_extra_encrypted,
+            }
+            if tested.password:
+                values["_password"] = tested._password
+                values["is_encrypted"] = tested.is_encrypted
+            result = cast(
+                "CursorResult",
+                session.execute(
+                    update(Connection)
+                    .where(
+                        Connection.id == conn.id, Connection.team_name.is_not_distinct_from(self.team_name)
+                    )
+                    .values(values)
+                    .execution_options(synchronize_session=False)
+                ),
+            )
+            if result.rowcount == 0:
+                log.warning(
+                    "Not updating connection whose team changed after the test was enqueued",
+                    connection_id=self.connection_id,
+                )
+                return False
             log.info("Updated existing connection from successful test", connection_id=self.connection_id)
+        return True

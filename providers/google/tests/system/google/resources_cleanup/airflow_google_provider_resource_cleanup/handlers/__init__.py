@@ -25,11 +25,14 @@ if TYPE_CHECKING:
 
 def get_delete_handlers() -> dict[str, type[BaseDeleteHandler]]:
     from airflow_google_provider_resource_cleanup.handlers.ai import AIPlatformDeleteHandler
+    from airflow_google_provider_resource_cleanup.handlers.bigtable import BigtableDeleteHandler
     from airflow_google_provider_resource_cleanup.handlers.bq import BigQueryDeleteHandler
+    from airflow_google_provider_resource_cleanup.handlers.cloudbuild import CloudBuildDeleteHandler
     from airflow_google_provider_resource_cleanup.handlers.composer import ComposerDeleteHandler
     from airflow_google_provider_resource_cleanup.handlers.compute import ComputeDeleteHandler
     from airflow_google_provider_resource_cleanup.handlers.dataflow import DataflowDeleteHandler
     from airflow_google_provider_resource_cleanup.handlers.dataform import DataformDeleteHandler
+    from airflow_google_provider_resource_cleanup.handlers.datafusion import DataFusionDeleteHandler
     from airflow_google_provider_resource_cleanup.handlers.dataplex import DataplexDeleteHandler
     from airflow_google_provider_resource_cleanup.handlers.dataproc import DataprocDeleteHandler
     from airflow_google_provider_resource_cleanup.handlers.dataproc_metastore import (
@@ -46,13 +49,16 @@ def get_delete_handlers() -> dict[str, type[BaseDeleteHandler]]:
 
     return {
         "ai": AIPlatformDeleteHandler,
+        "bigtable": BigtableDeleteHandler,
         "bq": BigQueryDeleteHandler,
         "bqtransfer": BigQueryDeleteHandler,
+        "cloudbuild": CloudBuildDeleteHandler,
         "composer": ComposerDeleteHandler,
         "compute": ComputeDeleteHandler,
         "dataflow": DataflowDeleteHandler,
         "sqladmin": CloudSQLDeleteHandler,
         "dataform": DataformDeleteHandler,
+        "datafusion": DataFusionDeleteHandler,
         "dataplex": DataplexDeleteHandler,
         "dataproc": DataprocDeleteHandler,
         "dataproc_metastore": DataprocMetastoreDeleteHandler,

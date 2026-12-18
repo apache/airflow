@@ -31,17 +31,15 @@ import warnings
 from collections.abc import Sequence
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
-from typing_extensions import NotRequired
 
 from airflow.providers.common.compat.connection import get_async_connection
 from airflow.providers.common.compat.sdk import AirflowException, AirflowNotFoundException, BaseHook
 from airflow.providers.slack.utils import ConnectionExtraConfig
-from airflow.utils.helpers import exactly_one
 
 if TYPE_CHECKING:
     from slack_sdk.http_retry import RetryHandler
@@ -49,6 +47,10 @@ if TYPE_CHECKING:
     from slack_sdk.web.slack_response import SlackResponse
 
     from airflow.providers.common.compat.sdk import Connection
+
+
+def _exactly_one(*args: Any) -> bool:
+    return sum(map(bool, args)) == 1
 
 
 class FileUploadTypeDef(TypedDict):
@@ -293,7 +295,7 @@ class SlackHook(BaseHook):
         :param thread_ts: Provide another message's ``ts`` value to upload the file as a reply in a
             thread. See https://api.slack.com/messaging#threading.
         """
-        if not exactly_one(file, content):
+        if not _exactly_one(file, content):
             raise ValueError("Either `file` or `content` must be provided, not both.")
         if file:
             file = Path(file)

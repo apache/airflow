@@ -19,19 +19,18 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+from llama_index.core import MockEmbedding
 
+from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
+from airflow.providers.common.compat.sdk import AirflowFailException
+
+from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
 
 
 @pytest.fixture
 def _li(monkeypatch):
-    """Patch the two LlamaIndex symbols the retrieval operator uses inside execute().
-
-    ``llama_index`` (core + openai embeddings) is a real test dependency
-    declared in ``providers/common/ai/pyproject.toml``'s dev group, so
-    ``monkeypatch.setattr("llama_index.core.X", ...)`` resolves against the
-    real module.
-    """
+    """Patch the two LlamaIndex symbols the retrieval operator uses inside execute()."""
     StorageContext = MagicMock(name="StorageContext")
     load_index_from_storage = MagicMock(name="load_index_from_storage")
     monkeypatch.setattr("llama_index.core.StorageContext", StorageContext)
@@ -56,19 +55,6 @@ def _scored_node(text: str, score: float, metadata: dict | None = None, node_id:
 def _byo_embedding():
     """Return a duck-typed ``BaseEmbedding`` stand-in."""
     return MagicMock(name="MyBaseEmbedding", spec=["get_text_embedding", "_get_query_embedding"])
-
-
-class TestRetrievalOperatorInit:
-    def test_template_fields(self):
-        assert set(LlamaIndexRetrievalOperator.template_fields) == {
-            "query",
-            "index_persist_dir",
-            "persist_conn_id",
-            "embed_model",
-            "llm_conn_id",
-            "embed_conn_id",
-            "embedding_kwargs",
-        }
 
 
 class TestRetrievalOperatorOutput:
@@ -183,7 +169,7 @@ class TestRetrievalOperatorOutput:
             task_id="test",
             query="q",
             index_persist_dir=str(tmp_path / "idx"),
-            embed_model=12345,  # type: ignore[arg-type]
+            embed_model=12345,
         )
         with pytest.raises(TypeError, match="embed_model must be"):
             op.execute(context=MagicMock())
@@ -249,3 +235,76 @@ class TestRetrievalOperatorCloudURI:
             persist_dir="s3://bucket/idx/",
             fs=target.fs,
         )
+
+
+class _WordCountEmbedding(MockEmbedding):
+    """Embed a text as how often it uses each of a few words, so a question finds its chunk."""
+
+    def _vector(self, text: str) -> list[float]:
+        words = text.lower().split()
+        return [sum(word.startswith(key) for word in words) + 0.01 for key in ("revenue", "risk", "cloud")]
+
+    def _get_text_embedding(self, text: str) -> list[float]:
+        return self._vector(text)
+
+    def _get_query_embedding(self, query: str) -> list[float]:
+        return self._vector(query)
+
+    async def _aget_query_embedding(self, query: str) -> list[float]:
+        return self._vector(query)
+
+
+class TestRetrievalOperatorVectorStore:
+    def test_finds_what_the_embedding_operator_added_to_the_store(self):
+        store = MemoryVectorStore()
+        LlamaIndexEmbeddingOperator(
+            task_id="embed",
+            documents=[
+                {
+                    "text": "Revenue grew in every segment.",
+                    "metadata": {"document_id": "aapl", "page_number": 4},
+                },
+                {
+                    "text": "Risk factors include supply.",
+                    "metadata": {"document_id": "aapl", "page_number": 9},
+                },
+                {"text": "Cloud revenue doubled.", "metadata": {"document_id": "msft", "page_number": 2}},
+            ],
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            vector_store=lambda: store,
+        ).execute(context={})
+
+        result = LlamaIndexRetrievalOperator(
+            task_id="retrieve",
+            query="What are the risk factors?",
+            vector_store=lambda: store,
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            top_k=1,
+        ).execute(context={})
+
+        [chunk] = result["chunks"]
+        assert chunk["text"] == "Risk factors include supply."
+        assert chunk["metadata"] == {"document_id": "aapl", "page_number": 9}
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({}, id="neither"),
+            pytest.param({"index_persist_dir": "/tmp/index", "vector_store": MemoryVectorStore}, id="both"),
+        ],
+    )
+    def test_an_index_persist_dir_or_a_vector_store_is_required(self, kwargs):
+        with pytest.raises(ValueError, match="Pass either index_persist_dir or vector_store"):
+            LlamaIndexRetrievalOperator(task_id="test", query="q", **kwargs)
+
+    def test_a_store_instead_of_a_function_is_refused(self):
+        with pytest.raises(TypeError, match="must be a function"):
+            LlamaIndexRetrievalOperator(task_id="test", query="q", vector_store=MemoryVectorStore())
+
+    def test_a_function_that_returns_no_store_fails_without_retrying(self):
+        op = LlamaIndexRetrievalOperator(
+            task_id="test", query="q", vector_store=lambda: None, embed_model=_WordCountEmbedding(embed_dim=3)
+        )
+
+        with pytest.raises(AirflowFailException, match="must return a LlamaIndex vector store"):
+            op.execute(context={})

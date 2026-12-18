@@ -26,12 +26,11 @@ import textwrap
 import warnings
 from collections.abc import Generator
 from datetime import timedelta
-from typing import TYPE_CHECKING
 from unittest import mock
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import delete, event, func, inspect as sa_inspect, select
+from sqlalchemy import delete, event, func, inspect as sa_inspect, select, update
 from sqlalchemy.exc import OperationalError, SAWarning
 
 import airflow.dag_processing.collection
@@ -56,6 +55,7 @@ from airflow.models import DagModel, DagRun
 from airflow.models.asset import (
     AssetActive,
     AssetModel,
+    AssetWatcherModel,
     DagScheduleAssetNameReference,
     DagScheduleAssetUriReference,
 )
@@ -64,6 +64,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagcode import DagCode
 from airflow.models.dagwarning import DagWarning, DagWarningType
 from airflow.models.errors import ParseImportError
+from airflow.models.pool import Pool
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.trigger import Trigger
 from airflow.partition_mappers.base import RollupMapper
@@ -72,6 +73,7 @@ from airflow.partition_mappers.identity import IdentityMapper
 from airflow.partition_mappers.temporal import StartOfDayMapper, StartOfMonthMapper
 from airflow.partition_mappers.window import DayWindow
 from airflow.plugins_manager import AirflowPlugin
+from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.triggers.file import FileDeleteTrigger
 from airflow.sdk import (
@@ -82,16 +84,25 @@ from airflow.sdk import (
     AssetAndTimeSchedule,
     AssetWatcher,
 )
-from airflow.sdk.definitions.deadline import AsyncCallback, BaseDeadlineReference, DeadlineAlert
+from airflow.sdk.definitions.deadline import (
+    AsyncCallback,
+    BaseDeadlineReference,
+    DeadlineAlert,
+    DeadlineReference,
+)
 from airflow.sdk.definitions.timetables.assets import AssetOrTimeSchedule, PartitionedAssetTimetable
 from airflow.sdk.importers import DagSourceCode
+from airflow.serialization.decoders import decode_timetable
 from airflow.serialization.definitions.assets import SerializedAsset
 from airflow.serialization.encoders import encode_trigger, ensure_serialized_asset
 from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.timetables.simple import PartitionedAtRuntime
 from airflow.timetables.trigger import CronTriggerTimetable
 from airflow.triggers.base import BaseEventTrigger
-from airflow.utils.types import DagRunType
+from airflow.utils.session import create_session
+from airflow.utils.sqlalchemy import is_lock_not_available_error
+from airflow.utils.state import DagRunState
+from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
@@ -105,9 +116,6 @@ from tests_common.test_utils.db import (
 )
 from tests_common.test_utils.mock_plugins import mock_plugin_manager
 from unit.plugins.priority_weight_strategy import StaticTestPriorityWeightStrategy
-
-if TYPE_CHECKING:
-    from kgb import SpyAgency
 
 mark_fab_auth_manager_test = pytest.mark.skipif(
     condition="FabAuthManager" not in conf.get("core", "auth_manager"),
@@ -377,6 +385,130 @@ class TestAssetModelOperation:
         assert len(asset_model.triggers) == expected_num_triggers
 
     @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_trigger_references_records_the_asset_on_the_trigger(self, dag_maker, session):
+        asset = Asset(
+            "records_the_asset",
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))],
+        )
+
+        with dag_maker(dag_id="records_the_asset_dag", schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_stale = False
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        session.flush()
+        session.execute(delete(Trigger))
+        for asset_model in orm_assets.values():
+            asset_model.watchers = []
+        session.flush()
+
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        trigger = session.scalars(select(Trigger)).one()
+        assert trigger.used_by_ref == {
+            "kind": "asset_watcher",
+            "asset_id": orm_assets[(asset.name, asset.uri)].id,
+            "watcher_name": "watcher",
+        }
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_trigger_references_revives_a_finished_trigger(self, dag_maker, session):
+        asset = Asset(
+            "revives_finished",
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))],
+        )
+
+        with dag_maker(dag_id="revives_finished_dag", schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_stale = False
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        session.flush()
+        session.execute(delete(Trigger))
+        for asset_model in orm_assets.values():
+            asset_model.watchers = []
+        session.flush()
+
+        # A deterministic encryption makes the second sync find the trigger it created, not a new one.
+        real_encrypt = Trigger.encrypt_kwargs
+        encrypted: list[str] = []
+
+        def encrypt_once(kwargs):
+            if not encrypted:
+                encrypted.append(real_encrypt(kwargs))
+            return encrypted[0]
+
+        with mock.patch.object(Trigger, "encrypt_kwargs", autospec=True, side_effect=encrypt_once):
+            asset_op.add_asset_trigger_references(orm_assets, session=session)
+            session.flush()
+            trigger = session.scalars(select(Trigger)).one()
+            trigger.finished_at = tz.utcnow()
+            session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+            session.flush()
+            session.expire_all()
+
+            asset_op.add_asset_trigger_references(orm_assets, session=session)
+            session.flush()
+
+        session.expire_all()
+        assert session.get(Trigger, trigger.id).finished_at is None
+        assert session.scalar(select(func.count()).select_from(Trigger)) == 1
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_trigger_references_revives_a_finished_trigger_with_its_watcher_attached(
+        self, dag_maker, session
+    ):
+        asset = Asset(
+            "revives_finished_with_watcher",
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))],
+        )
+
+        with dag_maker(dag_id="revives_finished_with_watcher_dag", schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_stale = False
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        session.flush()
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        trigger = session.scalars(select(Trigger)).one()
+        # The cleanup marked it finished after the watcher attached, as when the two raced.
+        trigger.finished_at = tz.utcnow()
+        session.flush()
+        session.expire_all()
+
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        assert session.get(Trigger, trigger.id).finished_at is None
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
     @pytest.mark.parametrize(
         ("use_team", "expected"),
         [
@@ -499,6 +631,117 @@ class TestAssetModelOperation:
         assert dag_hash == db_hash
 
     @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_trigger_references_shared_trigger_keeps_watcher_names(self, dag_maker, session):
+        """Assets whose watchers use an identical trigger share one Trigger row but keep their own watcher names."""
+        asset_a = Asset(
+            "shared_trigger_asset_a",
+            watchers=[AssetWatcher(name="a_watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))],
+        )
+        asset_b = Asset(
+            "shared_trigger_asset_b",
+            watchers=[AssetWatcher(name="b_watcher", trigger=FileDeleteTrigger(filepath="/tmp/x"))],
+        )
+        with dag_maker(dag_id="test_shared_trigger_dag", schedule=[asset_a, asset_b]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        trigger = session.scalars(select(Trigger)).one()
+        watchers = session.execute(
+            select(AssetModel.name, AssetWatcherModel.name, AssetWatcherModel.trigger_id)
+            .join(AssetWatcherModel, AssetWatcherModel.asset_id == AssetModel.id)
+            .order_by(AssetModel.name)
+        ).all()
+        assert [tuple(row) for row in watchers] == [
+            ("shared_trigger_asset_a", "a_watcher", trigger.id),
+            ("shared_trigger_asset_b", "b_watcher", trigger.id),
+        ]
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_trigger_references_renamed_watcher(self, dag_maker, session, caplog):
+        """Renaming a watcher without changing its trigger updates the stored watcher name."""
+
+        def build_asset(watcher_name: str) -> Asset:
+            return Asset(
+                "renamed_watcher_asset",
+                watchers=[AssetWatcher(name=watcher_name, trigger=FileDeleteTrigger(filepath="/tmp/x"))],
+            )
+
+        with dag_maker(dag_id="test_renamed_watcher_dag", schedule=[build_asset("old_name")]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+        trigger_id = session.scalars(select(Trigger.id)).one()
+
+        renamed_dag = DAG(dag_id="test_renamed_watcher_dag", schedule=[build_asset("new_name")])
+        renamed_asset_op = AssetModelOperation.collect(
+            {renamed_dag.dag_id: LazyDeserializedDAG.from_dag(renamed_dag)}
+        )
+        renamed_asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        watcher = session.scalars(select(AssetWatcherModel)).one()
+        assert (watcher.name, watcher.trigger_id) == ("new_name", trigger_id)
+        assert {
+            "event": "Changing asset watcher name",
+            "old_name": "old_name",
+            "new_name": "new_name",
+        } in caplog
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_trigger_references_fixes_stored_watcher_name(self, dag_maker, session):
+        """A wrong watcher name stored by an earlier sync is corrected on the next sync."""
+        asset = Asset(
+            "stored_watcher_name_asset",
+            watchers=[AssetWatcher(name="correct_name", trigger=FileDeleteTrigger(filepath="/tmp/x"))],
+        )
+        with dag_maker(dag_id="test_stored_watcher_name_dag", schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        session.execute(update(AssetWatcherModel).values(name="other_asset_watcher"))
+        session.expire_all()
+
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        assert session.scalars(select(AssetWatcherModel.name)).one() == "correct_name"
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
     def test_add_asset_trigger_references_idempotent(self, dag_maker, session):
         """Calling add_asset_trigger_references twice with the same trigger
         must not create duplicate rows.
@@ -595,6 +838,43 @@ class TestAssetModelOperation:
         orm_assets = asset_op.sync_assets(session=session)
         assert len(orm_assets) == 1
         assert next(iter(orm_assets.values())).extra == {"foo": "new"}
+
+    @pytest.mark.parametrize(
+        ("new_description", "expected"),
+        [
+            pytest.param("One row per paid order", "One row per paid order", id="changed"),
+            pytest.param("", None, id="emptied"),
+            pytest.param(None, "One row per order", id="left-out-keeps-the-stored-one"),
+        ],
+    )
+    def test_change_asset_property_sync_description(self, dag_maker, session, new_description, expected):
+        asset = Asset("myasset", description="One row per order")
+        with dag_maker(schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        asset_op = AssetModelOperation.collect({dag.dag_id: LazyDeserializedDAG.from_dag(dag)})
+        orm_assets = asset_op.sync_assets(session=session)
+        assert [model.description for model in orm_assets.values()] == ["One row per order"]
+
+        asset.description = new_description
+        asset_op = AssetModelOperation.collect({dag.dag_id: LazyDeserializedDAG.from_dag(dag)})
+        orm_assets = asset_op.sync_assets(session=session)
+        assert [model.description for model in orm_assets.values()] == [expected]
+
+    @pytest.mark.parametrize("described_first", [True, False])
+    def test_asset_description_is_kept_when_another_definition_leaves_it_out(
+        self, dag_maker, session, described_first
+    ):
+        described = Asset("myasset", description="One row per order")
+        bare = Asset("myasset")
+        outlets = [described, bare] if described_first else [bare, described]
+        with dag_maker(schedule=None) as dag:
+            EmptyOperator(task_id="mytask", outlets=outlets)
+
+        asset_op = AssetModelOperation.collect({dag.dag_id: LazyDeserializedDAG.from_dag(dag)})
+        orm_assets = asset_op.sync_assets(session=session)
+
+        assert [model.description for model in orm_assets.values()] == ["One row per order"]
 
     def test_change_asset_alias_property_sync_group(self, dag_maker, session):
         alias = AssetAlias("myalias", group="old_group")
@@ -712,11 +992,52 @@ class TestUpdateDagParsingResults:
         yield dag_import_error_listener
         dag_import_error_listener.clear()
 
+    @patch("airflow.api_fastapi.app._AuthManagerState.instance", None)
+    @patch.object(SerializedDagModel, "write_dag", return_value=True, autospec=True)
+    @patch("airflow.api_fastapi.app.get_auth_manager_cls", autospec=True)
+    def test_sync_perms_for_fab_auth_manager_subclass(
+        self, mock_get_auth_manager_cls, mock_write_dag, session
+    ):
+        FabAuthManager = pytest.importorskip(
+            "airflow.providers.fab.auth_manager.fab_auth_manager"
+        ).FabAuthManager
+
+        class CustomAuthManager(FabAuthManager):
+            pass
+
+        mock_get_auth_manager_cls.return_value = CustomAuthManager
+        dag = DAG(dag_id="test")
+
+        with patch.object(FabAuthManager, "sync_dag_perms", autospec=True) as mock_sync_dag_perms:
+            assert (
+                airflow.dag_processing.collection._serialize_dag_capturing_errors(
+                    dag, "testing", session=session, bundle_version=None
+                )
+                == []
+            )
+            mock_sync_dag_perms.assert_called_once_with(dag, session=session)
+
+    @patch.object(SerializedDagModel, "write_dag", return_value=True, autospec=True)
+    @patch("airflow.api_fastapi.app.get_auth_manager_cls", autospec=True)
+    def test_serialize_without_auth_manager_sync_hook(
+        self, mock_get_auth_manager_cls, mock_write_dag, session
+    ):
+        mock_get_auth_manager_cls.return_value = object
+        dag = DAG(dag_id="test")
+
+        assert (
+            airflow.dag_processing.collection._serialize_dag_capturing_errors(
+                dag, "testing", session=session, bundle_version=None
+            )
+            == []
+        )
+
     @mark_fab_auth_manager_test
     @conf_vars({("core", "min_serialized_dag_update_interval"): "5"})
     @pytest.mark.usefixtures("clean_db")  # sync_perms in fab has bad session commit hygiene
+    @patch("airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager.sync_dag_perms", autospec=True)
     def test_sync_perms_syncs_dag_specific_perms_on_update(
-        self, monkeypatch, spy_agency: SpyAgency, session, time_machine, testing_dag_bundle
+        self, mock_sync_dag_perms, monkeypatch, session, time_machine, testing_dag_bundle
     ):
         """Test DAG-specific permissions are synced when a DAG is new or updated"""
         serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
@@ -726,29 +1047,28 @@ class TestUpdateDagParsingResults:
 
         dag = DAG(dag_id="test")
 
-        sync_perms_spy = spy_agency.spy_on(
-            airflow.dag_processing.collection._sync_dag_perms,
-            call_original=False,
-        )
-
         def _sync_to_db():
-            sync_perms_spy.reset_calls()
+            mock_sync_dag_perms.reset_mock()
             time_machine.shift(20)
 
-            update_dag_parsing_results_in_db("testing", None, [dag], dict(), None, set(), session)
+            import_errors = {}
+            update_dag_parsing_results_in_db(
+                "testing", None, [dag], import_errors, None, set(), session=session
+            )
+            assert not import_errors
 
         _sync_to_db()
-        spy_agency.assert_spy_called_with(sync_perms_spy, dag, session=session)
+        mock_sync_dag_perms.assert_called_once_with(dag, session=session)
 
         # DAG isn't updated
         _sync_to_db()
-        # `_sync_dag_perms` should be called even the DAG isn't updated. Otherwise, any import error will not show up until DAG is updated.
-        spy_agency.assert_spy_called_with(sync_perms_spy, dag, session=session)
+        # `sync_dag_perms` should be called even the DAG isn't updated. Otherwise, any import error will not show up until DAG is updated.
+        mock_sync_dag_perms.assert_called_once_with(dag, session=session)
 
         # DAG is updated
         dag.tags = {"new_tag"}
         _sync_to_db()
-        spy_agency.assert_spy_called_with(sync_perms_spy, dag, session=session)
+        mock_sync_dag_perms.assert_called_once_with(dag, session=session)
 
         serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
 
@@ -784,9 +1104,9 @@ class TestUpdateDagParsingResults:
         # Test that 3 attempts were made to run 'DAG.bulk_write_to_db' successfully
         mock_bulk_write_to_db.assert_has_calls(
             [
-                mock.call("testing", None, mock.ANY, None, session=mock.ANY),
-                mock.call("testing", None, mock.ANY, None, session=mock.ANY),
-                mock.call("testing", None, mock.ANY, None, session=mock.ANY),
+                mock.call("testing", None, mock.ANY, None, enforce_bundle_ownership=False, session=mock.ANY),
+                mock.call("testing", None, mock.ANY, None, enforce_bundle_ownership=False, session=mock.ANY),
+                mock.call("testing", None, mock.ANY, None, enforce_bundle_ownership=False, session=mock.ANY),
             ]
         )
         # Assert that rollback is called twice (i.e. whenever OperationalError occurs)
@@ -831,6 +1151,97 @@ class TestUpdateDagParsingResults:
 
         new_serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
         assert new_serialized_dags_count == 1
+
+    @staticmethod
+    def write_and_collect_import_errors(lazy_dag, session):
+        import_errors = {}
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[lazy_dag],
+            import_errors=import_errors,
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+        return import_errors
+
+    @staticmethod
+    def deadline_dag(dag_id, interval):
+        with DAG(
+            dag_id=dag_id,
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=interval,
+                callback=AsyncCallback(_deadline_callback),
+            ),
+        ) as dag:
+            EmptyOperator(task_id="task")
+        return dag
+
+    @pytest.fixture
+    def stored_deadline_dag(self, testing_dag_bundle, session):
+        lazy_dag = LazyDeserializedDAG.from_dag(self.deadline_dag("test", timedelta(hours=1)))
+        self.write_and_collect_import_errors(lazy_dag, session)
+        (stored,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["test"], session=session)
+        stored_data, stored_hash = stored.data, stored.dag_hash
+        session.expunge_all()
+        return stored_data, stored_hash
+
+    @pytest.mark.usefixtures("clean_db")
+    @conf_vars({("core", "min_serialized_dag_update_interval"): "0"})
+    def test_dag_with_deadline_is_written_again_from_its_stored_serialized_dag(
+        self, stored_deadline_dag, session
+    ):
+        stored_data, stored_hash = stored_deadline_dag
+        deadline_uuids = list(stored_data["dag"]["deadline"])
+
+        import_errors = self.write_and_collect_import_errors(LazyDeserializedDAG(data=stored_data), session)
+
+        (rewritten,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["test"], session=session)
+        assert import_errors == {}
+        assert rewritten.dag_hash == stored_hash
+        assert rewritten.data["dag"]["deadline"] == deadline_uuids
+        assert session.get(DagModel, "test").deadline == deadline_uuids
+
+    @pytest.mark.usefixtures("clean_db")
+    @conf_vars({("core", "min_serialized_dag_update_interval"): "0"})
+    def test_dag_with_deadline_is_written_again_from_an_older_serialized_dag(
+        self, stored_deadline_dag, session
+    ):
+        older_data, _ = stored_deadline_dag
+        SerializedDagModel.get("test", session=session).dag.create_dagrun(
+            run_id="run",
+            run_after=tz.datetime(2025, 1, 1),
+            state=DagRunState.QUEUED,
+            triggered_by=DagRunTriggeredByType.TEST,
+            run_type=DagRunType.MANUAL,
+            session=session,
+        )
+        newer_dag = LazyDeserializedDAG.from_dag(self.deadline_dag("test", timedelta(hours=2)))
+        self.write_and_collect_import_errors(newer_dag, session)
+
+        import_errors = self.write_and_collect_import_errors(LazyDeserializedDAG(data=older_data), session)
+
+        (rewritten,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["test"], session=session)
+        (alert,) = rewritten.deadline_alerts
+        assert import_errors == {}
+        assert alert.interval["__data__"] == 3600.0
+
+    @pytest.mark.usefixtures("clean_db")
+    @conf_vars({("core", "min_serialized_dag_update_interval"): "0"})
+    def test_dag_with_another_dags_deadline_uuid_gets_an_import_error(self, stored_deadline_dag, session):
+        stored_data, _ = stored_deadline_dag
+        other_dag = LazyDeserializedDAG.from_dag(self.deadline_dag("other", timedelta(hours=1)))
+        self.write_and_collect_import_errors(other_dag, session)
+        (other,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["other"], session=session)
+        (other_deadline_uuid,) = other.data["dag"]["deadline"]
+        stored_data["dag"]["deadline"] = [other_deadline_uuid]
+
+        import_errors = self.write_and_collect_import_errors(LazyDeserializedDAG(data=stored_data), session)
+
+        (import_error,) = import_errors.values()
+        assert f"Deadline alert {other_deadline_uuid} is not stored for this Dag" in import_error
 
     @pytest.mark.usefixtures("clean_db")
     def test_duplicate_dag_id_creates_dag_warning(self, testing_dag_bundle, session):
@@ -914,14 +1325,17 @@ class TestUpdateDagParsingResults:
         assert warning is None
 
     @pytest.mark.usefixtures("clean_db")
-    def test_stale_importer_warnings_are_replaced(self, testing_dag_bundle, session):
+    @pytest.mark.parametrize(
+        "retained_warning_type", [DagWarningType.ASSET_CONFLICT, DagWarningType.ASSET_PARTITION_PENDING]
+    )
+    def test_stale_importer_warnings_are_replaced(self, testing_dag_bundle, session, retained_warning_type):
         session.add(DagModel(dag_id="imported_dag", bundle_name="testing", fileloc="/dags/imported.py"))
         session.flush()
         session.add_all(
             [
                 DagWarning(dag_id="imported_dag", warning_type="test:stale", message="Stale"),
                 DagWarning(
-                    dag_id="imported_dag", warning_type=DagWarningType.ASSET_CONFLICT, message="Conflict"
+                    dag_id="imported_dag", warning_type=retained_warning_type, message="Scheduler warning"
                 ),
             ]
         )
@@ -940,7 +1354,15 @@ class TestUpdateDagParsingResults:
         warning_types = session.scalars(
             select(DagWarning.warning_type).where(DagWarning.dag_id == "imported_dag")
         ).all()
-        assert sorted(warning_types) == [DagWarningType.ASSET_CONFLICT.value, "test:current"]
+        assert sorted(warning_types) == [retained_warning_type.value, "test:current"]
+        assert (
+            session.scalar(
+                select(DagWarning.message).where(
+                    DagWarning.dag_id == "imported_dag", DagWarning.warning_type == retained_warning_type
+                )
+            )
+            == "Scheduler warning"
+        )
 
     @pytest.mark.usefixtures("clean_db")
     def test_dag_source_codes_are_written_to_dag_code(self, testing_dag_bundle, session):
@@ -956,18 +1378,125 @@ class TestUpdateDagParsingResults:
             parse_duration=None,
             warnings=set(),
             session=session,
-            dag_source_codes={dag.fileloc: DagSourceCode(source_code="dag_id: yaml_dag\n", language="yaml")},
+            dag_source_codes={dag.dag_id: DagSourceCode(source_code="dag_id: yaml_dag\n", language="yaml")},
         )
 
         dag_code = DagCode.get_latest_dagcode("yaml_dag", session=session)
         assert (dag_code.source_code, dag_code.language) == ("dag_id: yaml_dag\n", "yaml")
+
+    def test_task_group_cycle_warning_is_removed_when_dag_is_fixed(self, testing_dag_bundle, session):
+        dag = DAG(dag_id="fixed_dag")
+        session.add(DagModel(dag_id="fixed_dag", bundle_name="testing", is_stale=False))
+        session.add(
+            DagWarning(
+                dag_id="fixed_dag",
+                warning_type=DagWarningType.TASK_GROUP_CYCLE,
+                message="Dag 'fixed_dag': group and bridge depend on each other in a cycle.",
+            )
+        )
+        session.flush()
+
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[LazyDeserializedDAG.from_dag(dag)],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+
+        assert session.scalar(select(DagWarning).where(DagWarning.dag_id == "fixed_dag")) is None
+
+    @pytest.mark.parametrize(
+        ("existing_pools", "expected_messages"),
+        [
+            pytest.param(["default_pool", "task_pool", "mapped_pool"], [], id="all-pools-exist"),
+            pytest.param(
+                ["default_pool"],
+                ["Dag 'pool_dag' references non-existent pools: ['mapped_pool', 'task_pool']"],
+                id="explicit-pools-missing",
+            ),
+            pytest.param(
+                ["task_pool", "mapped_pool"],
+                ["Dag 'pool_dag' references non-existent pools: ['default_pool']"],
+                id="default-pool-missing",
+            ),
+        ],
+    )
+    def test_nonexistent_pool_dag_warning(
+        self, testing_dag_bundle, session, existing_pools, expected_messages
+    ):
+        session.execute(delete(Pool))
+        session.add_all(Pool(pool=name, slots=1, include_deferred=False) for name in existing_pools)
+        session.flush()
+        with DAG(dag_id="pool_dag") as dag:
+            EmptyOperator(task_id="default")
+            EmptyOperator(task_id="task", pool="task_pool")
+            BashOperator.partial(task_id="mapped", pool="mapped_pool").expand(bash_command=["true"])
+
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[LazyDeserializedDAG.from_dag(dag)],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+
+        warnings = session.scalars(select(DagWarning).where(DagWarning.dag_id == "pool_dag")).all()
+        assert [warning.warning_type for warning in warnings] == [
+            DagWarningType.NONEXISTENT_POOL for _ in expected_messages
+        ]
+        assert [warning.message for warning in warnings] == expected_messages
+
+    def test_nonexistent_pool_dag_warning_uses_client_default_pool(self, testing_dag_bundle, session):
+        with DAG(dag_id="pool_dag") as dag:
+            EmptyOperator(task_id="default")
+        lazy_dag = LazyDeserializedDAG.from_dag(dag)
+        lazy_dag.data["client_defaults"] = {"tasks": {"pool": "client_pool"}}
+
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[lazy_dag],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+
+        assert session.scalars(select(DagWarning.message).where(DagWarning.dag_id == "pool_dag")).all() == [
+            "Dag 'pool_dag' references non-existent pools: ['client_pool']"
+        ]
+
+    def test_nonexistent_pool_dag_warning_from_processor_is_dropped(self, testing_dag_bundle, session):
+        session.add(Pool(pool="task_pool", slots=1, include_deferred=False))
+        session.flush()
+        with DAG(dag_id="pool_dag") as dag:
+            EmptyOperator(task_id="task", pool="task_pool")
+
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[LazyDeserializedDAG.from_dag(dag)],
+            import_errors={},
+            parse_duration=None,
+            warnings={DagWarning("pool_dag", DagWarningType.NONEXISTENT_POOL, "Reported by a processor")},
+            session=session,
+        )
+
+        assert session.scalar(select(DagWarning).where(DagWarning.dag_id == "pool_dag")) is None
 
     def test_parse_time_written_to_db_on_sync(self, testing_dag_bundle, session):
         """Test that the parse time is correctly written to the DB after parsing"""
 
         parse_duration = 1.25
         dag = DAG(dag_id="test")
-        update_dag_parsing_results_in_db("testing", None, [dag], dict(), parse_duration, set(), session)
+        update_dag_parsing_results_in_db(
+            "testing", None, [dag], dict(), parse_duration, set(), session=session
+        )
 
         dag_model: DagModel = session.get(DagModel, (dag.dag_id,))
         assert dag_model.last_parse_duration == parse_duration
@@ -991,7 +1520,7 @@ class TestUpdateDagParsingResults:
             {},
             None,
             set(),
-            session,
+            session=session,
         )
 
         assert session.get(DagModel, gated_dag.dag_id).timetable_asset_gated is True
@@ -1016,7 +1545,14 @@ class TestUpdateDagParsingResults:
 
         import_errors = {}
         update_dag_parsing_results_in_db(
-            "testing", None, [dag], import_errors, None, set(), session, files_parsed={("testing", "abc.py")}
+            "testing",
+            None,
+            [dag],
+            import_errors,
+            None,
+            set(),
+            session=session,
+            files_parsed={("testing", "abc.py")},
         )
         assert "SerializationError" in caplog.text
 
@@ -1037,6 +1573,49 @@ class TestUpdateDagParsingResults:
         assert len(dag_import_error_listener.new) == 1
         assert len(dag_import_error_listener.existing) == 0
         assert dag_import_error_listener.new["abc.py"] == import_error.stacktrace
+
+    @patch.object(ParseImportError, "full_file_path")
+    @pytest.mark.usefixtures("clean_db")
+    def test_timetable_that_fails_to_load_is_an_import_error(
+        self, mock_full_path, session, testing_dag_bundle
+    ):
+        """
+        A timetable that raises when rebuilt (for example a custom timetable reading a missing Variable
+        in ``__init__``) is reported as an import error for its file, and only that Dag is skipped.
+        """
+        mock_full_path.return_value = "abc.py"
+        dags = []
+        for dag_id, cron in (("good_dag", "0 0 * * *"), ("bad_dag", "0 1 * * *")):
+            dag = DAG(dag_id=dag_id, schedule=CronTriggerTimetable(cron, timezone="UTC"))
+            dag.fileloc = dag.relative_fileloc = "abc.py"
+            dags.append(LazyDeserializedDAG.from_dag(dag))
+
+        def fail_for_bad_dag(var):
+            if var["__var"]["expression"] == "0 1 * * *":
+                raise RuntimeError("Variable something not found")
+            return decode_timetable(var)
+
+        import_errors: dict[tuple[str, str], str] = {}
+        with patch("airflow.serialization.serialized_objects.decode_timetable", side_effect=fail_for_bad_dag):
+            update_dag_parsing_results_in_db(
+                "testing",
+                None,
+                dags,
+                import_errors,
+                None,
+                set(),
+                session=session,
+                files_parsed={("testing", "abc.py")},
+            )
+
+        assert session.get(DagModel, ("good_dag",)) is not None
+        assert session.get(DagModel, ("bad_dag",)) is None
+        error = import_errors[("testing", "abc.py")]
+        assert "bad_dag" in error
+        assert "Traceback (most recent call last)" in error
+        assert "RuntimeError: Variable something not found" in error
+        [stored] = session.scalars(select(ParseImportError)).all()
+        assert stored.filename == "abc.py"
 
     @patch.object(ParseImportError, "full_file_path")
     @mark_fab_auth_manager_test
@@ -1074,7 +1653,7 @@ class TestUpdateDagParsingResults:
         # the DAG processor should raise an import error when processing the DAG above.
         import_errors = {}
         # run the DAG parsing.
-        update_dag_parsing_results_in_db("testing", None, [dag], import_errors, None, set(), session)
+        update_dag_parsing_results_in_db("testing", None, [dag], import_errors, None, set(), session=session)
         # expect to get an error with "role does not exist" message.
         err = import_errors.get(("testing", dag.relative_fileloc))
         assert "AirflowException" in err
@@ -1104,7 +1683,7 @@ class TestUpdateDagParsingResults:
 
         # run the update again. Even though the DAG is not updated, the processor should raise import error since the access control is not fixed.
         time_machine.move_to(tz.datetime(2020, 1, 5, 0, 0, 5), tick=False)
-        update_dag_parsing_results_in_db("testing", None, [dag], dict(), None, set(), session)
+        update_dag_parsing_results_in_db("testing", None, [dag], dict(), None, set(), session=session)
 
         dag_model: DagModel = session.get(DagModel, (dag.dag_id,))
         # the DAG should contain an import error.
@@ -1134,7 +1713,7 @@ class TestUpdateDagParsingResults:
         # run the update again, but the incorrect access control configuration is removed.
         time_machine.move_to(tz.datetime(2020, 1, 5, 0, 0, 10), tick=False)
         dag.access_control = None
-        update_dag_parsing_results_in_db("testing", None, [dag], dict(), None, set(), session)
+        update_dag_parsing_results_in_db("testing", None, [dag], dict(), None, set(), session=session)
 
         dag_model: DagModel = session.get(DagModel, (dag.dag_id,))
         # the import error should be cleared.
@@ -1381,6 +1960,109 @@ class TestUpdateDagParsingResults:
         assert dag_in_bundle_a.has_import_errors is True
         assert dag_in_bundle_b.has_import_errors is False
 
+    @pytest.mark.usefixtures("clean_db")
+    @mock.patch("airflow.utils.sqlalchemy.USE_ROW_LEVEL_LOCKING", False)
+    @mock.patch("airflow.dag_processing.collection._update_import_errors", autospec=True)
+    def test_import_error_writer_prevents_concurrent_deactivation(self, write_errors):
+        name = "concurrent-deactivation"
+        with create_session(scoped=False) as setup:
+            setup.add(DagBundleModel(name=name))
+
+        def try_deactivation(**_):
+            with create_session(scoped=False) as other:
+                if other.get_bind().dialect.name == "sqlite":
+                    connection = other.connection()
+                    timeout = connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+                    connection.exec_driver_sql("PRAGMA busy_timeout=0")
+                    try:
+                        with pytest.raises(OperationalError, match="locked"):
+                            other.execute(
+                                update(DagBundleModel).where(DagBundleModel.name == name).values(active=False)
+                            )
+                    finally:
+                        connection.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
+                else:
+                    with pytest.raises(OperationalError) as exc:
+                        other.scalar(
+                            select(DagBundleModel.name)
+                            .where(DagBundleModel.name == name)
+                            .with_for_update(nowait=True)
+                        )
+                    assert is_lock_not_available_error(exc.value)
+                other.rollback()
+
+        write_errors.side_effect = try_deactivation
+        with create_session(scoped=False) as writer:
+            update_dag_parsing_results_in_db(
+                bundle_name=name,
+                bundle_version=None,
+                dags=[],
+                import_errors={(name, "dag.py"): "error"},
+                parse_duration=None,
+                warnings=set(),
+                session=writer,
+                atomic=True,
+            )
+        write_errors.assert_called_once()
+
+    @pytest.mark.usefixtures("clean_db")
+    @mock.patch.object(ParseImportError, "full_file_path", autospec=True)
+    def test_bundle_lookup_for_listener_cannot_release_lock_between_error_writes(self, full_path):
+        name = "listener-deactivation"
+        with create_session() as setup:
+            setup.add(DagBundleModel(name=name))
+
+        def resolve_path(error):
+            if error.filename == "first.py":
+                # A provider resolving a Connection can commit and close the scoped session.
+                with create_session():
+                    pass
+                with create_session(scoped=False) as other:
+                    other.execute(
+                        update(DagBundleModel).where(DagBundleModel.name == name).values(active=False)
+                    )
+                    other.execute(delete(ParseImportError).where(ParseImportError.bundle_name == name))
+            return f"/bundle/{error.filename}"
+
+        full_path.side_effect = resolve_path
+        with create_session() as writer:
+            update_dag_parsing_results_in_db(
+                bundle_name=name,
+                bundle_version=None,
+                dags=[],
+                warnings=set(),
+                import_errors={(name, "first.py"): "first", (name, "second.py"): "second"},
+                parse_duration=None,
+                session=writer,
+                atomic=True,
+            )
+        assert full_path.call_count == 2
+        with create_session() as verify:
+            assert not verify.scalar(select(DagBundleModel.active).where(DagBundleModel.name == name))
+            assert not verify.scalar(select(ParseImportError.id).where(ParseImportError.bundle_name == name))
+
+    @pytest.mark.parametrize(("active", "expected_files"), [(False, []), (None, ["abc.py"])])
+    def test_only_explicitly_inactive_bundles_suppress_import_errors(self, session, active, expected_files):
+        name = "nullable-activity"
+        session.execute(DagBundleModel.__table__.insert().values(name=name, active=active))
+
+        update_dag_parsing_results_in_db(
+            bundle_name=name,
+            bundle_version=None,
+            dags=[],
+            import_errors={(name, "abc.py"): "error"},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+            resolve_bundle_paths=False,
+            files_parsed={(name, "abc.py")},
+        )
+
+        files = session.scalars(
+            select(ParseImportError.filename).where(ParseImportError.bundle_name == name)
+        ).all()
+        assert files == expected_files
+
     @pytest.mark.need_serialized_dag(False)
     @pytest.mark.parametrize(
         ("attrs", "expected"),
@@ -1482,13 +2164,13 @@ class TestUpdateDagParsingResults:
     def test_existing_dag_is_paused_upon_creation(self, testing_dag_bundle, session, dag_maker):
         with dag_maker("dag_paused", schedule=None) as dag:
             ...
-        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session)
+        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
         orm_dag = session.get(DagModel, ("dag_paused",))
         assert orm_dag.is_paused is False
 
         with dag_maker("dag_paused", schedule=None, is_paused_upon_creation=True) as dag:
             ...
-        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session)
+        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
         # Since the dag existed before, it should not follow the pause flag upon creation
         orm_dag = session.get(DagModel, ("dag_paused",))
         assert orm_dag.is_paused is False
@@ -1496,7 +2178,7 @@ class TestUpdateDagParsingResults:
     def test_bundle_name_and_version_are_stored(self, testing_dag_bundle, session, dag_maker):
         with dag_maker("mydag", schedule=None) as dag:
             ...
-        update_dag_parsing_results_in_db("testing", "1.0", [dag], {}, 0.1, set(), session)
+        update_dag_parsing_results_in_db("testing", "1.0", [dag], {}, 0.1, set(), session=session)
         orm_dag = session.get(DagModel, "mydag")
         assert orm_dag.bundle_name == "testing"
         assert orm_dag.bundle_version == "1.0"
@@ -1504,7 +2186,7 @@ class TestUpdateDagParsingResults:
     def test_max_active_tasks_explicit_value_is_used(self, testing_dag_bundle, session, dag_maker):
         with dag_maker("dag_max_tasks", schedule=None, max_active_tasks=5) as dag:
             ...
-        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session)
+        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
         orm_dag = session.get(DagModel, "dag_max_tasks")
         assert orm_dag.max_active_tasks == 5
 
@@ -1513,14 +2195,14 @@ class TestUpdateDagParsingResults:
         with conf_vars({("core", "max_active_tasks_per_dag"): "7"}):
             with dag_maker("dag_max_tasks_default", schedule=None) as dag:
                 ...
-            update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session)
+            update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
             orm_dag = session.get(DagModel, "dag_max_tasks_default")
             assert orm_dag.max_active_tasks == 7
 
     def test_max_active_runs_explicit_value_is_used(self, testing_dag_bundle, session, dag_maker):
         with dag_maker("dag_max_runs", schedule=None, max_active_runs=3) as dag:
             ...
-        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session)
+        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
         orm_dag = session.get(DagModel, "dag_max_runs")
         assert orm_dag.max_active_runs == 3
 
@@ -1538,7 +2220,7 @@ class TestUpdateDagParsingResults:
         with conf_vars({("core", cfg_key): "1"}):
             with dag_maker(f"dag_{field}_schema_default", schedule=None, **{field: schema_default}) as dag:
                 ...
-            update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session)
+            update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
             orm_dag = session.get(DagModel, f"dag_{field}_schema_default")
             assert getattr(orm_dag, field) == schema_default
 
@@ -1546,7 +2228,7 @@ class TestUpdateDagParsingResults:
         with conf_vars({("core", "max_active_runs_per_dag"): "4"}):
             with dag_maker("dag_max_runs_default", schedule=None) as dag:
                 ...
-            update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session)
+            update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
             orm_dag = session.get(DagModel, "dag_max_runs_default")
             assert orm_dag.max_active_runs == 4
 
@@ -1555,7 +2237,7 @@ class TestUpdateDagParsingResults:
     ):
         with dag_maker("dag_max_failed_runs", schedule=None, max_consecutive_failed_dag_runs=2) as dag:
             ...
-        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session)
+        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
         orm_dag = session.get(DagModel, "dag_max_failed_runs")
         assert orm_dag.max_consecutive_failed_dag_runs == 2
 
@@ -1565,7 +2247,7 @@ class TestUpdateDagParsingResults:
         with conf_vars({("core", "max_consecutive_failed_dag_runs_per_dag"): "6"}):
             with dag_maker("dag_max_failed_runs_default", schedule=None) as dag:
                 ...
-            update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session)
+            update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
             orm_dag = session.get(DagModel, "dag_max_failed_runs_default")
             assert orm_dag.max_consecutive_failed_dag_runs == 6
 

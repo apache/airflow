@@ -16,14 +16,23 @@
 # under the License.
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import json
+from datetime import UTC, datetime
 
 import pytest
+from pydantic import ValidationError
 
-from airflow.api_fastapi.core_api.datamodels.dag_run import BulkDAGRunClearBody, ClearPartitionsBody
+from airflow._shared.serialization import FORBIDDEN_XCOM_KEYS
+from airflow.api_fastapi.core_api.datamodels.assets import MaterializeAssetBody
+from airflow.api_fastapi.core_api.datamodels.backfills import BackfillPostBody
+from airflow.api_fastapi.core_api.datamodels.dag_run import (
+    BulkDAGRunClearBody,
+    ClearPartitionsBody,
+    TriggerDAGRunPostBody,
+)
 
-_DATE_A = datetime(2024, 1, 1, tzinfo=timezone.utc)
-_DATE_B = datetime(2024, 1, 31, tzinfo=timezone.utc)
+_DATE_A = datetime(2024, 1, 1, tzinfo=UTC)
+_DATE_B = datetime(2024, 1, 31, tzinfo=UTC)
 
 # Non-partition selector kwargs differ per model class.
 _NON_PARTITION_KWARGS: dict[type, dict] = {
@@ -67,3 +76,177 @@ class TestDateWindowOrder:
     def test_accepts_start_before_end(self, model_cls):
         body = model_cls(partition_date_start=_DATE_A, partition_date_end=_DATE_B)
         assert body.partition_date_start < body.partition_date_end
+
+    @pytest.mark.parametrize(
+        ("start", "end"),
+        [
+            pytest.param(_DATE_A.replace(tzinfo=None), _DATE_B, id="naive_start"),
+            pytest.param(_DATE_A, _DATE_B.replace(tzinfo=None), id="naive_end"),
+        ],
+    )
+    def test_raises_validation_error_when_only_one_bound_has_timezone(self, model_cls, start, end):
+        with pytest.raises(ValidationError, match="must both include a timezone offset or both omit it"):
+            model_cls(partition_date_start=start, partition_date_end=end)
+
+    def test_accepts_two_naive_bounds(self, model_cls):
+        body = model_cls(
+            partition_date_start=_DATE_A.replace(tzinfo=None), partition_date_end=_DATE_B.replace(tzinfo=None)
+        )
+        assert body.partition_date_start < body.partition_date_end
+
+
+_CONF_BODIES = [
+    pytest.param(TriggerDAGRunPostBody, "conf", {"logical_date": None}, id="trigger"),
+    pytest.param(MaterializeAssetBody, "conf", {}, id="materialize"),
+    pytest.param(
+        BackfillPostBody,
+        "dag_run_conf",
+        {"dag_id": "dag1", "from_date": _DATE_A, "to_date": _DATE_B},
+        id="backfill",
+    ),
+]
+
+
+@pytest.mark.parametrize(("model_cls", "field", "base_kwargs"), _CONF_BODIES)
+class TestConfReservedKeys:
+    """Dag run conf rejects reserved serialization keys the way XCom values do."""
+
+    @pytest.mark.parametrize("reserved_key", sorted(FORBIDDEN_XCOM_KEYS))
+    def test_rejects_reserved_key_at_top_level(self, model_cls, field, base_kwargs, reserved_key):
+        with pytest.raises(ValidationError, match="reserved serialization keys") as ctx:
+            model_cls(**base_kwargs, **{field: {reserved_key: "x"}})
+        assert reserved_key in str(ctx.value)
+
+    @pytest.mark.parametrize(
+        "conf",
+        [
+            pytest.param(
+                {"a": {"__classname__": "builtins.dict", "__version__": 0, "__data__": {}}},
+                id="current-nested",
+            ),
+            pytest.param({"a": [{"b": {"__type": "datetime", "__var": 0.0}}]}, id="legacy-nested-in-list"),
+        ],
+    )
+    def test_rejects_nested_reserved_keys(self, model_cls, field, base_kwargs, conf):
+        with pytest.raises(ValidationError, match=rf"{field}\.a.* contains reserved serialization keys"):
+            model_cls(**base_kwargs, **{field: conf})
+
+    @pytest.mark.parametrize(
+        "conf",
+        [
+            pytest.param(None, id="none"),
+            pytest.param({}, id="empty"),
+            pytest.param({"env": "dev", "nested": {"type": "x", "var": [1, 2]}}, id="plain"),
+            pytest.param({"a": json.dumps({"safe": "data"})}, id="benign-json-string"),
+            pytest.param({"a": json.dumps({"__type": "datetime", "__var": 0.0})}, id="legacy-in-json-string"),
+            pytest.param(
+                {"a": json.dumps({"b": {"__classname__": "builtins.dict"}})},
+                id="current-nested-in-json-string",
+            ),
+            pytest.param({"a": '{"not valid json'}, id="not-json"),
+        ],
+    )
+    def test_accepts_conf_without_reserved_keys(self, model_cls, field, base_kwargs, conf):
+        assert getattr(model_cls(**base_kwargs, **{field: conf}), field) == conf
+
+
+class TestDAGRunResponse:
+    @staticmethod
+    def _payload(conf, dag=None):
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        payload = {
+            "run_id": "manual__1",
+            "dag_id": "the_dag",
+            "logical_date": now,
+            "queued_at": None,
+            "start_date": None,
+            "end_date": None,
+            "duration": None,
+            "data_interval_start": None,
+            "data_interval_end": None,
+            "run_after": now,
+            "last_scheduling_decision": None,
+            "run_type": "manual",
+            "state": "queued",
+            "triggered_by": None,
+            "triggering_user_name": None,
+            "conf": conf,
+            "note": None,
+            "dag_versions": [],
+            "bundle_version": None,
+            "dag_model": {"dag_display_name": "the_dag"},
+            "partition_key": None,
+            "partition_date": None,
+        }
+        if dag is not None:
+            payload["dag"] = dag
+        return payload
+
+    @staticmethod
+    def _dag():
+        from types import SimpleNamespace
+
+        from airflow.sdk.definitions.param import Param, ParamsDict
+
+        return SimpleNamespace(
+            params=ParamsDict({"one_time_code": Param("default", type="string", format="password")})
+        )
+
+    def test_requires_dag_to_redact_conf(self):
+        from airflow.api_fastapi.core_api.datamodels.dag_run import DAGRunResponse
+
+        with pytest.raises(ValidationError, match="needs the run's Dag"):
+            DAGRunResponse.model_validate(self._payload({"one_time_code": "super-secret-value"}))
+
+    def test_serialization_masks_password_param(self):
+        from airflow.api_fastapi.core_api.datamodels.dag_run import DAGRunResponse
+
+        response = DAGRunResponse.model_validate(
+            self._payload({"one_time_code": "super-secret-value", "region": "eu"}, self._dag())
+        )
+        assert response.model_dump(mode="json")["conf"] == {"one_time_code": "***", "region": "eu"}
+        assert "super-secret-value" not in response.model_dump_json()
+
+    def test_conf_untouched_when_it_has_no_password_param(self):
+        from airflow.api_fastapi.core_api.datamodels.dag_run import DAGRunResponse
+
+        response = DAGRunResponse.model_validate(self._payload({"region": "eu"}, self._dag()))
+        assert response.model_dump(mode="json")["conf"] == {"region": "eu"}
+
+    def test_unmasked_keeps_raw_conf(self):
+        from airflow.api_fastapi.core_api.datamodels.dag_run import DAGRunResponse
+
+        response = DAGRunResponse.from_dag_run_unmasked(
+            self._payload({"one_time_code": "super-secret-value"})
+        )
+        assert response.model_dump(mode="json")["conf"] == {"one_time_code": "super-secret-value"}
+
+    def test_serialization_masks_optional_password_param(self):
+        from types import SimpleNamespace
+
+        from airflow.api_fastapi.core_api.datamodels.dag_run import DAGRunResponse
+        from airflow.sdk.definitions.param import Param, ParamsDict
+
+        dag = SimpleNamespace(
+            params=ParamsDict({"one_time_code": Param(None, type=["string", "null"], format="password")})
+        )
+        response = DAGRunResponse.model_validate(
+            self._payload({"one_time_code": "super-secret-value", "region": "eu"}, dag)
+        )
+        assert response.model_dump(mode="json")["conf"] == {"one_time_code": "***", "region": "eu"}
+
+    @pytest.mark.parametrize("unset", [None, ""])
+    def test_serialization_leaves_unset_password_value_alone(self, unset):
+        from airflow.api_fastapi.core_api.datamodels.dag_run import DAGRunResponse
+
+        response = DAGRunResponse.model_validate(
+            self._payload({"one_time_code": unset, "region": "eu"}, self._dag())
+        )
+        assert response.model_dump(mode="json")["conf"] == {"one_time_code": unset, "region": "eu"}
+
+    @pytest.mark.parametrize("conf", [None, {}])
+    def test_empty_conf_does_not_need_dag(self, conf):
+        from airflow.api_fastapi.core_api.datamodels.dag_run import DAGRunResponse
+
+        response = DAGRunResponse.model_validate(self._payload(conf))
+        assert response.model_dump(mode="json")["conf"] == conf

@@ -17,17 +17,29 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from pydantic import AliasPath, AwareDatetime, Field, NonNegativeInt, model_validator
+from pydantic import (
+    AliasPath,
+    AwareDatetime,
+    Field,
+    ModelWrapValidatorHandler,
+    NonNegativeInt,
+    PrivateAttr,
+    ValidationInfo,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel
+from airflow.api_fastapi.core_api.datamodels.common import check_conf_reserved_keys
 from airflow.api_fastapi.core_api.datamodels.dag_versions import DagVersionResponse
 from airflow.timetables.base import DataInterval
+from airflow.typing_compat import Self
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -92,11 +104,14 @@ class PartitionSelectorMixin(StrictBaseModel):
         )
 
     def _validate_partition_date_window_order(self) -> None:
-        if (
-            self.partition_date_start is not None
-            and self.partition_date_end is not None
-            and self.partition_date_start > self.partition_date_end
-        ):
+        if self.partition_date_start is None or self.partition_date_end is None:
+            return
+        # Comparing a naive and an aware datetime raises TypeError, which pydantic does not turn into a 422.
+        if (self.partition_date_start.tzinfo is None) != (self.partition_date_end.tzinfo is None):
+            raise ValueError(
+                "partition_date_start and partition_date_end must both include a timezone offset or both omit it."
+            )
+        if self.partition_date_start > self.partition_date_end:
             raise ValueError("partition_date_start must be on or before partition_date_end.")
 
     def _check_exactly_one_selection_mode(
@@ -131,6 +146,11 @@ class BaseDAGRunClear(StrictBaseModel):
         "then the ``[core] rerun_with_latest_version`` config option, "
         "and finally ``False``.",
     )
+    keep_task_state: bool = Field(
+        default=False,
+        description="Keep the task state store entries of the cleared task instances so the next "
+        "attempt resumes from them. By default they are discarded, so the task starts over.",
+    )
     note: str | None = Field(default=None, max_length=1000)
 
     @model_validator(mode="before")
@@ -157,6 +177,23 @@ class BulkDAGRunClearBody(BaseDAGRunClear, PartitionSelectorMixin):
             extra_selector_name="dag_runs (non-empty)",
         )
         return self
+
+
+def _allows_string(schema_type: Any) -> bool:
+    return schema_type == "string" or (isinstance(schema_type, list) and "string" in schema_type)
+
+
+def password_conf_keys(dag: SerializedDAG) -> frozenset[str]:
+    """Return the conf keys the Dag declares as string Params with format="password"."""
+    params = getattr(dag, "params", None)
+    if not params:
+        return frozenset()
+    keys = set()
+    for key in params:
+        schema = params.get_param(key).schema
+        if _allows_string(schema.get("type")) and schema.get("format") == "password":
+            keys.add(key)
+    return frozenset(keys)
 
 
 class DAGRunResponse(BaseModel):
@@ -186,6 +223,40 @@ class DAGRunResponse(BaseModel):
     partition_date: datetime | None
     team_name: str | None = None
 
+    _password_keys: frozenset[str] = PrivateAttr(default_factory=frozenset)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _attach_password_keys(
+        cls, data: Any, handler: ModelWrapValidatorHandler[Self], info: ValidationInfo
+    ) -> Self:
+        response = handler(data)
+        # no conf means nothing to redact, so the run's Dag isn't needed
+        if isinstance(data, cls) or (info.context or {}).get("unmasked") or not response.conf:
+            return response
+        dag = data.get("dag") if isinstance(data, dict) else getattr(data, "dag", None)
+        if dag is None:
+            raise ValueError(
+                "DAGRunResponse needs the run's Dag to redact password-format conf values; "
+                "set dag_run.dag before building the response."
+            )
+        response._password_keys = password_conf_keys(dag)
+        return response
+
+    @field_serializer("conf")
+    def _mask_password_conf(self, conf: dict | None) -> dict | None:
+        if not conf or not self._password_keys:
+            return conf
+        return {
+            key: "***" if key in self._password_keys and value is not None and value != "" else value
+            for key, value in conf.items()
+        }
+
+    @classmethod
+    def from_dag_run_unmasked(cls, dag_run: Any) -> DAGRunResponse:
+        """Build the response with the raw ``conf``, for internal callers that need the real value."""
+        return cls.model_validate(dag_run, context={"unmasked": True})
+
 
 class DAGRunCollectionResponse(BaseModel):
     """
@@ -199,7 +270,7 @@ class DAGRunCollectionResponse(BaseModel):
     incorrect TypeScript types (see hey-api/openapi-ts#1613, #3270).
     """
 
-    dag_runs: Iterable[DAGRunResponse]
+    dag_runs: list[DAGRunResponse]
     total_entries: int | None = Field(
         default=None,
         description="Number of matching items. For offset pagination this is the exact total. "
@@ -243,6 +314,11 @@ class TriggerDAGRunPostBody(StrictBaseModel):
         "and the Dag pauses once all unfinished runs finish. Paused backfills must be resumed for draining "
         "to complete. Requires the same permission as pausing the Dag.",
     )
+
+    @field_validator("conf")
+    @classmethod
+    def _check_reserved_keys(cls, conf: dict | None) -> dict | None:
+        return check_conf_reserved_keys(conf, root="conf")
 
     @model_validator(mode="after")
     def check_data_intervals(self):

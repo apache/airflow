@@ -29,6 +29,7 @@ import { ActionErrors } from "src/components/ActionErrors";
 import { DataTable } from "src/components/DataTable";
 
 import { useBulkTaskInstances } from "src/queries/useBulkTaskInstances";
+import { formatNumber } from "src/utils";
 
 type Props = {
   readonly deselectKeys: (keys: Array<string>) => void;
@@ -36,7 +37,7 @@ type Props = {
 };
 
 const BulkDeleteTaskInstancesButton = ({ deselectKeys, selectedTaskInstances }: Props) => {
-  const { t: translate } = useTranslation();
+  const { i18n, t: translate } = useTranslation();
   const { onClose, onOpen, open } = useDisclosure();
   const { bulkAction, data, error, isPending } = useBulkTaskInstances({
     deselectKeys,
@@ -48,11 +49,11 @@ const BulkDeleteTaskInstancesButton = ({ deselectKeys, selectedTaskInstances }: 
   // Group by dag_run_id for display
   const byRunId = new Map<string, Array<TaskInstanceResponse>>();
 
-  for (const ti of selectedTaskInstances) {
-    const group = byRunId.get(ti.dag_run_id) ?? [];
+  for (const taskInstance of selectedTaskInstances) {
+    const group = byRunId.get(taskInstance.dag_run_id) ?? [];
 
-    group.push(ti);
-    byRunId.set(ti.dag_run_id, group);
+    group.push(taskInstance);
+    byRunId.set(taskInstance.dag_run_id, group);
   }
 
   const isGrouped = byRunId.size > 1;
@@ -75,11 +76,14 @@ const BulkDeleteTaskInstancesButton = ({ deselectKeys, selectedTaskInstances }: 
                   {
                     action: "delete" as const,
                     action_on_non_existence: "skip",
-                    entities: selectedTaskInstances.map((ti) => ({
-                      dag_id: ti.dag_id,
-                      dag_run_id: ti.dag_run_id,
-                      map_index: ti.map_index,
-                      task_id: ti.task_id,
+                    entities: selectedTaskInstances.map((taskInstance) => ({
+                      ...(taskInstance.region_id === undefined
+                        ? {}
+                        : { region_id: taskInstance.region_id, region_index: taskInstance.region_index }),
+                      dag_id: taskInstance.dag_id,
+                      dag_run_id: taskInstance.dag_run_id,
+                      map_index: taskInstance.map_index,
+                      task_id: taskInstance.task_id,
                     })),
                   },
                 ],
@@ -111,7 +115,7 @@ const BulkDeleteTaskInstancesButton = ({ deselectKeys, selectedTaskInstances }: 
                     <Text fontSize="sm" fontWeight="semibold">
                       {translate("runId")}: {runId}{" "}
                       <Text as="span" color="fg.subtle" fontWeight="normal">
-                        ({tis.length})
+                        ({formatNumber(tis.length, i18n.language)})
                       </Text>
                     </Text>
                   </Accordion.ItemTrigger>

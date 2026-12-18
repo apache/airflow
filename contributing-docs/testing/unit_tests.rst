@@ -46,7 +46,7 @@ Any test triggering this warning without capturing it will fail.
 
 .. code-block:: console
 
-    [Breeze:3.10.19] root@91e633d08aa8:/opt/airflow# pytest tests/models/test_dag.py::TestDag::test_clear_dag
+    [Breeze:3.11.16] root@91e633d08aa8:/opt/airflow# pytest tests/models/test_dag.py::TestDag::test_clear_dag
     ...
     FAILED tests/models/test_dag.py::TestDag::test_clear_dag[None-None] - airflow.exceptions.RemovedInAirflow3Warning: Calling `DAG.create_dagrun()` without an explicit data interval is deprecated
 
@@ -215,7 +215,7 @@ rerun in Breeze as needed (``-n auto`` will parallelize tests using the ``pytest
 
 .. code-block:: bash
 
-    breeze shell --backend none --python 3.10
+    breeze shell --backend none --python 3.11
     > pytest airflow-core/tests --skip-db-tests -n auto
 
 .. AGENT-SKILL-START
@@ -261,7 +261,7 @@ out non-DB tests. (You can specify the whole ``tests`` directory or any specific
 You can also run DB tests within the ``breeze`` dockerized environment. You can choose the backend with the
 ``--backend`` flag. The default is ``sqlite``, but you can also use ``postgres`` or ``mysql``.
 You can also select the backend version and Python version. Breeze will list the available test types via ``--help`` and provide auto-complete.
-The example below runs ``Core`` tests with the ``postgres`` backend and Python ``3.10``:
+The example below runs ``Core`` tests with the ``postgres`` backend and Python ``3.11``:
 
 You can also run the commands via ``breeze testing core-tests`` or ``breeze testing providers-tests``
 by adding the parallel flags manually:
@@ -280,14 +280,14 @@ If you want to iterate on tests, you can enter the interactive shell and run tes
 
 .. code-block:: bash
 
-    breeze shell --backend postgres --python 3.10
+    breeze shell --backend postgres --python 3.11
     > pytest airflow-core/tests --run-db-tests-only
 
 As explained before, you cannot run DB tests in parallel using the ``pytest-xdist`` plugin. However, ``breeze`` supports splitting all tests into test-types to run in separate containers with separate databases using the ``--run-in-parallel`` flag.
 
 .. code-block:: bash
 
-    breeze testing core-tests --run-db-tests-only --backend postgres --python 3.10 --run-in-parallel
+    breeze testing core-tests --run-db-tests-only --backend postgres --python 3.11 --run-in-parallel
 
 .. AGENT-SKILL-START
    type: agents-md-commands
@@ -298,7 +298,7 @@ As explained before, you cannot run DB tests in parallel using the ``pytest-xdis
      - "- **Run core or provider non-db tests suite in parallel:** `breeze testing <test_group> --skip-db-tests --use-xdist` (test groups: `core-tests`, `providers-tests`)"
      - "- **Run single provider complete test suite:** `breeze testing providers-tests --test-type \"Providers[PROVIDERS_LIST]\"` (e.g., `Providers[google]` or `Providers[amazon]` or \"Providers[amazon,google]\")"
      - "- **Run Helm tests in parallel with xdist** `breeze testing helm-tests --use-xdist`"
-     - "- **Run Helm tests with specific K8s version:** `breeze testing helm-tests --use-xdist --kubernetes-version 1.35.0`"
+     - "- **Run Helm tests with specific K8s version:** `breeze testing helm-tests --use-xdist --kubernetes-version <version>` (bare version, e.g. `1.35.8`, unlike the `v`-prefixed `breeze k8s` versions; allowed versions in `breeze testing helm-tests --help`)"
      - "- **Run specific Helm test type:** `breeze testing helm-tests --use-xdist --test-type <type>` (types: `airflow_aux`, `airflow_core`, `apiserver`, `dagprocessor`, `other`, `redis`, `security`, `statsd`, `webserver`)"
      - "- **Run other suites of tests** `breeze testing <test_group>` (test groups: `airflow-ctl-tests`, `docker-compose-tests`, `task-sdk-tests`)"
      - "- **Run scripts tests:** `uv run --project scripts pytest scripts/tests/ -xvs`"
@@ -1165,6 +1165,13 @@ directly to the container.
    breeze container, and you can re-run the tests inside the ``breeze`` container without restarting it
    (which makes it faster to iterate).
 
+.. AGENT-SKILL-START
+   type: agents-md-commands
+   order: 25
+   lines:
+     - "- **Run provider tests against a released Airflow version:** `breeze shell --use-airflow-version <VERSION> --mount-sources providers-and-tests`, then `pytest providers/<provider>/tests/...` inside the shell"
+.. AGENT-SKILL-END
+
 .. note::
 
    Since providers are installed from sources rather than from packages, plugins from providers are not
@@ -1254,7 +1261,7 @@ Here is how to reproduce it:
 
 .. code-block:: bash
 
-   breeze ci-image build --python 3.10
+   breeze ci-image build --python 3.11
 
 2. Build providers from latest sources:
 
@@ -1541,7 +1548,7 @@ or by setting the environment variable ``CAPTURE_WARNINGS_OUTPUT``.
 
 .. code-block:: console
 
-    [Breeze:3.10.19] root@3f98e75b1ebe:/opt/airflow# pytest airflow-core/tests/unit/core/ --warning-output-path=/foo/bar/spam.egg
+    [Breeze:3.11.16] root@3f98e75b1ebe:/opt/airflow# pytest airflow-core/tests/unit/core/ --warning-output-path=/foo/bar/spam.egg
     ...
     ========================= Warning summary. Total: 28, Unique: 12 ==========================
     airflow: total 11, unique 1
@@ -1576,7 +1583,7 @@ a pytest CLI argument.
 
 .. code-block:: bash
 
-    pytest airflow-core/tests/unit/core/ --no-db-cleanup
+    pytest airflow-core/tests/unit/core/ --keep-env-variables
 
 This parameter is also available in Breeze.
 
@@ -1607,9 +1614,6 @@ This parameter is also available in Breeze.
 
 Code Coverage
 -------------
-
-Airflow's CI process automatically uploads the code coverage report to codecov.io.
-For the most recent coverage report of the main branch, visit: https://codecov.io/gh/apache/airflow.
 
 Generating Local Coverage Reports:
 ..................................
@@ -1684,6 +1688,160 @@ You will see database queries for the given test on the screen.
 
 SQL query tracking does not work properly if your test runs subprocesses. Only queries from the main process
 are tracked.
+
+Diagnosing test stalls and leaks
+--------------------------------
+
+Some test failures come from what the whole run has accumulated, not from the failing test. Each test
+module can leave objects that are never freed, for example apps kept alive by a module-level cache in a
+library. The heap then grows over the run until a single full garbage collection takes seconds. A
+test that makes a real HTTP request with a timeout fails when such a pause hits mid-request, and the
+test that fails is usually not the one that leaks.
+
+The ``--diagnose-test-stalls`` option of the Airflow pytest plugin (``tests_common``) finds these
+problems. It does not change what the tests do. It:
+
+* dumps the stack of every thread, and the status of every SQLAlchemy connection pool, when a test
+  runs for longer than 30 seconds, and again at 60 and 90 seconds;
+* records the slowest garbage collections, with the test each one interrupted;
+* measures, after each test module, the objects, threads, FastAPI apps and SQLAlchemy engines that are
+  still alive after a full garbage collection;
+* finds, for each FastAPI app or SQLAlchemy engine that a module left behind, the chain of references
+  that keeps it alive, starting from a module's globals.
+
+It prints a summary at the end of the run, whether the tests passed or not, and writes the full report,
+including the thread dumps, to a file. It writes each stall and each measured module to the file as soon as
+it has them, so a run that is cancelled or times out still leaves what it found. Measuring the heap takes up to about a second per test module,
+so the tests run slower with it.
+
+Running it locally
+..................
+
+Pass the option to pytest:
+
+.. code-block:: bash
+
+    uv run --project airflow-core pytest airflow-core/tests/unit/api_fastapi/execution_api \
+      --diagnose-test-stalls
+
+The report goes to ``files/test-stalls.txt``. These options change the defaults:
+
+* ``--diagnose-test-stalls-output=PATH``: where to write the report;
+* ``--diagnose-test-stalls-after=SECONDS``: how long a test runs before its threads are dumped;
+* ``--diagnose-test-stalls-track=MODULE.CLASS``: also find the reference chains of instances of this
+  class. Give it several times for several classes.
+
+Setting ``DIAGNOSE_TEST_STALLS=true`` instead of passing the option turns it on as well, and Breeze
+passes that variable into its container:
+
+.. code-block:: bash
+
+    DIAGNOSE_TEST_STALLS=true breeze testing core-tests --test-type API --backend postgres
+
+Breeze writes one report per test type and backend, here ``files/test-stalls-api-postgres.txt``.
+
+The tests that need a database run without ``pytest-xdist``, so their numbers are exact for each test
+module. With ``pytest-xdist`` (``-n``, or ``--use-xdist`` in Breeze) a module's tests are spread over the
+workers: the summary adds up the numbers of the workers that ran a module, and each worker writes its
+measurements and thread dumps as they happen to its own file, ending in the worker name, such as
+``test-stalls-gw0.txt``.
+
+Running it in CI
+................
+
+Add the ``diagnose test stalls`` label to a pull request. The unit-test jobs of its next CI run turn the
+diagnosis on, get 180 minutes instead of their usual time limit, and upload the reports as
+``test-stalls-<job>`` artifacts. The summary is also at the end of each test type's log. To diagnose
+the whole suite rather than only the tests the change selects, add the ``full tests needed`` label too:
+a draft pull request with no real change is enough.
+
+Reading the report
+..................
+
+The report has four parts.
+
+**Stalled tests.** For each test that ran too long, the stack of every thread, the main thread first.
+Read the main thread to see where the test waits, and look for the other thread it waits for: a server
+thread blocked on a lock, or a worker that never started. A connection pool that reports as many checked
+out connections as its size plus overflow means the test is waiting for a connection that another
+thread, or an earlier test, never returned.
+
+**Slowest garbage collections.** A generation 2 collection that takes more than about a second means
+the heap is large, and that usually means something accumulates. Collections get slower over the run
+when the leak is in the tests. If they are slow from the first module, look at what the first tests set
+up.
+
+**Test modules by objects left behind.** For each module, how many more objects are alive after it than
+before it, then the types that grew most, the threads that appeared, and the number of FastAPI apps and
+SQLAlchemy engines alive (the number in brackets is how many the module added). The first module also
+shows one-off growth: caches that fill once, such as the cached API app or the plugins' apps. A leak is
+a module that leaves many objects every time it runs, or several modules that all add apps or engines.
+
+**Leak root paths.** For each module, the reference chains that keep its FastAPI apps and SQLAlchemy
+engines alive, with how many instances each chain holds. Read a chain from the left: it starts at a
+module's globals and ends at the object. A chain with a count above one that shows up module after module
+is the leak. A chain with a count of one in the first module that holds a long-lived app, such as
+``module airflow.api_fastapi.app -> ['cached_app']``, is by design.
+``<not reachable from any module>`` means only a running thread, or C code that the garbage collector
+does not see, holds the object.
+
+For example, before `#78932 <https://github.com/apache/airflow/pull/78932>`__ the report for
+``airflow-core/tests/unit/api_fastapi/execution_api`` showed, among others (lines wrapped here):
+
+.. code-block:: text
+
+    +13,790,824  .../execution_api/test_task_sdk_client_contract.py  objects 18,079,815  threads 3
+                 slowest collection 3.880 s  FastAPI 55 (+40), Engine 2 (-1)
+    ...
+    7x module cadwyn.structure.versions -> ['_CAN_BODY_HAVE_LAZY_ITERATORS'] -> [<tuple key>]
+       -> [tuple item] -> <fastapi.dependencies.models.Dependant>
+       -> <function airflow.api_fastapi.execution_api.routes.xcoms.get_xcom> -> [tuple item]
+       -> <closure cell> -> <airflow.api_fastapi.execution_api.security.ExecutionAPIRoute>.__dict__
+       -> ['dependency_overrides_provider']
+
+The module left almost 14 million objects behind, 40 of them FastAPI apps. Each app was kept alive by a
+module-level cache in Cadwyn. The cache held an endpoint's dependency information, the endpoint's closure
+held its route, and the route held the app as its ``dependency_overrides_provider``.
+
+Fixing a leak
+.............
+
+Fix what holds the objects, starting at the left of the chain:
+
+* a library cache that keeps objects for the rest of the process: clear it in an autouse fixture after
+  each test, link the upstream issue in the fixture's docstring, and remove the fixture once the minimum
+  version of the library has the fix. #78932 does this for the Cadwyn caches above;
+* a module global, or a class attribute, that a test sets: restore it in the test's teardown, for
+  example with ``monkeypatch``;
+* an engine or a connection pool: dispose of it when the fixture that created it ends;
+* a thread: stop and join it when the fixture that started it ends.
+
+Then run the diagnosis again and check that the module no longer leaves the objects behind.
+
+Recording the diagnosis
+.......................
+
+``dev/test-health/leak-report.json`` records the last diagnosis of the test suite. Every day the
+``Test leak report reminder`` workflow posts a reminder to the ``#internal-airflow-ci-cd`` Slack channel
+if the last diagnosis is more than four weeks old, or if it found leaks that are not recorded as fixed
+yet. After a diagnosis, record its result in a pull request:
+
+.. code-block:: bash
+
+    # Nothing leaks:
+    python3 scripts/ci/leak_report.py record --verdict clean \
+      --run-url https://github.com/apache/airflow/actions/runs/<run-id>
+
+    # Leaks found; give the pull requests that fix them, once there are some:
+    python3 scripts/ci/leak_report.py record --verdict leaks-found --fix-pr <pr> \
+      --run-url https://github.com/apache/airflow/actions/runs/<run-id>
+
+    # The fixes are merged:
+    python3 scripts/ci/leak_report.py record --verdict leaks-fixed --fix-pr <pr> \
+      --run-url https://github.com/apache/airflow/actions/runs/<run-id>
+
+Leave out ``--run-url`` for a diagnosis run locally. ``python3 scripts/ci/leak_report.py check`` shows the
+reminder the workflow would post today.
 
 -----
 

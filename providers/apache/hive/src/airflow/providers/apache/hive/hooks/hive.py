@@ -26,12 +26,9 @@ import subprocess
 import time
 from collections.abc import Iterable, Mapping
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, overload
 
-from deprecated import deprecated
-from typing_extensions import overload
-
-from airflow.exceptions import AirflowOptionalProviderFeatureException, AirflowProviderDeprecationWarning
+from airflow.exceptions import AirflowOptionalProviderFeatureException
 from airflow.providers.common.compat.sdk import (
     AIRFLOW_VAR_NAME_FORMAT_MAPPING,
     AirflowException,
@@ -201,6 +198,14 @@ class HiveCliHook(BaseHook):
                         jdbc_url += ";"
                     ssl = conn.extra_dejson.get("ssl", True)
                     zoo_keeper_namespace = conn.extra_dejson.get("zoo_keeper_namespace", "hiveserver2")
+                    if str(ssl).lower() not in ("true", "false"):
+                        raise RuntimeError("The ssl value should be either 'true' or 'false'")
+                    if not isinstance(zoo_keeper_namespace, str) or any(
+                        char in zoo_keeper_namespace for char in ";=?#"
+                    ):
+                        raise RuntimeError(
+                            "The zoo_keeper_namespace should not contain the ';', '=', '?' or '#' characters"
+                        )
                     jdbc_url += (
                         f"serviceDiscoveryMode=zooKeeper;ssl={ssl};zooKeeperNamespace={zoo_keeper_namespace}"
                     )
@@ -1162,20 +1167,6 @@ class HiveServer2Hook(DbApiHook):
             return self._get_pandas_df(sql, schema=schema, hive_conf=hive_conf, **kwargs)
         if df_type == "polars":
             return self._get_polars_df(sql, schema=schema, hive_conf=hive_conf, **kwargs)
-
-    @deprecated(
-        reason="Replaced by function `get_df`.",
-        category=AirflowProviderDeprecationWarning,
-        action="ignore",
-    )
-    def get_pandas_df(  # type: ignore
-        self,
-        sql: str,
-        schema: str = "default",
-        hive_conf: dict[Any, Any] | None = None,
-        **kwargs,
-    ) -> pd.DataFrame:
-        return self._get_pandas_df(sql, schema=schema, hive_conf=hive_conf, **kwargs)
 
     @property
     def sqlalchemy_url(self) -> URL:

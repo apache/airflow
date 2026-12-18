@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import "@testing-library/jest-dom";
+import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -52,5 +52,27 @@ describe("DocsButton", () => {
     fireEvent.click(screen.getByRole("button", { name: /nav.docs/iu }));
 
     expect(await screen.findByText("docs.restApiReference")).toBeInTheDocument();
+  });
+
+  it("uses version-specific docs for published releases", async () => {
+    render(<DocsButton externalViews={[]} version="3.4.0" />, { wrapper: Wrapper });
+
+    fireEvent.click(screen.getByRole("button", { name: /nav.docs/iu }));
+
+    expect(await screen.findByLabelText("3.4.0")).toHaveAttribute(
+      "href",
+      "https://airflow.apache.org/docs/apache-airflow/3.4.0/index.html",
+    );
+  });
+
+  it("falls back to stable docs for unpublished versions", async () => {
+    render(<DocsButton externalViews={[]} version="99.0.0" />, { wrapper: Wrapper });
+
+    fireEvent.click(screen.getByRole("button", { name: /nav.docs/iu }));
+
+    expect(await screen.findByLabelText("99.0.0")).toHaveAttribute(
+      "href",
+      "https://airflow.apache.org/docs/apache-airflow/stable/index.html",
+    );
   });
 });

@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button, Box, Spacer, HStack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
@@ -31,7 +31,13 @@ import Time from "src/components/Time";
 import { useParamStore } from "src/queries/useParamStore";
 import { useUpdateHITLDetail } from "src/queries/useUpdateHITLDetail";
 import { DEFAULT_DATETIME_FORMAT } from "src/utils/datetimeUtils";
-import { getHITLParamsDict, getHITLFormData, getPreloadHITLFormData, isHITLPending } from "src/utils/hitl";
+import {
+  getHITLParamsDict,
+  getHITLFormData,
+  getPreloadHITLFormData,
+  isHighlightOption,
+  isHITLPending,
+} from "src/utils/hitl";
 
 type HITLResponseFormProps = {
   readonly hitlDetail: {
@@ -41,29 +47,13 @@ type HITLResponseFormProps = {
   readonly onResponded?: () => void;
 };
 
-const isHighlightOption = (
-  option: string,
-  hitlDetail: HITLDetailHistory,
-  preloadedHITLOptions: Array<string>,
-) => {
-  // preload's priority is higher than default
-  const defaultOptions = preloadedHITLOptions.length > 0 ? preloadedHITLOptions : hitlDetail.defaults;
-
-  const isSelected = hitlDetail.chosen_options?.includes(option) && Boolean(hitlDetail.response_received);
-  const isDefault = defaultOptions?.includes(option) && !Boolean(hitlDetail.response_received);
-
-  // highlight if:
-  // 1. the option is selected and the response is received
-  // 2. the option is in default options and the response is not received
-  // 3. the option is not selected and the response is not received and there is no default options
-  return isSelected ?? isDefault ?? !Boolean(hitlDetail.defaults);
-};
-
 export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }: HITLResponseFormProps) => {
   const { t: translate } = useTranslation("hitl");
   const [errors, setErrors] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const { paramsDict } = useParamStore(namespace);
+  // The request this form was loaded for. The server refuses the answer if the task has asked again since.
+  const loadedCreatedAt = useRef(hitlDetail.created_at);
   const [searchParams] = useSearchParams();
   const { preloadedHITLOptions } = getPreloadHITLFormData(searchParams, hitlDetail);
 
@@ -77,16 +67,28 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
 
   const isPending = isHITLPending(hitlDetail.task_instance.state);
 
+  const chosenOptionsValue = paramsDict.chosen_options?.value;
+  const isChosenOptionsEmpty = Array.isArray(chosenOptionsValue)
+    ? chosenOptionsValue.length === 0
+    : chosenOptionsValue === undefined || chosenOptionsValue === null || chosenOptionsValue === "";
+  const isSelectionMissing =
+    !(shouldRenderOptionButton || isApprovalTask) &&
+    isPending &&
+    !hitlDetail.response_received &&
+    isChosenOptionsEmpty;
+
   const { updateHITLResponse } = useUpdateHITLDetail({
     dagId: hitlDetail.task_instance.dag_id,
     dagRunId: hitlDetail.task_instance.dag_run_id,
     mapIndex: hitlDetail.task_instance.map_index,
     onSuccess: onResponded,
+    regionId: hitlDetail.task_instance.region_id,
+    regionIndex: hitlDetail.task_instance.region_index,
     taskId: hitlDetail.task_instance.task_id,
   });
 
   const handleSubmit = (option?: string) => {
-    if (errors || isSubmitting) {
+    if (errors || isSubmitting || isSelectionMissing) {
       return;
     }
 
@@ -95,7 +97,7 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
     try {
       const formData = getHITLFormData(paramsDict, option);
 
-      updateHITLResponse(formData);
+      updateHITLResponse({ ...formData, request_created_at: loadedCreatedAt.current });
     } catch {
       setErrors(true);
     }
@@ -106,12 +108,23 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
   return (
     <Box mt={4}>
       {hitlDetail.response_received ? (
-        <Text color="fg.muted" fontSize="sm">
-          {translate("response.received")}
-          <Time datetime={hitlDetail.responded_at} format={DEFAULT_DATETIME_FORMAT} />
-          {hitlDetail.responded_by_user
-            ? ` ${translate("common:table.from").toLowerCase()} ${hitlDetail.responded_by_user.name}`
-            : undefined}
+        <>
+          <Text color="fg.muted" fontSize="sm">
+            {translate("response.received")}
+            <Time datetime={hitlDetail.responded_at} format={DEFAULT_DATETIME_FORMAT} />
+            {hitlDetail.responded_by_user
+              ? ` ${translate("common:table.from").toLowerCase()} ${hitlDetail.responded_by_user.name}`
+              : undefined}
+          </Text>
+          <Text data-testid="hitl-outcome" fontWeight="semibold" mt={2}>
+            {translate(hitlDetail.responded_by_user ? "response.outcome" : "response.timedOut", {
+              options: (hitlDetail.chosen_options ?? []).join(", "),
+            })}
+          </Text>
+        </>
+      ) : isPending && (hitlDetail.defaults?.length ?? 0) > 0 ? (
+        <Text color="fg.muted" data-testid="hitl-timeout-default" fontSize="sm">
+          {translate("response.defaultOnTimeout", { options: hitlDetail.defaults?.join(", ") })}
         </Text>
       ) : undefined}
       <Box mb={4} mt={4} overflow="visible">
@@ -125,7 +138,6 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
           isHITL
           key={hitlDetail.subject}
           namespace={namespace}
-          noAccordion
           setError={setErrors}
         />
       </Box>
@@ -147,13 +159,20 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
               </Button>
             ))
           ) : hitlDetail.response_received ? undefined : (
-            <Button
-              disabled={errors || isSubmitting || !isPending}
-              loading={isSubmitting}
-              onClick={() => handleSubmit()}
-            >
-              <FiSend /> {translate("response.respond")}
-            </Button>
+            <>
+              {isSelectionMissing ? (
+                <Text color="fg.muted" fontSize="sm">
+                  {translate("response.selectAtLeastOne")}
+                </Text>
+              ) : undefined}
+              <Button
+                disabled={errors || isSubmitting || !isPending || isSelectionMissing}
+                loading={isSubmitting}
+                onClick={() => handleSubmit()}
+              >
+                <FiSend /> {translate("response.respond")}
+              </Button>
+            </>
           )}
         </HStack>
       </Box>

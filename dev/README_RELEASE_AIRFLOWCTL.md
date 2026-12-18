@@ -233,8 +233,16 @@ create the X.Y branches" above before proceeding.
 > for a new minor (e.g. `0.2.0rc1`), the release manager may cut the RC
 > directly from `airflow-ctl/vX-Y-test` without opening a sync PR to
 > `airflow-ctl/vX-Y-stable`. However, they **must** verify that the
-> `airflow-ctl/vX-Y-test` push CI action ("Tests" workflow) has succeeded
-> before cutting the RC.
+> full CI runs ("Tests (AMD)" and "Tests (ARM)" workflows) of the
+> `airflow-ctl/vX-Y-test` HEAD have succeeded before cutting the RC.
+
+Release branches do not run the full CI on push: `release-branch-ci.yml`
+starts it a few times a day until the branch HEAD has a successful full
+run, and each push runs only the tests for the changes since the last
+successful run. Check the full run of the HEAD before cutting an RC as
+described in
+[CI of the `vX-Y-test` branch](README_RELEASE_AIRFLOW.md#ci-of-the-vx-y-test-branch)
+(use `airflow-ctl/vX-Y-test` as the branch name).
 
 Before cutting an RC, confirm the set of commits on the maintenance
 branch is what you expect:
@@ -746,6 +754,13 @@ The command does the following:
 breeze workflow-run publish-docs --ref airflow-ctl/${VERSION_RC} apache-airflow-ctl
 ```
 
+> [!NOTE]
+> `breeze workflow-run publish-docs` runs the publishing workflows of the ref you pass. Refs created
+> before the docs upload moved to the workflows of `main` (#78517), such as older tags or `-docs` fix
+> branches made from them, have workflows that upload with AWS keys that are being retired. For such a
+> ref, add `--workflow-branch main`. A ref old enough to lack Breeze options or scripts that the workflows
+> of `main` use cannot be built that way: make a `-docs` branch from it with those backported first.
+
 The `--ref` parameter should be the tag of the release candidate you are publishing.
 
 You can also add the `--site-env` parameter should be set to `staging` for pre-release
@@ -755,7 +770,7 @@ publishes to `staging` bucket, otherwise it publishes to `live` bucket.
 One of the interesting features of publishing this way is that you can also rebuild historical version of
 the documentation with patches applied to the documentation (if they can be applied cleanly).
 
-Yoy should specify the `--apply-commits` parameter with the list of commits you want to apply
+You should specify the `--apply-commits` parameter with the list of commits you want to apply
 separated by commas and the workflow will apply those commits to the documentation before
 building it (don't forget to add --skip-write-to-stable-folder if you are publishing
 previous version of the distribution). Example:
@@ -1265,13 +1280,17 @@ end-to-end against a live API server in a single non-interactive `breeze shell` 
 
 ```shell
 # install the RC from PyPI (published with the rcN suffix)
-CTL_VERSION=${VERSION_RC} breeze shell --load-example-dags --backend sqlite \
-    "bash dev/verify_airflow_ctl_rc.sh"
+breeze shell --load-example-dags --backend sqlite \
+    "CTL_VERSION=${VERSION_RC} bash dev/verify_airflow_ctl_rc.sh"
 
-# or test the exact SVN wheel (copy it under ./dist first so it is visible at /opt/airflow/dist)
-CTL_WHEEL=/opt/airflow/dist/apache_airflow_ctl-${VERSION}-py3-none-any.whl \
-    breeze shell --load-example-dags --backend sqlite "bash dev/verify_airflow_ctl_rc.sh"
+# or test the exact SVN wheel (copy it under ./dist first so it is visible at /dist)
+breeze shell --load-example-dags --backend sqlite \
+    "CTL_WHEEL=/dist/apache_airflow_ctl-${VERSION}-py3-none-any.whl bash dev/verify_airflow_ctl_rc.sh"
 ```
+
+Set `CTL_VERSION` or `CTL_WHEEL` inside the quoted command: `breeze shell` forwards only a fixed
+list of environment variables into the container, so a `CTL_VERSION=...` prefix on the host never
+reaches the script.
 
 The script prints `AIRFLOW_CTL_RC_VERIFY: OK` on success.
 
@@ -1481,7 +1500,12 @@ The command does the following:
 
 1. Triggers [Publish Docs to S3](https://github.com/apache/airflow/actions/workflows/publish-docs-to-s3.yml).
 2. Triggers workflow in apache/airflow-site to refresh
-3. Triggers S3 to GitHub Sync
+3. Triggers S3 to GitHub Sync. For the `live` bucket, the sync does not push to `main` of
+   [`apache/airflow-site-archive`](https://github.com/apache/airflow-site-archive) directly: it pushes to
+   the `sync-s3-to-github` branch and opens (or updates) a pull request with auto-merge enabled, and posts
+   its link to the `#release-management` channel of the Airflow Slack. Watch for that message and get the
+   linked [pull request](https://github.com/apache/airflow-site-archive/pulls?q=is%3Apr+is%3Aopen+head%3Async-s3-to-github)
+   approved by a maintainer; it merges itself once approved.
 
 ```shell script
   unset GITHUB_TOKEN
@@ -1593,7 +1617,7 @@ Announcement is done from official Apache-Airflow accounts.
 
 * LinkedIn: https://www.linkedin.com/company/apache-airflow/
 * Fosstodon: https://fosstodon.org/@airflow
-* Bluesky: https://bsky.app/profile/apache-airflow.bsky.social
+* Bluesky: https://bsky.app/profile/airflow.apache.org
 
 Make sure attach the release image generated with Figma to the post.
 If you don't have access to the account ask a PMC member to post.

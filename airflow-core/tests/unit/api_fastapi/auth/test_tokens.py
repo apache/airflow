@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import anyio
-import httpx
+import httpx2
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
@@ -37,6 +37,7 @@ from airflow.api_fastapi.auth.tokens import (
     JWTValidator,
     generate_private_key,
     get_sig_validation_args,
+    get_signing_key,
     key_to_jwk_dict,
     key_to_pem,
 )
@@ -63,9 +64,9 @@ class TestJWKS:
         jwk_content = json.dumps({"keys": [key_to_jwk_dict(private_key, "kid")]})
 
         async def mock_transport(request):
-            return httpx.Response(status_code=200, content=jwk_content)
+            return httpx2.Response(status_code=200, content=jwk_content)
 
-        client = httpx.AsyncClient(transport=httpx.MockTransport(mock_transport))
+        client = httpx2.AsyncClient(transport=httpx2.MockTransport(mock_transport))
         jwks = JWKS(url="https://example.com/jwks.json", client=client)
 
         # Test fetching JWKS
@@ -79,9 +80,9 @@ class TestJWKS:
         jwk_content = json.dumps({"keys": [key_to_jwk_dict(ed25519_private_key, "kid")]})
 
         async def mock_transport(request):
-            return httpx.Response(status_code=200, content=jwk_content)
+            return httpx2.Response(status_code=200, content=jwk_content)
 
-        client = httpx.AsyncClient(transport=httpx.MockTransport(mock_transport))
+        client = httpx2.AsyncClient(transport=httpx2.MockTransport(mock_transport))
         current = 1_000_000.0
 
         def mock_monotonic():
@@ -134,6 +135,13 @@ def test_with_secret_key():
     assert generator._private_key is None
     assert generator.kid == "not-used"
     assert generator.signing_arg == "abc"
+
+
+def test_get_signing_key_generates_secret():
+    with conf_vars({("api_auth", "jwt_secret"): ""}):
+        secret_key = get_signing_key("api_auth", "jwt_secret")
+
+    assert len(secret_key) >= 64
 
 
 def test_secret_key_token_includes_kid_in_header():

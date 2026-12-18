@@ -50,12 +50,17 @@ import textwrap
 import typing
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
 from extract_metadata import fetch_provider_inventory, read_inventory
-from registry_contract_models import validate_modules_catalog, validate_provider_parameters
+from extract_versions import detect_layout, git_tag_exists, read_guide_docs as read_guide_docs_at_tag
+from registry_contract_models import (
+    validate_extracted_modules_catalog,
+    validate_provider_parameters,
+)
+from registry_tools.docs_guides import attach_guide_urls, collect_guide_anchors, is_guide_page
 from registry_tools.types import (
     BASE_CLASS_IMPORTS,
     CLASS_LEVEL_CATEGORY_OVERRIDES,
@@ -63,6 +68,9 @@ from registry_tools.types import (
     DICT_SHAPED_CLASS_LEVEL_SECTIONS,
     MODULE_LEVEL_SECTIONS,
 )
+
+DURABLE_MECHANISM_MARKER = "marker"
+DURABLE_MECHANISM_MIXIN = "resumable_mixin"
 
 AIRFLOW_ROOT = Path(__file__).parent.parent.parent
 SCRIPT_DIR = Path(__file__).parent
@@ -98,6 +106,7 @@ class Module:
     provider_name: str
     supports_durable_execution: bool
     supports_deferrable: bool
+    guide_url: str | None = None
 
 
 def get_category(integration_name: str) -> str:
@@ -522,25 +531,33 @@ def _delegates_execute_to(cls: type, target: type, depth: int) -> bool:
     return False
 
 
-def _execute_chain_calls_resumable(cls: type, depth: int) -> bool:
-    """Return True if some class along `cls`'s resolved `execute()` chain calls execute_resumable().
+def _execute_chain_calls_resumable(cls: type, depth: int) -> type | None:
+    """Return the class along `cls`'s resolved `execute()` chain that calls execute_resumable().
 
     Same walk as `_delegates_execute_to`: a delegating override's own source may not mention
-    `execute_resumable` even though the class it hands off to does.
+    `execute_resumable` even though the class it hands off to does. Only a real call counts,
+    so the match is made on the parsed tree: a comment, docstring or other string literal
+    naming the call is not the call.
     """
     owner = _find_owner_of_execute(cls.__mro__, 0)
     remaining = depth
     while owner is not None:
         source = _get_method_source(owner, "execute")
         if source is None:
-            return False
-        if "execute_resumable" in source:
-            return True
+            return None
+        if any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "execute_resumable"
+            for node in ast.walk(ast.parse(textwrap.dedent(source)))
+        ):
+            return owner
+        source = _strip_comment_lines(source)
         if remaining <= 0:
-            return False
+            return None
         owner = _next_execute_hop(cls, owner, source)
         remaining -= 1
-    return False
+    return None
 
 
 def is_durable_capable(cls: type, resumable_mixin: type | None) -> bool:
@@ -555,17 +572,77 @@ def is_durable_capable(cls: type, resumable_mixin: type | None) -> bool:
     2. Genuinely implementing ResumableJobMixin's contract, where `execute()` (or a class it
     delegates to) calls `execute_resumable()`.
     """
+    return find_durable_source(cls, resumable_mixin) is not None
+
+
+def find_durable_source(cls: type, resumable_mixin: type | None) -> tuple[type, str] | None:
+    """Return the class a durable capability comes from and the mechanism it uses, or None."""
     declaring_cls = _find_marker_declaring_class(cls)
     if declaring_cls is not None and _delegates_execute_to(cls, declaring_cls, _MAX_DEFERRAL_WALK_DEPTH):
-        return True
+        return declaring_cls, DURABLE_MECHANISM_MARKER
 
     if resumable_mixin is None or resumable_mixin not in cls.__mro__:
-        return False
+        return None
 
     if inspect.isabstract(cls):
-        return False
+        return None
 
-    return _execute_chain_calls_resumable(cls, _MAX_DEFERRAL_WALK_DEPTH)
+    owner = _execute_chain_calls_resumable(cls, _MAX_DEFERRAL_WALK_DEPTH)
+    return (owner, DURABLE_MECHANISM_MIXIN) if owner is not None else None
+
+
+def _find_source_path_in_repo(cls: type) -> Path | None:
+    try:
+        source_file = inspect.getsourcefile(cls)
+    except TypeError:
+        return None
+    if source_file is None:
+        return None
+    try:
+        return Path(source_file).resolve().relative_to(AIRFLOW_ROOT.resolve())
+    except ValueError:
+        return None
+
+
+def _find_provider_id(rel_path: Path) -> str | None:
+    parts = rel_path.parts
+    if not parts or parts[0] != "providers" or "src" not in parts:
+        return None
+    return "-".join(parts[1 : parts.index("src")])
+
+
+def get_durable_metadata(cls: type, resumable_mixin: type | None) -> dict:
+    """Build the durable-execution fields of a module entry."""
+    source = find_durable_source(cls, resumable_mixin)
+    if source is None:
+        return {
+            "supports_durable_execution": False,
+            "durable_mechanism": None,
+            "durable_gating_provider": None,
+            "durable_gating_class": None,
+            "durable_since_version": None,
+            "durable_opt_in": False,
+        }
+
+    declaring_cls, mechanism = source
+    # Gated by whoever ships the declaring class, not by `cls`'s own provider: EksPodOperator
+    # ships in amazon but inherits durability from KubernetesPodOperator in cncf-kubernetes.
+    rel_path = _find_source_path_in_repo(declaring_cls)
+    gating_provider = _find_provider_id(rel_path) if rel_path else None
+    # On by default is spelled both as `durable: bool = True` and as `durable: bool | None = None`,
+    # so only an explicit False means the author has to opt in.
+    durable_default = get_params_from_class(cls).get("durable", {}).get("default")
+
+    return {
+        "supports_durable_execution": True,
+        "durable_mechanism": mechanism,
+        "durable_gating_provider": gating_provider,
+        "durable_gating_class": f"{declaring_cls.__module__}.{declaring_cls.__qualname__}",
+        # Dated on the host by fill_durable_versions.py: this script runs in Breeze, which does
+        # not mount .git, so no git command here can see the provider tags.
+        "durable_since_version": None,
+        "durable_opt_in": durable_default is False,
+    }
 
 
 def _is_terminal_block(body: list[ast.stmt]) -> bool:
@@ -738,6 +815,41 @@ def _resolve_decorated_operator_class(decorator_fn: object) -> type | None:
     return candidate if inspect.isclass(candidate) else None
 
 
+def read_guide_docs(docs_dir: Path) -> dict[str, str]:
+    """Read a provider's authored reST docs from the working tree, keyed by path relative to ``docs_dir``."""
+    if not docs_dir.is_dir():
+        return {}
+    docs = {}
+    for path in sorted(docs_dir.rglob("*.rst")):
+        relative = path.relative_to(docs_dir).as_posix()
+        if not is_guide_page(relative):
+            continue
+        docs[relative] = path.read_text(encoding="utf-8")
+    return docs
+
+
+def read_released_guide_docs(
+    provider_id: str, version: str, provider_rel_path: Path
+) -> dict[str, str] | None:
+    """Read a provider's guide docs at its release tag, or None when there is no tag to read.
+
+    The guide links point at ``/stable``, which serves the released docs, so the
+    anchors must come from the same content; the working tree may be ahead of it.
+    A tag from the old flat layout yields an empty dict, meaning no guide links
+    rather than a fallback to the working tree.
+    """
+    if not version:
+        return None
+    tag = f"providers-{provider_id}/{version}"
+    if not git_tag_exists(tag):
+        return None
+    dir_path = provider_rel_path.as_posix()
+    layout = detect_layout(tag, dir_path)
+    if layout is None:
+        return None
+    return read_guide_docs_at_tag(tag, layout, dir_path)
+
+
 def discover_classes_from_provider(
     provider_yaml_path: Path,
     base_classes: dict[str, type],
@@ -748,7 +860,8 @@ def discover_classes_from_provider(
     """Discover classes from a single provider by importing its modules at runtime.
 
     Reads the provider.yaml to find which modules/classes to inspect, imports them,
-    and returns metadata for each discovered class with every `Module` dataclass field.
+    and returns metadata for each discovered class with every required `Module`
+    dataclass field, plus ``guide_url`` when a how-to guide documents the class.
     """
     with open(provider_yaml_path) as f:
         provider_yaml = yaml.safe_load(f)
@@ -814,7 +927,7 @@ def discover_classes_from_provider(
             "category": category or get_category(integration),
             "provider_id": provider_id,
             "provider_name": provider_name,
-            "supports_durable_execution": is_durable_capable(cls_or_obj, resumable_mixin),
+            **get_durable_metadata(cls_or_obj, resumable_mixin),
             "supports_deferrable": supports_deferrable(cls_or_obj),
         }
 
@@ -978,12 +1091,15 @@ def discover_classes_from_provider(
                 "category": "decorators",
                 "provider_id": provider_id,
                 "provider_name": provider_name,
-                "supports_durable_execution": (
-                    is_durable_capable(decorated_cls, resumable_mixin) if decorated_cls else False
-                ),
+                **get_durable_metadata(decorated_cls or object, resumable_mixin if decorated_cls else None),
                 "supports_deferrable": supports_deferrable(decorated_cls) if decorated_cls else False,
             }
         )
+
+    guide_docs = read_released_guide_docs(provider_id, version, provider_rel_path)
+    if guide_docs is None:
+        guide_docs = read_guide_docs(provider_yaml_path.parent / "docs")
+    attach_guide_urls(discovered, collect_guide_anchors(guide_docs), base_docs_url)
 
     return discovered
 
@@ -1233,7 +1349,7 @@ def main():
     for p in providers_data.get("providers", []):
         provider_versions[p["id"]] = p["version"]
 
-    generated_at = datetime.now(timezone.utc).isoformat()
+    generated_at = datetime.now(UTC).isoformat()
     _main_discover(
         provider_versions,
         generated_at,
@@ -1334,7 +1450,7 @@ def _main_discover(
     # requested providers); merge_registry_data.py drives module replacement
     # off the provider IDs present in this file, so non-requested providers'
     # entries are preserved untouched in the global catalog.
-    modules_json = validate_modules_catalog({"modules": all_discovered})
+    modules_json = validate_extracted_modules_catalog({"modules": all_discovered})
     scope_label = (
         f"partial, providers: {', '.join(sorted(requested_providers))}" if requested_providers else "full"
     )

@@ -60,11 +60,7 @@ const createClass = (bundle: AnserJsonEntry): string | undefined => {
     classNames += `ansi-${bundle.decoration} `;
   }
 
-  if (classNames === "") {
-    return undefined;
-  }
-
-  return classNames.slice(0, classNames.length - 1);
+  return classNames === "" ? undefined : classNames.slice(0, classNames.length - 1);
 };
 
 // Map RGB values to Chakra UI semantic tokens
@@ -122,6 +118,8 @@ const createChakraProps = (bundle: AnserJsonEntry) => {
     case "italic":
       props.fontStyle = "italic";
       break;
+    case null:
+      break;
     case "reverse":
       // Could implement reverse video if needed
       break;
@@ -131,8 +129,6 @@ const createChakraProps = (bundle: AnserJsonEntry) => {
     case "underline":
       props.textDecoration = "underline";
       break;
-
-    case null:
     default:
       break;
   }

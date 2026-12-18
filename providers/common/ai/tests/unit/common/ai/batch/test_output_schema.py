@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, date, datetime
 from enum import Enum
+from uuid import UUID
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, field_serializer
 
 from airflow.providers.common.ai.batch.base import ExtractedOutput
 from airflow.providers.common.ai.batch.output_schema import (
@@ -30,7 +31,7 @@ from airflow.providers.common.ai.batch.output_schema import (
     build_output_spec,
     validate_extracted_output,
 )
-from airflow.providers.common.ai.exceptions import LLMBatchOutputTypeError
+from airflow.providers.common.ai.exceptions import LLMBatchOutputTypeError, ReviewedOutputValidationError
 from airflow.providers.common.ai.utils.output_type import rehydrate_pydantic_output
 
 
@@ -47,6 +48,23 @@ class Severity(str, Enum):
 class Event(BaseModel):
     happened_at: datetime
     severity: Severity
+
+
+class StrictEvent(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    happened_on: date
+    happened_at: datetime
+    event_id: UUID
+    attendees: int
+
+
+STRICT_EVENT = {
+    "happened_on": "2026-09-11",
+    "happened_at": "2026-09-11T00:00:00Z",
+    "event_id": "12345678-1234-5678-1234-567812345678",
+    "attendees": 3,
+}
 
 
 class TestBuildOutputSpecStrIsUnstructured:
@@ -78,6 +96,14 @@ class TestBuildOutputSpecStructuredTypes:
             assert inner["type"] == inner_type
         else:
             assert "anyOf" in inner
+
+    def test_definitions_of_a_wrapped_schema_stay_at_the_root_where_refs_resolve(self):
+        spec = build_output_spec(list[Diagnosis])
+
+        assert spec.wrapped is True
+        assert "Diagnosis" in spec.json_schema["$defs"]
+        assert "$defs" not in spec.json_schema["properties"]["response"]
+        assert spec.json_schema["properties"]["response"]["items"] == {"$ref": "#/$defs/Diagnosis"}
 
     def test_object_roots_are_not_wrapped(self):
         spec = build_output_spec(Diagnosis)
@@ -134,7 +160,7 @@ class TestValidateExtractedOutputStructuredSuccess:
         assert outcome.value == {"name": "Ann", "age": 30}
 
     def test_json_value_kind_validates_from_a_parsed_dict(self):
-        """Anthropic's tool-use ``input`` arrives already parsed -- no dumps/loads round trip needed."""
+        """Anthropic's tool-use ``input`` arrives already parsed."""
         spec = build_output_spec(Diagnosis)
         extracted = ExtractedOutput(kind="json_value", value={"name": "Ann", "age": 30})
         outcome = validate_extracted_output(extracted, spec)
@@ -150,12 +176,25 @@ class TestValidateExtractedOutputStructuredSuccess:
         spec = build_output_spec(Event)
         extracted = ExtractedOutput(
             kind="json_value",
-            value={"happened_at": datetime(2026, 9, 11, tzinfo=timezone.utc), "severity": Severity.HIGH},
+            value={"happened_at": datetime(2026, 9, 11, tzinfo=UTC), "severity": Severity.HIGH},
         )
         outcome = validate_extracted_output(extracted, spec)
         assert outcome.ok is True
         json.dumps(outcome.value)  # must not raise
         assert outcome.value["severity"] == "high"
+
+    @pytest.mark.parametrize(
+        "extracted",
+        [
+            pytest.param(ExtractedOutput(kind="json_text", text=json.dumps(STRICT_EVENT)), id="json_text"),
+            pytest.param(ExtractedOutput(kind="json_value", value=STRICT_EVENT), id="json_value"),
+        ],
+    )
+    def test_strict_model_accepts_dates_and_uuids_as_json_strings(self, extracted):
+        outcome = validate_extracted_output(extracted, build_output_spec(StrictEvent))
+
+        assert outcome.error_message is None
+        assert outcome.value == STRICT_EVENT
 
 
 class TestValidateExtractedOutputFourFailureModes:
@@ -203,22 +242,66 @@ class TestValidateExtractedOutputFourFailureModes:
         assert len(outcome.error_message) <= 2000 + len("… (truncated)")
 
 
+class TestValidateExtractedOutputKeepsStrictMode:
+    @pytest.mark.parametrize(
+        "extracted",
+        [
+            pytest.param(
+                ExtractedOutput(kind="json_text", text=json.dumps({**STRICT_EVENT, "attendees": "3"})),
+                id="json_text",
+            ),
+            pytest.param(
+                ExtractedOutput(kind="json_value", value={**STRICT_EVENT, "attendees": "3"}),
+                id="json_value",
+            ),
+        ],
+    )
+    def test_strict_model_still_rejects_a_string_for_an_int(self, extracted):
+        outcome = validate_extracted_output(extracted, build_output_spec(StrictEvent))
+
+        assert outcome.ok is False
+        assert "attendees" in outcome.error_message
+
+
+class TestValidateExtractedOutputSerializationFailure:
+    def test_serializer_error_fails_the_item_and_preserves_raw_text(self):
+        """A value can validate and still fail to dump; that is one bad item, not an exception."""
+
+        class Temperature(BaseModel):
+            celsius: float
+
+            @field_serializer("celsius")
+            def serialize_celsius(self, celsius: float) -> float:
+                if celsius < -273.15:
+                    raise ValueError("below absolute zero")
+                return celsius
+
+        raw = '{"celsius": -300.0}'
+
+        outcome = validate_extracted_output(
+            ExtractedOutput(kind="json_text", text=raw), build_output_spec(Temperature)
+        )
+
+        assert outcome.ok is False
+        assert outcome.raw_text == raw
+        assert "below absolute zero" in outcome.error_message
+
+
 class TestNotRehydratePydanticOutput:
     """
     A regression guard proving this module's failure semantics are the opposite of
     ``rehydrate_pydantic_output``.
 
-    ``rehydrate_pydantic_output`` silently downgrades a validation failure to
-    the raw string -- correct for the HITL round trip, wrong for batch, where
-    a failure must be recorded as ``invalid_output``, not mistaken for a
-    successful string result.
+    ``rehydrate_pydantic_output`` raises on a validation failure, which suits the HITL
+    round trip, where the task should fail. Batch must instead record the item as
+    ``invalid_output`` and keep going.
     """
 
     def test_same_bad_input_diverges_between_the_two_functions(self):
         bad_json = '{"name": "Ann", "age": "not-a-number"}'
 
-        rehydrated = rehydrate_pydantic_output(Diagnosis, bad_json, serialize_output=True)
-        assert rehydrated == bad_json  # silently returns the raw string unchanged
+        with pytest.raises(ReviewedOutputValidationError):
+            rehydrate_pydantic_output(Diagnosis, bad_json, serialize_output=True)
 
         spec = build_output_spec(Diagnosis)
         outcome = validate_extracted_output(ExtractedOutput(kind="json_text", text=bad_json), spec)

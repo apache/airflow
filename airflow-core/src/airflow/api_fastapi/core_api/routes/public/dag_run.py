@@ -19,14 +19,14 @@ from __future__ import annotations
 
 import datetime
 import textwrap
-from typing import Annotated, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy import select
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, subqueryload
 
 from airflow.api_fastapi.app import get_auth_manager
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity, DagDetails
@@ -102,13 +102,15 @@ from airflow.api_fastapi.core_api.datamodels.task_instances import (
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import (
     GetUserDep,
+    ReadableAssetEventsByAssetFilterDep,
+    ReadableAssetEventsFilterDep,
     ReadableDagRunsFilterDep,
     requires_access_asset,
     requires_access_dag,
     requires_access_dag_run_bulk,
     requires_access_dag_run_clear_bulk,
 )
-from airflow.api_fastapi.core_api.services.public.assets import serialize_asset_events
+from airflow.api_fastapi.core_api.services.public.assets import load_source_region, serialize_asset_events
 from airflow.api_fastapi.core_api.services.public.dag_run import (
     BulkDagRunService,
     DagRunWaiter,
@@ -122,13 +124,27 @@ from airflow.api_fastapi.core_api.services.public.dag_run import (
 from airflow.api_fastapi.logging.decorators import action_logging
 from airflow.exceptions import DagVersionNotFound, ParamValidationError
 from airflow.models import DagModel, DagRun
-from airflow.models.asset import AssetEvent
+from airflow.models.asset import AssetEvent, association_table as dagrun_asset_event_table
 from airflow.models.dag_version import DagVersion
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 dag_run_router = AirflowRouter(tags=["DagRun"], prefix="/dags/{dag_id}/dagRuns")
 dag_run_at_dag_router = AirflowRouter(tags=["DagRun"], prefix="/dags/{dag_id}")
+
+
+def _with_dags(dag_runs, dag_bag, session) -> list[Any]:
+    """
+    Attach each run's own Dag so DAGRunResponse can redact password-format conf.
+
+    The runs stay ORM objects here; pydantic validates them into DAGRunResponse. Runs without
+    conf have nothing to redact, so their Dag isn't loaded.
+    """
+    runs = list(dag_runs)
+    for dag_run in runs:
+        if dag_run.conf:
+            dag_run.dag = get_dag_for_run(dag_bag, dag_run, session=session)
+    return runs
 
 
 @dag_run_router.get(
@@ -140,7 +156,7 @@ dag_run_at_dag_router = AirflowRouter(tags=["DagRun"], prefix="/dags/{dag_id}")
     ),
     dependencies=[Depends(requires_access_dag(method="GET", access_entity=DagAccessEntity.RUN))],
 )
-def get_dag_run(dag_id: str, dag_run_id: str, session: SessionDep) -> DAGRunResponse:
+def get_dag_run(dag_id: str, dag_run_id: str, session: SessionDep, dag_bag: DagBagDep) -> DAGRunResponse:
     dag_run = session.scalar(
         select(DagRun)
         .filter_by(dag_id=dag_id, run_id=dag_run_id)
@@ -151,6 +167,8 @@ def get_dag_run(dag_id: str, dag_run_id: str, session: SessionDep) -> DAGRunResp
             status.HTTP_404_NOT_FOUND,
             f"The DagRun with dag_id: `{dag_id}` and run_id: `{dag_run_id}` was not found",
         )
+    if dag_run.conf:
+        dag_run.dag = get_dag_for_run(dag_bag, dag_run, session=session)
     return dag_run
 
 
@@ -249,6 +267,7 @@ def patch_dag_run(
     if not final_dag_run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Dag run not found after update")
 
+    final_dag_run.dag = dag
     return final_dag_run
 
 
@@ -282,28 +301,38 @@ def bulk_dag_runs(
     ],
 )
 def get_upstream_asset_events(
-    dag_id: str, dag_run_id: str, session: SessionDep
+    dag_id: str,
+    dag_run_id: str,
+    readable_asset_events_filter: ReadableAssetEventsFilterDep,
+    readable_asset_events_by_asset_filter: ReadableAssetEventsByAssetFilterDep,
+    session: SessionDep,
 ) -> AssetEventCollectionResponse:
     """If dag run is asset-triggered, return the asset events that triggered it."""
-    dag_run: DagRun | None = session.scalar(
-        select(DagRun)
-        .where(
+    dag_run_pk = session.scalar(
+        select(DagRun.id).where(
             DagRun.dag_id == dag_id,
             DagRun.run_id == dag_run_id,
         )
-        .options(
-            joinedload(DagRun.consumed_asset_events).joinedload(AssetEvent.asset),
-            joinedload(DagRun.consumed_asset_events).subqueryload(AssetEvent.created_dagruns),
-        )
     )
-    if dag_run is None:
+    if dag_run_pk is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
             f"The DagRun with dag_id: `{dag_id}` and run_id: `{dag_run_id}` was not found",
         )
-    events = dag_run.consumed_asset_events
+    # Reading the consuming run must not expose events of assets or source Dags the caller may not read.
+    events_select = apply_filters_to_select(
+        statement=select(AssetEvent)
+        .join(dagrun_asset_event_table, dagrun_asset_event_table.c.event_id == AssetEvent.id)
+        .where(dagrun_asset_event_table.c.dag_run_id == dag_run_pk)
+        .options(joinedload(AssetEvent.asset), subqueryload(AssetEvent.created_dagruns), load_source_region())
+        .order_by(AssetEvent.id),
+        filters=[readable_asset_events_filter, readable_asset_events_by_asset_filter],
+    )
+    events = session.scalars(events_select).unique().all()
     return AssetEventCollectionResponse(
-        asset_events=serialize_asset_events(events, session=session),
+        asset_events=serialize_asset_events(
+            events, readable_dag_ids=readable_asset_events_filter.value, session=session
+        ),
         total_entries=len(events),
     )
 
@@ -342,7 +371,7 @@ def clear_dag_run(
             total_entries=len(task_instances),
         )
 
-    return perform_clear_dag_run(
+    cleared_dag_run = perform_clear_dag_run(
         session=session,
         dag=dag,
         dag_run=dag_run,
@@ -350,9 +379,12 @@ def clear_dag_run(
         only_failed=body.only_failed,
         only_new=body.only_new,
         run_on_latest_version=body.run_on_latest_version,
+        keep_task_state=body.keep_task_state,
         note=body.note,
         user=user,
     )
+    cleared_dag_run.dag = dag
+    return cleared_dag_run
 
 
 @dag_run_at_dag_router.post(
@@ -453,12 +485,14 @@ def clear_dag_runs(
                 only_failed=body.only_failed,
                 only_new=body.only_new,
                 run_on_latest_version=body.run_on_latest_version,
+                keep_task_state=body.keep_task_state,
                 note=body.note,
                 user=user,
             )
         )
+    attach_dag_versions_to_runs(cleared_runs, session=session)
     return DAGRunCollectionResponse(
-        dag_runs=cleared_runs,
+        dag_runs=_with_dags(cleared_runs, dag_bag, session),
         total_entries=len(cleared_runs),
     )
 
@@ -508,7 +542,14 @@ def get_dag_runs(
     offset: QueryOffset,
     run_after: Annotated[RangeFilter, Depends(datetime_range_filter_factory("run_after", DagRun))],
     logical_date: Annotated[RangeFilter, Depends(datetime_range_filter_factory("logical_date", DagRun))],
-    start_date_range: Annotated[RangeFilter, Depends(datetime_range_filter_factory("start_date", DagRun))],
+    start_date_range: Annotated[
+        RangeFilter,
+        Depends(
+            datetime_range_filter_factory(
+                "start_date", DagRun, null_lower_bound_clause=DagRun.end_date.is_(None)
+            )
+        ),
+    ],
     end_date_range: Annotated[RangeFilter, Depends(datetime_range_filter_factory("end_date", DagRun))],
     duration_range: Annotated[RangeFilter, Depends(float_range_filter_factory("duration", DagRun))],
     update_at_range: Annotated[RangeFilter, Depends(datetime_range_filter_factory("updated_at", DagRun))],
@@ -720,7 +761,7 @@ def get_dag_runs(
             statement=query, filters=filters, session=session
         )
         return DAGRunCollectionResponse(
-            dag_runs=dag_runs,
+            dag_runs=_with_dags(dag_runs, dag_bag, session),
             total_entries=total_entries,
             total_entries_limit=total_entries_limit,
             next_cursor=(encode_cursor(dag_runs[-1], order_by) if has_next and dag_runs else None),
@@ -741,7 +782,7 @@ def get_dag_runs(
     attach_dag_versions_to_runs(dag_runs, session=session)
 
     return DAGRunCollectionResponse(
-        dag_runs=dag_runs,
+        dag_runs=_with_dags(dag_runs, dag_bag, session),
         total_entries=total_entries,
     )
 
@@ -863,7 +904,7 @@ def trigger_dag_run(
     summary="Experimental: Wait for a dag run to complete, and return task results if requested.",
     description="🚧 This is an experimental endpoint and may change or be removed without notice.Successful response are streamed as newline-delimited JSON (NDJSON). Each line is a JSON object representing the Dag run state.",
     responses={
-        **create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
+        **create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND, status.HTTP_409_CONFLICT]),
         status.HTTP_200_OK: {
             "description": "Successful Response",
             "content": {
@@ -886,6 +927,7 @@ def trigger_dag_run(
 def wait_dag_run_until_finished(
     dag_id: str,
     dag_run_id: str,
+    dag_bag: DagBagDep,
     session: SessionDep,
     user: GetUserDep,
     interval: Annotated[float, Query(gt=0.0, description="Seconds to wait between dag run state checks")],
@@ -917,7 +959,8 @@ def wait_dag_run_until_finished(
                 "User is not authorized to read XCom data for this Dag",
             )
         result_task_ids = []  # Explicitly not returning any XCom results.
-    if not session.scalar(select(1).where(DagRun.dag_id == dag_id, DagRun.run_id == dag_run_id)):
+    dag_run = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == dag_run_id))
+    if dag_run is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
             f"The DagRun with dag_id: `{dag_id}` and run_id: `{dag_run_id}` was not found",
@@ -928,6 +971,7 @@ def wait_dag_run_until_finished(
         interval=interval,
         result_task_ids=result_task_ids,
     )
+    waiter.validate_result_selection(dag_run, dag_bag, session=session)
     return StreamingResponse(waiter.wait())
 
 
@@ -941,9 +985,10 @@ def get_list_dag_runs_batch(
     body: DAGRunsBatchBody,
     readable_dag_runs_filter: ReadableDagRunsFilterDep,
     session: SessionDep,
+    dag_bag: DagBagDep,
 ) -> DAGRunCollectionResponse:
     """Get a list of Dag Runs."""
-    dag_ids = FilterParam(DagRun.dag_id, body.dag_ids, FilterOptionEnum.IN)  # type: ignore[arg-type]
+    dag_ids = FilterParam(DagRun.dag_id, body.dag_ids, FilterOptionEnum.IN)
     logical_date = RangeFilter(
         Range(
             lower_bound_gte=body.logical_date_gte,
@@ -951,7 +996,7 @@ def get_list_dag_runs_batch(
             upper_bound_lte=body.logical_date_lte,
             upper_bound_lt=body.logical_date_lt,
         ),
-        attribute=DagRun.logical_date,  # type: ignore[arg-type]
+        attribute=DagRun.logical_date,
     )
     run_after = RangeFilter(
         Range(
@@ -960,7 +1005,7 @@ def get_list_dag_runs_batch(
             upper_bound_lte=body.run_after_lte,
             upper_bound_lt=body.run_after_lt,
         ),
-        attribute=DagRun.run_after,  # type: ignore[arg-type]
+        attribute=DagRun.run_after,
     )
     start_date = RangeFilter(
         Range(
@@ -969,7 +1014,7 @@ def get_list_dag_runs_batch(
             upper_bound_lte=body.start_date_lte,
             upper_bound_lt=body.start_date_lt,
         ),
-        attribute=DagRun.start_date,  # type: ignore[arg-type]
+        attribute=DagRun.start_date,
     )
     end_date = RangeFilter(
         Range(
@@ -978,7 +1023,7 @@ def get_list_dag_runs_batch(
             upper_bound_lte=body.end_date_lte,
             upper_bound_lt=body.end_date_lt,
         ),
-        attribute=DagRun.end_date,  # type: ignore[arg-type]
+        attribute=DagRun.end_date,
     )
     duration = RangeFilter(
         Range(
@@ -989,8 +1034,8 @@ def get_list_dag_runs_batch(
         ),
         attribute=DagRun.duration,  # type: ignore[arg-type]
     )
-    conf_contains = FilterParam(DagRun.conf, body.conf_contains, FilterOptionEnum.CONTAINS)  # type: ignore[arg-type]
-    state = FilterParam(DagRun.state, body.states, FilterOptionEnum.ANY_EQUAL)  # type: ignore[arg-type]
+    conf_contains = FilterParam(DagRun.conf, body.conf_contains, FilterOptionEnum.CONTAINS)
+    state = FilterParam(DagRun.state, body.states, FilterOptionEnum.ANY_EQUAL)
 
     offset = OffsetFilter(body.page_offset)
     limit = LimitFilter(body.page_limit)
@@ -1037,6 +1082,6 @@ def get_list_dag_runs_batch(
     attach_dag_versions_to_runs(dag_runs, session=session)
 
     return DAGRunCollectionResponse(
-        dag_runs=dag_runs,
+        dag_runs=_with_dags(dag_runs, dag_bag, session),
         total_entries=total_entries,
     )

@@ -16,18 +16,20 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import logging
 import os
 from unittest import mock
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import yaml
 from botocore.exceptions import ClientError, NoCredentialsError
 from semver import VersionInfo
+from sqlalchemy.orm import Session
 
 from airflow.executors.base_executor import BaseExecutor
 from airflow.models import TaskInstance
@@ -59,7 +61,9 @@ from tests_common.test_utils.version_compat import (
 
 if hasattr(BaseExecutor, "get_task_key"):
     from airflow.executors.workloads.types import TaskInstanceUuid
-    from airflow.models.taskinstancehistory import TaskInstanceHistory
+
+    if not AIRFLOW_V_3_4_PLUS:
+        from airflow.models.taskinstancehistory import TaskInstanceHistory
 
 airflow_version = VersionInfo(*map(int, airflow_version_str.split(".")[:3]))
 ARN1 = "arn1"
@@ -409,6 +413,101 @@ class TestAwsBatchExecutor:
         assert workload.callback.key in mock_executor.running
         assert len(mock_executor.pending_jobs) == 1
         assert mock_executor.pending_jobs[0].queue == "fast-queue"
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    @mock.patch(
+        "airflow.providers.amazon.aws.executors.batch.batch_executor.AwsBatchExecutor.running_state",
+        autospec=True,
+    )
+    def test_task_sdk_connection_test(self, running_state_mock, mock_executor):
+        from airflow.executors.workloads import TestConnection
+
+        workload = TestConnection(
+            connection_test_id=uuid4(),
+            connection_id="test_conn",
+            timeout=60,
+            queue="ct-queue",
+            token="test_token",
+        )
+        key = workload.key
+        if AIRFLOW_V_3_4_PLUS:
+            from airflow.executors.workloads.base import WorkloadType
+
+            queued = mock_executor.executor_queues[WorkloadType.TEST_CONNECTION]
+        else:
+            queued = mock_executor.queued_connection_tests
+
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
+        mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
+
+        assert queued[key] is workload
+        assert len(mock_executor.pending_jobs) == 0
+        mock_executor._process_workloads([workload])
+        assert key not in queued
+        assert key in mock_executor.running
+        assert len(mock_executor.pending_jobs) == 1
+        assert mock_executor.pending_jobs[0].queue == "ct-queue"
+        assert mock_executor.pending_jobs[0].command == [
+            "python",
+            "-m",
+            "airflow.sdk.execution_time.execute_workload",
+            "--json-string",
+            workload.model_dump_json(),
+        ]
+
+        mock_executor.attempt_submit_jobs()
+
+        mock_executor.batch.submit_job.assert_called_once()
+        assert len(mock_executor.pending_jobs) == 0
+        assert mock_executor.active_workers.id_to_key[ARN1] == key
+        running_state_mock.assert_called_once_with(mock_executor, key, ARN1)
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    def test_fail_connection_test_drops_pending_job(self, mock_executor):
+        from airflow.executors.workloads import TestConnection
+
+        workload = TestConnection(
+            connection_test_id=uuid4(),
+            connection_id="test_conn",
+            timeout=60,
+            queue="ct-queue",
+            token="test_token",
+        )
+        key = workload.key
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
+        mock_executor._process_workloads([workload])
+        assert len(mock_executor.pending_jobs) == 1
+
+        mock_executor.fail_connection_test(key)
+
+        assert len(mock_executor.pending_jobs) == 0
+        assert key not in mock_executor.running
+        mock_executor.attempt_submit_jobs()
+        mock_executor.batch.submit_job.assert_not_called()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    def test_fail_connection_test_forgets_submitted_job(self, mock_executor):
+        from airflow.executors.workloads import TestConnection
+
+        workload = TestConnection(
+            connection_test_id=uuid4(),
+            connection_id="test_conn",
+            timeout=60,
+            queue="ct-queue",
+            token="test_token",
+        )
+        key = workload.key
+        mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
+        mock_executor._process_workloads([workload])
+        mock_executor.attempt_submit_jobs()
+        assert mock_executor.active_workers.key_to_id[key] == ARN1
+
+        mock_executor.fail_connection_test(key)
+
+        assert len(mock_executor.active_workers) == 0
+        assert mock_executor.active_workers.get_all_jobs() == []
+        assert key not in mock_executor.running
 
     @mock.patch.object(batch_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
     def test_attempt_all_jobs_when_some_jobs_fail(self, _, mock_executor):
@@ -1007,10 +1106,12 @@ class TestAwsBatchExecutor:
             task.run_id = "test_run"
             task.hostname = "host"
             task.map_index = -1
+            task.region_id = UUID(int=0)
+            task.region_index = -1
             task.pool_slots = 1
             task.priority_weight = 1
             task.context_carrier = {}
-            task.queued_dttm = dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc)
+            task.queued_dttm = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)
             task.dag_model = mock.Mock()
             task.dag_model.bundle_name = "test_bundle"
             task.dag_model.relative_fileloc = "test_dag.py"
@@ -1031,7 +1132,31 @@ class TestAwsBatchExecutor:
                     "2024-01-01",
                 ]
 
-        not_adopted_tasks = mock_executor.try_adopt_task_instances(orphaned_tasks)
+        with contextlib.ExitStack() as stack:
+            # Newer Airflow versions look up the task log address through the task instance's session, which
+            # the mocks do not have. Older versions have no such lookup: the import fails, nothing is patched.
+            with contextlib.suppress(ImportError):
+                from airflow.utils.log.task_log_address import TaskLogContext
+
+                stack.enter_context(
+                    mock.patch("airflow.executors.workloads.task.object_session", autospec=True)
+                )
+                stack.enter_context(
+                    mock.patch(
+                        "airflow.utils.log.task_log_address.prepare_task_log_contexts",
+                        autospec=True,
+                        side_effect=lambda tis, **_: {
+                            ti.id: TaskLogContext(
+                                filename_template="{dag_id}/{run_id}/{task_id}/{try_number}.log",
+                                logical_date="",
+                                data_interval_start="",
+                                data_interval_end="",
+                            )
+                            for ti in tis
+                        },
+                    )
+                )
+            not_adopted_tasks = mock_executor.try_adopt_task_instances(orphaned_tasks)
 
         mock_executor.batch.describe_jobs.assert_called_once()
         # Two of the three tasks should be adopted.
@@ -1235,6 +1360,22 @@ class TestBatchExecutorConfig:
 
         # Verify that tag names are exempt from the camel-case conversion.
         assert submit_kwargs["tags"] == templated_tags
+
+    @pytest.mark.parametrize(
+        ("submit_job_kwargs", "match"),
+        [
+            ({"nodeOverrides": {}}, "Multi-node jobs are not currently supported."),
+            ({"eksPropertiesOverride": {}}, "Eks jobs are not currently supported."),
+        ],
+    )
+    def test_rejects_unsupported_submit_job_kwargs(self, submit_job_kwargs, match):
+        submit_job_kwargs_env_key = (
+            f"AIRFLOW__{CONFIG_GROUP_NAME}__{AllBatchConfigKeys.SUBMIT_JOB_KWARGS}".upper()
+        )
+        os.environ[submit_job_kwargs_env_key] = json.dumps(submit_job_kwargs)
+
+        with pytest.raises(KeyError, match=match):
+            batch_executor_config.build_submit_kwargs(conf)
 
     @pytest.mark.parametrize(
         ("submit_job_kwargs", "exec_config", "expected_result"),
@@ -1455,9 +1596,14 @@ class TestTaskIdentity:
         session.commit()
         old_id = ti.id
 
-        ti.handle_failure("worker lost", session=session)
-        session.refresh(ti)
-        history = session.get(TaskInstanceHistory, old_id)
+        if AIRFLOW_V_3_4_PLUS:
+            successor = ti.handle_failure("worker lost", session=session)
+            history = session.get(TaskInstance, old_id)
+            ti = successor
+        else:
+            ti.handle_failure("worker lost", session=session)
+            session.refresh(ti)
+            history = session.get(TaskInstanceHistory, old_id)
 
         assert ti.state == TaskInstanceState.UP_FOR_RETRY
         assert ti.id != old_id

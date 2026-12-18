@@ -25,8 +25,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
-from enum import Enum
-from typing import TYPE_CHECKING
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 import structlog
@@ -37,23 +37,32 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    case,
     delete,
     func,
     select,
+    text,
 )
 from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from airflow._shared.timezones import timezone
 from airflow.exceptions import AirflowException, DagNotFound, DagRunTypeNotAllowed
 from airflow.models.base import Base, StringID
-from airflow.utils.session import create_session
-from airflow.utils.sqlalchemy import UtcDateTime, is_lock_not_available_error, with_row_locks
-from airflow.utils.state import DagRunState
+from airflow.utils.db import get_dialect_name
+from airflow.utils.session import NEW_SESSION, create_session, provide_session
+from airflow.utils.sqlalchemy import (
+    UtcDateTime,
+    is_lock_not_available_error,
+    with_row_locks,
+)
+from airflow.utils.state import DagRunState, State
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
+    from sqlalchemy.sql.elements import ColumnElement
 
     from airflow.models.dagrun import DagRun
     from airflow.serialization.definitions.dag import SerializedDAG
@@ -147,7 +156,7 @@ class UnknownActiveBackfills(AirflowException):
         super().__init__(f"Unable to determine the number of active backfills for DAG {dag_id}")
 
 
-class ReprocessBehavior(str, Enum):
+class ReprocessBehavior(StrEnum):
     """
     Internal enum for setting reprocess behavior in a backfill.
 
@@ -203,8 +212,37 @@ class Backfill(Base):
     def __repr__(self):
         return f"Backfill({self.dag_id=}, {self.from_date=}, {self.to_date=})"
 
+    @hybrid_property
+    def duration(self) -> float | None:
+        if self.completed_at and self.created_at:
+            return (self.completed_at - self.created_at).total_seconds()
+        return None
 
-class BackfillDagRunExceptionReason(str, Enum):
+    @duration.expression  # type: ignore[no-redef]
+    def duration(cls: type[Backfill]) -> ColumnElement[Any]:
+        @provide_session
+        def _get_dialect(*, session: Session = NEW_SESSION) -> str | None:
+            return get_dialect_name(session=session)
+
+        dialect_name = _get_dialect()
+
+        duration_expr: Any
+        if dialect_name == "mysql":
+            duration_expr = func.timestampdiff(text("SECOND"), cls.created_at, cls.completed_at)
+        elif dialect_name == "sqlite":
+            duration_expr = (func.julianday(cls.completed_at) - func.julianday(cls.created_at)) * 86400
+        else:
+            duration_expr = func.extract("epoch", cls.completed_at - cls.created_at)
+
+        when_condition = (
+            cls.completed_at.isnot(None) & cls.created_at.isnot(None),
+            duration_expr,
+        )
+
+        return case(when_condition, else_=None)
+
+
+class BackfillDagRunExceptionReason(StrEnum):
     """
     Enum for storing reasons why Dag run not created.
 
@@ -271,7 +309,13 @@ def _get_latest_dag_run_row_query(*, dag_id: str, info: DagRunInfo):
         stmt = stmt.where(DagRun.partition_date == info.partition_date)
     if info.logical_date is not None:
         stmt = stmt.where(DagRun.logical_date == info.logical_date)
-    stmt = stmt.order_by(DagRun.start_date.is_(None), DagRun.start_date.desc())
+    # Unfinished runs sort first: a partition can have several runs, and any queued or
+    # running one must be found whatever its timestamps (a requeued run has no start_date).
+    stmt = stmt.order_by(
+        DagRun.state.in_(State.unfinished_dr_states).desc(),
+        DagRun.start_date.is_(None),
+        DagRun.start_date.desc(),
+    )
     return stmt.limit(1)
 
 
@@ -316,11 +360,10 @@ def _validate_backfill_params(
                 "Dag has tasks for which depends_on_past=True. "
                 "You must set reprocess behavior to reprocess completed or reprocess failed."
             )
-    if dag_run_conf is not None:
-        try:
-            dag.params.deep_merge(dag_run_conf).validate()
-        except ValueError as e:
-            raise InvalidBackfillConf(str(e)) from e
+    try:
+        dag.params.deep_merge(dag_run_conf).validate()
+    except ValueError as e:
+        raise InvalidBackfillConf(str(e)) from e
 
 
 def _do_dry_run(
@@ -521,8 +564,8 @@ def _create_backfill_dag_run_partitioned(
 
     # reprocess_behavior allows a retry: create a new run alongside the existing
     # one rather than clearing it. The prior run is kept as a historical record;
-    # _get_latest_dag_run_row_query picks the newest run by start_date, so the
-    # new backfill run becomes the active one going forward.
+    # _get_latest_dag_run_row_query returns unfinished runs first, then the newest
+    # by start_date, so the new backfill run becomes the active one going forward.
     dr = dag.create_dagrun(
         run_id=dag.timetable.generate_run_id(
             run_type=DagRunType.BACKFILL_JOB,
@@ -584,22 +627,15 @@ def _handle_clear_run(
     run_on_latest: bool = False,
     dag_run_conf: dict | None = None,
 ) -> None:
-    """Clear the existing Dag run and update backfill metadata."""
+    """Update backfill metadata on the existing Dag run, then clear it."""
     from sqlalchemy.sql import update
 
     from airflow.models import DagRun
     from airflow.utils.state import DagRunState
     from airflow.utils.types import DagRunType
 
-    dag.clear(
-        run_id=dr.run_id,
-        dag_run_state=DagRunState.QUEUED,
-        session=session,
-        dry_run=False,
-        run_on_latest_version=run_on_latest,
-    )
-
-    # Update backfill_id, run_type, and optionally conf in DagRun table
+    # Update backfill_id, run_type, and optionally conf in DagRun table before clearing, so the
+    # task_instance_mutation_hook that the clear re-runs sees the backfill's run_type and conf.
     stmt = (
         update(DagRun)
         .where(DagRun.logical_date == info.logical_date, DagRun.dag_id == dag.dag_id)
@@ -612,6 +648,13 @@ def _handle_clear_run(
     if dag_run_conf is not None:
         stmt = stmt.values(conf=dag_run_conf)
     session.execute(stmt)
+    dag.clear(
+        run_id=dr.run_id,
+        dag_run_state=DagRunState.QUEUED,
+        session=session,
+        dry_run=False,
+        run_on_latest_version=run_on_latest,
+    )
     session.add(
         BackfillDagRun(
             backfill_id=backfill_id,

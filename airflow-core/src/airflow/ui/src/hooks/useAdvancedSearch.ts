@@ -16,11 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useSearchParams } from "react-router-dom";
-import { useLocalStorage } from "usehooks-ts";
-
 import { advancedSearchKey } from "src/constants/localStorage";
 import { SearchParamsKeys } from "src/constants/searchParams";
+import { useUrlOrStoredState } from "src/hooks/useUrlOrStoredState";
 import { useDefaultMatchAnywhere } from "src/hooks/useUserSettings";
 
 // The "match anywhere" (substring) toggle is mirrored in the URL so a filtered search can be shared
@@ -32,31 +30,33 @@ import { useDefaultMatchAnywhere } from "src/hooks/useUserSettings";
 // the global "match anywhere by default" setting. Toggling writes the explicit on/off entry and
 // localStorage.
 export const useAdvancedSearch = (key: string) => {
-  const [searchParams, setSearchParams] = useSearchParams();
   const [defaultEnabled] = useDefaultMatchAnywhere();
-  const [storedEnabled, setStoredEnabled] = useLocalStorage<boolean>(advancedSearchKey(key), defaultEnabled);
+  const [enabled, onToggle] = useUrlOrStoredState<boolean>({
+    defaultValue: defaultEnabled,
+    readParams: (params) => {
+      const urlValues = params.getAll(SearchParamsKeys.ADVANCED_SEARCH);
 
-  const urlValues = searchParams.getAll(SearchParamsKeys.ADVANCED_SEARCH);
-  const enabled = urlValues.includes(key) ? true : urlValues.includes(`-${key}`) ? false : storedEnabled;
-
-  const onToggle = (nextEnabled: boolean) => {
-    setSearchParams((previous) => {
-      const next = new URLSearchParams(previous);
-      const retained = next
+      return urlValues.includes(key) || (!urlValues.includes(`-${key}`) && undefined);
+    },
+    storageKey: advancedSearchKey(key),
+    writeParams: (params, nextEnabled) => {
+      const retained = params
         .getAll(SearchParamsKeys.ADVANCED_SEARCH)
         .filter((value) => value !== key && value !== `-${key}`);
 
-      next.delete(SearchParamsKeys.ADVANCED_SEARCH);
-      retained.forEach((value) => next.append(SearchParamsKeys.ADVANCED_SEARCH, value));
-      next.append(SearchParamsKeys.ADVANCED_SEARCH, nextEnabled ? key : `-${key}`);
-
-      return next;
-    });
-    setStoredEnabled(nextEnabled);
-  };
+      params.delete(SearchParamsKeys.ADVANCED_SEARCH);
+      retained.forEach((value) => params.append(SearchParamsKeys.ADVANCED_SEARCH, value));
+      params.append(SearchParamsKeys.ADVANCED_SEARCH, nextEnabled ? key : `-${key}`);
+    },
+  });
 
   return { enabled, onToggle };
 };
+
+// Whether an arg built by ``useAdvancedSearchArg`` searches by prefix (the toggle is off and the search
+// has a value), for tables to explain an empty result.
+export const isPrefixSearch = (arg: Partial<Record<string, string>>) =>
+  Object.keys(arg).some((key) => key.endsWith("PrefixPattern"));
 
 type AdvancedSearchArgOptions<TPrefix extends string, TPattern extends string> = {
   patternApiKey: TPattern;

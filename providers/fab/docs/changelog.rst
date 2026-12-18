@@ -20,6 +20,192 @@
 Changelog
 ---------
 
+3.12.0
+......
+
+.. note::
+    This release includes a database migration that adds a ``token_generation`` column to the
+    ``ab_user`` table. Run ``airflow db migrate`` after upgrading the provider.
+
+    Changing or resetting a password now ends the API tokens and UI sessions issued before the
+    change, and deactivating or deleting a user in the UI, or deleting one through the API, now
+    ends their API tokens. API servers cache users for up to ``[fab] cache_ttl`` seconds, so for a
+    change made from another process, such as ``airflow users reset-password``,
+    ``airflow users delete`` or another API server, the earlier API tokens stop working there once
+    its cached user expires.
+
+Features
+~~~~~~~~
+
+* ``Invalidate a user's existing API tokens and web sessions when their password changes, using a new 'token_generation' column on the user table (#77138)``
+* ``Add 'deserialize_user_async' to 'FabAuthManager' so JWT user lookup no longer blocks the API server event loop (#76748)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Apply the FAB login rate limit to the API login endpoints (#77931)``
+* ``Check permissions in FAB auth manager get_authorized_* methods (#77922)``
+* ``Hide the Required Actions menu from FAB users without Task Instance read (#77876)``
+* ``End the FAB auth manager session on logout (#77619)``
+* ``Reject empty-like passwords in FAB auth manager (#77660)``
+* ``Apply the FAB session settings to the Airflow 2 plugins web app when plugins are enabled (#77620)``
+* ``Keep FAB public user lookup off the API server event loop (#77599)``
+* ``Fix FAB public access in the API server without a Flask app context (#77538)``
+* ``Evict FAB cached users when they are deactivated or deleted (#77559)``
+* ``Fix FAB public user seeing no Dags with per-Dag permissions (#77311)``
+* ``Fix FAB PATCH users rejecting a user's own username (#77234)``
+
+Misc
+~~~~
+
+* ``Bump eslint to 10.16.0 in the FAB web UI (#77903)``
+* ``Check existing Dag permissions with one query instead of one per permission when syncing Dag permissions (#77673)``
+* ``Bump @babel/core to 8.1.3 in the FAB web UI (#77601)``
+* ``Bump stylelint to 18.1.0, webpack to 5.113.0 (#77555)``
+* ``Override 'iconv-lite' to 0.7.3 in the FAB UI JavaScript dependencies (#77470)``
+* ``Bump eslint to 10.15.0 in the FAB web UI (#77251)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document the permissions for reading a trigger's logs by trigger id (#76560)``
+* ``Require task instance read on the HITL detail read routes (#77794)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Test FAB PATCH users against the real database (#77445)``
+
+3.11.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix FAB role rename to an existing name returning 200 (#76972)``
+* ``Fix FAB userinfo page breaking after viewing a user (#76473)``
+* ``Fix FAB user auto-registration failing with a 500 when add_user fails; add_user now returns None instead of raising FabException (#76746)``
+* ``Release the scoped session on the handler thread in the FAB FastAPI routes (#76403)``
+
+Misc
+~~~~
+
+* ``Bump @babel/core, @babel/eslint-parser and @babel/plugin-transform-runtime to 8.1.2, prettier to 3.10.1 (#77170)``
+* ``Bump @babel/core to 8.1.0, eslint to 10.14.0, stylelint to 18.0.0, webpack-cli to 7.3.1, moment-timezone to 0.6.6 (#76764)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+3.11.0
+......
+
+.. note::
+    Airflow 3.4.1 gives Dag bundles their own ``Dag Bundles`` resource, which only ``Op`` and
+    ``Admin`` get by default, so ``Viewer`` and ``User`` lose the Dag bundle pages and API they
+    reached through Dag read access. Upgrade this provider together with Airflow 3.4.1: older
+    releases deny the Dag bundle pages and API to every role, including ``Admin``, while still
+    showing the Browse menu entry. Custom roles need ``can read`` and ``menu access`` on
+    ``Dag Bundles`` added by hand.
+
+    ``POST /auth/token`` and ``POST /auth/token/cli`` now check a username and password only against
+    the configured ``AUTH_TYPE``: with ``AUTH_LDAP`` they no longer fall back to database passwords, and
+    with other authentication types (OAuth, remote user) they no longer issue tokens for a username and
+    password; use that type's own login flow instead. Passwords made only of NUL bytes are rejected.
+
+Features
+~~~~~~~~
+
+* ``Give Dag bundles their own read permission, on Airflow 3.4.1+ (#76329)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep the Dag bundles menu entry on Dag access on Airflow 3.4.0 (#76474)``
+* ``Use only the configured auth type when creating tokens in the FAB auth manager (#76231)``
+* ``Honor next when an authenticated user reaches the FAB login page (#75665)``
+
+Misc
+~~~~
+
+* ``Bump @babel/core to 8.0.9 and webpack to 5.112.2 in the FAB UI (#75807)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document the permissions for GET /api/v2/triggers (#76260)``
+* ``Document the public GET /api/v2/auth/cli/metadata endpoint (#75672)``
+* ``Document the permission for GET /api/v2/providers/{provider_name} (#68854)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+   * ``[main] Upgrade important CI environment (#75270)``
+   * ``Add unit tests for auth manager login datamodels (#72265) (#75544)``
+   * ``Remove unused FAB test log assertion helpers (#75876)``
+
+3.10.2
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Distinguish invalid Dag access control from FAB backend failures (#74788)``
+* ``Check all names before airflow roles import writes anything (#74711)``
+* ``Keep the /auth mount path when ProxyFix applies X-Forwarded-Prefix (#74603)``
+* ``Sync Dag permissions for CustomAuthManager (#74022)``
+
+Misc
+~~~~
+
+* ``Bump eslint to 10.13.0 and webpack to 5.112.0 (#75234)``
+* ``Support SQLAlchemy 2.1 typing in permission sorting (#75075)``
+* ``Bump prettier to 3.9.10 (#74765)``
+* ``Bump @babel/core, @babel/eslint-parser and @babel/preset-env to 8.0.7 (#74670)``
+
+Doc-only
+~~~~~~~~
+
+* ``Fix missing and incorrect endpoints in the API permission reference (#74871)``
+* ``Remove the asset-wide queued event deletion row from the API permission reference (#74839)``
+* ``Update remaining FAB Website permissions rows for Airflow 3 (#74653)``
+* ``Update FAB Website permissions rows for Airflow 3 views (#74630)``
+* ``Fix FAB Website permissions rows for the Grid and Graph views (#74599)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Stop parallel prek hooks racing on __pycache__ cleanup (#73823)``
+   * ``Require Python 3.11+ for permission doc generators and fail on parse errors (#74654)``
+
+3.10.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Stop rebuilding the FAB app on every users and roles API call (#73104)``
+* ``Set 'SameSite' on the fab auth manager session cookie (#73894)``
+
+Misc
+~~~~
+
+* ``Update eslint to 10.12.0 and moment-timezone to 0.6.5 (#74418)``
+* ``Drop support for Python 3.10 (#74157)``
+* ``Bump stylelint to 17.16.0 (#74252)``
+* ``Bump prettier to 3.9.9 (#73857)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+* ``Add an API endpoint and UI tab comparing two stored Dag versions (#73322)``
+* ``Use "Airflow versions" in user-facing docs, not "cores" (#74045)``
+* ``UI: Add bulk pause, drain and unpause actions to the Dags list (#73055)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Apply ruff Python 3.11 fixes to providers (#74155)``
+   * ``[main] Upgrade important CI environment (#73629)``
+
 3.10.0
 ......
 

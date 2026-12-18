@@ -26,6 +26,8 @@ import attrs
 import pendulum
 
 from airflow._shared.module_loading import qualname
+from airflow._shared.serialization import CLASSNAME, DATA, VERSION
+from airflow.models.deadline import DAGRUN_CREATED_TIMING, EVALUATION_TIMING_FIELD
 from airflow.partition_mappers.base import PartitionMapper as CorePartitionMapper
 from airflow.partition_mappers.wait_policy import WaitPolicy as CoreWaitPolicy
 from airflow.partition_mappers.window import Window as CoreWindow
@@ -215,6 +217,8 @@ def encode_asset_like(a: BaseAsset | SerializedAssetBase) -> dict[str, Any]:
     match a:
         case Asset() | SerializedAsset():
             d = {"__type": DAT.ASSET, "name": a.name, "uri": a.uri, "group": a.group, "extra": a.extra}
+            if a.description is not None:
+                d["description"] = a.description
             if a.watchers:
                 d["watchers"] = [{"name": w.name, "trigger": encode_trigger(w.trigger)} for w in a.watchers]
             ac = a.access_control
@@ -256,8 +260,55 @@ def encode_deadline_alert(d: DeadlineAlert | SerializedDeadlineAlert) -> dict[st
         "name": d.name,
         "reference": encode_deadline_reference(d.reference),
         "interval": serialize(d.interval),
-        "callback": serialize(d.callback),
+        "callback": (
+            _encode_decoded_deadline_callback(d.callback)
+            if isinstance(d, SerializedDeadlineAlert)
+            else serialize(d.callback)
+        ),
     }
+
+
+def _encode_decoded_deadline_callback(callback: Any) -> dict[str, Any]:
+    """
+    Re-encode the callback of a decoded deadline alert.
+
+    A decoded alert keeps the callback ``kwargs`` encoded (see
+    ``airflow.serialization.decoders._decode_deadline_callback``), so they are written back
+    as they are rather than serialized a second time.
+    """
+    return {
+        CLASSNAME: qualname(callback),
+        VERSION: getattr(type(callback), "__version__", 0),
+        DATA: {
+            field: encode_stored_callback_kwargs(value) if field == "kwargs" else value
+            for field, value in callback.serialize().items()
+        },
+    }
+
+
+def encode_stored_callback_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """
+    Serialize the stored kwargs of a callback, keeping values that are already serde-encoded.
+
+    Deadline callback kwargs travel in their encoded form from the serialized Dag to the
+    component that runs the callback, and only that component decodes them. Kwargs stored by
+    earlier versions in decoded form are serialized here, so the result is fully encoded either
+    way. This is only for the kwargs of the callback definition.
+
+    :meta private:
+    """
+    from airflow.sdk.serde import serialize
+
+    def _encode(value: Any) -> Any:
+        if isinstance(value, dict):
+            if CLASSNAME in value:
+                return value
+            return {str(k): _encode(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [_encode(v) for v in value]
+        return serialize(value)
+
+    return {str(k): _encode(v) for k, v in kwargs.items()}
 
 
 _BUILTIN_DEADLINE_MODULES = (
@@ -282,6 +333,10 @@ def encode_deadline_reference(ref) -> dict[str, Any]:
     from airflow._shared.module_loading import qualname
 
     serialized = ref.serialize_reference()
+
+    # Added here rather than in serialize_reference() because custom references are expected to
+    # override that method, and an override would drop the timing.
+    serialized[EVALUATION_TIMING_FIELD] = getattr(ref, "evaluation_timing", DAGRUN_CREATED_TIMING)
 
     # Custom types (not built-in) need __class_path so the decoder can look them up.
     # Unlike built-in types which are looked up in SerializedReferenceModels,
@@ -371,7 +426,10 @@ class _Serializer:
 
     @serialize_timetable.register
     def _(self, timetable: AssetTriggeredTimetable) -> dict[str, Any]:
-        return {"asset_condition": encode_asset_like(timetable.asset_condition)}
+        return {
+            "asset_condition": encode_asset_like(timetable.asset_condition),
+            "batch_asset_events": timetable.batch_asset_events,
+        }
 
     @serialize_timetable.register
     def _(self, timetable: EventsTimetable) -> dict[str, Any]:
@@ -439,6 +497,7 @@ class _Serializer:
         return {
             "asset_condition": encode_asset_like(timetable.asset_condition),
             "timetable": encode_timetable(timetable.timetable),
+            "batch_asset_events": timetable.batch_asset_events,
         }
 
     @serialize_timetable.register
@@ -449,6 +508,7 @@ class _Serializer:
     def _(self, timetable: PartitionedAssetTimetable) -> dict[str, Any]:
         return {
             "asset_condition": encode_asset_like(timetable.asset_condition),
+            "batch_asset_events": timetable.batch_asset_events,
             "default_partition_mapper": encode_partition_mapper(timetable.default_partition_mapper),
             "partition_mapper_config": [
                 (encode_asset_like(asset), encode_partition_mapper(partition_mapper))

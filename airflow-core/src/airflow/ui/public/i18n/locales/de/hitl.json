@@ -10,18 +10,22 @@
   },
   "requiredAction_one": "Erforderliche Interaktion",
   "requiredAction_other": "Erforderliche Interaktionen",
-  "requiredActionCount_one": "{{count}} offene Interaktion",
-  "requiredActionCount_other": "{{count}} offene Interaktionen",
+  "requiredActionCount_one": "{{count, number}} offene Interaktion",
+  "requiredActionCount_other": "{{count, number}} offene Interaktionen",
   "requiredActionState": "Status der Interaktion",
   "response": {
     "created": "Antwort erstellt um ",
+    "defaultOnTimeout": "Wenn diese Ausführung in eine Zeitüberschreitung läuft, werden {{options}} angewendet.",
     "error": "Senden der Antwort fehlgeschlagen",
     "optionsDescription": "Wählen Sie Ihre Optionen für diesen Task",
     "optionsLabel": "Optionen",
+    "outcome": "Ausgewählt: {{options}}",
     "received": "Antwort empfangen um ",
     "respond": "Antworten",
     "responded_by_user_name": "Beantwortet von (Benutzername)",
+    "selectAtLeastOne": "Bitte mindestens eine Option wählen",
     "success": "{{taskId}} Interaktion erfolgreich",
+    "timedOut": "Keine Antwort vor der Zeitüberschreitung. Angewendet: {{options}}",
     "title": "Erforderliche Interaktion - {{taskId}}"
   },
   "review": {
@@ -29,10 +33,10 @@
       "selectRequiredAction": "Wählen Sie eine erforderliche Interaktion aus, um Details anzuzeigen"
     },
     "list": {
-      "completedRequiredActions": "Abgeschlossene erforderliche Interaktionen ({{count}})",
+      "completedRequiredActions": "Abgeschlossene erforderliche Interaktionen ({{count, number}})",
       "loadError": "Erforderliche Interaktionen konnten nicht geladen werden",
       "loadingActions": "Erforderliche Interaktionen werden geladen ...",
-      "pendingRequiredActions": "Ausstehende erforderliche Interaktionen ({{count}})"
+      "pendingRequiredActions": "Ausstehende erforderliche Interaktionen ({{count, number}})"
     },
     "openReviewDrawer": "Prüfbereich öffnen",
     "pageLimitHint": "Hier werden nur die ersten Interaktionen angezeigt. Verwenden Sie \"$t(review.viewAll)\", um alle anzuzeigen.",

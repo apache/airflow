@@ -19,36 +19,77 @@
 
 from __future__ import annotations
 
+import io
+import json
+import os
 import signal
 import socket
+import sys
+import types
 import uuid
 from dataclasses import dataclass
+from datetime import timedelta
 from operator import attrgetter
 from typing import Any
 from unittest.mock import ANY, Mock, patch
 
+import httpx2
 import pytest
 import structlog
+from task_sdk import make_client
 
+from airflow.dag_processing.bundles.manager import DagBundlesManager
+from airflow.sdk import DAG, BaseNotifier, CallbackMeta, CallbackSource, DeadlineContext, Param, timezone
+from airflow.sdk._shared.module_loading import get_unique_dag_module_name
+from airflow.sdk.api.client import API_TIMEOUT, CallbackOperations, Client
+from airflow.sdk.api.datamodels._generated import CallbackTerminalState, DagRunState, DagRunType, XComResponse
+from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.callback_supervisor import (
     CallbackSubprocess,
     Path,
+    _parse_callback_dag,
     execute_callback,
     supervise_callback,
 )
 from airflow.sdk.execution_time.comms import (
     BundleInfo,
+    CommsDecoder,
     ConnectionResult,
+    DagRunResult,
+    ErrorResponse,
     GetConnection,
+    GetDagRun,
     GetVariable,
     GetVariableKeys,
+    GetXCom,
     MaskSecret,
     VariableKeysResult,
     VariableResult,
+    XComResult,
     _RequestFrame,
 )
+from airflow.sdk.execution_time.context import build_deadline_callback_context
+from airflow.sdk.plugins_manager import AirflowPlugin
 
 from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.mock_plugins import mock_plugin_manager
+
+LOG = structlog.get_logger()
+
+DAG_RUN = DagRunResult(
+    dag_id="ctx_dag",
+    run_id="ctx_run",
+    logical_date=timezone.datetime(2024, 6, 15, 12, 30),
+    data_interval_start=timezone.datetime(2024, 6, 15),
+    data_interval_end=timezone.datetime(2024, 6, 16),
+    run_after=timezone.datetime(2024, 6, 16),
+    start_date=timezone.datetime(2024, 6, 15, 12, 30),
+    end_date=None,
+    partition_key=None,
+    run_type=DagRunType.SCHEDULED,
+    state=DagRunState.RUNNING,
+    consumed_asset_events=[],
+)
 
 
 def callback_no_args():
@@ -64,6 +105,15 @@ def callback_with_kwargs(arg1, arg2):
 def callback_that_raises():
     """A callback that always raises."""
     raise ValueError("something went wrong")
+
+
+received_kwargs: dict[str, Any] = {}
+
+
+def callback_recording_kwargs(**kwargs):
+    """A callback that records the kwargs it was called with."""
+    received_kwargs.clear()
+    received_kwargs.update(kwargs)
 
 
 class CallableClass:
@@ -161,6 +211,91 @@ class TestExecuteCallback:
         else:
             assert error is None
 
+    @pytest.mark.parametrize(
+        "encoded_kwargs",
+        [
+            pytest.param(
+                {
+                    "interval": {"__classname__": "datetime.timedelta", "__version__": 2, "__data__": 3600.0},
+                    "pair": {"__classname__": "builtins.tuple", "__version__": 1, "__data__": [1, 2]},
+                    "plain": {"nested": [1, "two"]},
+                },
+                id="current",
+            ),
+            pytest.param(
+                {
+                    "interval": {"__type": "timedelta", "__var": 3600.0},
+                    "pair": {"__type": "tuple", "__var": [1, 2]},
+                    "plain": {"nested": [1, "two"]},
+                },
+                id="legacy",
+            ),
+        ],
+    )
+    def test_execute_callback_decodes_serde_encoded_kwargs(self, encoded_kwargs):
+        context = {"dag_run": {"dag_id": "test_dag"}, "deadline": {"id": "1"}}
+
+        success, error = execute_callback(
+            callback_path=f"{__name__}.callback_recording_kwargs",
+            callback_kwargs={**encoded_kwargs, "context": context},
+            dag_rel_path=Path("test.py"),
+            bundle_path=Path("bundle/path"),
+            log=structlog.get_logger(),
+            callback_kwargs_encoding="serde",
+        )
+
+        assert (success, error) == (True, None)
+        assert received_kwargs == {
+            "interval": timedelta(hours=1),
+            "pair": (1, 2),
+            "plain": {"nested": [1, "two"]},
+            "context": context,
+        }
+
+    def test_execute_callback_passes_kwargs_as_is_without_encoding(self):
+        kwargs = {
+            "interval": {"__classname__": "datetime.timedelta", "__version__": 2, "__data__": 3600.0},
+            "plain": {"nested": [1, "two"]},
+        }
+
+        success, error = execute_callback(
+            callback_path=f"{__name__}.callback_recording_kwargs",
+            callback_kwargs=kwargs,
+            dag_rel_path=Path("test.py"),
+            bundle_path=Path("bundle/path"),
+            log=structlog.get_logger(),
+        )
+
+        assert (success, error) == (True, None)
+        assert received_kwargs == kwargs
+
+    def test_execute_callback_fails_on_unsupported_kwargs_encoding(self):
+        success, error = execute_callback(
+            callback_path=f"{__name__}.callback_recording_kwargs",
+            callback_kwargs={"arg1": "value1"},
+            dag_rel_path=Path("test.py"),
+            bundle_path=Path("bundle/path"),
+            log=structlog.get_logger(),
+            callback_kwargs_encoding="unknown",
+        )
+
+        assert success is False
+        assert "Unsupported callback kwargs encoding" in error
+
+    def test_execute_callback_reuses_the_dag_module_parsed_for_the_context(self, monkeypatch):
+        """The Dag file isn't run again, even when the Dag processor parsed it under another path."""
+        module = types.ModuleType("my_dag")
+        module.my_callback = callback_recording_kwargs
+        parsed_name = get_unique_dag_module_name(os.fspath(Path("/bundle/my_dag.py")))
+        monkeypatch.setitem(sys.modules, parsed_name, module)
+
+        success, error = execute_callback(
+            "unusual_prefix_0123abcd_my_dag.my_callback", {"arg": 1}, Path("my_dag.py"), Path("/bundle"), LOG
+        )
+
+        assert (success, error) == (True, None)
+        assert received_kwargs == {"arg": 1}
+
 
 class TestCallbackHandleRequest:
     """Verify that CallbackSubprocess._handle_request dispatches each message type to the correct handler."""
@@ -240,9 +375,50 @@ class TestCallbackHandleRequest:
             ),
         ),
         RequestCase(
+            message=GetXCom(
+                key="return_value",
+                dag_id="test_dag",
+                run_id="test_run_1",
+                task_id="upstream_task",
+            ),
+            test_id="get_xcom",
+            client_mock=ClientMock(
+                method_path="xcoms.get",
+                args=("test_dag", "test_run_1", "upstream_task", "return_value", None, False),
+                kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
+                response=XComResponse(key="return_value", value="xcom_payload"),
+            ),
+        ),
+        RequestCase(
+            message=GetXCom(
+                key="custom_key",
+                dag_id="dag_a",
+                run_id="run_42",
+                task_id="task_b",
+                map_index=3,
+                include_prior_dates=True,
+            ),
+            test_id="get_xcom_with_map_index",
+            client_mock=ClientMock(
+                method_path="xcoms.get",
+                args=("dag_a", "run_42", "task_b", "custom_key", 3, True),
+                kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
+                response=XComResponse(key="custom_key", value={"nested": "data"}),
+            ),
+        ),
+        RequestCase(
             message=MaskSecret(value="super_secret", name="api_key"),
             test_id="mask_secret",
             mask_secret_args=("super_secret", "api_key"),
+        ),
+        RequestCase(
+            message=GetDagRun(dag_id="ctx_dag", run_id="ctx_run"),
+            test_id="get_dag_run",
+            client_mock=ClientMock(
+                method_path="dag_runs.get_detail",
+                args=("ctx_dag", "ctx_run"),
+                response=DAG_RUN,
+            ),
         ),
     ]
 
@@ -485,9 +661,10 @@ class TestCallbackSubprocessStart:
                 "bundle_path": bundle_path,
             }
 
-    def test_execute_callback_receives_correct_parameters(self, base_start_kwargs):
+    @pytest.mark.parametrize("callback_kwargs_encoding", [None, "serde"])
+    def test_execute_callback_receives_correct_parameters(self, base_start_kwargs, callback_kwargs_encoding):
         """Test that execute_callback receives the correct parameters."""
-        CallbackSubprocess.start(**base_start_kwargs)
+        CallbackSubprocess.start(**base_start_kwargs, callback_kwargs_encoding=callback_kwargs_encoding)
         self.mock_super_start.call_args.kwargs["target"]()
 
         self.mock_super_start.assert_called_with(
@@ -500,7 +677,109 @@ class TestCallbackSubprocessStart:
             callback_path=base_start_kwargs["callback_path"],
             dag_rel_path=base_start_kwargs["dag_rel_path"],
             log=ANY,
+            callback_kwargs_encoding=callback_kwargs_encoding,
+            render_kwargs=False,
         )
+
+    @patch("airflow.sdk.execution_time.callback_supervisor._parse_callback_dag", autospec=True)
+    def test_builds_context_from_the_dag_run_and_the_parsed_dag(self, mock_parse, base_start_kwargs):
+        dag = mock_parse.return_value = DAG("ctx_dag", params={"x": 1})
+        comms = self.mock_comms_decoder.__getitem__.return_value.return_value
+        comms.send.return_value = DAG_RUN
+
+        CallbackSubprocess.start(
+            **{**base_start_kwargs, "callback_kwargs": {"message": "{{ ds }}"}},
+            dag_id="ctx_dag",
+            run_id="ctx_run",
+            deadline_id="abc",
+            deadline_time="2024-06-15T13:00:00+00:00",
+        )
+        self.mock_super_start.call_args.kwargs["target"]()
+
+        comms.send.assert_called_once_with(GetDagRun(dag_id="ctx_dag", run_id="ctx_run"))
+        mock_parse.assert_called_once_with("ctx_dag", base_start_kwargs["dag_rel_path"], None, None, ANY)
+        call = self.mock_execute_callback.call_args.kwargs
+        # Rendered in execute_callback, after the kwargs are decoded.
+        assert call["render_kwargs"] is True
+        assert call["callback_kwargs"]["message"] == "{{ ds }}"
+        context = call["callback_kwargs"]["context"]
+        assert context["dag"] is dag
+        assert context["params"] == {"x": 1}
+        assert context["ds"] == "2024-06-15"
+        assert context["callback"] == CallbackMeta(source=CallbackSource.DEADLINE)
+        assert context["deadline"] == {"id": "abc", "deadline_time": timezone.datetime(2024, 6, 15, 13)}
+        assert callable(context["xcom_pull"])
+
+    @pytest.mark.parametrize(
+        "send",
+        [
+            pytest.param(Mock(spec=CommsDecoder.send, side_effect=RuntimeError("API down")), id="error"),
+            pytest.param(Mock(spec=CommsDecoder.send, return_value=object()), id="bad"),
+        ],
+    )
+    @patch("airflow.sdk.execution_time.callback_supervisor._parse_callback_dag", autospec=True)
+    def test_exits_when_the_context_cannot_be_built(self, mock_parse, base_start_kwargs, send, captured_logs):
+        mock_parse.return_value = DAG("ctx_dag", params={"x": Param(1, type="integer")})
+        self.mock_comms_decoder.__getitem__.return_value.return_value.send = send
+        CallbackSubprocess.start(**base_start_kwargs, dag_id="ctx_dag", run_id="ctx_run")
+
+        with pytest.raises(SystemExit) as exc_info:
+            self.mock_super_start.call_args.kwargs["target"]()
+
+        assert exc_info.value.code == 1
+        self.mock_execute_callback.assert_not_called()
+        assert captured_logs[-1]["event"] == "Could not build the callback context"
+
+    @patch("airflow.sdk.execution_time.callback_supervisor._parse_callback_dag", autospec=True)
+    def test_runs_with_unvalidated_params_when_they_do_not_validate(
+        self, mock_parse, base_start_kwargs, captured_logs
+    ):
+        mock_parse.return_value = DAG("ctx_dag", params={"x": Param(1, type="integer")})
+        comms = self.mock_comms_decoder.__getitem__.return_value.return_value
+        comms.send.return_value = DAG_RUN.model_copy(update={"conf": {"x": "a"}})
+        self.mock_execute_callback.side_effect = execute_callback
+        CallbackSubprocess.start(
+            **{
+                **base_start_kwargs,
+                "callback_path": f"{__name__}.callback_recording_kwargs",
+                "callback_kwargs": {"n": "{{ params.x }}"},
+            },
+            dag_id="ctx_dag",
+            run_id="ctx_run",
+        )
+
+        self.mock_super_start.call_args.kwargs["target"]()
+
+        assert received_kwargs["n"] == "a"
+        assert received_kwargs["context"]["params"] == {"x": "a"}
+        (warning,) = [
+            log for log in captured_logs if log["event"].startswith("The Dag's params don't validate")
+        ]
+        assert warning["level"] == "warning"
+        assert warning["error"].startswith("Invalid input for param x: 'a' is not of type 'integer'")
+
+    @pytest.mark.parametrize(
+        ("multi_team", "team_name", "reachable"),
+        [(True, "team-a", True), (True, None, False), (False, None, True)],
+    )
+    def test_context_macros_are_scoped_to_the_runs_team(
+        self, base_start_kwargs, multi_team, team_name, reachable
+    ):
+        comms = self.mock_comms_decoder.__getitem__.return_value.return_value
+        comms.send.return_value = DAG_RUN.model_copy(update={"team_name": team_name})
+
+        with (
+            # The worker's own setting is the opposite one, and must not be read.
+            conf_vars({("core", "multi_team"): str(not multi_team)}),
+            mock_plugin_manager(plugins=[TeamAPlugin]),
+        ):
+            CallbackSubprocess.start(
+                **base_start_kwargs, dag_id="ctx_dag", run_id="ctx_run", multi_team=multi_team
+            )
+            self.mock_super_start.call_args.kwargs["target"]()
+            context = self.mock_execute_callback.call_args.kwargs["callback_kwargs"]["context"]
+
+            assert hasattr(context["macros"], "team_a_macros") is reachable
 
     def test_execute_callback_with_bundle_info_should_pass_correct_parameters(
         self, base_start_kwargs, mock_bundle_setup
@@ -529,6 +808,8 @@ class TestCallbackSubprocessStart:
             callback_path=adjusted_kwargs["callback_path"],
             dag_rel_path=adjusted_kwargs["dag_rel_path"],
             log=ANY,
+            callback_kwargs_encoding=None,
+            render_kwargs=False,
         )
 
     def test_callback_supervisor_with_bundle_info_should_adjust_sys_path(
@@ -555,6 +836,46 @@ class TestCallbackSubprocessStart:
 
         assert exc_info.value.code == 1
 
+    def _run_target_with_context(self, base_start_kwargs, context):
+        CallbackSubprocess.start(**{**base_start_kwargs, "callback_kwargs": {"context": context}})
+        self.mock_super_start.call_args.kwargs["target"]()
+        return self.mock_execute_callback.call_args.kwargs["callback_kwargs"]["context"]
+
+    @pytest.mark.parametrize(
+        ("xcom_value", "expected"),
+        [
+            pytest.param("payload", "payload", id="value"),
+            pytest.param(None, "fallback", id="missing"),
+        ],
+    )
+    def test_context_xcom_pull_uses_dag_run_ids(self, base_start_kwargs, xcom_value, expected):
+        comms = self.mock_comms_decoder.__getitem__.return_value.return_value
+        comms.send.return_value = XComResult(key="out", value=xcom_value)
+
+        context = self._run_target_with_context(
+            base_start_kwargs, {"dag_run": {"dag_id": "dag_a", "dag_run_id": "run_1"}}
+        )
+
+        assert context["xcom_pull"]("upstream", key="out", map_index=2, default="fallback") == expected
+        comms.send.assert_called_once_with(
+            GetXCom(key="out", dag_id="dag_a", run_id="run_1", task_id="upstream", map_index=2)
+        )
+
+    def test_context_without_dag_run_has_no_xcom_pull(self, base_start_kwargs, caplog):
+        context = self._run_target_with_context(base_start_kwargs, {"deadline": {"id": "x"}})
+
+        assert "xcom_pull" not in context
+        assert "Callback context has no Dag run, so xcom_pull is not available" in caplog
+
+    def test_context_stored_before_the_upgrade_keeps_its_deadline(self, base_start_kwargs):
+        deadline = {"id": "abc", "deadline_time": timezone.datetime(2024, 6, 15, 13)}
+
+        context = self._run_target_with_context(base_start_kwargs, {"deadline": deadline})
+
+        assert isinstance(context["deadline"], DeadlineContext)
+        assert context["deadline"] == deadline
+        assert context["deadline"].deadline_time == context["deadline"]["deadline_time"]
+
     @pytest.mark.parametrize("option_value", ["True", "False"])
     def test_start_keeps_bare_fork_regardless_of_exec_option(self, base_start_kwargs, option_value):
         """
@@ -565,6 +886,27 @@ class TestCallbackSubprocessStart:
             CallbackSubprocess.start(**base_start_kwargs)
 
         assert self.mock_super_start.call_args.kwargs.get("use_exec", False) is False
+
+    def test_start_imports_task_runner_before_forking(self, base_start_kwargs):
+        """The callback child is forked from this process, so it inherits a task runner imported here."""
+        calls = []
+        self.mock_super_start.side_effect = lambda **kwargs: calls.append("fork")
+
+        with patch(
+            "airflow.sdk.execution_time.callback_supervisor._import_task_runner_before_fork",
+            autospec=True,
+            side_effect=lambda: calls.append("import task runner"),
+        ):
+            CallbackSubprocess.start(**base_start_kwargs)
+
+        assert calls == ["import task runner", "fork"]
+
+
+@pytest.fixture
+def callback_client():
+    client = Mock(spec=Client)
+    client.callbacks = Mock(spec=CallbackOperations)
+    return client
 
 
 class TestSuperviseCallbackExchangesTokenFirst:
@@ -600,11 +942,328 @@ class TestSuperviseCallbackExchangesTokenFirst:
 
     @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable")
     @patch.object(CallbackSubprocess, "start")
-    def test_rejected_exchange_prevents_the_subprocess_from_starting(self, mock_start, _nondumpable):
-        client = Mock()
+    def test_rejected_exchange_prevents_the_subprocess_from_starting(
+        self, mock_start, _nondumpable, callback_client
+    ):
+        client = callback_client
         client.callbacks.run.side_effect = RuntimeError("409 Conflict: token already exchanged")
 
         with pytest.raises(RuntimeError, match="already exchanged"):
             self._supervise(client)
 
         mock_start.assert_not_called()
+        # The row is still QUEUED, which the state endpoint rejects; the scheduler's
+        # executor-event fallback is what fails it.
+        client.callbacks.finish.assert_not_called()
+
+    @patch("tenacity.nap.time.sleep")
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable")
+    @patch.object(CallbackSubprocess, "start")
+    def test_slow_exchange_still_runs_the_callback(self, mock_start, _nondumpable, _sleep):
+        """The server uses up the token, then takes longer than the usual timeout to answer."""
+        mock_start.return_value = Mock(wait=Mock(return_value=0))
+        exchanges = 0
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            if request.url.path.endswith("/state"):
+                return httpx2.Response(204)
+            nonlocal exchanges
+            exchanges += 1
+            if exchanges > 1:
+                return httpx2.Response(409, json={"detail": {"reason": "invalid_state"}})
+            if request.extensions["timeout"]["read"] <= API_TIMEOUT:
+                raise httpx2.ReadTimeout("timed out", request=request)
+            return httpx2.Response(204, headers={"Refreshed-API-Token": "execution-token"})
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        assert self._supervise(client) == 0
+
+        assert exchanges == 1
+        mock_start.assert_called_once()
+
+    @pytest.mark.parametrize("callback_kwargs_encoding", [None, "serde"])
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable")
+    @patch.object(CallbackSubprocess, "start")
+    def test_kwargs_encoding_is_passed_to_the_subprocess(
+        self, mock_start, _nondumpable, callback_kwargs_encoding
+    ):
+        mock_start.return_value = Mock(wait=Mock(return_value=0))
+
+        supervise_callback(
+            id=self.CALLBACK_ID,
+            callback_path="does.not.matter",
+            callback_kwargs={},
+            dag_rel_path=Path("dag.py"),
+            callback_kwargs_encoding=callback_kwargs_encoding,
+            client=Mock(),
+        )
+
+        assert mock_start.call_args.kwargs["callback_kwargs_encoding"] == callback_kwargs_encoding
+
+    @pytest.mark.parametrize("multi_team", [True, False])
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True)
+    @patch.object(CallbackSubprocess, "start", autospec=True)
+    def test_multi_team_is_passed_to_the_subprocess(
+        self, mock_start, _nondumpable, callback_client, multi_team
+    ):
+        mock_start.return_value.wait.return_value = 0
+
+        supervise_callback(
+            id=self.CALLBACK_ID,
+            callback_path="does.not.matter",
+            callback_kwargs={},
+            dag_rel_path=Path("dag.py"),
+            multi_team=multi_team,
+            client=callback_client,
+        )
+
+        assert mock_start.call_args.kwargs["multi_team"] is multi_team
+
+
+class TestSuperviseCallbackReportsTerminalState:
+    """Every path that starts the subprocess must report a terminal state to the API."""
+
+    CALLBACK_ID = "01890a5d-ac70-7a5b-b7d5-0dd5b1c7be47"
+
+    def _supervise(self, client):
+        return supervise_callback(
+            id=self.CALLBACK_ID,
+            callback_path="does.not.matter",
+            callback_kwargs={},
+            dag_rel_path=Path("dag.py"),
+            client=client,
+        )
+
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable")
+    @patch.object(CallbackSubprocess, "start")
+    def test_clean_exit_reports_success(self, mock_start, _nondumpable, callback_client):
+        client = callback_client
+        mock_start.return_value = Mock(wait=Mock(return_value=0))
+
+        assert self._supervise(client) == 0
+
+        client.callbacks.finish.assert_called_once_with(
+            uuid.UUID(self.CALLBACK_ID),
+            state=CallbackTerminalState.SUCCESS,
+            output=None,
+        )
+
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable")
+    @patch.object(CallbackSubprocess, "start")
+    def test_nonzero_exit_reports_failed_before_raising(self, mock_start, _nondumpable, callback_client):
+        client = callback_client
+        mock_start.return_value = Mock(wait=Mock(return_value=3))
+
+        with pytest.raises(RuntimeError, match="exited with code 3"):
+            self._supervise(client)
+
+        client.callbacks.finish.assert_called_once_with(
+            uuid.UUID(self.CALLBACK_ID),
+            state=CallbackTerminalState.FAILED,
+            output="Callback subprocess exited with code 3",
+        )
+
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable")
+    @patch.object(CallbackSubprocess, "start")
+    def test_supervisor_error_reports_failed_with_the_cause(self, mock_start, _nondumpable, callback_client):
+        client = callback_client
+        mock_start.side_effect = ValueError("boom")
+
+        with pytest.raises(ValueError, match="boom"):
+            self._supervise(client)
+
+        client.callbacks.finish.assert_called_once_with(
+            uuid.UUID(self.CALLBACK_ID),
+            state=CallbackTerminalState.FAILED,
+            output="Callback supervisor error: ValueError: boom",
+        )
+
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable")
+    @patch.object(CallbackSubprocess, "start")
+    def test_a_failure_to_report_does_not_mask_the_outcome(self, mock_start, _nondumpable, callback_client):
+        """The scheduler fallback still has the executor event, so a reporting blip is not fatal."""
+        client = callback_client
+        client.callbacks.finish.side_effect = RuntimeError("API unreachable")
+        mock_start.return_value = Mock(wait=Mock(return_value=0))
+
+        assert self._supervise(client) == 0
+
+
+class TestParseCallbackDag:
+    def test_parses_the_dag_file_in_the_bundle(self, tmp_path):
+        (tmp_path / "dags").mkdir()
+        (tmp_path / "dags" / "my_dag.py").write_text(
+            "from airflow.sdk import DAG\n"
+            "with DAG('my_dag', params={'x': 1}, user_defined_macros={'team': 'data'}):\n"
+            "    pass\n"
+        )
+
+        dag = _parse_callback_dag(
+            "my_dag", Path("dags/my_dag.py"), str(tmp_path), BundleInfo(name="b", version=None), LOG
+        )
+
+        assert dag is not None
+        assert dag.dag_id == "my_dag"
+        assert dag.user_defined_macros == {"team": "data"}
+
+    def test_callback_uses_accepted_importers_when_bundle_source_disappears(self, tmp_path):
+        (tmp_path / "my_dag.custom").write_text(
+            "from airflow.sdk import DAG\nwith DAG('my_dag'):\n    pass\n"
+        )
+        config_file = tmp_path / "bundles.json"
+        config = {
+            "name": "callback-bundle",
+            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+            "kwargs": {"path": str(tmp_path)},
+            "importers": [
+                {"classpath": "airflow.sdk.importers.PythonDagImporter", "extensions": [".custom"]}
+            ],
+        }
+        config_file.write_text(json.dumps([config]))
+        with conf_vars(
+            {
+                ("core", "load_examples"): "False",
+                ("dag_processor", "dag_bundle_config_list"): None,
+                ("dag_processor", "dag_bundle_config_list_cmd"): f"cat {config_file}",
+            }
+        ):
+            bundle = DagBundlesManager().get_bundle("callback-bundle")
+            config_file.unlink()
+            dag = _parse_callback_dag(
+                "my_dag",
+                Path("my_dag.custom"),
+                str(bundle.path),
+                BundleInfo(name=bundle.name, version=None),
+                LOG,
+            )
+        assert dag is not None
+        assert dag.dag_id == "my_dag"
+
+    def test_missing_dag_returns_none(self, tmp_path, captured_logs):
+        (tmp_path / "other.py").write_text("x = 1\n")
+
+        assert _parse_callback_dag("my_dag", Path("other.py"), str(tmp_path), None, LOG) is None
+        assert captured_logs[-1]["event"] == "Dag not found in its file, so the callback context has no Dag"
+
+
+def team_a_macro():
+    return "team-a"
+
+
+class TeamAPlugin(AirflowPlugin):
+    name = "team_a_macros"
+    team_name = "team-a"
+    macros = [team_a_macro]
+
+
+class RecordingNotifier(BaseNotifier):
+    template_fields = ("text",)
+    seen: list[str] = []
+
+    def __init__(self, text):
+        super().__init__()
+        RecordingNotifier.seen.append(text)
+        self.text = text
+
+    def notify(self, context):
+        RecordingNotifier.seen.append(self.text)
+
+
+def make_recording_notifier(text):
+    return RecordingNotifier(text=text)
+
+
+class TestExecuteCallbackRendering:
+    @staticmethod
+    def _context(conf=None, dag=None):
+        return build_deadline_callback_context(
+            DAG_RUN.model_copy(update={"conf": conf}),
+            dag,
+            deadline_id="abc",
+            deadline_time="2024-06-15T13:00:00+00:00",
+        )
+
+    def _execute(self, path, kwargs, encoding=None, log=None):
+        return execute_callback(
+            callback_path=path,
+            callback_kwargs=kwargs,
+            dag_rel_path=Path("test.py"),
+            bundle_path=None,
+            log=log or LOG,
+            callback_kwargs_encoding=encoding,
+            render_kwargs=True,
+        )
+
+    def test_function_kwargs_are_rendered_after_decoding(self):
+        from airflow.sdk.serde import serialize
+
+        context = {**self._context(), "xcom_pull": lambda task_id: f"value-of-{task_id}"}
+        kwargs = {
+            "text": serialize("{{ run_id }} {{ deadline.deadline_time | ds }}"),
+            "nested": serialize({"days": ["{{ ds }}"]}),
+            "xcom": serialize("{{ xcom_pull('extract') }}"),
+            "context": context,
+        }
+
+        assert self._execute(f"{__name__}.callback_recording_kwargs", kwargs, encoding="serde") == (
+            True,
+            None,
+        )
+
+        assert received_kwargs == {
+            "text": "ctx_run 2024-06-15",
+            "nested": {"days": ["2024-06-15"]},
+            "xcom": "value-of-extract",
+            "context": context,
+        }
+
+    @pytest.mark.parametrize(
+        ("callback", "expected_seen"),
+        [
+            pytest.param("RecordingNotifier", ["{{ dag_run.conf['msg'] }}", "{{ 7*7 }}"], id="notifier"),
+            pytest.param(
+                "make_recording_notifier",
+                ["{{ 7*7 }}", "{{ 7*7 }}"],
+                id="returned-by-a-function-is-sent-once",
+            ),
+        ],
+    )
+    def test_a_conf_value_holding_braces_is_rendered_once(self, callback, expected_seen):
+        """``seen`` holds the text given to the notifier, then the text it sends."""
+        RecordingNotifier.seen = []
+        context = self._context(conf={"msg": "{{ 7*7 }}"}, dag=DAG("ctx_dag"))
+
+        result = self._execute(
+            f"{__name__}.{callback}", {"text": "{{ dag_run.conf['msg'] }}", "context": context}
+        )
+
+        assert result == (True, None)
+        assert RecordingNotifier.seen == expected_seen
+
+    def test_a_notifier_returned_with_unrendered_kwargs_renders_them(self):
+        """Callbacks queued before the upgrade are not rendered, so their notifier renders, as before."""
+        RecordingNotifier.seen = []
+
+        result = execute_callback(
+            callback_path=f"{__name__}.make_recording_notifier",
+            callback_kwargs={"text": "{{ ds }}", "context": {"ds": "2024-06-15"}},
+            dag_rel_path=Path("test.py"),
+            bundle_path=None,
+            log=LOG,
+        )
+
+        assert result == (True, None)
+        assert RecordingNotifier.seen == ["{{ ds }}", "2024-06-15"]
+
+    def test_failure_is_logged_without_the_context(self, mock_supervisor_comms):
+        """Rendering ``var`` into a JSON log line would look up a variable and fail the log call itself."""
+        mock_supervisor_comms.send.return_value = ErrorResponse(error=ErrorType.VARIABLE_NOT_FOUND)
+        out = io.StringIO()
+        log = structlog.wrap_logger(
+            structlog.PrintLogger(out), processors=[structlog.processors.JSONRenderer()]
+        )
+
+        result = self._execute(f"{__name__}.callback_that_raises", {"context": self._context()}, log=log)
+
+        assert result == (False, "Callback execution failed: ValueError: something went wrong")
+        assert "something went wrong" in out.getvalue()

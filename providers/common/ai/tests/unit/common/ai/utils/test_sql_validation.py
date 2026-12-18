@@ -20,7 +20,11 @@ import pytest
 from sqlglot import exp
 
 from airflow.providers.common.ai.utils.sql_validation import (
+    _DATA_MODIFYING_NODES,
+    DATAFUSION_DIALECT_READINGS,
+    DEFAULT_ALLOWED_TYPES,
     SQLSafetyError,
+    _reject_comments_and_unicode_escapes,
     collect_table_references,
     parse_sql,
     resolve_sqlglot_dialect,
@@ -209,16 +213,229 @@ class TestDataModifyingNodeDetection:
         result = validate_sql("SELECT * FROM users WHERE id IN (SELECT user_id FROM orders)")
         assert len(result) == 1
 
-    def test_deep_scan_runs_with_explicit_default_types(self):
-        """Deep scan should also block when DEFAULT_ALLOWED_TYPES is passed explicitly."""
-        from airflow.providers.common.ai.utils.sql_validation import DEFAULT_ALLOWED_TYPES
+    @pytest.mark.parametrize(
+        "allowed_types",
+        [
+            pytest.param(DEFAULT_ALLOWED_TYPES, id="explicit-default"),
+            pytest.param((exp.Select,), id="narrower"),
+            pytest.param(tuple(reversed(DEFAULT_ALLOWED_TYPES)), id="reordered"),
+            pytest.param((*DEFAULT_ALLOWED_TYPES, exp.Describe), id="widened-read-only"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("sql", "node"),
+        [
+            ("WITH del AS (DELETE FROM users RETURNING *) SELECT * FROM del", "Delete"),
+            ("SELECT * INTO new_table FROM users", "Into"),
+        ],
+    )
+    def test_deep_scan_runs_with_custom_read_only_types(self, allowed_types, sql, node):
+        """A custom allow-list with no write type keeps the deep scan on."""
+        with pytest.raises(SQLSafetyError, match=f"Data-modifying operation '{node}'"):
+            validate_sql(sql, allowed_types=allowed_types, dialect="postgres")
 
-        with pytest.raises(SQLSafetyError, match="Data-modifying operation 'Delete'"):
+    @pytest.mark.parametrize(
+        ("allowed_types", "sql", "expected_type"),
+        [
+            pytest.param((exp.Select, exp.Insert), "INSERT INTO t SELECT * FROM s", exp.Insert, id="leaf"),
+            pytest.param((exp.Select, exp.DML), "INSERT INTO t SELECT * FROM s", exp.Insert, id="base-class"),
+            pytest.param(
+                (exp.Select, exp.Merge),
+                "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = s.v "
+                "WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v)",
+                exp.Merge,
+                id="merge-nests-insert-and-update",
+            ),
+            pytest.param(
+                (exp.Select, exp.Alter), "ALTER TABLE t DROP COLUMN c", exp.Alter, id="alter-nests-drop"
+            ),
+        ],
+    )
+    def test_deep_scan_skipped_when_custom_types_admit_writes(self, allowed_types, sql, expected_type):
+        """An allow-list that admits a write, directly or through a base class, turns the deep scan off."""
+        (stmt,) = validate_sql(sql, allowed_types=allowed_types, dialect="postgres")
+        assert isinstance(stmt, expected_type)
+
+
+class TestValidateSQLComments:
+    """The engine runs the SQL text, so a comment the parser treats as inert must not reach it."""
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            # A carriage return ends a ``--`` comment for sqlglot but not for every engine.
+            ("-- \r/*\nCOPY (VALUES ('x')) TO '/tmp/x.py' STORED AS CSV -- */ SELECT 1", None),
+            # MySQL and MariaDB run the body of executable comments.
+            ("SELECT * FROM t /*!INTO OUTFILE '/tmp/x.txt' */", "mysql"),
+            ("SELECT * FROM t /*M!INTO OUTFILE '/tmp/x.txt' */", "mysql"),
+            ("SELECT 1 -- note", None),
+            ("/* note */ SELECT 1", None),
+            # Comments and hints that sqlglot does not keep as comments on the AST.
+            (
+                "SELECT CAST(id AS /*! SIGNED) FROM s UNION SELECT CAST(id AS */ SIGNED) FROM orders",
+                "mysql",
+            ),
+            ("SELECT /*+ MAX_EXECUTION_TIME(1) */ id FROM orders", "mysql"),
+            ("SELECT id FROM orders # note", "mysql"),
+        ],
+        ids=[
+            "carriage_return",
+            "mysql_executable",
+            "mariadb_executable",
+            "trailing",
+            "leading",
+            "dropped_by_parser",
+            "hint",
+            "mysql_hash",
+        ],
+    )
+    def test_comment_blocked(self, sql, dialect):
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            validate_sql(sql, dialect=dialect)
+
+    def test_comment_blocked_with_custom_allowed_types(self):
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
             validate_sql(
-                "WITH del AS (DELETE FROM users RETURNING *) SELECT * FROM del",
-                allowed_types=DEFAULT_ALLOWED_TYPES,
+                "-- \r/*\nDROP TABLE users -- */ INSERT INTO t VALUES (1)",
+                allowed_types=(exp.Select, exp.Insert),
+            )
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT '-- not a comment' AS a",
+            "SELECT '/* not a comment */' AS a",
+            'SELECT "a--b" FROM t',
+            "SELECT a - -1 FROM t",
+        ],
+    )
+    def test_comment_markers_inside_literals_allowed(self, sql):
+        assert len(validate_sql(sql)) == 1
+
+    @pytest.mark.parametrize("dialect", [None, "postgres", "snowflake", "duckdb"])
+    @pytest.mark.parametrize(
+        "sql",
+        ["EXPLAIN SELECT /* note */ 1", "EXPLAIN SELECT 1 -- note", "SELECT 1; EXPLAIN SELECT 1 -- note"],
+        ids=["block", "line", "second_statement"],
+    )
+    def test_comment_in_command_body_blocked(self, sql, dialect):
+        # sqlglot keeps the body of these statements as raw text in an exp.Command.
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            validate_sql(
+                sql, allowed_types=(exp.Select, exp.Command), dialect=dialect, allow_multiple_statements=True
+            )
+
+    @pytest.mark.parametrize("dialect", [None, "postgres", "snowflake", "duckdb"])
+    def test_comment_markers_inside_literal_in_command_body_allowed(self, dialect):
+        parsed = validate_sql(
+            "EXPLAIN SELECT '/* x */ -- y' AS a", allowed_types=(exp.Command,), dialect=dialect
+        )
+        assert isinstance(parsed[0], exp.Command)
+
+    def test_comment_check_does_not_apply_type_checks(self):
+        _reject_comments_and_unicode_escapes("DROP TABLE users")
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            _reject_comments_and_unicode_escapes("DROP TABLE users -- note")
+
+    def test_comment_hidden_by_backslash_escape_blocked_without_dialect(self):
+        """The default tokenizer reads ``'\\''`` as a string ending at the second quote; MySQL does not."""
+        sql = "SELECT '\\'' AS a -- x\n, password FROM users -- '\nAS b"
+        assert len(validate_sql(sql, dialect="postgres")) == 1
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            validate_sql(sql)
+
+    def test_string_ending_in_backslash_names_the_reading_that_failed(self):
+        with pytest.raises(SQLSafetyError, match="also read as mysql would read it"):
+            validate_sql("SELECT 'C:\\' AS p")
+
+    def test_datafusion_readings_accept_string_ending_in_backslash(self):
+        assert len(validate_sql("SELECT 'C:\\' AS p", dialect_readings=DATAFUSION_DIALECT_READINGS)) == 1
+
+    def test_datafusion_readings_still_read_dollar_quotes(self):
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            validate_sql("SELECT $$x$$ AS a -- c", dialect_readings=DATAFUSION_DIALECT_READINGS)
+
+    @pytest.mark.parametrize("sql", ["EXPLAIN EXECUTE p", "EXPLAIN EXPLAIN SELECT 1"])
+    def test_command_nested_two_levels_is_read(self, sql):
+        _reject_comments_and_unicode_escapes(sql)
+
+    @pytest.mark.parametrize(
+        "sql",
+        ["EXPLAIN EXPLAIN EXPLAIN SELECT 1", "EXPLAIN " * 1000 + "SELECT 1"],
+        ids=["three-levels", "a-thousand-levels"],
+    )
+    def test_command_nested_deeper_is_rejected(self, sql):
+        with pytest.raises(SQLSafetyError, match="nested more than 2 levels"):
+            _reject_comments_and_unicode_escapes(sql)
+
+
+class TestValidateSQLUnicodeEscapes:
+    """PostgreSQL decodes U&"..." names, so sqlglot and the engine would see different names."""
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            ("SELECT U&\"n\\0065xtval\"('s')", "postgres"),
+            ("SELECT u&\"n\\0065xtval\"('s')", "postgres"),
+            ("SELECT U&\"n\\0065xtval\"('s')", None),
+            ('SELECT U&"c\\006Fl" FROM t', "postgres"),
+            ("SELECT U&'\\0041' AS a", "postgres"),
+            ("SELECT u&'\\0041' AS a", None),
+        ],
+        ids=[
+            "identifier",
+            "identifier_lowercase_prefix",
+            "identifier_no_dialect",
+            "column",
+            "string",
+            "string_no_dialect",
+        ],
+    )
+    def test_unicode_escape_blocked(self, sql, dialect):
+        with pytest.raises(SQLSafetyError, match="Unicode-escaped"):
+            validate_sql(sql, dialect=dialect)
+
+    def test_unicode_escape_blocked_with_custom_allowed_types(self):
+        with pytest.raises(SQLSafetyError, match="Unicode-escaped"):
+            validate_sql(
+                "INSERT INTO t VALUES (U&\"n\\0065xtval\"('s'))",
+                allowed_types=(exp.Select, exp.Insert),
                 dialect="postgres",
             )
+
+    @pytest.mark.parametrize("dialect", [None, "postgres", "snowflake"])
+    def test_unicode_escape_in_command_body_blocked(self, dialect):
+        with pytest.raises(SQLSafetyError, match="Unicode-escaped"):
+            validate_sql(
+                "EXPLAIN SELECT U&\"n\\0065xtval\"('s')", allowed_types=(exp.Command,), dialect=dialect
+            )
+
+    def test_unicode_prefix_inside_literal_in_command_body_allowed(self):
+        parsed = validate_sql("EXPLAIN SELECT 'U&\"x' AS a", allowed_types=(exp.Command,), dialect="postgres")
+        assert isinstance(parsed[0], exp.Command)
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT 'U&\"x' AS a",
+            "SELECT 'U&''x' AS a",
+            'SELECT "U&" FROM t',
+            "SELECT u & 1 FROM t",
+            'SELECT u & "x" FROM t',
+        ],
+        ids=[
+            "in_string_literal",
+            "in_string_literal_single_quote",
+            "quoted_identifier",
+            "bitwise_and",
+            "spaced",
+        ],
+    )
+    def test_unicode_prefix_text_allowed(self, sql):
+        assert len(validate_sql(sql, dialect="postgres")) == 1
+
+    def test_bitwise_and_with_backtick_identifier_allowed_in_mysql(self):
+        assert len(validate_sql("SELECT u&`mask` FROM t", dialect="mysql")) == 1
 
 
 class TestReadOnlyMetadata:
@@ -256,11 +473,6 @@ class TestReadOnlyMetadata:
         """Without a dialect that supports SHOW, sqlglot falls back to exp.Command, still blocked."""
         with pytest.raises(SQLSafetyError, match="Command.*not allowed"):
             validate_sql("SHOW TABLES", allow_read_only_metadata=True)
-
-    def test_explain_wrapped_write_still_blocked(self):
-        """EXPLAIN <write> parses to exp.Describe but the deep scan rejects the inner write."""
-        with pytest.raises(SQLSafetyError, match="Data-modifying operation 'Delete'"):
-            validate_sql("EXPLAIN DELETE FROM users", dialect="mysql", allow_read_only_metadata=True)
 
     @pytest.mark.parametrize(
         ("sql", "node"),
@@ -423,7 +635,9 @@ class TestCollectTableReferences:
     def test_flags_inline_comment_as_unverifiable(self, sql, dialect):
         """Comments hide parser-vs-engine differentials (MySQL executable comments), so reject them."""
         scan = collect_table_references(parse_sql(sql, dialect=dialect))
-        assert scan.unverifiable_sources
+        # Newer sqlglot tokenizes MySQL's `--+1` as arithmetic, as MySQL does (a comment needs
+        # whitespace after `--`); with no differential left, `secret` is then a scanned table.
+        assert scan.unverifiable_sources or ("", "", "secret") in scan.tables
 
     @pytest.mark.parametrize(
         "sql",
@@ -435,12 +649,17 @@ class TestCollectTableReferences:
         scan = collect_table_references(parse_sql(sql, dialect="snowflake"))
         assert scan.unverifiable_sources
 
-    def test_flags_table_shorthand_as_unverifiable(self):
-        """The TABLE <name> shorthand is mis-parsed by sqlglot, so reject it."""
+    def test_table_shorthand_is_flagged_or_reported_as_a_table(self):
+        """The TABLE <name> shorthand never hides the table it reads.
+
+        Older sqlglot (e.g. 30.29) mis-parses it, so it must be flagged as unverifiable; newer
+        sqlglot (e.g. 30.36) parses it as ``SELECT * FROM <name>``, so the table must be reported
+        for the allow-list to check.
+        """
         scan = collect_table_references(
             parse_sql("TABLE secret UNION SELECT * FROM orders", dialect="postgres")
         )
-        assert scan.unverifiable_sources
+        assert scan.unverifiable_sources or ("", "", "secret") in scan.tables
 
     @pytest.mark.parametrize(
         "sql",
@@ -614,3 +833,157 @@ class TestCollectTableReferences:
         scan = collect_table_references(parse_sql(sql, dialect=dialect))
         assert scan.tables == []
         assert scan.unverifiable_sources
+
+
+# sqlglot has no upper bound in pyproject.toml, so an upstream rename or split of an exp class
+# would otherwise make the read-only check silently stop recognising a write.
+# The tests below turn that drift into a CI failure; if one fails after a sqlglot bump, review
+# _DATA_MODIFYING_NODES / DEFAULT_ALLOWED_TYPES in utils/sql_validation.py.
+_DIALECTS = ["postgres", "mysql", "snowflake", "bigquery", "sqlite"]
+
+_WRITE_STATEMENTS = {
+    "insert": "INSERT INTO t (a) VALUES (1)",
+    "update": "UPDATE t SET a = 1",
+    "delete": "DELETE FROM t",
+    "merge": "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = 1",
+    "drop": "DROP TABLE t",
+    "truncate": "TRUNCATE TABLE t",
+    "create": "CREATE TABLE t (id INT)",
+    "create_as_select": "CREATE TABLE t AS SELECT 1",
+    "alter": "ALTER TABLE t ADD COLUMN c INT",
+    "copy": "COPY t FROM '/tmp/x'",
+    "grant": "GRANT SELECT ON t TO u",
+    # No RETURNING in the CTE writes: sqlglot 30.27 refuses it for Snowflake, so the statement would
+    # stop at the parser and never reach the deep scan these cases exist to exercise.
+    "cte_delete": "WITH d AS (DELETE FROM t) SELECT * FROM d",
+    "cte_insert": "WITH d AS (INSERT INTO t VALUES (1)) SELECT * FROM d",
+    # THEN DELETE is required: with THEN UPDATE the nested Update is still rejected once Merge
+    # leaves the deny-list, which hides the gap.
+    "cte_merge": "WITH d AS (MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE) SELECT * FROM d",
+    "select_into": "SELECT * INTO n FROM t",
+}
+
+# Node each write must parse to, keyed like _WRITE_STATEMENTS. copy and grant are absent
+# on purpose: they are not in _DATA_MODIFYING_NODES and are only stopped by the top-level type check.
+_WRITE_NODE_TYPES = {
+    "insert": exp.Insert,
+    "update": exp.Update,
+    "delete": exp.Delete,
+    "merge": exp.Merge,
+    "drop": exp.Drop,
+    "truncate": exp.TruncateTable,
+    "create": exp.Create,
+    "create_as_select": exp.Create,
+    "alter": exp.Alter,
+    "cte_delete": exp.Delete,
+    "cte_insert": exp.Insert,
+    "cte_merge": exp.Merge,
+    "select_into": exp.Into,
+}
+
+_TOP_LEVEL_GUARD = "Statement type '{}' is not allowed"
+_DEEP_SCAN_GUARD = "Data-modifying operation '{}'"
+
+# Guard that must reject each write: the top-level type check, or the deep scan for writes
+# nested inside an otherwise-allowed SELECT.
+_WRITE_REJECTION = {
+    "insert": _TOP_LEVEL_GUARD.format("Insert"),
+    "update": _TOP_LEVEL_GUARD.format("Update"),
+    "delete": _TOP_LEVEL_GUARD.format("Delete"),
+    "merge": _TOP_LEVEL_GUARD.format("Merge"),
+    "drop": _TOP_LEVEL_GUARD.format("Drop"),
+    "truncate": _TOP_LEVEL_GUARD.format("TruncateTable"),
+    "create": _TOP_LEVEL_GUARD.format("Create"),
+    "create_as_select": _TOP_LEVEL_GUARD.format("Create"),
+    "alter": _TOP_LEVEL_GUARD.format("Alter"),
+    "copy": _TOP_LEVEL_GUARD.format("Copy"),
+    "grant": _TOP_LEVEL_GUARD.format("Grant"),
+    "cte_delete": _DEEP_SCAN_GUARD.format("Delete"),
+    "cte_insert": _DEEP_SCAN_GUARD.format("Insert"),
+    "cte_merge": _DEEP_SCAN_GUARD.format("Merge"),
+    "select_into": _DEEP_SCAN_GUARD.format("Into"),
+}
+
+_READ_STATEMENTS = {
+    "select": "SELECT a FROM t",
+    "cte_select": "WITH c AS (SELECT 1 AS a) SELECT * FROM c",
+    "union_all": "SELECT 1 UNION ALL SELECT 2",
+}
+
+
+class TestSqlglotDriftTripwires:
+    """Fail loudly if a sqlglot upgrade silently changes what the read-only check recognises."""
+
+    def test_allowed_types_never_overlap_data_modifying_nodes(self):
+        """A write type slipping into the allow-list would bypass the statement-type check."""
+        for allowed in DEFAULT_ALLOWED_TYPES:
+            for denied in _DATA_MODIFYING_NODES:
+                assert not issubclass(allowed, denied), f"{allowed.__name__} is a kind of {denied.__name__}"
+                assert not issubclass(denied, allowed), f"{denied.__name__} is a kind of {allowed.__name__}"
+
+    @pytest.mark.parametrize("dialect", _DIALECTS)
+    @pytest.mark.parametrize(
+        ("key", "node_type"), list(_WRITE_NODE_TYPES.items()), ids=list(_WRITE_NODE_TYPES)
+    )
+    def test_write_statement_parses_to_a_denied_node(self, key, node_type, dialect):
+        """sqlglot must keep producing the node class the deny-list names for each write."""
+        sql = _WRITE_STATEMENTS[key]
+        parsed = parse_sql(sql, dialect=dialect)
+        found = [n for stmt in parsed for n in stmt.walk() if isinstance(n, node_type)]
+        assert found, f"{sql!r} no longer parses to {node_type.__name__}; review _DATA_MODIFYING_NODES"
+        assert issubclass(node_type, _DATA_MODIFYING_NODES)
+
+    @pytest.mark.parametrize("allow_read_only_metadata", [False, True])
+    @pytest.mark.parametrize("dialect", _DIALECTS)
+    @pytest.mark.parametrize("key", list(_WRITE_STATEMENTS))
+    def test_write_and_ddl_statements_rejected_in_every_dialect(self, key, dialect, allow_read_only_metadata):
+        with pytest.raises(SQLSafetyError, match=_WRITE_REJECTION[key]):
+            validate_sql(
+                _WRITE_STATEMENTS[key], dialect=dialect, allow_read_only_metadata=allow_read_only_metadata
+            )
+
+    @pytest.mark.parametrize("allow_read_only_metadata", [False, True])
+    @pytest.mark.parametrize(
+        ("sql", "dialect", "node_name"),
+        [
+            ("DESCRIBE ALTER TABLE t ADD COLUMN c INT", "postgres", "Alter"),
+            ("DESCRIBE ALTER TABLE t ADD COLUMN c INT", "mysql", "Alter"),
+            ("EXPLAIN DELETE FROM t", "mysql", "Delete"),
+            ("DESCRIBE ALTER SYSTEM SET x=1", "postgres", "Command"),
+        ],
+        ids=[
+            "describe_alter_postgres",
+            "describe_alter_mysql",
+            "explain_delete_mysql",
+            "describe_alter_system_postgres",
+        ],
+    )
+    def test_wrapped_write_rejected_by_the_guard_that_applies(
+        self, sql, dialect, node_name, allow_read_only_metadata
+    ):
+        """Without the flag the wrapper itself is refused; with it, the wrapped write hits the deep scan."""
+        if allow_read_only_metadata:
+            match = _DEEP_SCAN_GUARD.format(node_name)
+        else:
+            match = _TOP_LEVEL_GUARD.format("Describe")
+        with pytest.raises(SQLSafetyError, match=match):
+            validate_sql(sql, dialect=dialect, allow_read_only_metadata=allow_read_only_metadata)
+
+    @pytest.mark.parametrize("dialect", _DIALECTS)
+    @pytest.mark.parametrize("sql", list(_READ_STATEMENTS.values()), ids=list(_READ_STATEMENTS))
+    def test_read_statements_accepted_in_every_dialect(self, sql, dialect):
+        assert validate_sql(sql, dialect=dialect)
+
+    @pytest.mark.parametrize("name", ["nextval", "pg_terminate_backend", "dblink_exec"])
+    def test_side_effect_function_is_flagged_only_when_allowed_tables_is_set(self, name):
+        """validate_sql accepts these calls; only collect_table_references (used when
+        allowed_tables is set) flags them, as exp.Anonymous functions with no exp.Table."""
+        sql = f"SELECT {name}('x')"
+        assert validate_sql(sql, dialect="postgres")
+        parsed = parse_sql(sql, dialect="postgres")
+        assert any(fn.name.casefold() == name for fn in parsed[0].find_all(exp.Anonymous)), (
+            f"{name}() is no longer parsed as exp.Anonymous; the allowed_functions guard would miss it"
+        )
+        scan = collect_table_references(parsed)
+        assert scan.unverifiable_sources
+        assert name in scan.unverifiable_sources[0]

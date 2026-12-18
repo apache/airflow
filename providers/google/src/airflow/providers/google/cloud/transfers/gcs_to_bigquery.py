@@ -120,6 +120,9 @@ class GCSToBigQueryOperator(BaseOperator):
         If true, the extra values are ignored. If false, records with extra columns
         are treated as bad records, and if there are too many bad records, an
         invalid error is returned in the job result.
+        For CSV and JSON sources with ``autodetect=True`` and no schema provided, the values are
+        checked against the schema inferred from the source data rather than the destination
+        table's schema - see ``autodetect``.
     :param allow_quoted_newlines: Whether to allow quoted newlines (true) or not (false).
     :param allow_jagged_rows: Accept rows that are missing trailing optional columns.
         The missing values are treated as nulls. If false, records with missing trailing
@@ -151,23 +154,23 @@ class GCSToBigQueryOperator(BaseOperator):
         operator params. Nested dicts are replaced entirely, not deep-merged.
     :param external_table: Flag to specify if the destination table should be
         a BigQuery external table. Default Value is False.
-    :param time_partitioning: configure optional time partitioning fields i.e.
-        partition by field, type and  expiration as per API specifications.
-        Note that 'field' is not available in concurrency with
-        dataset.table$partition.
-        Ignored if 'range_partitioning' is set.
+    :param time_partitioning: Optional time partitioning for a time-unit column or
+        ingestion-time partitioned table, e.g. ``type``, ``field`` and ``expirationMs``
+        as per API specifications. Only needed when the job creates the destination table.
+        When writing to a partition decorator such as ``dataset.table$20240101``, leave it
+        unset to use the destination table's partitioning, or make it match that partitioning.
+        Cannot be combined with ``range_partitioning``.
     :param range_partitioning: configure optional range partitioning fields i.e.
         partition by field and integer interval as per API specifications.
     :param cluster_fields: Request that the result of this load be stored sorted
         by one or more columns. BigQuery supports clustering for both partitioned and
         non-partitioned tables. The order of columns given determines the sort order.
         Not applicable for external tables.
-    :param autodetect: [Optional] Indicates if we should automatically infer the
-        options and schema for CSV and JSON sources. (Default: ``True``).
-        Parameter must be set to True if 'schema_fields' and 'schema_object' are undefined.
-        It is suggested to set to True if table are create outside of Airflow.
-        If autodetect is None and no schema is provided (neither via schema_fields
-        nor a schema_object), assume the table already exists.
+    :param autodetect: [Optional] Whether to infer the schema from the source data for CSV and
+        JSON sources when neither ``schema_fields`` nor ``schema_object`` is provided. If ``True``,
+        the schema is inferred from the source data. If ``False``, either ``schema_fields`` or
+        ``schema_object`` must be provided. If ``None``, the existing destination table's schema
+        is used. (Default: ``True``).
     :param encryption_configuration: [Optional] Custom encryption configuration (e.g., Cloud KMS keys).
 
         .. code-block:: python
@@ -240,7 +243,7 @@ class GCSToBigQueryOperator(BaseOperator):
         time_partitioning=None,
         range_partitioning=None,
         cluster_fields=None,
-        autodetect=True,
+        autodetect: bool | None = True,
         encryption_configuration=None,
         location=None,
         impersonation_chain: str | Sequence[str] | None = None,
@@ -314,6 +317,7 @@ class GCSToBigQueryOperator(BaseOperator):
         self.description = description
 
         self.job_id = job_id
+        self._job: BigQueryJob | UnknownJob | None = None
         self.deferrable = deferrable
         self.result_retry = result_retry
         self.result_timeout = result_timeout
@@ -484,6 +488,7 @@ class GCSToBigQueryOperator(BaseOperator):
                                 BigQueryTableLink.persist(**persist_kwargs)
 
             self.job_id = job.job_id
+            self._job = job
             context["ti"].xcom_push(key="job_id", value=self.job_id)
             if self.deferrable:
                 self.defer(
@@ -492,8 +497,9 @@ class GCSToBigQueryOperator(BaseOperator):
                         conn_id=self.gcp_conn_id,
                         job_id=self.job_id,
                         project_id=self.project_id or self.hook.project_id,
-                        location=self.location or self.hook.location,
+                        location=job.location or self.location or self.hook.location,
                         impersonation_chain=self.impersonation_chain,
+                        cancel_on_kill=self.cancel_on_kill,
                     ),
                     method_name="execute_complete",
                 )
@@ -680,9 +686,6 @@ class GCSToBigQueryOperator(BaseOperator):
                 "ignoreUnknownValues": self.ignore_unknown_values,
             },
         }
-        self.time_partitioning = self._cleanse_time_partitioning(
-            self.destination_project_dataset_table, self.time_partitioning
-        )
         if self.time_partitioning:
             self.configuration["load"].update({"timePartitioning": self.time_partitioning})
         if self.range_partitioning:
@@ -774,6 +777,34 @@ class GCSToBigQueryOperator(BaseOperator):
         if self.extra_config:
             self.configuration["load"].update(self.extra_config)
 
+        # Checked against the assembled load config rather than the operator attributes, because
+        # src_fmt_configs and extra_config can still override any of these keys.
+        # Self-describing formats (Avro, Parquet, ORC, Datastore backups) carry their own schema and
+        # ignoreUnknownValues still drops file fields missing from the table, so only CSV and JSON apply.
+        load_config = self.configuration["load"]
+        if (
+            load_config.get("sourceFormat") in ("CSV", "NEWLINE_DELIMITED_JSON")
+            and load_config.get("autodetect")
+            and load_config.get("ignoreUnknownValues")
+            and "schema" not in load_config
+            and "ALLOW_FIELD_ADDITION" not in (load_config.get("schemaUpdateOptions") or [])
+        ):
+            # autodetect=None only works against a table that exists when the load job runs,
+            # and force_delete deletes it first.
+            if self.force_delete:
+                fix = "Pass `schema_fields` or `schema_object` instead."
+            else:
+                fix = (
+                    "If the destination table already exists, set `autodetect=None` to use its "
+                    "schema; otherwise pass `schema_fields` or `schema_object`."
+                )
+            self.log.warning(
+                "`ignore_unknown_values` is checked against the schema autodetected from the source "
+                "data, not against the destination table's schema, so fields missing from the "
+                "destination table are not dropped. %s",
+                fix,
+            )
+
         return self.configuration
 
     def _validate_src_fmt_configs(
@@ -828,21 +859,10 @@ class GCSToBigQueryOperator(BaseOperator):
 
         return valid_src_fmt_configs
 
-    def _cleanse_time_partitioning(
-        self, destination_dataset_table: str | None, time_partitioning_in: dict | None
-    ) -> dict:  # if it is a partitioned table ($ is in the table name) add partition load option
-        if time_partitioning_in is None:
-            time_partitioning_in = {}
-
-        time_partitioning_out = {}
-        if destination_dataset_table and "$" in destination_dataset_table:
-            time_partitioning_out["type"] = "DAY"
-        time_partitioning_out.update(time_partitioning_in)
-        return time_partitioning_out
-
     def on_kill(self) -> None:
-        if self.job_id and self.cancel_on_kill:
-            self.hook.cancel_job(job_id=self.job_id, location=self.location)  # type: ignore[union-attr]
+        if self.hook and self.job_id and self.cancel_on_kill:
+            location = (self._job.location if self._job else None) or self.location
+            self.hook.cancel_job(job_id=self.job_id, project_id=self.project_id, location=location)
         else:
             self.log.info("Skipping to cancel job: %s.%s", self.location, self.job_id)
 

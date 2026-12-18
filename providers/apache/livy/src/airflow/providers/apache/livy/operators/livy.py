@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import time
-import warnings
 from collections.abc import Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, cast
@@ -28,44 +27,7 @@ from airflow.providers.common.compat.openlineage.utils.spark import (
     inject_parent_job_information_into_spark_properties,
     inject_transport_information_into_spark_properties,
 )
-from airflow.providers.common.compat.sdk import AirflowException, BaseOperator, conf
-
-_DURABLE_UNSET = object()
-
-
-def _warn_and_disable_durable_pre_3_3(durable: Any) -> bool:
-    """Shared by the <3.3 compat stub: durable has no effect below 3.3, warn if it was set."""
-    if durable is not _DURABLE_UNSET:
-        warnings.warn(
-            "`durable` has no effect on Airflow versions below 3.3.",
-            UserWarning,
-            stacklevel=3,
-        )
-    return False
-
-
-# ResumableJobMixin ships in airflow.sdk, which only exists on Airflow 3, while this provider
-# still targets apache-airflow>=2.11. Guard the import and fall back to a stub on Airflow 2;
-# drop the fallback once the provider's minimum Airflow version is >=3.0.
-try:
-    from airflow.sdk import ResumableJobMixin
-except ImportError:
-
-    class ResumableJobMixin:  # type: ignore[no-redef]
-        """Airflow <3.3 stub, task_state_store unavailable, always submits fresh."""
-
-        external_id_key: str = "livy_batch_id"
-
-        def __init__(self, *, durable: Any = _DURABLE_UNSET, **kwargs: Any) -> None:
-            # Swallow ``durable`` so it doesn't reach BaseOperator; crash recovery is a no-op here.
-            super().__init__(**kwargs)
-            self.durable = _warn_and_disable_durable_pre_3_3(durable)
-
-        def execute_resumable(self, context):
-            external_id = self.submit_job(context)
-            self.poll_until_complete(external_id, context)
-            return self.get_job_result(external_id, context)
-
+from airflow.providers.common.compat.sdk import AirflowException, BaseOperator, ResumableJobMixin, conf
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
@@ -185,6 +147,7 @@ class LivyOperator(ResumableJobMixin, BaseOperator):
         self._extra_headers = extra_headers or {}
 
         self._batch_id: int | str | None = None
+        self._app_id_pushed_for: int | str | None = None
         self.retry_args = retry_args
         self.deferrable = deferrable
         self.openlineage_inject_parent_job_info = openlineage_inject_parent_job_info
@@ -220,7 +183,10 @@ class LivyOperator(ResumableJobMixin, BaseOperator):
         if not self.deferrable and self._polling_interval > 0:
             # Synchronous wait: route through the resumable mixin so a worker crash mid-poll
             # reconnects to the running batch on retry instead of resubmitting a duplicate.
-            return self.execute_resumable(context)
+            # On reconnect the mixin returns what poll_until_complete returns and skips
+            # get_job_result, so return the batch id, which every path sets.
+            self.execute_resumable(context)
+            return self._batch_id
 
         _batch_id: int | str = self.hook.post_batch(**self.spark_params)
         self._batch_id = _batch_id
@@ -244,6 +210,7 @@ class LivyOperator(ResumableJobMixin, BaseOperator):
                     extra_options=self._extra_options,
                     extra_headers=self._extra_headers,
                     execution_timeout=self.execution_timeout,
+                    endpoint_prefix=self._livy_endpoint_prefix,
                 ),
                 method_name="execute_complete",
             )
@@ -275,11 +242,20 @@ class LivyOperator(ResumableJobMixin, BaseOperator):
         # Set _batch_id so on_kill() can delete the batch after a reconnect (submit_job was skipped).
         self._batch_id = cast("int | str", external_id)
         self.poll_for_termination(self._batch_id)
+        # On reconnect the mixin calls only poll_until_complete, never get_job_result,
+        # so the app_id XCom is pushed here.
+        self._push_app_id(context, self._batch_id)
 
     def get_job_result(self, external_id: JsonValue, context: Context) -> Any:
-        batch_id = cast("int | str", external_id)
+        self._batch_id = cast("int | str", external_id)
+        # Already pushed by poll_until_complete, unless the batch had succeeded before this try.
+        if self._app_id_pushed_for != self._batch_id:
+            self._push_app_id(context, self._batch_id)
+        return self._batch_id
+
+    def _push_app_id(self, context: Context, batch_id: int | str) -> None:
         context["ti"].xcom_push(key="app_id", value=self.hook.get_batch(batch_id)["appId"])
-        return batch_id
+        self._app_id_pushed_for = batch_id
 
     def poll_for_termination(self, batch_id: int | str) -> None:
         """

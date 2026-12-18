@@ -16,16 +16,16 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import "@testing-library/jest-dom";
+import "@testing-library/jest-dom/vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { setupServer, type SetupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { handlers } from "src/mocks/handlers";
+import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
+import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-let server: SetupServer;
+beforeAll(() => preloadAppRoutes(["/dag_bundles"]));
 
 /** Requests the page has made to the bundles endpoint since the last reset. */
 let requestCount = 0;
@@ -78,9 +78,9 @@ const serveAutoRefreshInterval = (seconds: number) => {
  * React Query schedules refetches on `setInterval`, so the tick has to be faked to be observable
  * without waiting in real time. The awaits let the resulting fetch and re-render settle.
  */
-const advance = async (ms: number) => {
+const advance = async (milliseconds: number) => {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
+    await vi.advanceTimersByTimeAsync(milliseconds);
   });
 };
 
@@ -102,11 +102,6 @@ const renderSettled = async (): Promise<number> => {
   return requestCount;
 };
 
-beforeAll(() => {
-  server = setupServer(...handlers);
-  server.listen({ onUnhandledRequest: "bypass" });
-});
-
 beforeEach(() => {
   requestCount = 0;
   vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -114,11 +109,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  server.resetHandlers();
   localStorage.clear();
 });
-
-afterAll(() => server.close());
 
 describe("Dag Bundles auto-refresh", () => {
   it("floors a short configured interval at ten seconds", async () => {

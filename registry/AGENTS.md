@@ -400,14 +400,18 @@ The registry is built in the `apache/airflow` repo and served at `airflow.apache
 
 ### How it works
 
-1. **Build**: `registry-build.yml` extracts metadata, builds the 11ty site, and syncs to S3.
-   Supports two modes:
+1. **Build**: `registry-build.yml` extracts metadata and builds the 11ty site. It holds
+   no AWS credentials: it uploads the site as an artifact with a publish manifest, and
+   `publish-artifacts-to-s3.yml`, which runs from `main` when the build succeeds, syncs
+   it to S3. Supports two modes:
    - **Full build** (no `provider` input): extracts all ~99 providers (~12 min)
    - **Incremental build** (`provider=amazon`): extracts one provider (~30s), merges
-     with existing data from S3 via `merge_registry_data.py`, then builds the full site.
-     The S3 sync step excludes the entire `api/providers/` subtree for non-target
-     providers to avoid overwriting real data with Eleventy's incomplete/empty
-     stubs (Eleventy 3.x `permalink: false` does not work with pagination).
+     with the published data (read from the public site) via `merge_registry_data.py`,
+     then builds the full site. The publish refuses to upload if the bucket's data
+     changed after the build read it. The S3 sync step excludes the entire
+     `api/providers/` subtree for non-target providers to avoid overwriting real data
+     with Eleventy's incomplete/empty stubs (Eleventy 3.x `permalink: false` does not
+     work with pagination).
 2. **S3 buckets**: `{live|staging}-docs-airflow-apache-org/registry/` (same bucket as docs, different prefix)
 3. **Serving**: Apache HTTPD at `airflow.apache.org` rewrites `/registry/*` to CloudFront, which serves from S3
 4. **Auto-trigger**: When `publish-docs-to-s3.yml` publishes provider docs, its
@@ -461,6 +465,39 @@ They run inside Breeze where all providers are installed. `extract_metadata.py` 
 `extract_versions.py` only need filesystem access and run on the host. This split means
 the CI workflow can run the fast scripts (metadata, ~30s per provider) without spinning
 up Breeze, while parameter/connection extraction is a separate step.
+
+### How a module gets a "Guide" link
+
+A module card links to the how-to guide section that documents it, alongside the
+generated API reference. `provider.yaml`'s `how-to-guide` fields are CI-enforced
+by `check_doc_files`, but they name a whole page, never a section, and cover only
+operators, sensors and transfers — not the toolset, hook and decorator pages this
+needs. So `registry_tools/docs_guides.py` reads the provider's own `docs/*.rst`
+and matches a class to a section when the section's title names it as an inline
+literal, either at the start — ``` ``MCPHook`` ``` or after a colon at the very
+end — ``` Airflow hooks as tools: ``HookToolset`` ``` or ``` Agents with tools:
+``AgentOperator`` and ``@task.agent`` ```. A literal elsewhere in a prose title
+does not count. The anchor is derived from the whole title the way docutils
+derives its HTML id. When a name is titled in more than one place, a page's own
+title wins over a subsection on any other page, so the link lands on the page
+dedicated to the class rather than on a passing section about it.
+
+That convention is what the guides already do, and it is deliberately the only
+signal this resolves a section from: a hand-maintained class-to-guide table
+would keep pointing at sections that have since been renamed or split, and a
+link that lands on the wrong section is worse than no link. A class documented
+only in prose gets no Guide link.
+
+Growing the set of modules that get a Guide link means titling that provider's
+sections in one of those two shapes, not touching this extractor. `common/ai`
+titles its dedicated operator, hook and toolset pages this way; a couple of other
+providers use the same shapes for a config option name or a single decorator
+rather than a class. Having the right title doesn't guarantee a link — that still
+depends on a same-named module existing in the catalog.
+
+Both extraction paths resolve it — `extract_parameters.py` from the working tree
+for the latest release, `extract_versions.py` from the git tag for superseded ones
+— because a superseded version's page is rendered only from its own metadata file.
 
 ### Relationship to `run_provider_yaml_files_check.py`
 

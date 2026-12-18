@@ -25,6 +25,53 @@
 Changelog
 ---------
 
+.. note::
+   ``TdLoadOperator`` now escapes single quotes in the values it writes to the ``tdload`` job variable
+   file (for example ``select_stmt``, ``insert_stmt``, table and file names, or connection passwords).
+   If you doubled single quotes in these values yourself, remove the extra ones.
+
+.. note::
+   When ``TptHook`` runs ``tdload`` or ``tbuild`` over SSH, each command argument is now quoted
+   for the remote shell, so options containing spaces or quotes reach the program unchanged. On
+   Windows hosts an argument containing ``%`` or ``!`` (for example in ``tdload_options`` or a job
+   name) is now refused before anything is sent, because ``cmd.exe`` expands
+   ``%NAME%`` even inside double quotes, and ``!NAME!`` when delayed expansion is enabled. Remove
+   ``%`` and ``!`` from such values, or run the job on a Unix host. Values in ``tdload_options`` and
+   the job name are also no longer expanded by the remote shell (for example ``$HOME`` or ``~``);
+   pass the expanded value instead.
+
+3.7.2
+.....
+
+Misc
+~~~~
+
+* ``Remove unused Teradata operation classifier (#75785)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+   * ``Remove duplicate Teradata suspend-success test (#75881)``
+
+3.7.1
+.....
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+* ``Exclude SQLAlchemy 2.1.0 (#73865)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Remove provider tests that restate 'template_fields' and other class constants (#74359)``
+   * ``[main] Upgrade important CI environment (#73629)``
+
 3.7.0
 .....
 

@@ -27,14 +27,22 @@ import {
 } from "../../src/coordinator/serde.js";
 import {
   Dag,
+  Label,
   type DagSpec,
   type TaskGroupRef,
   type TaskRef,
   type TaskSpec,
 } from "../../src/sdk/dag.js";
+import { untyped } from "../helpers/casts.js";
 
 type Json = Record<string, unknown>;
 type WiredArgs = Record<string, TaskRef>;
+
+interface StagingRefs {
+  readonly extracted: TaskRef;
+  readonly staging: TaskGroupRef;
+  readonly reported: TaskRef;
+}
 
 /** Declare a task and place it, optionally behind some upstreams. */
 function place(
@@ -43,12 +51,12 @@ function place(
   upstream: readonly TaskRef[] = [],
   spec?: TaskSpec,
 ) {
-  const factory = scope.task(taskId, async (_args: WiredArgs) => undefined, spec);
+  const factory = async (_args: WiredArgs) => undefined;
   const inputs: Record<string, TaskRef> = {};
   upstream.forEach((ref, index) => {
     inputs[`in_${index}`] = ref;
   });
-  return factory(inputs);
+  return scope.task(taskId, factory, inputs, spec);
 }
 
 /** A one-task Dag, serialized. */
@@ -149,6 +157,7 @@ describe("serializeDag", () => {
       language: "typescript",
       template_fields: [],
       is_stub: true,
+      _needs_expansion: false,
     });
   });
 
@@ -175,6 +184,14 @@ describe("serializeDag", () => {
       expect(tasks.get("heavy")?.["queue"]).toBe("typescript_large");
     });
 
+    it("inherits the Dag's queue when a task passes an undefined queue", () => {
+      const dag = new Dag("d", { queue: "typescript" });
+      place(dag, "one", [], { queue: undefined });
+
+      const tasks = taskMap(serializeDag(dag, "", ".") as Json);
+      expect(tasks.get("one")?.["queue"]).toBe("typescript");
+    });
+
     it("writes no queue when neither the Dag nor the task names one", () => {
       expect(taskVar(serializeWith({}))).not.toHaveProperty("queue");
     });
@@ -196,8 +213,8 @@ describe("serializeDag", () => {
     it("binds an upstream reference as the xcom the API server resolves", () => {
       const dag = new Dag("d");
       const extracted = place(dag, "extract");
-      const transform = dag.task("transform", async (_: { extracted: unknown }) => undefined);
-      transform({ extracted });
+      const transform = async (_: { extracted: unknown }) => undefined;
+      dag.task("transform", transform, { extracted });
 
       expect(taskMap(serializeDag(dag, "", ".") as Json).get("transform")).toMatchObject({
         is_stub: true,
@@ -207,17 +224,14 @@ describe("serializeDag", () => {
 
     it("binds a literal as plain JSON, as Python writes it", () => {
       const dag = new Dag("d");
-      const transform = dag.task(
-        "transform",
-        async (_: {
-          regionCode: string;
-          limits: number[];
-          options: { retry: { count: number } };
-          rows: { n: number }[];
-          cursor: string | null;
-        }) => undefined,
-      );
-      transform({
+      const transform = async (_: {
+        regionCode: string;
+        limits: number[];
+        options: { retry: { count: number } };
+        rows: { n: number }[];
+        cursor: string | null;
+      }) => undefined;
+      dag.task("transform", transform, {
         regionCode: "us",
         limits: [1, 2],
         options: { retry: { count: 2 } },
@@ -245,11 +259,12 @@ describe("serializeDag", () => {
       ["Infinity", Number.POSITIVE_INFINITY],
     ])("rejects a literal holding %s, which JSON cannot carry", (description, value) => {
       const dag = new Dag("d");
-      const transform = dag.task("transform", async (_: { options: unknown }) => undefined);
-      transform({ options: { items: [value] } } as never);
+      const transform = async (_: { options: unknown }) => undefined;
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      dag.task("transform", transform, { options: { items: [value] } });
 
       expect(() => serializeDag(dag, "", ".")).toThrowError(
-        `Input "options" of task "transform" of Dag "d" holds ${description}, which JSON cannot carry`,
+        `Input "options" of task "transform" of Dag "d" holds ${description} at items[0], which JSON cannot carry`,
       );
     });
 
@@ -257,11 +272,8 @@ describe("serializeDag", () => {
       const dag = new Dag("d");
       const north = place(dag, "north");
       const south = place(dag, "south");
-      const summarize = dag.task(
-        "summarize",
-        async (_: { south: unknown; north: unknown; label: string }) => undefined,
-      );
-      summarize({ south, north, label: "both" });
+      const summarize = async (_: { south: unknown; north: unknown; label: string }) => undefined;
+      dag.task("summarize", summarize, { south, north, label: "both" });
 
       const bindings = taskMap(serializeDag(dag, "", ".") as Json).get("summarize")![
         "_arg_bindings"
@@ -316,10 +328,20 @@ describe("serializeDag", () => {
       expect((timetable["__var"] as Json)["expression"]).toBe(expression);
     });
 
+    it.each(["@midnight", "@annually", "@Daily", "@MIDNIGHT"])(
+      "keeps the croniter alias %s unexpanded, as Python stores it",
+      (schedule) => {
+        const timetable = serializeWith({ schedule })["timetable"] as Json;
+        expect(timetable["__type"]).toBe("airflow.timetables.trigger.CronTriggerTimetable");
+        expect((timetable["__var"] as Json)["expression"]).toBe(schedule);
+      },
+    );
+
     it.each([
       ["prose", "every tuesday"],
       ["too few fields", "0 0 * *"],
       ["too many fields", "0 0 * * * * *"],
+      ["an empty list item", "0 0 * * 1,"],
       ["an unknown preset", "@fortnightly"],
     ])("rejects %s rather than writing a schedule nothing can parse", (_label, schedule) => {
       expect(() => serializeWith({ schedule })).toThrowError(
@@ -330,7 +352,12 @@ describe("serializeDag", () => {
     it.each([
       ["a six-field expression", "0 0 0 * * *"],
       ["named weekdays", "0 0 * * MON-FRI"],
+      ["a list of named weekdays", "0 9 * * MON,WED,FRI"],
+      ["a list of named months", "0 0 1 JAN,JUL *"],
+      ["the nth named weekday", "0 0 * * MON#2"],
       ["a step", "*/15 * * * *"],
+      ["croniter's random value", "R 0 * * *"],
+      ["a random value in a range", "R(0-29) 0 * * *"],
     ])("accepts %s", (_label, schedule) => {
       expect(() => serializeWith({ schedule })).not.toThrow();
     });
@@ -406,7 +433,13 @@ describe("serializeDag", () => {
       const task = taskVar(
         serializeWith(
           {},
-          { retries: 2, queue: "typescript", retryDelay: 600, executionTimeout: 5 },
+          {
+            retries: 2,
+            queue: "typescript",
+            retryDelay: 600,
+            executionTimeout: 5,
+            taskDisplayName: "Load rows",
+          },
         ),
       );
       expect(task).toMatchObject({
@@ -414,6 +447,7 @@ describe("serializeDag", () => {
         queue: "typescript",
         retry_delay: 600,
         execution_timeout: 5,
+        _task_display_name: "Load rows",
       });
     });
 
@@ -451,8 +485,8 @@ describe("serializeDag", () => {
     it("ignores a literal argument that looks like a reference", () => {
       const dag = new Dag("d");
       place(dag, "up");
-      const factory = dag.task("down", async (_args: WiredArgs) => undefined);
-      factory({ config: { dagId: "d", taskId: "up" } as unknown as TaskRef });
+      const factory = async (_args: WiredArgs) => undefined;
+      dag.task("down", factory, { config: untyped<TaskRef>({ dagId: "d", taskId: "up" }) });
 
       expect(taskVar(serializeDag(dag, "", ".") as Json, 0)).not.toHaveProperty(
         "downstream_task_ids",
@@ -483,6 +517,228 @@ describe("serializeDag", () => {
         "cleanup",
         "transform",
       ]);
+    });
+
+    it("writes edge labels keyed by the group join nodes at a group end", () => {
+      const dag = new Dag("d");
+      const extracted = place(dag, "extract");
+      const transformed = place(dag, "transform", [extracted]);
+      const staging = dag.taskGroup("staging");
+      place(staging, "stage");
+      const loaded = place(dag, "load");
+      extracted.before(Label.of("rows").on(transformed));
+      transformed.before(Label.of("staged").on(staging));
+      staging.before(Label.of("ready").on(loaded));
+
+      expect((serializeDag(dag, "", ".") as Json)["edge_info"]).toEqual({
+        extract: { transform: { label: "rows" } },
+        transform: {
+          "staging.upstream_join_id": { label: "staged" },
+          "staging.stage": { label: "staged" },
+        },
+        "staging.downstream_join_id": { load: { label: "ready" } },
+      });
+    });
+
+    it.each([
+      [
+        "a task's before() labels the edges to the group's roots",
+        (refs: StagingRefs) => refs.extracted.before(Label.of("L").on(refs.staging)),
+        {
+          extract: {
+            "staging.upstream_join_id": { label: "L" },
+            "staging.stage": { label: "L" },
+            "staging.audit": { label: "L" },
+          },
+        },
+      ],
+      [
+        "a task's after() labels the edges from the group's leaves",
+        (refs: StagingRefs) => refs.reported.after(Label.of("L").on(refs.staging)),
+        {
+          "staging.downstream_join_id": { report: { label: "L" } },
+          "staging.check": { report: { label: "L" } },
+          "staging.audit": { report: { label: "L" } },
+        },
+      ],
+      [
+        "a group's after() labels only the edge to its join node",
+        (refs: StagingRefs) => refs.staging.after(Label.of("L").on(refs.extracted)),
+        { extract: { "staging.upstream_join_id": { label: "L" } } },
+      ],
+      [
+        "a group's before() labels only the edge from its join node",
+        (refs: StagingRefs) => refs.staging.before(Label.of("L").on(refs.reported)),
+        { "staging.downstream_join_id": { report: { label: "L" } } },
+      ],
+    ])("%s", (_name, draw, expected) => {
+      const dag = new Dag("d");
+      const extracted = place(dag, "extract");
+      const staging = dag.taskGroup("staging");
+      const staged = place(staging, "stage");
+      place(staging, "check", [staged]);
+      place(staging, "audit");
+      const reported = place(dag, "report");
+      draw({ extracted, staging, reported });
+
+      expect((serializeDag(dag, "", ".") as Json)["edge_info"]).toEqual(expected);
+    });
+
+    it("keeps the root labels of before() when the group's after() relabels the edge", () => {
+      const dag = new Dag("d");
+      const extracted = place(dag, "extract");
+      const staging = dag.taskGroup("staging");
+      place(staging, "stage");
+      extracted.before(Label.of("first").on(staging));
+      staging.after(Label.of("second").on(extracted));
+
+      expect((serializeDag(dag, "", ".") as Json)["edge_info"]).toEqual({
+        extract: {
+          "staging.stage": { label: "first" },
+          "staging.upstream_join_id": { label: "second" },
+        },
+      });
+    });
+
+    it("labels no task edge of a group edge from a task in a group, or past an empty group", () => {
+      const dag = new Dag("d");
+      const transform = dag.taskGroup("transform");
+      const cleaned = place(transform, "clean");
+      const nulls = place(transform.taskGroup("checks"), "nulls");
+      const publish = dag.taskGroup("publish");
+      place(publish, "push");
+      const extracted = place(dag, "extract");
+      const empty = dag.taskGroup("empty");
+      const loaded = place(dag, "load");
+      const reported = place(dag, "report");
+      cleaned.before(Label.of("rows").on(publish));
+      nulls.before(Label.of("checked").on(publish));
+      nulls.after(Label.of("pushed").on(publish));
+      extracted.before(Label.of("to empty").on(empty));
+      empty.before(loaded);
+      reported.after(Label.of("from empty").on(empty));
+
+      expect((serializeDag(dag, "", ".") as Json)["edge_info"]).toEqual({
+        "transform.clean": { "publish.upstream_join_id": { label: "rows" } },
+        "transform.checks.nulls": { "publish.upstream_join_id": { label: "checked" } },
+        "publish.downstream_join_id": { "transform.checks.nulls": { label: "pushed" } },
+        extract: { "empty.upstream_join_id": { label: "to empty" } },
+        "empty.downstream_join_id": { report: { label: "from empty" } },
+      });
+    });
+
+    it("keeps labelling a root that a later edge inside the group puts behind another task", () => {
+      const dag = new Dag("d");
+      const extracted = place(dag, "extract");
+      const g = dag.taskGroup("g");
+      const first = g.taskGroup("first");
+      place(first, "x");
+      const second = g.taskGroup("second");
+      place(second, "y");
+      extracted.before(Label.of("rows").on(g));
+      first.before(second);
+
+      expect((serializeDag(dag, "", ".") as Json)["edge_info"]).toEqual({
+        extract: {
+          "g.upstream_join_id": { label: "rows" },
+          "g.first.x": { label: "rows" },
+          "g.second.y": { label: "rows" },
+        },
+      });
+    });
+
+    it("keeps labelling a leaf that a later edge inside the group puts before another task", () => {
+      const dag = new Dag("d");
+      const g = dag.taskGroup("g");
+      const first = g.taskGroup("first");
+      place(first, "x");
+      const second = g.taskGroup("second");
+      place(second, "y");
+      const reported = place(dag, "report");
+      reported.after(Label.of("rows").on(g));
+      first.before(second);
+
+      expect((serializeDag(dag, "", ".") as Json)["edge_info"]).toEqual({
+        "g.downstream_join_id": { report: { label: "rows" } },
+        "g.first.x": { report: { label: "rows" } },
+        "g.second.y": { report: { label: "rows" } },
+      });
+    });
+
+    it("labels no task that an earlier edge inside the group put behind another task", () => {
+      const dag = new Dag("d");
+      const extracted = place(dag, "extract");
+      const outer = dag.taskGroup("outer");
+      const t = place(outer, "t");
+      const inner = outer.taskGroup("inner");
+      place(inner, "i");
+      inner.before(t);
+      extracted.before(Label.of("rows").on(outer));
+
+      expect((serializeDag(dag, "", ".") as Json)["edge_info"]).toEqual({
+        extract: {
+          "outer.upstream_join_id": { label: "rows" },
+          "outer.inner.i": { label: "rows" },
+        },
+      });
+    });
+
+    it("gives a task edge the label set last, by the edge itself or by its group edge", () => {
+      const dag = new Dag("d");
+      const extracted = place(dag, "extract");
+      const transform = dag.taskGroup("transform");
+      const cleaned = place(transform, "clean");
+      const validated = place(transform, "validate");
+      extracted.before(Label.of("rows").on(cleaned), validated);
+      extracted.before(Label.of("to transform").on(transform));
+      // Drawing this edge again without a label does not set a new label.
+      extracted.before(cleaned);
+
+      expect((serializeDag(dag, "", ".") as Json)["edge_info"]).toEqual({
+        extract: {
+          "transform.clean": { label: "to transform" },
+          "transform.validate": { label: "to transform" },
+          "transform.upstream_join_id": { label: "to transform" },
+        },
+      });
+
+      extracted.before(Label.of("rows").on(cleaned));
+
+      expect((serializeDag(dag, "", ".") as Json)["edge_info"]).toEqual({
+        extract: {
+          "transform.clean": { label: "rows" },
+          "transform.validate": { label: "to transform" },
+          "transform.upstream_join_id": { label: "to transform" },
+        },
+      });
+    });
+
+    it("lets a later group edge relabel a task edge that an earlier one labelled", () => {
+      const dag = new Dag("d");
+      const extracted = place(dag, "extract");
+      const outer = dag.taskGroup("outer");
+      const inner = outer.taskGroup("inner");
+      place(inner, "i");
+      extracted.before(Label.of("a").on(outer));
+      extracted.before(Label.of("b").on(inner));
+
+      expect((serializeDag(dag, "", ".") as Json)["edge_info"]).toEqual({
+        extract: {
+          "outer.inner.i": { label: "b" },
+          "outer.upstream_join_id": { label: "a" },
+          "outer.inner.upstream_join_id": { label: "b" },
+        },
+      });
+
+      extracted.before(Label.of("c").on(outer));
+
+      expect((serializeDag(dag, "", ".") as Json)["edge_info"]).toEqual({
+        extract: {
+          "outer.inner.i": { label: "c" },
+          "outer.upstream_join_id": { label: "c" },
+          "outer.inner.upstream_join_id": { label: "b" },
+        },
+      });
     });
 
     it("counts one edge when the wiring already drew it", () => {
@@ -541,6 +797,39 @@ describe("serializeDag", () => {
         prefix_group_id: false,
         children: { nulls: ["operator", "nulls"] },
       });
+    });
+
+    it("writes the options of a group as Python's TaskGroup does", () => {
+      const dag = new Dag("d");
+      const transform = dag.taskGroup("transform", {
+        groupDisplayName: "Transform",
+        tooltip: "cleans the rows",
+        docMd: "# transform",
+        uiColor: "#f0f0f0",
+        uiFgColor: "#101010",
+      });
+      place(transform, "clean");
+      place(transform.taskGroup("checks"), "nulls");
+
+      const [, group] = (rootGroup(dag)["children"] as Json)["transform"] as [string, Json];
+      expect(group).toMatchObject({
+        _group_id: "transform",
+        group_display_name: "Transform",
+        prefix_group_id: true,
+        tooltip: "cleans the rows",
+        ui_color: "#f0f0f0",
+        ui_fgcolor: "#101010",
+        doc_md: "# transform",
+      });
+      // A group without options keeps Python's defaults, and no doc_md key at all.
+      const [, checks] = (group["children"] as Json)["transform.checks"] as [string, Json];
+      expect(checks).toMatchObject({
+        group_display_name: "",
+        tooltip: "",
+        ui_color: "CornflowerBlue",
+        ui_fgcolor: "#000",
+      });
+      expect(checks).not.toHaveProperty("doc_md");
     });
 
     it("keeps a grouped task out of the root group's children", () => {
@@ -726,6 +1015,48 @@ describe("serializeDag", () => {
       expect(tasks.get("before")?.["downstream_task_ids"]).toEqual(["after"]);
     });
 
+    it("steps over an empty nested group to the tasks of the group holding it", () => {
+      // Python's find_leaves falls back to the parent group, so an edge out of
+      // an empty nested group leaves from whatever the parent finishes with.
+      const dag = new Dag("d");
+      const outer = dag.taskGroup("outer");
+      place(outer, "t");
+      const inner = outer.taskGroup("inner");
+      const load = place(dag, "load");
+      inner.before(load);
+
+      const tasks = taskMap(serializeDag(dag, "", ".") as Json);
+      expect(tasks.get("outer.t")?.["downstream_task_ids"]).toEqual(["load"]);
+    });
+
+    it("steps over a chain of empty nested groups to the group holding them", () => {
+      // The fallback is a walk, not one step: mid holds only inner, so neither
+      // has leaves and the edge leaves from outer's.
+      const dag = new Dag("d");
+      const outer = dag.taskGroup("outer");
+      place(outer, "t");
+      const inner = outer.taskGroup("mid").taskGroup("inner");
+      const load = place(dag, "load");
+      inner.before(load);
+
+      const tasks = taskMap(serializeDag(dag, "", ".") as Json);
+      expect(tasks.get("outer.t")?.["downstream_task_ids"]).toEqual(["load"]);
+    });
+
+    it("draws nothing into an empty nested group, which has no roots to reach", () => {
+      // Only the upstream side falls back to the parent. Python resolves a
+      // group standing downstream through get_roots() alone, with no such
+      // walk, so an edge in reaches nothing rather than the parent's tasks.
+      const dag = new Dag("d");
+      const outer = dag.taskGroup("outer");
+      place(outer, "t");
+      const inner = outer.taskGroup("inner");
+      place(dag, "extract").before(inner);
+
+      const tasks = taskMap(serializeDag(dag, "", ".") as Json);
+      expect(tasks.get("extract")).not.toHaveProperty("downstream_task_ids");
+    });
+
     it("draws nothing when an empty group has no other side to reach", () => {
       const dag = new Dag("d");
       const before = place(dag, "before");
@@ -754,7 +1085,8 @@ describe("serializeDag", () => {
     });
 
     it("names the task a bad task field belongs to", () => {
-      expect(() => serializeWith({}, { retries: "two" } as unknown as TaskSpec)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => serializeWith({}, { retries: "two" })).toThrowError(
         /retries for task "t" of Dag "d" must be a finite number/,
       );
     });

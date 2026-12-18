@@ -17,7 +17,7 @@
 # under the License.
 
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = [
 #     "httpx>=0.27",
 # ]
@@ -49,7 +49,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -181,7 +181,7 @@ def warn(msg: str) -> None:
 
 
 def parse_updated_at(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return datetime.fromisoformat(value)
 
 
 def classify(
@@ -428,7 +428,7 @@ def main() -> int:
 
     short_sha = sha[:7]
     commit_url = f"https://github.com/{owner}/{repo}/commit/{sha}"
-    stale_cut = datetime.now(tz=timezone.utc) - timedelta(days=STALE_DAYS)
+    stale_cut = datetime.now(tz=UTC) - timedelta(days=STALE_DAYS)
 
     with GitHubGraphQL(token) as client:
         source_pr = resolve_source_pr(client, owner, repo, sha, short_sha)

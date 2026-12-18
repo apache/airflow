@@ -23,7 +23,7 @@
 
 Package ``apache-airflow-providers-influxdb``
 
-Release: ``2.12.0``
+Release: ``2.13.0``
 
 
 `InfluxDB <https://www.influxdata.com/>`__
@@ -36,7 +36,7 @@ This is a provider package for ``influxdb`` provider. All classes for this provi
 are in ``airflow.providers.influxdb`` python package.
 
 You can find package information and changelog for the provider
-in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-influxdb/2.12.0/>`_.
+in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-influxdb/2.13.0/>`_.
 
 Installation
 ------------
@@ -45,7 +45,7 @@ You can install this package on top of an existing Airflow installation (see ``R
 for the minimum Airflow version supported) via
 ``pip install apache-airflow-providers-influxdb``
 
-The package supports the following python versions: 3.10,3.11,3.12,3.13,3.14
+The package supports the following python versions: 3.11,3.12,3.13,3.14
 
 Requirements
 ------------
@@ -60,8 +60,7 @@ PIP package                                 Version required
 ``pandas``                                  ``>=2.3.3; python_version >= "3.14"``
 ``influxdb-client``                         ``>=1.19.0``
 ``influxdb3-python``                        ``>=0.12.0``
-``requests``                                ``>=2.32.0,<3``
 ==========================================  =================================================================
 
 The changelog for the provider package can be found in the
-`changelog <https://airflow.apache.org/docs/apache-airflow-providers-influxdb/2.12.0/changelog.html>`_.
+`changelog <https://airflow.apache.org/docs/apache-airflow-providers-influxdb/2.13.0/changelog.html>`_.

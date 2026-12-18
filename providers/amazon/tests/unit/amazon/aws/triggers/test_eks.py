@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import datetime
+from contextlib import AbstractContextManager
 from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 import pytest
@@ -369,7 +370,35 @@ class TestEksDeleteClusterTriggerDeleteNodegroupsAndFargateProfiles(TestEksTrigg
 class TestEksPodTrigger:
     """Tests for EksPodTrigger."""
 
-    TRIGGER_START_TIME = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    @pytest.mark.asyncio
+    @patch("pathlib.Path.read_text", autospec=True, return_value="apiVersion: v1\nkind: Config\n")
+    @patch(
+        "airflow.providers.amazon.aws.hooks.eks.EksHook.generate_config_file_with_credentials", autospec=True
+    )
+    @patch("airflow.providers.cncf.kubernetes.triggers.pod.KubernetesPodTrigger.run", autospec=True)
+    async def test_keeps_shared_auth_context_while_polling(self, parent_run, generate_config, read_text):
+        config_context = MagicMock(spec=AbstractContextManager)
+        config_context.__enter__.return_value = ("/tmp/kubeconfig", "/tmp/credentials")
+        generate_config.return_value = config_context
+
+        async def events():
+            config_context.__exit__.assert_not_called()
+            yield TriggerEvent({"status": "success"})
+
+        parent_run.return_value = events()
+        trigger = self._create_trigger()
+        events_received = [event async for event in trigger.run()]
+
+        assert events_received == [TriggerEvent({"status": "success"})]
+        assert trigger.config_dict == {"apiVersion": "v1", "kind": "Config"}
+        generate_config.assert_called_once()
+        assert generate_config.call_args.kwargs == {
+            "eks_cluster_name": CLUSTER_NAME,
+            "pod_namespace": "default",
+        }
+        config_context.__exit__.assert_called_once()
+
+    TRIGGER_START_TIME = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
 
     def _create_trigger(self, **overrides):
         """Create an EksPodTrigger with sensible defaults."""
@@ -399,12 +428,19 @@ class TestEksPodTrigger:
         assert kwargs["pod_name"] == "test-pod"
         assert kwargs["pod_namespace"] == "default"
 
-    def test_serialize_roundtrip(self):
+    @pytest.mark.parametrize("log_events_on_startup", [True, False])
+    def test_serialize_roundtrip(self, log_events_on_startup):
         """A trigger created from serialized kwargs should serialize identically."""
-        trigger = self._create_trigger()
+        trigger = self._create_trigger(log_events_on_startup=log_events_on_startup)
         classpath, kwargs = trigger.serialize()
 
+        if log_events_on_startup:
+            assert "log_events_on_startup" not in kwargs
+        else:
+            assert kwargs["log_events_on_startup"] is False
+
         trigger2 = EksPodTrigger(**kwargs)
+        assert trigger2.log_events_on_startup is log_events_on_startup
         classpath2, kwargs2 = trigger2.serialize()
 
         assert classpath == classpath2

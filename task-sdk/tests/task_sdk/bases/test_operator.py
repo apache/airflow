@@ -20,9 +20,10 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import os
 import uuid
 import warnings
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import NamedTuple
 from unittest import mock
 
@@ -46,7 +47,7 @@ from airflow.sdk.definitions.param import ParamsDict
 from airflow.sdk.definitions.template import literal
 from airflow.triggers.base import StartTriggerArgs
 
-DEFAULT_DATE = datetime(2016, 1, 1, tzinfo=timezone.utc)
+DEFAULT_DATE = datetime(2016, 1, 1, tzinfo=UTC)
 
 
 class ClassWithCustomAttributes:
@@ -1142,21 +1143,6 @@ def test_partial_default_args():
     assert op.queue == "THIS"
 
 
-@pytest.fixture(params=["asyncio.Runner", "fallback"])
-def event_loop_runner(request, monkeypatch):
-    """
-    Run a test against both ways ``event_loop()`` can own its loop.
-
-    ``asyncio.Runner`` exists from Python 3.11; the fallback replicates it for Python 3.10 and is
-    exercised on every Python by hiding ``asyncio.Runner`` for the test.
-    """
-    if request.param == "fallback":
-        monkeypatch.delattr(asyncio, "Runner", raising=False)
-    elif not hasattr(asyncio, "Runner"):
-        pytest.skip("asyncio.Runner needs Python 3.11+")
-    return request.param
-
-
 @pytest.fixture
 def fresh_process_loop_state():
     """
@@ -1180,7 +1166,6 @@ def _deprecation_warnings(caught: list[warnings.WarningMessage]) -> list[str]:
     return [str(w.message) for w in caught if issubclass(w.category, DeprecationWarning)]
 
 
-@pytest.mark.usefixtures("event_loop_runner")
 class TestBaseAsyncOperator:
     class AsyncOperator(BaseAsyncOperator):
         async def aexecute(self, context):
@@ -1219,9 +1204,8 @@ class TestBaseAsyncOperator:
             op.execute({})
 
 
-@pytest.mark.usefixtures("event_loop_runner")
 class TestEventLoop:
-    """``event_loop()`` hands synchronous code a loop it owns, through ``asyncio.Runner`` where Python has it."""
+    """``event_loop()`` hands synchronous code a loop it owns, through ``asyncio.Runner``."""
 
     @pytest.mark.usefixtures("fresh_process_loop_state")
     def test_creates_and_closes_own_loop_without_deprecation_warning(self):
@@ -1308,3 +1292,106 @@ class TestEventLoop:
                 pass
 
         assert not running.is_closed()
+
+
+class TestIterationConcurrency:
+    """
+    ``iteration_concurrency`` is read by ``.iterate()`` only and rejected when passed anywhere else.
+
+    ``default_args`` never set it: every task of the Dag that is not iterated would then reject it.
+    """
+
+    @pytest.fixture
+    def dag_default_args(self):
+        return {"iteration_concurrency": 1}
+
+    def test_direct_instantiation_rejects_it(self):
+        with DAG("test_dag"):
+            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+                MockOperator(task_id="op", iteration_concurrency=2)
+
+    def test_expand_rejects_it(self):
+        with DAG("test_dag"):
+            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+                MockOperator.partial(task_id="op", iteration_concurrency=2).expand(arg1=["a", "b"])
+
+    def test_expand_kwargs_rejects_it(self):
+        with DAG("test_dag"):
+            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+                MockOperator.partial(task_id="op", iteration_concurrency=2).expand_kwargs([{"arg1": "a"}])
+
+    def test_iterate_reads_it(self):
+        with DAG("test_dag"):
+            iterated = MockOperator.partial(task_id="op", iteration_concurrency=2).iterate(arg1=["a", "b"])
+
+        assert iterated.max_workers == 2
+
+    def test_iterate_kwargs_reads_it(self):
+        with DAG("test_dag"):
+            iterated = MockOperator.partial(task_id="op", iteration_concurrency=2).iterate_kwargs(
+                [{"arg1": "a"}, {"arg1": "b"}]
+            )
+
+        assert iterated.max_workers == 2
+
+    def test_dag_default_args_do_not_reject_an_operator(self, dag_default_args):
+        with DAG("test_dag", default_args=dag_default_args):
+            op = MockOperator(task_id="op")
+
+        assert "iteration_concurrency" not in op._BaseOperator__init_kwargs
+
+    def test_task_default_args_do_not_reject_an_operator(self, dag_default_args):
+        with DAG("test_dag"):
+            MockOperator(task_id="op", default_args=dag_default_args)
+
+    def test_dag_default_args_do_not_reject_a_task_call(self, dag_default_args):
+        with DAG("test_dag", default_args=dag_default_args):
+
+            @task_decorator
+            def add_one(x):
+                return x + 1
+
+            add_one(1)
+
+    def test_dag_default_args_do_not_reject_expand(self, dag_default_args):
+        with DAG("test_dag", default_args=dag_default_args):
+            mapped = MockOperator.partial(task_id="op").expand(arg1=["a", "b"])
+
+        assert "iteration_concurrency" not in mapped.partial_kwargs
+
+    def test_dag_default_args_do_not_set_it_for_iterate(self, dag_default_args):
+        with DAG("test_dag", default_args=dag_default_args):
+            iterated = MockOperator.partial(task_id="op").iterate(arg1=["a", "b"])
+
+        assert iterated.max_workers == (os.cpu_count() or 1)
+
+    def test_iterate_rejects_the_airflow_2_task_concurrency(self):
+        """``task_concurrency`` stays the removed Airflow 2 option, which ``.partial()`` rejects as before."""
+        with DAG("test_dag"):
+            with pytest.raises(TypeError, match="unexpected keyword argument 'task_concurrency'"):
+                MockOperator.partial(task_id="op", task_concurrency=2).iterate(arg1=["a", "b"])
+
+    def test_iterate_does_not_take_it_as_an_iterated_argument(self):
+        with DAG("test_dag"):
+            with pytest.raises(TypeError, match="unexpected keyword argument 'iteration_concurrency'"):
+                MockOperator.partial(task_id="op").iterate(arg1=["a"], iteration_concurrency=[1, 2])
+
+
+class _DeclaringOperator(BaseOperator):
+    deserialization_allowed_class_fields = ("output_type", "other_type")
+
+    def __init__(self, *, output_type=None, **kwargs):
+        super().__init__(**kwargs)
+        self.output_type = output_type
+
+
+class TestDeserializationAllowedValues:
+    def test_returns_the_values_of_the_declared_fields(self):
+        """A declared field the operator never set reads as None, as on one rebuilt without __init__."""
+        assert _DeclaringOperator(task_id="op", output_type=int).deserialization_allowed_values() == [
+            int,
+            None,
+        ]
+
+    def test_an_operator_declaring_nothing_returns_nothing(self):
+        assert BaseOperator(task_id="op").deserialization_allowed_values() == []

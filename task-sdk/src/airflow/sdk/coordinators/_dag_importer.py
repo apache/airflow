@@ -27,6 +27,8 @@ from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.execution_time.coordinator import CoordinatorManager, get_coordinator_manager
 from airflow.sdk.importers.base import (
     AbstractDagImporter,
+    DagImportError,
+    DagImportResult,
     FilesystemDagDefinition,
     find_file_dag_definitions,
     get_importer_registry,
@@ -37,9 +39,14 @@ if TYPE_CHECKING:
 
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
     from airflow.sdk.coordinators._subprocess import SubprocessCoordinator
+    from airflow.sdk.importers import DagImporterRegistry
     from airflow.sdk.importers.base import DagDefinition
 
-COORDINATOR_DAG_IMPORTERS: Final[tuple[str, ...]] = ()
+COORDINATOR_DAG_IMPORTERS: Final[tuple[str, ...]] = (
+    "airflow.sdk.coordinators.java._dag_importer.JavaDagImporter",
+    "airflow.sdk.coordinators.node._dag_importer.NodeDagImporter",
+    "airflow.sdk.coordinators.executable._dag_importer.ExecutableDagImporter",
+)
 """
 The classpaths of the :class:`CoordinatorDagImporter` subclasses a Dag bundle's registry may hold.
 
@@ -56,8 +63,12 @@ class CoordinatorDagImporter(AbstractDagImporter[FilesystemDagDefinition]):
     needs one: the only coordinator of :attr:`coordinator_classpath`'s class, or the one
     ``[sdk] dag_bundle_to_coordinator`` picks for the bundle when there are several.
 
+    The Dag processor does not call :meth:`import_definition`: it runs the runtime itself and stores
+    the Dags the runtime serialized. A Dag bag, such as a CLI command's, reports such a file as an
+    import error.
+
     Subclasses set :attr:`coordinator_classpath`, :attr:`artifact_suffix` and
-    :attr:`supported_extensions`, and implement :meth:`import_definition` and :meth:`get_source_code`.
+    :attr:`supported_extensions`, and implement :meth:`get_source_code`.
     """
 
     coordinator_classpath: ClassVar[str]
@@ -103,6 +114,20 @@ class CoordinatorDagImporter(AbstractDagImporter[FilesystemDagDefinition]):
             ):
                 yield definition
 
+    def import_definition(
+        self, definition: FilesystemDagDefinition, bundle: BaseDagBundle
+    ) -> DagImportResult:
+        """Report that only the Dag processor parses *definition*."""
+        return DagImportResult(
+            definition=definition,
+            errors=[
+                DagImportError(
+                    source_reference=repr(definition),
+                    message="A native Lang-SDK Dag is parsed only by the Dag processor",
+                )
+            ],
+        )
+
 
 def build_coordinator_dag_importers(
     manager: CoordinatorManager, bundle_name: str
@@ -123,7 +148,10 @@ def build_coordinator_dag_importers(
 
 
 def find_claiming_importer(
-    path: str | os.PathLike[str], bundle_name: str | None
+    path: str | os.PathLike[str],
+    bundle_name: str | None,
+    *,
+    registry: DagImporterRegistry | None = None,
 ) -> CoordinatorDagImporter | None:
     """
     Return the coordinator Dag importer that claims *path* in *bundle_name*, or ``None`` if there is none.
@@ -132,7 +160,7 @@ def find_claiming_importer(
 
     :raises RuntimeError: when the bundle's coordinator Dag importers could not be built.
     """
-    registry = get_importer_registry(bundle_name)
+    registry = registry if registry is not None else get_importer_registry(bundle_name)
     if (error := registry.coordinator_importer_error) is not None:
         raise RuntimeError(
             f"Cannot build the coordinator Dag importers of Dag bundle {bundle_name!r}"

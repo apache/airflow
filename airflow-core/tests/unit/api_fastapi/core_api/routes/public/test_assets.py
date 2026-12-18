@@ -19,11 +19,13 @@ from __future__ import annotations
 from collections.abc import Generator
 from datetime import timedelta
 from unittest import mock
+from uuid import uuid4
 
 import pytest
 import time_machine
 from sqlalchemy import delete, func, select, update
 
+from airflow._shared.secrets_masker import _secrets_masker, mask_secret
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
 from airflow.api_fastapi.auth.managers.models.resource_details import (
@@ -39,24 +41,31 @@ from airflow.models.asset import (
     AssetDagRunQueue,
     AssetEvent,
     AssetModel,
+    AssetPartitionDagRun,
     AssetWatcherModel,
     DagScheduleAssetReference,
+    PartitionedAssetKeyLog,
+    TaskInletAssetReference,
     TaskOutletAssetReference,
 )
 from airflow.models.base import ID_LEN
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
+from airflow.models.dynamic_region import DynamicRegion
 from airflow.models.serialized_dag import SerializedDagModel
+from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import Team
 from airflow.models.trigger import Trigger
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import Asset
+from airflow.sdk import Asset, task_group
+from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.timetables.simple import PartitionedAtRuntime
 from airflow.timetables.trigger import CronPartitionTimetable
 from airflow.utils.session import provide_session
 from airflow.utils.state import DagRunState, DagSchedulingState
 from airflow.utils.types import DagRunType
 
+from tests_common.test_utils.api_fastapi import iter_api_routes
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
@@ -66,6 +75,7 @@ from tests_common.test_utils.db import (
     clear_db_logs,
     clear_db_runs,
     clear_db_teams,
+    clear_db_triggers,
 )
 from tests_common.test_utils.format_datetime import from_datetime_to_zulu_without_ms
 from tests_common.test_utils.logs import check_last_log
@@ -167,6 +177,35 @@ def _create_assets_with_team_references(session, num: int = 2, refs_per_asset: i
     return assets
 
 
+def _create_asset_referenced_by_two_dags(session) -> AssetModel:
+    """Create one asset that is scheduling, produced by and consumed by both ``dag_a`` and ``dag_b``."""
+    _ensure_dags(session, "dag_a", "dag_b")
+    asset = AssetModel(id=1, name="shared", uri="s3://bucket/shared", group="asset")
+    session.add(asset)
+    session.add(AssetActive.for_asset(asset))
+    session.flush()
+    for dag_id in ("dag_a", "dag_b"):
+        session.add_all(
+            [
+                DagScheduleAssetReference(dag_id=dag_id, asset=asset),
+                TaskOutletAssetReference(dag_id=dag_id, task_id=f"{dag_id}_producer", asset=asset),
+                TaskInletAssetReference(dag_id=dag_id, task_id=f"{dag_id}_consumer", asset=asset),
+            ]
+        )
+    session.commit()
+    return asset
+
+
+def _assert_references_scoped_to_dag_a(asset: dict) -> None:
+    assert [ref["dag_id"] for ref in asset["scheduled_dags"]] == ["dag_a"]
+    assert [(ref["dag_id"], ref["task_id"]) for ref in asset["producing_tasks"]] == [
+        ("dag_a", "dag_a_producer")
+    ]
+    assert [(ref["dag_id"], ref["task_id"]) for ref in asset["consuming_tasks"]] == [
+        ("dag_a", "dag_a_consumer")
+    ]
+
+
 def _create_assets_with_sensitive_extra(session, num: int = 2) -> None:
     assets = [
         AssetModel(
@@ -266,12 +305,6 @@ def _create_assets_events_with_sensitive_extra(session, num: int = 2) -> None:
     session.commit()
 
 
-def _create_provided_asset_event(session, asset_event: AssetEvent) -> None:
-    _ensure_source_dag(session)
-    session.add(asset_event)
-    session.commit()
-
-
 def _create_dag_run(session, num: int = 2):
     _ensure_source_dag(session)
     dag_runs = [
@@ -301,6 +334,20 @@ def _create_asset_dag_run(session, num: int = 2):
     session.commit()
 
 
+def _watch_assets(session, watched: dict[str, list[int]]) -> dict[str, int]:
+    """Create a trigger for each name, watching the assets with these ids; return the triggers' ids."""
+    triggers = {name: Trigger(classpath=name, kwargs={}) for name in watched}
+    session.add_all(triggers.values())
+    session.flush()
+    session.add_all(
+        AssetWatcherModel(name=f"{name}_{asset_id}", asset_id=asset_id, trigger_id=triggers[name].id)
+        for name, asset_ids in watched.items()
+        for asset_id in asset_ids
+    )
+    session.commit()
+    return {name: trigger.id for name, trigger in triggers.items()}
+
+
 class TestAssets:
     @pytest.fixture
     def time_freezer(self) -> Generator:
@@ -321,6 +368,7 @@ class TestAssets:
         yield
 
         clear_db_assets()
+        clear_db_triggers()
         clear_db_runs()
         clear_db_dags()
         clear_db_teams()
@@ -352,10 +400,6 @@ class TestAssets:
         _create_assets_events_with_sensitive_extra(session=session, num=num)
 
     @provide_session
-    def create_provided_asset_event(self, asset_event: AssetEvent, *, session):
-        _create_provided_asset_event(session=session, asset_event=asset_event)
-
-    @provide_session
     def create_dag_run(self, num: int = 2, *, session):
         _create_dag_run(num=num, session=session)
 
@@ -373,9 +417,10 @@ class TestGetAssets(TestAssets):
         assert len(session.scalars(select(AssetModel)).all()) == 3
         assert len(session.scalars(select(AssetActive)).all()) == 2
 
-        # 8 rather than 7: resolving the caller's readable assets, so the list can be scoped
-        # to them, costs one additional query.
-        with assert_queries_count(8):
+        # 9 rather than 7: resolving the caller's readable assets, so the list can be scoped
+        # to them, and the caller's readable Dags, so the nested Dag and task references can
+        # be scoped to them, each cost one additional query.
+        with assert_queries_count(9):
             response = test_client.get("/assets")
 
         assert response.status_code == 200
@@ -389,6 +434,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/1",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -405,6 +451,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/2",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -418,7 +465,9 @@ class TestGetAssets(TestAssets):
             "total_entries": 2,
         }
 
-    @mock.patch("airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_assets")
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets"
+    )
     def test_should_return_only_assets_the_caller_may_read(
         self, mock_get_authorized_assets, test_client, session
     ):
@@ -433,6 +482,51 @@ class TestGetAssets(TestAssets):
         assert [asset["id"] for asset in body["assets"]] == [1, 3]
         # The count must be scoped too, so the existence of hidden assets does not leak.
         assert body["total_entries"] == 2
+
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets"
+    )
+    def test_filter_by_trigger_id_returns_the_readable_assets_its_watchers_watch(
+        self, mock_get_authorized_assets, test_client, session
+    ):
+        self.create_assets(session=session, num=4)
+        trigger_ids = _watch_assets(session, {"shared": [1, 2, 3], "other": [4]})
+        mock_get_authorized_assets.return_value = {1, 2, 4}
+
+        def assets(trigger_id):
+            response = test_client.get("/assets", params={"trigger_id": trigger_id})
+            assert response.status_code == 200
+            body = response.json()
+            return [asset["id"] for asset in body["assets"]], body["total_entries"]
+
+        assert assets(trigger_ids["shared"]) == ([1, 2], 2)
+        assert assets(trigger_ids["other"]) == ([4], 1)
+        assert assets(trigger_ids["other"] + 1) == ([], 0)
+
+    @mock.patch("airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids")
+    def test_should_return_only_references_of_readable_dags(
+        self, mock_get_authorized_dag_ids, test_client, session
+    ):
+        _create_asset_referenced_by_two_dags(session)
+        mock_get_authorized_dag_ids.return_value = {"dag_a"}
+
+        response = test_client.get("/assets")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total_entries"] == 1
+        _assert_references_scoped_to_dag_a(body["assets"][0])
+
+    def test_should_return_all_references_when_all_dags_are_readable(self, test_client, session):
+        _create_asset_referenced_by_two_dags(session)
+
+        response = test_client.get("/assets")
+
+        assert response.status_code == 200
+        asset = response.json()["assets"][0]
+        assert {ref["dag_id"] for ref in asset["scheduled_dags"]} == {"dag_a", "dag_b"}
+        assert {ref["dag_id"] for ref in asset["producing_tasks"]} == {"dag_a", "dag_b"}
+        assert {ref["dag_id"] for ref in asset["consuming_tasks"]} == {"dag_a", "dag_b"}
 
     def test_should_respond_200_with_watchers(self, test_client, session):
         """Test that assets with watchers return the watcher information in the API response."""
@@ -451,6 +545,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://watched/bucket/key/1",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -462,6 +557,7 @@ class TestGetAssets(TestAssets):
                             "name": "watcher_1",
                             "trigger_id": asset1.watchers[0].trigger_id,
                             "created_date": tz_datetime_format,
+                            "status": "pending",
                         }
                     ],
                     "last_asset_event": {"id": None, "timestamp": None},
@@ -472,6 +568,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://watched/bucket/key/2",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -483,6 +580,7 @@ class TestGetAssets(TestAssets):
                             "name": "watcher_2",
                             "trigger_id": asset2.watchers[0].trigger_id,
                             "created_date": tz_datetime_format,
+                            "status": "pending",
                         }
                     ],
                     "last_asset_event": {"id": None, "timestamp": None},
@@ -520,6 +618,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/1",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -535,6 +634,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/2",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -550,6 +650,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/3",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -609,7 +710,7 @@ class TestGetAssets(TestAssets):
         """
         _create_assets_with_team_references(session, num=5)
 
-        with assert_queries_count(10):
+        with assert_queries_count(11):
             response = test_client.get("/assets")
 
         assert response.status_code == 200
@@ -758,6 +859,62 @@ class TestGetAssets(TestAssets):
         assert response.status_code == 200
         response_data = response.json()
         assert len(response_data["assets"]) == expected_num
+
+    @pytest.mark.parametrize(
+        ("dag_ids", "expected_uris"),
+        [
+            ("dag2", set()),
+            ("dag1,dag2", {"s3://folder/key"}),
+            ("dag2,dag3", {"somescheme://asset/key"}),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
+    @provide_session
+    def test_filter_assets_by_dag_ids_matches_only_readable_dags(
+        self,
+        mock_get_authorized_dag_ids,
+        test_client,
+        dag_ids,
+        expected_uris,
+        testing_dag_bundle,
+        *,
+        session,
+    ):
+        session.execute(delete(DagModel))
+        session.commit()
+        bundle_name = "testing"
+
+        asset1 = AssetModel("s3://folder/key")
+        asset2 = AssetModel("gcp://bucket/key")
+        asset3 = AssetModel("somescheme://asset/key")
+        session.add_all(
+            [
+                asset1,
+                asset2,
+                asset3,
+                AssetActive.for_asset(asset1),
+                AssetActive.for_asset(asset2),
+                AssetActive.for_asset(asset3),
+                DagModel(dag_id="dag1", bundle_name=bundle_name),
+                DagModel(dag_id="dag2", bundle_name=bundle_name),
+                DagModel(dag_id="dag3", bundle_name=bundle_name),
+                DagScheduleAssetReference(dag_id="dag1", asset=asset1),
+                DagScheduleAssetReference(dag_id="dag2", asset=asset2),
+                TaskOutletAssetReference(dag_id="dag3", task_id="task1", asset=asset3),
+            ],
+        )
+        session.commit()
+        mock_get_authorized_dag_ids.return_value = {"dag1", "dag3"}
+
+        response = test_client.get(f"/assets?dag_ids={dag_ids}")
+
+        assert response.status_code == 200
+        response_data = response.json()
+        assert {asset["uri"] for asset in response_data["assets"]} == expected_uris
+        assert response_data["total_entries"] == len(expected_uris)
 
     @pytest.mark.parametrize(
         ("dag_ids", "uri_pattern", "expected_num"),
@@ -1018,7 +1175,9 @@ class TestGetAssetEventsPerDagScoping(TestAssets):
         # The count must be scoped too, so the existence of hidden events does not leak.
         assert body["total_entries"] == len(expected_ids)
 
-    @mock.patch("airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_assets")
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets"
+    )
     def test_endpoint_returns_only_events_of_assets_the_caller_may_read(
         self, mock_get_authorized_assets, test_client, session
     ):
@@ -1049,8 +1208,144 @@ class TestGetAssetEventsPerDagScoping(TestAssets):
         assert [event["id"] for event in body["asset_events"]] == [2, 4]
         assert body["total_entries"] == 2
 
+    @pytest.mark.parametrize(
+        ("readable_dags", "expected_run_dags"),
+        [
+            pytest.param({"dag_a"}, ["dag_a"], id="one-readable-consumer-dag"),
+            pytest.param({"dag_a", "dag_b"}, ["dag_a", "dag_b"], id="both-consumer-dags-readable"),
+            pytest.param(set(), [], id="no-readable-consumer-dags"),
+        ],
+    )
+    @mock.patch("airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids")
+    def test_endpoint_returns_only_created_dagruns_of_readable_dags(
+        self, mock_get_authorized_dag_ids, test_client, session, readable_dags, expected_run_dags
+    ):
+        """The Dag runs an event created are narrowed to the Dags the caller may read."""
+        mock_get_authorized_dag_ids.return_value = readable_dags
+        _ensure_dags(session, "dag_a", "dag_b")
+        self.create_assets(session=session, num=1)
+        # No source Dag, so the event itself is visible to every caller.
+        event = AssetEvent(id=1, asset_id=1, extra={}, timestamp=DEFAULT_DATE)
+        session.add(event)
+        session.flush()
+        for dag_id in ("dag_a", "dag_b"):
+            dag_run = DagRun(
+                dag_id=dag_id,
+                run_id=f"{dag_id}_run",
+                run_type=DagRunType.ASSET_TRIGGERED,
+                logical_date=DEFAULT_DATE,
+                start_date=DEFAULT_DATE,
+                data_interval=(DEFAULT_DATE, DEFAULT_DATE),
+                state=DagRunState.SUCCESS,
+            )
+            dag_run.consumed_asset_events.append(event)
+            session.add(dag_run)
+        session.commit()
+
+        response = test_client.get("/assets/events")
+
+        assert response.status_code == 200
+        [returned_event] = response.json()["asset_events"]
+        assert sorted(run["dag_id"] for run in returned_event["created_dagruns"]) == expected_run_dags
+
 
 class TestGetAssetEvents(TestAssets):
+    @pytest.mark.parametrize("unknown", [False, True])
+    def test_filters_exact_execution_before_pagination(self, test_client, session, unknown):
+        assets = _create_assets(session)
+        selected = uuid4()
+        events = [
+            AssetEvent(
+                asset_id=assets[0].id,
+                source_dag_id="source_dag_id",
+                source_run_id="same_run",
+                source_task_id="same_task",
+                source_map_index=-1,
+                source_task_instance_id=identity,
+                timestamp=DEFAULT_DATE + timedelta(seconds=index),
+            )
+            for index, identity in enumerate((selected, selected, uuid4(), None))
+        ]
+        session.add_all(events)
+        session.commit()
+        response = test_client.get(
+            "/assets/events",
+            params={
+                "source_task_instance_id": str(uuid4() if unknown else selected),
+                "limit": 1,
+                "offset": 1,
+                "order_by": "timestamp",
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["total_entries"] == (0 if unknown else 2)
+        assert [row["id"] for row in response.json()["asset_events"]] == ([] if unknown else [events[1].id])
+        assert [row["source_task_instance_id"] for row in response.json()["asset_events"]] == (
+            [] if unknown else [str(selected)]
+        )
+
+    def test_unattributed_event_has_no_source_task_instance_id(self, test_client, session):
+        assets = _create_assets(session)
+        session.add(
+            AssetEvent(
+                asset_id=assets[0].id,
+                source_dag_id="source_dag_id",
+                source_run_id="run",
+                source_task_id="task",
+                source_map_index=-1,
+                timestamp=DEFAULT_DATE,
+            )
+        )
+        session.commit()
+
+        response = test_client.get("/assets/events")
+
+        assert response.status_code == 200, response.text
+        assert [row["source_task_instance_id"] for row in response.json()["asset_events"]] == [None]
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_reports_the_source_task_instance_region(self, test_client, dag_maker, session):
+        """An event emitted inside a task loop carries the region the UI needs to link to its iteration."""
+
+        @task_group
+        def body():
+            EmptyOperator(task_id="produce")
+
+        with dag_maker("loop_producer", serialized=True):
+            loop = create_loop(body, max_iterations=3)
+        run = dag_maker.create_dagrun(run_id="loop_run")
+        region = session.scalar(select(DynamicRegion).where(DynamicRegion.node_id == loop.group_id))
+        source = TaskInstance(
+            task=dag_maker.dag.get_task("body.produce"),
+            run_id=run.run_id,
+            dag_version_id=run.created_dag_version_id,
+            region_id=region.id,
+            region_index=2,
+        )
+        session.add(source)
+        session.flush()
+        (asset,) = _create_assets(session, num=1)
+        session.add(
+            AssetEvent(
+                asset_id=asset.id,
+                source_dag_id=run.dag_id,
+                source_run_id=run.run_id,
+                source_task_id="body.produce",
+                source_map_index=-1,
+                source_task_instance_id=source.id,
+                timestamp=DEFAULT_DATE,
+            )
+        )
+        session.commit()
+
+        response = test_client.get("/assets/events")
+
+        assert response.status_code == 200, response.text
+        (event,) = response.json()["asset_events"]
+        assert event["source_task_instance_id"] == str(source.id)
+        assert event["source_region_id"] == str(region.id)
+        assert event["source_region_index"] == 2
+
     def test_should_respond_200(self, test_client, session):
         asset1, asset2 = self.create_assets(session=session)
         self.create_assets_events(session=session)
@@ -1080,6 +1375,9 @@ class TestGetAssetEvents(TestAssets):
                     "source_dag_id": "source_dag_id",
                     "source_run_id": "source_run_id_1",
                     "source_map_index": -1,
+                    "source_task_instance_id": None,
+                    "source_region_id": None,
+                    "source_region_index": None,
                     "created_dagruns": [
                         {
                             "run_id": "source_run_id_1",
@@ -1108,6 +1406,9 @@ class TestGetAssetEvents(TestAssets):
                     "source_dag_id": "source_dag_id",
                     "source_run_id": "source_run_id_2",
                     "source_map_index": -1,
+                    "source_task_instance_id": None,
+                    "source_region_id": None,
+                    "source_region_index": None,
                     "created_dagruns": [
                         {
                             "run_id": "source_run_id_2",
@@ -1161,7 +1462,7 @@ class TestGetAssetEvents(TestAssets):
 
     def test_should_return_created_dag_run_without_start_date(self, test_client, session):
         self.create_assets(num=1, session=session)
-        _ensure_dags(session, "producer_dag")
+        _ensure_dags(session, "producer_dag", "consumer_dag")
         asset_event = AssetEvent(
             asset_id=1,
             source_dag_id="producer_dag",
@@ -1208,6 +1509,8 @@ class TestGetAssetEvents(TestAssets):
             ({"name_prefix_pattern": "simple1"}, 1),
             ({"name_prefix_pattern": "simple"}, 2),
             ({"name_prefix_pattern": "nonexistent"}, 0),
+            ({"name_prefix_pattern": "~"}, 2),
+            ({"name_pattern": ""}, 2),
         ],
     )
     @provide_session
@@ -1219,6 +1522,27 @@ class TestGetAssetEvents(TestAssets):
         response = test_client.get("/assets/events", params=params)
         assert response.status_code == 200
         assert response.json()["total_entries"] == total_entries
+
+    @provide_session
+    def test_filter_by_trigger_id_pages_the_events_of_its_watched_assets(self, test_client, *, session):
+        # However many assets a trigger watches, the request names only the trigger.
+        self.create_assets(num=3)
+        session.add_all(
+            AssetEvent(id=i, asset_id=asset_id, timestamp=DEFAULT_DATE + timedelta(days=i))
+            for i, asset_id in enumerate([1, 1, 1, 2, 2, 3], start=1)
+        )
+        trigger_ids = _watch_assets(session, {"shared": [1, 2], "other": [3]})
+
+        def events(trigger_id, **params):
+            response = test_client.get("/assets/events", params={"trigger_id": trigger_id, **params})
+            assert response.status_code == 200
+            body = response.json()
+            return [event["id"] for event in body["asset_events"]], body["total_entries"]
+
+        assert events(trigger_ids["shared"], offset=2, limit=2) == ([3, 4], 5)
+        assert events(trigger_ids["shared"], order_by="-timestamp", offset=1, limit=3) == ([4, 3, 2], 5)
+        assert events(trigger_ids["other"]) == ([6], 1)
+        assert events(trigger_ids["other"] + 1) == ([], 0)
 
     @pytest.mark.parametrize(
         ("params", "expected_ids"),
@@ -1325,6 +1649,9 @@ class TestGetAssetEvents(TestAssets):
                     "source_dag_id": "source_dag_id",
                     "source_run_id": "source_run_id_1",
                     "source_map_index": -1,
+                    "source_task_instance_id": None,
+                    "source_region_id": None,
+                    "source_region_index": None,
                     "created_dagruns": [
                         {
                             "run_id": "source_run_id_1",
@@ -1353,6 +1680,9 @@ class TestGetAssetEvents(TestAssets):
                     "source_dag_id": "source_dag_id",
                     "source_run_id": "source_run_id_2",
                     "source_map_index": -1,
+                    "source_task_instance_id": None,
+                    "source_region_id": None,
+                    "source_region_index": None,
                     "created_dagruns": [
                         {
                             "run_id": "source_run_id_2",
@@ -1696,6 +2026,7 @@ class TestGetAssetEndpoint(TestAssets):
             "uri": "s3://bucket/key/1",
             "group": "asset",
             "extra": {"foo": "bar"},
+            "description": None,
             "created_at": tz_datetime_format,
             "updated_at": tz_datetime_format,
             "scheduled_dags": [],
@@ -1705,6 +2036,16 @@ class TestGetAssetEndpoint(TestAssets):
             "watchers": [],
             "last_asset_event": {"id": None, "timestamp": None},
         }
+
+    def test_should_return_description(self, test_client):
+        self.create_provided_asset(
+            AssetModel(id=1, name="orders", uri="s3://bucket/orders", description="One row per order")
+        )
+
+        response = test_client.get("/assets/1")
+
+        assert response.status_code == 200
+        assert response.json()["description"] == "One row per order"
 
     @mock.patch(
         "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_asset"
@@ -1723,6 +2064,33 @@ class TestGetAssetEndpoint(TestAssets):
             user=mock.ANY,
         )
 
+    @mock.patch("airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids")
+    def test_should_return_only_references_of_readable_dags(
+        self, mock_get_authorized_dag_ids, test_client, session
+    ):
+        asset = _create_asset_referenced_by_two_dags(session)
+        mock_get_authorized_dag_ids.return_value = {"dag_a"}
+
+        response = test_client.get(f"/assets/{asset.id}")
+
+        assert response.status_code == 200
+        _assert_references_scoped_to_dag_a(response.json())
+
+    @mock.patch("airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids")
+    def test_should_return_no_references_without_readable_dags(
+        self, mock_get_authorized_dag_ids, test_client, session
+    ):
+        asset = _create_asset_referenced_by_two_dags(session)
+        mock_get_authorized_dag_ids.return_value = set()
+
+        response = test_client.get(f"/assets/{asset.id}")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["scheduled_dags"] == []
+        assert body["producing_tasks"] == []
+        assert body["consuming_tasks"] == []
+
     @provide_session
     def test_should_respond_200_with_watchers(self, test_client, *, session):
         """Test that single asset endpoint returns watcher information."""
@@ -1740,6 +2108,7 @@ class TestGetAssetEndpoint(TestAssets):
             "uri": "s3://watched/bucket/key/1",
             "group": "asset",
             "extra": {"foo": "bar"},
+            "description": None,
             "created_at": tz_datetime_format,
             "updated_at": tz_datetime_format,
             "scheduled_dags": [],
@@ -1751,6 +2120,7 @@ class TestGetAssetEndpoint(TestAssets):
                     "name": "watcher_1",
                     "trigger_id": asset.watchers[0].trigger_id,
                     "created_date": tz_datetime_format,
+                    "status": "pending",
                 }
             ],
             "last_asset_event": {"id": None, "timestamp": None},
@@ -1766,7 +2136,7 @@ class TestGetAssetEndpoint(TestAssets):
         """
         asset = _create_assets_with_team_references(session, num=1, refs_per_asset=5)[0]
 
-        with assert_queries_count(8):
+        with assert_queries_count(9):
             response = test_client.get(f"/assets/{asset.id}")
 
         assert response.status_code == 200
@@ -1800,6 +2170,7 @@ class TestGetAssetEndpoint(TestAssets):
             "uri": "s3://bucket/key/1",
             "group": "asset",
             "extra": {"password": "***"},
+            "description": None,
             "created_at": tz_datetime_format,
             "updated_at": tz_datetime_format,
             "scheduled_dags": [],
@@ -1809,6 +2180,28 @@ class TestGetAssetEndpoint(TestAssets):
             "watchers": [],
             "last_asset_event": {"id": None, "timestamp": None},
         }
+
+    @pytest.mark.enable_redact
+    def test_should_return_extra_values_of_non_sensitive_keys_as_written(self, test_client, session):
+        session.add(
+            AssetModel(
+                id=1,
+                name="asset1",
+                uri="s3://bucket/key/1",
+                extra={"note": "hunter2", "nested": [{"note": "hunter2"}]},
+            )
+        )
+        session.commit()
+        masker = _secrets_masker()
+        patterns, replacer = set(masker.patterns), masker.replacer
+        mask_secret("hunter2")
+        try:
+            response = test_client.get("/assets/1")
+        finally:
+            masker.patterns, masker.replacer = patterns, replacer
+
+        assert response.status_code == 200
+        assert response.json()["extra"] == {"note": "hunter2", "nested": [{"note": "hunter2"}]}
 
 
 class TestGetAssetAliasEndpoint(TestAssetAliases):
@@ -1838,6 +2231,13 @@ class TestQueuedEventEndpoint(TestAssets):
         session.add(adrq)
         session.commit()
         return adrq
+
+    @staticmethod
+    def _authorized_dag_ids_by_method(*, readable: set[str], editable: set[str]):
+        def get_authorized_dag_ids(*, user, method="GET", **kwargs):
+            return set(editable) if method == "PUT" else set(readable)
+
+        return get_authorized_dag_ids
 
 
 class TestGetDagAssetQueuedEvents(TestQueuedEventEndpoint):
@@ -1917,13 +2317,14 @@ class TestQueuedEventsDagAxisAuthorization:
     @pytest.fixture
     def routes_by_path(self, test_client):
         return {
-            (r.path, tuple(sorted(r.methods))): r for r in test_client.app.routes if hasattr(r, "dependant")
+            (r.path, tuple(sorted(r.methods))): r
+            for r in iter_api_routes(test_client.app.routes)
+            if hasattr(r, "dependant")
         }
 
     @pytest.mark.parametrize(
         "path",
         [
-            "/assets/{asset_id}/queuedEvents",
             "/dags/{dag_id}/assets/queuedEvents",
             "/dags/{dag_id}/assets/{asset_id}/queuedEvents",
         ],
@@ -1950,6 +2351,24 @@ class TestQueuedEventsDagAxisAuthorization:
         assert matches, f"no GET route registered for {path}"
         for route in matches:
             assert self._dag_axis_methods(route) == ["GET"]
+
+    @pytest.mark.parametrize("method", ["GET", "DELETE"])
+    def test_asset_wide_queued_events_do_not_gate_on_a_request_dag_id(self, routes_by_path, method):
+        """The asset-wide routes have no Dag in the path; they scope rows to permitted Dags instead.
+
+        A Dag check there would be made against whatever ``?dag_id=`` the caller sends, which says
+        nothing about the Dags whose rows the route returns or deletes.
+        """
+        path = "/assets/{asset_id}/queuedEvents"
+        # Exclude the per-Dag routes, whose paths end with the same suffix.
+        matches = [
+            r
+            for (p, methods), r in routes_by_path.items()
+            if p.endswith(path) and "/dags/" not in p and method in methods
+        ]
+        assert matches, f"no {method} route registered for {path}"
+        for route in matches:
+            assert self._dag_axis_methods(route) == []
 
 
 class TestDeleteDagDatasetQueuedEvents(TestQueuedEventEndpoint):
@@ -2005,6 +2424,446 @@ class TestDeleteDagDatasetQueuedEvents(TestQueuedEventEndpoint):
         assert response.json()["detail"] == "Queue event with dag_id: `dag` was not found"
 
 
+class TestDeletePartitionedQueuedEvents(TestQueuedEventEndpoint):
+    @pytest.fixture(autouse=True)
+    def clear_partitioned_queue(self, session):
+        session.execute(delete(PartitionedAssetKeyLog))
+        session.execute(delete(AssetPartitionDagRun))
+        session.commit()
+        yield
+        session.execute(delete(PartitionedAssetKeyLog))
+        session.execute(delete(AssetPartitionDagRun))
+        session.commit()
+
+    @staticmethod
+    def _queue_partition(
+        session,
+        *,
+        dag_id: str,
+        partition_key: str,
+        source_keys_by_asset_id: dict[int, list[str]],
+        created_dag_run_id: int | None = None,
+    ) -> AssetPartitionDagRun:
+        apdr = AssetPartitionDagRun(
+            target_dag_id=dag_id, partition_key=partition_key, created_dag_run_id=created_dag_run_id
+        )
+        session.add(apdr)
+        session.flush()
+        for asset_id, source_keys in source_keys_by_asset_id.items():
+            for source_key in source_keys:
+                event = AssetEvent(asset_id=asset_id, partition_key=source_key, timestamp=timezone.utcnow())
+                session.add(event)
+                session.flush()
+                session.add(
+                    PartitionedAssetKeyLog(
+                        asset_id=asset_id,
+                        asset_event_id=event.id,
+                        asset_partition_dag_run_id=apdr.id,
+                        source_partition_key=source_key,
+                        target_dag_id=dag_id,
+                        target_partition_key=partition_key,
+                    )
+                )
+        session.commit()
+        return apdr
+
+    @staticmethod
+    def _remaining(session) -> tuple[set[tuple[str, int | None]], set[tuple[int, int, str]]]:
+        session.expire_all()
+        apdrs = {
+            (apdr.partition_key, apdr.created_dag_run_id)
+            for apdr in session.scalars(select(AssetPartitionDagRun))
+        }
+        pakls = {
+            (pakl.asset_partition_dag_run_id, pakl.asset_id, pakl.source_partition_key)
+            for pakl in session.scalars(select(PartitionedAssetKeyLog))
+        }
+        return apdrs, pakls
+
+    def test_dag_endpoint_deletes_only_pending_partition_with_matching_key(
+        self, test_client, session, create_dummy_dag
+    ):
+        dag, _ = create_dummy_dag()
+        dag_run_id = session.scalar(select(DagRun.id).where(DagRun.dag_id == dag.dag_id))
+        asset_1, asset_2 = self.create_assets(session=session, num=2)
+        self._create_asset_dag_run_queues(dag.dag_id, asset_1.id, session)
+        self._queue_partition(
+            session,
+            dag_id=dag.dag_id,
+            partition_key="2026-09-02",
+            source_keys_by_asset_id={asset_1.id: ["2026-09-02"], asset_2.id: ["2026-09-02"]},
+        )
+        other = self._queue_partition(
+            session,
+            dag_id=dag.dag_id,
+            partition_key="2026-09-03",
+            source_keys_by_asset_id={asset_1.id: ["2026-09-03"]},
+        )
+        self._queue_partition(
+            session,
+            dag_id=dag.dag_id,
+            partition_key="2026-09-02",
+            source_keys_by_asset_id={},
+            created_dag_run_id=dag_run_id,
+        )
+
+        response = test_client.delete(
+            f"/dags/{dag.dag_id}/assets/queuedEvents", params={"partition_key": "2026-09-02"}
+        )
+
+        assert response.status_code == 204
+        apdrs, pakls = self._remaining(session)
+        assert apdrs == {("2026-09-03", None), ("2026-09-02", dag_run_id)}
+        assert pakls == {(other.id, asset_1.id, "2026-09-03")}
+        # Queued events of non-partitioned assets are left alone when a partition key is given.
+        assert len(session.scalars(select(AssetDagRunQueue)).all()) == 1
+        check_last_log(session, dag_id=dag.dag_id, event="delete_dag_asset_queued_events", logical_date=None)
+
+    @pytest.mark.parametrize(
+        "path_template",
+        [
+            pytest.param("/assets/{asset_id}/queuedEvents", id="asset"),
+            pytest.param("/dags/{dag_id}/assets/{asset_id}/queuedEvents", id="dag-asset"),
+        ],
+    )
+    def test_asset_endpoints_keep_partition_pending_until_no_asset_remains(
+        self, test_client, session, create_dummy_dag, path_template
+    ):
+        dag, _ = create_dummy_dag()
+        asset_1, asset_2 = self.create_assets(session=session, num=2)
+        apdr = self._queue_partition(
+            session,
+            dag_id=dag.dag_id,
+            partition_key="2026-09-02",
+            source_keys_by_asset_id={asset_1.id: ["2026-09-02"], asset_2.id: ["2026-09-02"]},
+        )
+
+        response = test_client.delete(
+            path_template.format(dag_id=dag.dag_id, asset_id=asset_1.id),
+            params={"partition_key": "2026-09-02"},
+        )
+
+        assert response.status_code == 204
+        apdrs, pakls = self._remaining(session)
+        assert apdrs == {("2026-09-02", None)}
+        assert pakls == {(apdr.id, asset_2.id, "2026-09-02")}
+
+        response = test_client.delete(
+            path_template.format(dag_id=dag.dag_id, asset_id=asset_2.id),
+            params={"partition_key": "2026-09-02"},
+        )
+
+        assert response.status_code == 204
+        assert self._remaining(session) == (set(), set())
+
+    @pytest.mark.parametrize(
+        "path_template",
+        [
+            pytest.param("/assets/{asset_id}/queuedEvents", id="asset"),
+            pytest.param("/dags/{dag_id}/assets/queuedEvents", id="dag"),
+            pytest.param("/dags/{dag_id}/assets/{asset_id}/queuedEvents", id="dag-asset"),
+        ],
+    )
+    def test_partition_key_matches_asset_event_partition_key_not_dag_run_partition_key(
+        self, test_client, session, create_dummy_dag, path_template
+    ):
+        dag, _ = create_dummy_dag()
+        (asset,) = self.create_assets(session=session, num=1)
+        apdr = self._queue_partition(
+            session,
+            dag_id=dag.dag_id,
+            partition_key="2026-09-02",
+            source_keys_by_asset_id={asset.id: ["2026-09-02T00", "2026-09-02T01"]},
+        )
+        path = path_template.format(dag_id=dag.dag_id, asset_id=asset.id)
+
+        response = test_client.delete(path, params={"partition_key": "2026-09-02"})
+        assert response.status_code == 404
+        assert len(self._remaining(session)[1]) == 2
+
+        response = test_client.delete(path, params={"partition_key": "2026-09-02T00"})
+        assert response.status_code == 204
+        assert self._remaining(session) == (
+            {("2026-09-02", None)},
+            {(apdr.id, asset.id, "2026-09-02T01")},
+        )
+
+        response = test_client.delete(path, params={"partition_key": "2026-09-02T01"})
+        assert response.status_code == 204
+        assert self._remaining(session) == (set(), set())
+
+    @pytest.mark.parametrize(
+        "path_template",
+        [
+            pytest.param("/dags/{dag_id}/assets/queuedEvents", id="dag"),
+            pytest.param("/dags/{dag_id}/assets/{asset_id}/queuedEvents", id="dag-asset"),
+        ],
+    )
+    def test_dag_endpoints_only_delete_events_queued_for_that_dag(
+        self, test_client, session, create_dummy_dag, path_template
+    ):
+        create_dummy_dag()
+        (asset,) = self.create_assets(session=session, num=1)
+        self._queue_partition(
+            session,
+            dag_id="dag",
+            partition_key="2026-09-02",
+            source_keys_by_asset_id={asset.id: ["2026-09-02"]},
+        )
+        other = self._queue_partition(
+            session,
+            dag_id="other_dag",
+            partition_key="2026-09-02",
+            source_keys_by_asset_id={asset.id: ["2026-09-02"]},
+        )
+        self._queue_partition(
+            session, dag_id="other_dag", partition_key="2026-09-03", source_keys_by_asset_id={}
+        )
+
+        with mock.patch.object(
+            BaseAuthManager, "get_authorized_dag_ids", autospec=True, return_value={"dag", "other_dag"}
+        ):
+            response = test_client.delete(
+                path_template.format(dag_id="dag", asset_id=asset.id),
+                params={"partition_key": "2026-09-02"},
+            )
+
+        assert response.status_code == 204
+        session.expire_all()
+        assert {
+            (apdr.target_dag_id, apdr.partition_key) for apdr in session.scalars(select(AssetPartitionDagRun))
+        } == {("other_dag", "2026-09-02"), ("other_dag", "2026-09-03")}
+        assert set(session.scalars(select(PartitionedAssetKeyLog.asset_partition_dag_run_id))) == {other.id}
+
+    def test_keeps_empty_pending_partitions_the_call_did_not_clear(
+        self, test_client, session, create_dummy_dag
+    ):
+        create_dummy_dag()
+        (asset,) = self.create_assets(session=session, num=1)
+        self._queue_partition(
+            session,
+            dag_id="dag",
+            partition_key="2026-09-02",
+            source_keys_by_asset_id={asset.id: ["2026-09-02"]},
+        )
+        # Pending and already empty before the call, for another Dag and another key.
+        self._queue_partition(
+            session, dag_id="other_dag", partition_key="2026-09-03", source_keys_by_asset_id={}
+        )
+
+        with mock.patch.object(
+            BaseAuthManager, "get_authorized_dag_ids", autospec=True, return_value={"dag", "other_dag"}
+        ):
+            response = test_client.delete(
+                f"/assets/{asset.id}/queuedEvents", params={"partition_key": "2026-09-02"}
+            )
+
+        assert response.status_code == 204
+        session.expire_all()
+        assert {
+            (apdr.target_dag_id, apdr.partition_key) for apdr in session.scalars(select(AssetPartitionDagRun))
+        } == {("other_dag", "2026-09-03")}
+
+    @pytest.mark.parametrize(
+        ("editable_dags", "expected_status", "expected_remaining_dag_ids"),
+        [
+            pytest.param({"dag", "hidden_dag"}, 204, set(), id="both-dags-editable"),
+            pytest.param({"dag"}, 204, {"hidden_dag"}, id="one-dag-editable"),
+            pytest.param(set(), 404, {"dag", "hidden_dag"}, id="no-dag-editable"),
+        ],
+    )
+    def test_only_deletes_events_queued_for_editable_dags(
+        self,
+        test_client,
+        session,
+        create_dummy_dag,
+        editable_dags,
+        expected_status,
+        expected_remaining_dag_ids,
+    ):
+        """Being able to read a Dag is not enough: this route deletes only what the user may edit."""
+        create_dummy_dag()
+        (asset,) = self.create_assets(session=session, num=1)
+        for dag_id in ("dag", "hidden_dag"):
+            self._queue_partition(
+                session,
+                dag_id=dag_id,
+                partition_key="2026-09-02",
+                source_keys_by_asset_id={asset.id: ["2026-09-02"]},
+            )
+
+        with mock.patch.object(
+            BaseAuthManager,
+            "get_authorized_dag_ids",
+            side_effect=self._authorized_dag_ids_by_method(
+                readable={"dag", "hidden_dag"}, editable=editable_dags
+            ),
+        ):
+            response = test_client.delete(
+                f"/assets/{asset.id}/queuedEvents", params={"partition_key": "2026-09-02"}
+            )
+
+        assert response.status_code == expected_status
+        session.expire_all()
+        assert set(session.scalars(select(AssetPartitionDagRun.target_dag_id))) == expected_remaining_dag_ids
+        assert (
+            set(session.scalars(select(PartitionedAssetKeyLog.target_dag_id))) == expected_remaining_dag_ids
+        )
+
+    def test_before_only_deletes_older_events(self, test_client, session, create_dummy_dag):
+        dag, _ = create_dummy_dag()
+        (asset,) = self.create_assets(session=session, num=1)
+        with time_machine.travel(DEFAULT_DATE, tick=False):
+            apdr = self._queue_partition(
+                session,
+                dag_id=dag.dag_id,
+                partition_key="us",
+                source_keys_by_asset_id={asset.id: ["us"]},
+            )
+        with time_machine.travel(DEFAULT_DATE + timedelta(hours=2), tick=False):
+            newer = AssetEvent(asset_id=asset.id, partition_key="us", timestamp=timezone.utcnow())
+            session.add(newer)
+            session.flush()
+            session.add(
+                PartitionedAssetKeyLog(
+                    asset_id=asset.id,
+                    asset_event_id=newer.id,
+                    asset_partition_dag_run_id=apdr.id,
+                    source_partition_key="us",
+                    target_dag_id=dag.dag_id,
+                    target_partition_key="us",
+                )
+            )
+            session.commit()
+
+        response = test_client.delete(
+            f"/assets/{asset.id}/queuedEvents",
+            params={
+                "partition_key": "us",
+                "before": from_datetime_to_zulu_without_ms(DEFAULT_DATE + timedelta(hours=1)),
+            },
+        )
+
+        assert response.status_code == 204
+        apdrs, _ = self._remaining(session)
+        assert apdrs == {("us", None)}
+        assert session.scalars(select(PartitionedAssetKeyLog.asset_event_id)).all() == [newer.id]
+
+    @pytest.mark.parametrize(
+        ("path_template", "expected_detail"),
+        [
+            pytest.param(
+                "/assets/{asset_id}/queuedEvents",
+                "Queue event with asset_id: `{asset_id}` and partition_key: `2026-09-02` was not found",
+                id="asset",
+            ),
+            pytest.param(
+                "/dags/{dag_id}/assets/queuedEvents",
+                "Queue event with dag_id: `{dag_id}` and partition_key: `2026-09-02` was not found",
+                id="dag",
+            ),
+            pytest.param(
+                "/dags/{dag_id}/assets/{asset_id}/queuedEvents",
+                "Queued event with dag_id: `{dag_id}` and asset_id: `{asset_id}` and partition_key: `2026-09-02` was not found",
+                id="dag-asset",
+            ),
+        ],
+    )
+    def test_should_respond_404_when_partition_already_created_dag_run(
+        self, test_client, session, create_dummy_dag, path_template, expected_detail
+    ):
+        dag, _ = create_dummy_dag()
+        dag_run_id = session.scalar(select(DagRun.id).where(DagRun.dag_id == dag.dag_id))
+        (asset,) = self.create_assets(session=session, num=1)
+        self._create_asset_dag_run_queues(dag.dag_id, asset.id, session)
+        self._queue_partition(
+            session,
+            dag_id=dag.dag_id,
+            partition_key="2026-09-02",
+            source_keys_by_asset_id={asset.id: ["2026-09-02"]},
+            created_dag_run_id=dag_run_id,
+        )
+
+        response = test_client.delete(
+            path_template.format(dag_id=dag.dag_id, asset_id=asset.id),
+            params={"partition_key": "2026-09-02"},
+        )
+
+        assert response.status_code == 404
+        assert response.json()["detail"] == expected_detail.format(dag_id=dag.dag_id, asset_id=asset.id)
+        assert len(self._remaining(session)[1]) == 1
+        assert len(session.scalars(select(AssetDagRunQueue)).all()) == 1
+
+    def test_should_respond_404_for_events_of_deleted_dag_run(self, test_client, session, create_dummy_dag):
+        dag, _ = create_dummy_dag()
+        dag_run = session.scalar(select(DagRun).where(DagRun.dag_id == dag.dag_id))
+        (asset,) = self.create_assets(session=session, num=1)
+        self._queue_partition(
+            session,
+            dag_id=dag.dag_id,
+            partition_key="2026-09-02",
+            source_keys_by_asset_id={asset.id: ["2026-09-02"]},
+            created_dag_run_id=dag_run.id,
+        )
+        session.delete(dag_run)
+        session.commit()
+        apdrs, pakls = self._remaining(session)
+        assert apdrs == set()
+        assert len(pakls) == 1
+
+        response = test_client.delete(
+            f"/assets/{asset.id}/queuedEvents", params={"partition_key": "2026-09-02"}
+        )
+
+        assert response.status_code == 404
+        assert len(self._remaining(session)[1]) == 1
+
+    def test_delete_does_not_read_back_deleted_row_keys(self, test_client, session, create_dummy_dag):
+        from sqlalchemy import event
+
+        import airflow.settings
+
+        dag, _ = create_dummy_dag()
+        (asset,) = self.create_assets(session=session, num=1)
+        self._queue_partition(
+            session,
+            dag_id=dag.dag_id,
+            partition_key="2026-09-02",
+            source_keys_by_asset_id={asset.id: ["2026-09-02"]},
+        )
+
+        executed_statements: list[str] = []
+
+        def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+            executed_statements.append(" ".join(statement.split()).upper())
+
+        event.listen(airflow.settings.engine, "before_cursor_execute", capture)
+        try:
+            response = test_client.delete(
+                f"/dags/{dag.dag_id}/assets/{asset.id}/queuedEvents",
+                params={"partition_key": "2026-09-02"},
+            )
+        finally:
+            event.remove(airflow.settings.engine, "before_cursor_execute", capture)
+
+        assert response.status_code == 204
+        deletes = [s for s in executed_statements if s.startswith("DELETE")]
+        assert len(deletes) == 2
+        assert [s for s in deletes if "RETURNING" in s] == [], "DELETE must not read back deleted keys"
+        partition_selects = [
+            s for s in executed_statements if s.startswith("SELECT") and "PARTITIONED_ASSET_KEY_LOG" in s
+        ]
+        # Collecting the partitions to clear is the one read of the queued events, and it
+        # projects their ``AssetPartitionDagRun`` id rather than the keys being deleted.
+        assert len(partition_selects) == 1
+        assert partition_selects[0].startswith("SELECT ASSET_PARTITION_DAG_RUN.ID")
+        assert executed_statements.index(partition_selects[0]) < executed_statements.index(deletes[0])
+        after_first_delete = executed_statements[executed_statements.index(deletes[0]) :]
+        assert [s for s in after_first_delete if s.startswith("SELECT")] == [], (
+            "No SELECT may follow a DELETE to read back the keys it removed"
+        )
+
+
 class TestPostAssetEvents(TestAssets):
     @pytest.mark.usefixtures("time_freezer")
     def test_should_respond_200(self, test_client, session):
@@ -2023,6 +2882,9 @@ class TestPostAssetEvents(TestAssets):
             "source_dag_id": None,
             "source_run_id": None,
             "source_map_index": -1,
+            "source_task_instance_id": None,
+            "source_region_id": None,
+            "source_region_index": None,
             "created_dagruns": [],
             "timestamp": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
             "partition_key": None,
@@ -2122,9 +2984,34 @@ class TestPostAssetEvents(TestAssets):
             "source_dag_id": None,
             "source_run_id": None,
             "source_map_index": -1,
+            "source_task_instance_id": None,
+            "source_region_id": None,
+            "source_region_index": None,
             "created_dagruns": [],
             "timestamp": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
             "partition_key": None,
+        }
+
+    @pytest.mark.enable_redact
+    def test_should_return_extra_values_of_non_sensitive_keys_as_written(self, test_client, session):
+        (asset,) = self.create_assets(num=1, session=session)
+        masker = _secrets_masker()
+        patterns, replacer = set(masker.patterns), masker.replacer
+        mask_secret("hunter2")
+        try:
+            event_payload = {
+                "asset_id": asset.id,
+                "extra": {"note": "hunter2", "nested": [{"note": "hunter2"}]},
+            }
+            response = test_client.post("/assets/events", json=event_payload)
+        finally:
+            masker.patterns, masker.replacer = patterns, replacer
+
+        assert response.status_code == 200
+        assert response.json()["extra"] == {
+            "note": "hunter2",
+            "nested": [{"note": "hunter2"}],
+            "from_rest_api": True,
         }
 
     def test_should_update_asset_endpoint(self, test_client, session):
@@ -2173,6 +3060,8 @@ class TestPostAssetEventsTeamResolution(TestAssets):
             group=asset.group,
             extra={"from_rest_api": True},
             source_map_index=-1,
+            source_task_instance_id=None,
+            source_task_instance=None,
             timestamp=DEFAULT_DATE,
             source_task_id=None,
             source_dag_id=None,
@@ -2298,6 +3187,25 @@ class TestPostAssetMaterialize(TestAssets):
         with dag_maker(self.DAG_ASSET_NO, schedule=None, session=session):
             EmptyOperator(task_id="task")
         session.commit()
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_materialize_masks_password_param_in_conf(self, test_client, session, dag_maker):
+        from airflow.sdk.definitions.param import Param
+
+        asset = session.get(AssetModel, 1).to_serialized()
+        with dag_maker(
+            self.DAG_ASSET1_ID,
+            schedule=None,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            session=session,
+        ):
+            EmptyOperator(task_id="task", outlets=asset)
+
+        response = test_client.post(
+            "/assets/1/materialize", json={"conf": {"one_time_code": "super-secret-value"}}
+        )
+        assert response.status_code == 200
+        assert response.json()["conf"] == {"one_time_code": "***"}
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     @mock.patch(
@@ -2439,6 +3347,21 @@ class TestPostAssetMaterialize(TestAssets):
         assert response.json()["note"] == "created from asset page"
         assert response.json()["partition_key"] == "2026-03-23"
         assert response.json()["run_type"] == "asset_materialization"
+
+    @pytest.mark.parametrize(
+        ("key", "conf"),
+        [
+            ("__classname__", {"__classname__": "builtins.dict", "__version__": 0, "__data__": {}}),
+            ("__type", {"nested": {"__type": "datetime", "__var": 0.0}}),
+        ],
+    )
+    def test_should_respond_422_for_reserved_conf_keys(self, test_client, session, key, conf):
+        response = test_client.post("/assets/1/materialize", json={"conf": conf})
+        assert response.status_code == 422
+        detail = str(response.json()["detail"])
+        assert "reserved serialization keys" in detail
+        assert key in detail
+        assert session.scalar(select(func.count()).select_from(DagRun)) == 0
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_should_respond_200_with_trigger_fields_without_dag_run_id(self, test_client):
@@ -2750,6 +3673,49 @@ class TestDeleteAssetQueuedEvents(TestQueuedEventEndpoint):
         response = test_client.delete("/assets/1/queuedEvents")
         assert response.status_code == 404
         assert response.json()["detail"] == "Queue event with asset_id: `1` was not found"
+
+    def _create_queued_events_for_dags(self, session, dag_ids: list[str]) -> AssetModel:
+        (asset,) = self.create_assets(session=session, num=1)
+        _ensure_dags(session, *dag_ids)
+        for dag_id in dag_ids:
+            event = AssetEvent(asset_id=asset.id, timestamp=timezone.utcnow())
+            session.add(event)
+            session.flush()
+            session.add(AssetDagRunQueue(target_dag_id=dag_id, asset_id=asset.id, asset_event_id=event.id))
+        session.commit()
+        return asset
+
+    @pytest.mark.parametrize("query_string", ["", "?dag_id=dag_a"], ids=["no-dag-id", "editable-dag-id"])
+    def test_deletes_only_queued_events_of_editable_dags(self, test_client, session, query_string):
+        """A user who may edit dag_a but only read dag_b must leave dag_b's queued events in place."""
+        asset = self._create_queued_events_for_dags(session, ["dag_a", "dag_b"])
+
+        with mock.patch.object(
+            BaseAuthManager,
+            "get_authorized_dag_ids",
+            side_effect=self._authorized_dag_ids_by_method(readable={"dag_a", "dag_b"}, editable={"dag_a"}),
+        ):
+            response = test_client.delete(f"/assets/{asset.id}/queuedEvents{query_string}")
+
+        assert response.status_code == 204
+        session.expire_all()
+        remaining = session.scalars(select(AssetDagRunQueue.target_dag_id)).all()
+        assert remaining == ["dag_b"]
+
+    def test_responds_404_when_only_readable_dags_have_queued_events(self, test_client, session):
+        """Naming an editable Dag in the query string does not widen the delete to readable Dags."""
+        asset = self._create_queued_events_for_dags(session, ["dag_b"])
+
+        with mock.patch.object(
+            BaseAuthManager,
+            "get_authorized_dag_ids",
+            side_effect=self._authorized_dag_ids_by_method(readable={"dag_a", "dag_b"}, editable={"dag_a"}),
+        ):
+            response = test_client.delete(f"/assets/{asset.id}/queuedEvents?dag_id=dag_a")
+
+        assert response.status_code == 404
+        session.expire_all()
+        assert session.scalars(select(AssetDagRunQueue.target_dag_id)).all() == ["dag_b"]
 
     def test_delete_does_not_read_back_deleted_row_keys(self, test_client, session, create_dummy_dag):
         from sqlalchemy import event

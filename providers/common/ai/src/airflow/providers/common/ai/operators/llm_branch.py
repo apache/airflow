@@ -37,12 +37,14 @@ from airflow.providers.common.ai.utils.decision import (
     review_reason,
     threshold_for,
 )
-from airflow.providers.common.ai.utils.logging import log_run_summary
+from airflow.providers.common.ai.utils.prompt import describe_prompt
 from airflow.providers.common.ai.utils.usage import coerce_usage_limits
 from airflow.providers.standard.exceptions import HITLRejectException
 from airflow.providers.standard.operators.branch import BranchMixIn
 
 if TYPE_CHECKING:
+    from pydantic_ai import Agent
+
     from airflow.sdk import Context
 
 __all__ = ["BranchOption", "DecisionPolicy", "LLMBranchOperator"]
@@ -83,7 +85,7 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
 
     :param prompt: The prompt to send to the LLM.
     :param llm_conn_id: Connection ID for the LLM provider.
-    :param model_id: Model identifier (e.g. ``"openai:gpt-5"``).
+    :param model_id: Model identifier (e.g. ``"openai:gpt-6.1-sol"``).
         Overrides the model stored in the connection's extra field.
     :param fallback_conn_ids: Connection IDs to fail over to, in order, when
         the primary provider is unavailable. Overrides the ``fallback_conn_ids``
@@ -98,19 +100,19 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
         output schema next to the option, so the model reads "here is an option, here is
         what it means" rather than guessing from the task ID; ``min_confidence`` on an
         option, which is experimental, is a bar for that branch alone. A downstream task
-        without an entry is
-        presented by its ID alone and takes the policy's bar. A key that is not a
-        downstream task ID fails the task before the model is called. Descriptions
-        support Jinja templating.
+        without an entry is presented by its ID alone and takes the policy's bar; some
+        decision-model servers refuse an option without a description, so describe every
+        branch when the connection is a decision model. A key that is not a downstream task
+        ID fails the task before the model is called. Descriptions support Jinja templating.
     :param allow_multiple_branches: When ``False`` (default) the LLM returns a
         single task ID. When ``True`` the LLM may return one or more task IDs.
     :param decision_policy: Experimental. A
         :class:`~airflow.providers.common.ai.policies.decision.DecisionPolicy`:
         the confidence a pick needs for the operator to branch on it without a person
         (``min_confidence``) and what happens under it (``on_uncertain``: ``"review"`` or
-        ``"fail"``). Confidence comes from models that report one, such as a classifier
-        model (TypeSafe's); a text model reports none, which counts as uncertain, so
-        swapping the connection does not silently switch off a control the author set.
+        ``"fail"``). Confidence comes from models that report one, such as a decision model;
+        a text model reports none, which counts as uncertain, so swapping the connection does
+        not silently switch off a control the author set.
         A branch's own ``min_confidence`` overrides the policy's for that pick; with
         ``allow_multiple_branches`` the strictest bar among the picked branches applies.
         ``require_approval=True`` still sends every pick to a person regardless.
@@ -118,13 +120,12 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
     :param fail_on_reject: If ``True``, a rejected review fails the task
         instead of skipping the downstream tasks. Generally discouraged,
         as for :class:`~airflow.providers.standard.operators.hitl.ApprovalOperator`.
-        Only takes effect when a review is opened. Default ``False``.
-    :param ignore_downstream_trigger_rules: If ``True``, a rejected review skips
-        every downstream task rather than only the direct ones, so a task whose
-        trigger rule would still run it is skipped too. Only takes effect when a
-        review is opened. Default ``False``.
-    :param agent_params: Additional keyword arguments passed to the pydantic-ai
-        ``Agent`` constructor (e.g. ``retries``, ``model_settings``, ``tools``).
+        Only takes effect when a review is opened. Default ``False``, unlike
+        :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`.
+    :param model_settings: Pydantic AI ``ModelSettings`` for the model call, such as
+        ``temperature`` or ``max_tokens``. See :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`.
+    :param output_retries: How many times the model is asked again when its output
+        fails validation. See :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`.
 
     ``usage_limits`` is inherited from
     :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`.
@@ -132,7 +133,8 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
     Human-in-the-Loop approval parameters are inherited from
     :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`
     (``require_approval``, ``approval_timeout``, ``on_approval_timeout``,
-    ``allow_modifications``, ``approval_notifiers``, ``approval_assigned_users``).
+    ``allow_modifications``, ``approval_notifiers``, ``approval_assigned_users``,
+    ``ignore_downstream_trigger_rules``).
     The task pauses after the LLM chooses the branch(es) and only skips the
     unselected downstream tasks once a reviewer approves. Rejecting the
     review skips the direct downstream tasks except teardowns, matching
@@ -157,15 +159,16 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
         branches: Mapping[str, BranchOption | str] | None = None,
         allow_multiple_branches: bool = False,
         fail_on_reject: bool = False,
-        ignore_downstream_trigger_rules: bool = False,
         **kwargs: Any,
     ) -> None:
-        kwargs.pop("output_type", None)
-        super().__init__(**kwargs)
+        if "output_type" in kwargs:
+            raise TypeError(
+                "LLMBranchOperator does not accept 'output_type'; it builds the output type "
+                "itself from the downstream task IDs."
+            )
+        super().__init__(fail_on_reject=fail_on_reject, **kwargs)
         self.branches = self._normalize_branches(branches)
         self.allow_multiple_branches = allow_multiple_branches
-        self.fail_on_reject = fail_on_reject
-        self.ignore_downstream_trigger_rules = ignore_downstream_trigger_rules
 
     def _normalize_branches(
         self, branches: Mapping[str, BranchOption | str] | None
@@ -203,21 +206,28 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
             name: option.description for name, option in (self.branches or {}).items() if option.description
         }
 
-    def execute(self, context: Context) -> str | Iterable[str] | None:
-        if self._may_review:
-            self.validate_approval_prompt()  # type: ignore[misc]
-
+    def _check_has_downstream_tasks(self) -> None:
         if not self.downstream_task_ids:
             raise ValueError(
                 f"{self.task_id!r} has no downstream tasks. "
                 "LLMBranchOperator requires at least one downstream task to branch into."
             )
 
-        descriptions = self._descriptions
+    def build_agent(self) -> Agent[object, Any]:
+        """Build the agent this task runs, whose output type is one of the downstream task IDs."""
+        self._check_has_downstream_tasks()
         choice_type = _branch_choices(
-            self.task_id, self.downstream_task_ids, descriptions, configured=self.branches or ()
+            self.task_id, self.downstream_task_ids, self._descriptions, configured=self.branches or ()
         )
         output_type: Any = list[choice_type] if self.allow_multiple_branches else choice_type  # type: ignore[valid-type]
+        return self._create_agent(output_type=output_type, instructions=self.system_prompt)
+
+    def execute(self, context: Context) -> str | Iterable[str] | None:
+        if self._may_review:
+            self.validate_approval_prompt()  # type: ignore[misc]
+
+        self._check_has_downstream_tasks()
+        descriptions = self._descriptions
         if self.branches:
             undescribed = sorted(set(self.downstream_task_ids) - set(descriptions))
             if undescribed:
@@ -226,13 +236,8 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
 
-        agent = self.llm_hook.create_agent(
-            output_type=output_type,
-            instructions=self.system_prompt,
-            **self.agent_params,
-        )
-        result = self.run_agent_sync(agent, self.prompt, usage_limits=usage_limits)
-        log_run_summary(self.log, result)
+        agent = self.build_agent()
+        result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
         output = result.output
 
         # The output type validated the pick, so it is a task ID (or IDs) in either encoding.
@@ -283,7 +288,7 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
             chosen = branches if isinstance(branches, str) else json.dumps(branches)
             body = (
                 f"Valid branches: {', '.join(f'`{c}`' for c in choices)}\n\n"
-                f"```\nPrompt: {self.prompt}\n\nChosen branch(es): {chosen}\n```"
+                f"```\nPrompt: {describe_prompt(self.prompt)}\n\nChosen branch(es): {chosen}\n```"
             )
             if review != "require_approval" or model_confidence.confidence:
                 body += "\n\n" + describe_confidence(model_confidence, BARE_OUTPUT_FIELD, threshold)
@@ -296,6 +301,8 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
                 context, branches, body=body, modification_schema=modification_schema, decision=record
             )
 
+        # do_branch may signal success by raising DownstreamTasksSkipped, so clear before it.
+        self._clear_usage_budget(context)
         return self.do_branch(context, branches)
 
     def execute_complete(
@@ -311,19 +318,10 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
             # the branches that ran, and there is no Pydantic output to rehydrate. The helper still
             # finalizes a rejection or timeout before the exception leaves.
             output = self._resume_after_review(context, generated_output, event, decision)
-        except HITLRejectException:
+        except HITLRejectException as e:
             if self.fail_on_reject:
                 raise
-            self.log.info("Rejected by %s. Skipping downstream tasks...", self._describe_responder(event))
-            # The record was finalized before the exception; skip() hands the skip to the supervisor
-            # by raising, so nothing after it runs.
-            task = context["task"]
-            tasks = (
-                task.get_flat_relatives(upstream=False)
-                if self.ignore_downstream_trigger_rules
-                else task.get_direct_relatives(upstream=False)
-            )
-            self.skip(ti=context["ti"], tasks=(t for t in tasks if not t.is_teardown))
+            self._skip_downstream_on_reject(context, e)
             return None
         branches = self._parse_reviewed_branches(output)
         selected = {branches} if isinstance(branches, str) else set(branches)
@@ -334,6 +332,7 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
                 f"{self.task_id!r}. Valid choices: {sorted(self.downstream_task_ids)}."
             )
         self._finalize_decision(context, event, decision, action=branches)
+        self._clear_usage_budget(context)
         return self.do_branch(context, branches)
 
     def _parse_reviewed_branches(self, output: str) -> str | list[str]:

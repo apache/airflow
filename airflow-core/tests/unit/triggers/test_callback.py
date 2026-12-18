@@ -17,17 +17,28 @@
 
 from __future__ import annotations
 
+import os
 from unittest import mock
 
 import pytest
 
+from airflow._shared.timezones import timezone
 from airflow.models.callback import CallbackState
-from airflow.sdk import BaseNotifier
-from airflow.triggers.callback import PAYLOAD_BODY_KEY, PAYLOAD_STATUS_KEY, CallbackTrigger
+from airflow.sdk import BaseNotifier, DeadlineContext
+from airflow.serialization.definitions.dag import SerializedDAG
+from airflow.triggers.callback import (
+    PAYLOAD_BODY_KEY,
+    PAYLOAD_STATUS_KEY,
+    CallbackTrigger,
+    InvalidCallbackPathError,
+    _validate_callback,
+)
 
 TEST_MESSAGE = "test_message"
 TEST_CALLBACK_PATH = "classpath.test_callback"
 TEST_CALLBACK_KWARGS = {"message": TEST_MESSAGE, "context": {"dag_run": "test"}}
+STORED_CONTEXT = {"dag_id": "stored"}
+RUNTIME_CONTEXT = {"dag_id": "my_dag", "logical_date": timezone.datetime(2024, 6, 15)}
 
 
 class ExampleAsyncNotifier(BaseNotifier):
@@ -42,6 +53,75 @@ class ExampleAsyncNotifier(BaseNotifier):
 
     def notify(self, context):
         return f"Sync notification: {self.message}, context: {context}"
+
+
+class TemplatedAsyncNotifier(BaseNotifier):
+    """Renders its own ``message`` template field, as notifiers do."""
+
+    template_fields = ("message",)
+
+    def __init__(self, message, **kwargs):
+        super().__init__(**kwargs)
+        self.raw_message = message
+        self.message = message
+
+    async def async_notify(self, context):
+        return f"raw={self.raw_message} rendered={self.message}"
+
+
+async def example_async_callback(message, context=None):
+    return f"Async callback: {message}"
+
+
+def example_sync_callback(message, context=None):
+    return f"Sync callback: {message}"
+
+
+async def example_async_callback_with_any_kwargs(**kwargs):
+    return "ok"
+
+
+class ExampleAsyncCallableObject:
+    async def __call__(self, message, context=None):
+        return f"Async callable object: {message}"
+
+
+class ExamplePlainClass:
+    def __init__(self, message, context=None):
+        self.message = message
+
+
+class TestValidateCallback:
+    @pytest.mark.parametrize(
+        "callback",
+        [
+            pytest.param(example_async_callback, id="coroutine-function"),
+            pytest.param(ExampleAsyncNotifier, id="async-notifier-class"),
+            pytest.param(mock.AsyncMock(), id="async-mock"),
+        ],
+    )
+    def test_valid_callbacks_pass(self, callback):
+        _validate_callback(callback, "some.callback.path")
+
+    @pytest.mark.parametrize(
+        ("callback", "match"),
+        [
+            pytest.param(os, "does not resolve to a callable", id="module"),
+            pytest.param("not-a-callable", "does not resolve to a callable", id="string"),
+            pytest.param(42, "does not resolve to a callable", id="int"),
+            pytest.param(example_sync_callback, "coroutine function or an awaitable", id="sync-function"),
+            pytest.param(os.getcwd, "coroutine function or an awaitable", id="sync-builtin"),
+            pytest.param(ExamplePlainClass, "coroutine function or an awaitable", id="plain-class"),
+            pytest.param(
+                ExampleAsyncCallableObject(),
+                "coroutine function or an awaitable",
+                id="async-callable-object-rejected-like-the-sdk",
+            ),
+        ],
+    )
+    def test_invalid_callbacks_rejected(self, callback, match):
+        with pytest.raises(InvalidCallbackPathError, match=match):
+            _validate_callback(callback, "some.callback.path")
 
 
 class TestCallbackTrigger:
@@ -151,3 +231,147 @@ class TestCallbackTrigger:
         mock_callback.assert_called_once_with(**TEST_CALLBACK_KWARGS)
         assert failure_event.payload[PAYLOAD_STATUS_KEY] == CallbackState.FAILED
         assert all(s in failure_event.payload[PAYLOAD_BODY_KEY] for s in ["raise", "RuntimeError", exc_msg])
+
+    @pytest.mark.asyncio
+    async def test_run_with_real_coroutine_function_path(self):
+        trigger = CallbackTrigger(
+            callback_path=f"{__name__}.example_async_callback",
+            callback_kwargs={"message": TEST_MESSAGE},
+        )
+        trigger_gen = trigger.run()
+
+        assert (await anext(trigger_gen)).payload[PAYLOAD_STATUS_KEY] == CallbackState.RUNNING
+        success_event = await anext(trigger_gen)
+        assert success_event.payload[PAYLOAD_STATUS_KEY] == CallbackState.SUCCESS
+        assert success_event.payload[PAYLOAD_BODY_KEY] == f"Async callback: {TEST_MESSAGE}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "callback_path",
+        [
+            pytest.param("os.path", id="module"),
+            pytest.param("os.sep", id="non-callable-attribute"),
+            pytest.param(f"{__name__}.ExamplePlainClass", id="plain-class"),
+        ],
+    )
+    async def test_run_fails_for_invalid_callback_path(self, callback_path):
+        trigger = CallbackTrigger(callback_path=callback_path, callback_kwargs={})
+        trigger_gen = trigger.run()
+
+        assert (await anext(trigger_gen)).payload[PAYLOAD_STATUS_KEY] == CallbackState.RUNNING
+        failure_event = await anext(trigger_gen)
+
+        assert failure_event.payload[PAYLOAD_STATUS_KEY] == CallbackState.FAILED
+        assert (
+            "The callback path does not resolve to a valid callback"
+            in failure_event.payload[PAYLOAD_BODY_KEY]
+        )
+        assert "InvalidCallbackPathError" in failure_event.payload[PAYLOAD_BODY_KEY]
+
+    @pytest.mark.asyncio
+    async def test_run_refuses_a_sync_callable_without_calling_it(self):
+        calls = []
+
+        def sync_spy(*args, **kwargs):
+            calls.append((args, kwargs))
+
+        trigger = CallbackTrigger(callback_path=f"{__name__}.example_sync_callback", callback_kwargs={})
+        trigger_gen = trigger.run()
+
+        with mock.patch(f"{__name__}.example_sync_callback", sync_spy):
+            assert (await anext(trigger_gen)).payload[PAYLOAD_STATUS_KEY] == CallbackState.RUNNING
+            failure_event = await anext(trigger_gen)
+
+        assert calls == []
+        assert failure_event.payload[PAYLOAD_STATUS_KEY] == CallbackState.FAILED
+        assert "InvalidCallbackPathError" in failure_event.payload[PAYLOAD_BODY_KEY]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("callback_kwargs", "runtime_context", "expected_call"),
+        [
+            pytest.param(
+                {"message": "{{ dag_id }} {{ logical_date | ds_nodash }}", "nested": ["{{ dag_id }}"]},
+                RUNTIME_CONTEXT,
+                {"message": "my_dag 20240615", "nested": ["my_dag"], "context": RUNTIME_CONTEXT},
+                id="renders-with-runtime-context",
+            ),
+            pytest.param(
+                {"message": "{{ dag_id }}", "context": STORED_CONTEXT},
+                RUNTIME_CONTEXT,
+                {"message": "my_dag", "context": RUNTIME_CONTEXT},
+                id="prefers-runtime-over-stored-context",
+            ),
+            pytest.param(
+                {"message": "{{ dag_id }}", "context": STORED_CONTEXT},
+                None,
+                {"message": "{{ dag_id }}", "context": STORED_CONTEXT},
+                id="stored-context-is-passed-but-not-rendered",
+            ),
+            pytest.param({"message": "{{ dag_id }}"}, None, {"message": "{{ dag_id }}"}, id="no-context"),
+        ],
+    )
+    async def test_run_renders_kwargs(
+        self, mock_import_string, callback_kwargs, runtime_context, expected_call
+    ):
+        trigger = CallbackTrigger(callback_path=TEST_CALLBACK_PATH, callback_kwargs=dict(callback_kwargs))
+        trigger.context_builder = (lambda: runtime_context) if runtime_context is not None else None
+        mock_import_string.return_value = mock.AsyncMock(
+            spec=example_async_callback_with_any_kwargs, return_value="ok"
+        )
+
+        events = [event async for event in trigger.run()]
+
+        assert events[-1].payload[PAYLOAD_STATUS_KEY] == CallbackState.SUCCESS
+        mock_import_string.return_value.assert_called_once_with(**expected_call)
+        # The trigger may be serialized again, so its kwargs are left as they were.
+        assert trigger.callback_kwargs == callback_kwargs
+
+    @pytest.mark.asyncio
+    async def test_run_passes_a_context_stored_before_the_upgrade(self, mock_import_string):
+        deadline = {"id": "abc", "deadline_time": timezone.datetime(2024, 6, 15, 13)}
+        callback_kwargs = {"context": {"deadline": deadline}}
+        trigger = CallbackTrigger(callback_path=TEST_CALLBACK_PATH, callback_kwargs=callback_kwargs)
+        mock_import_string.return_value = mock.AsyncMock(
+            spec=example_async_callback_with_any_kwargs, return_value="ok"
+        )
+
+        events = [event async for event in trigger.run()]
+
+        assert events[-1].payload[PAYLOAD_STATUS_KEY] == CallbackState.SUCCESS
+        context = mock_import_string.return_value.call_args.kwargs["context"]
+        assert isinstance(context["deadline"], DeadlineContext)
+        assert context["deadline"].deadline_time == context["deadline"]["deadline_time"]
+        # The trigger may be serialized again, so its stored context stays a dict.
+        assert trigger.callback_kwargs == {"context": {"deadline": deadline}}
+        assert type(trigger.callback_kwargs["context"]["deadline"]) is dict
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("message", "context", "expected_body"),
+        [
+            pytest.param(
+                "{{ conf_msg }}",
+                {"conf_msg": "{{ dag_id }}", "dag_id": "my_dag"},
+                "raw={{ conf_msg }} rendered={{ dag_id }}",
+                id="a-rendered-value-holding-braces-is-not-rendered-again",
+            ),
+            pytest.param(
+                "{{ dag_id }}",
+                {"dag_id": "my_dag", "dag": SerializedDAG(dag_id="my_dag")},
+                "raw={{ dag_id }} rendered=my_dag",
+                id="template-env-from-a-serialized-dag",
+            ),
+        ],
+    )
+    async def test_notifier_renders_its_own_template_fields(
+        self, mock_import_string, message, context, expected_body
+    ):
+        trigger = CallbackTrigger(callback_path=TEST_CALLBACK_PATH, callback_kwargs={"message": message})
+        trigger.context_builder = lambda: context
+        mock_import_string.return_value = TemplatedAsyncNotifier
+
+        events = [event async for event in trigger.run()]
+
+        assert events[-1].payload[PAYLOAD_STATUS_KEY] == CallbackState.SUCCESS
+        assert events[-1].payload[PAYLOAD_BODY_KEY] == expected_body

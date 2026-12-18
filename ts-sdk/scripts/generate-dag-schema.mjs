@@ -22,7 +22,7 @@
 //
 // Reads the vendored Dag serialization schema (`schema/dag-schema.json`, kept
 // in sync with `airflow-core/src/airflow/serialization/schema.json` by the
-// `sync-ts-sdk-dag-schema` prek hook) and emits
+// `sync-ts-sdk-schemas` prek hook) and emits
 // `src/generated/dag-schema-fields.ts`: the two field interfaces plus the
 // table of schema keys and defaults the serializer needs.
 //
@@ -32,7 +32,8 @@
 // property of the "operator" definition becomes a task field, in schema
 // order, unless one of these rules skips it:
 //
-//   - "_"-prefixed keys are serializer internals (_task_module, _is_mapped, ...)
+//   - "_"-prefixed keys are serializer internals (_task_module, _is_mapped, ...),
+//     except _task_display_name, which Python's task_display_name argument sets
 //   - keys in the definition's "required" list are written by the serializer
 //     itself (task_type, ui_color, ...)
 //   - "has_on_*" keys are flags derived from Python callbacks, not settable
@@ -104,6 +105,8 @@ export const EXCLUDED_TASK_FIELDS = {
   is_setup: "setup/teardown flags carry trigger-rule invariants the SDK does not model yet",
   is_teardown: "setup/teardown flags carry trigger-rule invariants the SDK does not model yet",
   on_failure_fail_dagrun: "only valid on teardown tasks, which the SDK does not model yet",
+  returns_dag_result:
+    "the SDK does not send dag_result on the return-value XCom push, so the flag would do nothing",
 };
 
 /**
@@ -198,7 +201,11 @@ export const UNEXPRESSIBLE_DAG_FIELDS = {
 
 /** Whether the serializer, not the author, owns `key` in `definition`. */
 function isSerializerOwned(key, required) {
-  return key.startsWith("_") || required.has(key) || key.startsWith("has_on_");
+  return (
+    (key.startsWith("_") && key !== "_task_display_name") ||
+    required.has(key) ||
+    key.startsWith("has_on_")
+  );
 }
 
 /**
@@ -367,9 +374,9 @@ export function selectDagFields(schema) {
   return fields;
 }
 
-/** `max_active_tis_per_dag` -> `maxActiveTisPerDag`. */
+/** `max_active_tis_per_dag` -> `maxActiveTisPerDag`, `_task_display_name` -> `taskDisplayName`. */
 export function toCamelCase(key) {
-  return key.replace(/_(.)/g, (_match, char) => char.toUpperCase());
+  return key.replace(/^_/, "").replace(/_(.)/g, (_match, char) => char.toUpperCase());
 }
 
 const LICENSE_HEADER = `/*!
