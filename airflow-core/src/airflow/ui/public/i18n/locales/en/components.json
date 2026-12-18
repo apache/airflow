@@ -83,15 +83,27 @@
     }
   },
   "durationChart": {
+    "blocked": "Blocked by failed tasks",
+    "blockedEstimate": "Blocked · estimate",
+    "completion": "Estimated Dag completion",
+    "completionHint": "Based on up to three recent successes per task in Grid. Assumes overdue tasks finish now. Excludes future queue delays.",
     "duration": "Duration (seconds)",
+    "elapsed": "Elapsed",
+    "estimated": "Est. {{duration}}",
+    "failedEstimate": "Failed · estimate",
+    "incomplete": "Full estimate unavailable",
     "lastDagRun_one": "Last Dag Run",
     "lastDagRun_other": "Last {{count, number}} Dag Runs",
     "lastTaskInstance_one": "Last Task Instance",
     "lastTaskInstance_other": "Last {{count, number}} Task Instances",
     "medianTotalDuration": "Total: {{duration}}",
+    "notStarted": "Not started · estimate",
     "queuedDuration": "Queued Duration",
+    "remaining": "~{{duration}} left",
+    "retryAt": "Retry {{time}}",
     "runAfter": "Run After",
-    "runDuration": "Run Duration"
+    "runDuration": "Run Duration",
+    "runningEstimate": "Running · estimate"
   },
   "fileUpload": {
     "files_other": "{{count, number}} files"
