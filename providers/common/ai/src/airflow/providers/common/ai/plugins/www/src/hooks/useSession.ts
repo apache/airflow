@@ -50,6 +50,7 @@ export function useSession(
   const [loading, setLoading] = useState(true);
   const [taskActive, setTaskActive] = useState<boolean | undefined>(undefined);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollRef = useRef<AbortController | null>(null);
   const sessionRef = useRef<SessionResponse | null>(null);
   const apiRef = useRef(createApi(dagId, runId, taskId, mapIndex, region));
 
@@ -58,32 +59,48 @@ export function useSession(
     setSession(next);
   }, []);
 
+  const cancelPoll = useCallback(() => {
+    pollRef.current?.abort();
+    pollRef.current = null;
+  }, []);
+
   const stopPolling = useCallback(() => {
+    cancelPoll();
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
-  }, []);
+  }, [cancelPoll]);
 
   const fetchSession = useCallback(async () => {
+    if (pollRef.current !== null) return;
+    const poll = new AbortController();
+    pollRef.current = poll;
+    let finished = false;
     try {
-      const data = await apiRef.current.fetchSession();
+      const data = await apiRef.current.fetchSession(poll.signal);
+      if (poll.signal.aborted) return;
       commitSession(data);
       setError(null);
       setTaskActive(true);
-      if (isTerminalStatus(data)) stopPolling();
+      finished = isTerminalStatus(data);
     } catch (err) {
+      if (poll.signal.aborted) return;
       if (err instanceof ApiError) {
         setError(err.message);
         if (err.taskActive !== undefined) {
           setTaskActive(err.taskActive);
-          if (!err.taskActive) stopPolling();
+          finished = !err.taskActive;
         }
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      setLoading(false);
+      if (!poll.signal.aborted) {
+        pollRef.current = null;
+        setLoading(false);
+        if (finished) stopPolling();
+      }
     }
   }, [commitSession, stopPolling]);
 
@@ -96,31 +113,34 @@ export function useSession(
   const sendFeedback = useCallback(
     async (text: string) => {
       const prevSession = sessionRef.current;
-      if (prevSession) {
-        commitSession({
-          ...prevSession,
-          status: "changes_requested" as const,
-          conversation: [
-            ...prevSession.conversation,
-            {
-              role: "human" as const,
-              content: text,
-              iteration: prevSession.iteration,
-            },
-          ],
-        });
-      }
+      const optimisticSession: SessionResponse | null = prevSession && {
+        ...prevSession,
+        status: "changes_requested",
+        conversation: [
+          ...prevSession.conversation,
+          {
+            role: "human",
+            content: text,
+            iteration: prevSession.iteration,
+          },
+        ],
+      };
+      if (optimisticSession) commitSession(optimisticSession);
       try {
         const data = await apiRef.current.submitFeedback(text);
-        commitSession(data);
+        cancelPoll();
+        const current = sessionRef.current;
+        if (!current || (!isTerminalStatus(current) && current.iteration <= data.iteration)) {
+          commitSession(data);
+        }
         setError(null);
       } catch (err) {
-        if (prevSession !== null) commitSession(prevSession);
+        if (prevSession && sessionRef.current === optimisticSession) commitSession(prevSession);
         setError(err instanceof Error ? err.message : String(err));
         throw err;
       }
     },
-    [commitSession],
+    [cancelPoll, commitSession],
   );
 
   const resolveSession = useCallback(

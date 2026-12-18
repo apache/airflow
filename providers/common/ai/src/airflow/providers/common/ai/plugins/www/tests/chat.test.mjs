@@ -39,9 +39,10 @@ globalThis.requestAnimationFrame = setupWin.requestAnimationFrame.bind(setupWin)
 globalThis.cancelAnimationFrame = setupWin.cancelAnimationFrame.bind(setupWin);
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const { act, createElement } = await import("react");
+const { act, createElement, useEffect, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { default: Plugin } = await server.ssrLoadModule("src/main.tsx");
+const { useSession } = await server.ssrLoadModule("src/hooks/useSession.ts");
 const { toaster } = await server.ssrLoadModule("src/toaster.tsx");
 
 await setupWin.happyDOM.close();
@@ -66,7 +67,7 @@ function baseSession(overrides = {}) {
 
 afterEach(() => mock.restoreAll());
 
-async function mountChat(t) {
+async function mountChat(t, Component = Plugin) {
   const win = new Window({ url: "http://localhost/" });
   globalThis.window = win;
   globalThis.document = win.document;
@@ -88,23 +89,24 @@ async function mountChat(t) {
 
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
+  const unmount = () => act(async () => root.unmount());
   t.after(async () => {
-    await act(async () => root.unmount());
+    await unmount();
     await win.happyDOM.close();
   });
 
   await act(async () => {
-    root.render(createElement(Plugin, taskProps));
+    root.render(createElement(Component, taskProps));
   });
   await act(async () => {
     await Promise.resolve();
   });
 
   return {
+    unmount,
     toasts,
     text: () => container.textContent ?? "",
     textarea: () => container.querySelector("textarea"),
-    button: (label) => [...container.querySelectorAll("button")].find((btn) => btn.textContent?.trim() === label),
     typeFeedback: async (value) => {
       const ta = container.querySelector("textarea");
       await act(async () => {
@@ -258,7 +260,10 @@ for (const [actionLabel, endpoint, status, outcomeText, toastTitle] of [
   });
 }
 
-test("normal first-try feedback clears input, shows success toast, and enters Regenerating state", async (t) => {
+test("successful feedback supersedes an in-flight poll and keeps polling", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const stalePoll = Promise.withResolvers();
+  let reads = 0;
   mock.method(globalThis, "fetch", async (input) => {
     if (String(input).includes("/sessions/feedback")) {
       return new Response(
@@ -274,17 +279,27 @@ test("normal first-try feedback clears input, shows success toast, and enters Re
         { status: 200 },
       );
     }
-    return new Response(JSON.stringify(baseSession()), { status: 200 });
+    reads += 1;
+    if (reads === 2) return stalePoll.promise;
+    return Response.json(baseSession({ iteration: reads === 1 ? 1 : 2 }));
   });
 
   const chat = await mountChat(t);
+  await act(async () => t.mock.timers.tick(3000));
+  assert.equal(reads, 2);
   await chat.typeFeedback("Add unit tests");
   await chat.click("Send");
 
+  await act(async () => stalePoll.resolve(Response.json(baseSession())));
   assert.equal(chat.textarea()?.value, "");
   assert.deepEqual(chat.toasts, [{ title: "Feedback sent", type: "success" }]);
   assert.match(chat.text(), /Regenerating\.\.\./);
   assert.match(chat.text(), /Add unit tests/);
+
+  await act(async () => t.mock.timers.tick(3000));
+  assert.equal(reads, 3);
+  assert.match(chat.text(), /Pending Review/);
+  assert.match(chat.text(), /Iteration: 2\/3/);
 });
 
 test("network rejection preserves draft and shows fallback error notification", async (t) => {
@@ -302,4 +317,145 @@ test("network rejection preserves draft and shows fallback error notification", 
   assert.equal(chat.textarea()?.value, "Retry when online");
   assert.deepEqual(chat.toasts, [{ title: "Error", type: "error" }]);
   assert.match(chat.text(), /offline/);
+});
+
+test("failed feedback restores the session when React has a queued render", async (t) => {
+  const initial = baseSession();
+  mock.method(globalThis, "fetch", async (input) => {
+    if (String(input).includes("/sessions/feedback")) throw new Error("offline");
+    return Response.json(initial);
+  });
+
+  let send;
+  function Review() {
+    const [submitting, setSubmitting] = useState(false);
+    const { session, sendFeedback } = useSession("dag", "run", "review", -1);
+    useEffect(() => {
+      send = () => {
+        setSubmitting(true);
+        return sendFeedback("Keep my unsent feedback");
+      };
+    }, [sendFeedback]);
+    return createElement("div", { "data-submitting": submitting }, JSON.stringify(session));
+  }
+
+  const chat = await mountChat(t, Review);
+  assert.deepEqual(JSON.parse(chat.text()), initial);
+  // Let the request fail before React flushes the queued state updates.
+  await act(async () => {
+    await send().catch(() => {});
+  });
+  assert.deepEqual(JSON.parse(chat.text()), initial);
+});
+
+test("approval survives a stale poll response and stops polling", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const stalePoll = Promise.withResolvers();
+  let reads = 0;
+  mock.method(globalThis, "fetch", async (input) => {
+    if (String(input).includes("/sessions/approve")) {
+      return Response.json(baseSession({ status: "approved" }));
+    }
+    reads += 1;
+    return reads === 1 ? Response.json(baseSession()) : stalePoll.promise;
+  });
+
+  const chat = await mountChat(t);
+  await act(async () => t.mock.timers.tick(3000));
+  assert.equal(reads, 2);
+  await chat.click("Approve");
+  await chat.click("Yes");
+  assert.match(chat.text(), /Output Approved/);
+
+  await act(async () => stalePoll.resolve(Response.json(baseSession())));
+  assert.match(chat.text(), /Output Approved/);
+  await act(async () => t.mock.timers.tick(3000));
+  assert.equal(reads, 2);
+});
+
+for (const [outcome, feedbackResponse] of [
+  ["failed", { detail: "Already approved" }],
+  ["successful", baseSession({ status: "changes_requested" })],
+]) {
+  test(`${outcome} feedback preserves a terminal state received while sending`, async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const feedback = Promise.withResolvers();
+    let reads = 0;
+    mock.method(globalThis, "fetch", async (input) => {
+      if (String(input).includes("/sessions/feedback")) return feedback.promise;
+      reads += 1;
+      return Response.json(baseSession(reads === 1 ? {} : { status: "approved" }));
+    });
+
+    const chat = await mountChat(t);
+    await chat.typeFeedback("Keep this draft");
+    await chat.click("Send");
+    assert.match(chat.text(), /Regenerating/);
+    assert.match(chat.text(), /Keep this draft/);
+    await act(async () => t.mock.timers.tick(3000));
+    assert.match(chat.text(), /Output Approved/);
+
+    const status = outcome === "failed" ? 409 : 200;
+    await act(async () => feedback.resolve(Response.json(feedbackResponse, { status })));
+    assert.match(chat.text(), /Output Approved/);
+    assert.doesNotMatch(chat.text(), /Keep this draft/);
+    await act(async () => t.mock.timers.tick(3000));
+    assert.equal(reads, 2);
+  });
+}
+
+test("a poll that is still pending prevents overlapping reads", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const pending = Promise.withResolvers();
+  let reads = 0;
+  mock.method(globalThis, "fetch", async () => {
+    reads += 1;
+    if (reads === 2) return pending.promise;
+    return Response.json(baseSession());
+  });
+
+  const chat = await mountChat(t);
+  await act(async () => t.mock.timers.tick(6000));
+  assert.equal(reads, 2);
+  await act(async () => pending.reject(new Error("Read failed")));
+  assert.match(chat.text(), /Read failed/);
+
+  await act(async () => t.mock.timers.tick(3000));
+  assert.equal(reads, 3);
+  assert.doesNotMatch(chat.text(), /Read failed/);
+});
+
+test("a delayed feedback response preserves a newer review round", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const feedback = Promise.withResolvers();
+  let reads = 0;
+  mock.method(globalThis, "fetch", async (input) => {
+    if (String(input).includes("/sessions/feedback")) return feedback.promise;
+    return Response.json(baseSession({ iteration: ++reads }));
+  });
+
+  const chat = await mountChat(t);
+  await chat.typeFeedback("Revise the draft");
+  await chat.click("Send");
+  await act(async () => t.mock.timers.tick(3000));
+  assert.match(chat.text(), /Iteration: 2\/3/);
+
+  await act(async () => feedback.resolve(Response.json(baseSession({ status: "changes_requested" }))));
+  assert.match(chat.text(), /Iteration: 2\/3/);
+  assert.match(chat.text(), /Pending Review/);
+});
+
+test("unmount cancels the in-flight read and stops polling", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const pending = Promise.withResolvers();
+  const fetch = mock.method(globalThis, "fetch", async () => pending.promise);
+
+  const chat = await mountChat(t);
+  const [, options] = fetch.mock.calls[0].arguments;
+  assert.equal(options?.signal?.aborted, false);
+  await chat.unmount();
+  assert.equal(options.signal.aborted, true);
+  await act(async () => pending.reject(new Error("Canceled")));
+  await act(async () => t.mock.timers.tick(3000));
+  assert.equal(fetch.mock.callCount(), 1);
 });
