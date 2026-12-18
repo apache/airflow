@@ -27,6 +27,17 @@
 Changelog
 ---------
 
+4.16.0
+......
+
+Features
+~~~~~~~~
+
+* ``Show a deferred task's trigger logs from HDFS remote logs after the task finishes (#76631, #78055)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 4.15.0
 ......
 

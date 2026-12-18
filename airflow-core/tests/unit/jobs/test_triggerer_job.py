@@ -3041,6 +3041,33 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         ]
         copies.assert_not_called()
 
+    @pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "storing-files"])
+    def test_a_rotation_for_a_handler_that_keeps_no_copy_is_marked_next_to_the_live_file(
+        self, jobless_supervisor, mocker, tmp_path, streaming
+    ):
+        # With delete_local_logs, a streaming handler removes the rotated file once uploaded, before the store can
+        # have its lines: the mark stays, so a reader knows the live file is not all the watcher logged here.
+        if streaming:
+            handler = mocker.Mock(
+                spec=["processors", "upload", "delete_local_copy"],
+                processors=(object(),),
+                delete_local_copy=True,
+            )
+            handler.upload.side_effect = lambda path, ti: shutil.rmtree(tmp_path / Path(path).parent)
+            uploads = lambda: handler.upload.call_count
+        else:
+            store = self.S3RemoteLogIO(tmp_path, delete_local_copy=True)
+            handler, uploads = store, lambda: store.attempts
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", autospec=True, return_value=handler)
+        with self._capped(tmp_path):
+            self._create(jobless_supervisor, self._watcher_trigger(mocker, 42), mocker)
+            self._log_until_rotated(jobless_supervisor, uploads)
+
+        job_dir = tmp_path / get_trigger_log_dir(42, jobless_supervisor.id)
+        assert not (job_dir / "rotated").exists()
+        assert (job_dir / "trigger.rotated").exists() == streaming
+        assert (job_dir / "trigger.log").is_file()
+
     def test_a_rotation_only_queues_its_upload(self, jobless_supervisor, mocker, tmp_path):
         # The line that rotated the file was read from the runner's log socket: nothing more is done there.
         store = self._Store(tmp_path)

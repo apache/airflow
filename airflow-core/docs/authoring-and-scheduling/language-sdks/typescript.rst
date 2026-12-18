@@ -856,6 +856,9 @@ file, and Airflow refuses to run a bundle whose content was changed after it was
 * ``--outdir <dir>`` sets the output directory (default ``dist``).
 * ``--outfile <path>`` names the output file exactly, which helps when one directory holds several bundles.
   The name must end in ``.min.mjs``.
+* ``--print-manifest`` also prints the Dag and task ids the bundle serves, as JSON on stdout, so you can
+  check them before you deploy. The JSON also holds the supervisor schema version and each Dag's source
+  file, which can change while the ids stay the same.
 
 ``--outdir`` and ``--outfile`` cannot be used together. ``esbuild`` must be installed before you build; the
 runtime install of ``@apache-airflow/ts-sdk`` does not need it.
