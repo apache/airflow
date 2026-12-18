@@ -2831,6 +2831,12 @@ def get_suffix_from_package_in_dist(dist_files: list[str], package: str) -> str 
     return None
 
 
+COMMENTED_OUT_CHANGES_MARKERS = (
+    ".. Below changes are excluded from the changelog",
+    ".. Review and move the new changes",
+)
+
+
 def get_prs_for_package(provider_id: str, current_release_version: str | None = None) -> list[int]:
     prs: list[int] = []
     seen_prs: set[int] = set()
@@ -2854,8 +2860,8 @@ def get_prs_for_package(provider_id: str, current_release_version: str | None = 
             if len(line) > 1 and all(c == "." for c in line.strip()):
                 # Header for next version reached
                 break
-            if line.startswith(".. Below changes are excluded from the changelog"):
-                # The reminder of PRs is not important skipping it
+            if line.startswith(COMMENTED_OUT_CHANGES_MARKERS):
+                # The rest of the release section is commented out, so it is not in the changelog.
                 break
             if line.lstrip().startswith("*"):
                 for pr_match in PR_REFERENCE_PATTERN.findall(line):
@@ -2951,54 +2957,6 @@ def create_github_issue_url(title: str, body: str, labels: Iterable[str]) -> str
     )
 
 
-def get_commented_out_prs_from_provider_changelogs() -> list[int]:
-    """
-    Returns list of PRs that are commented out in the changelog.
-    :return: list of PR numbers that appear only in comments in changelog.rst files in "providers" dir
-    """
-    commented_prs = set()
-
-    # Get all provider distributions
-    provider_distributions_metadata = get_provider_distributions_metadata()
-
-    for provider_id in provider_distributions_metadata.keys():
-        provider_details = get_provider_details(provider_id)
-        changelog_path = provider_details.changelog_path
-        print(f"[info]Checking changelog {changelog_path} for PRs to be excluded automatically.")
-        if not changelog_path.exists():
-            continue
-
-        changelog_lines = changelog_path.read_text().splitlines()
-        in_excluded_section = False
-
-        for line in changelog_lines:
-            # Check if we're entering an excluded/commented section
-            if line.strip().startswith(
-                ".. Below changes are excluded from the changelog"
-            ) or line.strip().startswith(".. Review and move the new changes"):
-                in_excluded_section = True
-                continue
-            # Check if we're exiting the excluded section (new version header or regular content)
-            # Version headers are lines that contain only dots (like "4.10.1" followed by "......")
-            # Or lines that start with actual content sections like "Misc", "Features", etc.
-            if (
-                in_excluded_section
-                and line
-                and not line.strip().startswith("..")
-                and not line.strip().startswith("*")
-            ):
-                # end excluded section with empty line
-                if line.strip() == "":
-                    in_excluded_section = False
-
-            # Extract PRs from excluded sections
-            if in_excluded_section and line.strip().startswith("*"):
-                for pr_match in PR_REFERENCE_PATTERN.findall(line):
-                    commented_prs.add(int(pr_match))
-
-    return sorted(commented_prs)
-
-
 @release_management_group.command(
     name="generate-issue-content-providers", help="Generates content for issue to test the release."
 )
@@ -3055,11 +3013,6 @@ def generate_issue_content_providers(
             excluded_prs = {int(pr) for pr in excluded_pr_list.split(",")}
         else:
             excluded_prs = set()
-        commented_prs = get_commented_out_prs_from_provider_changelogs()
-        console_print(
-            "[info]Automatically excluding {len(commented_prs)} PRs that are only commented out in changelog:"
-        )
-        excluded_prs.update(commented_prs)
         all_prs: set[int] = set()
         all_retrieved_prs: set[int] = set()
         provider_prs: dict[str, list[int]] = {}
