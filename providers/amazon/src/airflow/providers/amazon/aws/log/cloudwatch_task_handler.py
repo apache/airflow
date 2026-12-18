@@ -96,6 +96,18 @@ def cloudwatch_stream_name(path: str) -> str:
     return _shorten_stream_name(shortened, _CLOUDWATCH_MAX_STREAM_NAME_LENGTH)
 
 
+def _legacy_cloudwatch_stream_name(path: str) -> str | None:
+    """Return the pre-encoding ``replace(':', '_')`` stream name if distinct and valid for CloudWatch."""
+    legacy = path.replace(":", "_")
+    if (
+        legacy == cloudwatch_stream_name(path)
+        or "*" in legacy
+        or len(legacy) > _CLOUDWATCH_MAX_STREAM_NAME_LENGTH
+    ):
+        return None
+    return legacy
+
+
 def _ensure_stream_name(name: str) -> str:
     if ":" in name or "*" in name or len(name) > _CLOUDWATCH_MAX_STREAM_NAME_LENGTH:
         return cloudwatch_stream_name(name)
@@ -410,6 +422,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         state = getattr(ti, "state", None)
         job = getattr(ti, "triggerer_job", None) if state == TaskInstanceState.DEFERRED else None
         job_id = job.id if job and job.is_alive() else None
+        fallback_stream: str | None = None
         if relative_path.endswith("/"):
             # Read as a stream name, a directory would give a "No log stream found" notice as a log line.
             # One that can't be listed raises, as the S3 reader does.
@@ -418,30 +431,48 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             # A read with no task instance names its stream. The UI polls a running task's log, and a try
             # that hasn't deferred has no trigger log streams.
             names = [cloudwatch_stream_name(relative_path)]
+            fallback_stream = _legacy_cloudwatch_stream_name(relative_path)
         else:
-            fallback = cloudwatch_stream_name(relative_path)
+            primary = cloudwatch_stream_name(relative_path)
             try:
-                names = self._list_task_log_stream_names(relative_path, ti, job_id) or [fallback]
+                names = self._list_task_log_stream_names(relative_path, ti, job_id)
+                if not names:
+                    names = [primary]
+                    fallback_stream = _legacy_cloudwatch_stream_name(relative_path)
             except (ClientError, BotoCoreError) as e:
                 messages.append(f"Could not list Cloudwatch log streams under {relative_path}: {e}")
-                names = [fallback]
+                names = [primary]
+                fallback_stream = _legacy_cloudwatch_stream_name(relative_path)
         live = None
+        live_fallback: str | None = None
         if job_id is not None:
             # The triggerer's log server may be out of reach, so its live stream is read here too; where both
             # are read, FileTaskHandler drops the lines they share. It is read by name, as it only exists
             # from the trigger's first upload on, which a listing can predate.
-            live = cloudwatch_stream_name(FileTaskHandler.add_triggerer_suffix(relative_path, job_id=job_id))
-            if live not in names:
+            live_path = FileTaskHandler.add_triggerer_suffix(relative_path, job_id=job_id)
+            live = cloudwatch_stream_name(live_path)
+            legacy_live = _legacy_cloudwatch_stream_name(live_path)
+            if live not in names and (legacy_live is None or legacy_live not in names):
                 names = [*names, live]
+                live_fallback = legacy_live
         logs: list[RawLogStream] = []
         for name in names:
             messages.append(
                 f"Reading remote log from Cloudwatch log_group: {self.log_group} log_stream: {name}"
             )
+            stream_fallback = live_fallback if name == live else fallback_stream
             events = (
-                self.get_cloudwatch_logs(name, ti, missing_ok=name == live)
+                self.get_cloudwatch_logs(
+                    name, ti, missing_ok=name == live, fallback_stream_name=stream_fallback
+                )
                 if tail_lines is None
-                else self.get_cloudwatch_logs_tail(name, ti, tail_lines=tail_lines, missing_ok=name == live)
+                else self.get_cloudwatch_logs_tail(
+                    name,
+                    ti,
+                    tail_lines=tail_lines,
+                    missing_ok=name == live,
+                    fallback_stream_name=stream_fallback,
+                )
             )
             logs.append(self._parse_log_event_as_dumped_json(event) for event in events)
 
@@ -471,10 +502,21 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         pages = paginator.paginate(
             logGroupName=self.log_group, logStreamNamePrefix=cloudwatch_stream_name(prefix)
         )
-        return [log_stream["logStreamName"] for page in pages for log_stream in page["logStreams"]]
+        names = [log_stream["logStreamName"] for page in pages for log_stream in page["logStreams"]]
+        if not names and (legacy_prefix := _legacy_cloudwatch_stream_name(prefix)):
+            legacy_pages = paginator.paginate(logGroupName=self.log_group, logStreamNamePrefix=legacy_prefix)
+            names = [
+                log_stream["logStreamName"] for page in legacy_pages for log_stream in page["logStreams"]
+            ]
+        return names
 
     def get_cloudwatch_logs(
-        self, stream_name: str, task_instance: RuntimeTI | None, *, missing_ok: bool = False
+        self,
+        stream_name: str,
+        task_instance: RuntimeTI | None,
+        *,
+        missing_ok: bool = False,
+        fallback_stream_name: str | None = None,
     ) -> Generator[CloudWatchLogEvent, None, None]:
         """
         Return all logs from the given log stream.
@@ -498,13 +540,31 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code") != "ResourceNotFoundException":
                     raise
+                if fallback_stream_name and fallback_stream_name != stream_name:
+                    fallback_events = self.hook.get_log_events(
+                        log_group=self.log_group,
+                        log_stream_name=fallback_stream_name,
+                        end_time=end_time,
+                    )
+                    try:
+                        yield from self._dedupe_events(fallback_events)
+                        return
+                    except ClientError as fallback_err:
+                        if fallback_err.response.get("Error", {}).get("Code") != "ResourceNotFoundException":
+                            raise
                 if not missing_ok:
                     yield self._missing_stream_notice(stream_name, end_time)
 
         return _iter_events()
 
     def get_cloudwatch_logs_tail(
-        self, stream_name: str, task_instance: RuntimeTI | None, *, tail_lines: int, missing_ok: bool = False
+        self,
+        stream_name: str,
+        task_instance: RuntimeTI | None,
+        *,
+        tail_lines: int,
+        missing_ok: bool = False,
+        fallback_stream_name: str | None = None,
     ) -> Generator[CloudWatchLogEvent, None, None]:
         """
         Return the last ``tail_lines`` events of the given log stream, oldest first, read lazily from its end.
@@ -514,35 +574,48 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         stream_name = _ensure_stream_name(stream_name)
         end_time = self._get_end_time(task_instance)
 
-        def _iter_events() -> Generator[CloudWatchLogEvent, None, None]:
+        def _read_tail(name: str) -> list[CloudWatchLogEvent]:
             pages: list[list[CloudWatchLogEvent]] = []
             seen: set[tuple[int, str]] = set()
             token: str | None = None
+            while len(seen) < tail_lines:
+                response = self.hook.conn.get_log_events(
+                    logGroupName=self.log_group,
+                    logStreamName=name,
+                    startFromHead=False,
+                    limit=min(tail_lines - len(seen), _GET_LOG_EVENTS_MAX_LIMIT),
+                    **({"endTime": end_time} if end_time is not None else {}),
+                    **({"nextToken": token} if token is not None else {}),
+                )
+                page = response["events"]
+                pages.append(page)
+                seen.update((event["timestamp"], event["message"]) for event in page)
+                # The same token back means the head of the stream was reached.
+                if response.get("nextBackwardToken") in (None, token):
+                    break
+                token = response["nextBackwardToken"]
+            # Each page is oldest first, and older than the one before it.
+            return list(self._dedupe_events(event for page in reversed(pages) for event in page))
+
+        def _iter_events() -> Generator[CloudWatchLogEvent, None, None]:
             try:
-                while len(seen) < tail_lines:
-                    response = self.hook.conn.get_log_events(
-                        logGroupName=self.log_group,
-                        logStreamName=stream_name,
-                        startFromHead=False,
-                        limit=min(tail_lines - len(seen), _GET_LOG_EVENTS_MAX_LIMIT),
-                        **({"endTime": end_time} if end_time is not None else {}),
-                        **({"nextToken": token} if token is not None else {}),
-                    )
-                    page = response["events"]
-                    pages.append(page)
-                    seen.update((event["timestamp"], event["message"]) for event in page)
-                    # The same token back means the head of the stream was reached.
-                    if response.get("nextBackwardToken") in (None, token):
-                        break
-                    token = response["nextBackwardToken"]
+                events = _read_tail(stream_name)
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code") != "ResourceNotFoundException":
                     raise
-                if not missing_ok:
-                    yield self._missing_stream_notice(stream_name, end_time)
-                return
-            # Each page is oldest first, and older than the one before it.
-            events = list(self._dedupe_events(event for page in reversed(pages) for event in page))
+                if fallback_stream_name and fallback_stream_name != stream_name:
+                    try:
+                        events = _read_tail(fallback_stream_name)
+                    except ClientError as fallback_err:
+                        if fallback_err.response.get("Error", {}).get("Code") != "ResourceNotFoundException":
+                            raise
+                        if not missing_ok:
+                            yield self._missing_stream_notice(stream_name, end_time)
+                        return
+                else:
+                    if not missing_ok:
+                        yield self._missing_stream_notice(stream_name, end_time)
+                    return
             yield from events[-tail_lines:]
 
         return _iter_events()
@@ -688,12 +761,14 @@ class CloudwatchTaskHandler(FileTaskHandler, LoggingMixin):
     def _read_remote_logs(
         self, task_instance, try_number, metadata=None
     ) -> tuple[LogSourceInfo, LogMessages]:
-        stream_name = self._render_filename(task_instance, try_number)
+        raw_path = super()._render_filename(task_instance, try_number)
+        stream_name = cloudwatch_stream_name(raw_path)
+        fallback = _legacy_cloudwatch_stream_name(raw_path)
         messages = [
             f"Reading remote log from Cloudwatch log_group: {self.io.log_group} log_stream: {stream_name}"
         ]
         try:
-            events = self.io.get_cloudwatch_logs(stream_name, task_instance)
+            events = self.io.get_cloudwatch_logs(stream_name, task_instance, fallback_stream_name=fallback)
             logs = ["\n".join(self._event_to_str(event) for event in events)]
         except Exception as e:
             logs = []

@@ -638,7 +638,7 @@ class TestCloudRemoteLogIO:
             log.warning("Kept")
             self.subject.close()
 
-            _, logs = self.subject.read(self.task_log_path.replace(":", "_"), self.ti)
+            _, logs = self.subject.read(self.task_log_path, self.ti)
             assert logs == [
                 '{"event": "Kept", "timestamp": "2025-03-27T21:58:01.002345Z", "level": "warning"}\n'
             ]
@@ -1367,6 +1367,47 @@ class TestCloudWatchPerStreamFlush:
 
         _, callback_logs = subject.stream(long_callback, None)
         assert _events(callback_logs) == ["callback-line"]
+
+    @pytest.mark.parametrize(
+        "rel_path",
+        [
+            pytest.param(
+                "dag_id=d/run_id=manual__2025-03-27T21:58:01+00:00/task_id=t/attempt=1.log",
+                id="manual-timestamp",
+            ),
+            pytest.param("dag_id=d/run_id=c:1/task_id=t/attempt=1.log", id="colon-run-id"),
+            pytest.param(
+                f"dag_id={'d' * 200}/run_id={'r' * 200}/task_id={'t' * 50}/attempt=1.log", id="480-chars"
+            ),
+        ],
+    )
+    def test_reads_legacy_streams_written_before_upgrade(self, tmp_path, rel_path):
+        subject = self._make_io(tmp_path)
+        conn = boto3.client("logs", region_name="us-west-2")
+        legacy_task = rel_path.replace(":", "_")
+        legacy_trigger = f"{rel_path}.trigger.9.log".replace(":", "_")
+        now_ms = int(time.time() * 1000)
+        for stream_name, ts, event in (
+            (legacy_task, now_ms, "legacy-task"),
+            (legacy_trigger, now_ms + 1000, "legacy-trigger"),
+        ):
+            conn.create_log_stream(logGroupName="tasks", logStreamName=stream_name)
+            conn.put_log_events(
+                logGroupName="tasks",
+                logStreamName=stream_name,
+                logEvents=[{"timestamp": ts, "message": json.dumps({"event": event})}],
+            )
+
+        # Direct read (ti=None) and tail read fall back to the legacy stream.
+        _, direct_logs = subject.stream(rel_path, None)
+        assert _events(direct_logs) == ["legacy-task"]
+        _, tail_logs = subject.stream(rel_path, None, tail_lines=5)
+        assert _events(tail_logs) == ["legacy-task"]
+
+        # Task read with ti lists the legacy prefix and reads both task and trigger streams.
+        ti = SimpleNamespace(state=State.SUCCESS, try_number=1, end_date=None)
+        _, task_logs = subject.stream(rel_path, ti)
+        assert sorted(_events(task_logs)) == ["legacy-task", "legacy-trigger"]
 
 
 @pytest.mark.db_test
