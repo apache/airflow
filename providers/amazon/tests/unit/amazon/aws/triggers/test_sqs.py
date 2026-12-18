@@ -100,6 +100,49 @@ class TestSqsTriggers:
         messages = await self.sqs_trigger.poke(client=mock_client)
         assert len(messages) == 0
 
+    @pytest.mark.asyncio
+    async def test_poke_keeps_earlier_batches_when_a_later_receive_fails(self):
+        self.sqs_trigger.num_batches = 2
+        self.sqs_trigger.delete_message_on_reception = True
+        self.sqs_trigger.message_filtering = None
+        mock_client = AsyncMock()
+        message = {"MessageId": "1", "ReceiptHandle": "handle-1", "Body": "test"}
+        mock_client.receive_message.side_effect = [{"Messages": [message]}, RuntimeError("throttled")]
+        mock_client.delete_message_batch.return_value = {"Successful": [{"Id": "1"}]}
+
+        with pytest.raises(RuntimeError, match="throttled"):
+            await self.sqs_trigger.poke(client=mock_client)
+
+        mock_client.delete_message_batch.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_poke_deletes_unique_messages_with_latest_receipt_handles(self):
+        self.sqs_trigger.num_batches = 2
+        self.sqs_trigger.delete_message_on_reception = True
+        self.sqs_trigger.message_filtering = None
+        mock_client = AsyncMock()
+        first = {"MessageId": "1", "ReceiptHandle": "handle-1", "Body": "a"}
+        second = {"MessageId": "2", "ReceiptHandle": "handle-2", "Body": "b"}
+        redelivered = {**first, "ReceiptHandle": "handle-1-new"}
+        mock_client.receive_message.side_effect = [{"Messages": [first]}, {"Messages": [redelivered, second]}]
+        mock_client.delete_message_batch.return_value = {"Successful": [{"Id": "1"}]}
+
+        messages = await self.sqs_trigger.poke(client=mock_client)
+
+        assert messages == [redelivered, second]
+        assert [call[0] for call in mock_client.mock_calls] == [
+            "receive_message",
+            "receive_message",
+            "delete_message_batch",
+        ]
+        mock_client.delete_message_batch.assert_awaited_once_with(
+            QueueUrl=self.sqs_trigger.sqs_queue,
+            Entries=[
+                {"Id": "1", "ReceiptHandle": "handle-1-new"},
+                {"Id": "2", "ReceiptHandle": "handle-2"},
+            ],
+        )
+
 
 @mark_common_msg_queue_test
 class TestMessageQueueTrigger:

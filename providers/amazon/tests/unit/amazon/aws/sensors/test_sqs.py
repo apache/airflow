@@ -413,6 +413,19 @@ class TestSqsSensor:
         for message in messages:
             assert message in received_messages
 
+    @mock.patch("airflow.providers.amazon.aws.sensors.sqs.SqsSensor.poll_sqs")
+    @mock.patch("airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn")
+    def test_poke_keeps_earlier_batches_when_a_later_receive_fails(self, mocked_client, poll_sqs):
+        message = {"MessageId": "1", "ReceiptHandle": "handle-1", "Body": "hello"}
+        poll_sqs.side_effect = [{"Messages": [message]}, RuntimeError("throttled")]
+        mocked_client.delete_message_batch.return_value = {"Successful": [{"Id": "1"}]}
+
+        sensor = SqsSensor(**self.default_op_kwargs, num_batches=2)
+        with pytest.raises(RuntimeError, match="throttled"):
+            sensor.poke(context={})
+
+        mocked_client.delete_message_batch.assert_not_called()
+
     def test_sqs_deferrable(self):
         sensor = SqsSensor(**self.default_op_kwargs, deferrable=True)
         with pytest.raises(TaskDeferred):
