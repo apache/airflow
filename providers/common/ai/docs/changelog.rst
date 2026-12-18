@@ -26,6 +26,17 @@ Changelog
 ---------
 
 .. warning::
+  ``ModalSandboxBackend`` **no longer runs the image's default command**
+
+  Modal shuts a sandbox down when the command it was started with exits, so an image whose
+  default command exits at once, such as ``ghcr.io/astral-sh/uv:python3.12-bookworm-slim``,
+  lost its sandbox within seconds. The backend now starts every sandbox with
+  ``sleep infinity``. An image whose default command starts a service the agent uses needs
+  ``command=None`` to keep running it. An image whose ``ENTRYPOINT`` is a program that does
+  not run its arguments still exits, and needs the entrypoint cleared
+  (:ref:`sandbox-backend-modal`).
+
+.. warning::
   ``DocumentLoaderOperator`` **settings it cannot use now fail the task without retrying**
 
   A ``parser`` or file type with no parser ("No parser found for backend", "No parser
