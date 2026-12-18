@@ -19,9 +19,18 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
+from collections import deque
 from collections.abc import AsyncIterator
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
+
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    ConnectionError as BotoConnectionError,
+    HTTPClientError,
+)
 
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.common.compat.triggers import BaseEventTrigger
@@ -36,6 +45,23 @@ if TYPE_CHECKING:
 # JSON map of object key to ETag); the full key is
 # suffixed per watched object so several watchers on one asset do not overwrite each other.
 _WATERMARK_KEY_PREFIX = "s3_key_update_etag"
+
+# Minimum time between yielding an event and saving the state that marks it reported. The
+# triggerer writes a yielded event to the database on a later pass of its loop, about a second
+# after the yield, while a store write lands at once; saving sooner lets a crash record an object
+# as reported before its event exists.
+_SAVE_DELAY_SECONDS = 10
+
+_THROTTLING_ERROR_CODES = frozenset({"SlowDown", "Throttling", "ThrottlingException", "RequestTimeout"})
+
+
+def _is_transient_error(error: Exception) -> bool:
+    if isinstance(error, (HTTPClientError, BotoConnectionError)):
+        return True
+    if isinstance(error, ClientError):
+        status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+        return status >= 500 or error.response.get("Error", {}).get("Code") in _THROTTLING_ERROR_CODES
+    return False
 
 
 class S3KeyTrigger(BaseTrigger):
@@ -294,9 +320,10 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
       objects already there without firing. Deleting an object does not fire; uploading it
       again does. Folder objects (keys ending with ``/``) are ignored.
 
-    What the trigger last reported is saved in the asset state store at the start of the next
-    poll, so a triggerer restart does not fire again for an object already reported. A restart
-    within ``poke_interval`` of an event can fire that event again; it never drops one. Without a
+    What the trigger last reported is saved in the asset state store at the first poll at least
+    10 seconds after the event, so a triggerer restart does not fire again for an object already
+    reported. A restart before that save fires the event again; an event is only lost if the
+    triggerer takes longer than that to write it to the database. Without a
     usable store (Airflow before 3.3.0, or before 3.5.0 when one trigger watches several assets)
     it only lives in memory: on each triggerer restart a single key fires once for the current
     object, and a prefix records its objects again, so an upload made while the triggerer was
@@ -308,6 +335,9 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
     logs a warning; MySQL rejects it past 16 MB. For a large prefix configure
     ``[workers] state_store_backend`` to store the state outside the database, or send S3 event
     notifications to SQS and watch the queue instead.
+
+    Throttling, 5xx and connection errors from S3 are logged and the poll is retried after
+    ``poke_interval``; any other error, such as a 403, fails the trigger.
 
     Watching a single key needs ``s3:GetObject`` on the key. To wait for a key that does not
     exist yet it also needs ``s3:ListBucket`` on the bucket: without it S3 answers a missing key
@@ -355,6 +385,7 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         self.last_seen_etag = last_seen_etag
         self.hook_params = hook_params or {}
         self._watermark_warning_logged = False
+        self._pending_saves: deque[tuple[float, str]] = deque()
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize S3KeyUpdateTrigger arguments and classpath."""
@@ -439,6 +470,26 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
                 "keeping it in memory, so it is lost when the triggerer restarts"
             )
 
+    def _queue_save(self, value: str) -> None:
+        self._pending_saves.append((time.monotonic(), value))
+
+    async def _save_settled_state(self) -> None:
+        """Save the newest queued state that is at least ``_SAVE_DELAY_SECONDS`` old."""
+        value = None
+        while self._pending_saves and time.monotonic() - self._pending_saves[0][0] >= _SAVE_DELAY_SECONDS:
+            value = self._pending_saves.popleft()[1]
+        if value is not None:
+            await self._save_watermark(value)
+
+    def _log_poll_failure(self, error: Exception) -> None:
+        self.log.warning(
+            "Polling s3://%s/%s failed; retrying in %s seconds: %s",
+            self.bucket_name,
+            self.bucket_key,
+            self.poke_interval,
+            error,
+        )
+
     def _build_event(
         self,
         key: str,
@@ -477,23 +528,23 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
             # "" marks a deleted key: the store rejects None, and S3 never returns an empty ETag.
             self.last_seen_etag = stored or None
 
-        # The triggerer writes a yielded event to the database on a later pass of its loop, about
-        # a second after the yield, while a store write lands at once. Saving one poll late, after
-        # the sleep, keeps a crash from recording an object as reported before its event exists.
-        # A crash during the sleep fires the event again instead.
-        unsaved: str | None = None
         while True:
-            if unsaved is not None:
-                await self._save_watermark(unsaved)
-                unsaved = None
-            # head_object returns None while the key does not exist yet; keep polling until
-            # it appears.
-            head = (
-                await self.hook.get_head_object_async(
-                    client=client, key=self.bucket_key, bucket_name=self.bucket_name
+            await self._save_settled_state()
+            try:
+                # head_object returns None while the key does not exist yet; keep polling until
+                # it appears.
+                head = (
+                    await self.hook.get_head_object_async(
+                        client=client, key=self.bucket_key, bucket_name=self.bucket_name
+                    )
+                    or {}
                 )
-                or {}
-            )
+            except (ClientError, BotoCoreError) as error:
+                if not _is_transient_error(error):
+                    raise
+                self._log_poll_failure(error)
+                await asyncio.sleep(self.poke_interval)
+                continue
             # Re-uploading byte-identical content usually keeps the ETag, so it usually does
             # not fire, even on a versioned bucket where each upload gets a new VersionId.
             # It can fire when the ETag is not an MD5 of the data (SSE-KMS, SSE-C, or a
@@ -501,11 +552,11 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
             etag = head.get("ETag")
             if etag is None and self.last_seen_etag is not None:
                 # Forget a deleted object so that uploading it again fires, as in prefix mode.
-                unsaved = ""
+                self._queue_save("")
                 self.last_seen_etag = None
             elif etag is not None and etag != self.last_seen_etag:
                 previous_etag = self.last_seen_etag
-                unsaved = etag
+                self._queue_save(etag)
                 self.last_seen_etag = etag
                 yield self._build_event(
                     self.bucket_key, etag, previous_etag, head.get("LastModified"), head.get("ContentLength")
@@ -531,16 +582,20 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         stored = await self._load_watermark()
         seen: dict[str, str] | None = json.loads(stored) if stored is not None else None
 
-        # Saved one poll late for the reason given in _watch_key.
-        unsaved: dict[str, str] | None = None
         while True:
-            if unsaved is not None:
-                await self._save_watermark(json.dumps(unsaved, sort_keys=True))
-                unsaved = None
-            objects = await self._list_objects(client)
+            await self._save_settled_state()
+            try:
+                objects = await self._list_objects(client)
+            except (ClientError, BotoCoreError) as error:
+                if not _is_transient_error(error):
+                    raise
+                self._log_poll_failure(error)
+                await asyncio.sleep(self.poke_interval)
+                continue
             current = {key: obj["ETag"] for key, obj in objects.items()}
             if current != seen:
-                previous, seen, unsaved = seen, current, current
+                previous, seen = seen, current
+                self._queue_save(json.dumps(current, sort_keys=True))
                 if previous is not None:
                     changed = sorted(
                         (obj for key, obj in objects.items() if previous.get(key) != obj["ETag"]),
