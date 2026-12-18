@@ -22,6 +22,7 @@ import re
 from unittest.mock import DEFAULT, Mock, call, patch
 
 import pytest
+import requests
 from keycloak import KeycloakAdmin
 from keycloak.exceptions import KeycloakGetError
 
@@ -29,6 +30,8 @@ from airflow.api_fastapi.auth.managers.models.resource_details import AccessView
 from airflow.api_fastapi.common.types import MenuItem
 from airflow.cli import cli_parser
 from airflow.providers.keycloak.auth_manager.cli.commands import (
+    LEGACY_READ_ONLY_REMAINING_POLICIES_WARNING,
+    LEGACY_READ_ONLY_UNCHANGED_WARNING,
     SUPER_ADMIN_ROLE_NAME,
     TEAM_ROLE_NAMES,
     TEAM_SCOPED_RESOURCE_NAMES,
@@ -44,6 +47,7 @@ from airflow.providers.keycloak.auth_manager.cli.commands import (
     _get_default_permission_configs,
     _get_extended_resource_methods,
     _get_resource_methods,
+    _get_resource_names_to_create,
     _get_scopes_to_create,
     _preview_permission_update,
     _preview_resources,
@@ -68,6 +72,22 @@ DAG_BUNDLES_MENU = (
     ["Dag Bundles"] if hasattr(MenuItem, "DAG_BUNDLES") and not hasattr(AccessView, "DAG_BUNDLES") else []
 )
 EXISTING_ROLES = [{"name": role_name} for role_name in (*TEAM_ROLE_NAMES, SUPER_ADMIN_ROLE_NAME)]
+# From Airflow 3.4.1, the Dag bundles view is checked against ``OpView``.
+OP_MENU = {"Config", "Connections", "Variables"} | (
+    {"Dag Bundles"} if hasattr(MenuItem, "DAG_BUNDLES") and hasattr(AccessView, "DAG_BUNDLES") else set()
+)
+EXPECTED_DEFAULT_MENU_PERMISSIONS = [
+    (
+        "DefaultMenuAccess",
+        [item.value for item in MenuItem if item.value not in OP_MENU],
+        ["Viewer", "User", "Op", "Admin", "SuperAdmin"],
+    ),
+    (
+        "OpMenuAccess",
+        [item.value for item in MenuItem if item.value in OP_MENU],
+        ["Op", "Admin", "SuperAdmin"],
+    ),
+]
 EXPECTED_TEAM_MENU_RESOURCES = sorted(["Assets", "Dags", "Docs", *DAG_BUNDLES_MENU])
 EXPECTED_TEAM_ADMIN_MENU_RESOURCES = sorted(
     ["Assets", "Connections", "Dags", "Docs", "Pools", "Variables", "XComs", *DAG_BUNDLES_MENU]
@@ -82,6 +102,36 @@ EXPECTED_TEAM_ADMIN_MENU_RESOURCES = sorted(
             ["Pool"],
             ["GET", "LIST"],
             ["Viewer", "User", "Op", "Admin", "SuperAdmin"],
+        ),
+        (
+            "ConnectionRead",
+            ["Connection"],
+            ["GET", "LIST"],
+            ["Op", "Admin", "SuperAdmin"],
+        ),
+        (
+            "VariableRead",
+            ["Variable"],
+            ["GET", "LIST"],
+            ["Op", "Admin", "SuperAdmin"],
+        ),
+        (
+            "ConfigurationRead",
+            ["Configuration"],
+            ["GET", "LIST"],
+            ["Op", "Admin", "SuperAdmin"],
+        ),
+        (
+            "AdminViewRead",
+            ["AdminView"],
+            ["GET", "LIST"],
+            ["Admin", "SuperAdmin"],
+        ),
+        (
+            "OpViewRead",
+            ["OpView"],
+            ["GET", "LIST"],
+            ["Op", "Admin", "SuperAdmin"],
         ),
         (
             "PoolWrite",
@@ -101,11 +151,9 @@ EXPECTED_TEAM_ADMIN_MENU_RESOURCES = sorted(
             ["POST", "PUT", "DELETE"],
             ["Admin", "SuperAdmin"],
         ),
-        (
-            "DefaultMenuAccess",
-            [item.value for item in MenuItem],
-            ["MENU"],
-            ["Viewer", "User", "Op", "Admin", "SuperAdmin"],
+        *(
+            (name, menu_items, ["MENU"], roles)
+            for name, menu_items, roles in EXPECTED_DEFAULT_MENU_PERMISSIONS
         ),
     ],
 )
@@ -193,6 +241,13 @@ def test_default_permission_preview_without_existing_resources(capsys):
     assert client.mock_calls == [
         call.get_client_authz_permissions("test-id"),
     ]
+
+
+@pytest.mark.parametrize(("teams", "expected"), [([], True), (["team-a"], False)])
+def test_op_view_resource_created_only_without_teams(teams, expected):
+    standard_names, _ = _get_resource_names_to_create(teams)
+
+    assert ("OpView" in standard_names) is expected
 
 
 def test_default_permissions_exclude_generic_menu_resource():
@@ -529,8 +584,25 @@ def test_superadmin_dry_run_previews_only_admin_policy_attachment(admin_exists, 
     assert client.mock_calls == []
 
 
-@pytest.mark.parametrize("missing_policy", [None, "Allow-Viewer"])
-def test_default_attachment_preview_reads_one_snapshot(missing_policy, capsys):
+@pytest.mark.parametrize(
+    ("missing_policy", "legacy", "expected"),
+    [
+        (None, None, ""),
+        ("Allow-Viewer", None, "Would attach policy 'Allow-Viewer' to permission 'PoolRead'.\n"),
+        (None, ("scope", ["custom-policy"]), f"{LEGACY_READ_ONLY_REMAINING_POLICIES_WARNING}\n"),
+        (
+            None,
+            ("scope", ["Allow-Viewer", "custom-policy", "Allow-Op"]),
+            "Would detach policy 'Allow-Viewer' from permission 'ReadOnly'.\n"
+            "Would detach policy 'Allow-Op' from permission 'ReadOnly'.\n"
+            f"{LEGACY_READ_ONLY_REMAINING_POLICIES_WARNING}\n",
+        ),
+        (None, ("scope", ["Allow-Op", "Allow-Viewer"]), "Would delete permission 'ReadOnly'.\n"),
+        (None, ("resource", ["Allow-Viewer"]), f"{LEGACY_READ_ONLY_UNCHANGED_WARNING}\n"),
+        (None, ("scope", ["Allow-Viewer"], ["Custom"]), f"{LEGACY_READ_ONLY_UNCHANGED_WARNING}\n"),
+    ],
+)
+def test_default_attachment_preview_reads_one_snapshot(missing_policy, legacy, expected, capsys):
     client = Mock(spec=["get_client_authz_settings"])
     permissions = []
     for config in _get_default_permission_configs():
@@ -550,11 +622,22 @@ def test_default_attachment_preview_reads_one_snapshot(missing_policy, capsys):
                 },
             }
         )
+    if legacy is not None:
+        legacy_type, legacy_policies, *legacy_resources = legacy
+        permissions.append(
+            {
+                "name": "ReadOnly",
+                "type": legacy_type,
+                "config": {
+                    "applyPolicies": json.dumps(legacy_policies),
+                    "resources": json.dumps(legacy_resources[0] if legacy_resources else []),
+                },
+            }
+        )
     client.get_client_authz_settings.return_value = {"policies": permissions}
 
     _attach_default_role_permissions(client, "test-id", _dry_run=True)
 
-    expected = "Would attach policy 'Allow-Viewer' to permission 'PoolRead'.\n" if missing_policy else ""
     assert capsys.readouterr().out == expected
     assert client.mock_calls == [call.get_client_authz_settings(client_id="test-id")]
 
@@ -584,6 +667,125 @@ def test_default_attachment_rejects_missing_objects_before_updates(mock_get_poli
         mock_get_policy_id.assert_not_called()
     else:
         mock_get_policy_id.assert_called_once_with(client, "test-id", "Allow-Viewer")
+
+
+@pytest.mark.parametrize(
+    ("legacy_type", "legacy_resources", "legacy_policy_ids", "expected_policy_ids", "expected_output"),
+    [
+        (
+            "scope",
+            [],
+            ["policy-Allow-Viewer", "custom-policy", "policy-Allow-Op", "policy-Allow-Admin"],
+            ["custom-policy"],
+            "Detached policy 'Allow-Viewer' from permission 'ReadOnly'.\n"
+            "Detached policy 'Allow-Op' from permission 'ReadOnly'.\n"
+            "Detached policy 'Allow-Admin' from permission 'ReadOnly'.\n"
+            f"{LEGACY_READ_ONLY_REMAINING_POLICIES_WARNING}\n",
+        ),
+        ("scope", [], ["policy-Allow-Op", "policy-Allow-Viewer"], None, "Deleted permission 'ReadOnly'.\n"),
+        ("scope", [], [], None, "Deleted permission 'ReadOnly'.\n"),
+        ("scope", [], ["custom-policy"], None, f"{LEGACY_READ_ONLY_REMAINING_POLICIES_WARNING}\n"),
+        (
+            "scope",
+            [{"_id": "resource-Custom", "name": "Custom"}],
+            ["policy-Allow-Viewer"],
+            None,
+            f"{LEGACY_READ_ONLY_UNCHANGED_WARNING}\n",
+        ),
+        ("resource", [], ["policy-Allow-Viewer"], None, f"{LEGACY_READ_ONLY_UNCHANGED_WARNING}\n"),
+    ],
+)
+@patch("airflow.providers.keycloak.auth_manager.cli.commands._get_permission_policy_ids", autospec=True)
+@patch("airflow.providers.keycloak.auth_manager.cli.commands._get_policy_id", autospec=True)
+def test_default_attachment_cleans_up_legacy_read_only(
+    mock_get_policy_id,
+    mock_get_permission_policy_ids,
+    legacy_type,
+    legacy_resources,
+    legacy_policy_ids,
+    expected_policy_ids,
+    expected_output,
+    capsys,
+):
+    client = Mock(
+        spec=[
+            "connection",
+            "get_client_authz_permissions",
+            "get_client_authz_scopes",
+            "get_client_authz_resources",
+            "update_client_authz_scope_permission",
+        ]
+    )
+    client.connection.realm_name = "realm"
+    legacy_url = "admin/realms/realm/clients/test-id/authz/resource-server/policy/permission-ReadOnly"
+
+    def get_response(url):
+        response = Mock(spec=requests.Response, status_code=200)
+        response.json.return_value = (
+            [{"id": "scope-GET", "name": "GET"}, {"id": "scope-MENU", "name": "MENU"}]
+            if url == f"{legacy_url}/scopes"
+            else legacy_resources
+        )
+        return response
+
+    client.connection.raw_get.side_effect = get_response
+    client.connection.raw_delete.return_value = Mock(spec=requests.Response, status_code=204)
+    legacy_permission = {
+        "id": "permission-ReadOnly",
+        "name": "ReadOnly",
+        "type": legacy_type,
+        "logic": "POSITIVE",
+        "decisionStrategy": "UNANIMOUS",
+        "description": "Legacy read access",
+        "config": {"scopes": '["GET","MENU"]'},
+    }
+    client.get_client_authz_permissions.return_value = [
+        *(
+            {"id": f"permission-{config['name']}", "name": config["name"]}
+            for config in _get_default_permission_configs()
+        ),
+        legacy_permission,
+    ]
+    client.get_client_authz_scopes.return_value = []
+    client.get_client_authz_resources.return_value = []
+    mock_get_policy_id.side_effect = lambda client, client_uuid, name: f"policy-{name}"
+    mock_get_permission_policy_ids.side_effect = lambda client, client_uuid, permission_id: (
+        legacy_policy_ids if permission_id == "permission-ReadOnly" else []
+    )
+
+    _attach_default_role_permissions(client, "test-id")
+
+    output = capsys.readouterr().out
+    assert output == expected_output
+    if output.startswith("Deleted"):
+        client.connection.raw_delete.assert_called_once_with(legacy_url)
+    else:
+        client.connection.raw_delete.assert_not_called()
+    legacy_updates = [
+        update
+        for update in client.update_client_authz_scope_permission.call_args_list
+        if update.kwargs["scope_id"] == "permission-ReadOnly"
+    ]
+    if expected_policy_ids is None:
+        assert legacy_updates == []
+    else:
+        assert legacy_updates == [
+            call(
+                client_id="test-id",
+                scope_id="permission-ReadOnly",
+                payload={
+                    "id": "permission-ReadOnly",
+                    "name": "ReadOnly",
+                    "description": "Legacy read access",
+                    "type": "scope",
+                    "logic": "POSITIVE",
+                    "decisionStrategy": "UNANIMOUS",
+                    "scopes": ["scope-GET", "scope-MENU"],
+                    "resources": [],
+                    "policies": expected_policy_ids,
+                },
+            )
+        ]
 
 
 @pytest.mark.db_test
@@ -1103,12 +1305,13 @@ class TestCommands:
         # Verify scope-based permissions are created with correct payloads
         expected_calls = []
 
+        view_resources = {KeycloakResource.ADMIN_VIEW, KeycloakResource.OP_VIEW, KeycloakResource.VIEW}
         for resource in KeycloakResource:
             if resource == KeycloakResource.MENU:
                 continue
             for suffix, scope_ids in [
                 ("Read", ["get", "list"]),
-                ("Write", ["post", "put", "delete"]),
+                *([] if resource in view_resources else [("Write", ["post", "put", "delete"])]),
             ]:
                 expected_calls.append(
                     call(
@@ -1124,18 +1327,19 @@ class TestCommands:
                     )
                 )
 
-        expected_calls.append(
+        expected_calls.extend(
             call(
                 client_id="test-id",
                 payload={
-                    "name": "DefaultMenuAccess",
+                    "name": name,
                     "type": "scope",
                     "logic": "POSITIVE",
                     "decisionStrategy": "UNANIMOUS",
                     "scopes": ["menu"],
-                    "resources": [f"menu-{item.value}" for item in MenuItem],
+                    "resources": [f"menu-{item}" for item in menu_items],
                 },
             )
+            for name, menu_items, _ in EXPECTED_DEFAULT_MENU_PERMISSIONS
         )
 
         client.create_client_authz_scope_permission.assert_has_calls(expected_calls, any_order=True)
@@ -1375,6 +1579,7 @@ class TestCommands:
         mock_get_policy_id,
         mock_get_permission_policy_ids,
         mock_attach_resource_policy,
+        capsys,
     ):
         client = Mock(
             spec=[
@@ -1391,6 +1596,7 @@ class TestCommands:
         mock_get_policy_id.side_effect = lambda client, client_uuid, name: f"policy-{name}"
         mock_get_permission_policy_ids.return_value = [
             "custom-policy",
+            "policy-Allow-Viewer",
             "custom-policy",
         ]
         client.get_client_authz_permissions.return_value = [
@@ -1426,9 +1632,17 @@ class TestCommands:
 
         mock_create_permissions.assert_called_once_with(client, "test-id", teams=[], _dry_run=False)
         read_roles = ["Viewer", "User", "Op", "Admin", "SuperAdmin"]
-
-        write_roles_by_resource = {
+        read_roles_by_resource = {
             "AdminView": ["Admin", "SuperAdmin"],
+            "Configuration": ["Op", "Admin", "SuperAdmin"],
+            "Connection": ["Op", "Admin", "SuperAdmin"],
+            "OpView": ["Op", "Admin", "SuperAdmin"],
+            "Variable": ["Op", "Admin", "SuperAdmin"],
+        }
+
+        # ``None`` for the views, which have no write permission.
+        write_roles_by_resource = {
+            "AdminView": None,
             "Asset": ["User", "Op", "Admin", "SuperAdmin"],
             "AssetAlias": ["Admin", "SuperAdmin"],
             "Backfill": ["Op", "Admin", "SuperAdmin"],
@@ -1436,18 +1650,19 @@ class TestCommands:
             "Connection": ["Op", "Admin", "SuperAdmin"],
             "Custom": ["Admin", "SuperAdmin"],
             "Dag": ["User", "Op", "Admin", "SuperAdmin"],
+            "OpView": None,
             "Pool": ["Op", "Admin", "SuperAdmin"],
             "Team": ["Admin", "SuperAdmin"],
             "Variable": ["Op", "Admin", "SuperAdmin"],
-            "View": ["Admin", "SuperAdmin"],
+            "View": None,
         }
 
         expected_calls = []
 
         for resource, write_roles in write_roles_by_resource.items():
             for suffix, scopes, roles in [
-                ("Read", ["GET", "LIST"], read_roles),
-                ("Write", ["POST", "PUT", "DELETE"], write_roles),
+                ("Read", ["GET", "LIST"], read_roles_by_resource.get(resource, read_roles)),
+                *([] if write_roles is None else [("Write", ["POST", "PUT", "DELETE"], write_roles)]),
             ]:
                 expected_calls.append(
                     call(
@@ -1461,26 +1676,43 @@ class TestCommands:
                             "decisionStrategy": "AFFIRMATIVE",
                             "scopes": [scope.lower() for scope in scopes],
                             "resources": [f"resource-{resource}"],
-                            "policies": ["custom-policy", *[f"policy-Allow-{role}" for role in roles]],
+                            "policies": list(
+                                dict.fromkeys(
+                                    [
+                                        "custom-policy",
+                                        "policy-Allow-Viewer",
+                                        *[f"policy-Allow-{role}" for role in roles],
+                                    ]
+                                )
+                            ),
                         },
                     )
                 )
 
-        expected_calls.append(
+        expected_calls.extend(
             call(
                 client_id="test-id",
-                scope_id="permission-DefaultMenuAccess",
+                scope_id=f"permission-{name}",
                 payload={
-                    "id": "permission-DefaultMenuAccess",
-                    "name": "DefaultMenuAccess",
+                    "id": f"permission-{name}",
+                    "name": name,
                     "type": "scope",
                     "logic": "POSITIVE",
                     "decisionStrategy": "AFFIRMATIVE",
                     "scopes": ["menu"],
-                    "resources": [f"resource-{item.value}" for item in MenuItem],
-                    "policies": ["custom-policy", *[f"policy-Allow-{role}" for role in read_roles]],
+                    "resources": [f"resource-{item}" for item in menu_items],
+                    "policies": list(
+                        dict.fromkeys(
+                            [
+                                "custom-policy",
+                                "policy-Allow-Viewer",
+                                *[f"policy-Allow-{role}" for role in roles],
+                            ]
+                        )
+                    ),
                 },
             )
+            for name, menu_items, roles in EXPECTED_DEFAULT_MENU_PERMISSIONS
         )
         client.update_client_authz_scope_permission.assert_has_calls(expected_calls, any_order=True)
         assert client.update_client_authz_scope_permission.call_count == 25
@@ -1493,6 +1725,7 @@ class TestCommands:
             mock_get_policy_id.assert_any_call(client, "test-id", f"Allow-{role}")
         mock_attach_resource_policy.assert_not_called()
         mock_ensure_strategy.assert_called_once_with(client, "test-id", _dry_run=False)
+        assert "Detached" not in capsys.readouterr().out
 
     @patch("airflow.providers.keycloak.auth_manager.cli.commands._update_admin_permission_resources")
     @patch("airflow.providers.keycloak.auth_manager.cli.commands._update_read_only_permission_resources")
