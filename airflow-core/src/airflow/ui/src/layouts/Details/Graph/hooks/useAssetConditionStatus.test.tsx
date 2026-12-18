@@ -50,6 +50,14 @@ const edges: Array<EdgeResponse> = [
   { source_id: "asset:2", target_id: AND_GATE },
 ];
 
+// The same schedule with `c` resolved: `(a & b) | c`.
+const resolvedNodes = nodes.map((node): NodeResponse =>
+  node.id === "asset-name-ref:c" ? { id: "asset:3", label: "c", type: "asset" } : node,
+);
+const resolvedEdges = edges.map((edge) =>
+  edge.source_id === "asset-name-ref:c" ? { ...edge, source_id: "asset:3" } : edge,
+);
+
 const assetEvent = (assetId: number, name: string) => ({
   asset_id: assetId,
   created_dagruns: [],
@@ -74,10 +82,20 @@ afterEach(() => {
   server.events.removeListener("request:start", recordRequest);
 });
 
-const mockDagEndpoints = (timetablePartitioned: boolean) => {
+const mockDagEndpoints = (
+  timetablePartitioned: boolean,
+  {
+    assetExpression = null,
+    consumedAssetIds = [3],
+  }: { assetExpression?: unknown; consumedAssetIds?: Array<number> } = {},
+) => {
   server.use(
     http.get(`/api/v2/dags/${DAG_ID}/details`, () =>
-      HttpResponse.json({ dag_id: DAG_ID, timetable_partitioned: timetablePartitioned }),
+      HttpResponse.json({
+        asset_expression: assetExpression,
+        dag_id: DAG_ID,
+        timetable_partitioned: timetablePartitioned,
+      }),
     ),
     http.get(`/ui/next_run_assets/${DAG_ID}`, () =>
       HttpResponse.json({
@@ -98,12 +116,21 @@ const mockDagEndpoints = (timetablePartitioned: boolean) => {
       }),
     ),
     http.get(`/api/v2/dags/${DAG_ID}/dagRuns/:runId/upstreamAssetEvents`, () =>
-      HttpResponse.json({ asset_events: [assetEvent(3, "c")], total_entries: 1 }),
+      HttpResponse.json({
+        asset_events: consumedAssetIds.map((assetId) =>
+          assetEvent(assetId, ["a", "b", "c"][assetId - 1] ?? ""),
+        ),
+        total_entries: consumedAssetIds.length,
+      }),
     ),
   );
 };
 
-const renderStatus = (runId: string, dagRun?: Partial<DAGRunResponse>) => {
+const renderStatus = (
+  runId: string,
+  dagRun?: Partial<DAGRunResponse>,
+  graph: { edges: Array<EdgeResponse>; nodes: Array<NodeResponse> } = { edges, nodes },
+) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
   const rendered = renderHook(
@@ -111,8 +138,8 @@ const renderStatus = (runId: string, dagRun?: Partial<DAGRunResponse>) => {
       useAssetConditionStatus({
         dagId: DAG_ID,
         dagRun: dagRun as DAGRunResponse | undefined,
-        edges,
-        nodes,
+        edges: graph.edges,
+        nodes: graph.nodes,
         runId,
       }),
     {
@@ -128,7 +155,7 @@ const renderStatus = (runId: string, dagRun?: Partial<DAGRunResponse>) => {
 describe("useAssetConditionStatus", () => {
   it("counts the events queued toward the next run when no run is selected", async () => {
     mockDagEndpoints(false);
-    const { result } = renderStatus("");
+    const { result } = renderStatus("", undefined, { edges: resolvedEdges, nodes: resolvedNodes });
 
     // Three requests resolve in turn here: the Dag's details, then the next run and its queue.
     await waitFor(() => expect(result.current).toBeDefined(), { timeout: 5000 });
@@ -149,6 +176,57 @@ describe("useAssetConditionStatus", () => {
     expect(result.current?.conditions.get(OR_GATE)).toEqual({ met: 1, satisfied: true, total: 2 });
     expect(result.current?.usedEdgeIds.has(`asset-name-ref:c-${OR_GATE}`)).toBe(true);
     expect(result.current?.queuedEvents.size).toBe(0);
+  });
+
+  it("shows no status for the next run when a condition takes an Asset.ref", async () => {
+    mockDagEndpoints(false);
+    const { queryClient, result } = renderStatus("");
+
+    await waitFor(() => expect(requestedUrls).toContain(`/api/v2/dags/${DAG_ID}/assets/queuedEvents`));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    expect(result.current).toBeUndefined();
+  });
+
+  it.each([
+    { dagRun: undefined, runId: "", view: "the next run" },
+    { dagRun: { dag_run_id: "run_1", run_type: "asset_triggered" as const }, runId: "run_1", view: "a run" },
+  ])("shows no status for $view when the user can't read one of the inputs", async ({ dagRun, runId }) => {
+    mockDagEndpoints(false, {
+      assetExpression: {
+        any: [
+          {
+            all: [
+              { asset: { id: 1, name: "a", uri: "s3://bucket/a" } },
+              { asset: { hidden: true, id: null } },
+            ],
+          },
+          { asset: { id: 3, name: "c", uri: "s3://bucket/c" } },
+        ],
+      },
+    });
+    const { queryClient, result } = renderStatus(runId, dagRun, {
+      edges: resolvedEdges,
+      nodes: resolvedNodes,
+    });
+
+    await waitFor(() => expect(requestedUrls).toContain(`/api/v2/dags/${DAG_ID}/details`));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0), { timeout: 5000 });
+
+    expect(result.current).toBeUndefined();
+  });
+
+  it("shows no status for an asset-triggered run whose events don't meet the current condition", async () => {
+    mockDagEndpoints(false, { consumedAssetIds: [1] });
+    const { queryClient, result } = renderStatus("run_1", {
+      dag_run_id: "run_1",
+      run_type: "asset_triggered",
+    });
+
+    await waitFor(() => expect(requestedUrls.some((url) => url.endsWith("/upstreamAssetEvents"))).toBe(true));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    expect(result.current).toBeUndefined();
   });
 
   it("shows no status for a run the condition did not trigger", () => {
