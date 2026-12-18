@@ -68,7 +68,7 @@
                             }
                         ]
                     },
-                    "symlink": {
+                    "symlinks": {
                         "identifiers": [
                             {
                                 "namespace": "gs://bucket_bigquery_operations_{{ env_var('SYSTEM_TESTS_ENV_ID', 'default') }}",

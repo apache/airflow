@@ -307,7 +307,7 @@ def test_get_facets_from_bq_table():
             ]
         ),
         "documentation": DocumentationDatasetFacet(description="Table description."),
-        "symlink": SymlinksDatasetFacet(
+        "symlinks": SymlinksDatasetFacet(
             identifiers=[
                 Identifier(namespace="gs://bucket", name="path/to", type="file"),
                 Identifier(namespace="gs://second_bucket", name="path/to/other", type="file"),
