@@ -17,19 +17,20 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Annotated
 
+from anyio.to_thread import run_sync
 from cadwyn import VersionedAPIRouter
 from fastapi import HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import joinedload, selectinload
 
 from airflow.api.common.trigger_dag import trigger_dag
 from airflow.api_fastapi.common.dagbag import DagBagDep, get_dag_for_run, resolve_run_on_latest_version
 from airflow.api_fastapi.common.db.common import AsyncSessionDep, SessionDep
-from airflow.api_fastapi.common.db.dags import eager_load_teams
 from airflow.api_fastapi.common.types import UtcDateTime
 from airflow.api_fastapi.compat import HTTP_422_UNPROCESSABLE_CONTENT
 from airflow.api_fastapi.execution_api.datamodels.dagrun import DagRunStateResponse, TriggerDAGRunPayload
@@ -41,11 +42,14 @@ from airflow.api_fastapi.execution_api.security import (
     ExecutionAPIRoute,
     ExecutionOrDagParseToken,
 )
+from airflow.configuration import conf
 from airflow.exceptions import DagNotPartitionedError, DagRunAlreadyExists, InvalidPartitionKeyError
-from airflow.models.asset import AssetEvent
+from airflow.models.asset import AssetEvent, association_table as dagrun_events
 from airflow.models.dag import DagModel
-from airflow.models.dagrun import DagRun as DagRunModel
+from airflow.models.dagrun import DagRun as DagRunModel, DagRunNote
 from airflow.models.taskinstance import TaskInstance
+from airflow.models.team import dag_bundle_team_association_table
+from airflow.utils.session import create_session_async
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -76,19 +80,58 @@ def get_previous_dagrun_compat(
     "/{dag_id}/{run_id}",
     responses={status.HTTP_404_NOT_FOUND: {"description": "Dag run not found"}},
 )
-async def get_dag_run(dag_id: str, run_id: str, *, session: AsyncSessionDep) -> DagRun:
+async def get_dag_run(dag_id: str, run_id: str) -> DagRun:
     """Get detail of a Dag run."""
-    dr = await session.scalar(
-        select(DagRunModel)
-        .where(DagRunModel.dag_id == dag_id, DagRunModel.run_id == run_id)
-        .options(
-            joinedload(DagRunModel.dag_run_note),
-            selectinload(DagRunModel.consumed_asset_events).selectinload(AssetEvent.asset),
-            selectinload(DagRunModel.consumed_asset_events).selectinload(AssetEvent.source_aliases),
-            *eager_load_teams(DagRunModel.dag_model),
+    statement = (
+        select(
+            DagRunModel.id,
+            DagRunNote.content.label("note"),
+            select(dagrun_events.c.event_id)
+            .where(dagrun_events.c.dag_run_id == DagRunModel.id)
+            .exists()
+            .label("has_events"),
+            DagRunModel.dag_id,
+            DagRunModel.run_id,
+            DagRunModel.logical_date,
+            DagRunModel.data_interval_start,
+            DagRunModel.data_interval_end,
+            DagRunModel.run_after,
+            DagRunModel.start_date,
+            DagRunModel.end_date,
+            DagRunModel.clear_number,
+            DagRunModel.run_type,
+            DagRunModel._state.label("state"),
+            cast(DagRunModel.conf, String).label("conf"),
+            DagRunModel.triggering_user_name,
+            DagRunModel.partition_key,
+            DagRunModel.partition_date,
         )
+        .outerjoin(DagRunNote, DagRunNote.dag_run_id == DagRunModel.id)
+        .where(DagRunModel.dag_id == dag_id, DagRunModel.run_id == run_id)
     )
-    if dr is None:
+    if conf.getboolean("core", "multi_team"):
+        statement = (
+            statement.add_columns(dag_bundle_team_association_table.c.team_name)
+            .outerjoin(DagModel, DagModel.dag_id == DagRunModel.dag_id)
+            .outerjoin(
+                dag_bundle_team_association_table,
+                dag_bundle_team_association_table.c.dag_bundle_name == DagModel.bundle_name,
+            )
+        )
+
+    async with create_session_async() as session:
+        row = (await session.execute(statement)).mappings().one_or_none()
+        events = []
+        if row is not None and row["has_events"]:
+            events = (
+                await session.scalars(
+                    select(AssetEvent)
+                    .join(dagrun_events, dagrun_events.c.event_id == AssetEvent.id)
+                    .where(dagrun_events.c.dag_run_id == row["id"])
+                    .options(joinedload(AssetEvent.asset), selectinload(AssetEvent.source_aliases))
+                )
+            ).all()
+    if row is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
             detail={
@@ -96,7 +139,17 @@ async def get_dag_run(dag_id: str, run_id: str, *, session: AsyncSessionDep) -> 
                 "message": f"Dag run with dag_id '{dag_id}' and run_id '{run_id}' was not found",
             },
         )
-    return DagRun.model_validate(dr)
+    values = dict(row, consumed_asset_events=events)
+    del values["id"], values["has_events"]
+    if (conf_text := values["conf"]) is not None:
+        values["conf"] = await _decode_dag_run_conf(conf_text)
+    return DagRun.model_validate(values)
+
+
+async def _decode_dag_run_conf(conf_text: str) -> object:
+    if len(conf_text) > 64 * 1024:
+        return await run_sync(json.loads, conf_text)
+    return json.loads(conf_text)
 
 
 @router.post(
