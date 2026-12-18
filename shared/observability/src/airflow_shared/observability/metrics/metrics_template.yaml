@@ -395,6 +395,54 @@ metrics:
     legacy_name: "-"
     name_variables: []
 
+  - name: "transfer.rows_read"
+    description: "Number of rows a transfer read from its source, as reported by the transfer itself.
+    Emitted only when the transfer knows the count.
+    Metric with dag_id, task_id, stream and status tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "transfer.rows_written"
+    description: "Number of rows a transfer wrote to its destination, as reported by the transfer itself.
+    Emitted only when the transfer knows the count.
+    Metric with dag_id, task_id, stream and status tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "transfer.bytes_read"
+    description: "Number of bytes a transfer read from its source, as reported by the transfer itself.
+    Emitted only when the transfer knows the count.
+    Metric with dag_id, task_id, stream and status tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "transfer.bytes_written"
+    description: "Number of bytes a transfer wrote to its destination, as reported by the transfer itself.
+    Emitted only when the transfer knows the count.
+    Metric with dag_id, task_id, stream and status tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "transfer.files_read"
+    description: "Number of files a transfer read from its source, as reported by the transfer itself.
+    Emitted only when the transfer knows the count.
+    Metric with dag_id, task_id, stream and status tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "transfer.files_written"
+    description: "Number of files a transfer wrote to its destination, as reported by the transfer itself.
+    Emitted only when the transfer knows the count.
+    Metric with dag_id, task_id, stream and status tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
   - name: "task_removed_from_dag"
     description: "Number of tasks removed for a given Dag (i.e. task no longer exists in Dag).
     Metric with dag_id and run_type tagging."
@@ -1108,6 +1156,13 @@ metrics:
   - name: "connection_test.hook_duration"
     description: "Milliseconds a worker spends running the hook's ``test_connection`` for a
     worker-dispatched connection test."
+    type: "timer"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "transfer.duration"
+    description: "Milliseconds one stream of a transfer took, as reported by the transfer itself.
+    Metric with dag_id, task_id, stream and status tagging."
     type: "timer"
     legacy_name: "-"
     name_variables: []
