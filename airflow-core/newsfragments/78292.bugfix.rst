@@ -1,0 +1,1 @@
+Count triggers a triggerer is still cancelling or releasing against its capacity, so it is no longer assigned a full capacity of new triggers on top of them.
