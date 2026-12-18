@@ -71,8 +71,9 @@ authentication modes of the Databricks connection:
 * Azure AD: a service principal, a managed identity, or ``DefaultAzureCredential``;
 * workload identity federation (Kubernetes, AWS IAM, or a supplied token provider).
 
-For service principal OAuth, the OAuth secret must allow the ``all-apis`` scope, which the connection
-requests; a secret restricted to narrower scopes fails (see `OAuth for service principals
+For service principal OAuth, the OAuth secret must allow the scope the connection requests
+(``service_principal_oauth_scope``, ``all-apis`` by default), and that scope must cover the Unity
+Catalog MCP endpoints (see `OAuth for service principals
 <https://docs.databricks.com/aws/en/dev-tools/auth/oauth-m2m>`__). Username and password
 authentication is not supported. A token is fetched from the connection for
 every request, so OAuth and Azure AD tokens are refreshed during a long agent run and when the toolset
