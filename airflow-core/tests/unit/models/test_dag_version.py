@@ -29,11 +29,16 @@ from sqlalchemy import delete, func, select, update
 from airflow._shared.timezones import timezone
 from airflow.exceptions import DagVersionNotFound
 from airflow.models.dag import DagModel
-from airflow.models.dag_version import DagVersion
+from airflow.models.dag_version import (
+    DagVersion,
+    _resolve_bundle_name,
+    _resolve_ti_callback_bundle_info,
+)
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.serialized_dag import SerializedDagModel
+from airflow.models.taskinstance import TaskInstance
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import DAG
 from airflow.sdk.definitions.callback import AsyncCallback
@@ -299,6 +304,48 @@ class TestResolveVersionData:
         from airflow.models.dag_version import _resolve_version_data
 
         assert _resolve_version_data(dag_version, bundle_version) == expected
+
+
+class TestResolveBundleName:
+    """Unit tests for the _resolve_bundle_name helper and its use for task callbacks."""
+
+    @pytest.mark.parametrize(
+        ("dag_version", "bundle_version", "expected"),
+        [
+            pytest.param(
+                mock.Mock(spec=DagVersion, bundle_name="old-bundle"), "abc123", "old-bundle", id="pinned"
+            ),
+            pytest.param(
+                mock.Mock(spec=DagVersion, bundle_name="old-bundle"), None, "current-bundle", id="unpinned"
+            ),
+            pytest.param(None, "abc123", "current-bundle", id="missing-dag-version"),
+            pytest.param(
+                mock.Mock(spec=DagVersion, bundle_name=None), "abc123", "current-bundle", id="no-bundle-name"
+            ),
+        ],
+    )
+    def test_resolve_bundle_name(self, dag_version, bundle_version, expected):
+        dag_run = mock.Mock(spec=DagRun, created_dag_version=dag_version, bundle_version=bundle_version)
+
+        assert _resolve_bundle_name(dag_run, "current-bundle") == expected
+
+    @pytest.mark.parametrize(
+        ("bundle_version", "expected"),
+        [
+            pytest.param("abc123", "run-bundle", id="pinned-uses-the-run-version"),
+            pytest.param(None, "ti-bundle", id="unpinned-uses-the-ti-version"),
+        ],
+    )
+    def test_resolve_ti_callback_bundle_info_name(self, bundle_version, expected):
+        ti = mock.Mock(spec=TaskInstance)
+        ti.dag_run.bundle_version = bundle_version
+        ti.dag_run.created_dag_version.bundle_name = "run-bundle"
+        ti.dag_run.created_dag_version.bundle_version = bundle_version
+        ti.dag_version.bundle_name = "ti-bundle"
+
+        bundle_name, _, _ = _resolve_ti_callback_bundle_info(ti)
+
+        assert bundle_name == expected
 
 
 class TestDagVersionGetDiff:

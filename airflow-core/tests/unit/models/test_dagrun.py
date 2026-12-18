@@ -104,6 +104,7 @@ from airflow.sdk import (
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference, VariableInterval
+from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.definitions.deadline import SerializedReferenceModels
 from airflow.serialization.definitions.taskgroup import SerializedLoopTaskGroup
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
@@ -128,9 +129,6 @@ from tests_common.test_utils.paths import AIRFLOW_CORE_SOURCES_PATH
 from tests_common.test_utils.taskinstance import create_task_instance, run_task_instance
 from unit.models import DEFAULT_DATE as _DEFAULT_DATE
 from unit.plugins.priority_weight_strategy import DecreasingPriorityStrategy, TestPriorityWeightStrategyPlugin
-
-if TYPE_CHECKING:
-    from airflow.serialization.definitions.dag import SerializedDAG
 
 pytestmark = [pytest.mark.db_test, pytest.mark.need_serialized_dag]
 
@@ -1093,6 +1091,29 @@ class TestDagRun:
                 last_ti=get_callback_ti(dag_run.get_task_instance(task_id="test_state_failed2")),
             ),
         )
+
+    @pytest.mark.parametrize(
+        ("bundle_version", "expected_name"),
+        [
+            pytest.param("v1", "old-bundle", id="pinned-run-keeps-its-bundle"),
+            pytest.param(None, "new-bundle", id="unpinned-run-follows-the-current-bundle"),
+        ],
+    )
+    @mock.patch("airflow.models.dagrun.DagRunContext", autospec=True)
+    @mock.patch("airflow.models.dagrun.DagCallbackRequest", autospec=True)
+    def test_produce_dag_callback_bundle_name_after_the_dag_moves_bundles(
+        self, mock_request, _mock_context, bundle_version, expected_name
+    ):
+        dag_run = DagRun(dag_id="moved_dag", run_id="run", bundle_version=bundle_version)
+        dag_run.dag_model = DagModel(dag_id="moved_dag", bundle_name="new-bundle", relative_fileloc="d.py")
+        dag_run.created_dag_version = DagVersion(dag_id="moved_dag", bundle_name="old-bundle")
+
+        dag_run.produce_dag_callback(
+            dag=mock.create_autospec(SerializedDAG, instance=True),
+            session=mock.create_autospec(Session, instance=True),
+        )
+
+        assert mock_request.call_args.kwargs["bundle_name"] == expected_name
 
     def test_dagrun_set_state_end_date(self, dag_maker, session):
         with dag_maker(schedule=datetime.timedelta(days=1), start_date=DEFAULT_DATE):
