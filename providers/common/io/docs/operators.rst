@@ -123,10 +123,12 @@ Subclassing FileTransferOperator
 
 ``execute`` is final. A subclass, such as a provider operator kept as a thin wrapper over
 ``FileTransferOperator``, maps its own arguments onto ``src``, ``dst``, ``if_exists`` and the other
-parameters in ``prepare_transfer``. It runs once per task instance, after the templated fields are
-rendered and before both the copy and the OpenLineage start facets, so lineage names the paths that are
-actually copied. Do the mapping there rather than in ``__init__``: ``__init__`` runs when the Dag is
-parsed, when a templated field can still be ``"{{ ds }}/out.csv"`` or an ``XComArg``.
+parameters in ``prepare_transfer``. It runs after the templated fields are rendered, before the copy,
+and again for the OpenLineage start facets, so lineage names the paths that are actually copied. The
+start event may run in a forked process or a thread, so the method can run more than once per task
+instance: keep it deterministic and free of side effects. Do the mapping there rather than in
+``__init__``: ``__init__`` runs when the Dag is parsed, when a templated field can still be
+``"{{ ds }}/out.csv"`` or an ``XComArg``.
 
 .. code-block:: python
 
@@ -140,3 +142,10 @@ parsed, when a templated field can still be ``"{{ ds }}/out.csv"`` or an ``XComA
         def prepare_transfer(self) -> None:
             self.src = f"s3://reports/{self.report_date}/"
             self.dst = f"gs://archive/reports/{self.report_date}/"
+
+An argument of a deprecated wrapper, or a missing optional dependency, that has no equivalent in
+``FileTransferOperator`` or in the common.io helpers may keep the wrapper's previous code path for one
+release. ``prepare_transfer`` then calls
+``keep_previous_transfer(transfer, reason=..., removal_release=...)``: ``execute`` raises an ``AirflowProviderDeprecationWarning`` that names the reason and the release that
+removes the path, and runs ``transfer(context)`` instead of the copy. The OpenLineage start facets of
+such a run are empty. List every such case in the provider's migration guide.
