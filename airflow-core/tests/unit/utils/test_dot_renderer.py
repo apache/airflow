@@ -18,6 +18,7 @@
 # under the License.
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -124,6 +125,20 @@ class TestDotRenderer:
         assert (
             'third [color=black fillcolor=lime label=third shape=rectangle style="filled,rounded"]' in source
         )
+
+    @pytest.mark.parametrize(
+        "states",
+        [(State.SUCCESS, State.FAILED), (State.FAILED, State.SUCCESS)],
+    )
+    def test_mapped_task_uses_failed_state_if_any_instance_failed(self, states):
+        with DAG(dag_id="mapped_task_states", schedule=None) as dag:
+            EmptyOperator(task_id="mapped")
+
+        tis = [SimpleNamespace(task_id="mapped", state=state) for state in states]
+
+        source = dot_renderer.render_dag(dag, tis=tis).source
+
+        assert "mapped [color=white fillcolor=red label=mapped shape=rectangle" in source
 
     def test_should_render_dag_with_mapped_operator(self, session, dag_maker):
         with dag_maker(dag_id="DAG_ID", session=session) as dag:
