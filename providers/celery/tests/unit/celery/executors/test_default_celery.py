@@ -25,6 +25,7 @@ from unittest import mock
 import pytest
 from celery import current_app
 from celery.contrib.testing.app import setup_default_app
+from kombu import Connection
 from sqlalchemy import event
 
 from airflow.providers.celery.executors import default_celery
@@ -670,8 +671,6 @@ class TestBrokerHostnameCheck:
     )
     def test_amqp_checks_broker_hostname_by_default(self, broker_url):
         """Test that the AMQP broker certificate is checked against the host of broker_url."""
-        from kombu import Connection
-
         with conf_vars(
             {
                 ("celery", "BROKER_URL"): broker_url,
@@ -701,8 +700,6 @@ class TestBrokerHostnameCheck:
     )
     def test_amqp_check_hostname_can_be_disabled(self):
         """Test that SSL_CHECK_HOSTNAME=False keeps certificate verification without the host name check."""
-        import ssl
-
         broker_ssl = default_celery.get_default_celery_config(conf)["broker_use_ssl"]
 
         assert "server_hostname" not in broker_ssl
@@ -748,8 +745,6 @@ class TestBrokerHostnameCheck:
     )
     def test_amqp_hostname_not_checked_for_local_or_failover_brokers(self, broker_url):
         """Test that local brokers and ``;``-separated broker lists keep the SSL options without server_hostname."""
-        import ssl
-
         with conf_vars(
             {
                 ("celery", "BROKER_URL"): broker_url,
@@ -859,3 +854,102 @@ class TestBrokerHostnameCheck:
             broker_ssl = default_celery.get_default_celery_config(conf)["broker_use_ssl"]
 
         assert "server_hostname" not in broker_ssl
+
+    @pytest.mark.parametrize(
+        ("broker_url", "level", "reason"),
+        [
+            pytest.param("amqps://guest:guest@localhost:5671//", "info", "the broker is local", id="local"),
+            pytest.param(
+                "amqps://guest:guest@rabbitmq-1:5671//;amqps://guest:guest@rabbitmq-2:5671//",
+                "warning",
+                "the broker URLs list several brokers",
+                id="failover-list",
+            ),
+        ],
+    )
+    @mock.patch.object(default_celery, "log", autospec=True)
+    def test_amqp_skipped_hostname_check_is_logged(self, mock_log, broker_url, level, reason):
+        """Test that a skipped check is a warning unless the broker is local, and names the reason."""
+        with conf_vars(
+            {
+                ("celery", "BROKER_URL"): broker_url,
+                ("celery", "SSL_ACTIVE"): "True",
+                ("celery", "SSL_MUTUAL_TLS"): "False",
+                ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+            }
+        ):
+            default_celery.get_default_celery_config(conf)
+
+        message = "The broker certificate is not checked against the broker host name because %s."
+        assert mock.call(message, reason) in getattr(mock_log, level).call_args_list
+        other_level = "warning" if level == "info" else "info"
+        assert mock.call(message, reason) not in getattr(mock_log, other_level).call_args_list
+
+    @pytest.mark.parametrize(
+        ("read_url", "reason"),
+        [
+            pytest.param(None, None, id="single-host"),
+            pytest.param("amqps://guest:guest@rabbitmq:5671//", None, id="read-url-same-host"),
+            pytest.param(
+                "amqps://guest:guest@rabbitmq-read:5671//",
+                "the broker URLs do not all use the same host",
+                id="read-url-other-host",
+            ),
+            pytest.param(
+                "amqps://guest:guest@[bad:5671//", "a broker URL could not be parsed", id="unparsable-url"
+            ),
+        ],
+    )
+    def test_find_why_amqp_host_name_is_unchecked(self, read_url, reason):
+        assert (
+            default_celery._find_why_amqp_host_name_is_unchecked(
+                "amqps://guest:guest@rabbitmq:5671//", read_url=read_url, write_url=None
+            )
+            == reason
+        )
+
+
+class TestDropUnverifiableAmqpServerHostname:
+    BROKER_USE_SSL = {"cert_reqs": ssl.CERT_REQUIRED, "server_hostname": None}
+
+    def test_removes_server_hostname_for_failover_list(self):
+        """A ``celery_config_options`` module may set a failover list next to the default ``broker_use_ssl``."""
+        config = {
+            "broker_url": "amqps://guest:guest@rabbitmq-1:5671//;amqps://guest:guest@rabbitmq-2:5671//",
+            "broker_use_ssl": self.BROKER_USE_SSL,
+        }
+
+        result = default_celery.drop_unverifiable_amqp_server_hostname(config)
+
+        assert result["broker_use_ssl"] == {"cert_reqs": ssl.CERT_REQUIRED}
+        assert config["broker_use_ssl"] == self.BROKER_USE_SSL
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            pytest.param(
+                {"broker_url": "amqps://guest:guest@rabbitmq:5671//", "broker_use_ssl": BROKER_USE_SSL},
+                id="single-host",
+            ),
+            pytest.param(
+                {
+                    "broker_url": "amqps://a:5671//;amqps://b:5671//",
+                    "broker_use_ssl": {"cert_reqs": ssl.CERT_REQUIRED},
+                },
+                id="no-server-hostname",
+            ),
+            pytest.param(
+                {
+                    "broker_url": "amqps://a:5671//;amqps://b:5671//",
+                    "broker_use_ssl": {"cert_reqs": ssl.CERT_REQUIRED, "server_hostname": "broker.example"},
+                },
+                id="explicit-server-hostname",
+            ),
+            pytest.param(
+                {"broker_url": "rediss://a:6379/0;rediss://b:6379/0", "broker_use_ssl": BROKER_USE_SSL},
+                id="not-amqp",
+            ),
+        ],
+    )
+    def test_keeps_config(self, config):
+        assert default_celery.drop_unverifiable_amqp_server_hostname(config) is config
