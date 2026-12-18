@@ -118,12 +118,18 @@ Airflow provides several built-in reference points that you can use with Deadlin
 ``DeadlineReference.AVERAGE_RUNTIME``
     Calculates deadlines based on the average runtime of previous successful Dag runs. This reference
     analyzes historical execution data to predict when the current run should complete.
-    The deadline is set to the current time plus the calculated average runtime plus the interval.
-    If insufficient historical data exists, no deadline is created.
+    The deadline is set to the current time plus the calculated average runtime (multiplied by
+    ``multiplier``) plus the interval. If insufficient historical data exists, no deadline is created.
 
     Parameters:
         * ``max_runs`` (int, optional): Maximum number of successful recent Dag runs to analyze. Defaults to 10.
         * ``min_runs`` (int, optional): Minimum number of successful recent Dag runs required to calculate average. Defaults to same value as ``max_runs``.
+        * ``multiplier`` (float, optional): Factor the average runtime is multiplied by before the interval is added. Must be greater than 0. Defaults to 1.0.
+
+    A multiplier is useful when a fixed margin does not fit how long the Dag usually takes: five extra
+    minutes is a lot for a Dag that averages two minutes and very little for one that averages three
+    hours. With ``multiplier=1.5`` and ``interval=timedelta(0)``, the deadline is one and a half times
+    the average runtime after the Dag run is created. Time the run spends queued counts toward it.
 
     Example usage:
 
@@ -137,6 +143,9 @@ Airflow provides several built-in reference points that you can use with Deadlin
 
         # Strict: require exactly 15 runs to calculate
         DeadlineReference.AVERAGE_RUNTIME(max_runs=15, min_runs=15)
+
+        # Scale the average: 1.5 times the average runtime of the last 20 successful runs
+        DeadlineReference.AVERAGE_RUNTIME(max_runs=20, min_runs=5, multiplier=1.5)
 
 Here's an example using average runtime:
 

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -184,17 +185,28 @@ class SerializedReferenceModels:
 
     @dataclass
     class AverageRuntimeDeadline(SerializedBaseDeadlineReference):
-        """A deadline that calculates the average runtime from past DAG runs."""
+        """A deadline that calculates the average runtime from past DAG runs, scaled by ``multiplier``."""
 
         DEFAULT_LIMIT = 10
         max_runs: int
         min_runs: int | None = None
+        multiplier: float = 1.0
 
         def __post_init__(self):
             if self.min_runs is None:
                 self.min_runs = self.max_runs
             if self.min_runs < 1:
                 raise ValueError("min_runs must be at least 1")
+            # Keep these multiplier checks in sync with _validate_average_runtime_multiplier in
+            # task-sdk/src/airflow/sdk/definitions/deadline.py.
+            # bool is a subclass of int, but ``multiplier=True`` is almost certainly a mistake.
+            if isinstance(self.multiplier, bool) or not isinstance(self.multiplier, (int, float)):
+                raise TypeError(f"multiplier must be a number, not {type(self.multiplier).__name__}")
+            if not math.isfinite(self.multiplier) or self.multiplier <= 0:
+                raise ValueError(
+                    f"multiplier must be a finite number greater than 0, got {self.multiplier!r}"
+                )
+            self.multiplier = float(self.multiplier)
 
         @provide_session
         def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
@@ -252,23 +264,32 @@ class SerializedReferenceModels:
             decimal_durations = [Decimal(str(d)) for d in durations]
             avg_seconds = float(sum(decimal_durations) / len(decimal_durations))
             logger.info(
-                "Average runtime for dag_id %s (from %d runs): %.2f seconds",
+                "Average runtime for dag_id %s (from %d runs): %.2f seconds, multiplier %s",
                 dag_id,
                 len(durations),
                 avg_seconds,
+                self.multiplier,
             )
-            return timezone.utcnow() + timedelta(seconds=avg_seconds)
+            return timezone.utcnow() + timedelta(seconds=avg_seconds * self.multiplier)
 
         def serialize_reference(self) -> dict:
-            return {
+            data = {
                 SerializedReferenceModels.REFERENCE_TYPE_FIELD: self.reference_name,
                 "max_runs": self.max_runs,
                 "min_runs": self.min_runs,
             }
+            # Only stored when set, so the serialized form of existing Dags does not change.
+            if self.multiplier != 1.0:
+                data["multiplier"] = self.multiplier
+            return data
 
         @classmethod
         def deserialize_reference(cls, reference_data: dict):
-            return cls(max_runs=reference_data["max_runs"], min_runs=reference_data.get("min_runs"))
+            return cls(
+                max_runs=reference_data["max_runs"],
+                min_runs=reference_data.get("min_runs"),
+                multiplier=reference_data.get("multiplier", 1.0),
+            )
 
     class SerializedCustomReference(SerializedBaseDeadlineReference):
         """

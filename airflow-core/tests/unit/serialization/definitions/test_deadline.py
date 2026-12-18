@@ -117,3 +117,38 @@ class TestDeadlineReferenceSerialization:
         assert isinstance(decoded, expected_class)
         assert decoded.evaluation_timing == expected_timing
         assert encode_deadline_reference(decoded) == encoded
+
+
+class TestAverageRuntimeMultiplierSerialization:
+    def test_multiplier_survives_encode_decode(self):
+        encoded = encode_deadline_reference(DeadlineReference.AVERAGE_RUNTIME(max_runs=5, multiplier=1.5))
+
+        decoded = decode_deadline_reference(encoded)
+
+        assert isinstance(decoded, SerializedReferenceModels.AverageRuntimeDeadline)
+        assert decoded.multiplier == 1.5
+        assert encode_deadline_reference(decoded) == encoded
+
+    def test_reference_stored_without_multiplier_decodes_to_default(self):
+        """References serialized before ``multiplier`` existed must keep their old behaviour."""
+        decoded = decode_deadline_reference(
+            {"reference_type": "AverageRuntimeDeadline", "max_runs": 10, "min_runs": 10}
+        )
+
+        assert decoded.multiplier == 1.0
+        assert "multiplier" not in decoded.serialize_reference()
+
+    @pytest.mark.parametrize(
+        ("multiplier", "error"),
+        [
+            pytest.param(0, ValueError, id="zero"),
+            pytest.param(-2.0, ValueError, id="negative"),
+            pytest.param(float("nan"), ValueError, id="nan"),
+            pytest.param(float("inf"), ValueError, id="inf"),
+            pytest.param("2", TypeError, id="str"),
+            pytest.param(True, TypeError, id="bool"),
+        ],
+    )
+    def test_invalid_multiplier_is_rejected(self, multiplier, error):
+        with pytest.raises(error, match="multiplier must be"):
+            SerializedReferenceModels.AverageRuntimeDeadline(max_runs=10, multiplier=multiplier)
