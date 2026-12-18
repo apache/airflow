@@ -29,7 +29,10 @@ from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 
 from airflow.providers.common.compat.sdk import timezone
 from airflow.providers.microsoft.azure.hooks.wasb import WasbHook
-from airflow.providers.microsoft.azure.log.wasb_task_handler import WasbRemoteLogIO, WasbTaskHandler
+from airflow.providers.microsoft.azure.log.wasb_task_handler import (
+    WasbRemoteLogIO,
+    WasbTaskHandler,
+)
 from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
@@ -58,6 +61,29 @@ class TestWasbRemoteLogIOFromConfig:
         assert subject.base_log_folder == Path(os.path.expanduser("~/airflow/logs"))
         assert subject.delete_local_copy is True
         assert subject.wasb_container == "my-container"
+
+    @conf_vars(
+        {
+            ("logging", "base_log_folder"): "/tmp/airflow/logs",
+            ("logging", "remote_base_log_folder"): "wasb://path/to/logs",
+            ("logging", "delete_local_logs"): "False",
+            ("azure_remote_logging", "remote_wasb_log_write_mode"): "append_blob",
+        }
+    )
+    def test_from_config_reads_log_write_mode(self):
+        subject = WasbRemoteLogIO.from_config()
+
+        assert subject.log_write_mode == "append_blob"
+
+    def test_rejects_unknown_log_write_mode(self):
+        with pytest.raises(ValueError, match="log_write_mode"):
+            WasbRemoteLogIO(
+                remote_base="path/to/logs",
+                base_log_folder="/tmp/airflow/logs",
+                delete_local_copy=False,
+                wasb_container="my-container",
+                log_write_mode="unknown",
+            )
 
     @conf_vars(
         {
@@ -155,6 +181,28 @@ class TestWasbTaskHandler:
             wasb_container=self.container_name,
             delete_local_copy=True,
         )
+
+    @conf_vars({("azure_remote_logging", "remote_wasb_log_write_mode"): "append_blob"})
+    def test_handler_reads_log_write_mode_from_config(self):
+        handler = WasbTaskHandler(
+            base_log_folder=self.local_log_location,
+            wasb_log_folder=self.wasb_log_folder,
+            wasb_container=self.container_name,
+            delete_local_copy=True,
+        )
+
+        assert handler.io.log_write_mode == "append_blob"
+
+    def test_handler_accepts_log_write_mode_kwarg(self):
+        handler = WasbTaskHandler(
+            base_log_folder=self.local_log_location,
+            wasb_log_folder=self.wasb_log_folder,
+            wasb_container=self.container_name,
+            delete_local_copy=True,
+            log_write_mode="append_blob",
+        )
+
+        assert handler.io.log_write_mode == "append_blob"
 
     @conf_vars({("logging", "remote_log_conn_id"): "wasb_default"})
     @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.BlobServiceClient")

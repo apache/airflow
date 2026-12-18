@@ -41,6 +41,15 @@ example:
 
     [azure_remote_logging]
     remote_wasb_log_container = my-container
+    remote_wasb_log_write_mode = block_blob
+
+By default the handler rewrites the whole log object on every upload. Set
+``remote_wasb_log_write_mode = append_blob`` to append only the new segment to an Azure AppendBlob,
+which avoids downloading and re-uploading the existing log. An object that already exists as a block
+blob keeps using the block blob path. Append mode rejects segments larger than the 4 MiB append block
+limit, and append blobs cannot be moved to the cool or archive tiers; use ``block_blob`` when either
+applies. An append blob also holds at most 50,000 blocks, so an attempt that uploads more than 50,000
+segments must use ``block_blob``.
 
 .. note::
     If you are using environment variables, the equivalent configuration is:
