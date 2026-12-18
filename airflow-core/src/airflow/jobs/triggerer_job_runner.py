@@ -2638,6 +2638,13 @@ class TriggerRunner:
                     self.events.append(TriggerEventEntry(trigger_id=trigger_id, event=event, persist_seq=seq))
                 span.set_status(Status(StatusCode.OK))
             except asyncio.CancelledError as e:
+                if (task := asyncio.current_task()) is not None and not task.cancelling():
+                    # Nothing cancelled this task, so the trigger, or something it awaited, raised
+                    # CancelledError itself. Left as is, cleanup_finished_triggers() would take it
+                    # for a normal stop and record nothing, and the trigger would be re-created on
+                    # the next sync. Report it as the trigger's failure instead.
+                    span.set_status(Status(StatusCode.ERROR), description="Trigger raised CancelledError")
+                    raise RuntimeError("Trigger raised CancelledError without being cancelled") from e
                 # A trigger can be cancelled for three reasons:
                 #   - The user acted on the task (mark failed / clear / mark succeeded).
                 #   - The trigger was reassigned to another triggerer (see
