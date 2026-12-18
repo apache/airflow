@@ -90,7 +90,7 @@ Wait for the user's go-ahead on the list.
 2. `git cherry-pick -x <sha>` each change, in the order it merged to `main`.
    Keep one commit per PR, with the original author and the
    `cherry picked from commit` trailer, so each change stays traceable to its
-   PR. Prefix the subject with `[<branch>] `.
+   PR. Prefix the subject with `[<branch>]` and a space.
 3. On a conflict, look for a missing prerequisite first. Otherwise resolve it
    minimally, keep the branch's version where the change does not apply, and
    say in the commit message how the conflict was resolved.
