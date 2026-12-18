@@ -651,8 +651,10 @@ def _get_resource_names_to_create(
     existing = set(standard_names)
 
     for team in teams:
-        for resource_name in TEAM_SCOPED_RESOURCE_NAMES:
-            name = f"{resource_name}:{team}"
+        for name in [
+            *(f"{resource_name}:{team}" for resource_name in TEAM_SCOPED_RESOURCE_NAMES),
+            _get_team_admin_view_resource_name(team),
+        ]:
             if name not in existing:
                 standard_names.append(name)
                 existing.add(name)
@@ -859,6 +861,12 @@ def _get_permission_configs(
                             f"{KeycloakResource.POOL.value}:{team}",
                             f"{KeycloakResource.VARIABLE.value}:{team}",
                         ],
+                    },
+                    {
+                        "name": f"AdminViewAccess-{team}",
+                        "type": "scope-based",
+                        "scope_names": ["GET"],
+                        "resources": [_get_team_admin_view_resource_name(team)],
                     },
                 ]
             )
@@ -1312,6 +1320,17 @@ def _attach_team_permissions(
         _dry_run=_dry_run,
         authz_settings=authz_settings,
     )
+    _attach_policy_to_scope_permission(
+        client,
+        client_uuid,
+        permission_name=f"AdminViewAccess-{team}",
+        policy_name=_team_role_policy_name(team, "Admin"),
+        scope_names=["GET"],
+        resource_names=[_get_team_admin_view_resource_name(team)],
+        decision_strategy="AFFIRMATIVE",
+        _dry_run=_dry_run,
+        authz_settings=authz_settings,
+    )
     # ``View`` only covers the views every team role may read. Views over records that are not tied
     # to a team (e.g. audit log rows not tied to a Dag) live on ``AdminView``, which team roles do not
     # get -- see ``_attach_superadmin_permissions``.
@@ -1462,6 +1481,17 @@ def _attach_superadmin_permissions(
     _attach_policy_to_scope_permission(
         client,
         client_uuid,
+        permission_name=f"AdminViewAccess-{team}",
+        policy_name=_role_policy_name(SUPER_ADMIN_ROLE_NAME),
+        scope_names=["GET"],
+        resource_names=[_get_team_admin_view_resource_name(team)],
+        decision_strategy="AFFIRMATIVE",
+        _dry_run=_dry_run,
+        authz_settings=authz_settings,
+    )
+    _attach_policy_to_scope_permission(
+        client,
+        client_uuid,
         permission_name="MenuAccess",
         policy_name=_role_policy_name(SUPER_ADMIN_ROLE_NAME),
         scope_names=["MENU"],
@@ -1474,6 +1504,11 @@ def _attach_superadmin_permissions(
 
 def _team_group_name(team: str) -> str:
     return team
+
+
+# Not in ``TEAM_SCOPED_RESOURCE_NAMES``: that set also feeds permissions granted to every role.
+def _get_team_admin_view_resource_name(team: str) -> str:
+    return f"{KeycloakResource.ADMIN_VIEW.value}:{team}"
 
 
 def _team_group_policy_name(team: str) -> str:

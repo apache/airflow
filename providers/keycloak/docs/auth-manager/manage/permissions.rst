@@ -170,8 +170,8 @@ From Airflow 3.4.1, the Dag bundles view is checked against the ``OpView`` resou
 checked against the ``View`` resource.
 
 With ``--teams``, the CLI instead creates team-specific ``ReadOnly-<team>``, ``User-<team>``,
-``Op-<team>``, and ``Admin-<team>`` permissions, together with global list, view, and menu
-permissions. Use ``create-team`` as described below to configure each team's group and policy
+``Op-<team>``, ``Admin-<team>`` and ``AdminViewAccess-<team>`` permissions, together with global
+list, view, and menu permissions. Use ``create-team`` as described below to configure each team's group and policy
 attachments.
 
 .. note::
@@ -212,8 +212,14 @@ In multi-team mode, the ``Admin`` role is **team-scoped** (group + role). Only `
 admin access across all teams.
 Views over records beyond the Dags a caller can read -- audit log entries not tied to a Dag,
 import errors for files with no registered Dag, reparsing such files, and Dag bundles (from Airflow 3.4.1) -- are checked against the
-``AdminView`` resource, which the CLI grants to ``SuperAdmin`` only. The other views are checked against
-the ``View`` resource, which every team role can read.
+``AdminView`` resource. When the record belongs to a team, such as an import error in a team's Dag bundle,
+the check is made on ``AdminView:<team>`` instead, which ``create-team`` grants to that team's ``Admin``
+role and to ``SuperAdmin`` through the ``AdminViewAccess-<team>`` permission. The global ``AdminView``
+resource is granted to ``SuperAdmin`` only. The other views are checked against the ``View`` resource,
+which every team role can read.
+
+A client provisioned by an earlier version of the CLI has no ``AdminView:<team>`` resource: the auth manager
+then checks ``AdminView`` instead and logs a warning. Re-run ``create-team`` for each team to create it.
 
 .. note::
 

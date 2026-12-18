@@ -113,7 +113,8 @@ DAG_ENTITY_ATTRIBUTE_NAME = "dag_entity"
 
 # ``AccessView`` values showing records beyond the Dags a caller can read. They are checked against
 # ``AdminView``, which the CLI grants to ``Admin`` and ``SuperAdmin`` without teams and to ``SuperAdmin``
-# only with teams. Compared by value because older Airflow versions lack some members.
+# only with teams (``AdminView:<team>`` also to the team's ``Admin``). Compared by value because older
+# Airflow versions lack some members.
 ADMIN_ACCESS_VIEW_NAMES = frozenset({"AUDIT_LOGS_ALL", "DAG_BUNDLES", "IMPORT_ERRORS_ALL", "REPARSE_ALL"})
 # ``AccessView`` values among the above that, without multi-team mode, are checked against ``OpView``,
 # which the CLI grants from ``Op`` up.
@@ -122,6 +123,7 @@ OP_ACCESS_VIEW_NAMES = frozenset({"DAG_BUNDLES"})
 
 TEAM_SCOPED_RESOURCES = frozenset(
     {
+        KeycloakResource.ADMIN_VIEW,
         KeycloakResource.CONNECTION,
         KeycloakResource.DAG,
         KeycloakResource.POOL,
@@ -631,6 +633,27 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
                     user=user,
                     resource_id=resource_id,
                     team_name=team_name,
+                    attributes=attributes,
+                )
+            if (
+                is_team_resource
+                and resource_type == KeycloakResource.ADMIN_VIEW
+                and error.get("error") == "invalid_resource"
+            ):
+                # Clients provisioned by an older CLI have no ``AdminView:<team>``.
+                log.warning(
+                    "Keycloak authorization resource %s:%s is missing; checking %s instead. Re-run "
+                    "`airflow keycloak-auth-manager create-team %s` to create it.",
+                    KeycloakResource.ADMIN_VIEW.value,
+                    team_name,
+                    KeycloakResource.ADMIN_VIEW.value,
+                    team_name,
+                )
+                return self._is_authorized(
+                    method=method,
+                    resource_type=KeycloakResource.ADMIN_VIEW,
+                    user=user,
+                    resource_id=resource_id,
                     attributes=attributes,
                 )
             if (is_team_resource or resource_type == KeycloakResource.ADMIN_VIEW) and error.get(
