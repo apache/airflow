@@ -97,6 +97,12 @@ export const AssetEvent = ({
           >
             <Box color="fg.info" overflowWrap="anywhere" padding={0}>
               {event.source_dag_id}
+              {event.source_task_id ? ` / ${event.source_task_id}` : ""}
+              {event.source_map_index !== null &&
+              event.source_map_index !== undefined &&
+              event.source_map_index >= 0
+                ? ` [${event.source_map_index}]`
+                : ""}
             </Box>
           </Link>
         ) : (
