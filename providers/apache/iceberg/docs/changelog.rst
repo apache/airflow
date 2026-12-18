@@ -26,6 +26,24 @@
 Changelog
 ---------
 
+2.1.3
+.....
+
+Misc
+~~~~
+
+* ``Log Iceberg watcher waiting reason at info, once per change (#78994)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 2.1.2
 .....
 
