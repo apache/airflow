@@ -1386,7 +1386,7 @@ date, the merge time for a pull request merged on GitHub, and the floor by its `
 CI `pull_request` run whose `CI passed` job ran on the head commit; runs cancelled or skipped report
 that job under another name and do not count, and neither does a run still in progress. For a
 pull request to `main` whose result is green and started before the cutoff, `CI passed` gets a
-commit status `pending` with "Author's turn: rebase onto main and push - <why>", linking the
+commit status `failure` with "Author's turn: rebase onto main and push - <why>", linking the
 contribution workflow's "When CI passed asks to rebase". The description names the kind of reason,
 not a count, so it does not change as `main` moves. GitHub requires both the check run and the
 commit status of a required name to pass, so the status blocks the merge without a new required

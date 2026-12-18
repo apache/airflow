@@ -5487,8 +5487,8 @@ PASSED = ("success", PROJECT_PASSED_URL, CI_PASSED_PROJECT_DESCRIPTION)
         ),
         pytest.param(
             _passed_node(
-                state="PENDING",
-                description=stale_ci_passed_description("the tested main is 250 commits behind"),
+                state="FAILURE",
+                description=stale_ci_passed_description(STALE_BEHIND_REASON),
                 suites=[_passed_suite(5)],
             ),
             None,
@@ -6354,7 +6354,7 @@ def test_read_passed_run(client, checks, runs, expected):
 
 
 CUTOFF = RebaseCutoff("2026-11-10T12:00:00Z", stale_floor_reason(77463))
-STALE = ("pending", CI_PASSED_STALE_DOCS_URL, stale_ci_passed_description(stale_floor_reason(77463)))
+STALE = ("failure", CI_PASSED_STALE_DOCS_URL, stale_ci_passed_description(stale_floor_reason(77463)))
 OLD_RUN = "2026-11-10T10:00:00Z"
 NEW_RUN = "2026-11-10T13:00:00Z"
 
@@ -6372,23 +6372,23 @@ def _up_node(number=1, *, base="main", created=OLD_RUN, green=True, **kwargs):
         pytest.param(_up_node(green=False), CUTOFF, None, id="no-green-run-is-left-alone"),
         pytest.param(_up_node(), CUTOFF, STALE, id="stale-is-blocked"),
         pytest.param(
-            _up_node(state="PENDING", description=STALE[2]), CUTOFF, None, id="stale-already-blocked"
+            _up_node(state="FAILURE", description=STALE[2]), CUTOFF, None, id="stale-already-blocked"
         ),
         pytest.param(_up_node(created=NEW_RUN), CUTOFF, None, id="recent-is-left-alone"),
         pytest.param(
-            _up_node(created=NEW_RUN, state="PENDING", description=STALE[2]),
+            _up_node(created=NEW_RUN, state="FAILURE", description=STALE[2]),
             CUTOFF,
             PASSED,
             id="recent-green-run-unblocks",
         ),
         pytest.param(
-            _up_node(base="v3-4-test", state="PENDING", description=STALE[2]),
+            _up_node(base="v3-4-test", state="FAILURE", description=STALE[2]),
             CUTOFF,
             PASSED,
             id="retargeted-away-from-main-unblocks",
         ),
         pytest.param(_up_node(base="v3-4-test"), CUTOFF, None, id="other-base-is-not-checked"),
-        pytest.param(_up_node(state="PENDING", description=STALE[2]), None, PASSED, id="no-cutoff-unblocks"),
+        pytest.param(_up_node(state="FAILURE", description=STALE[2]), None, PASSED, id="no-cutoff-unblocks"),
         pytest.param(
             _up_node(created=NEW_RUN, state="PENDING", description=WAITING[2]),
             CUTOFF,
@@ -6440,8 +6440,8 @@ def _shared(number, base, created=OLD_RUN, **kwargs):
     [
         pytest.param(
             [
-                _shared(1, "v3-4-test", state="PENDING", description=STALE[2]),
-                _shared(2, "main", state="PENDING", description=STALE[2]),
+                _shared(1, "v3-4-test", state="FAILURE", description=STALE[2]),
+                _shared(2, "main", state="FAILURE", description=STALE[2]),
             ],
             None,
             id="release-pr-does-not-withdraw-the-main-request",
@@ -6476,12 +6476,12 @@ def _head(bases, *, started=NEW_RUN, earliest=OLD_RUN, description=None, state="
         pytest.param(_head({"main"}, earliest=NEW_RUN), None, id="all-green-runs-recent"),
         pytest.param(_head({"main", "v3-4-test"}), STALE, id="shared-head-judged-by-earliest-green"),
         pytest.param(
-            _head({"v3-4-test"}, state="pending", description=STALE[2]),
+            _head({"v3-4-test"}, state="failure", description=STALE[2]),
             PASSED,
             id="no-main-pull-request-unblocks",
         ),
         pytest.param(
-            _head({"main", "v3-4-test"}, earliest=NEW_RUN, state="pending", description=STALE[2]),
+            _head({"main", "v3-4-test"}, earliest=NEW_RUN, state="failure", description=STALE[2]),
             PASSED,
             id="shared-head-unblocked-when-all-green-runs-are-recent",
         ),
@@ -6498,7 +6498,7 @@ def test_report_ci_up_to_date_skips_a_head_commit_it_could_not_read(client):
     unlisted = _shared(1, "main", oid="older")
     unlisted["commits"]["nodes"][0]["commit"]["oid"] = "older"
     client.graphql.return_value = _search_result(
-        unlisted, _shared(2, "v3-4-test", state="PENDING", description=STALE[2])
+        unlisted, _shared(2, "v3-4-test", state="FAILURE", description=STALE[2])
     )
     client.rest_get.side_effect = GitHubError("gh api failed: HTTP 502")
     attention: list[tuple[int, str]] = []

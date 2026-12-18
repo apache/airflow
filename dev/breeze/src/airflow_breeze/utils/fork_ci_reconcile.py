@@ -1873,7 +1873,7 @@ def decide_up_to_date_status(head: HeadCommit, cutoff: RebaseCutoff | None) -> t
         return None
     started = head.passed.earliest_green
     if cutoff is not None and "main" in head.bases and _parse_time(started) < _parse_time(cutoff.instant):
-        change = ("pending", CI_PASSED_STALE_DOCS_URL, stale_ci_passed_description(cutoff.reason))
+        change = ("failure", CI_PASSED_STALE_DOCS_URL, stale_ci_passed_description(cutoff.reason))
     elif is_stale_ci_passed_description(head.description):
         change = ("success", head.passed.url, CI_PASSED_PROJECT_DESCRIPTION)
     else:
@@ -1896,7 +1896,7 @@ def report_ci_up_to_date(
     tests the same merge. A pull request whose last run is old can therefore merge on a result main
     has since invalidated, for example by adding a static check the pull request fails. Every open
     pull request that is not a draft is checked, not only approved ones, so that the status is there
-    before an approval lets auto-merge go ahead. The `CI passed` status written here is pending while
+    before an approval lets auto-merge go ahead. The `CI passed` status written here fails while
     the result is stale, and becomes the project CI success once no pull request to main has the
     head commit, or the cutoff moves back before its earliest green run. Return the pull requests written for.
     """

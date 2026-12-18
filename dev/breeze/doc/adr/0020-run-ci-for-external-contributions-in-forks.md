@@ -114,7 +114,7 @@ record captures the decisions that shape it and the alternatives rejected.
    for ``use project ci`` gets a failing ``CI passed`` instead, saying that a maintainer adds the
    label after review, so that it does not look like CI still running; the label turns it to
    pending until project CI passes. The reconciler also turns ``CI passed`` of an open pull
-   request to ``main`` to pending, asking for a rebase, when its green project CI run tested a
+   request to ``main`` to a failure, asking for a rebase, when its green project CI run tested a
    ``main`` 200 or more commits behind or older than the merge of the newest pull request a
    maintainer labelled ``must rebase``, so a result that ``main`` has since invalidated does
    not merge. Commit statuses were chosen over check
