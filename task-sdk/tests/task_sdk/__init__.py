@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx2
 
@@ -38,9 +38,9 @@ def model_spec(model: type[BaseModel]) -> list[str]:
     return [*model.model_fields, *dir(model)]
 
 
-def make_client(transport: httpx2.MockTransport) -> Client:
+def make_client(transport: httpx2.MockTransport, **kwargs: Any) -> Client:
     """Get a client with a custom transport."""
-    return Client(base_url="test://server", token="", transport=transport)
+    return Client(base_url="test://server", token="", transport=transport, **kwargs)
 
 
 def make_client_w_dry_run() -> Client:
