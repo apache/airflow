@@ -412,6 +412,27 @@ class TestStorageOptions:
         assert "'memory' filesystem" in message
         assert excinfo.value.__cause__ is error
 
+    def test_option_refused_by_a_lazily_built_client_is_named(self, memory_root):
+        # s3fs accepts any option when built and creates its botocore client on first use.
+        error = TypeError("Got unexpected keyword argument 's3_additional_kwargs'")
+        lazy_fs = mock.Mock(spec=["set_session", "connect"])
+        lazy_fs.connect.side_effect = error
+        with mock.patch.object(path_copy, "_get_fs", autospec=True, return_value=lazy_fs):
+            with pytest.raises(TypeError) as excinfo:
+                resolve_filesystems(
+                    memory_root / "a",
+                    memory_root / "b",
+                    destination_storage_options={"s3_additional_kwargs": {}},
+                )
+        assert "destination_storage_options ['s3_additional_kwargs']" in str(excinfo.value)
+        assert excinfo.value.__cause__ is error
+
+    def test_filesystem_without_lazy_client_is_not_connected(self, memory_root):
+        other_fs = mock.Mock(spec=["connect"])
+        with mock.patch.object(path_copy, "_get_fs", autospec=True, return_value=other_fs):
+            resolve_filesystems(memory_root / "a", memory_root / "b", source_storage_options={"k": 1})
+        other_fs.connect.assert_not_called()
+
 
 PAYLOAD = b"0123456789abcdef" * 64
 
