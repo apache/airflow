@@ -340,6 +340,34 @@ github:
         policies:
           - name: "ts-sdk/*"
             type: tag
+    # Gates the PyPI upload of provider distributions (.github/workflows/publish-providers-to-pypi.yml):
+    # the trusted-publisher entry of every apache-airflow-providers-* project on PyPI accepts only this
+    # environment. The workflow is dispatched from main, and a PMC member other than the one who
+    # dispatched it approves the upload after reading the build job's list of files. The reviewers are
+    # the provider release managers.
+    providers-pypi:
+      wait_timer: 0
+      prevent_self_review: true
+      required_reviewers:
+        - id: potiuk
+          type: User
+        - id: shahar1
+          type: User
+        - id: vincbeck
+          type: User
+        - id: o-nikolas
+          type: User
+        - id: hussein-awala
+          type: User
+        - id: jscheffl
+          type: User
+        - id: eladkal
+          type: User
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
 
   collaborators:
     # Max 10 collaborators allowed
