@@ -416,7 +416,7 @@ class DatabricksSqlHook(BaseDatabricksHook, DbApiHook):
                 raise DatabricksSqlExecutionTimeout(
                     f"Timeout threshold exceeded for SQL statement: {sql_statement} was cancelled."
                 )
-            # The server can hold a status request for several seconds while the statement runs.
+            # The server can hold this request for seconds, so the cancel can arrive after the deadline.
             if not cur.is_query_pending():
                 break
             sleep(max(0.0, min(deadline - monotonic(), 1)))
