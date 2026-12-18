@@ -34,6 +34,9 @@ TRIGGER_LOG_ROOT = "triggers"
 TRIGGER_ID_KEY = "trigger_id"
 TRIGGERER_JOB_ID_KEY = "triggerer_job_id"
 TRIGGER_LOG_FILE_NAME = "trigger.log"
+# In each triggerer's directory. Callback logs written before triggerers had their own directory are
+# this file right in the callback's directory, which reads of the whole directory still find.
+CALLBACK_LOG_FILE_NAME = "callback.log"
 
 # Older lines moved aside by the local size cap. Their own directory, because remote handlers with
 # ``delete_local_logs`` delete the uploaded file's parent directory.
@@ -105,22 +108,46 @@ def list_trigger_log_files(producer_dir: Path) -> list[Path]:
     ]
 
 
-def get_callback_log_relative_path(dag_id: str, run_id: str, callback_id: UUID | str) -> str:
+def get_callback_log_dir(dag_id: str, run_id: str, callback_id: UUID | str) -> str:
+    """Return the directory of the logs of a callback run by the triggerer, which its trigger writes."""
+    return f"triggerer_callbacks/{dag_id}/{run_id}/{callback_id}"
+
+
+def get_callback_log_relative_path(
+    dag_id: str, run_id: str, callback_id: UUID | str, producer_id: int | UUID
+) -> str:
     """
-    Return the path of the log of a callback run by the triggerer, which its trigger writes.
+    Return the log one triggerer writes for a callback.
 
-    One directory per callback: with ``delete_local_logs``, remote handlers delete the log file's parent
-    directory after upload, which must not hold other callbacks' logs.
+    ``producer_id`` is the triggerer's job id (or its supervisor id without a job). One directory per
+    callback and triggerer: with ``delete_local_logs``, remote handlers delete the log file's parent directory
+    after upload, which must hold neither other callbacks' logs nor, on a log folder triggerers share, the
+    file of a triggerer that took the callback over. A file of its own also keeps that triggerer from
+    truncating the first one's.
     """
-    return f"triggerer_callbacks/{dag_id}/{run_id}/{callback_id}/callback.log"
+    return posixpath.join(
+        get_callback_log_dir(dag_id, run_id, callback_id),
+        f"{TRIGGERER_JOB_ID_KEY}={producer_id}",
+        CALLBACK_LOG_FILE_NAME,
+    )
 
 
-def get_callback_trigger_log_relative_path(callback: Callback) -> str:
-    """Return the log a callback's trigger writes, under ``unknown`` for a Dag or run its context lacks."""
+def _get_callback_dag_run(callback: Callback) -> tuple[str, str]:
+    """Return a callback's Dag and run ids, ``unknown`` for one its data lacks."""
     from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
 
     data = callback.data or {}
     dag_run = ((data.get("kwargs") or {}).get("context") or {}).get("dag_run") or {}
     dag_id = data.get("dag_id") or dag_run.get("dag_id") or "unknown"
     run_id = (data.get(DEADLINE_CONTEXT_KEY) or {}).get("run_id") or dag_run.get("dag_run_id") or "unknown"
-    return get_callback_log_relative_path(dag_id, run_id, callback.id)
+    return dag_id, run_id
+
+
+def get_callback_trigger_log_dir(callback: Callback) -> str:
+    """Return the directory of a callback trigger's logs, with every triggerer's file under it."""
+    return get_callback_log_dir(*_get_callback_dag_run(callback), callback.id)
+
+
+def get_callback_trigger_log_relative_path(callback: Callback, producer_id: int | UUID) -> str:
+    """Return the log a callback's trigger writes on one triggerer."""
+    return get_callback_log_relative_path(*_get_callback_dag_run(callback), callback.id, producer_id)

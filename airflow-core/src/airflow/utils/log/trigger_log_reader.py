@@ -60,6 +60,7 @@ from airflow.utils.log.path_log_reader import read_local_logs, validate_log_path
 from airflow.utils.log.task_log_address import prepare_task_log_contexts, render_task_log_filename
 from airflow.utils.log.trigger_log import (
     TRIGGERER_JOB_ID_KEY,
+    get_callback_trigger_log_dir,
     get_callback_trigger_log_relative_path,
     get_trigger_log_dir,
     get_trigger_log_held_path,
@@ -235,8 +236,9 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
     """
     Return the last ``tail_lines`` lines a trigger logged, read live, from remote logging and from local disk.
 
-    A task's trigger logs to ``<try log>.trigger.<triggerer job id>.log``, a callback's to the callback's log,
-    and an asset watcher to its own files. Needs ``triggerer_job`` and the owner loaded.
+    A task's trigger logs to ``<try log>.trigger.<triggerer job id>.log``, a callback's to a file per
+    triggerer in the callback's log directory, and an asset watcher to its own files. Needs
+    ``triggerer_job`` and the owner loaded.
     """
     job = trigger.triggerer_job
     stale = not trigger.is_owner_alive()
@@ -271,14 +273,19 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
         kind == TriggerKind.CALLBACK
         and (callback := trigger.callback or _recorded_callback(trigger, session=session)) is not None
     ):
-        path = get_callback_trigger_log_relative_path(callback)
+        callback_dir = get_callback_trigger_log_dir(callback)
         try:
-            for component in path.split("/"):
+            for component in callback_dir.split("/"):
                 validate_log_path_component(component)
         except ValueError:
-            return [StructuredLogMessage(event=f"Not reading a log outside the log folder: {path}")]
+            return [StructuredLogMessage(event=f"Not reading a log outside the log folder: {callback_dir}")]
         return _read_tail(
-            stored=path, local=[path], live=path, owner=owner, live_late=stale, tail_lines=tail_lines
+            stored=f"{callback_dir}/",
+            local=[f"{callback_dir}/"],
+            live=get_callback_trigger_log_relative_path(callback, owner[0]) if owner else None,
+            owner=owner,
+            live_late=stale,
+            tail_lines=tail_lines,
         )
     return _read_watcher_tail(trigger, owner=owner, tail_lines=tail_lines, session=session)
 
@@ -978,7 +985,7 @@ def _get_live_path(trigger: Trigger, job_id: int, *, session: Session) -> str | 
         try_log = render_task_log_filename(ti, ti.try_number, context=context)
         return FileTaskHandler.add_triggerer_suffix(try_log, job_id=job_id)
     if trigger.kind == TriggerKind.CALLBACK and (callback := trigger.callback) is not None:
-        return get_callback_trigger_log_relative_path(callback)
+        return get_callback_trigger_log_relative_path(callback, job_id)
     if trigger.kind == TriggerKind.ASSET_WATCHER:
         return get_trigger_log_relative_path(trigger.id, job_id)
     return None

@@ -63,6 +63,28 @@ class TestReadLogsAtPath:
 
         assert [m.event for m in read_logs_at_path(PATH)] == ["No logs found."]
 
+    def test_a_path_ending_in_a_slash_reads_every_file_under_it_once(self, log_folder, tmp_path):
+        callback_dir = log_folder / "triggerer_callbacks" / "dag1" / "run1"
+        for path, line in [
+            ("cb1/callback.log", "before upgrade"),
+            # Read with callback.log too, as its name starts with that one's.
+            ("cb1/callback.log.1", "rotated"),
+            ("cb1/triggerer_job_id=3/callback.log", "on job 3"),
+            ("cb1/triggerer_job_id=4/callback.log", "on job 4"),
+            ("cb10/callback.log", "other callback"),
+        ]:
+            (callback_dir / path).parent.mkdir(parents=True, exist_ok=True)
+            (callback_dir / path).write_text(f"{line}\n")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "callback.log").write_text("secret data\n")
+        (callback_dir / "cb1" / "triggerer_job_id=5").symlink_to(outside)
+
+        messages = read_logs_at_path("triggerer_callbacks/dag1/run1/cb1/")
+
+        events = [m.event for m in messages if not m.event.startswith("::")]
+        assert sorted(events) == ["before upgrade", "on job 3", "on job 4", "rotated"]
+
     def test_remote_logs_used_when_available(self):
         def one_stream():
             yield '{"event": "remote line"}\n'

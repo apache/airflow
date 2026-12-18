@@ -513,16 +513,26 @@ def test_a_task_trigger_log_is_named_as_the_task_log_handler_names_it(
     no_remote.assert_called_once_with(f"{TRY_LOG}.trg.", tail_lines=10)
 
 
-def test_a_callback_trigger_reads_the_callback_log(fetch, base_log_folder, no_remote):
+def test_a_callback_trigger_reads_the_file_of_every_triggerer_that_ran_it(fetch, base_log_folder, no_remote):
     data = {"dag_id": "d", "kwargs": {"context": {"dag_run": {"dag_run_id": "r"}}}}
     callback = mock.Mock(spec=Callback, id="0199", data=data)
-    _write(base_log_folder / "triggerer_callbacks/d/r/0199/callback.log", _line(1, "callback ran"))
+    # From before each triggerer had its own file, then from a triggerer the callback was taken over from.
+    _write(base_log_folder / "triggerer_callbacks/d/r/0199/callback.log", _line(1, "before upgrade"))
+    _write(
+        base_log_folder / "triggerer_callbacks/d/r/0199/triggerer_job_id=3/callback.log",
+        _line(2, "on job 3"),
+    )
+    fetch.return_value = _live(_line(3, "live on job 4"))
 
-    messages = _read(trigger=_trigger(6, None, TriggerKind.CALLBACK, callback=callback))
+    trigger = _trigger(6, (4, "trig-b"), TriggerKind.CALLBACK, callback=callback)
 
-    assert _events(messages) == ["callback ran"]
-    fetch.assert_not_called()
-    no_remote.assert_called_once_with("triggerer_callbacks/d/r/0199/callback.log", tail_lines=10)
+    messages, cursor = _read(trigger=trigger, read=read_trigger_logs_with_cursor)
+
+    live_path = "triggerer_callbacks/d/r/0199/triggerer_job_id=4/callback.log"
+    assert _events(messages) == ["before upgrade", "on job 3", "live on job 4"]
+    assert fetch.call_args.args[1] == live_path
+    assert (cursor["job_id"], cursor["path"]) == (4, live_path)
+    no_remote.assert_called_once_with("triggerer_callbacks/d/r/0199/", tail_lines=10)
 
 
 @pytest.mark.usefixtures("base_log_folder")
@@ -532,7 +542,7 @@ def test_a_callback_log_path_outside_the_log_folder_is_not_read(no_remote):
     messages = _read(trigger=_trigger(6, None, TriggerKind.CALLBACK, callback=callback))
 
     assert _events(messages) == [
-        "Not reading a log outside the log folder: triggerer_callbacks/../unknown/0199/callback.log"
+        "Not reading a log outside the log folder: triggerer_callbacks/../unknown/0199"
     ]
     no_remote.assert_not_called()
 

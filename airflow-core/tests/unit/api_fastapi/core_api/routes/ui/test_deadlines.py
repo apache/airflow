@@ -76,9 +76,23 @@ ALERT_NAME = "SLA Breach Alert"
 _CALLBACK_PATH = "tests.unit.api_fastapi.core_api.routes.ui.test_deadlines._noop_callback"
 
 
+# The files a callback of each type logs to, and the path its remote log is read at.
 _CALLBACK_LOG_FILES = [
-    (CallbackType.EXECUTOR, "executor_callbacks/{dag_id}/{run_id}/{cb_id}"),
-    (CallbackType.TRIGGERER, "triggerer_callbacks/{dag_id}/{run_id}/{cb_id}/callback.log"),
+    (
+        CallbackType.EXECUTOR,
+        ["executor_callbacks/{dag_id}/{run_id}/{cb_id}"],
+        "executor_callbacks/{dag_id}/{run_id}/{cb_id}",
+    ),
+    (
+        CallbackType.TRIGGERER,
+        # One file per triggerer that ran it, and one from before triggerers had their own.
+        [
+            "triggerer_callbacks/{dag_id}/{run_id}/{cb_id}/callback.log",
+            "triggerer_callbacks/{dag_id}/{run_id}/{cb_id}/triggerer_job_id=3/callback.log",
+            "triggerer_callbacks/{dag_id}/{run_id}/{cb_id}/triggerer_job_id=4/callback.log",
+        ],
+        "triggerer_callbacks/{dag_id}/{run_id}/{cb_id}/",
+    ),
 ]
 
 
@@ -853,15 +867,24 @@ class TestGetCallbackLogs:
 
     @pytest.mark.parametrize("accept", ["application/json", "application/x-ndjson"])
     @pytest.mark.parametrize(
-        ("callback_type", "log_file"), _CALLBACK_LOG_FILES, ids=["executor", "triggerer"]
+        ("callback_type", "log_files", "remote_path"), _CALLBACK_LOG_FILES, ids=["executor", "triggerer"]
     )
     def test_returns_logs_from_local_storage(
-        self, test_client, missed_callback_id, set_callback_type, tmp_path, accept, callback_type, log_file
+        self,
+        test_client,
+        missed_callback_id,
+        set_callback_type,
+        tmp_path,
+        accept,
+        callback_type,
+        log_files,
+        remote_path,
     ):
         set_callback_type(callback_type)
-        log_path = tmp_path / log_file.format(dag_id=DAG_ID, run_id=RUN_MISSED, cb_id=missed_callback_id)
-        log_path.parent.mkdir(parents=True)
-        log_path.write_text("callback ran\n")
+        for number, log_file in enumerate(log_files):
+            log_path = tmp_path / log_file.format(dag_id=DAG_ID, run_id=RUN_MISSED, cb_id=missed_callback_id)
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(f"callback ran {number}\n")
 
         with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
             response = test_client.get(
@@ -874,10 +897,13 @@ class TestGetCallbackLogs:
             entries = [json.loads(line) for line in response.text.splitlines() if line]
         else:
             entries = response.json()["content"]
-        assert "callback ran" in [entry["event"] for entry in entries]
+        events = [entry["event"] for entry in entries]
+        assert sorted(event for event in events if event.startswith("callback ran")) == [
+            f"callback ran {number}" for number in range(len(log_files))
+        ]
 
     @pytest.mark.parametrize(
-        ("callback_type", "log_file"), _CALLBACK_LOG_FILES, ids=["executor", "triggerer"]
+        ("callback_type", "log_files", "remote_path"), _CALLBACK_LOG_FILES, ids=["executor", "triggerer"]
     )
     @mock.patch("airflow.logging_config.get_remote_task_log")
     def test_reads_remote_log_at_the_path_for_the_callback_type(
@@ -887,7 +913,8 @@ class TestGetCallbackLogs:
         missed_callback_id,
         set_callback_type,
         callback_type,
-        log_file,
+        log_files,
+        remote_path,
     ):
         # Like CloudWatch, the remote IO returns a lazy stream for any path, even one that has no log.
         def lines(relative_path):
@@ -901,7 +928,7 @@ class TestGetCallbackLogs:
         response = test_client.get(f"/dags/{DAG_ID}/dagRuns/{RUN_MISSED}/callbacks/{missed_callback_id}/logs")
 
         assert response.status_code == 200
-        expected_path = log_file.format(dag_id=DAG_ID, run_id=RUN_MISSED, cb_id=missed_callback_id)
+        expected_path = remote_path.format(dag_id=DAG_ID, run_id=RUN_MISSED, cb_id=missed_callback_id)
         remote_io.stream.assert_called_once_with(expected_path, None)
         assert f"remote log at {expected_path}" in [entry["event"] for entry in response.json()["content"]]
 
