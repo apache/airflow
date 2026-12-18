@@ -11,7 +11,6 @@ airflow-core/src/airflow/jobs/job.py::1
 airflow-core/src/airflow/models/connection.py::4
 airflow-core/src/airflow/models/dagrun.py::2
 airflow-core/src/airflow/models/pool.py::2
-airflow-core/src/airflow/secrets/local_filesystem.py::4
 airflow-core/src/airflow/serialization/definitions/dag.py::1
 airflow-core/src/airflow/serialization/json_schema.py::1
 airflow-core/src/airflow/serialization/serialized_objects.py::2
