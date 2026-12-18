@@ -149,6 +149,14 @@ def _validate_job(
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"reason": "job_closed"})
 
 
+def _build_replay_response(
+    receipt: DagProcessorPublicationReceipt, payload_hash: str
+) -> DagParseResultResponse:
+    if receipt.payload_hash != payload_hash:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "publication_conflict"})
+    return DagParseResultResponse(attempt_id=receipt.attempt_id, accepted_at=receipt.accepted_at)
+
+
 @router.post(
     "/{job_id}/parse-results",
     responses=create_openapi_http_exception_doc(
@@ -179,6 +187,15 @@ def publish_parse_result(
     source_key = hashlib.sha256(
         json.dumps(["parse", body.bundle_name, body.relative_fileloc]).encode()
     ).hexdigest()
+    # Attempt IDs are unique, so a matching receipt is final even without the Job lock.
+    _validate_job(job_id, token, session=session, for_update=False)
+    receipt = session.get(DagProcessorPublicationReceipt, (job_id, source_key))
+    if receipt is not None:
+        if receipt.attempt_id == body.attempt_id:
+            return _build_replay_response(receipt, payload_hash)
+        # Force a fresh read under the Job lock.
+        session.expunge(receipt)
+
     dags = [LazyDeserializedDAG(data=document) for document in body.serialized_dags]
     dag_ids = [dag.dag_id for dag in dags]
     import_errors = {(body.bundle_name, path): error for path, error in body.import_errors.items()}
@@ -189,9 +206,7 @@ def publish_parse_result(
     receipt = session.get(DagProcessorPublicationReceipt, (job_id, source_key))
     if receipt is not None:
         if receipt.attempt_id == body.attempt_id:
-            if receipt.payload_hash != payload_hash:
-                raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "publication_conflict"})
-            return DagParseResultResponse(attempt_id=receipt.attempt_id, accepted_at=receipt.accepted_at)
+            return _build_replay_response(receipt, payload_hash)
         if body.dispatch_sequence <= receipt.dispatch_sequence:
             raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "publication_superseded"})
 
