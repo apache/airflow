@@ -282,10 +282,10 @@ def evaluate_session_state(
     return False, None, False
 
 
-#: Cap on how many events one poll walks, so a long event log can't make a poll unbounded.
+# Cap on how many events one poll walks, so a long event log can't make a poll unbounded.
 _IDLE_EVENT_SCAN_LIMIT = 100
 
-#: How many events the SDK cursor fetches per page while a poll walks the event log.
+# How many events the SDK cursor fetches per page while a poll walks the event log.
 _IDLE_EVENT_PAGE_SIZE = 20
 
 
