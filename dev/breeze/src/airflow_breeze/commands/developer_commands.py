@@ -104,6 +104,7 @@ from airflow_breeze.global_constants import (
     DEFAULT_ALLOWED_EXECUTOR,
     DEFAULT_CELERY_BROKER,
     DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
+    DOCS_AUTOBUILD_HOST_PORT,
     EDGE_EXECUTOR,
     FAB_AUTH_MANAGER,
     GITHUB_REPO_BRANCH_PATTERN,
@@ -904,6 +905,7 @@ def _build_python_docs(
     include_removed_providers: bool,
     include_commits: bool,
     one_pass_only: bool,
+    autobuild: bool,
     package_filter: tuple[str, ...],
     distributions_list: str,
     doc_packages: tuple[str, ...],
@@ -954,6 +956,7 @@ def _build_python_docs(
     doc_packages = docs_list_as_tuple or doc_packages
     doc_builder = DocBuildParams(
         package_filter=package_filter,
+        autobuild=autobuild,
         one_pass_only=one_pass_only,
         include_commits=include_commits,
         fail_on_missing_third_party_inventories=fail_on_missing_third_party_inventories,
@@ -972,11 +975,17 @@ def _build_python_docs(
         python=DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
         mount_sources=MOUNT_ALL,
         sphinx_airflow_theme_path=sphinx_airflow_theme_path,
+        forward_docs_autobuild_port=autobuild,
     )
+    if autobuild:
+        console_print(
+            f"Docs will be served at http://localhost:{DOCS_AUTOBUILD_HOST_PORT} "
+            "(rebuilds when docs or the mounted sphinx_airflow_theme change)"
+        )
     result = execute_command_in_shell(shell_params, project_name="breeze-docs", command=cmd)
     fix_ownership_using_docker()
     sphinx_returncode = result.returncode
-    if sphinx_returncode == 0:
+    if sphinx_returncode == 0 and not autobuild:
         console_print(
             "Run ./docs/start_doc_server.sh for a lighter resource option and view "
             "the built docs at http://localhost:8000"
@@ -1027,6 +1036,11 @@ def _validate_sphinx_airflow_theme_path(ctx: click.Context, param: click.Paramet
 @option_include_not_ready_providers
 @option_include_removed_providers
 @click.option(
+    "--autobuild",
+    help="Build documentation and start a server that rebuilds and refreshes docs when files change.",
+    is_flag=True,
+)
+@click.option(
     "--one-pass-only",
     help="Builds documentation in one pass only. This is useful for debugging sphinx errors.",
     is_flag=True,
@@ -1074,6 +1088,7 @@ def build_docs(
     include_not_ready_providers: bool,
     include_removed_providers: bool,
     include_commits: bool,
+    autobuild: bool,
     one_pass_only: bool,
     package_filter: tuple[str, ...],
     distributions_list: str,
@@ -1109,6 +1124,7 @@ def build_docs(
             include_removed_providers=include_removed_providers,
             include_commits=include_commits,
             one_pass_only=one_pass_only,
+            autobuild=autobuild,
             package_filter=package_filter,
             distributions_list=distributions_list,
             doc_packages=doc_packages,

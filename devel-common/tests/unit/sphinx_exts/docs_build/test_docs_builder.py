@@ -207,3 +207,53 @@ class TestBuildSphinxDocsSpelling:
         _, spelling_errors = builder.build_sphinx_docs(verbose=False)
 
         assert spelling_errors == []
+
+    @pytest.mark.parametrize("theme_mounted", [True, False])
+    def test_autobuild_watches_mounted_sphinx_airflow_theme(self, builder, monkeypatch, theme_mounted):
+        builder.is_autobuild = True
+        seen_cmd: list[str] = []
+
+        def fake_run_sphinx(self, build_cmd, *, log_file, verbose):
+            seen_cmd.extend(build_cmd)
+            return 2
+
+        monkeypatch.setattr(AirflowDocsBuilder, "_run_sphinx", fake_run_sphinx)
+        orig_is_dir = Path.is_dir
+        monkeypatch.setattr(
+            Path,
+            "is_dir",
+            lambda p: (
+                theme_mounted
+                if p == Path("/opt/sphinx_airflow_theme/sphinx_airflow_theme")
+                else orig_is_dir(p)
+            ),
+        )
+
+        builder.build_sphinx_docs(verbose=False)
+
+        if theme_mounted:
+            watch_index = seen_cmd.index("--watch")
+            assert seen_cmd[watch_index + 1] == "/opt/sphinx_airflow_theme/sphinx_airflow_theme"
+        else:
+            assert "--watch" not in seen_cmd
+
+    @pytest.mark.parametrize("autobuild", [True, False])
+    @pytest.mark.parametrize("host", [None, "0.0.0.0"])
+    def test_autobuild_bind_address(self, builder, monkeypatch, autobuild, host):
+        builder.is_autobuild = autobuild
+        if host is None:
+            monkeypatch.delenv("SPHINX_AUTOBUILD_HOST", raising=False)
+        else:
+            monkeypatch.setenv("SPHINX_AUTOBUILD_HOST", host)
+        run_sphinx = mock.create_autospec(builder._run_sphinx, return_value=2)
+        monkeypatch.setattr(builder, "_run_sphinx", run_sphinx)
+
+        builder.build_sphinx_docs(verbose=False)
+
+        command = run_sphinx.call_args.args[0]
+        if autobuild and host:
+            assert command[command.index("--host") + 1] == host
+            assert command[command.index("--port") + 1] == "8000"
+        else:
+            assert "--host" not in command
+            assert "--port" not in command
