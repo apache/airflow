@@ -307,7 +307,7 @@ function align_image_packages_with_hardened_repository() {
     local dhi_version
     local -a downgrades=()
     while read -r package; do
-        dhi_version=$(apt-cache madison "${package}" | awk -F' [|] ' '$3 ~ /dhi\.io/ {print $2; exit}')
+        dhi_version=$(apt-cache madison "${package}" | awk -F' [|] ' '$3 ~ /dhi\.io/ && !found {print $2; found = 1}')
         if [[ -n "${dhi_version}" ]]; then
             downgrades+=("${package}=${dhi_version}")
         fi
