@@ -19,14 +19,15 @@
 
 from __future__ import annotations
 
+from airflow.providers.apache.hbase import __version__
+from airflow.providers.apache.hbase.get_provider_info import get_provider_info
+
 
 class TestHBaseProvider:
     """Test HBase provider registration."""
 
     def test_get_provider_info(self):
         """Test that get_provider_info returns valid metadata."""
-        from airflow.providers.apache.hbase.get_provider_info import get_provider_info
-
         provider_info = get_provider_info()
 
         assert provider_info is not None
@@ -62,10 +63,19 @@ class TestHBaseProvider:
         assert provider_info["asset-uris"] == [{"schemes": ["hbase"], "handler": None}]
         assert provider_info["dataset-uris"] == [{"schemes": ["hbase"], "handler": None}]
 
+    def test_cli_connection_hides_unused_fields(self):
+        connection = next(
+            connection
+            for connection in get_provider_info()["connection-types"]
+            if connection["connection-type"] == "hbase_cli"
+        )
+        behaviour = connection["ui-field-behaviour"]
+        assert {"host", "port", "schema", "login", "password"} <= set(behaviour["hidden-fields"])
+        assert "host" not in behaviour.get("relabeling", {})
+        assert "host" not in behaviour["placeholders"]
+
     def test_provider_version(self):
         """Test that provider version is defined."""
-        from airflow.providers.apache.hbase import __version__
-
         assert __version__ is not None
         assert isinstance(__version__, str)
         assert len(__version__) > 0

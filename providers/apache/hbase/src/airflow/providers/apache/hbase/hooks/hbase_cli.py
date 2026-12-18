@@ -38,6 +38,8 @@ class HBaseCLIHook(BaseHook):
     **Requirements:**
 
     - HBase CLI tools must be installed on the Airflow worker
+    - Cluster access and authentication must be configured on the worker.
+      Only ``java_home`` and ``hbase_home`` are read from connection extra
 
     :param hbase_conn_id: Connection ID for HBase.
     :param hbase_cmd: HBase command name
@@ -73,16 +75,6 @@ class HBaseCLIHook(BaseHook):
         if self._connection is None:
             self._connection = self.get_connection(self.hbase_conn_id)
         return self._connection
-
-    def _build_hbase_command(self, args: list[str]) -> list[str]:
-        """
-        Build HBase command as list.
-
-        :param args: HBase command arguments
-        :return: Full command as list
-        """
-        hbase_bin = f"{self.hbase_home}/bin/{self.hbase_cmd}"
-        return [hbase_bin, *args]
 
     def _prepare_command(self, args: list[str]) -> tuple[list[str], dict[str, str]]:
         """

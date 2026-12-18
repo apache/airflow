@@ -97,13 +97,11 @@ connection-types:
     ui-field-behaviour:
       hidden-fields:
         - schema
+        - host
         - port
         - login
         - password
-      relabeling:
-        host: HBase Host
       placeholders:
-        host: localhost
         extra: |
           {
             "java_home": "/usr/lib/jvm/java-8-openjdk-amd64",

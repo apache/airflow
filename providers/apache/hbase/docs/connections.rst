@@ -20,14 +20,22 @@
 HBase Connection
 ================
 
-The HBase connection type enables both Thrift2 and CLI-based communication
-with HBase clusters.
+The ``hbase`` connection type configures Thrift2 access. The ``hbase_cli``
+connection type configures local HBase CLI execution on the Airflow worker.
 
 Default connection IDs
 ----------------------
 
-* ``hbase_default`` - default connection used by ``HBaseThriftHook`` and
-  ``HBaseCLIHook`` when no explicit ``hbase_conn_id`` is provided.
+* ``hbase_default`` - default connection used by ``HBaseThriftHook``.
+* ``hbase_cli_default`` - default connection used by ``HBaseCLIHook``.
+
+CLI connection
+--------------
+
+``HBaseCLIHook`` reads only ``java_home`` and ``hbase_home`` from connection extra;
+host, port, schema, login, and password are ignored.
+Cluster access and authentication must be configured for the HBase CLI on the
+Airflow worker
 
 Connection fields
 -----------------
