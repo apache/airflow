@@ -909,7 +909,7 @@ class FileTaskHandler(logging.Handler):
                 if fallback_sources:
                     sources.extend(fallback_sources)
                     log_streams.extend(fallback_streams)
-                else:
+                elif log_type != LogType.TRIGGER:
                     sources.append(
                         f"Log file not found on worker '{ti.hostname}'. "
                         f"This attempt may have run on a different worker whose logs "
@@ -925,6 +925,16 @@ class FileTaskHandler(logging.Handler):
                     log_streams.append(
                         _stream_lines_by_chunk(io.TextIOWrapper(cast("IO[bytes]", response.raw)))
                     )
+
+            if log_type == LogType.TRIGGER:
+                prev_sources, prev_streams = self._read_previous_triggerer_logs(ti, worker_log_rel_path)
+                sources.extend(prev_sources)
+                log_streams.extend(prev_streams)
+                if response.status_code == 404 and not log_streams:
+                    sources.append(
+                        f"Log file not found on triggerer '{ti.triggerer_job.hostname}'. "
+                        f"Consider configuring remote logging (S3, GCS, etc.) for log persistence."
+                    )
         except Exception as e:
             from requests.exceptions import InvalidURL
 
@@ -937,6 +947,60 @@ class FileTaskHandler(logging.Handler):
             else:
                 sources.append(f"Could not read served logs: {e}")
                 logger.exception("Could not read served logs")
+        return sources, log_streams
+
+    def _read_previous_triggerer_logs(
+        self,
+        ti: TaskInstance,
+        worker_log_rel_path: str,
+    ) -> StreamingLogResponse:
+        """Read trigger logs from stopped triggerer jobs on any live host."""
+        trigger = getattr(ti, "trigger", None)
+        if trigger is None or not isinstance(getattr(trigger, "created_date", None), datetime):
+            return [], []
+
+        from airflow.utils.log.trigger_log_reader import (
+            READ_MAX_JOBS,
+            _get_dead_jobs_on_live_hosts,
+            _get_triggerer_job_ids,
+        )
+        from airflow.utils.session import create_session
+
+        current_job_id = getattr(ti.triggerer_job, "id", None)
+        with create_session() as session:
+            recent = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS + 1)
+            job_ids, more_jobs = recent[:READ_MAX_JOBS], len(recent) > READ_MAX_JOBS
+            other_job_ids = [job_id for job_id in job_ids if job_id != current_job_id]
+            dead_on_live_host = (
+                _get_dead_jobs_on_live_hosts(other_job_ids, session=session) if other_job_ids else {}
+            )
+
+        sources: LogSourceInfo = []
+        log_streams: list[RawLogStream] = []
+        failed_hosts: set[str] = set()
+        for job_id, hostname in dead_on_live_host.items():
+            if hostname in failed_hosts:
+                continue
+            prev_rel_path = self.add_triggerer_suffix(worker_log_rel_path, job_id=job_id)
+            prev_url = get_log_server_url(hostname, prev_rel_path, LogType.TRIGGER)
+            if not prev_url:
+                continue
+            try:
+                response = fetch_logs_from_service(prev_url, prev_rel_path)
+                if response.status_code == 404:
+                    continue
+                response.raise_for_status()
+                if int(response.headers.get("Content-Length", 0)) > 0:
+                    sources.append(prev_url)
+                    log_streams.append(
+                        _stream_lines_by_chunk(io.TextIOWrapper(cast("IO[bytes]", response.raw)))
+                    )
+            except Exception as e:
+                sources.append(f"Could not read served logs: {e}")
+                logger.exception("Could not read served logs")
+                failed_hosts.add(hostname)
+        if more_jobs:
+            sources.append(f"Logs of triggerer jobs before {min(job_ids)} were not looked for.")
         return sources, log_streams
 
     def _read_remote_logs(self, ti, try_number, metadata=None) -> LogResponse | StreamingLogResponse:
