@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 try:
     from airflow.providers.common.ai.utils.sql_validation import (
+        DATAFUSION_DIALECT_READINGS,
         DEFAULT_ALLOWED_TYPES,
         resolve_sqlglot_dialect,
         validate_sql as _validate_sql,
@@ -39,6 +40,7 @@ from airflow.providers.common.ai.utils.usage import coerce_usage_limits
 from airflow.providers.common.compat.sdk import BaseHook
 
 if TYPE_CHECKING:
+    from pydantic_ai import Agent
     from sqlglot import exp
 
     from airflow.providers.common.sql.config import DataSourceConfig
@@ -81,7 +83,7 @@ class LLMSQLQueryOperator(LLMOperator):
     :param db_conn_id: Connection ID for database schema introspection.
         The connection must resolve to a ``DbApiHook``.
     :param table_names: Tables to include in the LLM's schema context.
-        Used with ``db_conn_id`` for automatic introspection.
+        Requires ``db_conn_id`` for automatic introspection unless ``schema_context`` is provided.
     :param schema_context: Manual schema context string. When provided,
         this is used instead of ``db_conn_id`` introspection.
     :param validate_sql: Whether to validate generated SQL via AST parsing.
@@ -93,7 +95,8 @@ class LLMSQLQueryOperator(LLMOperator):
     :param datasource_config: A
         :class:`~airflow.providers.common.sql.config.DataSourceConfig` for an object-storage
         table whose schema is introspected through DataFusion. The DataFusion engine of
-        ``common.sql`` pins ``datafusion`` below 52.
+        ``common.sql`` pins ``datafusion`` below 52. Without ``db_conn_id`` or ``dialect``,
+        ``validate_sql`` reads the generated SQL as DataFusion would, so run it on DataFusion.
 
     ``usage_limits`` is inherited from
     :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`.
@@ -105,7 +108,7 @@ class LLMSQLQueryOperator(LLMOperator):
     ``fail_on_reject``, ``ignore_downstream_trigger_rules``).
     When ``allow_modifications=True`` and the reviewer edits the SQL, the
     modified query is re-validated against the same safety rules before being
-    returned.
+    returned, unless ``validate_sql=False``.
     """
 
     template_fields: Sequence[str] = (
@@ -158,6 +161,17 @@ class LLMSQLQueryOperator(LLMOperator):
             )
         return hook
 
+    def build_agent(self) -> Agent[object, Any]:
+        """
+        Build the agent this task runs.
+
+        Reads the table schemas to build the system prompt, so it needs the database
+        connection, as ``execute`` does.
+        """
+        return self._create_agent(
+            output_type=str, instructions=self._build_system_prompt(self._get_schema_context())
+        )
+
     def execute(self, context: Context) -> str:
         if self.require_approval:
             self.validate_approval_prompt()  # type: ignore[misc]
@@ -165,16 +179,17 @@ class LLMSQLQueryOperator(LLMOperator):
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
 
-        schema_info = self._get_schema_context()
-
-        full_system_prompt = self._build_system_prompt(schema_info)
-
-        agent = self._create_agent(output_type=str, instructions=full_system_prompt)
+        agent = self.build_agent()
         result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
         sql = self._strip_llm_output(result.output, dialect=self._resolved_dialect)
 
         if self.validate_sql:
-            _validate_sql(sql, allowed_types=self.allowed_sql_types, dialect=self._resolved_dialect)
+            _validate_sql(
+                sql,
+                allowed_types=self.allowed_sql_types,
+                dialect=self._resolved_dialect,
+                dialect_readings=self._dialect_readings,
+            )
 
         self.log.info("Generated SQL:\n%s", sql)
 
@@ -193,8 +208,13 @@ class LLMSQLQueryOperator(LLMOperator):
     ) -> Any:
         """Resume after human review, re-validating if the reviewer modified the SQL."""
         output = self._complete_review(context, generated_output, event, decision)
-        if output is not None and output != generated_output:
-            _validate_sql(output, allowed_types=self.allowed_sql_types, dialect=self._resolved_dialect)
+        if self.validate_sql and output is not None and output != generated_output:
+            _validate_sql(
+                output,
+                allowed_types=self.allowed_sql_types,
+                dialect=self._resolved_dialect,
+                dialect_readings=self._dialect_readings,
+            )
         self._clear_usage_budget(context)
         return output
 
@@ -224,6 +244,11 @@ class LLMSQLQueryOperator(LLMOperator):
         """Return schema context from manual override or database introspection."""
         if self.schema_context:
             return self.schema_context
+        if self.table_names and not self.db_conn_id:
+            raise ValueError(
+                "'db_conn_id' is required when using 'table_names'; "
+                "alternatively, provide 'schema_context' to supply the schema manually."
+            )
         if (self.db_hook and self.table_names) or self.datasource_config:
             return self._introspect_schemas()
 
@@ -285,6 +310,7 @@ class LLMSQLQueryOperator(LLMOperator):
             "- Never generate data modification statements "
             "(INSERT, UPDATE, DELETE, DROP, etc.)\n"
             "- Use proper syntax for the specified dialect\n"
+            "- Do not include SQL comments or /*+ ... */ optimizer hints\n"
         )
         if self.system_prompt:
             prompt += f"\nAdditional instructions:\n{self.system_prompt}\n"
@@ -302,3 +328,15 @@ class LLMSQLQueryOperator(LLMOperator):
         if not raw and self.db_hook and hasattr(self.db_hook, "dialect_name"):
             raw = self.db_hook.dialect_name
         return resolve_sqlglot_dialect(raw)
+
+    @property
+    def _dialect_readings(self) -> tuple[str | None, ...] | None:
+        """
+        Readings for SQL given without a dialect.
+
+        Only SQL generated for a ``datasource_config`` alone is meant for DataFusion. With a
+        ``db_conn_id`` too, it may run on that database, so every reading is kept.
+        """
+        if self.datasource_config and not self.db_conn_id:
+            return DATAFUSION_DIALECT_READINGS
+        return None

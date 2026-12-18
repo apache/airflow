@@ -55,11 +55,14 @@ digraph arch {
     label="apache/airflow"; style="rounded"; color="#5b6b80"; fontname="Helvetica";
     pr     [label="pull_request event"];
     gatea  [label="gate job:\neligibility -> skip\n(build-info and all later jobs skipped)"];
-    mon    [label="fork-ci-monitor.yml\n(scheduled, never runs PR code)"];
+    disp   [label="fork-ci-monitor.yml dispatch job:\nthe push's gated PRs"];
+    mon    [label="fork-ci-monitor.yml\n(scheduled run every 5 minutes,\ntargeted run per gated push;\nnever runs PR code)"];
     rec    [label="breeze ci fork-ci-reconcile"];
     out    [label="per gated PR: draft state, labels,\nstate comment, commit statuses\n(Fork CI / Tests (AMD), CI passed),\nclose after 30 days or on gate tampering"];
     slack  [label="unknown failures -> Slack", fillcolor="#eceff3"];
     pr -> gatea;
+    pr -> disp [label="Tests (AMD) run requested\n(workflow_run)"];
+    disp -> mon [label="targeted run\n(workflow_dispatch)"];
     mon -> rec -> out;
     rec -> slack [style=dashed];
   }

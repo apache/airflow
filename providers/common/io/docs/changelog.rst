@@ -25,6 +25,13 @@
 Changelog
 ---------
 
+.. note::
+    ``XComObjectStorageBackend`` now raises ``ValueError`` when a value has to be written to object storage
+    and the Dag, run, task or key ID is ``..``. On Airflow before 3.3 the default ``[core] allowed_run_id_pattern``
+    accepts a ``..`` run ID, so a run triggered with ``run_id=".."`` hits this; from Airflow 3.3 such IDs need
+    ``[core] allow_double_dot_in_ids``. Values stored under such a path could not be read back. Rename the ID
+    to keep using object storage.
+
 1.11.2
 ......
 

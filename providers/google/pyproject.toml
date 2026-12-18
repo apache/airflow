@@ -59,7 +59,7 @@ requires-python = ">=3.11"
 # After you modify the dependencies, and rebuild your Breeze CI image with ``breeze ci-image build``
 dependencies = [
     "apache-airflow>=2.11.0",
-    "apache-airflow-providers-common-compat>=1.23.0",
+    "apache-airflow-providers-common-compat>=1.23.0",  # use next version
     "apache-airflow-providers-common-sql>=1.32.0",
     "asgiref>=3.5.2; python_version < '3.14'",
     "asgiref>=3.11.1; python_version >= '3.14'",
@@ -160,6 +160,7 @@ dependencies = [
     "sqlalchemy-spanner>=1.6.2",
     "tenacity>=8.3.0",
     "immutabledict>=4.2.0",
+    "deprecated>=1.2.13",
 ]
 
 # The optional dependencies should be modified in place in the generated file

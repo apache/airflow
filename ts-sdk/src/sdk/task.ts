@@ -73,12 +73,32 @@ export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
   readonly dagRun: DagRun<TConf>;
   /**
    * AbortSignal that fires when Airflow terminates the task subprocess
-   * with SIGTERM or SIGINT.
+   * with SIGTERM or SIGINT, or when the task's `executionTimeout` passes.
    *
    * Pass this signal to `fetch()`, timers, or any other API that accepts an
-   * abort signal for cooperative cancellation and cleanup.
+   * abort signal for cooperative cancellation and cleanup. On a timeout its
+   * `reason` is a {@link TaskTimeoutError}.
    */
   readonly signal: AbortSignal;
+}
+
+/**
+ * The task ran past its `executionTimeout`.
+ *
+ * It is the `reason` of `getContext().signal` at the timeout, so work given
+ * the signal rejects with it. The task then has until Airflow sends SIGTERM,
+ * `killed_task_cleanup_time` after the timeout, to clean up before it fails,
+ * and retries if it has retries.
+ */
+export class TaskTimeoutError extends Error {
+  constructor(public readonly timeoutSeconds: number) {
+    super(
+      timeoutSeconds < 0
+        ? `Task not run: its execution timeout is negative (${timeoutSeconds} seconds)`
+        : `Task timed out after ${timeoutSeconds} seconds`,
+    );
+    this.name = "TaskTimeoutError";
+  }
 }
 
 /** What the runtime puts in scope for the duration of one handler call. */
@@ -96,7 +116,7 @@ export interface TaskScope {
 const SCOPE_STORAGE = Symbol.for("airflow.ts-sdk.task-scope");
 
 function scopeStorage(): AsyncLocalStorage<TaskScope> {
-  const holder = globalThis as unknown as Record<symbol, AsyncLocalStorage<TaskScope> | undefined>;
+  const holder = globalThis as Record<symbol, AsyncLocalStorage<TaskScope> | undefined>;
   return (holder[SCOPE_STORAGE] ??= new AsyncLocalStorage<TaskScope>());
 }
 

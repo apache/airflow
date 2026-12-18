@@ -30,7 +30,8 @@ import { HeaderCardSkeleton } from "src/components/HeaderCardSkeleton";
 import { usePluginTabs } from "src/hooks/usePluginTabs";
 import { isStatePending, useAutoRefresh, useDocumentTitle, useStickyError } from "src/utils";
 
-import { Header, HeaderError, RUN_STAT_SKELETON } from "./Header";
+import { Header, HeaderError } from "./Header";
+import { RUN_STAT_SKELETON } from "./headerSkeleton";
 
 export const Run = () => {
   const { t: translate } = useTranslation(["dag", "hitl"]);
@@ -84,7 +85,7 @@ export const Run = () => {
         the error and reports itself as pending again, so the raw error would drop the header
         back to the skeleton every time anything on the page refetches this run. */}
       {dagRun === undefined ? (
-        Boolean(shownError) ? (
+        shownError ? (
           <HeaderError error={shownError} runId={runId} />
         ) : (
           <HeaderCardSkeleton stats={RUN_STAT_SKELETON} type="dagRun" />

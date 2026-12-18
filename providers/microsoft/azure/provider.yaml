@@ -836,6 +836,11 @@ connection-types:
         schema:
           type: ["string", "null"]
           format: password
+      account_key:
+        label: Blob Storage Account Key (optional)
+        schema:
+          type: ["string", "null"]
+          format: password
       tenant_id:
         label: Tenant Id (Active Directory Auth)
         schema:
@@ -923,15 +928,17 @@ connection-types:
     hook-name: "Azure Service Bus"
     connection-type: azure_service_bus
     ui-field-behaviour:
-      hidden-fields: ["port", "host", "extra", "login", "password"]
+      hidden-fields: ["port", "host", "extra", "login"]
       relabeling:
-        schema: Connection String
+        password: Connection String
+        schema: Legacy Connection String
       placeholders:
         fully_qualified_namespace: >-
           <Resource group>.servicebus.windows.net (for Azure AD authentication)
         credential: credential
-        schema: "Endpoint=sb://<Resource group>.servicebus.windows.net/;\
+        password: "Endpoint=sb://<Resource group>.servicebus.windows.net/;\
           SharedAccessKeyName=<AccessKeyName>;SharedAccessKey=<SharedAccessKey>"
+        schema: Leave empty, use Connection String
     conn-fields:
       fully_qualified_namespace:
         label: Fully Qualified Namespace
@@ -1046,6 +1053,7 @@ connection-types:
         label: Certificate data
         schema:
           type: ["string", "null"]
+          format: password
       scopes:
         label: Scopes
         schema:

@@ -353,6 +353,27 @@ def test_ad_hoc_mapped_task_gets_root_region(dag_maker, session, mocker, command
         assert not session.scalars(select(DagRun).where(DagRun.dag_id == "ad_hoc_mapping")).all()
 
 
+@pytest.mark.parametrize("ti_exists", [True, False])
+@mock.patch("airflow.models.taskinstance.task_instance_mutation_hook", autospec=True)
+def test_get_ti_passes_dag_run_to_task_instance_mutation_hook(mock_hook, dag_maker, session, ti_exists):
+    with dag_maker(serialized=True):
+        BashOperator(task_id="task", bash_command="true")
+    dr = dag_maker.create_dagrun()
+    if not ti_exists:
+        session.execute(delete(TaskInstance).where(TaskInstance.dag_id == dr.dag_id))
+        session.commit()
+
+    ti, _ = task_command._get_ti(
+        dag_maker.serialized_dag.get_task("task"),
+        -1,
+        logical_date_or_run_id=dr.run_id,
+        create_if_necessary="db",
+        session=session,
+    )
+
+    mock_hook.assert_called_with(ti, dag_run=dr)
+
+
 class TestCliTasks:
     run_id = "TEST_RUN_ID"
     dag_id = "example_python_operator"

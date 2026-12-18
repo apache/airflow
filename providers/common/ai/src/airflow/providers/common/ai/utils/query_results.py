@@ -83,7 +83,8 @@ QUERY_TOOL_DESCRIPTION = (
     "values in column order. A `truncated` key means you are not seeing the whole result "
     "-- either more rows matched than were returned, or the result was too large -- and "
     "`truncated_by` names the limit that was hit; narrow the projection or aggregate in "
-    "SQL rather than paging through the result."
+    "SQL rather than paging through the result. Write the SQL without comments: they are "
+    "usually rejected."
 )
 
 #: Description for the ``get_schema`` tool. Column names are what the agent needs to write SQL, so

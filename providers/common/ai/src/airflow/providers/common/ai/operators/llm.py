@@ -26,7 +26,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from pydantic_ai.usage import RunUsage
 
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
-from airflow.providers.common.ai.mixins.approval import LLMApprovalMixin, normalize_assigned_users
+from airflow.providers.common.ai.mixins.approval import (
+    LLMApprovalMixin,
+    normalize_assigned_users,
+    skip_downstream_on_reject,
+)
 from airflow.providers.common.ai.mixins.cancellable_run import CancellableAgentRunMixin
 from airflow.providers.common.ai.mixins.usage_budget import UsageBudgetMixin
 from airflow.providers.common.ai.observability import (
@@ -389,6 +393,22 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
             retries=self.output_retries,
         )
 
+    def build_agent(self) -> Agent[object, Any]:
+        """
+        Build the pydantic-ai Agent this task runs, from the operator's config.
+
+        ``execute`` runs the agent this returns, so an eval or test can call it on a task from
+        a Dag (for example ``dag.get_task("summarize").build_agent()``) to run the same agent,
+        with the same connection, model settings, instructions and output type. Each call
+        builds a new agent. A subclass that builds its agent differently should override
+        this and call it from ``execute``, so both return the same agent.
+
+        Template fields are only rendered during a task run, so outside one every template
+        field (``system_prompt``, ``llm_conn_id``, ``model_id``, ``model_settings`` and the
+        rest) is used as written.
+        """
+        return self._create_agent(output_type=self.output_type, instructions=self.system_prompt)
+
     def execute(self, context: Context) -> Any:
         if self._may_review:
             self.validate_approval_prompt()  # type: ignore[misc]
@@ -396,7 +416,7 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
 
-        agent = self._create_agent(output_type=self.output_type, instructions=self.system_prompt)
+        agent = self.build_agent()
 
         result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
         output = result.output
@@ -627,17 +647,11 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         return ti if callable(getattr(ti, "xcom_push", None)) else None
 
     def _skip_downstream_on_reject(self, context: Context, error: HITLRejectException) -> None:
-        self.log.info("%s Skipping downstream tasks...", error)
-        # The record was finalized before the exception. On an unmapped task skip() hands the skip to
-        # the supervisor by raising; on a mapped one it records the skip in XCom and returns.
+        # The record was finalized before the exception.
         self._clear_usage_budget(context)
-        task = context["task"]
-        tasks = (
-            task.get_flat_relatives(upstream=False)
-            if self.ignore_downstream_trigger_rules
-            else task.get_direct_relatives(upstream=False)
+        skip_downstream_on_reject(
+            self, context, error, ignore_downstream_trigger_rules=self.ignore_downstream_trigger_rules
         )
-        self.skip(ti=context["ti"], tasks=(t for t in tasks if not t.is_teardown))
 
     def _push_xcom(self, context: Context, key: str, value: Any) -> None:
         """Push ``value`` under ``key`` on XCom, honoring ``do_xcom_push`` and a missing task instance."""

@@ -240,14 +240,14 @@ Extra                 Dependencies
 ``openshell``         ``openshell>=0.1.2,<0.2``, ``grpcio>=1.78.0``, ``protobuf>=6.31.1``
 ``code-mode``         ``pydantic-ai-harness[codemode]>=0.35.0``
 ``shields``           ``pydantic-ai-shields>=0.3.4``
-``skills``            ``apache-airflow-providers-git>=0.4.0``, ``pydantic-ai-skills>=1.2.0,<2``
+``skills``            ``apache-airflow-providers-git>=0.4.0``, ``pydantic-ai-harness[skills]>=0.66.0``, ``pydantic-ai-skills>=1.2.0,<2``
 ``islo``              ``islo>=0.3.19``
 ``avro``              ``fastavro>=1.10.0; python_version < "3.14"``, ``fastavro>=1.12.1; python_version >= "3.14"``
 ``parquet``           ``pyarrow>=18.0.0; python_version < '3.14'``, ``pyarrow>=22.0.0; python_version >= '3.14'``
 ``sql``               ``apache-airflow-providers-common-sql>=3.2.0``, ``sqlglot>=30.0.0``
 ``common.sql``        ``apache-airflow-providers-common-sql>=3.2.0``
 ``langchain``         ``langchain>=1.0.0``
-``llamaindex``        ``dataclasses-json>=0.6.7``, ``llama-index-core>=0.14.5``, ``llama-index-embeddings-openai>=0.6.0``, ``llama-index-llms-openai>=0.6.8``
+``llamaindex``        ``dataclasses-json>=0.6.7``, ``llama-index-core>=0.14.5``, ``llama-index-embeddings-openai>=0.7.0``, ``llama-index-llms-openai>=0.8.4``
 ``pdf``               ``pypdf>=4.0.0``
 ``docx``              ``python-docx>=1.1.2``
 ``git``               ``apache-airflow-providers-git``
