@@ -669,7 +669,8 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   `run-openlineage-e2e-compat-tests`, the output ignores `full_tests_needed`, so a PR that changes
   only breeze's `airflow-ctl-integration-tests` command does not run the matrix, and the next `canary`
   run tests that change. Otherwise it is `[]`. It is also `[]` on ARM, because the API does not
-  depend on the architecture, and on a component branch. A non-empty matrix forces `PROD Image
+  depend on the architecture, on a component branch, and on a release branch, because airflowctl
+  is released from `main` and a release branch's copy of it falls behind `main`'s. A non-empty matrix forces `PROD Image
   building`, because the jobs run in the workflow that CI calls only when the PROD image is built.
 * The specific unit test type is enabled only if changed files match the expected patterns for each type
   (`API`, `CLI`, `WWW`, `Providers` etc.). The `Always` test type is added always if any unit

@@ -1703,7 +1703,12 @@ class SelectiveChecks:
     @cached_property
     def airflow_ctl_compat_tests_matrix(self) -> str:
         """JSON matrix of released Airflow versions the airflowctl integration tests run against."""
-        if self._component_branch is not None or self._platform == CI_ARM_PLATFORM:
+        # airflowctl is released from main; a release branch's copy falls behind main's and never ships.
+        if (
+            self._default_branch != "main"
+            or self._component_branch is not None
+            or self._platform == CI_ARM_PLATFORM
+        ):
             return json.dumps([])
         if not (
             self._is_canary_run()

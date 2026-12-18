@@ -4346,11 +4346,28 @@ def test_airflow_ctl_compat_tests_matrix_runs_on_truncated_fork_push(mock_get_ai
         github_actor="potiuk",
         fork_push=True,
         fork_changes_truncated=True,
+        default_branch="main",
     )
     assert (
         json.loads(get_outputs_from_stderr(str(checks))["airflow-ctl-compat-tests-matrix"])
         == AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS
     )
+
+
+@patch("airflow_breeze.utils.selective_checks.get_airflow_version", autospec=True, return_value="3.10.1")
+@patch(
+    "airflow_breeze.utils.selective_checks.PROVIDERS_COMPATIBILITY_TESTS_MATRIX",
+    AIRFLOW_CTL_COMPAT_SOURCE_MATRIX,
+)
+def test_airflow_ctl_compat_tests_matrix_is_empty_on_release_branch(mock_get_airflow_version):
+    checks = SelectiveChecks(
+        files=(),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.SCHEDULE,
+        pr_labels=(),
+        default_branch="v3-4-test",
+    )
+    assert json.loads(get_outputs_from_stderr(str(checks))["airflow-ctl-compat-tests-matrix"]) == []
 
 
 @patch("airflow_breeze.utils.selective_checks.get_airflow_version", autospec=True, return_value="3.10.1")
