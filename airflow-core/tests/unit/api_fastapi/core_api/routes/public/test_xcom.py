@@ -1088,6 +1088,19 @@ class TestCreateXComEntry(TestXComEndpoint):
                 "Reserved XCom key",
                 id="reserved-external-clear-target-key",
             ),
+            # Test case: Task instance not found for the given scope
+            # When task has no regions and map_index != -1, resolve_task_scope
+            # returns scope without lookup, but XComModel.set raises ValueError
+            # which should now be caught earlier as 404
+            pytest.param(
+                TEST_DAG_ID,
+                TEST_TASK_ID,
+                "invalid-dag-run-id",
+                XComCreateBody(key="nonexistent_ti_key", value="test_value"),
+                404,
+                "Task instance not found: test-dag-id.test-task-id in invalid-dag-run-id, map index -1",
+                id="task-instance-not-found",
+            ),
         ],
     )
     def test_create_xcom_entry(
