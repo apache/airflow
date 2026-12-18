@@ -1603,7 +1603,14 @@ The ASF Security will be notified and will submit to the CVE project and will se
 
 Every CVE fixed in the release must also be listed on the
 [security pages](https://airflow.apache.org/security/) of the Airflow website.
-Announcing the CVE does not add it there: you have to add it yourself.
+Announcing the CVE does not add it there.
+
+Normally you do not need to do this yourself: the security team member who runs the security
+issue sync for the CVE opens the apache/airflow-site pull request once the CVE is published.
+Use the steps below as a fallback, when the sync is delayed or when you want to add the CVEs
+yourself. Before you start, check the
+[apache/airflow-site pull requests](https://github.com/apache/airflow-site/pulls?q=is%3Apr+CVE),
+open and merged, for one that already adds the CVE, so that you do not open a duplicate.
 
 1. Wait until each CVE is published on cve.org. Open `https://www.cve.org/CVERecord?id=<CVE-ID>`:
    the record must show as published. ASF Security publishes it some time after the announcement.
