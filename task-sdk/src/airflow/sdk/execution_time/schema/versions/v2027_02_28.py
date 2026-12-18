@@ -35,7 +35,7 @@ New bodies in this version:
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from cadwyn_core import (
     RequestInfo,
@@ -229,3 +229,8 @@ class AddMappedStubArgBindingsToSupervisorTIRunContext(VersionChange):
         schema(TIRunContext).field("arg_bindings").had(type=list[TaskArgBinding] | None),
         schema(TIRunContext).field("needs_mapped_length").didnt_exist,
     )
+
+
+def is_mapped_arg_binding(binding: dict[str, Any]) -> bool:
+    """Whether *binding* is of a kind this version added."""
+    return binding["kind"] in ("sequence", "param", "kwargs")
