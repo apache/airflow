@@ -45,7 +45,13 @@ from airflow.api_fastapi.common.parameters.search import (
     regex_param_factory,
     search_param_factory,
 )
-from airflow.api_fastapi.core_api.security import ReadableDagsFilterDep
+from airflow.api_fastapi.core_api.security import (
+    AuthManagerDep,
+    GetUserDep,
+    ReadableAssetIdsLoaderDep,
+    ReadableDagsFilterDep,
+    is_authorized_to_read_assets,
+)
 from airflow.models.asset import (
     AssetAliasModel,
     AssetEvent,
@@ -143,8 +149,24 @@ class _HasEventsFilter(BaseParam[bool]):
         return cls().set_value(has_events)
 
 
+def _get_readable_asset_ids_if_matching(
+    pattern: str | None,
+    user: GetUserDep,
+    auth_manager: AuthManagerDep,
+    load_readable_asset_ids: ReadableAssetIdsLoaderDep,
+) -> set[int]:
+    """Look up the assets the caller can read, only when an asset name or URI pattern is to be matched."""
+    if pattern is None or not is_authorized_to_read_assets(user, auth_manager):
+        return set()
+    return load_readable_asset_ids()
+
+
 class _AssetDependencyFilter(BaseParam[str]):
     """Filter Dags by specific asset dependencies."""
+
+    def __init__(self, readable_asset_ids: set[int] | None = None) -> None:
+        super().__init__()
+        self.readable_asset_ids = readable_asset_ids or set()
 
     def to_orm(self, select: Select) -> Select:
         if self.value is None:
@@ -155,10 +177,11 @@ class _AssetDependencyFilter(BaseParam[str]):
             sql_select(DagScheduleAssetReference.dag_id)
             .join(AssetModel, DagScheduleAssetReference.asset_id == AssetModel.id)
             .where(
+                AssetModel.id.in_(self.readable_asset_ids),
                 or_(
                     AssetModel.name.ilike(f"%{escaped}%", escape=_LIKE_ESCAPE_CHAR),
                     AssetModel.uri.ilike(f"%{escaped}%", escape=_LIKE_ESCAPE_CHAR),
-                )
+                ),
             )
             .distinct()
         )
@@ -168,11 +191,20 @@ class _AssetDependencyFilter(BaseParam[str]):
     @classmethod
     def depends(
         cls,
+        user: GetUserDep,
+        auth_manager: AuthManagerDep,
+        load_readable_asset_ids: ReadableAssetIdsLoaderDep,
         asset_dependency: str | None = Query(
-            None, description="Filter Dags by asset dependency (name or URI)"
+            None,
+            description=(
+                "Filter Dags by asset dependency (name or URI). Only assets the user can read are matched."
+            ),
         ),
     ) -> _AssetDependencyFilter:
-        return cls().set_value(asset_dependency)
+        readable_asset_ids = _get_readable_asset_ids_if_matching(
+            asset_dependency, user, auth_manager, load_readable_asset_ids
+        )
+        return cls(readable_asset_ids).set_value(asset_dependency)
 
 
 QueryHasAssetScheduleFilter = Annotated[_HasAssetScheduleFilter, Depends(_HasAssetScheduleFilter.depends)]
@@ -184,6 +216,10 @@ QueryAssetDependencyFilter = Annotated[_AssetDependencyFilter, Depends(_AssetDep
 class _ConsumingAssetFilter(BaseParam[str | None]):
     """Filter Dag runs by consuming asset (name or URI)."""
 
+    def __init__(self, readable_asset_ids: set[int] | None = None) -> None:
+        super().__init__()
+        self.readable_asset_ids = readable_asset_ids or set()
+
     def to_orm(self, select: Select) -> Select:
         if not self.value:
             return select
@@ -193,10 +229,11 @@ class _ConsumingAssetFilter(BaseParam[str | None]):
             sql_select(AssetEvent.id)
             .join(AssetModel, AssetEvent.asset_id == AssetModel.id)
             .where(
+                AssetModel.id.in_(self.readable_asset_ids),
                 or_(
                     AssetModel.name.ilike(f"%{escaped}%", escape=_LIKE_ESCAPE_CHAR),
                     AssetModel.uri.ilike(f"%{escaped}%", escape=_LIKE_ESCAPE_CHAR),
-                )
+                ),
             )
             .distinct()
         )
@@ -212,16 +249,23 @@ class _ConsumingAssetFilter(BaseParam[str | None]):
     @classmethod
     def depends(
         cls,
+        user: GetUserDep,
+        auth_manager: AuthManagerDep,
+        load_readable_asset_ids: ReadableAssetIdsLoaderDep,
         consuming_asset_pattern: str | None = Query(
             None,
             description=(
                 "Case-insensitive substring match against the consuming asset name or URI. "
                 "Unlike the wildcard `*_pattern` parameters, `%` and `_` are matched literally, "
-                "`|` is not an OR separator, and `~` does not match everything."
+                "`|` is not an OR separator, and `~` does not match everything. "
+                "Only assets the user can read are matched."
             ),
         ),
     ) -> _ConsumingAssetFilter:
-        return cls().set_value(consuming_asset_pattern)
+        readable_asset_ids = _get_readable_asset_ids_if_matching(
+            consuming_asset_pattern, user, auth_manager, load_readable_asset_ids
+        )
+        return cls(readable_asset_ids).set_value(consuming_asset_pattern)
 
 
 QueryConsumingAssetPatternSearch = Annotated[_ConsumingAssetFilter, Depends(_ConsumingAssetFilter.depends)]
