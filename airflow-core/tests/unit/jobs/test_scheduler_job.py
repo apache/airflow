@@ -6854,10 +6854,10 @@ class TestSchedulerJob:
         scheduler_job = Job()
         self.job_runner = SchedulerJobRunner(job=scheduler_job)
 
-        with mock.patch.object(DagRun, "_emit_dagrun_span") as mock_emit:
+        with mock.patch.object(DagRun, "_emit_dagrun_span", autospec=True) as mock_emit:
             self.job_runner._schedule_dag_run(dr, session)
 
-        mock_emit.assert_called_once_with(state=DagRunState.FAILED)
+        mock_emit.assert_called_once_with(dr, state=DagRunState.FAILED)
 
         session.rollback()
         session.close()
