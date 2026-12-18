@@ -292,7 +292,7 @@ providers/databricks/tests/unit/databricks/hooks/test_databricks.py::134
 providers/databricks/tests/unit/databricks/hooks/test_databricks_azure_workload_identity.py::3
 providers/databricks/tests/unit/databricks/hooks/test_databricks_azure_workload_identity_async.py::4
 providers/databricks/tests/unit/databricks/hooks/test_databricks_base.py::285
-providers/databricks/tests/unit/databricks/hooks/test_databricks_sql.py::52
+providers/databricks/tests/unit/databricks/hooks/test_databricks_sql.py::43
 providers/databricks/tests/unit/databricks/hooks/test_genie.py::2
 providers/databricks/tests/unit/databricks/hooks/test_model_serving.py::2
 providers/databricks/tests/unit/databricks/operators/test_databricks.py::261
