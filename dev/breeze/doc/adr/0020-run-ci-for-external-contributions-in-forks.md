@@ -101,10 +101,13 @@ record captures the decisions that shape it and the alternatives rejected.
    runs (backlog reset, a removed ``use project ci``) that do not change
    ``.github/workflows/``, and legitimate workflow edits that keep the gate intact, are never
    closed. A pull request that is gated again after legitimate project CI runs and also edits
-   workflows can still be closed while those runs are in the tampering window. A green fork run is trusted only when the pull request does not
-   change the ``build-info`` outputs that decide which jobs run and where (``.github/``, the
-   breeze sources, the breeze installation and ``scripts/ci/prek/``); otherwise it is labelled ``needs project ci``
-   and cannot merge until a maintainer runs project CI. A trusted green fork run also
+   workflows can still be closed while those runs are in the tampering window. A fork run is
+   used only when the pull request's head commit does not change the ``build-info`` outputs
+   that decide which jobs run and where (``.github/``, the breeze sources, the breeze
+   installation and ``scripts/ci/prek/``). Otherwise the pull request is labelled
+   ``needs project ci`` without waiting for the fork run, because that run executes the
+   changed CI files and cannot verify them, and it cannot merge until a maintainer runs
+   project CI. A trusted green fork run also
    gets a ``CI passed`` commit status, the check the merge ruleset requires, because a gated
    pull request never runs project CI to report it; it is only ever posted as success, and
    overwritten when the head commit is no longer green. Commit statuses were chosen over check
@@ -117,8 +120,8 @@ record captures the decisions that shape it and the alternatives rejected.
    ``internal-airflow-ci-cd`` Slack channel through the same action and payload convention
    as the CI duration monitor. Two expected outcomes are posted as well, in their own
    section: a pull request closed for gate tampering and a pull request carrying both
-   override labels. A green fork run that cannot be trusted is not posted: the
-   ``needs project ci`` label lists those pull requests for maintainers.
+   override labels. A pull request that changes CI-defining files is not posted:
+   the ``needs project ci`` label lists those pull requests for maintainers.
 
 6. **``breeze ci audit`` is the contributor's pre-flight.** It checks ``gh``, the
    ``upstream``/``origin`` remote convention, fork existence, who the user is to the project,
