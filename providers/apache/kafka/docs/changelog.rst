@@ -27,6 +27,23 @@
 Changelog
 ---------
 
+3.2.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Add raise_on_delivery_failure option to ProduceToTopicOperator (#69646)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Match Google Managed Kafka bootstrap hosts by domain suffix (#78222)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Give the new Kafka hook host-matching test specced mocks (#78401)``
+
 3.1.0
 .....
 
