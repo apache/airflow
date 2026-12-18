@@ -185,6 +185,35 @@ def test_render_template_fields_uses_serialized_dag_macros():
     assert trigger.name == "data-eng 42"
 
 
+def test_render_template_fields_native_dag_renders_as_string():
+    """A native Dag must not switch trigger rendering to native objects.
+
+    ``Templater._render`` is called without a Dag here, so it joins rendered
+    parts as strings; a NativeEnvironment would hand it non-string values
+    (e.g. ``{{ params.n }}``) and fail. The sandboxed environment keeps the
+    string rendering triggers had before while still exposing the macros.
+    """
+    dag = SerializedDAG(dag_id="test_trigger_native_macros", render_template_as_native_obj=True)
+    dag.user_defined_macros = {"team": "data-eng"}
+    task = SimpleNamespace(
+        task_id="dummy_task",
+        template_fields=("name",),
+        template_ext=(),
+        start_trigger_args=StartTriggerArgs(
+            trigger_cls=f"{DummyTrigger.__module__}.{DummyTrigger.__qualname__}",
+            next_method="resume_method",
+            trigger_kwargs={"name": "{{ team }} {{ params.n }}"},
+        ),
+        dag=dag,
+    )
+    trigger = DummyTrigger(name="{{ team }} {{ params.n }}")
+    trigger.task_instance = SimpleNamespace(task_id="dummy_task", task=task)
+
+    trigger.render_template_fields(context={"params": {"n": 3}})
+
+    assert trigger.name == "data-eng 3"
+
+
 class _TriggerWithoutSuperInit(BaseTrigger):
     """A trigger that does not call super().__init__() — simulates third-party triggers."""
 
