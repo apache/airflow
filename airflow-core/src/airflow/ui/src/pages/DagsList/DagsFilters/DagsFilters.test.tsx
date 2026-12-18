@@ -20,7 +20,13 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, it, expect, vi } from "vitest";
 
-import { brokenDag, dagsListHandler, defaultDags, drainingDag } from "src/mocks/handlers/dags";
+import {
+  assetScheduledDag,
+  brokenDag,
+  dagsListHandler,
+  defaultDags,
+  drainingDag,
+} from "src/mocks/handlers/dags";
 import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
@@ -316,5 +322,58 @@ describe("Import errors filter", () => {
 
     await waitFor(() => expect(screen.getByText("broken_dag")).toBeInTheDocument());
     expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument();
+  });
+});
+
+describe("Asset-based schedule filter", () => {
+  it.each([
+    {
+      expected: ["asset_scheduled_dag"],
+      param: "true",
+      unexpected: ["tutorial_taskflow_api_success", "tutorial_taskflow_api_failed"],
+    },
+    {
+      expected: ["tutorial_taskflow_api_success", "tutorial_taskflow_api_failed"],
+      param: "false",
+      unexpected: ["asset_scheduled_dag"],
+    },
+  ])("filters dags by has_asset_schedule=$param", async ({ expected, param, unexpected }) => {
+    server.use(dagsListHandler([...defaultDags, assetScheduledDag]));
+    render(<AppWrapper initialEntries={[`/dags?has_asset_schedule=${param}`]} />);
+
+    await waitFor(() => {
+      for (const dagId of expected) {
+        expect(screen.getByText(dagId)).toBeInTheDocument();
+      }
+    });
+    for (const dagId of unexpected) {
+      expect(screen.queryByText(dagId)).not.toBeInTheDocument();
+    }
+    expect(screen.getByTestId("has_asset_schedule-pill")).toBeInTheDocument();
+  });
+
+  it.each([
+    { hidden: "tutorial_taskflow_api_failed", option: "true", shown: "asset_scheduled_dag" },
+    { hidden: "asset_scheduled_dag", option: "false", shown: "tutorial_taskflow_api_failed" },
+  ])("filters dags after picking $option from the menu", async ({ hidden, option, shown }) => {
+    server.use(dagsListHandler([...defaultDags, assetScheduledDag]));
+    render(<AppWrapper initialEntries={["/dags"]} />);
+
+    await waitFor(() => expect(screen.getByText(hidden)).toBeInTheDocument());
+
+    await addFilter("has_asset_schedule");
+    fireEvent.click(await screen.findByTestId(`has_asset_schedule-filter-${option}`));
+
+    await waitFor(() => expect(screen.queryByText(hidden)).not.toBeInTheDocument());
+    expect(screen.getByText(shown)).toBeInTheDocument();
+  });
+
+  it("shows asset, timetable and manual Dags when the filter is unset", async () => {
+    server.use(dagsListHandler([...defaultDags, assetScheduledDag]));
+    render(<AppWrapper initialEntries={["/dags"]} />);
+
+    await waitFor(() => expect(screen.getByText("asset_scheduled_dag")).toBeInTheDocument());
+    expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument();
+    expect(screen.getByText("tutorial_taskflow_api_failed")).toBeInTheDocument();
   });
 });

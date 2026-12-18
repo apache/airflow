@@ -131,6 +131,13 @@ def _watcher(session, name, trigger):
     session.flush()
     session.add(AssetWatcherModel(name=f"{name}_watcher", asset_id=asset.id, trigger_id=trigger.id))
     session.add(AssetActive.for_asset(asset))
+    if trigger.used_by_ref is None:
+        # What ``add_asset_trigger_references`` records when it adds the watcher.
+        trigger.used_by_ref = {
+            "kind": "asset_watcher",
+            "asset_id": asset.id,
+            "watcher_name": f"{name}_watcher",
+        }
     session.flush()
     return asset
 
@@ -272,11 +279,11 @@ def _mapped_task_triggers(session, dag_maker, job, mapped):
     session.commit()
 
 
-def _delete_mapped_task_instances_then_get_public_map_indexes(page, *, session):
+def _delete_mapped_task_instances_then_get_public_map_indexes(page, *, session, extra_task_instances=()):
     """Another session deletes the task instances after the page and its task instances were read."""
     with create_session() as other:
         other.execute(delete(TaskInstance).where(TaskInstance.dag_id == "dag_mapped_wait"))
-    return _get_public_map_indexes(page, session=session)
+    return _get_public_map_indexes(page, session=session, extra_task_instances=extra_task_instances)
 
 
 class TestGetTriggers:
@@ -332,6 +339,7 @@ class TestGetTriggers:
             "queue": None,
             "team_name": None,
             "status": "failing",
+            "finished_at": None,
             "triggerer_hostname": "trig-a",
             "consecutive_failures": 3,
             "first_failed_at": "2026-10-21T11:46:00Z",
@@ -762,6 +770,154 @@ class TestGetTriggers:
         assert response.status_code == 200
         assert response.json()["triggers"] == []
 
+    @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True)
+    @mock.patch(f"{BASE_AUTH}.get_authorized_dag_ids", autospec=True)
+    def test_lists_a_finished_watcher_trigger_after_its_watcher_is_gone(
+        self, mock_dag_ids, mock_assets, test_client, session
+    ):
+        trigger = _trigger(
+            session,
+            "finished_watcher",
+            consecutive_failures=2,
+            last_failed_at=NOW - timedelta(seconds=5),
+            last_error="ConnectionError: token expired",
+        )
+        asset = _watcher(session, "finished_watcher", trigger)
+        session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+        session.commit()
+
+        Trigger.clean_unused()
+        session.expire_all()
+
+        mock_dag_ids.return_value = set()
+        mock_assets.return_value = {asset.id}
+
+        listed = test_client.get("/triggers").json()
+        detail = test_client.get(f"/triggers/{trigger.id}")
+
+        assert listed["total_entries"] == 1
+        assert [(t["id"], t["kind"], t["status"]) for t in listed["triggers"]] == [
+            (trigger.id, "asset_watcher", "finished")
+        ]
+        assert listed["triggers"][0]["finished_at"] is not None
+        assert detail.status_code == 200
+        assert detail.json()["last_error"] == "ConnectionError: token expired"
+        assert detail.json()["asset_watchers"] == [
+            {
+                "asset_id": asset.id,
+                "asset_name": asset.name,
+                "asset_uri": asset.uri,
+                "watcher_name": "finished_watcher_watcher",
+                "scheduled_dag_ids": [],
+            }
+        ]
+
+    @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True, return_value=set())
+    @mock.patch(f"{BASE_AUTH}.get_authorized_dag_ids", autospec=True, return_value=set())
+    def test_a_finished_watcher_trigger_is_not_shown_without_its_asset(self, _, __, test_client, session):
+        trigger = _trigger(session, "finished_watcher", consecutive_failures=2, last_failed_at=NOW)
+        _watcher(session, "finished_watcher", trigger)
+        session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+        session.commit()
+
+        Trigger.clean_unused()
+        session.expire_all()
+
+        assert test_client.get("/triggers").json() == {"triggers": [], "total_entries": 0}
+        assert test_client.get(f"/triggers/{trigger.id}").status_code == 404
+
+    def test_filter_by_asset_finds_a_finished_watcher_trigger(self, test_client, session, triggers):
+        trigger = triggers["failing"]
+        asset = triggers["failing_asset"]
+        session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+        session.commit()
+        Trigger.clean_unused()
+        session.expire_all()
+
+        response = test_client.get("/triggers", params={"asset_id": asset.id})
+
+        assert [t["id"] for t in response.json()["triggers"]] == [trigger.id]
+
+    def test_filter_by_scheduled_dag_finds_a_finished_watcher_trigger(self, test_client, session, triggers):
+        trigger = triggers["failing"]
+        session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+        session.commit()
+        Trigger.clean_unused()
+        session.expire_all()
+
+        response = test_client.get("/triggers", params={"scheduled_dag_id": "dag_sensor"})
+
+        assert [t["id"] for t in response.json()["triggers"]] == [trigger.id]
+
+    def test_a_finished_callback_trigger_keeps_its_callback(self, test_client, session, triggers):
+        callback = triggers["callback"]
+        trigger = callback.trigger
+        trigger.consecutive_failures = 1
+        callback.trigger = None
+        session.commit()
+
+        Trigger.clean_unused()
+        session.expire_all()
+
+        listed = _by_id(test_client.get("/triggers").json())[trigger.id]
+        detail = test_client.get(f"/triggers/{trigger.id}").json()
+
+        assert listed["callback"] == {
+            "id": str(callback.id),
+            "dag_id": "dag_sensor",
+            "dag_run_id": triggers["sensor_ti"].run_id,
+            "state": "queued",
+        }
+        assert detail["callback"] == listed["callback"]
+
+    def test_a_finished_task_trigger_names_the_task_instance_it_recorded(
+        self, test_client, session, create_task_instance
+    ):
+        trigger = _trigger(session, "finished_task", consecutive_failures=1, last_failed_at=NOW)
+        ti = _deferred_task(session, create_task_instance, "finished_task", trigger, resumed=True)
+        session.commit()
+
+        Trigger.clean_unused()
+        session.expire_all()
+
+        listed = test_client.get("/triggers").json()
+        detail = test_client.get(f"/triggers/{trigger.id}").json()
+
+        assert listed["total_entries"] == 1
+        assert [(t["id"], t["kind"], t["status"]) for t in listed["triggers"]] == [
+            (trigger.id, "task", "finished")
+        ]
+        assert detail["dag_id"] == "dag_finished_task"
+        assert detail["task_instance"] == {
+            "dag_id": "dag_finished_task",
+            "dag_run_id": ti.run_id,
+            "task_id": "finished_task_task",
+            "map_index": -1,
+            "try_number": ti.try_number,
+            "state": "scheduled",
+        }
+
+    def test_a_finished_task_trigger_survives_its_deleted_task_instance(
+        self, test_client, session, create_task_instance
+    ):
+        trigger = _trigger(session, "finished_task", consecutive_failures=1, last_failed_at=NOW)
+        ti = _deferred_task(session, create_task_instance, "finished_task", trigger, resumed=True)
+        session.commit()
+
+        Trigger.clean_unused()
+        session.execute(delete(TaskInstance).where(TaskInstance.id == ti.id))
+        session.commit()
+        session.expire_all()
+
+        listed = test_client.get("/triggers").json()
+        detail = test_client.get(f"/triggers/{trigger.id}").json()
+
+        assert listed["total_entries"] == 1
+        assert [(t["id"], t["kind"], t["status"]) for t in listed["triggers"]] == [
+            (trigger.id, "task", "finished")
+        ]
+        assert detail["task_instance"] is None
+
     def test_should_respond_401(self, unauthenticated_test_client):
         assert unauthenticated_test_client.get("/triggers").status_code == 401
 
@@ -865,6 +1021,48 @@ class TestGetTriggerLogs:
         assert self._events(response) == [f"{name} 3", f"{name} 4"]
 
     @pytest.mark.usefixtures("log_folder")
+    def test_a_finished_watcher_trigger_logs_are_readable(self, test_client, session, triggers):
+        trigger = triggers["failing"]
+        session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+        session.commit()
+        Trigger.clean_unused()
+        session.expire_all()
+
+        response = test_client.get(f"/triggers/{trigger.id}/logs", params={"tail_lines": 2})
+
+        assert response.status_code == 200
+        assert self._events(response) == ["failing 3", "failing 4"]
+
+    @pytest.mark.usefixtures("log_folder")
+    def test_a_finished_task_trigger_logs_are_readable(self, test_client, session, triggers):
+        trigger = triggers["sensor"]
+        trigger.consecutive_failures = 1
+        triggers["sensor_ti"].trigger_id = None
+        session.commit()
+        Trigger.clean_unused()
+        session.expire_all()
+
+        response = test_client.get(f"/triggers/{trigger.id}/logs", params={"tail_lines": 2})
+
+        assert response.status_code == 200
+        assert self._events(response) == ["sensor 3", "sensor 4"]
+
+    @pytest.mark.usefixtures("log_folder")
+    def test_a_finished_callback_trigger_logs_are_readable(self, test_client, session, triggers):
+        callback = triggers["callback"]
+        trigger = callback.trigger
+        trigger.consecutive_failures = 1
+        callback.trigger = None
+        session.commit()
+        Trigger.clean_unused()
+        session.expire_all()
+
+        response = test_client.get(f"/triggers/{trigger.id}/logs", params={"tail_lines": 2})
+
+        assert response.status_code == 200
+        assert self._events(response) == ["callback 3", "callback 4"]
+
+    @pytest.mark.usefixtures("log_folder")
     @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
     def test_ndjson(self, _, test_client, triggers):
         response = test_client.get(
@@ -929,10 +1127,32 @@ class TestGetTriggerLogs:
         assert self._events(first) == ["sensor 4", "live 0"]
         assert second.json()["content"] == [{"timestamp": "2026-10-21T12:00:01Z", "event": "live 1"}]
         # From the line before the offset, which the read checks is still there.
-        end = len(first_line) + trigger_log_reader.READ_MAX_BYTES
+        end = len(first_line) + trigger_log_reader.CURSOR_READ_MAX_BYTES
         assert fetch.call_args.kwargs["headers"] == {"Range": f"bytes=0-{end}"}
         remote.assert_not_called()
         assert second.json()["continuation_token"] not in (None, token)
+        assert second.json()["has_more"] is False
+
+    @pytest.mark.parametrize("has_more", [True, False])
+    @pytest.mark.parametrize("accept", ["application/json", "application/x-ndjson"])
+    @mock.patch.object(triggers_route, "read_trigger_logs_since", autospec=True)
+    def test_a_token_read_that_stops_at_its_most_says_there_is_more(
+        self, read_since, test_client, triggers, accept, has_more
+    ):
+        read_since.return_value = ([], {"offset": 1}, has_more)
+        token = URLSafeSerializer(test_client.app.state.secret_key).dumps(
+            {"trigger_id": triggers["sensor"].id}
+        )
+
+        response = test_client.get(
+            f"/triggers/{triggers['sensor'].id}/logs", params={"token": token}, headers={"Accept": accept}
+        )
+
+        if accept == "application/json":
+            assert response.json()["has_more"] is has_more
+        else:
+            assert response.headers["Airflow-Has-More"] == str(has_more).lower()
+            assert response.headers["Airflow-Continuation-Token"]
 
     @pytest.mark.usefixtures("log_folder")
     @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
@@ -945,7 +1165,7 @@ class TestGetTriggerLogs:
 
         response = test_client.get(f"/triggers/{triggers['sensor'].id}/logs", params={"token": token})
 
-        assert response.json() == {"content": [], "continuation_token": None}
+        assert response.json() == {"content": [], "continuation_token": None, "has_more": False}
 
     @pytest.mark.usefixtures("log_folder")
     @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))

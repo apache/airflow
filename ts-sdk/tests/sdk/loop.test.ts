@@ -367,10 +367,11 @@ describe("TaskGroupRef.loop", () => {
       return true;
     }
 
-    expect(() => group.loop(check, leaf as never, { maxIterations: 2 })).toThrow(
+    expect(() => group.loop(check, leaf, { maxIterations: 2 })).toThrow(
       'Task "g.check" of Dag "ts_gate_checked_early" takes one object naming its inputs',
     );
-    expect(() => group.loop(check, {}, { maxIterations: 2, colour: "red" } as never)).toThrow(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => group.loop(check, {}, { maxIterations: 2, colour: "red" })).toThrow(
       'Unknown option "colour" in the spec for Dag "ts_gate_checked_early" task "g.check"',
     );
   });
@@ -383,7 +384,8 @@ describe("TaskGroupRef.loop", () => {
     async function check({ value }: { value: number }) {
       return value > 0;
     }
-    group.loop(check, inputs as never, { maxIterations: 2 });
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    group.loop(check, inputs, { maxIterations: 2 });
     inputs["value"] = 7;
     inputs["extra"] = Label.of("late").on(leaf);
 
@@ -400,7 +402,7 @@ describe("TaskGroupRef.loop", () => {
     const group = new Dag("ts_gate_option").taskGroup("g");
     group.task("leaf", async () => 1);
 
-    expect(() => group.loop({ maxIterations: 2, [option]: value } as never)).toThrow(
+    expect(() => group.loop({ maxIterations: 2, [option]: value })).toThrow(
       `The options of Loop "g" of Dag "ts_gate_option" cannot set ${option}`,
     );
   });
@@ -424,7 +426,7 @@ describe("TaskGroupRef.loop", () => {
     const leaf = group.task("leaf", async () => 1);
     const until = async () => true;
     Object.defineProperty(until, "name", { value: name });
-    group.loop(until, { value: leaf } as never, { maxIterations: 2 });
+    group.loop(until, { value: leaf }, { maxIterations: 2 });
 
     finalizeDag(dag);
     expect(getDagLoops(dag).get("g")!.gateTaskId).toBe("g.__loop_gate");
@@ -451,7 +453,8 @@ describe("TaskGroupRef.loop", () => {
     const decide = async () => true;
     const then = dag.task("then", async () => undefined);
 
-    expect(() => dag.if(decide).then(loop as never)).toThrow(/has to be a task, not a task group/);
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => dag.if(decide).then(loop)).toThrow(/has to be a task, not a task group/);
     expect(loop.before(then)).toBe(loop);
   });
 
@@ -500,7 +503,8 @@ describe("TaskGroupRef.loop", () => {
       const leaf = group.task("leaf", async () => 1);
       const loop = group.loop({ maxIterations: 2 });
 
-      expect(() => loop.all({ dagId: "d", taskId: "g.leaf" } as never)).toThrow(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => loop.all({ dagId: "d", taskId: "g.leaf" })).toThrow(
         /takes a task reference, not/,
       );
       expect(() => loop.all(loop.all(leaf))).toThrow(/takes a task reference, not/);
@@ -554,7 +558,8 @@ describe("TaskGroupRef.loop", () => {
       [undefined, /must be a positive integer, not undefined/],
     ])("maxIterations %s", (maxIterations, message) => {
       const group = new Dag("ts_bad_bound").taskGroup("g");
-      expect(() => group.loop({ maxIterations } as never)).toThrow(message);
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => group.loop({ maxIterations })).toThrow(message);
     });
 
     it("a second loop() on one group", () => {

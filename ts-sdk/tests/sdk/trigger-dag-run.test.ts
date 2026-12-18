@@ -283,7 +283,8 @@ describe("triggerDagRun", () => {
       ["an empty dagId", { dagId: "" }],
       ["a dagId that is not a string", { dagId: 7 }],
     ])("%s", (_label, spec) => {
-      expect(() => triggerDagRun(spec as unknown as TriggerDagRunSpec)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => triggerDagRun(spec)).toThrowError(
         /triggerDagRun\(\.\.\.\) needs the dagId of the Dag to trigger/,
       );
     });
@@ -293,14 +294,16 @@ describe("triggerDagRun", () => {
       ["a string", "downstream_etl"],
       ["an array", []],
     ])("%s where the options belong", (_label, spec) => {
-      expect(() => triggerDagRun(spec as unknown as TriggerDagRunSpec)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => triggerDagRun(spec)).toThrowError(
         /triggerDagRun\(\.\.\.\) takes an options object/,
       );
     });
 
     it("an option the operator does not declare", () => {
       expect(() =>
-        triggerDagRun({ dagId: "d2", waitFor: true } as unknown as TriggerDagRunSpec),
+        // @ts-expect-error exercising the runtime guard against an untyped caller.
+        triggerDagRun({ dagId: "d2", waitFor: true }),
       ).toThrowError(/Unknown option "waitFor" for triggerDagRun\(\.\.\.\)/);
     });
 
@@ -309,7 +312,8 @@ describe("triggerDagRun", () => {
       ["a Map", new Map()],
       ["a function", () => 1],
     ])("%s inside conf, which the Dag JSON cannot carry", (_label, value) => {
-      const { dag } = triggered({ conf: { bad: value } as never });
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      const { dag } = triggered({ conf: { bad: value } });
 
       expect(() => serialize(dag)).toThrowError(
         /conf of task "trigger_downstream" of Dag "d" holds .*, which JSON cannot carry/,
@@ -321,7 +325,8 @@ describe("triggerDagRun", () => {
       ["failedStates", { failedStates: ["error"] }],
     ])("a %s entry that is not a Dag run state", (name, spec) => {
       expect(() =>
-        triggerDagRun({ dagId: "d2", ...spec } as unknown as TriggerDagRunSpec),
+        // @ts-expect-error exercising the runtime guard against an untyped caller.
+        triggerDagRun({ dagId: "d2", ...spec }),
       ).toThrowError(new RegExp(`option "${name}" holds "\\w+", which is not a Dag run state`));
     });
 
@@ -332,7 +337,8 @@ describe("triggerDagRun", () => {
       ["a conf that is an array", { conf: [1] }, /"conf" must be an object/],
     ])("%s", (_label, spec, error) => {
       expect(() =>
-        triggerDagRun({ dagId: "d2", ...spec } as unknown as TriggerDagRunSpec),
+        // @ts-expect-error exercising the runtime guard against an untyped caller.
+        triggerDagRun({ dagId: "d2", ...spec }),
       ).toThrowError(error);
     });
 

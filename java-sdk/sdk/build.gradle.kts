@@ -62,6 +62,8 @@ dependencies {
     implementation("org.msgpack:jackson-dataformat-msgpack:0.9.12")
 
     testImplementation(kotlin("test"))
+    // Must match jackson-databind's minor version, or the module fails to register.
+    testImplementation("com.fasterxml.jackson.module:jackson-module-scala_2.13:2.22.4")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.1")
 }
 

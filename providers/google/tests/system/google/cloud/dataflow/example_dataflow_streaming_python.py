@@ -96,7 +96,7 @@ with DAG(
         py_system_site_packages=False,
         dataflow_config={
             "location": LOCATION,
-            "job_name": "start_python_job_streaming",
+            "job_name": f"start-python-job-streaming-{ENV_ID}",
             "max_num_workers": 1,
         },
     )
@@ -117,7 +117,11 @@ with DAG(
         py_requirements=["apache-beam[gcp]==2.67.0"],
         py_interpreter="python3",
         py_system_site_packages=False,
-        dataflow_config={"location": LOCATION, "job_name": "start_python_job_streaming"},
+        dataflow_config={
+            "location": LOCATION,
+            "job_name": f"start-def-python-job-streaming-{ENV_ID}",
+            "max_num_workers": 1,
+        },
         deferrable=True,
     )
     # [END howto_operator_start_streaming_python_job_deferrable]
@@ -125,13 +129,15 @@ with DAG(
     stop_dataflow_job = DataflowStopJobOperator(
         task_id="stop_dataflow_job",
         location=LOCATION,
-        job_id="{{ task_instance.xcom_pull(task_ids='start_streaming_python_job')['dataflow_job_id'] }}",
+        job_name_prefix=f"start-python-job-streaming-{ENV_ID}",
+        trigger_rule=TriggerRule.ALL_DONE,
     )
 
     stop_dataflow_job_deferrable = DataflowStopJobOperator(
         task_id="stop_dataflow_job_deferrable",
         location=LOCATION,
-        job_id="{{ task_instance.xcom_pull(task_ids='start_def_streaming_python_job', key='dataflow_job_id') }}",
+        job_name_prefix=f"start-def-python-job-streaming-{ENV_ID}",
+        trigger_rule=TriggerRule.ALL_DONE,
     )
 
     delete_topic = PubSubDeleteTopicOperator(task_id="delete_topic", topic=TOPIC_ID, project_id=PROJECT_ID)
@@ -140,7 +146,7 @@ with DAG(
     delete_topic_2 = PubSubDeleteTopicOperator(
         task_id="delete_topic2", topic=TOPIC_ID_2, project_id=PROJECT_ID
     )
-    delete_topic.trigger_rule = TriggerRule.ALL_DONE
+    delete_topic_2.trigger_rule = TriggerRule.ALL_DONE
 
     delete_bucket = GCSDeleteBucketOperator(
         task_id="delete_bucket", bucket_name=BUCKET_NAME, trigger_rule=TriggerRule.ALL_DONE

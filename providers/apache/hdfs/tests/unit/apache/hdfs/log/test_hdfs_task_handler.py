@@ -250,18 +250,41 @@ class TestHdfsTaskHandler:
         assert messages == [os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")]
         assert logs == ["task"]
 
-    @pytest.mark.parametrize(("exists", "expected"), [(True, ["task"]), (False, [])])
-    def test_hdfs_read_when_the_directory_cannot_be_listed(self, hdfs_hook, exists, expected):
-        expected_file_path = os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")
-        hdfs_hook.get_conn.return_value.list.side_effect = HdfsError("File does not exist")
-        hdfs_hook.check_for_path.return_value = exists
+    def test_hdfs_read_when_the_directory_does_not_exist(self, hdfs_hook):
+        hdfs_hook.get_conn.return_value.list.side_effect = HdfsError(
+            "File does not exist", exception="FileNotFoundException"
+        )
+        hdfs_hook.check_for_path.return_value = False
+
+        messages, logs = self.hdfs_task_handler.io.read("1.log", "dummy_ti")
+
+        hdfs_hook.read_file.assert_not_called()
+        assert messages == ["No logs found on hdfs for ti=dummy_ti"]
+        assert logs == []
+
+    @pytest.mark.parametrize(
+        ("file_exists", "expected_logs", "no_logs"),
+        [(True, ["task"], []), (False, [], ["No logs found on hdfs for ti=dummy_ti"])],
+    )
+    def test_hdfs_read_when_an_existing_directory_cannot_be_listed(
+        self, hdfs_hook, file_exists, expected_logs, no_logs
+    ):
+        # Such as a permission denied, or a standby namenode: the task log is still read by its exact name.
+        file_path = os.path.join(self.hdfs_task_handler.io.remote_base, "1.log")
+        hdfs_hook.get_conn.return_value.list.side_effect = HdfsError(
+            "Permission denied", exception="AccessControlException"
+        )
+        hdfs_hook.check_for_path.return_value = file_exists
         hdfs_hook.read_file.return_value = b"task"
 
         messages, logs = self.hdfs_task_handler.io.read("1.log", "dummy_ti")
 
-        hdfs_hook.check_for_path.assert_called_once_with(expected_file_path)
-        assert messages == ([expected_file_path] if exists else ["No logs found on hdfs for ti=dummy_ti"])
-        assert logs == expected
+        # No more requests than when listing works: only the exact name is looked for.
+        hdfs_hook.check_for_path.assert_called_once_with(file_path)
+        directory = os.path.dirname(file_path)
+        found = [file_path] if file_exists else []
+        assert messages == [f"Could not list HDFS directory {directory}: Permission denied", *found, *no_logs]
+        assert logs == expected_logs
 
     @mock.patch.object(HdfsRemoteLogIO, "hook", new_callable=PropertyMock)
     def test_hdfs_read_of_a_directory_that_does_not_exist_finds_no_logs(self, mock_hook):

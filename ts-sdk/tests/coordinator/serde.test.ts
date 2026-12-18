@@ -33,6 +33,7 @@ import {
   type TaskRef,
   type TaskSpec,
 } from "../../src/sdk/dag.js";
+import { untyped } from "../helpers/casts.js";
 
 type Json = Record<string, unknown>;
 type WiredArgs = Record<string, TaskRef>;
@@ -259,7 +260,8 @@ describe("serializeDag", () => {
     ])("rejects a literal holding %s, which JSON cannot carry", (description, value) => {
       const dag = new Dag("d");
       const transform = async (_: { options: unknown }) => undefined;
-      dag.task("transform", transform, { options: { items: [value] } } as never);
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      dag.task("transform", transform, { options: { items: [value] } });
 
       expect(() => serializeDag(dag, "", ".")).toThrowError(
         `Input "options" of task "transform" of Dag "d" holds ${description} at items[0], which JSON cannot carry`,
@@ -484,7 +486,7 @@ describe("serializeDag", () => {
       const dag = new Dag("d");
       place(dag, "up");
       const factory = async (_args: WiredArgs) => undefined;
-      dag.task("down", factory, { config: { dagId: "d", taskId: "up" } as unknown as TaskRef });
+      dag.task("down", factory, { config: untyped<TaskRef>({ dagId: "d", taskId: "up" }) });
 
       expect(taskVar(serializeDag(dag, "", ".") as Json, 0)).not.toHaveProperty(
         "downstream_task_ids",
@@ -1083,7 +1085,8 @@ describe("serializeDag", () => {
     });
 
     it("names the task a bad task field belongs to", () => {
-      expect(() => serializeWith({}, { retries: "two" } as unknown as TaskSpec)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => serializeWith({}, { retries: "two" })).toThrowError(
         /retries for task "t" of Dag "d" must be a finite number/,
       );
     });

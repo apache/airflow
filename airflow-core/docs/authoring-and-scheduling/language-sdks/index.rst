@@ -121,13 +121,13 @@ Each tab below declares the same Dag, ``orders_daily``:
 
             // if / else: the side not taken is skipped.
             const hasOrders = async ({ total }: { total: number }) => total > 0;
-            dag.if(hasOrders, { total }, { taskId: "has_orders" }).then(loaded).else(alerted);
+            dag.if("has_orders", hasOrders, { total }).then(loaded).else(alerted);
 
             // switch / case: the decider returns the task to run.
             const full = dag.task("report_full", async () => console.log("Full report"));
             const brief = dag.task("report_brief", async () => console.log("Brief report"));
             const pickReport = async ({ total }: { total: number }) => (total > 1000 ? full : brief);
-            dag.switch(pickReport, { total }, { taskId: "pick_report" }).case(full).case(brief);
+            dag.switch("pick_report", pickReport, { total }).case(full).case(brief);
 
             // Trigger another Dag after the load, on a labeled edge.
             const triggered = dag.task("trigger_finance", triggerDagRun({ dagId: "finance_close" }));
