@@ -116,6 +116,14 @@ describe("parsePackArgs", () => {
     });
   });
 
+  it("parses --print-manifest", () => {
+    expect(parsePackArgs(["src/main.ts", "--print-manifest"])).toEqual({
+      entry: "src/main.ts",
+      outfile: path.join("dist", "bundle.min.mjs"),
+      printManifest: true,
+    });
+  });
+
   it.each([
     [[], "Missing entry file"],
     [["--outdir"], "--outdir requires a value"],
@@ -518,6 +526,32 @@ describe("runPack", () => {
       EMBEDDED_LAYOUT_PREFIX,
     );
     expect(JSON.parse(readEmbeddedMetadata(target))).toHaveProperty("task_handlers.fixture_dag");
+  });
+
+  it("prints only the manifest on stdout with --print-manifest, and still writes the bundle", async () => {
+    outdir = mkdtempSync(path.join(tmpdir(), "ts-pack-"));
+    const stdout: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
+      stdout.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf-8"));
+      return true;
+    });
+    const stderr = captureStderr();
+
+    await runPack([FIXTURE_ENTRY, "--outdir", outdir, "--print-manifest"]);
+
+    const bundlePath = path.join(outdir, "bundle.min.mjs");
+    expect(JSON.parse(stdout.join(""))).toEqual({
+      supervisor_schema_version: SUPERVISOR_API_VERSION,
+      dag_source_paths: {
+        other_dag: expect.stringMatching(/entry\.ts$/),
+      },
+      task_handlers: {
+        fixture_dag: { tasks: ["extract", "transform"] },
+        other_dag: { tasks: ["solo"] },
+      },
+    });
+    expect(stderr()).toContain(`Wrote ${bundlePath}`);
+    expect(existsSync(bundlePath)).toBe(true);
   });
 
   it("keeps a shebang entry runnable and reads the manifest past import-time logging", async () => {

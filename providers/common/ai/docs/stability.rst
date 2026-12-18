@@ -103,7 +103,8 @@ Pydantic AI toolsets, but the Pydantic AI class they inherit from can change.
        statement that parses for ``dialect`` and is one of ``allowed_sql_types``
        (``SELECT``, ``UNION``, ``INTERSECT`` and ``EXCEPT`` by default); unless
        ``allowed_sql_types`` admits a write, a write nested inside the statement fails it
-       too. A reviewer's edit under
+       too. A SQL comment or a Unicode escape (``U&"..."``) fails it whatever
+       ``allowed_sql_types`` holds. A reviewer's edit under
        ``allow_modifications=True`` is checked the same way. ``db_conn_id`` with
        ``table_names``, ``schema_context`` or ``datasource_config`` give the model the
        schema. ``datasource_config`` reads object storage through the DataFusion engine of
@@ -236,9 +237,12 @@ Everything this provider ships that is not in the table above is experimental.
      - Thin integrations of ``pydantic-ai-harness`` and ``pydantic-ai-shields``, which are
        before their 1.0 releases.
    * - The Agent Skills toolset (:doc:`toolsets/skills`)
-     - It is built on ``pydantic-ai-skills``, a community package. Whether it moves to
-       ``pydantic-ai-harness``'s ``Skills`` once that loads skill resources and scripts is
-       still open.
+     - It is deprecated, and built on ``pydantic-ai-skills``, a community package, which dropped the
+       class it wraps in 2.0, so it stays on 1.x. It will be removed in a later release, and
+       ``pydantic-ai-skills`` then leaves the ``skills`` extra. ``AgentSkills`` is its replacement.
+   * - :class:`~airflow.providers.common.ai.skills.AgentSkills` (:doc:`toolsets/skills`)
+     - It builds on ``pydantic-ai-harness``'s ``Skills``, which is before its 1.0 release. Running
+       the scripts in a sandbox is not available yet.
    * - :class:`~airflow.providers.common.ai.toolsets.sandbox.SandboxToolset` and its
        backends (:doc:`sandbox/index`)
      - Durable execution cannot be used with it yet (``durable=True`` raises, and the

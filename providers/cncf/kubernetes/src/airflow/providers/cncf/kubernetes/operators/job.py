@@ -437,7 +437,7 @@ class KubernetesJobOperator(KubernetesPodOperator):
         # Skip cleanup when control is leaving execute() via TaskDeferred: the
         # deferred trigger still needs the monitoring pods to exist; the pods
         # will be cleaned up by execute_complete() on resume.
-        exc = sys.exc_info()[1]
+        exc = sys.exception()
         if isinstance(exc, TaskDeferred):
             return
         for pod in getattr(self, "pods", None) or []:
