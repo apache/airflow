@@ -21,6 +21,13 @@
 ## Airflow Create User Job
 ##########################
 {{- if .Values.createUserJob.enabled }}
+{{- /* Only require defaultUser credentials when the job's command or args use them */}}
+{{- $userJobCommandLine := printf "%s\n%s" (toYaml .Values.createUserJob.command) (toYaml .Values.createUserJob.args) }}
+{{- $usesDefaultUsername := contains "defaultUser.username" $userJobCommandLine }}
+{{- $usesDefaultPassword := contains "defaultUser.password" $userJobCommandLine }}
+{{- if or (and $usesDefaultUsername (not .Values.createUserJob.defaultUser.username)) (and $usesDefaultPassword (not .Values.createUserJob.defaultUser.password)) }}
+{{- fail "createUserJob.enabled is true but createUserJob.defaultUser.username and/or createUserJob.defaultUser.password are not set. Set both to credentials of your own, or leave createUserJob.enabled false and create the user yourself with `airflow users create`." }}
+{{- end }}
 {{- $nodeSelector := or .Values.createUserJob.nodeSelector .Values.nodeSelector }}
 {{- $affinity := or .Values.createUserJob.affinity .Values.affinity }}
 {{- $tolerations := or .Values.createUserJob.tolerations .Values.tolerations }}
