@@ -32,6 +32,7 @@ import { useColorMode } from "src/context/colorMode";
 import { useGraphDirection } from "src/hooks/useGraphOptions";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { getReactFlowThemeStyle } from "src/theme";
+import { getAssetNodeId } from "src/utils/assetGraph";
 
 export const AssetGraph = ({
   asset,
@@ -44,11 +45,11 @@ export const AssetGraph = ({
   const { colorMode = "light" } = useColorMode();
 
   // Fetch graph data from backend - filtering is done server-side
-  const { data: graphData = { edges: [], nodes: [] } } = useDependencyGraph(`asset:${assetId}`, {
+  const { data: graphData = { edges: [], nodes: [] } } = useDependencyGraph(getAssetNodeId(assetId), {
     dependencyType,
   });
 
-  const [direction] = useGraphDirection(`asset:${assetId ?? ""}`);
+  const [direction] = useGraphDirection(getAssetNodeId(assetId));
 
   const { data: layoutData } = useGraphLayout({
     ...graphData,
@@ -60,7 +61,7 @@ export const AssetGraph = ({
 
   const selectedColor = colorMode === "dark" ? selectedDarkColor : selectedLightColor;
 
-  const isNodeSelected = (nodeId: string) => nodeId === `asset:${assetId}`;
+  const isNodeSelected = (nodeId: string) => nodeId === getAssetNodeId(assetId);
 
   const nodes = layoutData?.nodes.map((node) =>
     isNodeSelected(node.id) ? { ...node, data: { ...node.data, isSelected: true } } : node,
@@ -78,8 +79,8 @@ export const AssetGraph = ({
         ...edge.data?.rest,
         edgeType: dependencyType,
         isSelected:
-          `asset:${asset?.id}` === edge.source ||
-          `asset:${asset?.id}` === edge.target ||
+          getAssetNodeId(asset?.id) === edge.source ||
+          getAssetNodeId(asset?.id) === edge.target ||
           gatePathEdgeIds.has(edge.id),
       },
     },

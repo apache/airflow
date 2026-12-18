@@ -16,7 +16,6 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useEffect } from "react";
 
 import { useLocalStorage } from "usehooks-ts";
 
@@ -27,16 +26,10 @@ import { useDefaultGraphDirection, useDefaultShowAllDependencies } from "src/hoo
 
 /**
  * A graph's own value of an option, falling back to the user's default from the Settings page.
- * A graph's own value is cleared once it matches the default, so a later change to the default applies to it.
+ * Choosing the default clears the graph's own value, so a later change to the default applies to it.
  */
 const useGraphOption = <T>(key: string, defaultValue: T) => {
   const [storedValue, setStoredValue, removeStoredValue] = useLocalStorage<T | null>(key, null);
-
-  useEffect(() => {
-    if (storedValue === defaultValue) {
-      removeStoredValue();
-    }
-  }, [defaultValue, removeStoredValue, storedValue]);
 
   const setValue = (value: T) => {
     if (value === defaultValue) {

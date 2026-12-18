@@ -27,6 +27,8 @@ import { IconButton, Tooltip } from "src/system-components";
 
 import { DirectionDropdown } from "src/components/Graph/DirectionDropdown";
 
+import { getAssetNodeId } from "src/utils/assetGraph";
+
 type Props = {
   readonly dependencyType: "data" | "scheduling";
   readonly setDependencyType: Dispatch<SetStateAction<"data" | "scheduling">>;
@@ -79,7 +81,7 @@ export const AssetPanelButtons = ({ dependencyType, setDependencyType }: Props) 
                   overflowY="auto"
                   p={2}
                 >
-                  <DirectionDropdown graphId={`asset:${assetId ?? ""}`} />
+                  <DirectionDropdown graphId={getAssetNodeId(assetId)} />
                 </Popover.Body>
               </Popover.Content>
             </Popover.Positioner>

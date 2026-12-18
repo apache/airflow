@@ -293,13 +293,14 @@ export const Settings = () => {
           <SettingRow
             control={
               <Switch
-                aria-label={translate("dag:panel.dependencies.allDagDependencies")}
+                aria-label={translate("settings.graph.showAllDependencies.label")}
                 checked={showAllDependencies}
                 data-testid="default-show-all-dependencies"
                 onCheckedChange={(event) => setShowAllDependencies(event.checked)}
               />
             }
-            label={translate("dag:panel.dependencies.allDagDependencies")}
+            helper={translate("settings.graph.showAllDependencies.helper")}
+            label={translate("settings.graph.showAllDependencies.label")}
           />
         </Section>
         <Section title={translate("settings.clearing.title")}>
