@@ -141,12 +141,35 @@ describe("TaskInstanceTooltip", () => {
     expect(durationText).toContain("2h");
   });
 
-  it("shows only start date when max_end_date is null", () => {
+  it.each(["running", "deferred"] as const)("shows elapsed duration for a %s grid summary", (state) => {
+    const taskInstance: LightGridTaskInstanceSummary = {
+      child_states: null,
+      max_end_date: null,
+      min_start_date: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+      state,
+      task_display_name: "My Task",
+      task_id: "my_task",
+    };
+
+    render(
+      <TaskInstanceTooltip open taskInstance={taskInstance}>
+        <span>trigger</span>
+      </TaskInstanceTooltip>,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByText(/state/iu)).toBeInTheDocument();
+    expect(screen.getByText(/startDate/iu)).toBeInTheDocument();
+    expect(screen.queryByText(/endDate/iu)).toBeNull();
+    expect(screen.getByText(/duration/iu)).toHaveTextContent("2h");
+  });
+
+  it("shows only start date for a queued grid summary without an end date", () => {
     const taskInstance: LightGridTaskInstanceSummary = {
       child_states: null,
       max_end_date: null,
       min_start_date: "2025-01-01T00:00:00Z",
-      state: "running",
+      state: "queued",
       task_display_name: "My Task",
       task_id: "my_task",
     };
