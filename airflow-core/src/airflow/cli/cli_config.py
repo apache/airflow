@@ -159,6 +159,12 @@ def string_lower_type(val):
 
 # Shared
 ARG_DAG_ID = Arg(("dag_id",), help="The id of the dag")
+ARG_DAG_ID_POSITIONAL_OPT = Arg(
+    ("dag_id",),
+    nargs="?",
+    default=None,
+    help="The id of the dag (if omitted, lists runs across all DAGs)",
+)
 ARG_TASK_ID = Arg(("task_id",), help="The id of the task")
 ARG_LOGICAL_DATE = Arg(("-l", "--logical-date"), help="The logical date of the DAG", type=parsedate)
 ARG_LOGICAL_DATE_OPTIONAL = Arg(
@@ -1324,18 +1330,18 @@ DAGS_COMMANDS = (
     ),
     ActionCommand(
         name="list-runs",
-        help="List DAG runs given a DAG id",
+        help="List DAG runs (optionally filtered by a DAG id)",
         description=(
-            "List DAG runs given a DAG id. If state option is given, it will only search for all the "
-            "dagruns with the given state. If no_backfill option is given, it will filter out all "
-            "backfill dagruns for given dag id. If start_date is given, it will filter out all the "
-            "dagruns that were executed before this date. If end_date is given, it will filter out "
-            "all the dagruns that were executed after this date. If limit is given, it will return "
-            "only the most recent N runs after filters and sorting are applied."
+            "List DAG runs across all DAGs, or for a specific DAG if dag_id is provided. If state option is "
+            "given, it will only search for all the dagruns with the given state. If no_backfill option is "
+            "given, it will filter out all backfill dagruns. If start_date is given, it will filter out all "
+            "the dagruns that were executed before this date. If end_date is given, it will filter out all "
+            "the dagruns that were executed after this date. If limit is given, it will return only the most "
+            "recent N runs after filters and sorting are applied."
         ),
         func=lazy_load_command("airflow.cli.commands.dag_command.dag_list_dag_runs"),
         args=(
-            ARG_DAG_ID,
+            ARG_DAG_ID_POSITIONAL_OPT,
             ARG_NO_BACKFILL,
             ARG_DR_STATE,
             ARG_DR_LIMIT,
