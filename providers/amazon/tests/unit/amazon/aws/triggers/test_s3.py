@@ -319,6 +319,10 @@ def _client_error(status, code):
     return ClientError({"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}, "op")
 
 
+LEGACY_MULTI_ASSET_ERROR = ValueError(
+    "Task has 2 concrete inlets and outlets — use context['asset_state_store'][MY_ASSET] to specify which"
+)
+
 TRANSIENT_ERRORS = [
     pytest.param(_client_error(503, "SlowDown"), id="5xx"),
     pytest.param(_client_error(400, "RequestTimeout"), id="throttling_code"),
@@ -343,7 +347,9 @@ def _store(stored=None, *, supports_async=True):
 class TestS3KeyUpdateTrigger:
     @staticmethod
     def _conn(mock_get_async_conn):
-        mock_get_async_conn.return_value.__aenter__.return_value = async_mock.AsyncMock(spec=["head_object"])
+        client = async_mock.MagicMock(spec=["head_object", "head_bucket"])
+        client.head_bucket = async_mock.AsyncMock(spec=["__call__"])
+        mock_get_async_conn.return_value.__aenter__.return_value = client
 
     def test_serialize_round_trip(self, mock_get_async_conn):
         trigger = S3KeyUpdateTrigger(
@@ -535,8 +541,8 @@ class TestS3KeyUpdateTrigger:
         store = _store(supports_async=supports_async)
         get_method = store.aget if supports_async else store.get
         set_method = store.aset if supports_async else store.set
-        get_method.side_effect = ValueError
-        set_method.side_effect = ValueError
+        get_method.side_effect = LEGACY_MULTI_ASSET_ERROR
+        set_method.side_effect = LEGACY_MULTI_ASSET_ERROR
         mock_head.side_effect = itertools.chain(
             [_head('"aaa"'), _head('"aaa"')], itertools.repeat(_head('"bbb"'))
         )
@@ -699,6 +705,106 @@ class TestS3KeyUpdateTrigger:
         with pytest.raises(ClientError, match="AccessDenied"):
             await _collect(trigger, 1)
 
+    @pytest.mark.asyncio
+    @async_mock.patch(
+        "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
+        new_callable=async_mock.AsyncMock,
+    )
+    async def test_ignores_invalid_stored_state(self, mock_head, mock_get_async_conn):
+        """A value the trigger did not write, e.g. through the REST API, must not stop it."""
+        self._conn(mock_get_async_conn)
+        mock_head.return_value = _head('"aaa"')
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
+        trigger.asset_state_store = _store({"etag": '"aaa"'})
+        trigger._log = async_mock.MagicMock(spec=logging.Logger)
+
+        payloads = await _collect(trigger, 1)
+
+        assert [(p["previous_etag"], p["etag"]) for p in payloads] == [(None, '"aaa"')]
+        trigger._log.warning.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("supports_async", [True, False], ids=["async", "sync_fallback"])
+    @pytest.mark.parametrize("failing", ["get", "set"])
+    @async_mock.patch(
+        "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
+        new_callable=async_mock.AsyncMock,
+    )
+    async def test_raises_other_store_value_errors(
+        self, mock_head, mock_get_async_conn, failing, supports_async
+    ):
+        """Only the legacy multi-asset refusal falls back to memory; other errors are real failures."""
+        self._conn(mock_get_async_conn)
+        mock_head.return_value = _head('"aaa"')
+        store = _store(supports_async=supports_async)
+        method = {"get": "aget", "set": "aset"}[failing] if supports_async else failing
+        getattr(store, method).side_effect = ValueError("backend refused the value")
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
+        trigger.asset_state_store = store
+
+        with pytest.raises(ValueError, match="backend refused"):
+            await _collect(trigger, 2)
+
+    @pytest.mark.asyncio
+    @async_mock.patch(
+        "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
+        new_callable=async_mock.AsyncMock,
+    )
+    async def test_fails_when_the_bucket_does_not_exist(self, mock_head, mock_get_async_conn):
+        """head_object answers 404 for a missing bucket too, so the trigger must not wait forever."""
+        self._conn(mock_get_async_conn)
+        client = mock_get_async_conn.return_value.__aenter__.return_value
+        client.head_bucket.side_effect = _client_error(404, "404")
+        mock_head.return_value = None
+        trigger = S3KeyUpdateTrigger(bucket_name="typo", bucket_key="k", poke_interval=0.01)
+
+        with pytest.raises(ValueError, match="'typo' does not exist"):
+            await _collect(trigger, 1)
+
+        client.head_bucket.assert_awaited_once_with(Bucket="typo")
+
+    @pytest.mark.asyncio
+    @async_mock.patch(
+        "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
+        new_callable=async_mock.AsyncMock,
+    )
+    @pytest.mark.parametrize(
+        ("bucket_errors", "expected_checks"),
+        [
+            pytest.param([None], 1, id="exists"),
+            pytest.param([_client_error(403, "403")], 1, id="forbidden"),
+            pytest.param([_client_error(503, "503"), None], 2, id="transient_then_exists"),
+        ],
+    )
+    async def test_checks_the_bucket_until_it_is_known(
+        self, mock_head, mock_get_async_conn, bucket_errors, expected_checks
+    ):
+        """A bucket that exists, or that the connection may not inspect, is only checked once."""
+        self._conn(mock_get_async_conn)
+        client = mock_get_async_conn.return_value.__aenter__.return_value
+        client.head_bucket.side_effect = bucket_errors
+        mock_head.side_effect = itertools.chain([None, None, None], itertools.repeat(_head('"aaa"')))
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
+        trigger.asset_state_store = _store()
+
+        payloads = await _collect(trigger, 1)
+
+        assert [p["etag"] for p in payloads] == ['"aaa"']
+        assert client.head_bucket.await_count == expected_checks
+
+    @pytest.mark.asyncio
+    @async_mock.patch(
+        "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
+        new_callable=async_mock.AsyncMock,
+    )
+    async def test_fails_on_not_implemented(self, mock_head, mock_get_async_conn):
+        self._conn(mock_get_async_conn)
+        mock_head.side_effect = _client_error(501, "NotImplemented")
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
+
+        with pytest.raises(ClientError, match="NotImplemented"):
+            await _collect(trigger, 1)
+
     @pytest.mark.parametrize(
         "other_kwargs",
         [
@@ -830,7 +936,7 @@ class TestS3KeyUpdateTriggerPrefix:
             [_obj("dir/a.csv", '"a1"'), _obj("dir/b.csv", '"b1"')],
             [_obj("dir/b.csv", '"b1"')],
         )
-        store = _store('{"dir/a.csv": "\\"a1\\""}', supports_async=supports_async)
+        store = _store({"dir/a.csv": '"a1"'}, supports_async=supports_async)
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
         trigger.asset_state_store = store
 
@@ -840,15 +946,15 @@ class TestS3KeyUpdateTriggerPrefix:
         key = trigger._watermark_key
         set_method = store.aset if supports_async else store.set
         assert [c.args for c in set_method.call_args_list] == [
-            (key, '{"dir/a.csv": "\\"a1\\"", "dir/b.csv": "\\"b1\\""}'),
-            (key, '{"dir/b.csv": "\\"b1\\""}'),
+            (key, {"dir/a.csv": '"a1"', "dir/b.csv": '"b1"'}),
+            (key, {"dir/b.csv": '"b1"'}),
         ]
 
     @pytest.mark.asyncio
     async def test_saves_the_map_only_after_the_sleep(self, mock_get_async_conn):
         """The map must not be stored before the triggerer has had a poll interval to persist the batch."""
         self._conn(mock_get_async_conn, [_obj("dir/a.csv", '"a1"'), _obj("dir/b.csv", '"b1"')])
-        store = _store("{}")
+        store = _store({})
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=60)
         trigger.asset_state_store = store
 
@@ -884,3 +990,16 @@ class TestS3KeyUpdateTriggerPrefix:
 
         with pytest.raises(ClientError, match="AccessDenied"):
             await _collect(trigger, 1)
+
+    @pytest.mark.asyncio
+    async def test_ignores_invalid_stored_state(self, mock_get_async_conn):
+        """A value the trigger did not write records the current objects as a new baseline."""
+        self._conn(mock_get_async_conn, [_obj("dir/a.csv", '"a1"')], [_obj("dir/b.csv", '"b1"')])
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
+        trigger.asset_state_store = _store('{"dir/a.csv": "x"}')
+        trigger._log = async_mock.MagicMock(spec=logging.Logger)
+
+        payloads = await _collect(trigger, 1)
+
+        assert [p["bucket_key"] for p in payloads] == ["dir/b.csv"]
+        trigger._log.warning.assert_called_once()

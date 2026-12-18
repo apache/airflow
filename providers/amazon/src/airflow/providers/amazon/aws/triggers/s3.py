@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from aiobotocore.client import AioBaseClient
 
 # Prefix of the asset state store key holding the last-reported ETag (for a watched prefix, a
-# JSON map of object key to ETag); the full key is
+# map of object key to ETag); the full key is
 # suffixed per watched object so several watchers on one asset do not overwrite each other.
 _WATERMARK_KEY_PREFIX = "s3_key_update_etag"
 
@@ -52,15 +52,29 @@ _WATERMARK_KEY_PREFIX = "s3_key_update_etag"
 # as reported before its event exists.
 _SAVE_DELAY_SECONDS = 10
 
+# A HEAD error has no body, so botocore reports its code as the bare status ("400"); a
+# RequestTimeout on head_object therefore cannot be told apart from a permanent 400 and is not
+# retried. list_objects_v2 errors carry the real code.
 _THROTTLING_ERROR_CODES = frozenset({"SlowDown", "Throttling", "ThrottlingException", "RequestTimeout"})
+
+# Airflow 3.3.0 to 3.4.x refuse the store for a trigger shared by several assets with a
+# ValueError containing this text. Any other ValueError from the store is a real failure.
+_LEGACY_MULTI_ASSET_ERROR = "concrete inlets and outlets"
+
+
+def _get_status_code(error: ClientError) -> int:
+    return error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
 
 
 def _is_transient_error(error: Exception) -> bool:
     if isinstance(error, (HTTPClientError, BotoConnectionError)):
         return True
     if isinstance(error, ClientError):
-        status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
-        return status >= 500 or error.response.get("Error", {}).get("Code") in _THROTTLING_ERROR_CODES
+        status = _get_status_code(error)
+        # 501 Not Implemented is permanent.
+        if status >= 500 and status != 501:
+            return True
+        return error.response.get("Error", {}).get("Code") in _THROTTLING_ERROR_CODES
     return False
 
 
@@ -337,7 +351,8 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
     notifications to SQS and watch the queue instead.
 
     Throttling, 5xx and connection errors from S3 are logged and the poll is retried after
-    ``poke_interval``; any other error, such as a 403, fails the trigger.
+    ``poke_interval``; any other error, such as a 403 or a bucket that does not exist, fails the
+    trigger.
 
     Watching a single key needs ``s3:GetObject`` on the key. To wait for a key that does not
     exist yet it also needs ``s3:ListBucket`` on the bucket: without it S3 answers a missing key
@@ -385,7 +400,8 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         self.last_seen_etag = last_seen_etag
         self.hook_params = hook_params or {}
         self._watermark_warning_logged = False
-        self._pending_saves: deque[tuple[float, str]] = deque()
+        self._pending_saves: deque[tuple[float, str | dict[str, str]]] = deque()
+        self._bucket_checked = False
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize S3KeyUpdateTrigger arguments and classpath."""
@@ -434,7 +450,7 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         self.log.warning(message)
         self._watermark_warning_logged = True
 
-    async def _load_watermark(self) -> str | None:
+    async def _load_watermark(self) -> Any:
         store = getattr(self, "asset_state_store", None)
         if store is None:
             self._log_watermark_warning_once(
@@ -447,30 +463,41 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
             if hasattr(store, "aget"):
                 return await store.aget(self._watermark_key)
             return await asyncio.to_thread(store.get, self._watermark_key)
-        except ValueError:
-            # Before Airflow 3.5.0 a trigger shared by several assets cannot use the store.
+        except ValueError as error:
+            if _LEGACY_MULTI_ASSET_ERROR not in str(error):
+                raise
             self._log_watermark_warning_once(
                 "Persisting the ETag requires a single watched asset on this Airflow version; "
                 "keeping it in memory, so it is lost when the triggerer restarts"
             )
             return None
 
-    async def _save_watermark(self, etag: str) -> None:
+    async def _save_watermark(self, value: str | dict[str, str]) -> None:
         store = getattr(self, "asset_state_store", None)
         if store is None:
             return
         try:
             if hasattr(store, "aset"):
-                await store.aset(self._watermark_key, etag)
+                await store.aset(self._watermark_key, value)
             else:
-                await asyncio.to_thread(store.set, self._watermark_key, etag)
-        except ValueError:
+                await asyncio.to_thread(store.set, self._watermark_key, value)
+        except ValueError as error:
+            if _LEGACY_MULTI_ASSET_ERROR not in str(error):
+                raise
             self._log_watermark_warning_once(
                 "Persisting the ETag requires a single watched asset on this Airflow version; "
                 "keeping it in memory, so it is lost when the triggerer restarts"
             )
 
-    def _queue_save(self, value: str) -> None:
+    def _log_invalid_state(self, stored: Any) -> None:
+        self.log.warning(
+            "Ignoring the stored state for s3://%s/%s: unexpected %s value",
+            self.bucket_name,
+            self.bucket_key,
+            type(stored).__name__,
+        )
+
+    def _queue_save(self, value: str | dict[str, str]) -> None:
         self._pending_saves.append((time.monotonic(), value))
 
     async def _save_settled_state(self) -> None:
@@ -524,27 +551,29 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         # self is lost when the triggerer restarts and the current object would be re-emitted as
         # an update. The watermark survives that; the kwarg only seeds the first run.
         stored = await self._load_watermark()
-        if stored is not None:
+        if isinstance(stored, str):
             # "" marks a deleted key: the store rejects None, and S3 never returns an empty ETag.
             self.last_seen_etag = stored or None
+        elif stored is not None:
+            self._log_invalid_state(stored)
 
         while True:
             await self._save_settled_state()
             try:
                 # head_object returns None while the key does not exist yet; keep polling until
                 # it appears.
-                head = (
-                    await self.hook.get_head_object_async(
-                        client=client, key=self.bucket_key, bucket_name=self.bucket_name
-                    )
-                    or {}
+                head = await self.hook.get_head_object_async(
+                    client=client, key=self.bucket_key, bucket_name=self.bucket_name
                 )
+                if head is None and not self._bucket_checked:
+                    await self._check_bucket_exists(client)
             except (ClientError, BotoCoreError) as error:
                 if not _is_transient_error(error):
                     raise
                 self._log_poll_failure(error)
                 await asyncio.sleep(self.poke_interval)
                 continue
+            head = head or {}
             # Re-uploading byte-identical content usually keeps the ETag, so it usually does
             # not fire, even on a versioned bucket where each upload gets a new VersionId.
             # It can fire when the ETag is not an MD5 of the data (SSE-KMS, SSE-C, or a
@@ -564,6 +593,18 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
 
             await asyncio.sleep(self.poke_interval)
 
+    async def _check_bucket_exists(self, client: AioBaseClient) -> None:
+        # head_object answers 404 for a missing bucket as well as a missing key, and a HEAD error
+        # has no body to tell them apart, so a misspelled bucket would otherwise wait forever.
+        try:
+            await client.head_bucket(Bucket=self.bucket_name)
+        except ClientError as error:
+            if _get_status_code(error) == 404:
+                raise ValueError(f"S3 bucket {self.bucket_name!r} does not exist") from error
+            if _is_transient_error(error):
+                raise
+        self._bucket_checked = True
+
     async def _list_objects(self, client: AioBaseClient) -> dict[str, dict[str, Any]]:
         params: dict[str, Any] = {"Bucket": self.bucket_name, "Prefix": self.bucket_key}
         if self.hook._requester_pays:
@@ -580,7 +621,13 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         # A prefix can already hold many objects, so the first run records them instead of
         # firing once per object.
         stored = await self._load_watermark()
-        seen: dict[str, str] | None = json.loads(stored) if stored is not None else None
+        seen: dict[str, str] | None = None
+        if isinstance(stored, dict) and all(
+            isinstance(key, str) and isinstance(etag, str) for key, etag in stored.items()
+        ):
+            seen = stored
+        elif stored is not None:
+            self._log_invalid_state(stored)
 
         while True:
             await self._save_settled_state()
@@ -595,7 +642,7 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
             current = {key: obj["ETag"] for key, obj in objects.items()}
             if current != seen:
                 previous, seen = seen, current
-                self._queue_save(json.dumps(current, sort_keys=True))
+                self._queue_save(current)
                 if previous is not None:
                     changed = sorted(
                         (obj for key, obj in objects.items() if previous.get(key) != obj["ETag"]),
