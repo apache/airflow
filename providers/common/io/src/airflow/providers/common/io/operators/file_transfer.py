@@ -17,9 +17,11 @@
 # under the License.
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import warnings
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, final
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.io.path_copy import (
     DEFAULT_CHUNK_SIZE,
     copy_object,
@@ -76,7 +78,9 @@ class FileTransferOperator(BaseOperator):
     ``execute`` is final. A subclass, such as a deprecated pair operator wrapped
     over this one, maps its own arguments onto ``src``, ``dst`` and the other
     parameters in :meth:`prepare_transfer`, which runs after templating, so it sees
-    rendered values, and before the copy and the OpenLineage start facets.
+    rendered values, and before the copy and the OpenLineage start facets. For one
+    release, it may run its previous code path instead, through
+    :meth:`keep_previous_transfer`.
 
     :param src: The source file path or ObjectStoragePath object.
     :param dst: The destination file path or ObjectStoragePath object.
@@ -153,7 +157,7 @@ class FileTransferOperator(BaseOperator):
         self.source_storage_options = source_storage_options
         self.destination_storage_options = destination_storage_options
         self._copied: list[CopyItem] | None = None
-        self._transfer_prepared = False
+        self._previous_transfer: tuple[Callable[[Context], Any], str] | None = None
 
     @staticmethod
     def _resolve_if_exists(overwrite: bool | None, if_exists: str | None) -> IfExists | None:
@@ -174,25 +178,52 @@ class FileTransferOperator(BaseOperator):
         """
         Map a subclass's own arguments onto this operator's parameters.
 
-        Called once per task instance after the templated fields are rendered, before
-        the copy and before the OpenLineage start facets are extracted, so lineage names
-        the paths that are actually copied. Fields read here are already rendered (an
-        ``XComArg`` is resolved, ``"{{ ds }}"`` is a date), unlike in ``__init__``,
-        which runs at parse time. Set ``src``, ``dst``, ``if_exists`` and the other
-        parameters on ``self``; the copy then runs as for this operator. There is no
-        way to skip the copy from here. Does nothing by default.
+        Runs after the templated fields are rendered, before the copy, and again for the
+        OpenLineage start facets, so lineage names the paths that are actually copied. The
+        start event may run in a forked process or in a thread, so this can run more than
+        once per task instance, and a value it sets there may never reach ``execute``. Keep
+        it deterministic and free of side effects: read the rendered fields and set ``src``,
+        ``dst``, ``if_exists`` and the other parameters on ``self``, nothing else. Fields
+        read here are already rendered (an ``XComArg`` is resolved, ``"{{ ds }}"`` is a
+        date), unlike in ``__init__``, which runs at parse time. The copy then runs as for
+        this operator, unless :meth:`keep_previous_transfer` is called. Does nothing by
+        default.
         """
 
-    def _prepare_transfer_once(self) -> None:
-        # ``execute`` and ``get_openlineage_facets_on_start`` both need the mapped values,
-        # in either order, so the subclass mapping runs only for whichever comes first.
-        if not self._transfer_prepared:
-            self.prepare_transfer()
-            self._transfer_prepared = True
+    def keep_previous_transfer(
+        self, transfer: Callable[[Context], Any], *, reason: str, removal_release: str
+    ) -> None:
+        """
+        Run a deprecated wrapper's previous transfer instead of the copy, for one release.
+
+        Only for a deprecated wrapper whose argument, or missing optional dependency, has no
+        equivalent in this operator or in the common.io helpers (AIP-132). Call it from
+        :meth:`prepare_transfer`. ``execute`` then raises an
+        ``AirflowProviderDeprecationWarning`` built from ``reason``, which names the argument
+        or what to install, and ``removal_release``, logs it, and calls ``transfer(context)``
+        instead of copying. The OpenLineage start facets of such a run are empty. List every
+        use in the provider's migration guide.
+
+        :raises ValueError: if ``reason`` or ``removal_release`` is empty.
+        """
+        if not reason or not removal_release:
+            raise ValueError("keep_previous_transfer needs a reason and a removal release")
+        message = (
+            f"{reason}, so {type(self).__name__} runs its previous transfer. "
+            f"That code path is removed in {removal_release}."
+        )
+        self._previous_transfer = (transfer, message)
 
     @final
     def execute(self, context: Context) -> list[str] | None:
-        self._prepare_transfer_once()
+        self._previous_transfer = None
+        self.prepare_transfer()
+        if self._previous_transfer is not None:
+            transfer, message = self._previous_transfer
+            warnings.warn(message, AirflowProviderDeprecationWarning, stacklevel=2)
+            self.log.warning("%s", message)
+            transfer(context)
+            return None
         src: ObjectStoragePath = self._get_path(self.src, self.source_conn_id)
         dst: ObjectStoragePath = self._get_path(self.dst, self.dst_conn_id)
 
@@ -267,7 +298,9 @@ class FileTransferOperator(BaseOperator):
     def get_openlineage_facets_on_start(self) -> OperatorLineage:
         from airflow.providers.openlineage.extractors import OperatorLineage
 
-        self._prepare_transfer_once()
+        self.prepare_transfer()
+        if self._previous_transfer is not None:
+            return OperatorLineage()
         src: ObjectStoragePath = self._get_path(self.src, self.source_conn_id)
         dst: ObjectStoragePath = self._get_path(self.dst, self.dst_conn_id)
 

@@ -24,6 +24,7 @@ from unittest import mock
 import fsspec
 import pytest
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.openlineage.facet import Dataset
 from airflow.providers.common.io import path_copy
 from airflow.providers.common.io.operators.file_transfer import FileTransferOperator
@@ -635,10 +636,78 @@ class TestFileTransferOperatorPrepareTransfer:
         assert lineage.inputs == [Dataset(namespace="s3://bucket", name="in/a.csv")]
         assert lineage.outputs == [Dataset(namespace="s3://bucket", name="in/copy-a.csv")]
 
-    def test_mapping_runs_once_for_lineage_and_execute(self, memory_prefix):
-        _write(memory_prefix, {"a.csv": b"1"})
+    def test_execute_maps_again_after_the_start_facets(self, memory_prefix):
+        # The OpenLineage start event may run in a forked process, so execute cannot rely on its mapping.
+        _write(memory_prefix, {"a.csv": b"1", "b.csv": b"2"})
         op = _LegacyLocalCopy(task_id="t", folder=memory_prefix, filename="a.csv")
         op.get_openlineage_facets_on_start()
+        op.filename = "b.csv"
+
         op.execute(context={})
-        op.get_openlineage_facets_on_complete(task_instance=None)
-        assert op.mapped == 1
+
+        assert op.mapped == 2
+        assert ObjectStoragePath(f"{memory_prefix}/copy-b.csv").read_bytes() == b"2"
+        assert not ObjectStoragePath(f"{memory_prefix}/copy-a.csv").exists()
+
+
+class _WrapperWithPreviousTransfer(FileTransferOperator):
+    def __init__(self, *, legacy: bool, **kwargs):
+        super().__init__(**kwargs)
+        self.legacy = legacy
+        self.previous_runs: list = []
+
+    def prepare_transfer(self) -> None:
+        if self.legacy:
+            self.keep_previous_transfer(
+                self.previous_runs.append,
+                reason="Argument legacy has no FileTransferOperator equivalent",
+                removal_release="provider 99.0.0",
+            )
+
+
+class TestKeepPreviousTransfer:
+    def test_runs_the_previous_transfer_with_a_named_warning(self, memory_prefix):
+        _write(memory_prefix, {"a.txt": b"1"})
+        op = _WrapperWithPreviousTransfer(
+            task_id="t", src=f"{memory_prefix}/a.txt", dst=f"{memory_prefix}/b.txt", legacy=True
+        )
+
+        with pytest.warns(AirflowProviderDeprecationWarning) as records:
+            assert op.execute(context={"k": "v"}) is None
+
+        assert op.previous_runs == [{"k": "v"}]
+        assert not ObjectStoragePath(f"{memory_prefix}/b.txt").exists()
+        assert str(records[0].message) == (
+            "Argument legacy has no FileTransferOperator equivalent, so _WrapperWithPreviousTransfer "
+            "runs its previous transfer. That code path is removed in provider 99.0.0."
+        )
+
+    def test_choice_is_made_again_on_every_run(self, memory_prefix):
+        _write(memory_prefix, {"a.txt": b"1"})
+        op = _WrapperWithPreviousTransfer(
+            task_id="t", src=f"{memory_prefix}/a.txt", dst=f"{memory_prefix}/b.txt", legacy=True
+        )
+        with pytest.warns(AirflowProviderDeprecationWarning):
+            op.execute(context={})
+        op.legacy = False
+
+        op.execute(context={})
+
+        assert ObjectStoragePath(f"{memory_prefix}/b.txt").read_bytes() == b"1"
+        assert len(op.previous_runs) == 1
+
+    def test_openlineage_start_facets_are_empty(self):
+        op = _WrapperWithPreviousTransfer(task_id="t", src="s3://a/x", dst="gs://b/x", legacy=True)
+
+        lineage = op.get_openlineage_facets_on_start()
+
+        assert (lineage.inputs, lineage.outputs) == ([], [])
+
+    @pytest.mark.parametrize(
+        ("reason", "removal_release"), [("", "provider 99.0.0"), ("Argument legacy is gone", "")]
+    )
+    def test_reason_and_removal_release_are_required(self, reason, removal_release):
+        op = FileTransferOperator(task_id="t", src="s3://a/x", dst="gs://b/x")
+
+        with pytest.raises(ValueError, match="needs a reason and a removal release"):
+            op.keep_previous_transfer(print, reason=reason, removal_release=removal_release)
