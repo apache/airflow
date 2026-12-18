@@ -1090,6 +1090,20 @@ exclude_also = [
     "if (typing(_extensions)?\\.)?TYPE_CHECKING:"
 ]
 
+## TY settings ##
+[tool.ty]
+baseline = "ty-baseline.json"
+
+[tool.ty.environment]
+python = ".venv"
+[tool.ty.src]
+include = [
+    # This list should be in sync with .pre-commit-config.yaml for id: ty
+    "providers/edge3/src",
+]
+
+[tool.ty.project-manager]
+script = "uv"
 
 ## mypy settings ##
 [tool.mypy]
