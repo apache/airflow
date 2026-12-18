@@ -67,8 +67,8 @@ and a trigger body without `logical_date` is rejected with `422`.
 - Task log, one per try:
 
   ```bash
-  curl -s -H 'Accept: application/json' \
-    "http://localhost:<web>/api/v2/dags/<dag_id>/dagRuns/<dag_run_id>/taskInstances/check/logs/1" \
+  curl -q --noproxy '*' -s -H 'Accept: application/json' \
+    "http://127.0.0.1:<web>/api/v2/dags/<dag_id>/dagRuns/<dag_run_id>/taskInstances/check/logs/1" \
     | grep -o 'VERIFY received probe-ok'
   ```
 
@@ -76,7 +76,7 @@ and a trigger body without `logical_date` is rejected with `422`.
   [section](../airflow-core/src/airflow/cli/AGENTS.md#runtime-verification)):
 
   ```bash
-  breeze exec --project-name verify-<run> -- \
+  .agents/skills/airflow-runtime-verification/scripts/exec.sh <run> -- \
     -c "AIRFLOW__CORE__LOAD_EXAMPLES=False airflow dags list-runs <dag_id> -o plain"
   ```
 
@@ -85,9 +85,9 @@ and a trigger body without `logical_date` is rejected with `422`.
 Create a Variable and a Connection through the public API. Both calls return `201`:
 
 ```bash
-curl -s -X POST -H 'Content-Type: application/json' http://localhost:<web>/api/v2/variables \
+curl -q --noproxy '*' -s -X POST -H 'Content-Type: application/json' http://127.0.0.1:<web>/api/v2/variables \
   -d '{"key": "verify_key", "value": "from-the-api"}'
-curl -s -X POST -H 'Content-Type: application/json' http://localhost:<web>/api/v2/connections \
+curl -q --noproxy '*' -s -X POST -H 'Content-Type: application/json' http://127.0.0.1:<web>/api/v2/connections \
   -d '{"connection_id": "verify_conn", "conn_type": "http", "host": "example.invalid", "port": 8443}'
 ```
 
@@ -125,7 +125,7 @@ the next one. Without `retry_delay` the retry waits 5 minutes.
 ### `airflow dags test` and a triggered run
 
 ```bash
-breeze exec --project-name verify-<run> -- \
+.agents/skills/airflow-runtime-verification/scripts/exec.sh <run> -- \
   -c "AIRFLOW__CORE__LOAD_EXAMPLES=False airflow dags test <dag_id>"; echo "exit_code=$?"
 ```
 
