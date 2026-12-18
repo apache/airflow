@@ -31,7 +31,7 @@ defines setup and teardown for every SDK. This ADR records the TypeScript spelli
 
 ## Decision
 
-1. **`setup` and `teardown` take the same arguments as `task`** and return the same `TaskFactory`, on `Dag` and on
+1. **`setup` and `teardown` take the same arguments as `task`** and return the same `TaskRef`, on `Dag` and on
    `TaskGroupRef`. `teardown` takes `TeardownOptions` in place of `TaskOptions`.
 2. **`TeardownOptions` is `TaskOptions` without `triggerRule`, plus `onFailureFailDagrun`.** Either option in the
    wrong place is a type error. For untyped callers, `task` and `setup` throw on `onFailureFailDagrun`, and
@@ -44,17 +44,15 @@ defines setup and teardown for every SDK. This ADR records the TypeScript spelli
 ```ts
 const dag = new Dag("ts_cluster_job", { schedule: "@daily" });
 
-const createCluster = dag.setup("create_cluster", async (): Promise<string> => startCluster());
-const runQuery = dag.task("run_query", async ({ clusterId }: { clusterId: string }) => query(clusterId));
-const deleteCluster = dag.teardown(
-  "delete_cluster",
-  async ({ clusterId }: { clusterId: string }) => stopCluster(clusterId),
-  { onFailureFailDagrun: true },
-);
-
-const clusterId = createCluster();
-const queried = runQuery({ clusterId });
-deleteCluster({ clusterId }).after(queried);
+const clusterId = dag.setup("create_cluster", async (): Promise<string> => startCluster());
+const queried = dag.task("run_query", async ({ clusterId }: { clusterId: string }) => query(clusterId), {
+  clusterId,
+});
+dag
+  .teardown("delete_cluster", async ({ clusterId }: { clusterId: string }) => stopCluster(clusterId), { clusterId }, {
+    onFailureFailDagrun: true,
+  })
+  .after(queried);
 ```
 
 This is Python's `create_cluster >> run_query >> delete_cluster.as_teardown(setups=create_cluster)`.
@@ -63,19 +61,22 @@ In a task group, `job.before(...)` starts from `run_query`, so `delete_cluster` 
 
 ```ts
 const job = dag.taskGroup("job");
-const jobCluster = job.setup("create_cluster", async (): Promise<string> => startCluster())();
-const jobQuery = job.task("run_query", async ({ clusterId }: { clusterId: string }) => query(clusterId))({
+const jobCluster = job.setup("create_cluster", async (): Promise<string> => startCluster());
+const jobQuery = job.task("run_query", async ({ clusterId }: { clusterId: string }) => query(clusterId), {
   clusterId: jobCluster,
 });
 job
-  .teardown("delete_cluster", async ({ clusterId }: { clusterId: string }) => stopCluster(clusterId))({
+  .teardown("delete_cluster", async ({ clusterId }: { clusterId: string }) => stopCluster(clusterId), {
     clusterId: jobCluster,
   })
   .after(jobQuery);
-job.before(dag.task("report", async () => {})());
+job.before(dag.task("report", async () => {}));
 ```
 
 ## Signature
+
+`dag.task` places the task and returns its `TaskRef`, so `setup` and `teardown` do the same, and take what
+follows the handler as `task` does: its inputs, then its options.
 
 ```ts
 // Written by hand; TaskOptions does not gain onFailureFailDagrun.
@@ -83,26 +84,30 @@ type TeardownOptions = Omit<TaskOptions, "triggerRule"> & {
   /** Fail the Dag run when this teardown fails. */
   readonly onFailureFailDagrun?: boolean;
 };
+// TaskArgs with TeardownOptions in place of TaskOptions.
+type TeardownArgs<TArgs extends object | void> = [TArgs] extends [void]
+  ? [inputs?: undefined, options?: TeardownOptions]
+  : [inputs: TaskInputs<TArgs>, options?: TeardownOptions];
 
 // On Dag and TaskGroupRef, beside task():
 setup<TArgs extends object | void = void, TReturn = unknown>(
   taskId: string,
   handler: (args: TArgs) => TReturn | Promise<TReturn>,
-  options?: TaskOptions,
-): TaskFactory<TArgs, TReturn>;
+  ...args: TaskArgs<NoInfer<TArgs>>
+): TaskRef<TReturn>;
 setup<TArgs extends object | void = void, TReturn = unknown>(
   handler: (args: TArgs) => TReturn | Promise<TReturn>,
-  options?: TaskOptions,
-): TaskFactory<TArgs, TReturn>;
+  ...args: TaskArgs<NoInfer<TArgs>>
+): TaskRef<TReturn>;
 teardown<TArgs extends object | void = void, TReturn = unknown>(
   taskId: string,
   handler: (args: TArgs) => TReturn | Promise<TReturn>,
-  options?: TeardownOptions,
-): TaskFactory<TArgs, TReturn>;
+  ...args: TeardownArgs<NoInfer<TArgs>>
+): TaskRef<TReturn>;
 teardown<TArgs extends object | void = void, TReturn = unknown>(
   handler: (args: TArgs) => TReturn | Promise<TReturn>,
-  options?: TeardownOptions,
-): TaskFactory<TArgs, TReturn>;
+  ...args: TeardownArgs<NoInfer<TArgs>>
+): TaskRef<TReturn>;
 ```
 
 ## Consequences

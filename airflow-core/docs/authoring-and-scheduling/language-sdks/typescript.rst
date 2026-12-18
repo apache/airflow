@@ -438,6 +438,26 @@ the loop reads a body task's output through the loop's ``all()``, which gives ev
 `XComSequence <https://airflow.apache.org/docs/ts-sdk/stable/module/authoring/xcomsequence/>`__ lists the rules
 a loop follows.
 
+Setup and teardown tasks
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``setup`` and ``teardown`` sit beside ``task`` on a Dag and on a task group, and take the same arguments. A
+setup prepares what the tasks after it use. A teardown cleans up, and runs once the tasks between it and its
+setups are done, even when they fail, as long as its setup succeeded. A teardown is paired with the setups
+upstream of it, so draw the edge from the setup by passing its result or with ``after``.
+
+.. code-block:: typescript
+
+    const clusterId = dag.setup("create_cluster", async (): Promise<string> => startCluster());
+    const queried = dag.task("run_query", runQuery, { clusterId });
+    dag.teardown("delete_cluster", stopCluster, { clusterId }, { onFailureFailDagrun: true }).after(queried);
+
+A teardown takes the options of a task without ``triggerRule``, which is always ``all_done_setup_success``,
+and ``onFailureFailDagrun``, which fails the Dag run when the teardown fails. Both are rejected in the other
+places, as Python rejects them. In a task group, an edge out of the group leaves from its last tasks that are
+not teardowns, so a group's teardown runs beside what follows the group. Mapped setup and teardown tasks are
+not supported. ``ts-sdk/example/src/setup-teardown.ts`` has a Dag of each shape.
+
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
 

@@ -45,12 +45,15 @@ import {
   type TaskGroupRef,
   type TaskRef,
   type TaskSpec,
+  type TeardownOptions,
 } from "../../src/index.js";
 
 interface TaskCase {
   readonly task_id: string;
   readonly group?: string;
   readonly upstream?: readonly string[];
+  /** The role the task is declared with: `setup` or `teardown`. */
+  readonly role?: "setup" | "teardown";
   readonly spec?: Readonly<Record<string, unknown>>;
 }
 
@@ -161,14 +164,22 @@ function buildDag(dagCase: DagCase): Dag {
 
   const declare = (task: TaskCase, inputs: Record<string, TaskRef>): TaskRef => {
     const label = `${dagCase.dag_id}.${qualifiedTaskId(task)}`;
-    const spec = toAuthoringSpec(task.spec ?? {}, TASK_NAMES, label) as TaskSpec;
+    // on_failure_fail_dagrun is no task field of the schema table: a teardown takes it as its option.
+    const { on_failure_fail_dagrun: failDagrun, ...taskSpec } = task.spec ?? {};
+    const spec = toAuthoringSpec(taskSpec, TASK_NAMES, label) as TaskSpec;
     const scope = task.group === undefined ? dag : groups.get(task.group)!;
-    return scope.task(
-      task.task_id,
-      async (_inputs: Record<string, TaskRef>) => undefined,
-      inputs,
-      spec,
-    );
+    const handler = async (_inputs: Record<string, TaskRef>) => undefined;
+    if (task.role === "setup") return scope.setup(task.task_id, handler, inputs, spec);
+    if (task.role === "teardown") {
+      const options: TeardownOptions = {
+        ...(spec as Omit<TaskSpec, "triggerRule">),
+        ...(failDagrun !== undefined && { onFailureFailDagrun: failDagrun as boolean }),
+      };
+      return scope.teardown(task.task_id, handler, inputs, options);
+    }
+    if (failDagrun !== undefined)
+      throw new Error(`${label}: only a teardown sets on_failure_fail_dagrun`);
+    return scope.task(task.task_id, handler, inputs, spec);
   };
   const refs = new Map<string, TaskRef>();
   const loopRefs = new Map<string, LoopRef>();

@@ -46,6 +46,8 @@ export type {
   TaskOptions,
   TaskRef,
   TaskSpec,
+  TeardownArgs,
+  TeardownOptions,
   TriggerRule,
   WeightRule,
 } from "./sdk/dag.js";

@@ -276,6 +276,12 @@ function serializeTask(
   }
   const bindings = serializeArgBindings(inputs, label);
   if (bindings) data["_arg_bindings"] = bindings;
+  // The role is declared with the task, so these are written from it and are no task option.
+  if (record.role === "setup") data["is_setup"] = true;
+  if (record.role === "teardown") {
+    data["is_teardown"] = true;
+    if (record.onFailureFailDagrun) data["on_failure_fail_dagrun"] = true;
+  }
   // Lets `NotPreviouslySkippedDep` re-skip a cleared downstream, as Python's SkipMixin does.
   if (record.canSkipDownstream) data["_can_skip_downstream"] = true;
   applySchemaFields(data, withDagQueue(record.spec, dagQueue), TASK_FIELD_RULES, label);

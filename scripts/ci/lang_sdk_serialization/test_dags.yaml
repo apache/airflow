@@ -48,6 +48,9 @@
 #   get_unique_task_id numbers it. A loop is made after the `upstream` edges are drawn and before
 #   the `order_edges`, as an author draws edges from a loop once it exists. A task outside a loop may
 #   list a task of the loop in its `upstream`; it then runs after the loop's gate.
+# - setup_teardown: a task's `role` is `setup` or `teardown`, which an SDK spells with its `setup` and
+#   `teardown` beside `task` (ADR-0023). A teardown's `spec` may set `on_failure_fail_dagrun`. The
+#   teardown's setups are the setups in its `upstream`, which draw the edge that pairs them.
 dags:
   # No schedule and no options: NullTimetable plus the fields Python always emits.
   - dag_id: conformance_minimal
@@ -429,3 +432,37 @@ dags:
       - task_id: finished
     order_edges:
       - [outer, finished]
+
+  # create >> run_query >> delete_cluster.as_teardown(setups=create), where the teardown fails the Dag run.
+  - dag_id: conformance_setup_teardown
+    requires: [setup_teardown]
+    tasks:
+      - task_id: create_cluster
+        role: setup
+      - task_id: run_query
+        upstream: [create_cluster]
+      - task_id: delete_cluster
+        role: teardown
+        upstream: [create_cluster, run_query]
+        spec:
+          on_failure_fail_dagrun: true
+
+  # A group that holds a setup and a teardown. An edge out of the group leaves from run_query, the
+  # last task that is not a teardown, so delete_cluster runs beside report.
+  - dag_id: conformance_setup_teardown_group
+    requires: [setup_teardown]
+    groups: [job]
+    tasks:
+      - task_id: create_cluster
+        group: job
+        role: setup
+      - task_id: run_query
+        group: job
+        upstream: [job.create_cluster]
+      - task_id: delete_cluster
+        group: job
+        role: teardown
+        upstream: [job.create_cluster, job.run_query]
+      - task_id: report
+    order_edges:
+      - [job, report]
