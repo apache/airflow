@@ -2906,7 +2906,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                         reasons.append(
                             f'URI is used by active asset "Asset(name={uri_holder_name}, uri={asset_key.uri})"'
                         )
-                    ti.log.warning(
+                    ti.log.error(
                         'Skipping event for asset "Asset(name=%s, uri=%s)" from asset aliases %s: %s',
                         asset_key.name,
                         asset_key.uri,

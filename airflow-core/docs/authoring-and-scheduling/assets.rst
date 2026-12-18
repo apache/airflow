@@ -462,7 +462,7 @@ Only one asset event is emitted for an added asset, even if it is added to the a
         # This line will emit an additional asset event as the extra is different.
         outlet_events[AssetAlias("my-task-outputs-3")].add(Asset("s3://bucket/my-task"), extra={"k2": "v2"})
 
-Active assets must have a unique name and a unique URI. If an asset added through an alias has the same name as an active asset with a different URI, or the same URI as an active asset with a different name, Airflow does not create the asset or record an event for it, and logs a warning instead.
+Active assets must have a unique name and a unique URI. If an asset added through an alias has the same name as an active asset with a different URI, or the same URI as an active asset with a different name, Airflow does not create the asset or record an event for it, and logs an error in the task log instead.
 
 Fetching information from previously emitted asset events through resolved asset aliases
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
