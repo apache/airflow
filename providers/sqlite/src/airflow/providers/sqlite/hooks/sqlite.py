@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import sqlite3
-import sys
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -27,16 +26,27 @@ from urllib.parse import unquote
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 
 
-def _run_signal_handlers() -> int:
+def _run_signal_handlers(interruptions: list[BaseException]) -> Generator[int, None, None]:
     """
-    SQLite progress handler that lets Python run pending signal handlers while a statement runs.
+    Progress handler, as a generator, that lets Python run pending signal handlers while a statement runs.
 
     ``sqlite3`` does not return to Python until a statement completes, so neither the ``SIGTERM`` handler
-    (``on_kill``) nor the ``SIGALRM`` handler of ``execution_timeout`` can run before that. Python runs
-    pending signal handlers when it calls this function. Returning 0 lets the statement continue; an
-    exception raised by a signal handler aborts it.
+    (``on_kill``) nor the ``SIGALRM`` handler of ``execution_timeout`` can run before that. The connection
+    calls the ``__next__`` method of this generator every ``SqliteHook.progress_handler_interval`` SQLite
+    instructions, and Python runs pending signal handlers when the generator resumes, inside its ``try``.
+    Yielding 0 lets the statement continue. An exception raised by a signal handler (``AirflowTaskTimeout``)
+    is kept in ``interruptions`` and the generator yields 1, which aborts the statement with
+    ``OperationalError("interrupted")``. Catching it here keeps it from reaching ``sqlite3``, which would
+    only report it through ``sys.unraisablehook``, or drop it, depending on a module wide setting.
     """
-    return 0
+    while True:
+        try:
+            yield 0
+        except GeneratorExit:
+            raise
+        except BaseException as interruption:
+            interruptions.append(interruption)
+            yield 1
 
 
 class SqliteHook(DbApiHook):
@@ -61,10 +71,9 @@ class SqliteHook(DbApiHook):
         Make ``cur`` the cursor that ``cancel_query`` cancels, and keep its statement interruptible.
 
         While the statement runs in the main thread, where Python runs signal handlers, the connection calls
-        :func:`_run_signal_handlers` every ``progress_handler_interval`` SQLite instructions. An exception
-        raised there by a signal handler (``AirflowTaskTimeout``) aborts the statement, but ``sqlite3``
-        reports it through ``sys.unraisablehook`` and raises ``OperationalError("interrupted")`` instead, so
-        the original exception is caught there and raised in its place.
+        the :func:`_run_signal_handlers` progress handler every ``progress_handler_interval`` SQLite
+        instructions. An exception raised there by a signal handler aborts the statement, and is raised in
+        place of the ``OperationalError("interrupted")`` that ``sqlite3`` raises for it.
         """
         conn = getattr(cur, "connection", None)
         if (
@@ -77,20 +86,10 @@ class SqliteHook(DbApiHook):
                 yield
             return
         interruptions: list[BaseException] = []
-        previous_unraisablehook = sys.unraisablehook
-
-        def unraisablehook(unraisable) -> None:
-            tb = unraisable.exc_traceback
-            if tb is not None and tb.tb_frame.f_code is _run_signal_handlers.__code__:
-                interruptions.append(unraisable.exc_value)
-            else:
-                previous_unraisablehook(unraisable)
-
-        conn.set_progress_handler(_run_signal_handlers, self.progress_handler_interval)
-        # Without callback tracebacks, sqlite3 discards the exception instead of reporting it. sqlite3 has no
-        # getter for this module wide flag, so it is switched off again (its default) after the statement.
-        sqlite3.enable_callback_tracebacks(True)
-        sys.unraisablehook = unraisablehook
+        progress_handler = _run_signal_handlers(interruptions)
+        # Runs the generator up to its first ``yield``, so that the connection can resume it from there
+        next(progress_handler)
+        conn.set_progress_handler(progress_handler.__next__, self.progress_handler_interval)
         try:
             with super()._track_running_cursor(cur):
                 try:
@@ -100,17 +99,16 @@ class SqliteHook(DbApiHook):
                         raise interruptions[0] from None
                     raise
         finally:
-            sys.unraisablehook = previous_unraisablehook
-            sqlite3.enable_callback_tracebacks(False)
             conn.set_progress_handler(None, 0)
+            progress_handler.close()
 
     def cancel_query(self) -> bool:
         """Cancel the running statement through ``sqlite3.Connection.interrupt()``."""
-        cur = self._running_cursor
-        if cur is None:
-            return super().cancel_query()
-        self.log.info("Cancelling the running SQL statement through connection.interrupt()")
-        cur.connection.interrupt()
+        # Records the request, so that ``run`` starts no further statement
+        super().cancel_query()
+        if self._running_cursor is None:
+            return False
+        self._running_cursor.connection.interrupt()
         return True
 
     def get_conn(self) -> sqlite3.dbapi2.Connection:

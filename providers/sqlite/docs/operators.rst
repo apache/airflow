@@ -65,8 +65,7 @@ When the task instance is killed while a statement is still running, because it 
 ``sqlite3.Connection.interrupt()``, unless ``cancel_on_kill`` is ``False``. ``sqlite3`` does not return to Python
 while a statement runs, so SqliteHook registers a progress handler (``SqliteHook.progress_handler_interval``,
 100,000 SQLite instructions by default) that lets the signal handlers of the task run during statements executed
-in the main thread of the task. While such a statement runs, errors raised in other callbacks registered on the
-connection, such as user-defined functions, are reported through ``sys.unraisablehook``.
+in the main thread of the task.
 
 Reference
 ^^^^^^^^^

@@ -17,12 +17,14 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import os
 import signal
 import sqlite3
 import sys
 import threading
 import time
+from contextlib import closing
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -269,7 +271,9 @@ class TestSqliteHookInterruptRunningStatement:
                 conn.create_function("boom", 0, boom)
                 return conn
 
-        return InMemorySqliteHook()
+        hook = InMemorySqliteHook()
+        hook.cancel_on_interrupt = True
+        return hook
 
     @pytest.fixture
     def signal_after(self):
@@ -316,17 +320,47 @@ class TestSqliteHookInterruptRunningStatement:
 
         assert time.monotonic() - start < 5
 
-    def test_other_callback_errors_are_passed_to_the_previous_unraisablehook(self, hook, mocker):
-        # Only the progress handler's own interruptions are taken over, and they raise in place of the
-        # OperationalError; an error raised by a user-defined function still fails the statement as usual
-        previous = mocker.patch.object(sys, "unraisablehook")
+    def test_user_defined_function_errors_fail_the_statement_as_usual(self, hook):
+        # Only interruptions caught by the progress handler raise in place of the OperationalError
+        unraisablehook = sys.unraisablehook
 
         with pytest.raises(sqlite3.OperationalError, match="user-defined function raised exception"):
             hook.run("SELECT boom()")
 
-        assert sys.unraisablehook is previous
-        (unraisable,) = previous.call_args.args
-        assert isinstance(unraisable.exc_value, ValueError)
+        assert sys.unraisablehook is unraisablehook
+
+    def test_cancel_query_while_the_statement_is_logged_runs_no_statement(self, tmp_path):
+        # A kill that arrives while ``_run_command`` logs "Running statement", before ``cursor.execute``
+        database = tmp_path / "cancel.db"
+        with closing(sqlite3.connect(database)) as conn:
+            conn.execute("CREATE TABLE t (x INTEGER)")
+            conn.commit()
+        log = mock.create_autospec(logging.Logger, instance=True)
+
+        class FileSqliteHook(SqliteHook):
+            conn_name_attr = "test_conn_id"
+
+            @property
+            def log(self):
+                return log
+
+            def get_conn(self):
+                return sqlite3.connect(database)
+
+        hook = FileSqliteHook()
+        hook.cancel_on_interrupt = True
+
+        def info(msg, *args):
+            if msg.startswith("Running statement"):
+                assert hook.cancel_query() is True
+
+        log.info.side_effect = info
+
+        with pytest.raises(RuntimeError, match="before the SQL statement started"):
+            hook.run(["INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (2)"])
+
+        with closing(sqlite3.connect(database)) as conn:
+            assert conn.execute("SELECT count(*) FROM t").fetchone() == (0,)
 
     def test_result_is_returned_when_not_interrupted(self, hook):
         assert hook.run("SELECT 1 + 1", handler=fetch_all_handler) == [(2,)]
@@ -337,7 +371,7 @@ class TestSqliteHookInterruptRunningStatement:
             spec=["execute", "fetchall", "close", "description", "rowcount", "connection"]
         )
         cursor.connection = mock.MagicMock(spec=sqlite3.Connection)
-        conn = mock.MagicMock()
+        conn = mock.MagicMock(spec=sqlite3.Connection)
         conn.cursor.return_value = cursor
 
         class UnitTestSqliteHook(SqliteHook):
@@ -346,21 +380,23 @@ class TestSqliteHookInterruptRunningStatement:
             def get_conn(self):
                 return conn
 
-        return UnitTestSqliteHook(), cursor.connection
+        hook = UnitTestSqliteHook()
+        hook.cancel_on_interrupt = True
+        return hook, cursor.connection
 
     def test_progress_handler_is_installed_only_while_the_statement_runs(self):
         hook, sqlite_conn = self.mocked_hook()
 
         hook.run(["select 1", "select 2"])
 
-        assert (
-            sqlite_conn.set_progress_handler.call_args_list
-            == [
-                mock.call(sqlite_hook_module._run_signal_handlers, SqliteHook.progress_handler_interval),
-                mock.call(None, 0),
-            ]
-            * 2
-        )
+        calls = sqlite_conn.set_progress_handler.call_args_list
+        assert [call.args[1] for call in calls] == [SqliteHook.progress_handler_interval, 0] * 2
+        for install, uninstall in (calls[0:2], calls[2:4]):
+            progress_handler = install.args[0].__self__
+            assert progress_handler.gi_code is sqlite_hook_module._run_signal_handlers.__code__
+            # Closed once the statement has run
+            assert progress_handler.gi_frame is None
+            assert uninstall.args[0] is None
 
     def test_progress_handler_is_not_installed_when_cancel_on_interrupt_is_disabled(self):
         hook, sqlite_conn = self.mocked_hook()

@@ -42,10 +42,11 @@ failed or its ``execution_timeout`` elapsed), the hook cancels that statement th
 :meth:`~airflow.providers.common.sql.hooks.sql.DbApiHook.cancel_query`, unless ``cancel_on_kill`` is ``False``.
 The default implementation uses the ``cancel()`` extension of the DB-API cursor or connection when the database
 driver provides one, and only takes effect with drivers that handle signals while a statement is running (for
-example ``psycopg``, ``trino`` or ``oracledb`` in its default thin mode). Drivers that block in C until the statement completes, such as ``psycopg2``, ``sqlite3``,
+example ``psycopg``, ``trino`` or ``oracledb`` in its default thin mode). Drivers that block in C until the statement completes, such as ``psycopg2``,
 ``mysqlclient`` or ``mysql-connector-python``, do not run the cancellation while the statement is running, so the
 statement keeps running on the database until it completes. The same applies when the driver has no ``cancel()``
-extension, or when the hook runs statements without going through ``DbApiHook.run``. The task log says whether a
+extension, or when the hook runs statements without going through ``DbApiHook.run``. ``SqliteHook`` lets the
+signal handlers run during ``sqlite3`` statements and interrupts them with ``sqlite3.Connection.interrupt()``. The task log says whether a
 cancellation was sent, once ``run`` has returned: ``on_kill`` and ``cancel_query`` do not log, because they run in
 the ``SIGTERM`` handler, where a log call can wait forever for the log output's lock held by the call it
 interrupted. Hooks can override ``cancel_query`` to cancel the statement in a database specific way, and should not

@@ -1040,11 +1040,13 @@ class DbApiHook(BaseHook):
         connection and the connection provides it (e.g. ``psycopg`` or ``oracledb`` in its default thin
         mode). This only helps with drivers that return to Python to handle signals while a statement is
         running. Drivers that block in C until the statement completes (e.g.
-        ``psycopg2``, ``sqlite3``, ``mysqlclient`` or ``mysql-connector-python``) never let the signal
-        handlers run during the statement: ``on_kill`` is not called before the task process is killed,
-        and the ``execution_timeout`` is only raised once the statement has returned. Hooks for such
-        databases can override this method and cancel the statement in a database specific way, for
-        example by issuing a ``KILL QUERY`` command on a separate connection.
+        ``psycopg2``, ``mysqlclient`` or ``mysql-connector-python``) never let the signal handlers run
+        during the statement: ``on_kill`` is not called before the task process is killed, and the
+        ``execution_timeout`` is only raised once the statement has returned. Hooks for such databases can
+        override this method and cancel the statement in a database specific way, for example by issuing a
+        ``KILL QUERY`` command on a separate connection. ``SqliteHook`` registers a progress handler so that
+        the signal handlers run during ``sqlite3`` statements, and overrides this method to interrupt the
+        statement with ``sqlite3.Connection.interrupt()``.
 
         This method does not log, and overrides should not either: ``on_kill`` calls it from the ``SIGTERM``
         handler, which can interrupt the main thread while it is writing a log line, and a log call in the
