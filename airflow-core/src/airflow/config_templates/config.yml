@@ -154,6 +154,14 @@ core:
       type: integer
       example: ~
       default: "32"
+    team_parallelism:
+      description: |
+        The maximum number of task instances that can run concurrently per team in the scheduler.
+        When set to 0 (default), no per-team parallelism limit is enforced beyond ``parallelism``.
+      version_added: 3.5.0
+      type: integer
+      example: "16"
+      default: "0"
     max_active_tasks_per_dag:
       description: |
         The maximum number of task instances allowed to run concurrently in each dag run.
