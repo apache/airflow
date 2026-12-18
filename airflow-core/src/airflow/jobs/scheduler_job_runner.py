@@ -1411,15 +1411,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             if self._multi_team
             else {}
         )
-        # As in _schedule_all_dag_runs, only for the runs that DBDagBag._version_from_dag_run resolves to the
-        # latest version.
-        latest_versions = self._get_latest_dag_versions(
-            {
-                ti.dag_id
-                for ti in task_instances
-                if not ti.dag_run.bundle_version or not ti.dag_run.created_dag_version_id
-            },
-            session=session,
+        latest_versions = self._get_latest_dag_versions_for_runs(
+            (ti.dag_run for ti in task_instances), session=session
         )
         for task_instance in task_instances:
             dag_run_key = (task_instance.dag_id, task_instance.run_id)
@@ -1491,8 +1484,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         starved_dag_runs: set[tuple[str, str]],
         starved_tasks: set[tuple[str, str]],
         starved_tasks_task_dagrun_concurrency: set[tuple[str, str, str]],
+        latest_version_id: UUID | None,
     ) -> bool:
-        """Evaluate task-level concurrency constraints for a task instance."""
+        """
+        Evaluate task-level concurrency constraints for a task instance.
+
+        :param latest_version_id: The id of the latest version of the Dag, passed to ``get_dag_for_run``.
+        """
         dag_id = task_instance.dag_id
         task_id = task_instance.task_id
         run_id = task_instance.run_id
@@ -1504,6 +1502,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             serialized_dag = self.scheduler_dag_bag.get_dag_for_run(
                 dag_run=task_instance.dag_run,
                 session=session,
+                latest_version_id=latest_version_id,
             )
         except DBAPIError:
             raise
@@ -1669,6 +1668,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         starved_dag_runs: set[tuple[str, str]] = set()
         starved_tasks: set[tuple[str, str]] = set()
         starved_tasks_task_dagrun_concurrency: set[tuple[str, str, str]] = set()
+        # Kept apart from starved_tasks because the TIs that start from the triggerer need no executor.
+        starved_executor_tasks: set[tuple[str, str]] = set()
 
         pool_num_starving_tasks: dict[str, int] = Counter()
         num_refill_queries = 0
@@ -1685,11 +1686,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             num_starved_dag_runs = len(starved_dag_runs)
             num_starved_tasks = len(starved_tasks)
             num_starved_tasks_task_dagrun_concurrency = len(starved_tasks_task_dagrun_concurrency)
+            num_starved_executor_tasks = len(starved_executor_tasks)
 
             query = self._build_schedulable_tis_query(
                 starved_pools,
                 starved_dag_runs,
-                starved_tasks,
+                starved_tasks if only_start_from_trigger else starved_tasks | starved_executor_tasks,
                 starved_tasks_task_dagrun_concurrency,
                 phase_max_tis,
                 excluded_ti_ids=[ti.id for ti in itertools.chain(executable_tis, start_from_trigger_tis)],
@@ -1760,10 +1762,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     if team := dag_id_to_team_name.get(ti.dag_id):
                         ti.dag_run._team_name = team
 
-            # One query for the Dags of this batch instead of one per Dag from ``get_task_counts``.
-            concurrency_map.load_task_counts(
-                {ti.dag_id for ti in task_instances_to_examine if ti.dag_model.has_task_concurrency_limits},
-                session=session,
+            # One query each for the task counts and the latest Dag versions of this batch, instead of one per
+            # Dag from ``get_task_counts`` and one per TI from ``get_dag_for_run``.
+            concurrency_limited_tis = [
+                ti for ti in task_instances_to_examine if ti.dag_model.has_task_concurrency_limits
+            ]
+            concurrency_map.load_task_counts({ti.dag_id for ti in concurrency_limited_tis}, session=session)
+            latest_versions = self._get_latest_dag_versions_for_runs(
+                (ti.dag_run for ti in concurrency_limited_tis), session=session
             )
 
             for task_instance in task_instances_to_examine:
@@ -1868,6 +1874,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         starved_dag_runs=starved_dag_runs,
                         starved_tasks=starved_tasks,
                         starved_tasks_task_dagrun_concurrency=(starved_tasks_task_dagrun_concurrency),
+                        latest_version_id=latest_versions.get(task_instance.dag_id),
                     )
                 ):
                     continue
@@ -1892,7 +1899,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                                 task_instance.task_id,
                                 executor_obj.name,
                             )
-                            starved_tasks.add((task_instance.dag_id, task_instance.task_id))
+                            starved_executor_tasks.add((task_instance.dag_id, task_instance.task_id))
                             continue
                         executor_slots_available[executor_obj.name] -= 1
                     else:
@@ -1901,7 +1908,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         # the loader can fail if some direct DB modification has happened or another as yet
                         # unknown edge case. _try_to_load_executor will log an error message explaining the
                         # executor cannot be found.
-                        starved_tasks.add((task_instance.dag_id, task_instance.task_id))
+                        starved_executor_tasks.add((task_instance.dag_id, task_instance.task_id))
                         continue
 
                     executable_tis.append(task_instance)
@@ -1922,6 +1929,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 or len(starved_dag_runs) > num_starved_dag_runs
                 or len(starved_tasks) > num_starved_tasks
                 or len(starved_tasks_task_dagrun_concurrency) > num_starved_tasks_task_dagrun_concurrency
+                or len(starved_executor_tasks) > num_starved_executor_tasks
             )
 
             num_selected_in_phase = (
@@ -4901,6 +4909,21 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 run.scheduled_by_job_id = None
         guard.commit()
         return callback_tuples
+
+    @classmethod
+    def _get_latest_dag_versions_for_runs(
+        cls, dag_runs: Iterable[DagRun], *, session: Session
+    ) -> dict[str, UUID]:
+        """
+        Return the latest version id of each Dag of ``dag_runs``, for ``get_dag_for_run``.
+
+        As in ``_schedule_all_dag_runs``, only for the runs that ``DBDagBag._version_from_dag_run`` resolves
+        to the latest version.
+        """
+        return cls._get_latest_dag_versions(
+            {run.dag_id for run in dag_runs if not run.bundle_version or not run.created_dag_version_id},
+            session=session,
+        )
 
     @staticmethod
     def _get_latest_dag_versions(dag_ids: Collection[str], *, session: Session) -> dict[str, UUID]:
