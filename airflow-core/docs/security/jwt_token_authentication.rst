@@ -72,7 +72,7 @@ Signing and Cryptography
 Airflow supports two mutually exclusive signing modes:
 
 **Symmetric (shared secret)**
-   Uses a pre-shared secret key (``[api_auth] jwt_secret``) with the **HS512** algorithm.
+   Uses a pre-shared secret key (:config:`[api_auth] jwt_secret`) with the **HS512** algorithm.
    All components that generate or validate tokens must share the same secret. If no secret
    is configured, Airflow auto-generates a random 64-character key (48 random bytes,
    base64-encoded) at startup — but this key is
@@ -80,14 +80,14 @@ Airflow supports two mutually exclusive signing modes:
    multi-component deployments. Deployment Managers must explicitly configure this value.
 
 **Asymmetric (public/private key pair)**
-   Uses a PEM-encoded private key (``[api_auth] jwt_private_key_path``) for signing and
+   Uses a PEM-encoded private key (:config:`[api_auth] jwt_private_key_path`) for signing and
    the corresponding public key for validation. Supported algorithms: **RS256** (``RSA``) and
    **EdDSA** (``Ed25519``). The algorithm is auto-detected from the key type when
-   ``[api_auth] jwt_algorithm`` is set to ``GUESS`` (the default).
+   :config:`[api_auth] jwt_algorithm` is set to ``GUESS`` (the default).
 
    Validation can use either:
 
-   - A JWKS (JSON Web Key Set) endpoint configured via ``[api_auth] trusted_jwks_url``
+   - A JWKS (JSON Web Key Set) endpoint configured via :config:`[api_auth] trusted_jwks_url`
      (local file or remote HTTP/HTTPS URL, polled periodically for updates).
    - The public key derived from the configured private key (automatic fallback when
      ``trusted_jwks_url`` is not set).

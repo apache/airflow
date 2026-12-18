@@ -105,7 +105,7 @@ A link that matches an Airflow UI route navigates inside the app, with no page r
 A path is resolved against the deployment's base path, so the same plugin works whether
 Airflow is served from the root or from under a prefix like ``http://host/airflow`` -- both
 ``/dags/{DAG_ID}/runs`` and ``dags/{DAG_ID}/runs`` reach the Dag's runs. You do not need to
-read ``[api] base_url`` to build an internal link.
+read :config:`[api] base_url` to build an internal link.
 
 Anything else is external: it opens in a new tab, and a small arrow is badged onto the corner
 of its button so people can tell before they click.
