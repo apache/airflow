@@ -370,14 +370,9 @@ Other MCP-compatible agentic clients should work as long as the GitHub MCP serve
 the framework loads `SKILL.md` files from the `.claude/skills/` discovery path.
 
 The skill source of truth lives in [`.agents/skills/prepare-providers-documentation/SKILL.md`](../.agents/skills/prepare-providers-documentation/SKILL.md).
-Both Claude Code and OpenAI Codex CLI discover project-local skills via a symlink at
-`.claude/skills/prepare-providers-documentation`. If your local checkout doesn't have that symlink
-(the `.claude/` directory is gitignored), set it up once:
-
-```shell script
-mkdir -p .claude/skills
-ln -s ../../.agents/skills/prepare-providers-documentation .claude/skills/prepare-providers-documentation
-```
+Agents that look in `.claude/skills/` find it through the symlink
+`.claude/skills/prepare-providers-documentation`, which is part of the repository, so a fresh clone
+needs no setup.
 
 Before invoking the skill, set the environment variable ``RELEASE_DATE`` to the date of the release,
 usually current or next day - depending on when you plan to start the release. This can be updated
