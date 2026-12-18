@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from unittest import mock
 
+import pytest
+
 from airflow.providers.common.compat.openlineage.facet import Dataset
 from airflow.providers.common.io.operators.file_transfer import FileTransferOperator
 
@@ -93,4 +95,38 @@ def test_get_openlineage_facets_on_start_without_namespace():
     assert len(lineage.inputs) == 1
     assert len(lineage.outputs) == 1
     assert lineage.inputs[0] == Dataset(namespace="s3://src_bucket", name="src_key")
-    assert lineage.outputs[0] == Dataset(namespace="gcs", name="dst_key")
+    assert lineage.outputs[0] == Dataset(namespace="gs", name="dst_key")
+
+
+@pytest.mark.parametrize(
+    ("path", "namespace", "name"),
+    [
+        ("gs://bucket/dir/file.csv", "gs://bucket", "dir/file.csv"),
+        ("gcs://bucket/dir/file.csv", "gs://bucket", "dir/file.csv"),
+        ("gs://bucket/dir/", "gs://bucket", "dir"),
+        ("gcs://bucket/dir/", "gs://bucket", "dir"),
+        ("gs://bucket/", "gs://bucket", "/"),
+        ("s3://bucket/dir/file.csv", "s3://bucket", "dir/file.csv"),
+        ("s3://bucket/dir/", "s3://bucket", "dir"),
+        ("s3://bucket", "s3://bucket", "/"),
+        ("s3a://bucket/dir/file.csv", "s3://bucket", "dir/file.csv"),
+        ("abfs://container/dir/file.csv", "abfs://container", "dir/file.csv"),
+        ("file:///tmp/dir/file.csv", "file", "/tmp/dir/file.csv"),
+        ("file:///tmp/dir/", "file", "/tmp/dir"),
+        ("/tmp/dir/file.csv", "file", "/tmp/dir/file.csv"),
+    ],
+)
+def test_openlineage_datasets_follow_the_naming_spec(path, namespace, name):
+    op = FileTransferOperator(task_id="t", src=path, dst=path)
+    lineage = op.get_openlineage_facets_on_start()
+    assert lineage.inputs == [Dataset(namespace=namespace, name=name)]
+    assert lineage.outputs == [Dataset(namespace=namespace, name=name)]
+
+
+def test_openlineage_local_file_matches_the_file_asset_converter():
+    from airflow.providers.common.io.assets.file import convert_asset_to_openlineage, create_asset
+
+    op = FileTransferOperator(task_id="t", src="/tmp/dir/a.csv", dst="file:///tmp/out/a.csv")
+    lineage = op.get_openlineage_facets_on_start()
+    assert lineage.inputs[0] == convert_asset_to_openlineage(create_asset(path="/tmp/dir/a.csv"), None)
+    assert lineage.outputs[0] == convert_asset_to_openlineage(create_asset(path="/tmp/out/a.csv"), None)
