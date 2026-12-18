@@ -49,7 +49,6 @@ const DagRunGroup = ({
       </RouterLink>
     </Flex>
   ) : (
-    // eslint-disable-next-line jsx-a11y/no-autofocus
     <Popover.Root autoFocus={false} lazyMount unmountOnExit>
       <Popover.Trigger asChild>
         <Button variant="outline">

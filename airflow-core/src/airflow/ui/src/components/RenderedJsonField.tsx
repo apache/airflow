@@ -170,7 +170,12 @@ const RenderedJsonField = ({
             overviewRulerLanes: 0,
             readOnly: true,
             renderLineHighlight: "none",
-            scrollbar: { vertical: "hidden", verticalScrollbarSize: 0 },
+            // Content past MAX_HEIGHT is only reachable by scrolling, so the scrollbar must show then.
+            scrollbar: {
+              alwaysConsumeMouseWheel: false,
+              vertical: lines.length * 19 + 10 > MAX_HEIGHT ? "visible" : "hidden",
+              verticalScrollbarSize: 10,
+            },
             scrollBeyondLastLine: false,
             wordWrap: "on",
           }}

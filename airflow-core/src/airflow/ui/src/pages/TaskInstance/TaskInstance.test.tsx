@@ -95,7 +95,6 @@ vi.mock("./Header", () => ({
       {error === null || error === undefined ? undefined : <div data-testid="header-error" />}
     </>
   ),
-  TASK_INSTANCE_STAT_SKELETON: [],
 }));
 
 const DAG_ID = "test_dag";
@@ -215,7 +214,9 @@ describe("TaskInstance", () => {
 
     vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockImplementation(({ taskId }) =>
       taskId === TASK_A
-        ? (Promise.reject({ status: 500 }) as ReturnType<typeof TaskInstanceService.getMappedTaskInstance>)
+        ? (Promise.reject(Object.assign(new Error("Server error"), { status: 500 })) as ReturnType<
+            typeof TaskInstanceService.getMappedTaskInstance
+          >)
         : (new Promise(() => undefined) as ReturnType<typeof TaskInstanceService.getMappedTaskInstance>),
     );
 

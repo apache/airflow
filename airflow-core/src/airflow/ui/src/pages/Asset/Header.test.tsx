@@ -23,7 +23,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import { assetWithDependencies } from "src/mocks/handlers/assets";
 import { server } from "src/mocks/server";
-import { AppWrapper, preloadAppRoutes } from "src/utils/AppWrapper";
+import { AppWrapper } from "src/utils/AppWrapper";
+import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
 beforeAll(() => preloadAppRoutes(["/assets/1"]));
 
@@ -66,6 +67,27 @@ describe("Asset header", () => {
     fireEvent.click(await screen.findByRole("button", { name: button }));
 
     expect(await screen.findAllByTestId("trigger-status-badge")).toHaveLength(statuses.length);
+  });
+
+  it("opens the description of an asset that has one from the header button", async () => {
+    server.use(
+      http.get("/api/v2/assets/:assetId", () =>
+        HttpResponse.json({ ...assetWithDependencies, description: "One row per order" }),
+      ),
+    );
+    render(<AppWrapper initialEntries={["/assets/1"]} />);
+
+    fireEvent.click(await screen.findByTestId("markdown-button"));
+
+    expect(await screen.findByText("One row per order")).toBeInTheDocument();
+  });
+
+  it("shows no description button for an asset that has none", async () => {
+    render(<AppWrapper initialEntries={["/assets/2"]} />);
+
+    await waitFor(() => expect(screen.getAllByText("plain_asset").length).toBeGreaterThan(0));
+
+    expect(screen.queryByTestId("markdown-button")).not.toBeInTheDocument();
   });
 
   it("omits the aliases and watchers stats for an asset that has none", async () => {

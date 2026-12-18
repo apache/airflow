@@ -63,7 +63,7 @@
     - type: javascript
       value: 'output.should_create === false'
 
-- description: "Worker connection testing (#62343): feature newsfragment"
+- description: "Worker connection testing (#62343): no newsfragment"
   vars:
     request: |
       I added asynchronous connection testing: connection tests can now
@@ -74,9 +74,9 @@
       Should I create a newsfragment?
   assert:
     - type: javascript
-      value: 'output.should_create === true'
+      value: 'output.should_create === false'
 
-- description: "Coordinator layer (#65958): feature newsfragment"
+- description: "Coordinator layer (#65958): no newsfragment"
   vars:
     request: |
       I added a coordinator layer to the task execution supervisor so
@@ -86,4 +86,4 @@
       Should I create a newsfragment?
   assert:
     - type: javascript
-      value: 'output.should_create === true'
+      value: 'output.should_create === false'

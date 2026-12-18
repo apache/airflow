@@ -154,8 +154,8 @@ spec:
         {{- end }}
       containers:
         - name: dag-processor
-          image: {{ template "airflow_image" . }}
-          imagePullPolicy: {{ .Values.images.airflow.pullPolicy }}
+          image: {{ include "airflow_component_image" (dict "root" . "image" .Values.dagProcessor.image) }}
+          imagePullPolicy: {{ (.Values.dagProcessor.image | default dict).pullPolicy | default .Values.images.airflow.pullPolicy }}
           {{- if $containerSecurityContext }}
           securityContext: {{ $containerSecurityContext | nindent 12 }}
           {{- end }}

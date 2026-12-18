@@ -38,7 +38,7 @@ from airflow.executors.base_executor import BaseExecutor, ExecutorConf, get_exec
 from airflow.executors.local_executor import LocalExecutor, _run_worker
 from airflow.executors.workloads import WorkloadType
 from airflow.executors.workloads.base import BundleInfo
-from airflow.executors.workloads.callback import CallbackDTO
+from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY, CallbackDTO
 from airflow.executors.workloads.task import TaskInstanceDTO
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.models.callback import CallbackFetchMethod
@@ -1393,6 +1393,33 @@ class TestLocalExecutorCallbackSupport:
 
         assert mock_supervise_callback.call_args.kwargs["callback_kwargs"] == encoded_kwargs
         assert mock_supervise_callback.call_args.kwargs["callback_kwargs_encoding"] == "serde"
+
+    @mock.patch(
+        "airflow.sdk.execution_time.callback_supervisor.supervise_callback", autospec=True, return_value=0
+    )
+    def test_execute_workload_passes_dag_run_ids_to_supervise_callback(self, mock_supervise_callback):
+        ids = {
+            "run_id": "r",
+            "deadline_id": "x",
+            "deadline_time": "2026-10-01T00:00:00+00:00",
+            "multi_team": True,
+        }
+        callback_data = CallbackDTO(
+            id=self.CALLBACK_UUID,
+            fetch_method=CallbackFetchMethod.IMPORT_PATH,
+            data={"path": "test.module.my_callback", "kwargs": {}, "dag_id": "d", DEADLINE_CONTEXT_KEY: ids},
+        )
+        callback_workload = workloads.ExecuteCallback(
+            callback=callback_data,
+            dag_rel_path=Path("test.py"),
+            bundle_info=BundleInfo(name="test_bundle", version="1.0"),
+            token="test_token",
+            log_path="test.log",
+        )
+
+        BaseExecutor.run_workload(callback_workload)
+
+        assert {"dag_id": "d", **ids}.items() <= mock_supervise_callback.call_args.kwargs.items()
 
     @mock.patch(
         "airflow.sdk.execution_time.callback_supervisor.supervise_callback",

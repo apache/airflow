@@ -78,8 +78,8 @@ def task_instance_mutation_hook(task_instance: TaskInstance, dag_run: DagRun | N
     This hook runs scheduler-side while task instances are created or reconciled, inside a transaction
     that prohibits committing the session. Implementations must therefore not open a new database
     session or commit -- in particular, do not call ``task_instance.get_dagrun()`` without passing the
-    active session, as the resulting commit raises ``RuntimeError("UNEXPECTED COMMIT ...")`` and crashes
-    the scheduler. Use the ``dag_run`` argument instead.
+    active session, as that raises ``RuntimeError("UNEXPECTED COMMIT ...")`` and the Dag run is not
+    scheduled. Use the ``dag_run`` argument instead.
 
     ``dag_run`` is provided wherever it is available without extra database access. It may be ``None`` in
     early task-instance construction (for example when the hook is re-applied from

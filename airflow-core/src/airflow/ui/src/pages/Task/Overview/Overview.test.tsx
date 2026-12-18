@@ -48,6 +48,7 @@ const wrapperWithSearch = (search: string) => {
 };
 
 vi.mock("openapi/queries", () => ({
+  useConfigServiceGetConfigs: () => ({ data: undefined }),
   useEventLogServiceGetEventLogs: () => ({ data: undefined, isLoading: false }),
   useGridServiceGetDagStructure: mockUseGridServiceGetDagStructure,
   useGridServiceGetLoopHistory: () => ({ data: undefined }),

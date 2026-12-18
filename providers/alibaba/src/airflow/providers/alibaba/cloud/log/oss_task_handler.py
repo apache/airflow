@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import attrs
+from alibabacloud_oss_v2 import exceptions as oss_exceptions
 
 from airflow.providers.alibaba.cloud.hooks.oss import OSSHook
 from airflow.providers.common.compat.sdk import conf
@@ -35,6 +36,14 @@ from airflow.utils.log.logging_mixin import LoggingMixin
 if TYPE_CHECKING:
     from airflow.sdk.types import RuntimeTaskInstanceProtocol as RuntimeTI
     from airflow.utils.log.file_task_handler import LogMessages, LogSourceInfo
+
+
+def _describe(error: oss_exceptions.BaseError) -> str:
+    """Describe an OSS error without its request id and time, so one failure reads the same every time."""
+    cause = error.unwrap() if isinstance(error, oss_exceptions.OperationError) else error
+    if not isinstance(cause, oss_exceptions.ServiceError):
+        return str(error)
+    return f"Http Status Code: {cause.status_code}, Error Code: {cause.code}, EC: {cause.ec}, {cause.message}"
 
 
 @attrs.define(kw_only=True)
@@ -113,18 +122,23 @@ class OSSRemoteLogIO(LoggingMixin):  # noqa: D101
             )
 
     def read(self, relative_path, ti: RuntimeTI | None) -> tuple[LogSourceInfo, LogMessages | None]:
-        logs: list[str] = []
-        messages = [relative_path]
-
+        messages: list[str] = []
         if relative_path.endswith("/"):
-            # Every object under the folder, such as an asset watcher's logs.
-            if not (paths := self.oss_list(relative_path)):
-                return messages, None
-            return paths, [self.oss_read(path, return_error=True) for path in paths]
-        if self.oss_log_exists(relative_path):
-            logs.append(self.oss_read(relative_path, return_error=True))
-            return messages, logs
-        return messages, None
+            # Every object under the folder, such as an asset watcher's logs. One that can't be listed raises.
+            try:
+                paths = self.oss_list(relative_path)
+            except oss_exceptions.BaseError as e:
+                raise RuntimeError(f"Could not list OSS objects under {relative_path}: {_describe(e)}") from e
+        else:
+            # Every object the path is a prefix of, such as ``<task log>.trigger.<triggerer job id>.log``.
+            try:
+                paths = self.oss_list(relative_path)
+            except oss_exceptions.BaseError as e:
+                messages.append(f"Could not list OSS objects under {relative_path}: {_describe(e)}")
+                paths = [relative_path] if self.oss_log_exists(relative_path) else []
+        if not paths:
+            return [*messages, relative_path], None
+        return [*messages, *paths], [self.oss_read(path, return_error=True) for path in paths]
 
     def oss_list(self, remote_log_prefix) -> list[str]:
         """Return the locations under the base folder that start with ``remote_log_prefix``, sorted."""
