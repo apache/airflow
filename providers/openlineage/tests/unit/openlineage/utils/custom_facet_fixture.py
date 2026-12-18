@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import attrs
+from openlineage.client.facet_v2 import tags_run
 
 from airflow.providers.common.compat.openlineage.facet import RunFacet
 
@@ -64,3 +65,19 @@ def return_type_is_not_dict(task_instance, ti_state):
 
 def get_custom_facet_throws_exception(task_instance, ti_state):
     raise Exception("fake exception from custom facet function")
+
+
+def get_dag_tags(task_instance, ti_state):
+    return {
+        "tags": tags_run.TagsRunFacet(
+            tags=[tags_run.TagsRunFacetFields("dag", task_instance.dag_id, "CUSTOM")]
+        )
+    }
+
+
+def get_task_tags(task_instance, ti_state):
+    return {
+        "tags": tags_run.TagsRunFacet(
+            tags=[tags_run.TagsRunFacetFields("task", task_instance.task_id, "CUSTOM")]
+        )
+    }
