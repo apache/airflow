@@ -184,18 +184,39 @@ def test_run_suite_records_no_hash_for_an_incomplete_run(
         assert message in out
 
 
-def test_run_eval_asks_a_full_run_of_a_skill_suite_without_the_skill_in_the_baseline(
-    monkeypatch, source_repo, fake_promptfoo, tmp_path, capsys
-):
+def prepare_run_eval(monkeypatch, source_repo, tmp_path, *, suite, full):
+    """Set up the environment for a trial ``main()`` run against the fake promptfoo."""
     for name in ("AGENT_RUNTIME", "MODEL", "EVAL_REPEAT", "SKILL_NAME", "SKILL_EVAL_CLAUDE_TOKEN_FILE"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("EVAL_FULL", "1")
-    monkeypatch.setenv("SUITE", "demo")
+    monkeypatch.setenv("EVAL_FULL", "1" if full else "")
+    monkeypatch.setenv("SUITE", suite)
     monkeypatch.setattr(sys, "argv", ["eval.py"])
     monkeypatch.setattr(repo, "BUILD_DIR", tmp_path / "build")
     monkeypatch.setattr(skill_eval, "PROMPTFOO_STATE_DIR", source_repo.path / ".build/promptfoo")
     (tmp_path / "node_modules").mkdir()
     monkeypatch.setattr(skill_eval, "find_sdk_modules", lambda runtime: tmp_path / "node_modules")
+
+
+@pytest.mark.parametrize(
+    ("suite", "total_line"),
+    [("demo", "Total: 1 agent session in 1 suite"), ("all", "Total: 2 agent sessions in 2 suites")],
+    ids=["one-suite", "all-suites"],
+)
+def test_run_eval_says_the_total_sessions_before_any_suite_starts(
+    monkeypatch, source_repo, fake_promptfoo, tmp_path, capsys, suite, total_line
+):
+    prepare_run_eval(monkeypatch, source_repo, tmp_path, suite=suite, full=False)
+
+    assert skill_eval.main() == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines.index(total_line) < next(i for i, line in enumerate(lines) if line.startswith("Suite "))
+
+
+def test_run_eval_asks_a_full_run_of_a_skill_suite_without_the_skill_in_the_baseline(
+    monkeypatch, source_repo, fake_promptfoo, tmp_path, capsys
+):
+    prepare_run_eval(monkeypatch, source_repo, tmp_path, suite="demo", full=True)
     has_skill = {}
 
     def record_workspaces():

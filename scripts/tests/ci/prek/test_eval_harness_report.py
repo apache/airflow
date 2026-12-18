@@ -34,6 +34,7 @@ from eval_harness.report import (
     format_run_line,
     format_selection,
     format_suite_header,
+    format_total_plan,
     format_trial_run,
     format_view_command,
     get_metric_results,
@@ -127,6 +128,22 @@ def test_format_plan_counts_agent_sessions():
     assert format_plan(make_runs(), 3) == (
         "Plan: 3 cases x 2 columns (main, working) x 3 repeats = 18 agent sessions, in 2 promptfoo runs"
     )
+
+
+@pytest.mark.parametrize(
+    ("plans", "repeat", "expected"),
+    [
+        ([make_runs(), make_runs()[:1]], 3, "Total: 30 agent sessions in 2 suites"),
+        (
+            [[suites.Run([guidance.Version("main", {})], [suites.Case({}, 1)], ())]],
+            1,
+            "Total: 1 agent session in 1 suite",
+        ),
+    ],
+    ids=["several", "one"],
+)
+def test_format_total_plan_adds_up_the_sessions_of_every_suite(plans, repeat, expected):
+    assert format_total_plan(plans, repeat) == expected
 
 
 @pytest.mark.parametrize(

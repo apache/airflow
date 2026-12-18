@@ -104,6 +104,7 @@ def test_prepare_codex_home_limits_reads_to_the_workspace(tmp_path):
 
     config = tomllib.loads((home / "config.toml").read_text())
     assert config["history"] == {"persistence": "none"}
+    assert config["features"] == dict.fromkeys(runtimes.CODEX_DISABLED_FEATURES, False)
     profile = config["default_permissions"]
     filesystem = config["permissions"][profile]["filesystem"]
     assert filesystem[":root"] == "deny"
@@ -120,10 +121,9 @@ def test_claude_provider_reads_only_inside_the_workspace_and_offers_every_skill(
 
     config = start_runtime("claude").build_provider("main", tmp_path, suite, None)["config"]
 
+    assert config["tools"] == ["Read", "Grep", "Glob", "Skill"]
     assert config["custom_allowed_tools"] == []
-    assert {"Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"} <= set(
-        config["disallowed_tools"]
-    )
+    assert config["permission_mode"] == "dontAsk"
     assert config["setting_sources"] == ["project"]
     assert config["working_dir"] == str(tmp_path)
     assert "skills" not in config
