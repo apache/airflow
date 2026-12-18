@@ -3,7 +3,7 @@
   "alias_one": "별칭",
   "alias_other": "별칭",
   "aliases": "별칭",
-  "asset_many": "에셋들",
+  "asset_many": "에셋",
   "asset_one": "에셋",
   "assetStateStore": {
     "add": "에셋 상태 저장소 추가",

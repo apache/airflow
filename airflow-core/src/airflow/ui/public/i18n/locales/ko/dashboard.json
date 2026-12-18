@@ -57,7 +57,7 @@
     "bundle": "번들",
     "copyStackTrace": "스택 트레이스 복사",
     "dagImportError_one": "Dag 가져오기 오류",
-    "dagImportError_other": "Dag 가져오기 오류들",
+    "dagImportError_other": "Dag 가져오기 오류",
     "searchByFile": "파일로 검색",
     "timestamp": "타임스탬프"
   },
