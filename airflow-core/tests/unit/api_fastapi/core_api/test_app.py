@@ -44,7 +44,7 @@ from airflow.api_fastapi.core_api.app import (
 )
 from airflow.api_fastapi.core_api.routes.public import authenticated_router
 from airflow.api_fastapi.core_api.routes.ui import ui_router
-from airflow.api_fastapi.core_api.security import get_optional_user, get_user
+from airflow.api_fastapi.core_api.security import get_user, page_requires_login
 from airflow.plugins_manager import AirflowPlugin
 
 from tests_common.test_utils.config import conf_vars
@@ -450,9 +450,30 @@ class TestWebappAuthentication:
         assert response.status_code == 200
         mock_template_response.assert_called_once()
 
+    @patch.object(
+        Jinja2Templates,
+        "TemplateResponse",
+        autospec=True,
+        return_value=HTMLResponse("<html></html>"),
+    )
+    @patch(
+        "airflow.api_fastapi.core_api.security.get_user",
+        autospec=True,
+        side_effect=RuntimeError("auth backend unavailable"),
+    )
+    def test_page_serves_ui_when_user_cannot_be_resolved(
+        self, mock_get_user, mock_template_response, unauthenticated_test_client
+    ):
+        response = unauthenticated_test_client.get(
+            "/dags/example", headers={"Accept": "text/html"}, follow_redirects=False
+        )
+
+        assert response.status_code == 200
+        mock_template_response.assert_called_once()
+
     def test_redirect_preserves_root_path_once(self):
         app = FastAPI(root_path="/airflow")
-        app.dependency_overrides[get_optional_user] = lambda: None
+        app.dependency_overrides[page_requires_login] = lambda: True
         init_views(app)
         client = TestClient(app, root_path="/airflow")
 
@@ -475,7 +496,7 @@ class TestWebappAuthentication:
             return {}
 
         app = FastAPI()
-        app.dependency_overrides[get_optional_user] = lambda: None
+        app.dependency_overrides[page_requires_login] = lambda: True
         app.mount("/auth", mounted_app)
         init_views(app)
 
