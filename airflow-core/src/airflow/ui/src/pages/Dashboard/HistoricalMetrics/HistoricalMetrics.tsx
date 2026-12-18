@@ -27,6 +27,10 @@ import { useAssetServiceGetAssetEvents, useDashboardServiceHistoricalMetrics } f
 import { AssetEvents } from "src/components/Assets/AssetEvents";
 import { ErrorAlert } from "src/components/ErrorAlert";
 
+import {
+  DASHBOARD_ASSET_EVENTS_DEFAULT_ORDER,
+  getDashboardAssetEventsParams,
+} from "src/queries/dashboardQueryParams";
 import { useAutoRefresh } from "src/utils";
 
 import { DagRunMetrics } from "./DagRunMetrics";
@@ -40,7 +44,7 @@ type HistoricalMetricsProps = {
 
 export const HistoricalMetrics = ({ endDate, startDate }: HistoricalMetricsProps) => {
   const { t: translate } = useTranslation("dashboard");
-  const [assetSortBy, setAssetSortBy] = useState("-timestamp");
+  const [assetSortBy, setAssetSortBy] = useState(DASHBOARD_ASSET_EVENTS_DEFAULT_ORDER);
 
   const refetchInterval = useAutoRefresh({ checkPendingRuns: true });
 
@@ -54,12 +58,9 @@ export const HistoricalMetrics = ({ endDate, startDate }: HistoricalMetricsProps
     },
   );
 
-  const { data: assetEventsData, isLoading: isLoadingAssetEvents } = useAssetServiceGetAssetEvents({
-    limit: 6,
-    orderBy: [assetSortBy],
-    timestampGte: startDate,
-    timestampLte: endDate,
-  });
+  const { data: assetEventsData, isLoading: isLoadingAssetEvents } = useAssetServiceGetAssetEvents(
+    getDashboardAssetEventsParams({ endDate, orderBy: assetSortBy, startDate }),
+  );
 
   return (
     <Box width="100%">

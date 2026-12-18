@@ -142,15 +142,16 @@ async function hasRows({ rows }: { rows: number }): Promise<boolean> {
   return rows > 0;
 }
 
-const gate = dag.if(hasRows, { rows: validated });
+const gate = dag.if("has_rows", hasRows, { rows: validated });
 gate.then(loadIfReady).else(loadFallback);
 ```
 
 **The condition is a handler, declared and wired in one call.** That ADR writes
 `dag.If(hasRows, airflow.Inputs(validated), airflow.TaskSpec{...})` in Go, and
-`dag.if(hasRows, { rows: validated }, { ... })` reads the same way: inputs, then an optional
-`TaskSpec`. The deciding task takes its id from the function's name unless the spec's `taskId` sets
-it, and the spec carries its other options, such as `queue` and `retries`. The compiler checks that
+`dag.if("has_rows", hasRows, { rows: validated }, { ... })` reads the same way: inputs, then an
+optional `TaskSpec`. As with `dag.task`, the deciding task takes its id from the first argument, or
+from the function's name when it is left out; the spec's `taskId` is the other way to set it, and the
+spec carries its other options, such as `queue` and `retries`. The compiler checks that
 the handler returns a `boolean`, and that the inputs match its argument.
 
 **A condition is a node.** What `dag.if` returns carries `before` and `after`, and stands at the
@@ -187,7 +188,7 @@ async function pickPath({ rows }: { rows: number }): Promise<TaskRef> {
   return rows > 1000 ? handleLong : handleShort;
 }
 
-dag.switch(pickPath, { rows: extracted }).case(handleLong).case(handleShort);
+dag.switch("pick_path", pickPath, { rows: extracted }).case(handleLong).case(handleShort);
 ```
 
 A case is a task, never a condition or a branch: the decider returns the case from an async handler,

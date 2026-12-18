@@ -162,6 +162,7 @@ export type AssetResponse = {
     extra?: {
     [key: string]: JsonValue;
 } | null;
+    description?: string | null;
     created_at: string;
     updated_at: string;
     scheduled_dags: Array<DagScheduleAssetReference>;

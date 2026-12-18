@@ -662,10 +662,27 @@ model failed in its second cycle; ``cycle`` counts from 0:
     [2026-10-07 11:03:38] INFO - Resuming the Strands agent from its last checkpoint session_id=f711ace605c22a218c598a0f9e9a19a3d392fbcf6551055d8af473bdff33dd72 position=after_tools cycle=0
 
 ``invoke_durably`` returns at the agent's first stop that is not a pause: its final
-answer, or an interrupt or a cancellation, which it does not resume. It deletes the
-saved state then, so clearing the task later starts the agent over. If that delete
-fails, the task still succeeds and logs ``Could not delete the Strands agent's saved
-state``, and a later clear that keeps task state resumes from the last pause.
+answer or a cancellation, which it does not resume. It deletes the saved state then,
+so clearing the task later starts the agent over. If that delete fails, the task
+still succeeds and logs ``Could not delete the Strands agent's saved state``, and a
+later clear that keeps task state resumes from the last pause.
+
+An agent that stops at an interrupt, which a tool or hook raises with ``interrupt()``
+to wait for a response, fails the task with ``UnsupportedToolDeferralError`` naming
+its interrupts, without retrying: nothing in the task can answer it, and a retry would
+stop at the same place. The saved state is kept. After you change the tool or hook so
+it no longer interrupts, clearing the task with its task state kept resumes from the
+state saved at the last pause. Whatever ran after that pause runs again: every tool
+of the cycle that stopped at the interrupt, the ones that already ran included. A
+clear that discards the task state starts the agent over (see :ref:`durable-clear`).
+With ``storage=``, or a custom ``[state_store] backend``, no clear reaches the saved
+state, so a clear alone resumes and stops at the same interrupt again. To start over,
+pass a new ``session_id``: the saved state is keyed on it, so a new one finds nothing
+saved and the agent starts from the beginning. Keep the new value fixed across the
+tries of one task instance, and different for each Dag run and map index
+(see ``session_id`` in :func:`~airflow.providers.common.ai.durable.strands.invoke_durably`),
+or instances sharing storage resume each other's state.
+To answer interrupts, call the agent yourself and handle ``result.interrupts``.
 
 A retry runs some work again:
 
@@ -767,6 +784,10 @@ returned for a hook that asks before every ``query`` call:
 
 In an agent that uses interrupts, check ``result.stop_reason`` before you return the
 answer, and raise if the task should fail.
+
+``invoke_durably`` makes that check itself: an agent that stops at an interrupt fails
+the task with ``UnsupportedToolDeferralError``, without retrying (see
+:ref:`howto/frameworks:strands-durable`).
 
 ``.approval_required()`` on a toolset does not carry over either:
 ``AirflowTools(SQLToolset(...).approval_required())`` raises a ``TypeError`` that begins

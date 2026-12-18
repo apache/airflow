@@ -219,7 +219,7 @@ dag.task("measure_both", measure).partial({ bucket: "raw" }).expand({ path: allF
 
 // A mapped task as a branch target, and as an ordering node.
 const hasFiles = async ({ files: paths }: { files: string[] }) => paths.length > 0;
-const gate = dag.if(hasFiles, { files }, { taskId: "has_files" });
+const gate = dag.if("has_files", hasFiles, { files });
 gate.then(sizes);
 
 const cleaned = dag.task("cleanup", async () => {});
