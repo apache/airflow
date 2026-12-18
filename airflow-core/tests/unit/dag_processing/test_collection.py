@@ -66,6 +66,7 @@ from airflow.models.dagwarning import DagWarning, DagWarningType
 from airflow.models.errors import ParseImportError
 from airflow.models.pool import Pool
 from airflow.models.serialized_dag import SerializedDagModel
+from airflow.models.team import Team
 from airflow.models.trigger import Trigger
 from airflow.partition_mappers.base import RollupMapper
 from airflow.partition_mappers.chain import ChainMapper
@@ -212,6 +213,8 @@ class TestAssetModelOperation:
         clear_db_dags()
         clear_db_assets()
         clear_db_triggers()
+        clear_db_dag_bundles()
+        clear_db_teams()
 
     @pytest.fixture(autouse=True)
     def per_test(self) -> Generator:
@@ -778,6 +781,363 @@ class TestAssetModelOperation:
 
         assert count_after_first == count_after_second
 
+    @staticmethod
+    def _sync_team_asset_dag(
+        dag_maker,
+        session,
+        *,
+        dag_id: str,
+        bundle_name: str,
+        team_name: str | None,
+        asset: Asset,
+    ):
+        if session.get(DagBundleModel, bundle_name) is None:
+            bundle = DagBundleModel(name=bundle_name)
+            if team_name is not None:
+                team = session.get(Team, team_name) or Team(name=team_name)
+                bundle.teams.append(team)
+                session.add(team)
+            session.add(bundle)
+            session.flush()
+
+        with dag_maker(dag_id=dag_id, schedule=[asset], bundle_name=bundle_name) as dag:
+            EmptyOperator(task_id="t")
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, bundle_name, None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_paused = False
+        op = AssetModelOperation.collect(dags)
+        orm_assets = op.sync_assets(session=session)
+        session.flush()
+        op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        op.activate_assets_if_possible(orm_assets.values(), session=session)
+        op.add_asset_trigger_references(orm_assets, team_name=team_name, session=session)
+        session.flush()
+        return orm_dags[dag.dag_id], op, orm_assets
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_add_asset_trigger_references_multi_team_isolates_watchers_and_names(self, dag_maker, session):
+        """Two teams defining identical watchers on the same asset get separate triggers and keep their own names."""
+        asset_a = Asset(
+            "mt_shared_asset",
+            watchers=[
+                AssetWatcher(name="team_a_watcher", trigger=FileDeleteTrigger(filepath="/tmp/mt_shared"))
+            ],
+        )
+        asset_b = Asset(
+            "mt_shared_asset",
+            watchers=[
+                AssetWatcher(name="team_b_watcher", trigger=FileDeleteTrigger(filepath="/tmp/mt_shared"))
+            ],
+        )
+
+        self._sync_team_asset_dag(
+            dag_maker,
+            session,
+            dag_id="dag_team_a",
+            bundle_name="mt_bundle_a",
+            team_name="team_a",
+            asset=asset_a,
+        )
+        self._sync_team_asset_dag(
+            dag_maker,
+            session,
+            dag_id="dag_team_b",
+            bundle_name="mt_bundle_b",
+            team_name="team_b",
+            asset=asset_b,
+        )
+        # Re-syncing both teams must not flip watcher names or create extra triggers.
+        self._sync_team_asset_dag(
+            dag_maker,
+            session,
+            dag_id="dag_team_a",
+            bundle_name="mt_bundle_a",
+            team_name="team_a",
+            asset=asset_a,
+        )
+        self._sync_team_asset_dag(
+            dag_maker,
+            session,
+            dag_id="dag_team_b",
+            bundle_name="mt_bundle_b",
+            team_name="team_b",
+            asset=asset_b,
+        )
+
+        rows = session.execute(
+            select(AssetWatcherModel.name, Trigger.team_name, Trigger.id)
+            .join(Trigger, AssetWatcherModel.trigger_id == Trigger.id)
+            .order_by(Trigger.team_name)
+        ).all()
+        assert len(rows) == 2
+        assert [(r[0], r[1]) for r in rows] == [
+            ("team_a_watcher", "team_a"),
+            ("team_b_watcher", "team_b"),
+        ]
+        assert rows[0][2] != rows[1][2]
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_add_asset_trigger_references_multi_team_preserves_active_other_team_watcher(
+        self, dag_maker, session
+    ):
+        """A second team scheduling on an asset without a watcher must not delete the first team's watcher."""
+        asset_a = Asset(
+            "mt_preserve_asset",
+            watchers=[
+                AssetWatcher(name="team_a_watcher", trigger=FileDeleteTrigger(filepath="/tmp/preserve"))
+            ],
+        )
+        self._sync_team_asset_dag(
+            dag_maker,
+            session,
+            dag_id="dag_a_watcher",
+            bundle_name="mt_bundle_a",
+            team_name="team_a",
+            asset=asset_a,
+        )
+        self._sync_team_asset_dag(
+            dag_maker,
+            session,
+            dag_id="dag_b_no_watcher",
+            bundle_name="mt_bundle_b",
+            team_name="team_b",
+            asset=Asset("mt_preserve_asset"),
+        )
+
+        watchers = session.execute(
+            select(AssetWatcherModel.name, Trigger.team_name).join(
+                Trigger, AssetWatcherModel.trigger_id == Trigger.id
+            )
+        ).all()
+        assert [tuple(w) for w in watchers] == [("team_a_watcher", "team_a")]
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_add_asset_trigger_references_multi_team_cleans_stale_other_team_watcher(
+        self, dag_maker, session
+    ):
+        """When another team stops scheduling on an asset, a sync by a different team cleans its stale watcher."""
+        asset_a = Asset(
+            "mt_stale_other_asset",
+            watchers=[AssetWatcher(name="watcher_a", trigger=FileDeleteTrigger(filepath="/tmp/stale_other"))],
+        )
+        asset_b = Asset(
+            "mt_stale_other_asset",
+            watchers=[AssetWatcher(name="watcher_b", trigger=FileDeleteTrigger(filepath="/tmp/stale_other"))],
+        )
+        dag_a_orm, _, _ = self._sync_team_asset_dag(
+            dag_maker,
+            session,
+            dag_id="dag_a_stale",
+            bundle_name="mt_bundle_a",
+            team_name="team_a",
+            asset=asset_a,
+        )
+        _, op_b, orm_assets_b = self._sync_team_asset_dag(
+            dag_maker,
+            session,
+            dag_id="dag_b_active",
+            bundle_name="mt_bundle_b",
+            team_name="team_b",
+            asset=asset_b,
+        )
+        assert session.scalar(select(func.count()).select_from(AssetWatcherModel)) == 2
+
+        # Team A pauses its Dag; Team B's own watcher has no diff, yet Team A's stale watcher must be removed.
+        dag_a_orm.is_paused = True
+        session.flush()
+        op_b.add_asset_trigger_references(orm_assets_b, team_name="team_b", session=session)
+        session.flush()
+
+        watchers = session.execute(
+            select(AssetWatcherModel.name, Trigger.team_name).join(
+                Trigger, AssetWatcherModel.trigger_id == Trigger.id
+            )
+        ).all()
+        assert [tuple(w) for w in watchers] == [("watcher_b", "team_b")]
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_add_asset_trigger_references_multi_team_cleans_teamless_watcher(self, dag_maker, session):
+        """Pre-multi-team teamless watchers are removed when a team syncs the asset, even with no team diff."""
+        shared_trigger = FileDeleteTrigger(filepath="/tmp/shared")
+        classpath, kwargs = shared_trigger.serialize()
+        asset_model = AssetModel(name="mt_teamless_asset", uri="mt_teamless_asset")
+        teamless_trigger = Trigger(
+            classpath=classpath,
+            kwargs=kwargs,
+            team_name=None,
+        )
+        session.add_all([asset_model, teamless_trigger])
+        session.flush()
+        asset_model.add_trigger(teamless_trigger, "legacy_watcher")
+        session.flush()
+
+        # Team A syncs with the same trigger -> team_a watcher created, teamless watcher removed.
+        asset_a = Asset(
+            "mt_teamless_asset",
+            watchers=[AssetWatcher(name="team_a_watcher", trigger=shared_trigger)],
+        )
+        self._sync_team_asset_dag(
+            dag_maker,
+            session,
+            dag_id="dag_a_teamless_cleanup",
+            bundle_name="mt_bundle_a",
+            team_name="team_a",
+            asset=asset_a,
+        )
+
+        watchers = session.execute(
+            select(AssetWatcherModel.name, Trigger.team_name).join(
+                Trigger, AssetWatcherModel.trigger_id == Trigger.id
+            )
+        ).all()
+        assert [tuple(w) for w in watchers] == [("team_a_watcher", "team_a")]
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_add_asset_trigger_references_multi_team_preserves_active_teamless_watcher_and_cleans_when_paused(
+        self, dag_maker, session
+    ):
+        """An active teamless Dag's watcher is preserved across team syncs and cleaned up once paused."""
+        asset_teamless = Asset(
+            "mt_teamless_and_team_asset",
+            watchers=[
+                AssetWatcher(
+                    name="teamless_watcher",
+                    trigger=FileDeleteTrigger(filepath="/tmp/mt_teamless_and_team"),
+                )
+            ],
+        )
+        asset_a = Asset(
+            "mt_teamless_and_team_asset",
+            watchers=[
+                AssetWatcher(
+                    name="team_a_watcher",
+                    trigger=FileDeleteTrigger(filepath="/tmp/mt_teamless_and_team"),
+                )
+            ],
+        )
+        dag_teamless_orm, _, _ = self._sync_team_asset_dag(
+            dag_maker,
+            session,
+            dag_id="dag_teamless_active",
+            bundle_name="mt_bundle_teamless",
+            team_name=None,
+            asset=asset_teamless,
+        )
+        _, op_a, orm_assets_a = self._sync_team_asset_dag(
+            dag_maker,
+            session,
+            dag_id="dag_team_a_active",
+            bundle_name="mt_bundle_a",
+            team_name="team_a",
+            asset=asset_a,
+        )
+
+        watchers = session.execute(
+            select(AssetWatcherModel.name, Trigger.team_name).join(
+                Trigger, AssetWatcherModel.trigger_id == Trigger.id
+            )
+        ).all()
+        assert sorted(tuple(w) for w in watchers) == [
+            ("team_a_watcher", "team_a"),
+            ("teamless_watcher", None),
+        ]
+
+        # Pausing the teamless Dag makes its watcher stale on Team A's next sync.
+        dag_teamless_orm.is_paused = True
+        session.flush()
+        op_a.add_asset_trigger_references(orm_assets_a, team_name="team_a", session=session)
+        session.flush()
+
+        watchers = session.execute(
+            select(AssetWatcherModel.name, Trigger.team_name).join(
+                Trigger, AssetWatcherModel.trigger_id == Trigger.id
+            )
+        ).all()
+        assert [tuple(w) for w in watchers] == [("team_a_watcher", "team_a")]
+
+    def test_add_asset_trigger_references_fernet_reuse_ignores_task_triggers(self, dag_maker, session):
+        """With Fernet enabled, identical asset watchers reuse the watcher trigger and ignore task triggers."""
+        from cryptography.fernet import Fernet
+
+        fernet_key = Fernet.generate_key().decode()
+        with conf_vars({("core", "multi_team"): "False", ("core", "fernet_key"): fernet_key}):
+            # Pre-existing non-watcher (task) trigger with identical classpath and kwargs.
+            task_trigger = Trigger(
+                classpath="airflow.providers.standard.triggers.file.FileDeleteTrigger",
+                kwargs={"filepath": "/tmp/fernet_test", "poke_interval": 5.0},
+            )
+            session.add(task_trigger)
+            session.flush()
+
+            trigger_def = FileDeleteTrigger(filepath="/tmp/fernet_test", poke_interval=5.0)
+            asset_1 = Asset("fernet_asset_1", watchers=[AssetWatcher(name="w1", trigger=trigger_def)])
+            asset_2 = Asset("fernet_asset_2", watchers=[AssetWatcher(name="w2", trigger=trigger_def)])
+
+            with dag_maker(dag_id="fernet_dag_1", schedule=[asset_1]) as dag1:
+                EmptyOperator(task_id="t1")
+            with dag_maker(dag_id="fernet_dag_2", schedule=[asset_2]) as dag2:
+                EmptyOperator(task_id="t2")
+
+            for dag in (dag1, dag2):
+                dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+                orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+                orm_dags[dag.dag_id].is_paused = False
+                op = AssetModelOperation.collect(dags)
+                orm_assets = op.sync_assets(session=session)
+                session.flush()
+                op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+                op.activate_assets_if_possible(orm_assets.values(), session=session)
+                op.add_asset_trigger_references(orm_assets, session=session)
+                session.flush()
+
+            watcher_trigger_ids = set(session.scalars(select(AssetWatcherModel.trigger_id)).all())
+            assert len(watcher_trigger_ids) == 1
+            assert task_trigger.id not in watcher_trigger_ids
+
+    def test_add_asset_trigger_references_prefers_active_trigger_over_finished(self, dag_maker, session):
+        """When both an active and a finished watcher trigger match, reuse the active one."""
+        with conf_vars({("core", "multi_team"): "False"}):
+            classpath = "airflow.providers.standard.triggers.file.FileDeleteTrigger"
+            kwargs = {"filepath": "/tmp/prefer_active", "poke_interval": 5.0}
+            live_trigger = Trigger(
+                classpath=classpath,
+                kwargs=kwargs,
+                used_by_ref={"kind": "asset_watcher", "asset_id": 1, "watcher_name": "live_w"},
+            )
+            session.add(live_trigger)
+            session.flush()
+
+            # Insert the finished trigger after the live one so query order would overwrite a naive dict.
+            finished_trigger = Trigger(
+                classpath=classpath,
+                kwargs=kwargs,
+                used_by_ref={"kind": "asset_watcher", "asset_id": 2, "watcher_name": "finished_w"},
+            )
+            finished_trigger.finished_at = tz.utcnow()
+            session.add(finished_trigger)
+            session.flush()
+
+            trigger_def = FileDeleteTrigger(filepath="/tmp/prefer_active", poke_interval=5.0)
+            asset = Asset("prefer_active_asset", watchers=[AssetWatcher(name="new_w", trigger=trigger_def)])
+            with dag_maker(dag_id="prefer_active_dag", schedule=[asset]) as dag:
+                EmptyOperator(task_id="t1")
+
+            dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+            orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+            orm_dags[dag.dag_id].is_paused = False
+            op = AssetModelOperation.collect(dags)
+            orm_assets = op.sync_assets(session=session)
+            session.flush()
+            op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+            op.activate_assets_if_possible(orm_assets.values(), session=session)
+            op.add_asset_trigger_references(orm_assets, session=session)
+            session.flush()
+
+            watcher = session.scalar(select(AssetWatcherModel).where(AssetWatcherModel.name == "new_w"))
+            assert watcher is not None
+            assert watcher.trigger_id == live_trigger.id
+            assert finished_trigger.finished_at is not None
+
     @pytest.mark.parametrize(
         ("schedule", "model", "columns", "expected"),
         [
@@ -902,6 +1262,8 @@ class TestAssetModelOperationSyncAssetActive:
         clear_db_dags()
         clear_db_assets()
         clear_db_triggers()
+        clear_db_dag_bundles()
+        clear_db_teams()
 
     @pytest.fixture(autouse=True)
     def per_test(self) -> Generator:
