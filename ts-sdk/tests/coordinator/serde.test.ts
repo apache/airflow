@@ -1094,6 +1094,12 @@ describe("serializeDag", () => {
       );
     });
 
+    it("rejects an integer limit that JSON writes as a float", () => {
+      expect(() => serializeWith({}, { maxActiveTisPerDag: 1e21 })).toThrowError(
+        `maxActiveTisPerDag for task "t" of Dag "d" must be an integer, not 1e+21`,
+      );
+    });
+
     it("keeps integer limits alongside fractional delays", () => {
       const spec = { maxActiveTisPerDag: 3, maxActiveTisPerDagrun: 2, retryDelay: 0.5 };
       expect(taskVar(serializeWith({}, spec))).toMatchObject({
