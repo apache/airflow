@@ -50,7 +50,7 @@ from airflow.providers.edge3.models.types import (
     is_callback_execute,
     is_connection_test_execute,
 )
-from airflow.providers.edge3.version_compat import AIRFLOW_V_3_4_PLUS
+from airflow.providers.edge3.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_4_PLUS
 from airflow.utils.db import DBLocks, create_global_lock
 from airflow.utils.helpers import prune_dict
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
@@ -70,6 +70,11 @@ if TYPE_CHECKING:
     from airflow.models.connection_test import ConnectionTestKey
 
     JobKey: TypeAlias = TaskInstanceUuid | TaskInstanceKey | CallbackKey | ConnectionTestKey
+
+    if AIRFLOW_V_3_2_PLUS:
+        from airflow.models.callback import ExecutorCallback
+    else:
+        ExecutorCallback: TypeAlias = Any  # type: ignore[no-redef, misc]
 
     # TODO: Airflow 2 type hints; remove when Airflow 2 support is removed
     CommandType = Sequence[str]
@@ -597,6 +602,37 @@ class EdgeExecutor(BaseExecutor):
         )
         for job in jobs:
             self._delete_job(job, session)
+
+    @provide_session
+    def revoke_callback(self, *, callback: ExecutorCallback, session: Session = NEW_SESSION):
+        """
+        Revoke an executor callback from the executor.
+
+        This method removes the callback from the executor's internal state and deletes
+        the corresponding EdgeJobModel record to prevent edge workers from picking it up.
+
+        :param callback: Executor callback to revoke
+        :param session: Database session
+        """
+        key = callback.key
+        self.running.discard(key)
+        self.last_reported_state.pop(key, None)
+
+        jobs = session.scalars(
+            select(EdgeJobModel)
+            .with_for_update()
+            .where(
+                EdgeJobModel.dag_id == EXECUTE_CALLBACK_TAG,
+                EdgeJobModel.task_id == key.id,
+                EdgeJobModel.run_id == build_callback_run_id(key.id),
+                EdgeJobModel.map_index == CALLBACK_JOB_MAP_INDEX,
+                EdgeJobModel.try_number == CALLBACK_JOB_TRY_NUMBER,
+                EdgeJobModel.team_name == self.team_name,
+            )
+        )
+        for job in jobs:
+            self._delete_job(job, session)
+        self.log.info("Revoked callback %s from EdgeExecutor", key)
 
     def try_adopt_task_instances(self, tis: Sequence[TaskInstance]) -> Sequence[TaskInstance]:
         """
