@@ -5,8 +5,6 @@
 #
 #  options string: py
 #
-# Source: https://github.com/apache/hbase/blob/master/hbase-thrift/src/main/resources/org/apache/hadoop/hbase/thrift2/hbase.thrift
-# Command: thrift --gen py hbase.thrift
 
 from thrift.Thrift import TType, TMessageType, TFrozenDict, TException, TApplicationException
 from thrift.protocol.TProtocol import TProtocolException
@@ -283,7 +281,7 @@ class Iface(object):
         """
         pass
 
-    def checkAndMutate(self, table, row, family, qualifier, compareOperator, value, rowMutations):
+    def checkAndMutate(self, table, row, family, qualifier, compareOp, value, rowMutations):
         """
         Atomically checks if a row/family/qualifier value matches the expected
         value. If it does, it mutates the row.
@@ -295,7 +293,7 @@ class Iface(object):
          - row: row to check
          - family: column family to check
          - qualifier: column qualifier to check
-         - compareOperator: comparison to make on the value
+         - compareOp: comparison to make on the value
          - value: the expected value to be compared against, if not provided the
         check is for the non-existence of the column in question
          - rowMutations: row mutations to execute if the value matches
@@ -484,6 +482,26 @@ class Iface(object):
         """
         pass
 
+    def isTableAvailableWithSplit(self, tableName, splitKeys):
+        """
+         * Use this api to check if the table has been created with the specified number of splitkeys
+         * which was used while creating the given table. Note : If this api is used after a table's
+         * region gets splitted, the api may return false.
+         *
+         * @return true if table is available, false if not
+         *
+         * @deprecated Since 2.2.0. Because the same method in Table interface has been deprecated
+         * since 2.0.0, we will remove it in 3.0.0 release.
+         * Use {@link #isTableAvailable(TTableName tableName)} instead
+        *
+
+        Parameters:
+         - tableName: the tablename to check
+         - splitKeys: keys to check if the table has been created with all split keys
+
+        """
+        pass
+
     def addColumnFamily(self, tableName, column):
         """
         Add a column family to an existing table. Synchronous operation.
@@ -605,13 +623,6 @@ class Iface(object):
         """
         pass
 
-    def getClusterId(self):
-        """
-        Returns the cluster ID for this cluster.
-
-        """
-        pass
-
     def getSlowLogResponses(self, serverNames, logQueryFilter):
         """
         Retrieves online slow RPC logs from the provided list of
@@ -642,22 +653,9 @@ class Iface(object):
         """
         pass
 
-    def grant(self, info):
+    def getClusterId(self):
         """
-        Grant permissions in table or namespace level.
-
-        Parameters:
-         - info
-
-        """
-        pass
-
-    def revoke(self, info):
-        """
-        Revoke permissions in table or namespace level.
-
-        Parameters:
-         - info
+        Returns the cluster ID for this cluster.
 
         """
         pass
@@ -1447,7 +1445,7 @@ class Client(Iface):
             raise result.io
         raise TApplicationException(TApplicationException.MISSING_RESULT, "getAllRegionLocations failed: unknown result")
 
-    def checkAndMutate(self, table, row, family, qualifier, compareOperator, value, rowMutations):
+    def checkAndMutate(self, table, row, family, qualifier, compareOp, value, rowMutations):
         """
         Atomically checks if a row/family/qualifier value matches the expected
         value. If it does, it mutates the row.
@@ -1459,23 +1457,23 @@ class Client(Iface):
          - row: row to check
          - family: column family to check
          - qualifier: column qualifier to check
-         - compareOperator: comparison to make on the value
+         - compareOp: comparison to make on the value
          - value: the expected value to be compared against, if not provided the
         check is for the non-existence of the column in question
          - rowMutations: row mutations to execute if the value matches
 
         """
-        self.send_checkAndMutate(table, row, family, qualifier, compareOperator, value, rowMutations)
+        self.send_checkAndMutate(table, row, family, qualifier, compareOp, value, rowMutations)
         return self.recv_checkAndMutate()
 
-    def send_checkAndMutate(self, table, row, family, qualifier, compareOperator, value, rowMutations):
+    def send_checkAndMutate(self, table, row, family, qualifier, compareOp, value, rowMutations):
         self._oprot.writeMessageBegin('checkAndMutate', TMessageType.CALL, self._seqid)
         args = checkAndMutate_args()
         args.table = table
         args.row = row
         args.family = family
         args.qualifier = qualifier
-        args.compareOperator = compareOperator
+        args.compareOp = compareOp
         args.value = value
         args.rowMutations = rowMutations
         args.write(self._oprot)
@@ -2064,6 +2062,53 @@ class Client(Iface):
             raise result.io
         raise TApplicationException(TApplicationException.MISSING_RESULT, "isTableAvailable failed: unknown result")
 
+    def isTableAvailableWithSplit(self, tableName, splitKeys):
+        """
+         * Use this api to check if the table has been created with the specified number of splitkeys
+         * which was used while creating the given table. Note : If this api is used after a table's
+         * region gets splitted, the api may return false.
+         *
+         * @return true if table is available, false if not
+         *
+         * @deprecated Since 2.2.0. Because the same method in Table interface has been deprecated
+         * since 2.0.0, we will remove it in 3.0.0 release.
+         * Use {@link #isTableAvailable(TTableName tableName)} instead
+        *
+
+        Parameters:
+         - tableName: the tablename to check
+         - splitKeys: keys to check if the table has been created with all split keys
+
+        """
+        self.send_isTableAvailableWithSplit(tableName, splitKeys)
+        return self.recv_isTableAvailableWithSplit()
+
+    def send_isTableAvailableWithSplit(self, tableName, splitKeys):
+        self._oprot.writeMessageBegin('isTableAvailableWithSplit', TMessageType.CALL, self._seqid)
+        args = isTableAvailableWithSplit_args()
+        args.tableName = tableName
+        args.splitKeys = splitKeys
+        args.write(self._oprot)
+        self._oprot.writeMessageEnd()
+        self._oprot.trans.flush()
+
+    def recv_isTableAvailableWithSplit(self):
+        iprot = self._iprot
+        (fname, mtype, rseqid) = iprot.readMessageBegin()
+        if mtype == TMessageType.EXCEPTION:
+            x = TApplicationException()
+            x.read(iprot)
+            iprot.readMessageEnd()
+            raise x
+        result = isTableAvailableWithSplit_result()
+        result.read(iprot)
+        iprot.readMessageEnd()
+        if result.success is not None:
+            return result.success
+        if result.io is not None:
+            raise result.io
+        raise TApplicationException(TApplicationException.MISSING_RESULT, "isTableAvailableWithSplit failed: unknown result")
+
     def addColumnFamily(self, tableName, column):
         """
         Add a column family to an existing table. Synchronous operation.
@@ -2455,36 +2500,6 @@ class Client(Iface):
             return result.success
         raise TApplicationException(TApplicationException.MISSING_RESULT, "getThriftServerType failed: unknown result")
 
-    def getClusterId(self):
-        """
-        Returns the cluster ID for this cluster.
-
-        """
-        self.send_getClusterId()
-        return self.recv_getClusterId()
-
-    def send_getClusterId(self):
-        self._oprot.writeMessageBegin('getClusterId', TMessageType.CALL, self._seqid)
-        args = getClusterId_args()
-        args.write(self._oprot)
-        self._oprot.writeMessageEnd()
-        self._oprot.trans.flush()
-
-    def recv_getClusterId(self):
-        iprot = self._iprot
-        (fname, mtype, rseqid) = iprot.readMessageBegin()
-        if mtype == TMessageType.EXCEPTION:
-            x = TApplicationException()
-            x.read(iprot)
-            iprot.readMessageEnd()
-            raise x
-        result = getClusterId_result()
-        result.read(iprot)
-        iprot.readMessageEnd()
-        if result.success is not None:
-            return result.success
-        raise TApplicationException(TApplicationException.MISSING_RESULT, "getClusterId failed: unknown result")
-
     def getSlowLogResponses(self, serverNames, logQueryFilter):
         """
         Retrieves online slow RPC logs from the provided list of
@@ -2568,26 +2583,22 @@ class Client(Iface):
             raise result.io
         raise TApplicationException(TApplicationException.MISSING_RESULT, "clearSlowLogResponses failed: unknown result")
 
-    def grant(self, info):
+    def getClusterId(self):
         """
-        Grant permissions in table or namespace level.
-
-        Parameters:
-         - info
+        Returns the cluster ID for this cluster.
 
         """
-        self.send_grant(info)
-        return self.recv_grant()
+        self.send_getClusterId()
+        return self.recv_getClusterId()
 
-    def send_grant(self, info):
-        self._oprot.writeMessageBegin('grant', TMessageType.CALL, self._seqid)
-        args = grant_args()
-        args.info = info
+    def send_getClusterId(self):
+        self._oprot.writeMessageBegin('getClusterId', TMessageType.CALL, self._seqid)
+        args = getClusterId_args()
         args.write(self._oprot)
         self._oprot.writeMessageEnd()
         self._oprot.trans.flush()
 
-    def recv_grant(self):
+    def recv_getClusterId(self):
         iprot = self._iprot
         (fname, mtype, rseqid) = iprot.readMessageBegin()
         if mtype == TMessageType.EXCEPTION:
@@ -2595,50 +2606,12 @@ class Client(Iface):
             x.read(iprot)
             iprot.readMessageEnd()
             raise x
-        result = grant_result()
+        result = getClusterId_result()
         result.read(iprot)
         iprot.readMessageEnd()
         if result.success is not None:
             return result.success
-        if result.io is not None:
-            raise result.io
-        raise TApplicationException(TApplicationException.MISSING_RESULT, "grant failed: unknown result")
-
-    def revoke(self, info):
-        """
-        Revoke permissions in table or namespace level.
-
-        Parameters:
-         - info
-
-        """
-        self.send_revoke(info)
-        return self.recv_revoke()
-
-    def send_revoke(self, info):
-        self._oprot.writeMessageBegin('revoke', TMessageType.CALL, self._seqid)
-        args = revoke_args()
-        args.info = info
-        args.write(self._oprot)
-        self._oprot.writeMessageEnd()
-        self._oprot.trans.flush()
-
-    def recv_revoke(self):
-        iprot = self._iprot
-        (fname, mtype, rseqid) = iprot.readMessageBegin()
-        if mtype == TMessageType.EXCEPTION:
-            x = TApplicationException()
-            x.read(iprot)
-            iprot.readMessageEnd()
-            raise x
-        result = revoke_result()
-        result.read(iprot)
-        iprot.readMessageEnd()
-        if result.success is not None:
-            return result.success
-        if result.io is not None:
-            raise result.io
-        raise TApplicationException(TApplicationException.MISSING_RESULT, "revoke failed: unknown result")
+        raise TApplicationException(TApplicationException.MISSING_RESULT, "getClusterId failed: unknown result")
 
 
 class Processor(Iface, TProcessor):
@@ -2680,6 +2653,7 @@ class Processor(Iface, TProcessor):
         self._processMap["isTableEnabled"] = Processor.process_isTableEnabled
         self._processMap["isTableDisabled"] = Processor.process_isTableDisabled
         self._processMap["isTableAvailable"] = Processor.process_isTableAvailable
+        self._processMap["isTableAvailableWithSplit"] = Processor.process_isTableAvailableWithSplit
         self._processMap["addColumnFamily"] = Processor.process_addColumnFamily
         self._processMap["deleteColumnFamily"] = Processor.process_deleteColumnFamily
         self._processMap["modifyColumnFamily"] = Processor.process_modifyColumnFamily
@@ -2691,11 +2665,9 @@ class Processor(Iface, TProcessor):
         self._processMap["listNamespaceDescriptors"] = Processor.process_listNamespaceDescriptors
         self._processMap["listNamespaces"] = Processor.process_listNamespaces
         self._processMap["getThriftServerType"] = Processor.process_getThriftServerType
-        self._processMap["getClusterId"] = Processor.process_getClusterId
         self._processMap["getSlowLogResponses"] = Processor.process_getSlowLogResponses
         self._processMap["clearSlowLogResponses"] = Processor.process_clearSlowLogResponses
-        self._processMap["grant"] = Processor.process_grant
-        self._processMap["revoke"] = Processor.process_revoke
+        self._processMap["getClusterId"] = Processor.process_getClusterId
         self._on_message_begin = None
 
     def on_message_begin(self, func):
@@ -2708,7 +2680,7 @@ class Processor(Iface, TProcessor):
         if name not in self._processMap:
             iprot.skip(TType.STRUCT)
             iprot.readMessageEnd()
-            x = TApplicationException(TApplicationException.UNKNOWN_METHOD, f'Unknown function {name}')
+            x = TApplicationException(TApplicationException.UNKNOWN_METHOD, 'Unknown function %s' % (name))
             oprot.writeMessageBegin(name, TMessageType.EXCEPTION, seqid)
             x.write(oprot)
             oprot.writeMessageEnd()
@@ -3224,7 +3196,7 @@ class Processor(Iface, TProcessor):
         iprot.readMessageEnd()
         result = checkAndMutate_result()
         try:
-            result.success = self._handler.checkAndMutate(args.table, args.row, args.family, args.qualifier, args.compareOperator, args.value, args.rowMutations)
+            result.success = self._handler.checkAndMutate(args.table, args.row, args.family, args.qualifier, args.compareOp, args.value, args.rowMutations)
             msg_type = TMessageType.REPLY
         except TTransport.TTransportException:
             raise
@@ -3634,6 +3606,32 @@ class Processor(Iface, TProcessor):
         oprot.writeMessageEnd()
         oprot.trans.flush()
 
+    def process_isTableAvailableWithSplit(self, seqid, iprot, oprot):
+        args = isTableAvailableWithSplit_args()
+        args.read(iprot)
+        iprot.readMessageEnd()
+        result = isTableAvailableWithSplit_result()
+        try:
+            result.success = self._handler.isTableAvailableWithSplit(args.tableName, args.splitKeys)
+            msg_type = TMessageType.REPLY
+        except TTransport.TTransportException:
+            raise
+        except TIOError as io:
+            msg_type = TMessageType.REPLY
+            result.io = io
+        except TApplicationException as ex:
+            logging.exception('TApplication exception in handler')
+            msg_type = TMessageType.EXCEPTION
+            result = ex
+        except Exception:
+            logging.exception('Unexpected exception in handler')
+            msg_type = TMessageType.EXCEPTION
+            result = TApplicationException(TApplicationException.INTERNAL_ERROR, 'Internal error')
+        oprot.writeMessageBegin("isTableAvailableWithSplit", msg_type, seqid)
+        result.write(oprot)
+        oprot.writeMessageEnd()
+        oprot.trans.flush()
+
     def process_addColumnFamily(self, seqid, iprot, oprot):
         args = addColumnFamily_args()
         args.read(iprot)
@@ -3917,29 +3915,6 @@ class Processor(Iface, TProcessor):
         oprot.writeMessageEnd()
         oprot.trans.flush()
 
-    def process_getClusterId(self, seqid, iprot, oprot):
-        args = getClusterId_args()
-        args.read(iprot)
-        iprot.readMessageEnd()
-        result = getClusterId_result()
-        try:
-            result.success = self._handler.getClusterId()
-            msg_type = TMessageType.REPLY
-        except TTransport.TTransportException:
-            raise
-        except TApplicationException as ex:
-            logging.exception('TApplication exception in handler')
-            msg_type = TMessageType.EXCEPTION
-            result = ex
-        except Exception:
-            logging.exception('Unexpected exception in handler')
-            msg_type = TMessageType.EXCEPTION
-            result = TApplicationException(TApplicationException.INTERNAL_ERROR, 'Internal error')
-        oprot.writeMessageBegin("getClusterId", msg_type, seqid)
-        result.write(oprot)
-        oprot.writeMessageEnd()
-        oprot.trans.flush()
-
     def process_getSlowLogResponses(self, seqid, iprot, oprot):
         args = getSlowLogResponses_args()
         args.read(iprot)
@@ -3992,19 +3967,16 @@ class Processor(Iface, TProcessor):
         oprot.writeMessageEnd()
         oprot.trans.flush()
 
-    def process_grant(self, seqid, iprot, oprot):
-        args = grant_args()
+    def process_getClusterId(self, seqid, iprot, oprot):
+        args = getClusterId_args()
         args.read(iprot)
         iprot.readMessageEnd()
-        result = grant_result()
+        result = getClusterId_result()
         try:
-            result.success = self._handler.grant(args.info)
+            result.success = self._handler.getClusterId()
             msg_type = TMessageType.REPLY
         except TTransport.TTransportException:
             raise
-        except TIOError as io:
-            msg_type = TMessageType.REPLY
-            result.io = io
         except TApplicationException as ex:
             logging.exception('TApplication exception in handler')
             msg_type = TMessageType.EXCEPTION
@@ -4013,33 +3985,7 @@ class Processor(Iface, TProcessor):
             logging.exception('Unexpected exception in handler')
             msg_type = TMessageType.EXCEPTION
             result = TApplicationException(TApplicationException.INTERNAL_ERROR, 'Internal error')
-        oprot.writeMessageBegin("grant", msg_type, seqid)
-        result.write(oprot)
-        oprot.writeMessageEnd()
-        oprot.trans.flush()
-
-    def process_revoke(self, seqid, iprot, oprot):
-        args = revoke_args()
-        args.read(iprot)
-        iprot.readMessageEnd()
-        result = revoke_result()
-        try:
-            result.success = self._handler.revoke(args.info)
-            msg_type = TMessageType.REPLY
-        except TTransport.TTransportException:
-            raise
-        except TIOError as io:
-            msg_type = TMessageType.REPLY
-            result.io = io
-        except TApplicationException as ex:
-            logging.exception('TApplication exception in handler')
-            msg_type = TMessageType.EXCEPTION
-            result = ex
-        except Exception:
-            logging.exception('Unexpected exception in handler')
-            msg_type = TMessageType.EXCEPTION
-            result = TApplicationException(TApplicationException.INTERNAL_ERROR, 'Internal error')
-        oprot.writeMessageBegin("revoke", msg_type, seqid)
+        oprot.writeMessageBegin("getClusterId", msg_type, seqid)
         result.write(oprot)
         oprot.writeMessageEnd()
         oprot.trans.flush()
@@ -4109,9 +4055,9 @@ class exists_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -4183,9 +4129,9 @@ class exists_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -4269,9 +4215,9 @@ class existsAll_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -4351,9 +4297,9 @@ class existsAll_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -4429,9 +4375,9 @@ class get_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -4504,9 +4450,9 @@ class get_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -4592,9 +4538,9 @@ class getMultiple_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -4675,9 +4621,9 @@ class getMultiple_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -4753,9 +4699,9 @@ class put_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -4816,9 +4762,9 @@ class put_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -4946,9 +4892,9 @@ class checkAndPut_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5024,9 +4970,9 @@ class checkAndPut_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5110,9 +5056,9 @@ class putMultiple_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5173,9 +5119,9 @@ class putMultiple_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5251,9 +5197,9 @@ class deleteSingle_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5314,9 +5260,9 @@ class deleteSingle_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5400,9 +5346,9 @@ class deleteMultiple_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5483,9 +5429,9 @@ class deleteMultiple_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5613,9 +5559,9 @@ class checkAndDelete_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5691,9 +5637,9 @@ class checkAndDelete_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5769,9 +5715,9 @@ class increment_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5844,9 +5790,9 @@ class increment_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5922,9 +5868,9 @@ class append_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -5997,9 +5943,9 @@ class append_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6075,9 +6021,9 @@ class openScanner_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6149,9 +6095,9 @@ class openScanner_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6224,9 +6170,9 @@ class getScannerRows_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6318,9 +6264,9 @@ class getScannerRows_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6383,9 +6329,9 @@ class closeScanner_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6456,9 +6402,9 @@ class closeScanner_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6535,9 +6481,9 @@ class mutateRow_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6598,9 +6544,9 @@ class mutateRow_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6687,9 +6633,9 @@ class getScannerResults_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6771,9 +6717,9 @@ class getScannerResults_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6859,9 +6805,9 @@ class getRegionLocation_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6935,9 +6881,9 @@ class getRegionLocation_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -6999,9 +6945,9 @@ class getAllRegionLocations_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -7081,9 +7027,9 @@ class getAllRegionLocations_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -7104,7 +7050,7 @@ class checkAndMutate_args(object):
      - row: row to check
      - family: column family to check
      - qualifier: column qualifier to check
-     - compareOperator: comparison to make on the value
+     - compareOp: comparison to make on the value
      - value: the expected value to be compared against, if not provided the
     check is for the non-existence of the column in question
      - rowMutations: row mutations to execute if the value matches
@@ -7112,12 +7058,12 @@ class checkAndMutate_args(object):
     """
 
 
-    def __init__(self, table=None, row=None, family=None, qualifier=None, compareOperator=None, value=None, rowMutations=None,):
+    def __init__(self, table=None, row=None, family=None, qualifier=None, compareOp=None, value=None, rowMutations=None,):
         self.table = table
         self.row = row
         self.family = family
         self.qualifier = qualifier
-        self.compareOperator = compareOperator
+        self.compareOp = compareOp
         self.value = value
         self.rowMutations = rowMutations
 
@@ -7152,7 +7098,7 @@ class checkAndMutate_args(object):
                     iprot.skip(ftype)
             elif fid == 5:
                 if ftype == TType.I32:
-                    self.compareOperator = iprot.readI32()
+                    self.compareOp = iprot.readI32()
                 else:
                     iprot.skip(ftype)
             elif fid == 6:
@@ -7192,9 +7138,9 @@ class checkAndMutate_args(object):
             oprot.writeFieldBegin('qualifier', TType.STRING, 4)
             oprot.writeBinary(self.qualifier)
             oprot.writeFieldEnd()
-        if self.compareOperator is not None:
-            oprot.writeFieldBegin('compareOperator', TType.I32, 5)
-            oprot.writeI32(self.compareOperator)
+        if self.compareOp is not None:
+            oprot.writeFieldBegin('compareOp', TType.I32, 5)
+            oprot.writeI32(self.compareOp)
             oprot.writeFieldEnd()
         if self.value is not None:
             oprot.writeFieldBegin('value', TType.STRING, 6)
@@ -7216,16 +7162,16 @@ class checkAndMutate_args(object):
             raise TProtocolException(message='Required field family is unset!')
         if self.qualifier is None:
             raise TProtocolException(message='Required field qualifier is unset!')
-        if self.compareOperator is None:
-            raise TProtocolException(message='Required field compareOperator is unset!')
+        if self.compareOp is None:
+            raise TProtocolException(message='Required field compareOp is unset!')
         if self.rowMutations is None:
             raise TProtocolException(message='Required field rowMutations is unset!')
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -7239,7 +7185,7 @@ checkAndMutate_args.thrift_spec = (
     (2, TType.STRING, 'row', 'BINARY', None, ),  # 2
     (3, TType.STRING, 'family', 'BINARY', None, ),  # 3
     (4, TType.STRING, 'qualifier', 'BINARY', None, ),  # 4
-    (5, TType.I32, 'compareOperator', None, None, ),  # 5
+    (5, TType.I32, 'compareOp', None, None, ),  # 5
     (6, TType.STRING, 'value', 'BINARY', None, ),  # 6
     (7, TType.STRUCT, 'rowMutations', [TRowMutations, None], None, ),  # 7
 )
@@ -7302,9 +7248,9 @@ class checkAndMutate_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -7367,9 +7313,9 @@ class getTableDescriptor_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -7441,9 +7387,9 @@ class getTableDescriptor_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -7514,9 +7460,9 @@ class getTableDescriptors_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -7596,9 +7542,9 @@ class getTableDescriptors_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -7659,9 +7605,9 @@ class tableExists_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -7732,9 +7678,9 @@ class tableExists_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -7807,9 +7753,9 @@ class getTableDescriptorsByPattern_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -7890,9 +7836,9 @@ class getTableDescriptorsByPattern_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -7954,9 +7900,9 @@ class getTableDescriptorsByNamespace_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8036,9 +7982,9 @@ class getTableDescriptorsByNamespace_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8111,9 +8057,9 @@ class getTableNamesByPattern_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8194,9 +8140,9 @@ class getTableNamesByPattern_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8258,9 +8204,9 @@ class getTableNamesByNamespace_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8340,9 +8286,9 @@ class getTableNamesByNamespace_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8424,9 +8370,9 @@ class createTable_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8487,9 +8433,9 @@ class createTable_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8552,9 +8498,9 @@ class deleteTable_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8614,9 +8560,9 @@ class deleteTable_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8692,9 +8638,9 @@ class truncateTable_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8755,9 +8701,9 @@ class truncateTable_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8820,9 +8766,9 @@ class enableTable_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8882,9 +8828,9 @@ class enableTable_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -8947,9 +8893,9 @@ class disableTable_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9009,9 +8955,9 @@ class disableTable_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9074,9 +9020,9 @@ class isTableEnabled_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9147,9 +9093,9 @@ class isTableEnabled_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9212,9 +9158,9 @@ class isTableDisabled_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9285,9 +9231,9 @@ class isTableDisabled_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9350,9 +9296,9 @@ class isTableAvailable_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9423,9 +9369,9 @@ class isTableAvailable_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9434,6 +9380,164 @@ class isTableAvailable_result(object):
         return not (self == other)
 all_structs.append(isTableAvailable_result)
 isTableAvailable_result.thrift_spec = (
+    (0, TType.BOOL, 'success', None, None, ),  # 0
+    (1, TType.STRUCT, 'io', [TIOError, None], None, ),  # 1
+)
+
+
+class isTableAvailableWithSplit_args(object):
+    """
+    Attributes:
+     - tableName: the tablename to check
+     - splitKeys: keys to check if the table has been created with all split keys
+
+    """
+
+
+    def __init__(self, tableName=None, splitKeys=None,):
+        self.tableName = tableName
+        self.splitKeys = splitKeys
+
+    def read(self, iprot):
+        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
+            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
+            return
+        iprot.readStructBegin()
+        while True:
+            (fname, ftype, fid) = iprot.readFieldBegin()
+            if ftype == TType.STOP:
+                break
+            if fid == 1:
+                if ftype == TType.STRUCT:
+                    self.tableName = TTableName()
+                    self.tableName.read(iprot)
+                else:
+                    iprot.skip(ftype)
+            elif fid == 2:
+                if ftype == TType.LIST:
+                    self.splitKeys = []
+                    (_etype291, _size288) = iprot.readListBegin()
+                    for _i292 in range(_size288):
+                        _elem293 = iprot.readBinary()
+                        self.splitKeys.append(_elem293)
+                    iprot.readListEnd()
+                else:
+                    iprot.skip(ftype)
+            else:
+                iprot.skip(ftype)
+            iprot.readFieldEnd()
+        iprot.readStructEnd()
+
+    def write(self, oprot):
+        if oprot._fast_encode is not None and self.thrift_spec is not None:
+            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
+            return
+        oprot.writeStructBegin('isTableAvailableWithSplit_args')
+        if self.tableName is not None:
+            oprot.writeFieldBegin('tableName', TType.STRUCT, 1)
+            self.tableName.write(oprot)
+            oprot.writeFieldEnd()
+        if self.splitKeys is not None:
+            oprot.writeFieldBegin('splitKeys', TType.LIST, 2)
+            oprot.writeListBegin(TType.STRING, len(self.splitKeys))
+            for iter294 in self.splitKeys:
+                oprot.writeBinary(iter294)
+            oprot.writeListEnd()
+            oprot.writeFieldEnd()
+        oprot.writeFieldStop()
+        oprot.writeStructEnd()
+
+    def validate(self):
+        if self.tableName is None:
+            raise TProtocolException(message='Required field tableName is unset!')
+        return
+
+    def __repr__(self):
+        L = ['%s=%r' % (key, value)
+             for key, value in self.__dict__.items()]
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
+
+    def __eq__(self, other):
+        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
+
+    def __ne__(self, other):
+        return not (self == other)
+all_structs.append(isTableAvailableWithSplit_args)
+isTableAvailableWithSplit_args.thrift_spec = (
+    None,  # 0
+    (1, TType.STRUCT, 'tableName', [TTableName, None], None, ),  # 1
+    (2, TType.LIST, 'splitKeys', (TType.STRING, 'BINARY', False), None, ),  # 2
+)
+
+
+class isTableAvailableWithSplit_result(object):
+    """
+    Attributes:
+     - success
+     - io
+
+    """
+
+
+    def __init__(self, success=None, io=None,):
+        self.success = success
+        self.io = io
+
+    def read(self, iprot):
+        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
+            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
+            return
+        iprot.readStructBegin()
+        while True:
+            (fname, ftype, fid) = iprot.readFieldBegin()
+            if ftype == TType.STOP:
+                break
+            if fid == 0:
+                if ftype == TType.BOOL:
+                    self.success = iprot.readBool()
+                else:
+                    iprot.skip(ftype)
+            elif fid == 1:
+                if ftype == TType.STRUCT:
+                    self.io = TIOError.read(iprot)
+                else:
+                    iprot.skip(ftype)
+            else:
+                iprot.skip(ftype)
+            iprot.readFieldEnd()
+        iprot.readStructEnd()
+
+    def write(self, oprot):
+        if oprot._fast_encode is not None and self.thrift_spec is not None:
+            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
+            return
+        oprot.writeStructBegin('isTableAvailableWithSplit_result')
+        if self.success is not None:
+            oprot.writeFieldBegin('success', TType.BOOL, 0)
+            oprot.writeBool(self.success)
+            oprot.writeFieldEnd()
+        if self.io is not None:
+            oprot.writeFieldBegin('io', TType.STRUCT, 1)
+            self.io.write(oprot)
+            oprot.writeFieldEnd()
+        oprot.writeFieldStop()
+        oprot.writeStructEnd()
+
+    def validate(self):
+        return
+
+    def __repr__(self):
+        L = ['%s=%r' % (key, value)
+             for key, value in self.__dict__.items()]
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
+
+    def __eq__(self, other):
+        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
+
+    def __ne__(self, other):
+        return not (self == other)
+all_structs.append(isTableAvailableWithSplit_result)
+isTableAvailableWithSplit_result.thrift_spec = (
     (0, TType.BOOL, 'success', None, None, ),  # 0
     (1, TType.STRUCT, 'io', [TIOError, None], None, ),  # 1
 )
@@ -9502,9 +9606,9 @@ class addColumnFamily_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9565,9 +9669,9 @@ class addColumnFamily_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9643,9 +9747,9 @@ class deleteColumnFamily_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9706,9 +9810,9 @@ class deleteColumnFamily_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9785,9 +9889,9 @@ class modifyColumnFamily_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9848,9 +9952,9 @@ class modifyColumnFamily_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9913,9 +10017,9 @@ class modifyTable_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -9975,9 +10079,9 @@ class modifyTable_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10040,9 +10144,9 @@ class createNamespace_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10102,9 +10206,9 @@ class createNamespace_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10167,9 +10271,9 @@ class modifyNamespace_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10229,9 +10333,9 @@ class modifyNamespace_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10293,9 +10397,9 @@ class deleteNamespace_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10355,9 +10459,9 @@ class deleteNamespace_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10419,9 +10523,9 @@ class getNamespaceDescriptor_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10493,9 +10597,9 @@ class getNamespaceDescriptor_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10538,9 +10642,9 @@ class listNamespaceDescriptors_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10577,11 +10681,11 @@ class listNamespaceDescriptors_result(object):
             if fid == 0:
                 if ftype == TType.LIST:
                     self.success = []
-                    (_etype291, _size288) = iprot.readListBegin()
-                    for _i292 in range(_size288):
-                        _elem293 = TNamespaceDescriptor()
-                        _elem293.read(iprot)
-                        self.success.append(_elem293)
+                    (_etype298, _size295) = iprot.readListBegin()
+                    for _i299 in range(_size295):
+                        _elem300 = TNamespaceDescriptor()
+                        _elem300.read(iprot)
+                        self.success.append(_elem300)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -10603,8 +10707,8 @@ class listNamespaceDescriptors_result(object):
         if self.success is not None:
             oprot.writeFieldBegin('success', TType.LIST, 0)
             oprot.writeListBegin(TType.STRUCT, len(self.success))
-            for iter294 in self.success:
-                iter294.write(oprot)
+            for iter301 in self.success:
+                iter301.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.io is not None:
@@ -10618,9 +10722,9 @@ class listNamespaceDescriptors_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10663,9 +10767,9 @@ class listNamespaces_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10702,10 +10806,10 @@ class listNamespaces_result(object):
             if fid == 0:
                 if ftype == TType.LIST:
                     self.success = []
-                    (_etype298, _size295) = iprot.readListBegin()
-                    for _i299 in range(_size295):
-                        _elem300 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
-                        self.success.append(_elem300)
+                    (_etype305, _size302) = iprot.readListBegin()
+                    for _i306 in range(_size302):
+                        _elem307 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
+                        self.success.append(_elem307)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -10727,8 +10831,8 @@ class listNamespaces_result(object):
         if self.success is not None:
             oprot.writeFieldBegin('success', TType.LIST, 0)
             oprot.writeListBegin(TType.STRING, len(self.success))
-            for iter301 in self.success:
-                oprot.writeString(iter301.encode('utf-8') if sys.version_info[0] == 2 else iter301)
+            for iter308 in self.success:
+                oprot.writeString(iter308.encode('utf-8') if sys.version_info[0] == 2 else iter308)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.io is not None:
@@ -10742,9 +10846,9 @@ class listNamespaces_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10787,9 +10891,9 @@ class getThriftServerType_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10847,9 +10951,9 @@ class getThriftServerType_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10859,6 +10963,324 @@ class getThriftServerType_result(object):
 all_structs.append(getThriftServerType_result)
 getThriftServerType_result.thrift_spec = (
     (0, TType.I32, 'success', None, None, ),  # 0
+)
+
+
+class getSlowLogResponses_args(object):
+    """
+    Attributes:
+     - serverNames: @param serverNames Server names to get slowlog responses from
+     - logQueryFilter: @param logQueryFilter filter to be used if provided
+
+    """
+
+
+    def __init__(self, serverNames=None, logQueryFilter=None,):
+        self.serverNames = serverNames
+        self.logQueryFilter = logQueryFilter
+
+    def read(self, iprot):
+        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
+            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
+            return
+        iprot.readStructBegin()
+        while True:
+            (fname, ftype, fid) = iprot.readFieldBegin()
+            if ftype == TType.STOP:
+                break
+            if fid == 1:
+                if ftype == TType.SET:
+                    self.serverNames = set()
+                    (_etype312, _size309) = iprot.readSetBegin()
+                    for _i313 in range(_size309):
+                        _elem314 = TServerName()
+                        _elem314.read(iprot)
+                        self.serverNames.add(_elem314)
+                    iprot.readSetEnd()
+                else:
+                    iprot.skip(ftype)
+            elif fid == 2:
+                if ftype == TType.STRUCT:
+                    self.logQueryFilter = TLogQueryFilter()
+                    self.logQueryFilter.read(iprot)
+                else:
+                    iprot.skip(ftype)
+            else:
+                iprot.skip(ftype)
+            iprot.readFieldEnd()
+        iprot.readStructEnd()
+
+    def write(self, oprot):
+        if oprot._fast_encode is not None and self.thrift_spec is not None:
+            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
+            return
+        oprot.writeStructBegin('getSlowLogResponses_args')
+        if self.serverNames is not None:
+            oprot.writeFieldBegin('serverNames', TType.SET, 1)
+            oprot.writeSetBegin(TType.STRUCT, len(self.serverNames))
+            for iter315 in self.serverNames:
+                iter315.write(oprot)
+            oprot.writeSetEnd()
+            oprot.writeFieldEnd()
+        if self.logQueryFilter is not None:
+            oprot.writeFieldBegin('logQueryFilter', TType.STRUCT, 2)
+            self.logQueryFilter.write(oprot)
+            oprot.writeFieldEnd()
+        oprot.writeFieldStop()
+        oprot.writeStructEnd()
+
+    def validate(self):
+        return
+
+    def __repr__(self):
+        L = ['%s=%r' % (key, value)
+             for key, value in self.__dict__.items()]
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
+
+    def __eq__(self, other):
+        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
+
+    def __ne__(self, other):
+        return not (self == other)
+all_structs.append(getSlowLogResponses_args)
+getSlowLogResponses_args.thrift_spec = (
+    None,  # 0
+    (1, TType.SET, 'serverNames', (TType.STRUCT, [TServerName, None], False), None, ),  # 1
+    (2, TType.STRUCT, 'logQueryFilter', [TLogQueryFilter, None], None, ),  # 2
+)
+
+
+class getSlowLogResponses_result(object):
+    """
+    Attributes:
+     - success
+     - io
+
+    """
+
+
+    def __init__(self, success=None, io=None,):
+        self.success = success
+        self.io = io
+
+    def read(self, iprot):
+        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
+            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
+            return
+        iprot.readStructBegin()
+        while True:
+            (fname, ftype, fid) = iprot.readFieldBegin()
+            if ftype == TType.STOP:
+                break
+            if fid == 0:
+                if ftype == TType.LIST:
+                    self.success = []
+                    (_etype319, _size316) = iprot.readListBegin()
+                    for _i320 in range(_size316):
+                        _elem321 = TOnlineLogRecord()
+                        _elem321.read(iprot)
+                        self.success.append(_elem321)
+                    iprot.readListEnd()
+                else:
+                    iprot.skip(ftype)
+            elif fid == 1:
+                if ftype == TType.STRUCT:
+                    self.io = TIOError.read(iprot)
+                else:
+                    iprot.skip(ftype)
+            else:
+                iprot.skip(ftype)
+            iprot.readFieldEnd()
+        iprot.readStructEnd()
+
+    def write(self, oprot):
+        if oprot._fast_encode is not None and self.thrift_spec is not None:
+            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
+            return
+        oprot.writeStructBegin('getSlowLogResponses_result')
+        if self.success is not None:
+            oprot.writeFieldBegin('success', TType.LIST, 0)
+            oprot.writeListBegin(TType.STRUCT, len(self.success))
+            for iter322 in self.success:
+                iter322.write(oprot)
+            oprot.writeListEnd()
+            oprot.writeFieldEnd()
+        if self.io is not None:
+            oprot.writeFieldBegin('io', TType.STRUCT, 1)
+            self.io.write(oprot)
+            oprot.writeFieldEnd()
+        oprot.writeFieldStop()
+        oprot.writeStructEnd()
+
+    def validate(self):
+        return
+
+    def __repr__(self):
+        L = ['%s=%r' % (key, value)
+             for key, value in self.__dict__.items()]
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
+
+    def __eq__(self, other):
+        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
+
+    def __ne__(self, other):
+        return not (self == other)
+all_structs.append(getSlowLogResponses_result)
+getSlowLogResponses_result.thrift_spec = (
+    (0, TType.LIST, 'success', (TType.STRUCT, [TOnlineLogRecord, None], False), None, ),  # 0
+    (1, TType.STRUCT, 'io', [TIOError, None], None, ),  # 1
+)
+
+
+class clearSlowLogResponses_args(object):
+    """
+    Attributes:
+     - serverNames: @param serverNames Set of Server names to clean slowlog responses from
+
+    """
+
+
+    def __init__(self, serverNames=None,):
+        self.serverNames = serverNames
+
+    def read(self, iprot):
+        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
+            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
+            return
+        iprot.readStructBegin()
+        while True:
+            (fname, ftype, fid) = iprot.readFieldBegin()
+            if ftype == TType.STOP:
+                break
+            if fid == 1:
+                if ftype == TType.SET:
+                    self.serverNames = set()
+                    (_etype326, _size323) = iprot.readSetBegin()
+                    for _i327 in range(_size323):
+                        _elem328 = TServerName()
+                        _elem328.read(iprot)
+                        self.serverNames.add(_elem328)
+                    iprot.readSetEnd()
+                else:
+                    iprot.skip(ftype)
+            else:
+                iprot.skip(ftype)
+            iprot.readFieldEnd()
+        iprot.readStructEnd()
+
+    def write(self, oprot):
+        if oprot._fast_encode is not None and self.thrift_spec is not None:
+            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
+            return
+        oprot.writeStructBegin('clearSlowLogResponses_args')
+        if self.serverNames is not None:
+            oprot.writeFieldBegin('serverNames', TType.SET, 1)
+            oprot.writeSetBegin(TType.STRUCT, len(self.serverNames))
+            for iter329 in self.serverNames:
+                iter329.write(oprot)
+            oprot.writeSetEnd()
+            oprot.writeFieldEnd()
+        oprot.writeFieldStop()
+        oprot.writeStructEnd()
+
+    def validate(self):
+        return
+
+    def __repr__(self):
+        L = ['%s=%r' % (key, value)
+             for key, value in self.__dict__.items()]
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
+
+    def __eq__(self, other):
+        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
+
+    def __ne__(self, other):
+        return not (self == other)
+all_structs.append(clearSlowLogResponses_args)
+clearSlowLogResponses_args.thrift_spec = (
+    None,  # 0
+    (1, TType.SET, 'serverNames', (TType.STRUCT, [TServerName, None], False), None, ),  # 1
+)
+
+
+class clearSlowLogResponses_result(object):
+    """
+    Attributes:
+     - success
+     - io
+
+    """
+
+
+    def __init__(self, success=None, io=None,):
+        self.success = success
+        self.io = io
+
+    def read(self, iprot):
+        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
+            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
+            return
+        iprot.readStructBegin()
+        while True:
+            (fname, ftype, fid) = iprot.readFieldBegin()
+            if ftype == TType.STOP:
+                break
+            if fid == 0:
+                if ftype == TType.LIST:
+                    self.success = []
+                    (_etype333, _size330) = iprot.readListBegin()
+                    for _i334 in range(_size330):
+                        _elem335 = iprot.readBool()
+                        self.success.append(_elem335)
+                    iprot.readListEnd()
+                else:
+                    iprot.skip(ftype)
+            elif fid == 1:
+                if ftype == TType.STRUCT:
+                    self.io = TIOError.read(iprot)
+                else:
+                    iprot.skip(ftype)
+            else:
+                iprot.skip(ftype)
+            iprot.readFieldEnd()
+        iprot.readStructEnd()
+
+    def write(self, oprot):
+        if oprot._fast_encode is not None and self.thrift_spec is not None:
+            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
+            return
+        oprot.writeStructBegin('clearSlowLogResponses_result')
+        if self.success is not None:
+            oprot.writeFieldBegin('success', TType.LIST, 0)
+            oprot.writeListBegin(TType.BOOL, len(self.success))
+            for iter336 in self.success:
+                oprot.writeBool(iter336)
+            oprot.writeListEnd()
+            oprot.writeFieldEnd()
+        if self.io is not None:
+            oprot.writeFieldBegin('io', TType.STRUCT, 1)
+            self.io.write(oprot)
+            oprot.writeFieldEnd()
+        oprot.writeFieldStop()
+        oprot.writeStructEnd()
+
+    def validate(self):
+        return
+
+    def __repr__(self):
+        L = ['%s=%r' % (key, value)
+             for key, value in self.__dict__.items()]
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
+
+    def __eq__(self, other):
+        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
+
+    def __ne__(self, other):
+        return not (self == other)
+all_structs.append(clearSlowLogResponses_result)
+clearSlowLogResponses_result.thrift_spec = (
+    (0, TType.LIST, 'success', (TType.BOOL, None, False), None, ),  # 0
+    (1, TType.STRUCT, 'io', [TIOError, None], None, ),  # 1
 )
 
 
@@ -10891,9 +11313,9 @@ class getClusterId_args(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10951,9 +11373,9 @@ class getClusterId_result(object):
         return
 
     def __repr__(self):
-        L = [f'{key}={value!r}'
+        L = ['%s=%r' % (key, value)
              for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
+        return '%s(%s)' % (self.__class__.__name__, ', '.join(L))
 
     def __eq__(self, other):
         return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
@@ -10963,600 +11385,6 @@ class getClusterId_result(object):
 all_structs.append(getClusterId_result)
 getClusterId_result.thrift_spec = (
     (0, TType.STRING, 'success', 'UTF8', None, ),  # 0
-)
-
-
-class getSlowLogResponses_args(object):
-    """
-    Attributes:
-     - serverNames: @param serverNames Server names to get slowlog responses from
-     - logQueryFilter: @param logQueryFilter filter to be used if provided
-
-    """
-
-
-    def __init__(self, serverNames=None, logQueryFilter=None,):
-        self.serverNames = serverNames
-        self.logQueryFilter = logQueryFilter
-
-    def read(self, iprot):
-        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
-            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
-            return
-        iprot.readStructBegin()
-        while True:
-            (fname, ftype, fid) = iprot.readFieldBegin()
-            if ftype == TType.STOP:
-                break
-            if fid == 1:
-                if ftype == TType.SET:
-                    self.serverNames = set()
-                    (_etype305, _size302) = iprot.readSetBegin()
-                    for _i306 in range(_size302):
-                        _elem307 = TServerName()
-                        _elem307.read(iprot)
-                        self.serverNames.add(_elem307)
-                    iprot.readSetEnd()
-                else:
-                    iprot.skip(ftype)
-            elif fid == 2:
-                if ftype == TType.STRUCT:
-                    self.logQueryFilter = TLogQueryFilter()
-                    self.logQueryFilter.read(iprot)
-                else:
-                    iprot.skip(ftype)
-            else:
-                iprot.skip(ftype)
-            iprot.readFieldEnd()
-        iprot.readStructEnd()
-
-    def write(self, oprot):
-        if oprot._fast_encode is not None and self.thrift_spec is not None:
-            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
-            return
-        oprot.writeStructBegin('getSlowLogResponses_args')
-        if self.serverNames is not None:
-            oprot.writeFieldBegin('serverNames', TType.SET, 1)
-            oprot.writeSetBegin(TType.STRUCT, len(self.serverNames))
-            for iter308 in self.serverNames:
-                iter308.write(oprot)
-            oprot.writeSetEnd()
-            oprot.writeFieldEnd()
-        if self.logQueryFilter is not None:
-            oprot.writeFieldBegin('logQueryFilter', TType.STRUCT, 2)
-            self.logQueryFilter.write(oprot)
-            oprot.writeFieldEnd()
-        oprot.writeFieldStop()
-        oprot.writeStructEnd()
-
-    def validate(self):
-        return
-
-    def __repr__(self):
-        L = [f'{key}={value!r}'
-             for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
-
-    def __eq__(self, other):
-        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
-
-    def __ne__(self, other):
-        return not (self == other)
-all_structs.append(getSlowLogResponses_args)
-getSlowLogResponses_args.thrift_spec = (
-    None,  # 0
-    (1, TType.SET, 'serverNames', (TType.STRUCT, [TServerName, None], False), None, ),  # 1
-    (2, TType.STRUCT, 'logQueryFilter', [TLogQueryFilter, None], None, ),  # 2
-)
-
-
-class getSlowLogResponses_result(object):
-    """
-    Attributes:
-     - success
-     - io
-
-    """
-
-
-    def __init__(self, success=None, io=None,):
-        self.success = success
-        self.io = io
-
-    def read(self, iprot):
-        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
-            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
-            return
-        iprot.readStructBegin()
-        while True:
-            (fname, ftype, fid) = iprot.readFieldBegin()
-            if ftype == TType.STOP:
-                break
-            if fid == 0:
-                if ftype == TType.LIST:
-                    self.success = []
-                    (_etype312, _size309) = iprot.readListBegin()
-                    for _i313 in range(_size309):
-                        _elem314 = TOnlineLogRecord()
-                        _elem314.read(iprot)
-                        self.success.append(_elem314)
-                    iprot.readListEnd()
-                else:
-                    iprot.skip(ftype)
-            elif fid == 1:
-                if ftype == TType.STRUCT:
-                    self.io = TIOError.read(iprot)
-                else:
-                    iprot.skip(ftype)
-            else:
-                iprot.skip(ftype)
-            iprot.readFieldEnd()
-        iprot.readStructEnd()
-
-    def write(self, oprot):
-        if oprot._fast_encode is not None and self.thrift_spec is not None:
-            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
-            return
-        oprot.writeStructBegin('getSlowLogResponses_result')
-        if self.success is not None:
-            oprot.writeFieldBegin('success', TType.LIST, 0)
-            oprot.writeListBegin(TType.STRUCT, len(self.success))
-            for iter315 in self.success:
-                iter315.write(oprot)
-            oprot.writeListEnd()
-            oprot.writeFieldEnd()
-        if self.io is not None:
-            oprot.writeFieldBegin('io', TType.STRUCT, 1)
-            self.io.write(oprot)
-            oprot.writeFieldEnd()
-        oprot.writeFieldStop()
-        oprot.writeStructEnd()
-
-    def validate(self):
-        return
-
-    def __repr__(self):
-        L = [f'{key}={value!r}'
-             for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
-
-    def __eq__(self, other):
-        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
-
-    def __ne__(self, other):
-        return not (self == other)
-all_structs.append(getSlowLogResponses_result)
-getSlowLogResponses_result.thrift_spec = (
-    (0, TType.LIST, 'success', (TType.STRUCT, [TOnlineLogRecord, None], False), None, ),  # 0
-    (1, TType.STRUCT, 'io', [TIOError, None], None, ),  # 1
-)
-
-
-class clearSlowLogResponses_args(object):
-    """
-    Attributes:
-     - serverNames: @param serverNames Set of Server names to clean slowlog responses from
-
-    """
-
-
-    def __init__(self, serverNames=None,):
-        self.serverNames = serverNames
-
-    def read(self, iprot):
-        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
-            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
-            return
-        iprot.readStructBegin()
-        while True:
-            (fname, ftype, fid) = iprot.readFieldBegin()
-            if ftype == TType.STOP:
-                break
-            if fid == 1:
-                if ftype == TType.SET:
-                    self.serverNames = set()
-                    (_etype319, _size316) = iprot.readSetBegin()
-                    for _i320 in range(_size316):
-                        _elem321 = TServerName()
-                        _elem321.read(iprot)
-                        self.serverNames.add(_elem321)
-                    iprot.readSetEnd()
-                else:
-                    iprot.skip(ftype)
-            else:
-                iprot.skip(ftype)
-            iprot.readFieldEnd()
-        iprot.readStructEnd()
-
-    def write(self, oprot):
-        if oprot._fast_encode is not None and self.thrift_spec is not None:
-            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
-            return
-        oprot.writeStructBegin('clearSlowLogResponses_args')
-        if self.serverNames is not None:
-            oprot.writeFieldBegin('serverNames', TType.SET, 1)
-            oprot.writeSetBegin(TType.STRUCT, len(self.serverNames))
-            for iter322 in self.serverNames:
-                iter322.write(oprot)
-            oprot.writeSetEnd()
-            oprot.writeFieldEnd()
-        oprot.writeFieldStop()
-        oprot.writeStructEnd()
-
-    def validate(self):
-        return
-
-    def __repr__(self):
-        L = [f'{key}={value!r}'
-             for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
-
-    def __eq__(self, other):
-        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
-
-    def __ne__(self, other):
-        return not (self == other)
-all_structs.append(clearSlowLogResponses_args)
-clearSlowLogResponses_args.thrift_spec = (
-    None,  # 0
-    (1, TType.SET, 'serverNames', (TType.STRUCT, [TServerName, None], False), None, ),  # 1
-)
-
-
-class clearSlowLogResponses_result(object):
-    """
-    Attributes:
-     - success
-     - io
-
-    """
-
-
-    def __init__(self, success=None, io=None,):
-        self.success = success
-        self.io = io
-
-    def read(self, iprot):
-        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
-            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
-            return
-        iprot.readStructBegin()
-        while True:
-            (fname, ftype, fid) = iprot.readFieldBegin()
-            if ftype == TType.STOP:
-                break
-            if fid == 0:
-                if ftype == TType.LIST:
-                    self.success = []
-                    (_etype326, _size323) = iprot.readListBegin()
-                    for _i327 in range(_size323):
-                        _elem328 = iprot.readBool()
-                        self.success.append(_elem328)
-                    iprot.readListEnd()
-                else:
-                    iprot.skip(ftype)
-            elif fid == 1:
-                if ftype == TType.STRUCT:
-                    self.io = TIOError.read(iprot)
-                else:
-                    iprot.skip(ftype)
-            else:
-                iprot.skip(ftype)
-            iprot.readFieldEnd()
-        iprot.readStructEnd()
-
-    def write(self, oprot):
-        if oprot._fast_encode is not None and self.thrift_spec is not None:
-            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
-            return
-        oprot.writeStructBegin('clearSlowLogResponses_result')
-        if self.success is not None:
-            oprot.writeFieldBegin('success', TType.LIST, 0)
-            oprot.writeListBegin(TType.BOOL, len(self.success))
-            for iter329 in self.success:
-                oprot.writeBool(iter329)
-            oprot.writeListEnd()
-            oprot.writeFieldEnd()
-        if self.io is not None:
-            oprot.writeFieldBegin('io', TType.STRUCT, 1)
-            self.io.write(oprot)
-            oprot.writeFieldEnd()
-        oprot.writeFieldStop()
-        oprot.writeStructEnd()
-
-    def validate(self):
-        return
-
-    def __repr__(self):
-        L = [f'{key}={value!r}'
-             for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
-
-    def __eq__(self, other):
-        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
-
-    def __ne__(self, other):
-        return not (self == other)
-all_structs.append(clearSlowLogResponses_result)
-clearSlowLogResponses_result.thrift_spec = (
-    (0, TType.LIST, 'success', (TType.BOOL, None, False), None, ),  # 0
-    (1, TType.STRUCT, 'io', [TIOError, None], None, ),  # 1
-)
-
-
-class grant_args(object):
-    """
-    Attributes:
-     - info
-
-    """
-
-
-    def __init__(self, info=None,):
-        self.info = info
-
-    def read(self, iprot):
-        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
-            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
-            return
-        iprot.readStructBegin()
-        while True:
-            (fname, ftype, fid) = iprot.readFieldBegin()
-            if ftype == TType.STOP:
-                break
-            if fid == 1:
-                if ftype == TType.STRUCT:
-                    self.info = TAccessControlEntity()
-                    self.info.read(iprot)
-                else:
-                    iprot.skip(ftype)
-            else:
-                iprot.skip(ftype)
-            iprot.readFieldEnd()
-        iprot.readStructEnd()
-
-    def write(self, oprot):
-        if oprot._fast_encode is not None and self.thrift_spec is not None:
-            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
-            return
-        oprot.writeStructBegin('grant_args')
-        if self.info is not None:
-            oprot.writeFieldBegin('info', TType.STRUCT, 1)
-            self.info.write(oprot)
-            oprot.writeFieldEnd()
-        oprot.writeFieldStop()
-        oprot.writeStructEnd()
-
-    def validate(self):
-        if self.info is None:
-            raise TProtocolException(message='Required field info is unset!')
-        return
-
-    def __repr__(self):
-        L = [f'{key}={value!r}'
-             for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
-
-    def __eq__(self, other):
-        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
-
-    def __ne__(self, other):
-        return not (self == other)
-all_structs.append(grant_args)
-grant_args.thrift_spec = (
-    None,  # 0
-    (1, TType.STRUCT, 'info', [TAccessControlEntity, None], None, ),  # 1
-)
-
-
-class grant_result(object):
-    """
-    Attributes:
-     - success
-     - io
-
-    """
-
-
-    def __init__(self, success=None, io=None,):
-        self.success = success
-        self.io = io
-
-    def read(self, iprot):
-        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
-            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
-            return
-        iprot.readStructBegin()
-        while True:
-            (fname, ftype, fid) = iprot.readFieldBegin()
-            if ftype == TType.STOP:
-                break
-            if fid == 0:
-                if ftype == TType.BOOL:
-                    self.success = iprot.readBool()
-                else:
-                    iprot.skip(ftype)
-            elif fid == 1:
-                if ftype == TType.STRUCT:
-                    self.io = TIOError.read(iprot)
-                else:
-                    iprot.skip(ftype)
-            else:
-                iprot.skip(ftype)
-            iprot.readFieldEnd()
-        iprot.readStructEnd()
-
-    def write(self, oprot):
-        if oprot._fast_encode is not None and self.thrift_spec is not None:
-            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
-            return
-        oprot.writeStructBegin('grant_result')
-        if self.success is not None:
-            oprot.writeFieldBegin('success', TType.BOOL, 0)
-            oprot.writeBool(self.success)
-            oprot.writeFieldEnd()
-        if self.io is not None:
-            oprot.writeFieldBegin('io', TType.STRUCT, 1)
-            self.io.write(oprot)
-            oprot.writeFieldEnd()
-        oprot.writeFieldStop()
-        oprot.writeStructEnd()
-
-    def validate(self):
-        return
-
-    def __repr__(self):
-        L = [f'{key}={value!r}'
-             for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
-
-    def __eq__(self, other):
-        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
-
-    def __ne__(self, other):
-        return not (self == other)
-all_structs.append(grant_result)
-grant_result.thrift_spec = (
-    (0, TType.BOOL, 'success', None, None, ),  # 0
-    (1, TType.STRUCT, 'io', [TIOError, None], None, ),  # 1
-)
-
-
-class revoke_args(object):
-    """
-    Attributes:
-     - info
-
-    """
-
-
-    def __init__(self, info=None,):
-        self.info = info
-
-    def read(self, iprot):
-        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
-            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
-            return
-        iprot.readStructBegin()
-        while True:
-            (fname, ftype, fid) = iprot.readFieldBegin()
-            if ftype == TType.STOP:
-                break
-            if fid == 1:
-                if ftype == TType.STRUCT:
-                    self.info = TAccessControlEntity()
-                    self.info.read(iprot)
-                else:
-                    iprot.skip(ftype)
-            else:
-                iprot.skip(ftype)
-            iprot.readFieldEnd()
-        iprot.readStructEnd()
-
-    def write(self, oprot):
-        if oprot._fast_encode is not None and self.thrift_spec is not None:
-            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
-            return
-        oprot.writeStructBegin('revoke_args')
-        if self.info is not None:
-            oprot.writeFieldBegin('info', TType.STRUCT, 1)
-            self.info.write(oprot)
-            oprot.writeFieldEnd()
-        oprot.writeFieldStop()
-        oprot.writeStructEnd()
-
-    def validate(self):
-        if self.info is None:
-            raise TProtocolException(message='Required field info is unset!')
-        return
-
-    def __repr__(self):
-        L = [f'{key}={value!r}'
-             for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
-
-    def __eq__(self, other):
-        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
-
-    def __ne__(self, other):
-        return not (self == other)
-all_structs.append(revoke_args)
-revoke_args.thrift_spec = (
-    None,  # 0
-    (1, TType.STRUCT, 'info', [TAccessControlEntity, None], None, ),  # 1
-)
-
-
-class revoke_result(object):
-    """
-    Attributes:
-     - success
-     - io
-
-    """
-
-
-    def __init__(self, success=None, io=None,):
-        self.success = success
-        self.io = io
-
-    def read(self, iprot):
-        if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
-            iprot._fast_decode(self, iprot, [self.__class__, self.thrift_spec])
-            return
-        iprot.readStructBegin()
-        while True:
-            (fname, ftype, fid) = iprot.readFieldBegin()
-            if ftype == TType.STOP:
-                break
-            if fid == 0:
-                if ftype == TType.BOOL:
-                    self.success = iprot.readBool()
-                else:
-                    iprot.skip(ftype)
-            elif fid == 1:
-                if ftype == TType.STRUCT:
-                    self.io = TIOError.read(iprot)
-                else:
-                    iprot.skip(ftype)
-            else:
-                iprot.skip(ftype)
-            iprot.readFieldEnd()
-        iprot.readStructEnd()
-
-    def write(self, oprot):
-        if oprot._fast_encode is not None and self.thrift_spec is not None:
-            oprot.trans.write(oprot._fast_encode(self, [self.__class__, self.thrift_spec]))
-            return
-        oprot.writeStructBegin('revoke_result')
-        if self.success is not None:
-            oprot.writeFieldBegin('success', TType.BOOL, 0)
-            oprot.writeBool(self.success)
-            oprot.writeFieldEnd()
-        if self.io is not None:
-            oprot.writeFieldBegin('io', TType.STRUCT, 1)
-            self.io.write(oprot)
-            oprot.writeFieldEnd()
-        oprot.writeFieldStop()
-        oprot.writeStructEnd()
-
-    def validate(self):
-        return
-
-    def __repr__(self):
-        L = [f'{key}={value!r}'
-             for key, value in self.__dict__.items()]
-        return f"{self.__class__.__name__}({', '.join(L)})"
-
-    def __eq__(self, other):
-        return isinstance(other, self.__class__) and self.__dict__ == other.__dict__
-
-    def __ne__(self, other):
-        return not (self == other)
-all_structs.append(revoke_result)
-revoke_result.thrift_spec = (
-    (0, TType.BOOL, 'success', None, None, ),  # 0
-    (1, TType.STRUCT, 'io', [TIOError, None], None, ),  # 1
 )
 fix_spec(all_structs)
 del all_structs

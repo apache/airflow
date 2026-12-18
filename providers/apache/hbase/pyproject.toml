@@ -127,6 +127,7 @@ name = "airflow.providers.apache.hbase"
 [tool.flit.sdist]
 include = [
     "docs/",
+    "scripts/generate_thrift.py",
     "provider.yaml",
     "src/airflow/__init__.py",
     "src/airflow/providers/__init__.py",

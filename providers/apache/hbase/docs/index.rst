@@ -36,6 +36,7 @@
    Operators <operators>
    Sensors <sensors>
    Hooks <hooks>
+   Thrift bindings <thrift-bindings>
    Example DAGs <example-dags>
 
 .. toctree::
