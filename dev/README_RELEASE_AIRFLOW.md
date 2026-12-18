@@ -24,6 +24,7 @@
 - [Perform review of security issues that are marked for the release](#perform-review-of-security-issues-that-are-marked-for-the-release)
 - [Selecting what to put into the release](#selecting-what-to-put-into-the-release)
   - [CI of the `vX-Y-test` branch](#ci-of-the-vx-y-test-branch)
+  - [Syncing CI and dev-tooling changes to `vX-Y-test`](#syncing-ci-and-dev-tooling-changes-to-vx-y-test)
   - [Beta releases: fast-forwarding `vX-Y-test` to `main`](#beta-releases-fast-forwarding-vx-y-test-to-main)
   - [i18n workflow](#i18n-workflow)
   - [Selecting what to cherry-pick](#selecting-what-to-cherry-pick)
@@ -152,7 +153,8 @@ images (a workflow run on `main`, as the mirror is shared by all branches) and w
   review, which starts its CI, and merge it once the CI has passed.
 
 - **RC** - before you open the PR syncing `vX-Y-test` into `vX-Y-stable`, and before the full-run
-  check in the next section:
+  check in the next section. Sync the CI and dev-tooling changes from `main` first (see
+  [Syncing CI and dev-tooling changes to `vX-Y-test`](#syncing-ci-and-dev-tooling-changes-to-vx-y-test)):
 
   ```shell script
   git switch vX-Y-test
@@ -191,6 +193,46 @@ This starts both architectures for the branch HEAD (add `-f platform=amd` or `-f
 one of them, and `-f force=true` to repeat a run that already succeeded for HEAD). You can also start
 one directly with `gh workflow run ci-amd.yml --repo apache/airflow --ref vX-Y-test`. Starting a new
 full run cancels the full run of the same workflow already in progress on the branch.
+
+## Syncing CI and dev-tooling changes to `vX-Y-test`
+
+CI and dev-tooling changes (`scripts/`, `dev/`, `.github/`, `Dockerfile.ci` and the other CI
+configuration files) are not backported one PR at a time, and do not get a `backport-to-vX-Y-test`
+label. They build on each other: a single backport often conflicts because an earlier change never
+reached the branch, and the backport PRs pile up as failed or draft PRs, each with its own CI run.
+Instead, they reach `vX-Y-test` in one sync PR:
+
+1. List the CI/dev changes merged to `main` that are not on `vX-Y-test` yet, and decide which apply
+   to the branch. Changes to workflows or tools that only run from `main`, dependency bumps the
+   branch already has, and changes that need product code only `main` has are left out.
+2. Cherry-pick them with `git cherry-pick -x` onto a branch made from the tip of `vX-Y-test`, one
+   commit per PR, in the order they were merged to `main`. When one conflicts because it builds on an
+   earlier change that is not on the branch, add that earlier change before it. Generated files such
+   as the breeze command images are regenerated once, at the end.
+3. Open one PR, `[vX-Y-test] Sync CI and dev tooling changes from main`, which lists what was
+   included, what was left out and why, and the open backport PRs it replaces.
+4. When its CI has passed, a committer fast-forwards `vX-Y-test` to the PR head instead of merging
+   it, so every change keeps its own commit and stays traceable to its PR on `main`:
+
+   ```shell script
+   git fetch upstream vX-Y-test
+   git merge-base --is-ancestor upstream/vX-Y-test <pr-head-sha>
+   git push upstream <pr-head-sha>:refs/heads/vX-Y-test
+   ```
+
+   GitHub marks the PR as merged. If `vX-Y-test` moved in the meantime, rebase the PR onto it first.
+5. Close the backport PRs it replaced.
+
+Run the sync:
+
+- periodically, so the branch's CI does not drift far from `main`'s,
+- when a CI/dev change is a must-have on the branch (for example when its CI is broken without it),
+- always before preparing a release from the branch, before the upgrade check of the RC (see
+  [Before cutting a beta or an RC](#before-cutting-a-beta-or-an-rc-refresh-the-base-images-and-the-important-ci-versions)).
+
+The [`airflow-sync-ci-to-release-branch`](../.agents/skills/airflow-sync-ci-to-release-branch/SKILL.md)
+agent skill walks through these steps. The sync is not needed while `vX-Y-test` is being
+fast-forwarded to `main` for beta releases, as the branch then gets everything from `main`.
 
 ## Beta releases: fast-forwarding `vX-Y-test` to `main`
 
@@ -238,7 +280,6 @@ branch to the `.github/` configuration on `main` (see below), pause the followin
   (keep `workflow_dispatch`), so no `[vX-Y-test] Upgrade important CI environment` PRs are opened.
 - `.github/dependabot.yml` - add `open-pull-requests-limit: 0` to every `target-branch: vX-Y-test`
   entry, so Dependabot does not open version-update PRs against the branch.
-- `.github/boring-cyborg.yml` - comment out the `backport-to-vX-Y-test` auto-labelling rule.
 - `.github/workflows/automatic-backport.yml` - add `vX-Y-test` to `BACKPORT_PAUSED_BRANCHES`, so a
   `backport-to-vX-Y-test` label added by hand does not open a backport PR either.
 
@@ -369,6 +410,9 @@ Other bugfixes can be added on a best-effort basis, but if something is going to
 (maybe it has a lot of conflicts, or heavily depends on a new feature or API that's not being backported),
 it's OK to leave it out of the release at your sole discretion as the release manager -
 if you do this, update the milestone in the issue to the "next" minor release.
+
+CI and dev-tooling changes are not selected here: they reach the branch in a sync PR, see
+[Syncing CI and dev-tooling changes to `vX-Y-test`](#syncing-ci-and-dev-tooling-changes-to-vx-y-test).
 
 Many issues will be marked with the target release as their Milestone; this is a good shortlist
 to start with for what to cherry-pick.
@@ -518,8 +562,8 @@ The Release Candidate artifacts we vote upon should be the exact ones we vote ag
 > (`X.Y.0rc1`), `vX-Y-test` stops being fast-forwarded to `main` and changes reach it only by
 > cherry-picking from now on. Before cutting `X.Y.0rc1`, re-enable the `vX-Y-test` automation that
 > was paused for the betas in a PR to `main`: uncomment the `schedule` in
-> `.github/workflows/scheduled-upgrade-check-vX-Y-test.yml` and the `backport-to-vX-Y-test` rule in
-> `.github/boring-cyborg.yml`, remove `open-pull-requests-limit: 0` from the `vX-Y-test` entries in
+> `.github/workflows/scheduled-upgrade-check-vX-Y-test.yml`, remove `open-pull-requests-limit: 0`
+> from the `vX-Y-test` entries in
 > `.github/dependabot.yml`, and remove `vX-Y-test` from `BACKPORT_PAUSED_BRANCHES` in
 > `.github/workflows/automatic-backport.yml`. See
 > [Beta releases: fast-forwarding `vX-Y-test` to `main`](#beta-releases-fast-forwarding-vx-y-test-to-main).
@@ -644,7 +688,6 @@ still works but is no longer recommended.
     gh label create 'backport-to-vX-Y-test' --repo apache/airflow --description 'Backport to vX-Y-test' --color 0e8a16
     ```
 
-- Update `.github/boring-cyborg.yml` and add `backport-to-vX-Y-test` auto-assignment for the new branch.
 - Update the `DEFAULT_BRANCHES` list in `dev/sync_fork.sh` to replace the previous `vX-Y-test` entry
   with the newly cut `vX-Y-test` branch so contributors using the helper sync the current release branch
   by default.
