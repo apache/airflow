@@ -554,25 +554,30 @@ class TestDagRunDetail:
 
     @conf_vars({("core", "multi_team"): "True"})
     @mock.patch.object(DagModel, "get_team_name", autospec=True)
-    def test_get_team_owned_dag_run(self, mock_get_team_name, client, session, dag_maker):
+    def test_get_team_owned_dag_run(self, mock_get_team_name, client, session, dag_maker, event_loop_queries):
         dag_id = "test_team_owned_dag_run"
         run_id = "test_run"
-        with dag_maker(dag_id=dag_id, session=session):
+        bundle_name = "detail-test-bundle"
+        with dag_maker(dag_id=dag_id, bundle_name=bundle_name, session=session):
             EmptyOperator(task_id="task")
         dag_maker.create_dagrun(run_id=run_id)
 
-        bundle = DagBundleModel(name="detail-test-bundle")
-        bundle.teams.append(Team(name="detail-test-team"))
-        session.add(bundle)
-        session.flush()
-        session.execute(update(DagModel).where(DagModel.dag_id == dag_id).values(bundle_name=bundle.name))
+        team = Team(name="detail-test-team")
+        bundle = session.get(DagBundleModel, bundle_name)
+        bundle.teams.append(team)
         session.commit()
 
-        response = client.get(f"/execution/dag-runs/{dag_id}/{run_id}")
+        try:
+            event_loop_queries.clear()
+            response = client.get(f"/execution/dag-runs/{dag_id}/{run_id}")
 
-        assert response.status_code == 200
-        assert response.json()["team_name"] == "detail-test-team"
-        mock_get_team_name.assert_not_called()
+            assert response.status_code == 200
+            assert response.json()["team_name"] == "detail-test-team"
+            assert not event_loop_queries
+            mock_get_team_name.assert_not_called()
+        finally:
+            session.delete(team)
+            session.commit()
 
     @pytest.mark.parametrize(
         ("conf_value", "expected", "offload"),
