@@ -55,9 +55,12 @@ def exec_app(client):
 def async_db_engine():
     previous_engine, previous_session = settings.async_engine, settings.AsyncSession
     settings._configure_async_session()
+    engine = settings.async_engine
     try:
-        yield settings.async_engine
+        yield engine
     finally:
+        if engine is not None:
+            engine.sync_engine.dispose()
         settings.async_engine, settings.AsyncSession = previous_engine, previous_session
 
 
