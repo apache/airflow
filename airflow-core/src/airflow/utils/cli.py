@@ -780,6 +780,7 @@ def suppress_logs_and_warning(f: T) -> T:
 
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
+                previous_disable = logging.root.manager.disable
                 logging.disable(logging.CRITICAL)
 
                 def drop(*_, **__):
@@ -792,9 +793,7 @@ def suppress_logs_and_warning(f: T) -> T:
                 try:
                     f(*args, **kwargs)
                 finally:
-                    # logging output again depends on the effective
-                    # levels of individual loggers
-                    logging.disable(logging.NOTSET)
+                    logging.disable(previous_disable)
                     respect_stdlib_disable.__code__ = old_fn
 
     return cast("T", _wrapper)

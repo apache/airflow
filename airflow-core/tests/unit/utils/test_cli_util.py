@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import logging
 import os
 import shutil
 import sys
@@ -96,6 +97,16 @@ def _make_deferred_path_bundle(tmp_path: Path) -> _DeferredPathBundle:
 
 
 class TestCliUtil:
+    @pytest.mark.non_db_test_override
+    def test_suppress_logs_and_warning_restores_logging_disable_level(self):
+        original_disable = logging.root.manager.disable
+        try:
+            logging.disable(logging.ERROR)
+            cli.suppress_logs_and_warning(lambda _args: None)(Namespace(verbose=False))
+            assert logging.root.manager.disable == logging.ERROR
+        finally:
+            logging.disable(original_disable)
+
     def test_metrics_build(self):
         func_name = "test"
         namespace = Namespace(dag_id="foo", task_id="bar", subcommand="test")
