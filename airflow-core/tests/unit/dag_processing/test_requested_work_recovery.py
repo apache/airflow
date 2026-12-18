@@ -561,8 +561,9 @@ def test_queued_callback_preserves_priority_request_behind_running_parse(create,
     autospec=True,
     side_effect=DagFileProcessorManager._find_files_in_bundle,
 )
+@mock.patch.object(DagFileProcessorManager, "_service_processor_sockets", autospec=True)
 def test_failed_bundle_claims_allow_healthy_priority_work_then_resume(
-    find_files, create, api_manager, tmp_path, failure
+    _sockets, find_files, create, api_manager, tmp_path, failure
 ):
     manager, client, ready = api_manager
     broken = mock.create_autospec(BaseDagBundle, instance=True)
