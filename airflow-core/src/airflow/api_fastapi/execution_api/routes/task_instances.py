@@ -32,6 +32,7 @@ import attrs
 import structlog
 from cadwyn import VersionedAPIRouter
 from fastapi import Body, HTTPException, Query, Response, Security, status
+from fastapi.concurrency import run_in_threadpool
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -120,6 +121,7 @@ from airflow.models.xcom import EXTERNAL_CLEAR_TARGET_XCOM_KEY, XComModel, build
 from airflow.serialization.definitions.assets import SerializedAsset, SerializedAssetUniqueKey
 from airflow.state import get_state_backend
 from airflow.triggers.base import TriggerEvent
+from airflow.utils.session import create_session
 from airflow.utils.sqlalchemy import get_dialect_name, is_deadlock_error
 from airflow.utils.state import DagRunState, IntermediateTIState, TaskInstanceState, TerminalTIState
 
@@ -445,10 +447,10 @@ def ti_run(
     },
 )
 @skip_auto_ti_attempt_live
-def ti_update_state(
+async def ti_update_state(
     task_instance_id: UUID,
     ti_patch_payload: Annotated[TIStateUpdate, Body()],
-    session: SessionDep,
+    session: AsyncSessionDep,
     dag_bag: DagBagDep,
 ):
     """
@@ -459,6 +461,64 @@ def ti_update_state(
     """
     bind_contextvars(ti_id=str(task_instance_id))
     log.debug("Updating task instance state", new_state=ti_patch_payload.state)
+
+    try:
+        previous_state, working_set = tuple(
+            (
+                await session.execute(
+                    select(TI.state, TI.working_set)
+                    .where(TI.id == task_instance_id)
+                    .execution_options(include_all_attempts=True)
+                )
+            ).one()
+        )
+    except NoResultFound:
+        _raise_ti_not_in_live_table(task_instance_id, archived_in_history=False)
+    if working_set is None:
+        if not (
+            isinstance(ti_patch_payload, TITerminalStatePayload)
+            and ti_patch_payload.state == TerminalStateNonSuccess.SERVER_TERMINATED
+        ):
+            _raise_ti_not_in_live_table(
+                task_instance_id, archived_in_history=IdentifyArchivedTaskStateUpdates.is_applied
+            )
+    elif (
+        not (
+            isinstance(ti_patch_payload, TITerminalStatePayload)
+            and ti_patch_payload.state == TerminalStateNonSuccess.SERVER_TERMINATED
+        )
+        and ti_patch_payload.state.value == previous_state
+    ):
+        log.info(
+            "Duplicate state update request received; state already set",
+            requested_state=ti_patch_payload.state.value,
+            previous_state=previous_state,
+        )
+        return Response(status_code=status.HTTP_200_OK)
+
+    session_info = dict(session.info)
+    await session.close()
+
+    def _execute_in_worker() -> Response | None:
+        with create_session(scoped=False) as sync_session:
+            sync_session.info.update(session_info)
+            return _run_ti_state_update_sync(
+                sync_session,
+                task_instance_id=task_instance_id,
+                ti_patch_payload=ti_patch_payload,
+                dag_bag=dag_bag,
+            )
+
+    return await run_in_threadpool(_execute_in_worker)
+
+
+def _run_ti_state_update_sync(
+    session: Session,
+    *,
+    task_instance_id: UUID,
+    ti_patch_payload: TIStateUpdate,
+    dag_bag: DagBagDep,
+) -> Response | None:
 
     if isinstance(ti_patch_payload, TITerminalStatePayload) and (
         ti_patch_payload.state == TerminalStateNonSuccess.SERVER_TERMINATED
@@ -809,6 +869,8 @@ def ti_update_state(
 
     for callback in asset_callbacks:
         callback()
+
+    return None
 
 
 def _build_rejected_gate_payload(
