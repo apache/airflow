@@ -24,7 +24,7 @@ import pytest
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.datadog.hooks.datadog import DatadogHook
+from airflow.providers.datadog.hooks.datadog import DatadogApiError, DatadogHook
 
 APP_KEY = "app_key"
 API_KEY = "api_key"
@@ -77,6 +77,12 @@ class TestDatadogHook:
     def test_validate_response_invalid(self):
         with pytest.raises(AirflowException):
             self.hook.validate_response({"status": "error"})
+
+    def test_validate_response_error_without_status(self):
+        errors = ["This organization is not enabled for the v1 events API."]
+
+        with pytest.raises(DatadogApiError, match="not enabled for the v1 events API"):
+            self.hook.validate_response({"errors": errors})
 
     @mock.patch("airflow.providers.datadog.hooks.datadog.api.Metric.send")
     def test_send_metric(self, mock_send):

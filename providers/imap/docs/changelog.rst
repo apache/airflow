@@ -26,6 +26,24 @@
 Changelog
 ---------
 
+3.13.2
+......
+
+Misc
+~~~~
+
+* ``Remove airflow.utils.log.logging_mixin import from IMAP provider (#79085)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 3.13.1
 ......
 

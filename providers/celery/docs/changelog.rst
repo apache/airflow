@@ -27,6 +27,48 @@
 Changelog
 ---------
 
+4.1.0
+.....
+
+.. note::
+   With ``[celery] ssl_active = True`` and a RabbitMQ (AMQP) broker, the host name in the broker
+   certificate is now checked against the host in ``broker_url``. If the certificate does not
+   contain that host name or IP address, set the new ``[celery] ssl_check_hostname`` option to
+   ``False``. The check is not made when the broker host is ``localhost``, ``127.0.0.1`` or ``::1``,
+   when ``broker_url``, ``broker_read_url`` or ``broker_write_url`` lists several brokers (separated
+   by ``;`` or given as a list), or when ``broker_read_url`` or ``broker_write_url`` points to a
+   different host. The broker URLs are read from ``[celery]``, ``extra_celery_config``, the
+   ``celery_config_options`` module and the ``CELERY_BROKER_URL``, ``CELERY_BROKER_READ_URL`` and
+   ``CELERY_BROKER_WRITE_URL`` environment variables. A skipped check is logged as a warning unless
+   the broker is local.
+
+Features
+~~~~~~~~
+
+* ``Check the RabbitMQ broker host name when Celery SSL is active (#79013)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Read only task state from the Celery result backend (#78087)``
+* ``Fix reading Celery task state from the database result backend with celery 5.7 (#78151)``
+
+Misc
+~~~~
+
+* ``Declare the 'lockfile' dependency the provider imports directly (#78925)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Consolidate Celery default configuration tests (#72857)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``Upgrade kubernetes client to version 37 (#77168)``
+
 4.0.1
 .....
 

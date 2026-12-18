@@ -22,18 +22,14 @@ import tarfile
 import tempfile
 from abc import abstractmethod
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
 
-import structlog
 from google.api_core.exceptions import NotFound
 
-from airflow.dag_processing.bundles.base import BaseDagBundle
+from airflow.providers.common.compat.bundles import BaseDagBundle
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.google.cloud.hooks.gcs import GCSHook
 from airflow.providers.google.common.hooks.base_google import GoogleBaseHook
-
-if TYPE_CHECKING:
-    from structlog.typing import FilteringBoundLogger
 
 
 def _require_tar_data_filter() -> None:
@@ -67,21 +63,11 @@ class _GCSDagBundleBase(BaseDagBundle):
         self.bucket_name = bucket_name
         # Local path where GCS Dags are downloaded
         self.gcs_dags_dir: Path = self.base_dir
-        self._log = self._get_logger()
         self._gcs_hook: GCSHook | None = None
 
-    def _log_bindings(self) -> dict[str, str | None]:
+    def _get_log_context(self) -> dict[str, Any]:
         """Return log context shared by every GCS Dag bundle."""
-        return {
-            "bundle_name": self.name,
-            "version": self.version,
-            "bucket_name": self.bucket_name,
-            "gcp_conn_id": self.gcp_conn_id,
-        }
-
-    def _get_logger(self) -> FilteringBoundLogger:
-        """Return a logger bound with the context common to every GCS Dag bundle."""
-        return structlog.get_logger(__name__).bind(**self._log_bindings())
+        return {"bucket_name": self.bucket_name, "gcp_conn_id": self.gcp_conn_id}
 
     @abstractmethod
     def _console_url(self, domain: str) -> str:
@@ -186,9 +172,9 @@ class GCSDagBundle(_GCSDagBundleBase):
         self.prefix = prefix
         super().__init__(gcp_conn_id=gcp_conn_id, bucket_name=bucket_name, **kwargs)
 
-    def _get_logger(self) -> FilteringBoundLogger:
-        """Return a logger bound with this prefix bundle's context."""
-        return structlog.get_logger(__name__).bind(**self._log_bindings(), prefix=self.prefix)
+    def _get_log_context(self) -> dict[str, Any]:
+        """Add the prefix to the shared log context."""
+        return {**super()._get_log_context(), "prefix": self.prefix}
 
     def _console_url(self, domain: str) -> str:
         # https://console.cloud.google.com/storage/browser/<bucket-name>/<prefix>
@@ -254,9 +240,9 @@ class GCSArchiveDagBundle(_GCSDagBundleBase):
         # Keep the Dag tree and its staging dirs under the bundle's own base_dir.
         self.gcs_dags_dir = self.base_dir / "dags"
 
-    def _get_logger(self) -> FilteringBoundLogger:
-        """Return a logger bound with this archive bundle's context."""
-        return structlog.get_logger(__name__).bind(**self._log_bindings(), archive_object=self.archive_object)
+    def _get_log_context(self) -> dict[str, Any]:
+        """Add the archive object to the shared log context."""
+        return {**super()._get_log_context(), "archive_object": self.archive_object}
 
     def _console_url(self, domain: str) -> str:
         # https://console.cloud.google.com/storage/browser/_details/<bucket>/<object>

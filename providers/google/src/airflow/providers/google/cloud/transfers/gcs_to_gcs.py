@@ -243,19 +243,19 @@ class GCSToGCSOperator(BaseOperator):
             warnings.warn(
                 "Usage of wildcard (*) in 'source_object' is deprecated, utilize 'match_glob' instead. Planned removal date: October 5, 2026.",
                 AirflowProviderDeprecationWarning,
-                stacklevel=2,
+                stacklevel=1,
             )
         if self.source_objects and any(WILDCARD in obj for obj in self.source_objects):
             warnings.warn(
                 "Usage of wildcard (*) in 'source_objects' is deprecated, utilize 'match_glob' instead. Planned removal date: October 5, 2026.",
                 AirflowProviderDeprecationWarning,
-                stacklevel=2,
+                stacklevel=1,
             )
         if self.delimiter:
             warnings.warn(
                 "Usage of 'delimiter' is deprecated, please use 'match_glob' instead. Planned removal date: October 5, 2026.",
                 AirflowProviderDeprecationWarning,
-                stacklevel=2,
+                stacklevel=1,
             )
 
     def execute(self, context: Context) -> list[str]:
