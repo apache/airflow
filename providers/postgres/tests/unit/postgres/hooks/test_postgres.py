@@ -1438,6 +1438,11 @@ class TestPostgresHookBulkTableName:
             "(SELECT * FROM t)",
             "(SELECT a FROM t WHERE b = 'x)y' AND c IN (1, 2))",
             '(SELECT "a)b" FROM t)',
+            "(SELECT a FROM t WHERE b ~ '^x$')",
+            "(SELECT a FROM t WHERE b = 'x;y' OR b = '/*' OR b = '--')",
+            '(SELECT "a;b$" FROM t)',
+            "(\n  -- nightly export (all rows)\n  SELECT a FROM t\n)",
+            "(SELECT a -- don't add a column\r\n FROM t)",
         ],
     )
     def test_bulk_dump_accepts_query(self, query):
@@ -1455,6 +1460,9 @@ class TestPostgresHookBulkTableName:
             "(SELECT $$)$$)",
             "(SELECT E'\\')')",
             "(SELECT 1",
+            "(SELECT 1 --\r) TO PROGRAM 'cat'; COPY (SELECT 1 --\n)",
+            "(SELECT 1 /* ) TO PROGRAM 'cat' ( */)",
+            "(SELECT 1 WHERE 'a' = $x$)$x$)",
         ],
     )
     def test_bulk_dump_does_not_pass_other_values_as_query(self, value):
