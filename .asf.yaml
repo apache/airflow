@@ -365,8 +365,6 @@ github:
           type: User
         - id: jscheffl
           type: User
-        - id: eladkal
-          type: User
       deployment_branch_policy:
         protected_branches: false
         policies:
