@@ -303,19 +303,48 @@ def update_job_for_repair(operator: Any, hook: Any, job_id: int, run_state: RunS
         hook.update_job(job_id=job_id, json=new_settings_json)
 
 
-def _handle_deferrable_databricks_operator_execution(operator, hook, log, context) -> None:
+def _get_or_submit_deferrable_run(operator, context: Context) -> int | None:
+    """
+    Return the run id a durable deferrable operator should defer on, submitting a run only if needed.
+
+    Returns ``None`` when the run stored by an earlier try already succeeded, so there is nothing to wait for.
+    """
+    decision = operator.get_resume_decision(context)
+    if decision.action == "reconnect":
+        return cast("int", decision.external_id)
+    if decision.action == "already_succeeded":
+        operator.get_job_result(decision.external_id, context)
+        if operator.do_xcom_push:
+            job_id = operator._hook.get_job_id(decision.external_id)
+            context["ti"].xcom_push(key=XCOM_JOB_ID_KEY, value=job_id)
+        return None
+    if decision.action == "resume":
+        resumed_id = operator.resume_stored_job(context, decision)
+        if resumed_id is not None:
+            return cast("int", resumed_id)
+    run_id = operator.submit_job(context)
+    operator.persist_job_id(context, run_id)
+    return run_id
+
+
+def _handle_deferrable_databricks_operator_execution(
+    operator, hook, log, context, announce_submission: bool = True
+) -> None:
     """
     Handle the Airflow + Databricks lifecycle logic for deferrable Databricks operators.
 
     :param operator: Databricks async operator being handled
     :param context: Airflow context
+    :param announce_submission: Whether to log the run as freshly submitted. Set ``False`` when the run
+        was submitted elsewhere or by an earlier try, so the log does not claim a new submission.
     """
     job_id = hook.get_job_id(operator.run_id)
     if operator.do_xcom_push and context is not None:
         context["ti"].xcom_push(key=XCOM_JOB_ID_KEY, value=job_id)
     if operator.do_xcom_push and context is not None:
         context["ti"].xcom_push(key=XCOM_RUN_ID_KEY, value=operator.run_id)
-    log.info("Run submitted with run_id: %s", operator.run_id)
+    if announce_submission:
+        log.info("Run submitted with run_id: %s", operator.run_id)
 
     run_page_url = hook.get_run_page_url(operator.run_id)
     if operator.do_xcom_push and context is not None:
@@ -849,8 +878,8 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
         into the ``new_cluster`` ``spark_conf`` so the Spark job sends OL events to the same backend
         as Airflow. Defaults to the ``openlineage.spark_inject_transport_info`` config value.
     :param durable: When ``True`` (the default), the Databricks run id is persisted to task state
-        before polling begins so that a worker crash and retry reconnects to the existing run
-        instead of submitting a duplicate. Set to ``False`` to always submit a fresh run on retry.
+        before polling or deferring begins so that a worker crash and retry reconnects to the existing
+        run instead of submitting a duplicate. Set to ``False`` to always submit a fresh run on retry.
         Requires Airflow 3.3+; on earlier versions it is silently ignored.
 
     .. note::
@@ -1031,9 +1060,12 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
 
     def execute(self, context: Context):
         if self.deferrable:
-            normalised = self._prepare_submit_json(context)
-            self.run_id = self._hook.submit_run(normalised)
-            _handle_deferrable_databricks_operator_execution(self, self._hook, self.log, context)
+            if (run_id := _get_or_submit_deferrable_run(self, context)) is None:
+                return None
+            self.run_id = run_id
+            _handle_deferrable_databricks_operator_execution(
+                self, self._hook, self.log, context, announce_submission=False
+            )
         else:
             return self.execute_resumable(context)
 
@@ -1358,13 +1390,12 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
             will not get triggered.
     :param cancel_previous_runs: Cancel all existing running jobs before submitting new one.
     :param durable: When ``True`` (the default), the Databricks run id is persisted to task state
-        before polling begins so that a worker crash and retry reconnects to the existing run
-        instead of triggering a duplicate run of the same job. Set to ``False`` to always trigger a
+        before polling or deferring begins so that a worker crash and retry reconnects to the existing
+        run instead of triggering a duplicate run of the same job. Set to ``False`` to always trigger a
         fresh run on retry. Requires Airflow 3.3+; on earlier versions it is silently ignored.
     :param resume_on_retry: When ``True`` (the default), a retry that finds the stored run failed, timed
         out or canceled repairs it instead of triggering a new run. Set to ``False`` to trigger a new run
         instead. Unlike ``repair_run``, this acts between tries, not within one. Requires Airflow 3.5+.
-        Only applies when ``deferrable=False``.
     :param forward_dag_params: Whether to forward Dag-level params as ``job_parameters``
         when no ``job_parameters`` are specified. (default: ``True``)
 
@@ -1525,9 +1556,12 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
 
     def execute(self, context: Context):
         if self.deferrable:
-            json = self._prepare_run_now_json(context)
-            self.run_id = self._hook.run_now(json)
-            _handle_deferrable_databricks_operator_execution(self, self._hook, self.log, context)
+            if (run_id := _get_or_submit_deferrable_run(self, context)) is None:
+                return None
+            self.run_id = run_id
+            _handle_deferrable_databricks_operator_execution(
+                self, self._hook, self.log, context, announce_submission=False
+            )
         else:
             return self.execute_resumable(context)
 
