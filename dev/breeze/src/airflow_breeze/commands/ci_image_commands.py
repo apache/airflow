@@ -95,6 +95,7 @@ from airflow_breeze.utils.docker_command_utils import (
     build_cache,
     check_remote_ghcr_io_commands,
     get_docker_build_env,
+    load_image_file,
     make_sure_builder_configured,
     perform_environment_checks,
     prepare_docker_build_command,
@@ -642,10 +643,7 @@ def load(
         sys.exit(1)
 
     console_print(f"[info]Loading Python CI image from {image_file_to_load}[/]")
-    result = run_command(["docker", "image", "load", "-i", image_file_to_load.as_posix()], check=False)
-    if result.returncode != 0:
-        console_print(f"[error]Error when loading image: {result.stdout}[/]")
-        sys.exit(result.returncode)
+    load_image_file(image_file_to_load, build_ci_params.airflow_image_name)
     if not skip_image_file_deletion:
         console_print(f"[info]Deleting image file {image_file_to_load}[/]")
         image_file_to_load.unlink()
