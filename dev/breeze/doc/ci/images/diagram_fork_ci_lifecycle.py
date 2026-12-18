@@ -50,7 +50,7 @@ digraph lifecycle {
   ready   [label="Green\nready for maintainer review\nCI passed", fillcolor="#e6f4ea", color="#3d8b57"];
   authordraft [label="Green, author's draft\nstays a draft, no review label\nuntil the author marks it ready", fillcolor="#e6f4ea", color="#3d8b57"];
   rebase  [label="Green, base too old\nready for maintainer review\nCI passed pending until a rebase", fillcolor="#fff6db", color="#b38a1d"];
-  needs   [label="CI files changed\nneeds project ci\n(fork CI not used)", fillcolor="#fff6db", color="#b38a1d"];
+  needs   [label="CI files changed\nneeds project ci\nCI passed fails until a maintainer\nadds use project ci", fillcolor="#fff6db", color="#b38a1d"];
   project [label="Project CI\n(use project ci)\nruns on the next push\nor a close and reopen"];
   approved[label="Approved"];
   merged  [label="Merged", fillcolor="#e6f4ea", color="#3d8b57"];

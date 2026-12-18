@@ -1117,6 +1117,19 @@ def install_airflow_and_providers(
     console.print("\n[green]Done!")
 
 
+def is_airflow_setting_attribute_on_multifernet(airflow_distribution: str) -> bool:
+    """
+    Check if the pinned Airflow version sets ``is_encrypted`` on the MultiFernet it builds.
+
+    Airflow before 3.2 does, and cryptography 51 turned MultiFernet into a Rust class that rejects
+    new attributes. Airflow 3.2 wraps MultiFernet in its own class instead.
+    """
+    match = re.search(r"==(\d+)\.(\d+)\.", airflow_distribution)
+    if not match:
+        return False
+    return (int(match.group(1)), int(match.group(2))) < (3, 2)
+
+
 def _install_airflow_and_optionally_providers_together(
     installation_spec: InstallationSpec, github_actions: bool
 ):
@@ -1134,6 +1147,9 @@ def _install_airflow_and_optionally_providers_together(
             f"\n[bright_blue]Adding airflow distribution to installation: {installation_spec.airflow_distribution} "
         )
         base_install_cmd.append(installation_spec.airflow_distribution)
+        if is_airflow_setting_attribute_on_multifernet(installation_spec.airflow_distribution):
+            console.print("[bright_blue]Capping cryptography below 51 for Airflow older than 3.2")
+            base_install_cmd.append("cryptography<51")
     if installation_spec.airflow_core_distribution:
         console.print(
             f"\n[bright_blue]Adding airflow core distribution to installation: {installation_spec.airflow_core_distribution}"

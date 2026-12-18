@@ -25,6 +25,25 @@
 Changelog
 ---------
 
+1.24.0
+......
+
+Features
+~~~~~~~~
+
+* ``Add a 'BaseDagBundle' compat shim with shared Dag bundle logging (#69859)``
+* ``Export 'DatasetVersionDatasetFacet' from the OpenLineage compat module (#78299)``
+* ``Backport the durable reconnect decision to Airflow 3.3 and 3.4 (#78607)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+
 1.23.1
 ......
 

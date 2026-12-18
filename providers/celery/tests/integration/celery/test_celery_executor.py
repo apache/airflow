@@ -426,9 +426,7 @@ class TestBulkStateFetcher:
             ):
                 caplog.clear()
                 mock_session = mock_backend.ResultSession.return_value
-                mock_session.scalars.return_value.all.return_value = [
-                    mock.MagicMock(**{"to_dict.return_value": {"status": "SUCCESS", "task_id": "123"}})
-                ]
+                mock_session.execute.return_value.all.return_value = [("123", "SUCCESS")]
 
                 fetcher = celery_executor_utils.BulkStateFetcher(1)
                 result = fetcher.get_many(
@@ -455,10 +453,8 @@ class TestBulkStateFetcher:
             ):
                 caplog.clear()
                 mock_session = mock_backend.ResultSession.return_value
-                mock_retry_db_result = mock_session.scalars.return_value.all
-                mock_retry_db_result.return_value = [
-                    mock.MagicMock(**{"to_dict.return_value": {"status": "SUCCESS", "task_id": "123"}})
-                ]
+                mock_retry_db_result = mock_session.execute.return_value.all
+                mock_retry_db_result.return_value = [("123", "SUCCESS")]
                 mock_retry_db_result.side_effect = [
                     DatabaseError("DatabaseError", "DatabaseError", "DatabaseError"),
                     mock_retry_db_result.return_value,
@@ -491,8 +487,12 @@ class TestBulkStateFetcher:
                 fetcher = celery_executor_utils.BulkStateFetcher(1)
                 result = fetcher.get_many(
                     [
-                        ClassWithCustomAttributes(task_id="123", state="SUCCESS"),
-                        ClassWithCustomAttributes(task_id="456", state="PENDING"),
+                        ClassWithCustomAttributes(
+                            task_id="123", state="SUCCESS", backend=ClassWithCustomAttributes()
+                        ),
+                        ClassWithCustomAttributes(
+                            task_id="456", state="PENDING", backend=ClassWithCustomAttributes()
+                        ),
                     ]
                 )
 

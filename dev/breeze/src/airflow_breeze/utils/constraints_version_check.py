@@ -184,9 +184,9 @@ def should_show_package(releases, latest_version, constraints_date, mode, is_lat
         if is_yanked_release(version_info):
             continue
         try:
-            release_date = datetime.fromisoformat(
-                version_info[0]["upload_time_iso_8601"].replace("Z", "+00:00")
-            ).replace(tzinfo=None)
+            release_date = datetime.fromisoformat(version_info[0]["upload_time_iso_8601"]).replace(
+                tzinfo=None
+            )
             if release_date > constraints_date:
                 return False
         except (KeyError, IndexError, ValueError):
@@ -215,9 +215,9 @@ def get_latest_version_with_cooldown(releases: dict[str, Any], cutoff: datetime 
         if parsed_v.is_prerelease or parsed_v.is_devrelease:
             continue
         try:
-            upload_time = datetime.fromisoformat(
-                release_files[0]["upload_time_iso_8601"].replace("Z", "+00:00")
-            ).replace(tzinfo=None)
+            upload_time = datetime.fromisoformat(release_files[0]["upload_time_iso_8601"]).replace(
+                tzinfo=None
+            )
         except (KeyError, IndexError, ValueError):
             continue
         if cutoff is None or upload_time <= cutoff:
@@ -262,7 +262,7 @@ def get_release_cutoff(pkg: str, cooldown_days: int, overrides: dict[str, bool |
             amount, unit = float(match.group(1)), match.group(2)
             return datetime.now() - timedelta(**{f"{unit}s": amount})
         try:
-            return datetime.fromisoformat(override.replace("Z", "+00:00")).replace(tzinfo=None)
+            return datetime.fromisoformat(override).replace(tzinfo=None)
         except ValueError:
             console_print(f"[yellow]Ignoring unparsable exclude-newer-package value for {pkg}: {override}[/]")
     return datetime.now() - timedelta(days=cooldown_days)
@@ -293,7 +293,7 @@ def get_first_newer_release_date_str(releases, current_version):
         # Get the immediate next version
         first_newer_version = str(min(newer_versions))
         upload_time_str = releases[first_newer_version][0]["upload_time_iso_8601"]
-        return datetime.fromisoformat(upload_time_str.replace("Z", "+00:00")).strftime("%Y-%m-%d")
+        return datetime.fromisoformat(upload_time_str).strftime("%Y-%m-%d")
 
     except version.InvalidVersion as e:
         console_print(
@@ -538,7 +538,7 @@ def process_packages(
     def get_release_dates(releases: dict, version: str) -> str:
         if releases.get(version):
             return (
-                datetime.fromisoformat(releases[version][0]["upload_time_iso_8601"].replace("Z", "+00:00"))
+                datetime.fromisoformat(releases[version][0]["upload_time_iso_8601"])
                 .replace(tzinfo=None)
                 .strftime("%Y-%m-%d")
             )
@@ -697,6 +697,29 @@ def extract_uv_conflict(text: str) -> str:
     return ""
 
 
+UV_FAILURE_TAIL_LINES = 60
+_UV_ERROR_MARKERS = ("No solution found", "error:", "× ", "Failed to ", "failed to ", "Caused by:")
+
+
+def extract_uv_failure(text: str) -> str:
+    """Return the most useful explanation of why a failed ``uv sync`` failed.
+
+    Prefers uv's resolver-conflict narrative (see :func:`extract_uv_conflict`). When uv failed in
+    some other way (or worded the conflict differently), falls back to the log from the first
+    line that looks like an error, and finally to the last ``UV_FAILURE_TAIL_LINES`` lines of the
+    log, so that a failure is never reported without any detail.
+    """
+    conflict = extract_uv_conflict(text)
+    if conflict:
+        return conflict
+    clean = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    lines = clean.splitlines()
+    for index, line in enumerate(lines):
+        if any(marker in line for marker in _UV_ERROR_MARKERS):
+            return "\n".join(lines[index:][:UV_FAILURE_TAIL_LINES]).strip()
+    return "\n".join(lines[-UV_FAILURE_TAIL_LINES:]).strip()
+
+
 def find_downgrades(
     before: dict[str, str], after: dict[str, str], exclude: str
 ) -> list[tuple[str, str, str]]:
@@ -783,6 +806,9 @@ def sync_and_freeze(
             github_repository=github_repository,
             python=python_version,
             mount_sources=MOUNT_SELECTED,
+            # ``uv sync`` replaces uv.lock by renaming a temp file over it, which fails with
+            # "Device or resource busy" when the file is bind-mounted. Use the image's own copy.
+            mount_uv_lock=False,
         ),
         project_name="breeze-constraints",
         command=shlex.join(["bash", "-c", f"{sync} && echo {FREEZE_MARKER} && uv pip freeze"]),
@@ -871,12 +897,18 @@ def explain_package_upgrade(
             # a genuine hard conflict. Surface uv's own conflict narrative from the sync log.
             explanation += (
                 f"\n[bold red]Package {pkg} CANNOT be upgraded to {latest_version}: "
-                f"uv could not resolve the workspace with {pkg}=={latest_version} pinned "
-                f"(hard conflict).[/]"
+                f"uv sync failed with {pkg}=={latest_version} pinned.[/]"
             )
             conflict = extract_uv_conflict(after_text)
             if conflict:
                 explanation += f"\n\n[bold yellow]Conflict as reported by uv:[/]\n{conflict}"
+            else:
+                # uv failed without a "No solution found" block: show what it did say rather than
+                # leaving the failure unexplained.
+                explanation += (
+                    "\n\n[bold yellow]uv did not report a resolver conflict; "
+                    f"relevant uv output:[/]\n{extract_uv_failure(after_text)}"
+                )
         elif not baseline_versions or not after_versions:
             # Without the resolved version lists we cannot tell a clean upgrade apart from one
             # that only works by downgrading other packages — never silently claim success.

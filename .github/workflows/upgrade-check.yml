@@ -33,7 +33,6 @@ permissions:
   contents: read
 env:
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-  SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
   TARGET_BRANCH: ${{ inputs.target-branch }}
 jobs:
   # Picks the runner of the upgrade the way CI does: RunsOn in apache/airflow, public runners in forks
@@ -115,6 +114,7 @@ jobs:
             ${{ inputs.target-branch == 'main' && '--no-trigger-upgrade-check' || '--trigger-upgrade-check' }}
         run: breeze workflow-run mirror-base-images "${TRIGGER_UPGRADE_CHECK_FLAG}" --no-build-os-deps-images
   createupgrade-check:
+    environment: slack-notify
     timeout-minutes: 45
     name: >-
       [${{ inputs.target-branch }}] Upgrade checks and PR
@@ -211,7 +211,7 @@ jobs:
           slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa
         with:
           method: chat.postMessage
-          token: ${{ env.SLACK_BOT_TOKEN }}
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
           payload: |
             channel: "internal-airflow-ci-cd"
             text: >-
@@ -240,7 +240,7 @@ jobs:
           slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa
         with:
           method: chat.postMessage
-          token: ${{ env.SLACK_BOT_TOKEN }}
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length
           payload: |
             channel: "internal-airflow-ci-cd"
