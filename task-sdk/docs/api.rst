@@ -108,6 +108,8 @@ Bases
 
 .. autoclass:: airflow.sdk.ResumeDecision
 
+.. autoclass:: airflow.sdk.StartedJob
+
 .. autoapiclass:: airflow.sdk.BaseHook
 
 Callbacks
