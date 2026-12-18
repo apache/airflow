@@ -115,6 +115,7 @@ from airflow_breeze.global_constants import (
     MULTI_PLATFORM,
     OS_DEPS_IMAGE_DEBIAN_VERSION,
     OS_DEPS_IMAGE_TYPES,
+    PREVIEW_PYTHON_MAJOR_MINOR_VERSIONS,
     SCHEMA_DESTINATION_LOCATIONS,
     UV_VERSION,
     OsDepsImageType,
@@ -5389,7 +5390,10 @@ def copy_image(source: str, targets: list[str]) -> bool:
 def mirror_base_images(python: str | None):
     # Only main mirrors, so it covers every Python version an active release branch still builds on,
     # not only the ones main itself uses.
-    python_versions = ALL_PYTHON_MAJOR_MINOR_VERSIONS if python is None else [python]
+    preview_versions = [
+        v for v in PREVIEW_PYTHON_MAJOR_MINOR_VERSIONS if v not in ALL_PYTHON_MAJOR_MINOR_VERSIONS
+    ]
+    python_versions = [*ALL_PYTHON_MAJOR_MINOR_VERSIONS, *preview_versions] if python is None else [python]
     failed: list[str] = []
     # Tags this run moved to an image other than the one the builds are pinned to. Only a move counts:
     # a pin that was already behind has had its upgrade triggered by the run that moved the tag.
@@ -5400,15 +5404,23 @@ def mirror_base_images(python: str | None):
     # Every Debian version is mirrored: the CI image and the default PROD image use the first one, the
     # others are still available to build PROD images on.
     for python_version, debian_version in itertools.product(python_versions, ALLOWED_DEBIAN_VERSIONS):
-        tag = get_hardened_python_image_tag(python_version, debian_version)
+        preview = python_version in preview_versions
+        latest = get_latest_hardened_python_patchlevel(python_version, debian_version)
+        if preview:
+            if latest is None:
+                console_print(
+                    f"[warning]Docker publishes no hardened Python {python_version} "
+                    f"{DEBIAN_VERSION_TO_HARDENED_IMAGE_DISTRO[debian_version]} image yet - skipping it.[/]"
+                )
+                continue
+            pinned = latest
+        else:
+            pinned = ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION.get(python_version, python_version)
+        tag = get_hardened_python_image_tag(pinned, debian_version)
         # The floating major/minor tag is what documentation and ad-hoc builds refer to, so that they
         # do not have to be edited on every Python patch release.
-        floating_tag = tag.replace(
-            ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION.get(python_version, python_version), python_version, 1
-        )
+        floating_tag = tag.replace(pinned, python_version, 1)
         copies = [(tag, [floating_tag])]
-        pinned = ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION.get(python_version, python_version)
-        latest = get_latest_hardened_python_patchlevel(python_version, debian_version)
         if latest and latest != pinned:
             copies.append((tag.replace(pinned, latest, 1), []))
         for copy_tag, extra_tags in copies:
@@ -5422,9 +5434,14 @@ def mirror_base_images(python: str | None):
             if digest is None:
                 continue
             # The newer patchlevel too, so its OS-dependencies images are published before its pin.
-            if debian_version == OS_DEPS_IMAGE_DEBIAN_VERSION:
+            # A preview version has no OS-dependencies images and no pin to move past.
+            if debian_version == OS_DEPS_IMAGE_DEBIAN_VERSION and not preview:
                 os_deps_base_image_digests[copy_tag] = digest
-            if digest != previous_digest and digest != HARDENED_PYTHON_IMAGE_DIGESTS.get(copy_tag):
+            if (
+                not preview
+                and digest != previous_digest
+                and digest != HARDENED_PYTHON_IMAGE_DIGESTS.get(copy_tag)
+            ):
                 moved.append(copy_tag)
             # The moving tag is replaced by the next refresh, which would leave the digest an upgrade
             # PR is testing untagged.
