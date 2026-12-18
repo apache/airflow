@@ -281,7 +281,13 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
 
     Polls ``head_object`` for ``bucket_key`` and emits an event when the object's ``ETag``
     differs from the one the trigger last reported, which makes an upload to that key usable
-    as a scheduling signal.
+    as a scheduling signal. It watches one exact key, not a prefix: a new object under a
+    "directory" does not fire.
+
+    The last-reported ETag is kept in the asset state store, so a triggerer restart does not
+    fire again for an object already reported. Without a usable store (Airflow before 3.3.0,
+    or before 3.5.0 when one trigger watches several assets) it only lives in memory, and every
+    triggerer restart fires once for the current object.
 
     The connection needs ``s3:GetObject`` on the key. To wait for a key that does not exist yet
     it also needs ``s3:ListBucket`` on the bucket: without it S3 answers a missing key with 403
@@ -428,8 +434,10 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
                     )
                     or {}
                 )
-                # ETag is a content fingerprint, so re-uploading byte-identical content does
+                # Re-uploading byte-identical content usually keeps the ETag, so it usually does
                 # not fire, even on a versioned bucket where each upload gets a new VersionId.
+                # It can fire when the ETag is not an MD5 of the data (SSE-KMS, SSE-C, or a
+                # multipart upload with a different part size).
                 etag = head.get("ETag")
                 if etag is not None and etag != self.last_seen_etag:
                     previous_etag = self.last_seen_etag

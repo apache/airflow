@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import aclosing, suppress
 from datetime import datetime
 from unittest import mock as async_mock
 
@@ -272,8 +273,6 @@ def _head(etag, last_modified=None, size=None):
 
 async def _collect(trigger, count, timeout=10.0):
     """Pull up to ``count`` payloads off the trigger, giving up after ``timeout``."""
-    from contextlib import aclosing, suppress
-
     payloads = []
     generator = trigger.run()
     async with aclosing(generator):
