@@ -119,6 +119,7 @@ TESTABLE_PROVIDERS_INTEGRATIONS = [
     "localstack",
     "mongo",
     "mssql",
+    "oras",
     "pinot",
     "polaris",
     "qdrant",
@@ -152,6 +153,7 @@ TESTABLE_PROVIDERS_INTEGRATION_OWNERS = {
     "localstack": "amazon",
     "mongo": "mongo",
     "mssql": "microsoft.mssql",
+    "oras": "cncf.oras",
     "pinot": "apache.pinot",
     "polaris": "apache.polaris",
     "qdrant": "qdrant",
@@ -941,7 +943,7 @@ PROVIDERS_COMPATIBILITY_TESTS_MATRIX: list[dict[str, str | list[str]]] = [
     {
         "python-version": "3.11",
         "airflow-version": "2.11.1",
-        "remove-providers": "anthropic apache.polaris common.messaging common.dataquality edge3 fab git huggingface keycloak informatica modal opensearch",
+        "remove-providers": "anthropic apache.polaris cncf.oras common.messaging common.dataquality edge3 fab git huggingface keycloak informatica modal opensearch",
         "run-unit-tests": "true",
     },
     {

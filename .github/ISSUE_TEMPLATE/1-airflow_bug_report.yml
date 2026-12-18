@@ -141,6 +141,7 @@ body:
         - clickhousedb
         - cloudant
         - cncf-kubernetes
+        - cncf-oras
         - cohere
         - common-ai
         - common-compat

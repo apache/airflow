@@ -57,6 +57,7 @@ services:
       - ../../../empty:/opt/airflow/providers/clickhousedb/src
       - ../../../empty:/opt/airflow/providers/cloudant/src
       - ../../../empty:/opt/airflow/providers/cncf/kubernetes/src
+      - ../../../empty:/opt/airflow/providers/cncf/oras/src
       - ../../../empty:/opt/airflow/providers/cohere/src
       - ../../../empty:/opt/airflow/providers/common/ai/src
       - ../../../empty:/opt/airflow/providers/common/compat/src

@@ -111,6 +111,9 @@ labelPRBasedOnFilePath:
   provider:cncf-kubernetes:
     - providers/cncf/kubernetes/**
 
+  provider:cncf-oras:
+    - providers/cncf/oras/**
+
   provider:cohere:
     - providers/cohere/**
 
