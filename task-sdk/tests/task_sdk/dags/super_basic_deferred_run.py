@@ -17,8 +17,6 @@
 
 from __future__ import annotations
 
-import datetime
-
 from airflow.providers.standard.sensors.date_time import DateTimeSensorAsync
 from airflow.sdk import timezone
 from airflow.sdk.definitions.dag import dag
@@ -28,7 +26,7 @@ from airflow.sdk.definitions.dag import dag
 def super_basic_deferred_run():
     DateTimeSensorAsync(
         task_id="async",
-        target_time=timezone.utcnow() + datetime.timedelta(seconds=3),
+        target_time=timezone.datetime(2024, 11, 7, 12, 34, 59),
         poke_interval=60,
         timeout=600,
     )
