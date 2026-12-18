@@ -48,11 +48,12 @@ from airflow.utils.state import TaskInstanceState
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.compat import EmptyOperator
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_3_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_5_PLUS
 
 if AIRFLOW_V_3_3_PLUS:
     from airflow.executors.workloads import CallbackFetchMethod, ExecuteCallback, TaskInstanceDTO
     from airflow.executors.workloads.callback import CallbackDTO
+    from airflow.models.callback import ExecutorCallback
     from airflow.utils.state import CallbackState
 
 pytestmark = pytest.mark.db_test
@@ -1060,6 +1061,27 @@ class _WorkloadFactory:
             token="test_token",
             log_path="test.log",
         )
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="Revoking callbacks requires Airflow 3.5+")
+class TestRevokeCallback(_WorkloadFactory):
+    def test_revoke_callback_removes_only_target_callback(self):
+        executor = EdgeExecutor()
+        workloads = [self._make_execute_callback(), self._make_execute_callback()]
+        with create_session() as session:
+            for workload in workloads:
+                executor.queue_workload(workload, session=session)
+                executor.last_reported_state[workload.callback.key] = TaskInstanceState.QUEUED
+        target, other = workloads
+
+        executor.revoke_callback(
+            callback=mock.create_autospec(ExecutorCallback, instance=True, key=target.callback.key)
+        )
+
+        assert executor.running == {other.callback.key}
+        assert set(executor.last_reported_state) == {other.callback.key}
+        with create_session() as session:
+            assert session.scalars(select(EdgeJobModel.task_id)).all() == [other.callback.id]
 
 
 class TestQueueWorkload(_WorkloadFactory):
