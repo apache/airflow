@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 import json
 import locale
 import warnings
@@ -27,7 +28,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
-from httpx import Headers
+from httpx import ConnectError, Headers
 from msgraph_core import APIVersion
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
@@ -37,6 +38,7 @@ from airflow.providers.microsoft.azure.exceptions import (
     MSGraphPageNotInTaskStateStoreError,
     ThrottledRequestError,
 )
+from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
 from airflow.providers.microsoft.azure.operators.msgraph import (
     _COMPLETED_KEY,
     _CURSOR_KEY,
@@ -51,7 +53,7 @@ from airflow.utils.state import TaskInstanceState
 from tests_common.test_utils.file_loading import load_file_from_resources, load_json_from_resources
 from tests_common.test_utils.mock_context import mock_context
 from tests_common.test_utils.operators.run_deferrable import execute_operator, run_trigger
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
 from unit.microsoft.azure.test_utils import (
     mock_json_response,
     mock_response,
@@ -77,6 +79,15 @@ class TaskStateStore:
 
     def delete(self, key):
         self.values.pop(key, None)
+
+    async def aget(self, key, default=None):
+        return self.get(key, default)
+
+    async def aset(self, key, value, *, retention=None):
+        self.set(key, json.loads(json.dumps(value)), retention=retention)
+
+    async def adelete(self, key):
+        self.delete(key)
 
 
 def users_event(name: str) -> dict[str, Any]:
@@ -109,6 +120,7 @@ class TestMSGraphAsyncOperator:
             operator = MSGraphAsyncOperator(
                 task_id="users_delta",
                 conn_id="msgraph_api",
+                deferrable=True,
                 url="users",
                 result_processor=lambda context, result: result.get("value"),
             )
@@ -140,6 +152,7 @@ class TestMSGraphAsyncOperator:
             operator = MSGraphAsyncOperator(
                 task_id="users_delta",
                 conn_id="msgraph_api",
+                deferrable=True,
                 url="users",
                 result_processor=lambda result, **context: result.get("value"),
             )
@@ -167,6 +180,7 @@ class TestMSGraphAsyncOperator:
             operator = MSGraphAsyncOperator(
                 task_id="users_delta",
                 conn_id="msgraph_api",
+                deferrable=True,
                 url="users",
                 result_processor=lambda result, **context: result.get("value"),
                 pagination_function=lambda operator, response, context: MSGraphAsyncOperator.paginate(
@@ -201,6 +215,7 @@ class TestMSGraphAsyncOperator:
             operator = MSGraphAsyncOperator(
                 task_id="users_delta",
                 conn_id="msgraph_api",
+                deferrable=True,
                 url="users/delta",
                 do_xcom_push=False,
             )
@@ -219,6 +234,7 @@ class TestMSGraphAsyncOperator:
             operator = MSGraphAsyncOperator(
                 task_id="users_delta",
                 conn_id="msgraph_api",
+                deferrable=True,
                 url="users/delta",
                 do_xcom_push=False,
             )
@@ -234,6 +250,7 @@ class TestMSGraphAsyncOperator:
             operator = MSGraphAsyncOperator(
                 task_id="users_delta",
                 conn_id="msgraph_api",
+                deferrable=True,
                 url="users/delta",
                 do_xcom_push=False,
             )
@@ -310,6 +327,7 @@ class TestMSGraphAsyncOperator:
             operator = MSGraphAsyncOperator(
                 task_id="drive_item_content",
                 conn_id="msgraph_api",
+                deferrable=True,
                 response_type="bytes",
                 url="/drives/{drive_id}/root/content",
                 path_parameters={"drive_id": drive_id},
@@ -337,6 +355,7 @@ class TestMSGraphAsyncOperator:
             operator = MSGraphAsyncOperator(
                 task_id="drive_item_content",
                 conn_id="msgraph_api",
+                deferrable=True,
                 response_type="bytes",
                 url="/drives/{drive_id}/root/content",
                 path_parameters=lambda context, jinja_env: {"drive_id": drive_id},
@@ -475,6 +494,7 @@ class TestMSGraphAsyncOperator:
             operator = MSGraphAsyncOperator(
                 task_id="messages",
                 conn_id="msgraph_api",
+                deferrable=True,
                 url="users/{user_id}/mailFolders/{mailFolder_id}/messages",
                 path_parameters={"user_id": "48d31887-5fad-4d73-a9f5-3c356e68a038", "mailFolder_id": "inbox"},
                 query_parameters={"$top": 12, "$count": True},
@@ -502,6 +522,7 @@ class TestMSGraphAsyncOperator:
             operator = MSGraphAsyncOperator(
                 task_id="users_delta",
                 conn_id="msgraph_api",
+                deferrable=True,
                 url="users",
                 method="POST",
                 headers=headers,
@@ -530,6 +551,7 @@ class TestMSGraphAsyncOperator:
             operator = MSGraphAsyncOperator(
                 task_id="users_delta",
                 conn_id="msgraph_api",
+                deferrable=True,
                 url="users",
             )
 
@@ -548,6 +570,7 @@ class TestMSGraphAsyncOperator:
             operator = MSGraphAsyncOperator(
                 task_id="users",
                 conn_id="msgraph_api",
+                deferrable=True,
                 url="users",
                 pagination_function=lambda operator, response, **context: (response.get("next"), None),
             )
@@ -648,7 +671,7 @@ class TestDurableMSGraphAsyncOperator:
         assert task_state_store.values[_CURSOR_KEY]["pages"] == 4
 
     def test_execute_resumes_at_the_kept_link(self):
-        operator = users_operator(durable=True, query_parameters={"$top": 12})
+        operator = users_operator(durable=True, deferrable=True, query_parameters={"$top": 12})
         cursor = {
             "version": 1,
             "url": "users/delta()?$skiptoken=abc",
@@ -725,7 +748,7 @@ class TestDurableMSGraphAsyncOperator:
         context["ti"].xcom_push.assert_not_called()
 
     def test_execute_removes_the_pages_kept_by_an_earlier_version_and_starts_again(self):
-        operator = users_operator(durable=True)
+        operator = users_operator(durable=True, deferrable=True)
         task_state_store = TaskStateStore(
             **{
                 f"{_PAGE_KEY_PREFIX}0": {"result": "value", "metadata": "keep"},
@@ -767,7 +790,7 @@ class TestDurableMSGraphAsyncOperator:
         assert task_state_store.values == {_COMPLETED_KEY: {"result": results}}
 
     def test_execute_returns_the_kept_result_without_sending_the_request_again(self):
-        operator = users_operator(durable=True, method="POST", data={"requestBody": "value"})
+        operator = users_operator(durable=True, deferrable=True, method="POST", data={"requestBody": "value"})
         context = {
             "ti": mock.MagicMock(),
             "task_state_store": TaskStateStore(**{_COMPLETED_KEY: {"result": [{"id": "1"}]}}),
@@ -802,7 +825,7 @@ class TestDurableMSGraphAsyncOperator:
 
     @mock.patch.object(MSGraphAsyncOperator, "log", new_callable=mock.PropertyMock)
     def test_durable_without_task_state_store_warns_in_execute(self, mock_log):
-        operator = users_operator(durable=True)
+        operator = users_operator(durable=True, deferrable=True)
         context = mock_context(task=operator)
 
         with pytest.raises(TaskDeferred):
@@ -1087,3 +1110,341 @@ class TestMSGraphAsyncOperatorStartFromTrigger:
             json.dumps(users),
             json.dumps(next_users),
         ]
+
+
+def custom_event_handler(event=None, **context):
+    return event
+
+
+def follow_next(operator, response, **context):
+    return response.get("next"), None
+
+
+class TestMSGraphAsyncOperatorDeferrable:
+    @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Async operators arrived in Airflow 3.2")
+    @pytest.mark.parametrize(
+        ("arguments", "expected"),
+        [
+            pytest.param({}, False, id="default"),
+            pytest.param({"deferrable": True}, True, id="deferrable"),
+            pytest.param({"event_handler": custom_event_handler}, True, id="event_handler"),
+            pytest.param({"start_from_trigger": True}, True, id="start_from_trigger"),
+            pytest.param(
+                {"deferrable": False, "event_handler": custom_event_handler}, True, id="needs_a_trigger"
+            ),
+        ],
+    )
+    def test_deferrable(self, arguments, expected):
+        operator = users_operator(**arguments)
+
+        assert operator.deferrable is expected
+        assert operator.is_async is not expected
+
+    @mock.patch("airflow.providers.microsoft.azure.operators.msgraph.AIRFLOW_V_3_2_PLUS", False)
+    @pytest.mark.parametrize("arguments", [{}, {"deferrable": False}], ids=str)
+    def test_defers_below_airflow_3_2(self, arguments):
+        operator = users_operator(**arguments)
+
+        with pytest.raises(TaskDeferred):
+            operator.execute(mock_context(task=operator))
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="The task state store arrived in Airflow 3.3")
+    @mock.patch("airflow.providers.microsoft.azure.operators.msgraph.AIRFLOW_V_3_4_PLUS", False)
+    def test_durable_task_defers_below_airflow_3_4(self):
+        assert users_operator(durable=True).deferrable is True
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Async operators arrived in Airflow 3.2")
+class TestMSGraphAsyncOperatorOnTheWorker:
+    """The requests are awaited on the worker, with only the HTTP response faked."""
+
+    @pytest.fixture(autouse=True)
+    def clear_cached_request_adapters(self):
+        KiotaRequestAdapterHook.cached_request_adapters.clear()
+        yield
+        KiotaRequestAdapterHook.cached_request_adapters.clear()
+
+    @pytest.mark.parametrize(
+        ("pages", "arguments"),
+        [
+            pytest.param([{"value": [1]}], {}, id="single_page"),
+            pytest.param([{"next": "users?p=2", "value": [1]}, {"value": [2]}], {}, id="pages"),
+            pytest.param(
+                [{"next": "users?p=2", "value": [1]}, {"next": "users?p=3", "value": [2]}, {"value": [3]}],
+                {"result_processor": lambda result, **context: result["value"]},
+                id="pages_of_lists",
+            ),
+            pytest.param(
+                [{"next": "users?p=2", "value": []}, {"value": {"id": 1}}],
+                {"result_processor": lambda result, **context: result["value"]},
+                id="first_page_empty",
+            ),
+            pytest.param([{"next": "users?p=2", "value": [1]}, {}], {}, id="last_response_empty"),
+            pytest.param([{}], {}, id="response_empty"),
+        ],
+    )
+    def test_returns_the_same_result_as_a_deferred_task(self, pages, arguments):
+        def execute(deferrable):
+            operator = MSGraphAsyncOperator(
+                task_id="users",
+                conn_id="msgraph_api",
+                url="users",
+                pagination_function=follow_next,
+                deferrable=deferrable,
+                **arguments,
+            )
+            with patch_hook_and_request_adapter(mock_json_response(200, *pages)):
+                if deferrable:
+                    return execute_operator(operator)[0]
+                return operator.execute(mock_context(task=operator))
+
+        assert execute(deferrable=False) == execute(deferrable=True)
+
+    def test_returns_every_page_without_pushing_an_intermediate_xcom(self):
+        users = load_json_from_resources(dirname(__file__), "..", "resources", "users.json")
+        next_users = load_json_from_resources(dirname(__file__), "..", "resources", "next_users.json")
+        operator = users_operator()
+        context = {"ti": mock.MagicMock(spec=["xcom_push", "xcom_pull"])}
+
+        with patch_hook_and_request_adapter(mock_json_response(200, users, next_users)):
+            results = operator.execute(context)
+
+        assert results == users["value"] + next_users["value"]
+        assert context["ti"].mock_calls == []
+
+    def test_bytes_are_base64_encoded(self):
+        operator = MSGraphAsyncOperator(
+            task_id="content", conn_id="msgraph_api", response_type="bytes", url="content"
+        )
+
+        with patch_hook_and_request_adapter(mock_response(200, b"%PDF")):
+            results = operator.execute(mock_context(task=operator))
+
+        assert results == b64encode(b"%PDF").decode()
+
+    def test_old_paginate_function_signature(self):
+        pages = [{"next": "users?p=2", "value": [1]}, {"value": [2]}]
+        operator = MSGraphAsyncOperator(
+            task_id="users",
+            conn_id="msgraph_api",
+            url="users",
+            pagination_function=lambda operator, response, context: (response.get("next"), None),
+        )
+
+        with patch_hook_and_request_adapter(mock_json_response(200, *pages)):
+            with pytest.warns(AirflowProviderDeprecationWarning, match="pagination_function signature"):
+                results = operator.execute(mock_context(task=operator))
+
+        assert results == pages
+
+    def test_skip_pagination_advances_the_offset_on_every_page(self):
+        pages = [
+            load_json_from_resources(dirname(__file__), "..", "resources", name)
+            for name in ("messages.json", "second_messages.json", "third_messages.json")
+        ]
+        operator = MSGraphAsyncOperator(
+            task_id="messages",
+            conn_id="msgraph_api",
+            url="users/{user_id}/messages",
+            path_parameters={"user_id": "1"},
+            query_parameters={"$top": 12, "$count": True},
+            result_processor=lambda result, **context: result["value"],
+        )
+
+        with patch_hook_and_request_adapter(mock_json_response(200, *pages)) as (*_, send):
+            operator.execute(mock_context(task=operator))
+
+        assert [call.args[0].url for call in send.call_args_list] == [
+            "users/1/messages?%24top=12&%24count=true",
+            "users/1/messages?%24top=12&%24count=true&%24skip=12",
+            "users/1/messages?%24top=12&%24count=true&%24skip=24",
+        ]
+
+    def test_pagination_function_reads_the_query_parameters_after_returning_none(self):
+        seen = []
+
+        def paginate(operator, response, **context):
+            seen.append(operator.query_parameters)
+            return response.get("next"), None
+
+        operator = MSGraphAsyncOperator(
+            task_id="users",
+            conn_id="msgraph_api",
+            url="users",
+            query_parameters={"$top": 1},
+            pagination_function=paginate,
+        )
+
+        with patch_hook_and_request_adapter(mock_json_response(200, {"next": "users?p=2"}, {"value": [2]})):
+            operator.execute(mock_context(task=operator))
+
+        assert seen == [{"$top": 1}, {"$top": 1}]
+
+    def test_raises_the_original_exception(self):
+        operator = users_operator()
+
+        with patch_hook_and_request_adapter(ConnectError("connection refused")):
+            with pytest.raises(ConnectError, match="connection refused"):
+                operator.execute(mock_context(task=operator))
+
+    def test_refuses_cross_host_next_link(self):
+        page = {"@odata.nextLink": "https://attacker.example/v1.0/users", "value": [1]}
+        operator = users_operator()
+
+        with patch_hook_and_request_adapter(mock_json_response(200, page, {})) as (*_, send):
+            with pytest.raises(ValueError, match="attacker.example"):
+                operator.execute(mock_context(task=operator))
+
+        assert send.call_count == 1
+
+    def test_execute_closes_the_request_adapter(self):
+        operator = users_operator()
+
+        with patch_hook_and_request_adapter(mock_json_response(200, {"value": [1]})):
+            with mock.patch.object(
+                KiotaRequestAdapterHook, "close", autospec=True, side_effect=KiotaRequestAdapterHook.close
+            ) as close:
+                operator.execute(mock_context(task=operator))
+
+        close.assert_awaited_once()
+        assert KiotaRequestAdapterHook.cached_request_adapters == {}
+
+    def test_aexecute_shares_the_request_adapter_between_coroutines(self):
+        operators = [users_operator() for _ in range(3)]
+
+        async def run() -> list[Any]:
+            results = await asyncio.gather(
+                *(operator.aexecute(mock_context(task=operator)) for operator in operators)
+            )
+            assert list(KiotaRequestAdapterHook.cached_request_adapters) == ["msgraph_api"]
+            return results
+
+        with patch_hook_and_request_adapter(mock_json_response(200, *({"value": [i]} for i in range(3)))):
+            with mock.patch.object(KiotaRequestAdapterHook, "close", autospec=True) as close:
+                results = asyncio.run(run())
+
+        assert sorted(results) == [[0], [1], [2]]
+        close.assert_not_called()
+
+
+@pytest.mark.skipif(
+    not AIRFLOW_V_3_4_PLUS, reason="The task state store is accessed asynchronously from Airflow 3.4"
+)
+class TestDurableMSGraphAsyncOperatorOnTheWorker:
+    first_page = {"@odata.nextLink": "https://graph.microsoft.com/v1.0/users?p=2", "value": [1]}
+    second_page = {"@odata.nextLink": "https://graph.microsoft.com/v1.0/users?p=3", "value": [2]}
+
+    @staticmethod
+    def execute(operator, task_state_store, response) -> tuple[Any, list[str]]:
+        context = {"ti": mock.MagicMock(spec=["xcom_push"]), "task_state_store": task_state_store}
+        with patch_hook_and_request_adapter(response) as (*_, send):
+            results = operator.execute(context)
+        return results, [call.args[0].url for call in send.call_args_list]
+
+    def test_retry_continues_at_the_page_the_earlier_try_stopped_at(self):
+        task_state_store = TaskStateStore(written_by_the_dag="kept")
+        failing = mock_json_response(200)
+        failing.json.side_effect = [self.first_page, self.second_page, ConnectError("gone")]
+
+        with pytest.raises(ConnectError):
+            self.execute(users_operator(durable=True), task_state_store, failing)
+
+        assert task_state_store.values == {
+            "written_by_the_dag": "kept",
+            f"{_PAGE_KEY_PREFIX}0": {"result": [1]},
+            f"{_PAGE_KEY_PREFIX}1": {"result": [2]},
+            _CURSOR_KEY: {
+                "version": 1,
+                "url": "https://graph.microsoft.com/v1.0/users?p=3",
+                "query_parameters": None,
+                "pages": 2,
+            },
+        }
+
+        results, urls = self.execute(
+            users_operator(durable=True), task_state_store, mock_json_response(200, {"value": [3]})
+        )
+
+        assert results == [1, 2, 3]
+        assert urls == ["https://graph.microsoft.com/v1.0/users?p=3"]
+        assert task_state_store.values == {"written_by_the_dag": "kept"}
+
+    def test_retry_continues_after_a_deferred_try(self):
+        task_state_store = TaskStateStore()
+        context = {"ti": mock.MagicMock(spec=["xcom_push"]), "task_state_store": task_state_store}
+        with pytest.raises(TaskDeferred):
+            users_operator(durable=True, deferrable=True).execute_complete(
+                context=context, event=users_event("users.json")
+            )
+        users = load_json_from_resources(dirname(__file__), "..", "resources", "users.json")
+
+        results, urls = self.execute(
+            users_operator(durable=True), task_state_store, mock_json_response(200, {"value": ["last"]})
+        )
+
+        assert results == [*users["value"], "last"]
+        assert urls == [users["@odata.nextLink"]]
+
+    @pytest.mark.parametrize(
+        "kept",
+        [
+            pytest.param(
+                {f"{_PAGE_KEY_PREFIX}0": {"result": [1]}, _CURSOR_KEY: kept_cursor(pages=2)}, id="page_gone"
+            ),
+            pytest.param(
+                {
+                    f"{_PAGE_KEY_PREFIX}0": [1],
+                    _CURSOR_KEY: {"url": "users?p=2", "query_parameters": None, "pages": 1},
+                },
+                id="earlier_version",
+            ),
+        ],
+    )
+    def test_starts_again_when_the_kept_pages_cannot_be_used(self, kept):
+        task_state_store = TaskStateStore(written_by_the_dag="kept", **kept)
+
+        results, urls = self.execute(
+            users_operator(durable=True), task_state_store, mock_json_response(200, {"value": [1, 2]})
+        )
+
+        assert results == [1, 2]
+        assert urls == ["users/delta()"]
+        assert task_state_store.values == {"written_by_the_dag": "kept"}
+
+    def test_refuses_to_continue_at_a_cross_host_link(self):
+        cursor = {**kept_cursor(), "url": "https://attacker.example/v1.0/users"}
+        task_state_store = TaskStateStore(**{f"{_PAGE_KEY_PREFIX}0": {"result": [1]}, _CURSOR_KEY: cursor})
+        context = {"ti": mock.MagicMock(spec=["xcom_push"]), "task_state_store": task_state_store}
+
+        with patch_hook_and_request_adapter(mock_json_response(200, {})) as (*_, send):
+            with pytest.raises(ValueError, match="attacker.example"):
+                users_operator(durable=True).execute(context)
+
+        send.assert_not_called()
+
+    def test_request_that_is_not_a_get_is_not_sent_again(self):
+        task_state_store = TaskStateStore()
+        results, urls = self.execute(
+            users_operator(durable=True, method="POST"),
+            task_state_store,
+            mock_json_response(200, self.first_page, {"value": [2]}),
+        )
+
+        assert results == [1, 2]
+        assert len(urls) == 2
+        assert task_state_store.values == {_COMPLETED_KEY: {"result": [1, 2]}}
+
+        assert self.execute(
+            users_operator(durable=True, method="POST"), task_state_store, mock_json_response(200)
+        ) == ([1, 2], [])
+
+    def test_without_task_state_store_warns(self):
+        operator = users_operator(durable=True)
+
+        with patch_hook_and_request_adapter(mock_json_response(200, {"value": [1]})):
+            with mock.patch.object(operator.log, "warning", autospec=True) as warning:
+                assert operator.execute(mock_context(task=operator)) == [1]
+
+        warning.assert_called_once_with(
+            "task_state_store not available in context, crash recovery is disabled for this run"
+        )
