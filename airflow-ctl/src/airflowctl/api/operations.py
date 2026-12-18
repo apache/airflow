@@ -635,7 +635,7 @@ class ConnectionsOperations(BaseOperations):
     def bulk(self, connections: BulkBodyConnectionBody) -> BulkResponse | ServerResponseError:
         """CRUD multiple connections."""
         self.response = self.client.patch(
-            "connections", json=connections.model_dump(mode="json", by_alias=True)
+            "connections", json=connections.model_dump(mode="json", by_alias=True, exclude_unset=True)
         )
         return validate_response(self.response.content, BulkResponse)
 
