@@ -1081,9 +1081,10 @@ it yet. Merge the fix, then:
 * Keep `RELEASE_DATE`. The SVN folder, the wave tag and the vote email keep their names.
 * Check that the fix is the only change to the wave's providers since the original build:
   `git log --oneline <old WAVE_SHA>..<new commit> -- providers/<provider> ...`. Anything else listed
-  would ship untested and missing from the changelog and the testing issue: either fold it in
-  (changelog entries, testing-issue rows) or apply the fix on a branch cut from the old `WAVE_SHA`
-  and tag that commit instead.
+  would ship untested and missing from the changelog and the testing issue, so fold it in (changelog
+  entries, testing-issue rows). Do not tag a fix on a branch cut from the old `WAVE_SHA` instead:
+  that commit is not on `main`, and the [PyPI publish
+  workflow](#publish-with-the-pypi-publish-workflow) refuses a wave tag that is not on `main`.
 * Set `WAVE_SHA` to the new commit and move the wave tag there:
   `git tag -s -f providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}"`, then
   `git push --force ${APACHE_REMOTE} refs/tags/providers/${RELEASE_DATE}`.

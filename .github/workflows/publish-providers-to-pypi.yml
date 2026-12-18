@@ -226,7 +226,7 @@ jobs:
           read -ra providers <<< "${PROVIDERS}"
           args=(--distribution-format both --clean-dist --skip-git-fetch)
           if [[ "${RELEASE_TYPE}" == "final" ]]; then
-            # The final release tags exist by now; without the flag breeze skips released providers.
+            # The final release tags may already exist; without the flag breeze skips released providers.
             args+=(--version-suffix "" --skip-tag-check)
           else
             args+=(--version-suffix "${RC_SUFFIX}")
@@ -368,11 +368,13 @@ jobs:
           echo "${MANIFEST_SHA256}  SHA256SUMS" | sha256sum --check --strict -
           sha256sum --check --strict SHA256SUMS
           # The publish action uploads every file in its directory, so it gets the distributions only.
-          mkdir "${RUNNER_TEMP}/pypi"
-          awk '{print $2}' SHA256SUMS | while read -r file; do mv -- "${file}" "${RUNNER_TEMP}/pypi/"; done
-          ls -l "${RUNNER_TEMP}/pypi"
+          # It runs twine in a container that mounts only the workspace, so the directory is there.
+          dist="${GITHUB_WORKSPACE}/dist"
+          mkdir "${dist}"
+          awk '{print $2}' SHA256SUMS | while read -r file; do mv -- "${file}" "${dist}/"; done
+          ls -l "${dist}"
       - name: Publish with PyPI Trusted Publishing
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
-          packages-dir: ${{ runner.temp }}/pypi/
+          packages-dir: dist/
           print-hash: true
