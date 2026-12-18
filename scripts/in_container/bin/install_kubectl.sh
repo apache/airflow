@@ -32,9 +32,9 @@ if command -v kubectl; then
     exit 1
 fi
 
-KUBECTL_VERSION="$(curl -s https://storage.googleapis.com/kubernetes-release/release/stable.txt)"
+KUBECTL_VERSION="$(curl -sSfL --connect-timeout 10 --max-time 30 https://dl.k8s.io/release/stable.txt)"
 KUBECTL_PLATFORM=$([ "$(uname -m)" = "aarch64" ] && echo "arm64" || echo "amd64" )
-DOWNLOAD_URL="https://storage.googleapis.com/kubernetes-release/release/${KUBECTL_VERSION}/bin/linux/${KUBECTL_PLATFORM}/kubectl"
+DOWNLOAD_URL="https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${KUBECTL_PLATFORM}/kubectl"
 
 if [[ -e ${BIN_PATH} ]]; then
     echo "The binary file (${BIN_PATH}) already exists. This may mean kubectl is already installed."
@@ -44,7 +44,7 @@ fi
 
 mkdir -p "/files/bin/"
 echo "Downloading from ${DOWNLOAD_URL}"
-curl -# --fail "${DOWNLOAD_URL}" --output "${BIN_PATH}"
+curl -# --fail --location --connect-timeout 10 --max-time 300 "${DOWNLOAD_URL}" --output "${BIN_PATH}"
 chmod +x "${BIN_PATH}"
 
 # Coherence check

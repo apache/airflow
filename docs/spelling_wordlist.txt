@@ -1,6 +1,7 @@
 aarch
 abc
 ABI
+AbstractAgent
 AbstractCapability
 AbstractFileSystem
 AbstractToolset
@@ -1352,6 +1353,7 @@ PodManager
 PodSpec
 podSpec
 podspec
+Pokémon
 Polaris
 polaris
 polars

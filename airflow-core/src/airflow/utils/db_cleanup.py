@@ -254,6 +254,20 @@ config_list: list[_TableConfig] = [
             )
         ],
     ),
+    # Keep a manifest while any Dag, Dag run, Dag version or release reference still names its version,
+    # whatever the bundle name (versions are content hashes).
+    _TableConfig(
+        table_name="dag_bundle_manifest",
+        recency_column_name="created_at",
+        extra_columns=["bundle_version"],
+        skip_if_referenced=[
+            ("dag", "bundle_version"),
+            ("dag_run", "bundle_version"),
+            ("dag_version", "bundle_version"),
+            ("dag_bundle_manifest_ref", "bundle_version"),
+        ],
+        referenced_pk_column="bundle_version",
+    ),
     _TableConfig(table_name="import_error", recency_column_name="timestamp"),
     _TableConfig(table_name="log", recency_column_name="dttm", dag_id_column_name="dag_id"),
     _TableConfig(

@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import time
-from enum import Enum
+from enum import Enum, StrEnum
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal, TypeVar, overload
 
@@ -57,7 +57,6 @@ from airflow.providers.common.compat.connection import get_async_connection, get
 from airflow.providers.common.compat.module_loading import import_string
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook
 from airflow.providers.openai.exceptions import (
-    OpenAIAgentSessionError,
     OpenAIBatchCancelled,
     OpenAIBatchJobException,
     OpenAIBatchTimeout,
@@ -70,7 +69,7 @@ from airflow.providers.openai.exceptions import (
 _TextFormatT = TypeVar("_TextFormatT", bound="BaseModel")
 
 
-class BatchStatus(str, Enum):
+class BatchStatus(StrEnum):
     """Enum for the status of a batch."""
 
     VALIDATING = "validating"
@@ -81,9 +80,6 @@ class BatchStatus(str, Enum):
     EXPIRED = "expired"
     CANCELLING = "cancelling"
     CANCELLED = "cancelled"
-
-    def __str__(self) -> str:
-        return str(self.value)
 
     @classmethod
     def is_in_progress(cls, status: str) -> bool:
@@ -687,12 +683,7 @@ class OpenAIHook(BaseHook):
 
     @cached_property
     def _managed_agents(self) -> Any:
-        agents = getattr(self.conn.beta, "agents", None)
-        if agents is None:
-            raise OpenAIAgentSessionError(
-                "Managed Agents requires openai>=3.13.0. Upgrade the OpenAI SDK on workers and triggerers."
-            )
-        return agents
+        return self.conn.beta.agents
 
     def create_agent(self, **kwargs: Any) -> Any:
         """Create a reusable Managed Agent using the SDK's agent configuration arguments."""

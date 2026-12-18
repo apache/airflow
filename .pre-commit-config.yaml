@@ -220,7 +220,7 @@ repos:
           (?x)
           ^\.github/.*\.md$|
           ^\.claude/|
-          ^\.agents/|
+          ^\.agents/.*\.md$|
           ^(?:.*/)?AGENTS\.md$|
           ^(?:.*/)?CLAUDE\.md$|
           ^(?:.*/)?SKILL\.md$
@@ -922,6 +922,14 @@ repos:
           ^shared/logging/src/airflow_shared/logging/remote\.py$|
           ^shared/observability/src/airflow_shared/observability/metrics/stats\.py$|
           ^shared/secrets_backend/src/airflow_shared/secrets_backend/base\.py$
+      - id: check-shared-imports-in-devel-common
+        name: Check for airflow_shared imports in devel-common
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        entry: ./scripts/ci/prek/check_shared_imports_in_devel_common.py
+        language: python
+        types: [python]
+        files: ^devel-common/src/.*\.py$
       - id: check-test-only-imports-in-src
         name: Check for test-only imports in production source
         env:
@@ -1067,7 +1075,13 @@ repos:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/supported_versions.py
         language: python
-        files: ^airflow-core/docs/installation/supported-versions\.rst$|^scripts/ci/prek/supported_versions\.py$|^README\.md$
+        files: >
+          (?x)
+          ^airflow-core/docs/installation/supported-versions\.rst$|
+          ^scripts/ci/prek/supported_versions\.py$|
+          ^README\.md$|
+          ^airflow-core/src/airflow/utils/docs\.py$|
+          ^airflow-core/src/airflow/ui/src/constants/latestPublishedAirflowVersion\.ts$
         pass_filenames: false
       - id: generate-api-permissions-doc
         name: Generate REST API permission reference documentation
@@ -1347,10 +1361,10 @@ repos:
         files: \.py$
         exclude: >
           (?x)
-          ^airflow-core/src/airflow/configuration\.py$|
           ^airflow-core/tests/.*$|
           ^providers/.*/src/airflow/providers/|
           ^scripts/in_container/verify_providers\.py$|
+          ^shared/configuration/src/airflow_shared/configuration/warning_filters\.py$|
           ^providers/.*/tests/.*$|
           ^scripts/tests/.*$|
           ^devel-common/
@@ -1587,7 +1601,7 @@ repos:
         pass_filenames: false
         require_serial: true
       - id: check-eval-hash
-        name: Verify skill-eval ran on current AGENTS.md and cases
+        name: Verify skill-eval ran on current AGENTS.md, skills and cases
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/check_eval_hash.py
@@ -1595,7 +1609,9 @@ repos:
         files: >
           (?x)
           ^AGENTS\.md$|
+          ^\.agents/skills/[^/]+/SKILL\.md$|
           ^dev/skill-evals/cases/|
+          ^dev/skill-evals/skills/|
           ^dev/skill-evals/last-eval-hash\.txt$
         pass_filenames: false
       - id: update-pyproject-toml
@@ -1926,6 +1942,14 @@ repos:
         language: python
         pass_filenames: true
         files: ^(airflow-core|airflow-ctl|task-sdk|providers|shared)/.*\.py$
+      - id: check-no-exception-format-args
+        name: Check that no format-string arguments are passed to exceptions
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        entry: ./scripts/ci/prek/check_exception_format_args.py
+        language: python
+        pass_filenames: true
+        files: ^(airflow-core|airflow-ctl|task-sdk|providers|shared)/.*\.py$|^scripts/ci/prek/check_exception_format_args\.py$
       - id: check-no-new-provide-session-positional
         name: Check that no new @provide_session functions declare `session` positionally
         env:
@@ -2093,7 +2117,7 @@ repos:
         entry: uv run -p 3.12 --frozen --no-progress --project task-sdk -s scripts/ci/prek/generate_yaml_importer_schema.py
         language: python
         pass_filenames: false
-        files: ^task-sdk/src/airflow/sdk/importers/yaml_importer/(models|parser|versions/.*)\.py$
+        files: ^task-sdk/src/airflow/sdk/importers/yaml_importer/(models/.*|parser|versions/.*)\.py$
         require_serial: true
       - id: check-yaml-importer-schema-versions
         name: Check YAML DAG importer schema changes have corresponding version updates
@@ -2102,7 +2126,7 @@ repos:
         entry: ./scripts/ci/prek/check_yaml_importer_schema_versions.py
         language: python
         pass_filenames: true
-        files: ^task-sdk/src/airflow/sdk/importers/yaml_importer/(models\.py|schema\.json|versions/.*\.py)$
+        files: ^task-sdk/src/airflow/sdk/importers/yaml_importer/(models/.*\.py|schema\.json|versions/.*\.py)$
         require_serial: true
       - id: generate-tasksdk-datamodels
         name: Generate Datamodels for TaskSDK client

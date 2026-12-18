@@ -177,7 +177,7 @@ async function pullXComArg(binding: XComArgBinding, client: CoordinatorClient): 
   if (!entry.found) {
     throw new Error(
       `Task argument "${binding.name}" takes the output of upstream task "${binding.task_id}", ` +
-        `which pushed no ${XCOM_RETURN_KEY} XCom; a task that returns nothing pushes none`,
+        `which pushed no ${XCOM_RETURN_KEY} XCom; a task that returns nothing or sets doXcomPush to false pushes none`,
     );
   }
   checkExactInteger(binding.name, entry.value, binding.value_schema);

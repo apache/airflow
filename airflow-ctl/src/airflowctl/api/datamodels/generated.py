@@ -1770,10 +1770,17 @@ class TriggerResponse(BaseModel):
 
     id: Annotated[int, Field(title="Id")]
     classpath: Annotated[str, Field(title="Classpath")]
-    kwargs: Annotated[str, Field(deprecated=True, title="Kwargs")]
     created_date: Annotated[datetime, Field(title="Created Date")]
     queue: Annotated[str | None, Field(title="Queue")]
     triggerer_id: Annotated[int | None, Field(title="Triggerer Id")]
+    kwargs: Annotated[
+        str,
+        Field(
+            deprecated=True,
+            description="Return empty trigger kwargs, kept for backwards compatibility.",
+            title="Kwargs",
+        ),
+    ]
 
 
 class TriggerStatus(str, Enum):
@@ -1785,6 +1792,7 @@ class TriggerStatus(str, Enum):
     RUNNING = "running"
     FAILING = "failing"
     ORPHANED = "orphaned"
+    FINISHED = "finished"
 
 
 class TriggerTaskInstanceReferenceResponse(BaseModel):
@@ -3226,9 +3234,13 @@ class TriggerDetailResponse(BaseModel):
     status: Annotated[
         TriggerStatus,
         Field(
-            description="`pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it."
+            description="`pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it. `finished`: its owner let go, it is kept for the failure-retention window, it will never run again, and it is then deleted."
         ),
     ]
+    finished_at: Annotated[
+        datetime | None,
+        Field(description="When it finished; set only for `finished` triggers.", title="Finished At"),
+    ] = None
     triggerer_hostname: Annotated[
         str | None,
         Field(
@@ -3317,6 +3329,7 @@ class AssetResponse(BaseModel):
     uri: Annotated[str, Field(title="Uri")]
     group: Annotated[str, Field(title="Group")]
     extra: Annotated[dict[str, JsonValue] | None, Field(title="Extra")] = None
+    description: Annotated[str | None, Field(title="Description")] = None
     created_at: Annotated[datetime, Field(title="Created At")]
     updated_at: Annotated[datetime, Field(title="Updated At")]
     scheduled_dags: Annotated[list[DagScheduleAssetReference], Field(title="Scheduled Dags")]

@@ -120,7 +120,7 @@ export const NavTabs = ({ persistentKeys = NO_KEYS, tabs }: Props) => {
   });
   const showLabels = containerWidth > 600;
   const getTabContent = ({ icon, label, showIconWithLabel = false }: NavTab): ReactNode => {
-    if (!Boolean(icon)) {
+    if (!icon) {
       return <TabLabel label={label} />;
     }
     if (!showLabels) {
