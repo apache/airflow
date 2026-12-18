@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from unittest import mock
 
 import fsspec
@@ -581,3 +582,63 @@ class TestFileTransferOperatorSingleFileAtomic:
         assert sorted(p.name for p in destination_root.iterdir()) == ["keep.txt"]
         assert op.execute(context={}) is None
         assert (destination_root / "a.bin").read_bytes() == payload
+
+
+class _LegacyLocalCopy(FileTransferOperator):
+    """A wrapper in the shape the deprecated pair operators take: own fields, mapped after rendering."""
+
+    template_fields: Sequence[str] = (*FileTransferOperator.template_fields, "folder", "filename")
+
+    def __init__(self, *, folder: str, filename: str, replace: bool = False, **kwargs):
+        super().__init__(src="unset", dst="unset", **kwargs)
+        self.folder = folder
+        self.filename = filename
+        self.replace = replace
+        self.mapped = 0
+
+    def prepare_transfer(self) -> None:
+        self.mapped += 1
+        self.src = f"{self.folder}/{self.filename}"
+        self.dst = f"{self.folder}/copy-{self.filename}"
+        self.if_exists = "overwrite" if self.replace else "fail"
+
+
+class TestFileTransferOperatorPrepareTransfer:
+    def test_execute_is_final(self):
+        assert getattr(FileTransferOperator.execute, "__final__", False)
+
+    def test_default_does_nothing(self, memory_prefix):
+        _write(memory_prefix, {"a.csv": b"1"})
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/a.csv", dst=f"{memory_prefix}/b.csv")
+        op.prepare_transfer()
+        assert op.src == f"{memory_prefix}/a.csv"
+        assert op.dst == f"{memory_prefix}/b.csv"
+
+    def test_execute_copies_the_mapped_paths(self, memory_prefix):
+        _write(memory_prefix, {"a.csv": b"1"})
+        op = _LegacyLocalCopy(task_id="t", folder=memory_prefix, filename="a.csv")
+        assert op.execute(context={}) is None
+        assert ObjectStoragePath(f"{memory_prefix}/copy-a.csv").read_bytes() == b"1"
+
+    def test_mapped_if_exists_applies(self, memory_prefix):
+        _write(memory_prefix, {"a.csv": b"new", "copy-a.csv": b"old"})
+        with pytest.raises(ValueError, match="already exists"):
+            _LegacyLocalCopy(task_id="t", folder=memory_prefix, filename="a.csv").execute(context={})
+        _LegacyLocalCopy(task_id="t", folder=memory_prefix, filename="a.csv", replace=True).execute(
+            context={}
+        )
+        assert ObjectStoragePath(f"{memory_prefix}/copy-a.csv").read_bytes() == b"new"
+
+    def test_openlineage_start_names_the_mapped_paths(self):
+        op = _LegacyLocalCopy(task_id="t", folder="s3://bucket/in", filename="a.csv")
+        lineage = op.get_openlineage_facets_on_start()
+        assert lineage.inputs == [Dataset(namespace="s3://bucket", name="in/a.csv")]
+        assert lineage.outputs == [Dataset(namespace="s3://bucket", name="in/copy-a.csv")]
+
+    def test_mapping_runs_once_for_lineage_and_execute(self, memory_prefix):
+        _write(memory_prefix, {"a.csv": b"1"})
+        op = _LegacyLocalCopy(task_id="t", folder=memory_prefix, filename="a.csv")
+        op.get_openlineage_facets_on_start()
+        op.execute(context={})
+        op.get_openlineage_facets_on_complete(task_instance=None)
+        assert op.mapped == 1

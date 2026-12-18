@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, final
 
 from airflow.providers.common.io.path_copy import (
     DEFAULT_CHUNK_SIZE,
@@ -72,6 +72,11 @@ class FileTransferOperator(BaseOperator):
     object that was there before. When ``dst`` names a directory (a string ending
     in ``/``, a bucket root, or an existing directory) and no storage options are
     given, the file is copied into it with ``ObjectStoragePath.copy`` as before.
+
+    ``execute`` is final. A subclass, such as a deprecated pair operator wrapped
+    over this one, maps its own arguments onto ``src``, ``dst`` and the other
+    parameters in :meth:`prepare_transfer`, which runs after templating, so it sees
+    rendered values, and before the copy and the OpenLineage start facets.
 
     :param src: The source file path or ObjectStoragePath object.
     :param dst: The destination file path or ObjectStoragePath object.
@@ -148,6 +153,7 @@ class FileTransferOperator(BaseOperator):
         self.source_storage_options = source_storage_options
         self.destination_storage_options = destination_storage_options
         self._copied: list[CopyItem] | None = None
+        self._transfer_prepared = False
 
     @staticmethod
     def _resolve_if_exists(overwrite: bool | None, if_exists: str | None) -> IfExists | None:
@@ -164,7 +170,29 @@ class FileTransferOperator(BaseOperator):
             )
         return if_exists  # type: ignore[return-value]
 
+    def prepare_transfer(self) -> None:
+        """
+        Map a subclass's own arguments onto this operator's parameters.
+
+        Called once per task instance after the templated fields are rendered, before
+        the copy and before the OpenLineage start facets are extracted, so lineage names
+        the paths that are actually copied. Fields read here are already rendered (an
+        ``XComArg`` is resolved, ``"{{ ds }}"`` is a date), unlike in ``__init__``,
+        which runs at parse time. Set ``src``, ``dst``, ``if_exists`` and the other
+        parameters on ``self``; the copy then runs as for this operator. There is no
+        way to skip the copy from here. Does nothing by default.
+        """
+
+    def _prepare_transfer_once(self) -> None:
+        # ``execute`` and ``get_openlineage_facets_on_start`` both need the mapped values,
+        # in either order, so the subclass mapping runs only for whichever comes first.
+        if not self._transfer_prepared:
+            self.prepare_transfer()
+            self._transfer_prepared = True
+
+    @final
     def execute(self, context: Context) -> list[str] | None:
+        self._prepare_transfer_once()
         src: ObjectStoragePath = self._get_path(self.src, self.source_conn_id)
         dst: ObjectStoragePath = self._get_path(self.dst, self.dst_conn_id)
 
@@ -239,6 +267,7 @@ class FileTransferOperator(BaseOperator):
     def get_openlineage_facets_on_start(self) -> OperatorLineage:
         from airflow.providers.openlineage.extractors import OperatorLineage
 
+        self._prepare_transfer_once()
         src: ObjectStoragePath = self._get_path(self.src, self.source_conn_id)
         dst: ObjectStoragePath = self._get_path(self.dst, self.dst_conn_id)
 

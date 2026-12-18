@@ -102,7 +102,9 @@ so which keys are understood, and how, is up to that provider's filesystem modul
 gets a filesystem of its own for the task and never changes the store shared by other tasks on the
 same connection, so two tasks with different options never share one. Both are templated and apply
 to single files and prefixes. A provider whose ``get_fs`` takes no storage options fails the task
-with a clear error.
+with a clear error, and so does an option its filesystem refuses: the error names the side, the
+options and the scheme. For filesystems that build their client on first use, such as s3fs, the client
+is built before the copy starts, so a refused option is reported this way too.
 When a single file with options is copied to a directory (a string ending in ``/``, a bucket root, or
 an existing directory), it is written inside it under its own name, as without options.
 
@@ -115,3 +117,26 @@ an existing directory), it is written inside it under its own name, as without o
         source_conn_id="aws_default",
         destination_storage_options={"auto_mkdir": True},
     )
+
+Subclassing FileTransferOperator
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``execute`` is final. A subclass, such as a provider operator kept as a thin wrapper over
+``FileTransferOperator``, maps its own arguments onto ``src``, ``dst``, ``if_exists`` and the other
+parameters in ``prepare_transfer``. It runs once per task instance, after the templated fields are
+rendered and before both the copy and the OpenLineage start facets, so lineage names the paths that are
+actually copied. Do the mapping there rather than in ``__init__``: ``__init__`` runs when the Dag is
+parsed, when a templated field can still be ``"{{ ds }}/out.csv"`` or an ``XComArg``.
+
+.. code-block:: python
+
+    class ReportCopyOperator(FileTransferOperator):
+        template_fields = (*FileTransferOperator.template_fields, "report_date")
+
+        def __init__(self, *, report_date: str, **kwargs):
+            super().__init__(src="", dst="", **kwargs)
+            self.report_date = report_date
+
+        def prepare_transfer(self) -> None:
+            self.src = f"s3://reports/{self.report_date}/"
+            self.dst = f"gs://archive/reports/{self.report_date}/"
