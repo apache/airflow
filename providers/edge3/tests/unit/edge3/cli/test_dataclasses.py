@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+import json
+
 from airflow.providers.edge3.cli.dataclasses import MaintenanceMarker, WorkerStatus
 from airflow.providers.edge3.models.edge_worker import EdgeWorkerState
 
@@ -37,5 +39,28 @@ class TestWorkerStatus:
             maintenance=False,
             maintenance_comments=None,
             drain=False,
+            communication_error=True,
+            outage_duration=12.5,
+            pending_job_reports=2,
+            oldest_pending_report_age=20.0,
+            last_successful_communication="2026-12-08T00:00:00+00:00",
+            acquisition_paused=True,
         )
         assert status == WorkerStatus.from_json(status.json)
+
+    def test_worker_status_reads_legacy_status(self):
+        payload = {
+            "job_count": 0,
+            "jobs": [],
+            "state": EdgeWorkerState.IDLE,
+            "maintenance": False,
+            "maintenance_comments": None,
+            "drain": False,
+        }
+        status = WorkerStatus.from_json(json.dumps(payload))
+        assert not status.communication_error
+        assert status.outage_duration == 0
+        assert status.pending_job_reports == 0
+        assert status.oldest_pending_report_age == 0
+        assert status.last_successful_communication is None
+        assert not status.acquisition_paused
