@@ -138,7 +138,7 @@ type TaskSpec struct {
 	EndDate time.Time
 
 	// ExecutionTimeout corresponds to the JSON schema field "execution_timeout".
-	ExecutionTimeout time.Duration
+	ExecutionTimeout *time.Duration
 
 	// Executor corresponds to the JSON schema field "executor".
 	Executor string
@@ -177,7 +177,7 @@ type TaskSpec struct {
 	Queue string
 
 	// Retries corresponds to the JSON schema field "retries".
-	Retries int
+	Retries *int
 
 	// RetryDelay corresponds to the JSON schema field "retry_delay".
 	RetryDelay *time.Duration

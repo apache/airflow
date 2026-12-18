@@ -32,19 +32,19 @@ import java.time.OffsetDateTime
  */
 private val TRIGGER_FIELDS: Map<String, Field> =
   listOf(
-    Field("trigger_run_id", "triggerRunId", FieldType.STRING, null),
-    Field("conf", "conf", FieldType.JSON_OBJECT, null),
-    Field("logical_date", "logicalDate", FieldType.DATETIME, null),
-    Field("run_after", "runAfter", FieldType.DATETIME, null),
-    Field("reset_dag_run", "resetDagRun", FieldType.BOOLEAN, null),
-    Field("wait_for_completion", "waitForCompletion", FieldType.BOOLEAN, null),
-    Field("poke_interval", "pokeInterval", FieldType.TIMEDELTA, null),
-    Field("allowed_states", "allowedStates", FieldType.DAG_RUN_STATES, null),
-    Field("failed_states", "failedStates", FieldType.DAG_RUN_STATES, null),
-    Field("skip_when_already_exists", "skipWhenAlreadyExists", FieldType.BOOLEAN, null),
-    Field("fail_when_dag_is_paused", "failWhenDagIsPaused", FieldType.BOOLEAN, null),
-    Field("note", "note", FieldType.STRING, null),
-    Field("deferrable", "deferrable", FieldType.BOOLEAN, null),
+    Field("trigger_run_id", "triggerRunId", FieldType.STRING),
+    Field("conf", "conf", FieldType.JSON_OBJECT),
+    Field("logical_date", "logicalDate", FieldType.DATETIME),
+    Field("run_after", "runAfter", FieldType.DATETIME),
+    Field("reset_dag_run", "resetDagRun", FieldType.BOOLEAN),
+    Field("wait_for_completion", "waitForCompletion", FieldType.BOOLEAN),
+    Field("poke_interval", "pokeInterval", FieldType.TIMEDELTA),
+    Field("allowed_states", "allowedStates", FieldType.DAG_RUN_STATES),
+    Field("failed_states", "failedStates", FieldType.DAG_RUN_STATES),
+    Field("skip_when_already_exists", "skipWhenAlreadyExists", FieldType.BOOLEAN),
+    Field("fail_when_dag_is_paused", "failWhenDagIsPaused", FieldType.BOOLEAN),
+    Field("note", "note", FieldType.STRING),
+    Field("deferrable", "deferrable", FieldType.BOOLEAN),
   ).associateBy { it.key }
 
 /**
