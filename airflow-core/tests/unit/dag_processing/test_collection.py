@@ -1092,6 +1092,50 @@ class TestAssetModelOperation:
             assert len(watcher_trigger_ids) == 1
             assert task_trigger.id not in watcher_trigger_ids
 
+    def test_add_asset_trigger_references_prefers_active_trigger_over_finished(self, dag_maker, session):
+        """When both an active and a finished watcher trigger match, reuse the active one."""
+        with conf_vars({("core", "multi_team"): "False"}):
+            classpath = "airflow.providers.standard.triggers.file.FileDeleteTrigger"
+            kwargs = {"filepath": "/tmp/prefer_active", "poke_interval": 5.0}
+            live_trigger = Trigger(
+                classpath=classpath,
+                kwargs=kwargs,
+                used_by_ref={"kind": "asset_watcher", "asset_id": 1, "watcher_name": "live_w"},
+            )
+            session.add(live_trigger)
+            session.flush()
+
+            # Insert the finished trigger after the live one so query order would overwrite a naive dict.
+            finished_trigger = Trigger(
+                classpath=classpath,
+                kwargs=kwargs,
+                used_by_ref={"kind": "asset_watcher", "asset_id": 2, "watcher_name": "finished_w"},
+            )
+            finished_trigger.finished_at = tz.utcnow()
+            session.add(finished_trigger)
+            session.flush()
+
+            trigger_def = FileDeleteTrigger(filepath="/tmp/prefer_active", poke_interval=5.0)
+            asset = Asset("prefer_active_asset", watchers=[AssetWatcher(name="new_w", trigger=trigger_def)])
+            with dag_maker(dag_id="prefer_active_dag", schedule=[asset]) as dag:
+                EmptyOperator(task_id="t1")
+
+            dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+            orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+            orm_dags[dag.dag_id].is_paused = False
+            op = AssetModelOperation.collect(dags)
+            orm_assets = op.sync_assets(session=session)
+            session.flush()
+            op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+            op.activate_assets_if_possible(orm_assets.values(), session=session)
+            op.add_asset_trigger_references(orm_assets, session=session)
+            session.flush()
+
+            watcher = session.scalar(select(AssetWatcherModel).where(AssetWatcherModel.name == "new_w"))
+            assert watcher is not None
+            assert watcher.trigger_id == live_trigger.id
+            assert finished_trigger.finished_at is not None
+
     @pytest.mark.parametrize(
         ("schedule", "model", "columns", "expected"),
         [

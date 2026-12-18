@@ -1643,10 +1643,12 @@ class AssetModelOperation(NamedTuple):
             )
             if multi_team:
                 reuse_query = reuse_query.where(Trigger.team_name == team_name)
-            orm_triggers: dict[int, Trigger] = {
-                BaseEventTrigger.hash(trigger.classpath, trigger.kwargs): trigger
-                for trigger in session.scalars(reuse_query)
-            }
+            orm_triggers: dict[int, Trigger] = {}
+            for trigger in session.scalars(reuse_query):
+                trigger_hash = BaseEventTrigger.hash(trigger.classpath, trigger.kwargs)
+                existing = orm_triggers.get(trigger_hash)
+                if existing is None or (existing.finished_at is not None and trigger.finished_at is None):
+                    orm_triggers[trigger_hash] = trigger
 
             # Create new triggers
             new_trigger_models = [
