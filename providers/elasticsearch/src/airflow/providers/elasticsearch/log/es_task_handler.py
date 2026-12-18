@@ -18,10 +18,12 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import inspect
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import time
@@ -90,6 +92,15 @@ LOG_LINE_DEFAULTS = {"exc_text": "", "stack_info": ""}
 USE_PER_RUN_LOG_ID = hasattr(DagRun, "get_log_template")
 
 TASK_LOG_FIELDS = ["timestamp", "event", "level", "chan", "logger", "error_detail", "message", "levelname"]
+_LOG_PATH_FIELD = "airflow_log_path_id"
+_CALLBACK_LOG_PATH = re.compile(
+    r"(?:executor_callbacks/[^/]+/[^/]+/[^/]+|triggerer_callbacks/[^/]+/[^/]+/[^/]+/callback\.log)"
+)
+_TASK_TRIGGER_LOG_SUFFIX = re.compile(r"\.trigger\.[0-9a-fA-F-]+\.log$")
+
+
+def _get_log_path_id(path: str) -> str:
+    return hashlib.sha256(path.encode()).hexdigest()
 
 
 def _deduplicate_fields(fields: Iterable[str]) -> list[str]:
@@ -780,9 +791,6 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
 
     def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> None:
         """Write the log to ElasticSearch."""
-        if ti is None:
-            return
-
         path = Path(path)
 
         if path.is_absolute():
@@ -790,21 +798,43 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
         else:
             local_loc = self.base_log_folder.joinpath(path)
 
-        log_id = _render_log_id(self.log_id_template, ti, ti.try_number)  # type: ignore[arg-type]
-        ti_id_fields = _get_ti_id_fields(ti)  # type: ignore[arg-type]
+        relative_path = (
+            path.as_posix()
+            if not path.is_absolute()
+            else (
+                path.relative_to(self.base_log_folder).as_posix()
+                if path.is_relative_to(self.base_log_folder)
+                else ""
+            )
+        )
+        if ti is None:
+            if not _CALLBACK_LOG_PATH.fullmatch(relative_path):
+                return
+            log_id = _get_log_path_id(relative_path)
+            extra_fields = {_LOG_PATH_FIELD: log_id}
+        else:
+            log_id = _render_log_id(self.log_id_template, ti, ti.try_number)  # type: ignore[arg-type]
+            extra_fields = _get_ti_id_fields(ti)  # type: ignore[arg-type]
+            if trigger_suffix := _TASK_TRIGGER_LOG_SUFFIX.search(relative_path):
+                extra_fields[_LOG_PATH_FIELD] = _get_log_path_id(
+                    relative_path[: trigger_suffix.start()] + ".trigger."
+                )
         if local_loc.is_file() and self.write_stdout:
             # Intentionally construct the log_id and offset field
 
-            log_lines = self._parse_raw_log(local_loc.read_text(), log_id, ti_id_fields)
+            log_lines = self._parse_raw_log(local_loc.read_text(), log_id, extra_fields)
             for line in log_lines:
                 sys.stdout.write(json.dumps(line) + "\n")
                 sys.stdout.flush()
 
         if local_loc.is_file() and self.write_to_es:
-            log_lines = self._parse_raw_log(local_loc.read_text(), log_id, ti_id_fields)
+            log_lines = self._parse_raw_log(local_loc.read_text(), log_id, extra_fields)
             success = self._write_to_es(log_lines)
             if success and self.delete_local_copy:
-                shutil.rmtree(os.path.dirname(local_loc))
+                if ti is None:
+                    local_loc.unlink(missing_ok=True)
+                else:
+                    shutil.rmtree(os.path.dirname(local_loc))
 
     def _parse_raw_log(
         self, log: str, log_id: str, extra_fields: dict[str, str] | None = None
@@ -850,7 +880,12 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
         :param log_lines: the log_lines to write to the ElasticSearch.
         """
         # Prepare the bulk request for Elasticsearch
-        bulk_actions = [{"_index": self.target_index, "_source": log} for log in log_lines]
+        bulk_actions = []
+        for line in log_lines:
+            action = {"_index": self.target_index, "_source": line}
+            if _LOG_PATH_FIELD in line:
+                action["_id"] = hashlib.sha256(json.dumps(line, sort_keys=True).encode()).hexdigest()
+            bulk_actions.append(action)
         try:
             _ = helpers.bulk(self.client, bulk_actions)
             return True
@@ -863,9 +898,10 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
             self.log.exception("Unable to insert logs into Elasticsearch. Reason: %s", str(e))
             return False
 
-    def read(self, _relative_path: str, ti: RuntimeTI | None) -> tuple[LogSourceInfo, LogMessages]:
+    def read(self, relative_path: str, ti: RuntimeTI | None) -> tuple[LogSourceInfo, LogMessages]:
         if ti is None:
-            # Logs are keyed by task instance, and ``upload`` skips logs without one.
+            if _CALLBACK_LOG_PATH.fullmatch(relative_path):
+                return self._read_log_path(relative_path)
             return [], []
         log_id = _render_log_id(self.log_id_template, ti, ti.try_number)  # type: ignore[arg-type]
         self.log.info("Reading log %s from Elasticsearch", log_id)
@@ -896,6 +932,55 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
                 message.append(json.dumps(filtered))
 
         return header, message
+
+    def read_task_trigger_logs(
+        self, relative_path: str, ti: RuntimeTI, *, tail_lines: int
+    ) -> tuple[LogSourceInfo, LogMessages]:
+        """Read only the triggerer lines of the requested task try."""
+        return self._read_log_path(relative_path, ti=ti, tail_lines=tail_lines)
+
+    def _read_log_path(
+        self, relative_path: str, *, ti: RuntimeTI | None = None, tail_lines: int | None = None
+    ) -> tuple[LogSourceInfo, LogMessages]:
+        path_id = _get_log_path_id(relative_path)
+        filters: list[dict[str, Any]] = [
+            {
+                "bool": {
+                    "should": [
+                        {"term": {_LOG_PATH_FIELD: path_id}},
+                        {"term": {f"{_LOG_PATH_FIELD}.keyword": path_id}},
+                    ],
+                    "minimum_should_match": 1,
+                }
+            }
+        ]
+        if ti is not None:
+            log_id = _render_log_id(self.log_id_template, ti, ti.try_number)  # type: ignore[arg-type]
+            filters.extend(_build_log_query(log_id, ti))
+        index = self._get_index_patterns(ti) if ti is not None else self.index_patterns
+        order = "desc" if tail_lines is not None else "asc"
+        query = {
+            "query": {"bool": {"filter": filters}},
+            "sort": [
+                {"timestamp": {"order": order, "unmapped_type": "date"}},
+                {self.offset_field: {"order": order, "unmapped_type": "long"}},
+            ],
+        }
+        try:
+            if tail_lines is None:
+                hits = list(helpers.scan(self.client, index=index, query=query, preserve_order=True))
+            else:
+                response = self.client.search(index=index, body=query, size=tail_lines)
+                hits = list(reversed(response["hits"]["hits"]))
+        except NotFoundError:
+            return [], []
+        messages = []
+        for hit in hits:
+            fields = dict(hit["_source"])
+            for field in (_LOG_PATH_FIELD, "log_id", "ti_id", self.offset_field):
+                fields.pop(field, None)
+            messages.append(json.dumps(fields if "event" in fields else _build_log_fields(fields)))
+        return [_strip_userinfo(self.host)] if messages else [], messages
 
     def _es_read(
         self,

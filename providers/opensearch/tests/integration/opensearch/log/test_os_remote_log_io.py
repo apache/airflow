@@ -75,6 +75,41 @@ class TestOpensearchRemoteLogIOIntegration:
     def ti(self):
         return _MockTI()
 
+    @pytest.mark.parametrize(
+        "relative_path",
+        ["triggerer_callbacks/dag/run/callback-id/callback.log", "executor_callbacks/dag/run/callback-id"],
+    )
+    def test_reads_callback_log_after_local_file_is_removed(self, tmp_path, relative_path):
+        io = self.opensearch_io
+        path = tmp_path / relative_path
+        path.parent.mkdir(parents=True)
+        path.write_text('{"event":"callback line"}\n')
+        io.upload(path)
+        io.upload(path)
+        path.unlink()
+        io.client.indices.refresh(index=self.target_index)
+
+        assert [json.loads(line)["event"] for line in io.read(relative_path, None)[1]] == ["callback line"]
+        assert io.read(relative_path.replace("callback-id", "another-callback-id"), None) == ([], [])
+
+    def test_reads_only_trigger_lines_from_multiple_triggerers(self, tmp_path, ti):
+        io = self.opensearch_io
+        for name, second, event in (
+            ("try.log", 0, "task"),
+            ("try.log.trigger.12.log", 1, "old triggerer"),
+            ("try.log.trigger.13.log", 2, "new triggerer"),
+        ):
+            path = tmp_path / name
+            path.write_text(json.dumps({"event": event, "timestamp": f"2026-12-08T12:00:0{second}Z"}) + "\n")
+            io.upload(path, ti)
+            path.unlink()
+        io.client.indices.refresh(index=self.target_index)
+
+        _, lines = io.read_task_trigger_logs("try.log.trigger.", ti, tail_lines=10)
+        assert [json.loads(line)["event"] for line in lines] == ["old triggerer", "new triggerer"]
+        _, lines = io.read_task_trigger_logs("try.log.trigger.", ti, tail_lines=1)
+        assert [json.loads(line)["event"] for line in lines] == ["new triggerer"]
+
     @pytest.fixture
     def tmp_json_log_file(self, tmp_path):
         log_file = tmp_path / "1.log"
