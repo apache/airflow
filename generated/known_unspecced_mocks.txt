@@ -1066,7 +1066,6 @@ providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_synapse_pipeline
 providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_wasb.py::38
 providers/microsoft/azure/tests/unit/microsoft/azure/log/test_wasb_task_handler.py::16
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adls_create.py::1
-providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adls_delete.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adls_list.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adx.py::4
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_ai_agents.py::2
@@ -1090,7 +1089,7 @@ providers/microsoft/azure/tests/unit/microsoft/azure/sensors/test_msgraph.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/sensors/test_wasb.py::16
 providers/microsoft/azure/tests/unit/microsoft/azure/test_utils.py::12
 providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_gcs_to_wasb.py::36
-providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_local_to_adls.py::3
+providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_local_to_adls.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_oracle_to_azure_data_lake.py::3
 providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_s3_to_wasb.py::13
 providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_sftp_to_wasb.py::9
