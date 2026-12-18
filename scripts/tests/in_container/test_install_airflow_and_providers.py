@@ -54,12 +54,15 @@ def _build_installation_spec(airflow_distribution):
     [
         pytest.param("apache-airflow==2.11.1", True, id="airflow-2"),
         pytest.param("apache-airflow[pydantic]==2.11.1", True, id="airflow-2-with-extras"),
-        pytest.param("apache-airflow==3.1.0", False, id="airflow-3"),
+        pytest.param("apache-airflow==3.0.6", True, id="airflow-3-0"),
+        pytest.param("apache-airflow==3.1.8", True, id="airflow-3-1"),
+        pytest.param("apache-airflow==3.2.0", False, id="airflow-3-2"),
+        pytest.param("apache-airflow==3.10.0", False, id="airflow-3-10"),
         pytest.param(None, False, id="no-airflow"),
     ],
 )
 @mock.patch.object(m, "run_command", autospec=True)
-def test_cryptography_is_capped_only_when_installing_airflow_2(
+def test_cryptography_is_capped_only_when_installing_airflow_older_than_3_2(
     mock_run_command, airflow_distribution, expect_cap
 ):
     m._install_airflow_and_optionally_providers_together(
