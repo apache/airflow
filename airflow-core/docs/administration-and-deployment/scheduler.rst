@@ -247,6 +247,16 @@ However, you can also look at other non-performance-related scheduler configurat
   schedulers could also lead to one scheduler taking all the Dag runs
   leaving no work for the others.
 
+- :ref:`config:scheduler__max_dagruns_per_dag_per_loop`
+
+  How many more running DagRuns of each Dag should a scheduler examine (and
+  lock) in each loop. Without it, a Dag with many running DagRuns takes most
+  of ``max_dagruns_per_loop_to_schedule`` and the other Dags wait behind it.
+  The scheduler takes Dags least recently examined first, up to
+  ``max_dagruns_per_loop_to_schedule`` more DagRuns in total, so one loop can
+  examine up to twice that many. Set to 0 (the default) to turn this off. It
+  has no effect on SQLite.
+
 - :ref:`config:scheduler__use_row_level_locking`
 
   Should the scheduler issue ``SELECT ... FOR UPDATE`` in relevant queries.
