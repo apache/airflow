@@ -83,8 +83,10 @@ a task whose pipeline run succeeded returns without running the pipeline again. 
 itself instead. From Airflow 3.5, every way of clearing discards the stored run id by default.
 
 Clearing a task that is waiting on the worker cancels its pipeline run first, so the next try starts a new
-run either way. Only a deferred task's run keeps going. See :ref:`apache-airflow:concepts-resumable-tasks`
-for details.
+run either way, even with "keep task state". From Airflow 3.3, the same applies to a deferred task: clearing
+it or marking it as success or failed cancels its pipeline run from the triggerer. A triggerer restart, or
+a move to another triggerer, leaves the run going. Below Airflow 3.3, a deferred task's run keeps going.
+See :ref:`apache-airflow:concepts-resumable-tasks` for details.
 
 Set ``durable=False`` to start a new pipeline run on every try, and to cancel the run when polling fails in
 deferrable mode. Below Airflow 3.3 the operator behaves as with ``durable=False``.

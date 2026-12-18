@@ -261,3 +261,18 @@ class AzureDataFactoryTrigger(BaseTrigger):
                     except Exception:
                         self.log.exception("Failed to cancel pipeline run %s", self.run_id)
                 yield TriggerEvent({"status": "error", "message": str(e), "run_id": self.run_id})
+
+    async def on_kill(self) -> None:
+        """Cancel the pipeline run when a user kills the deferred task."""
+        async with AzureDataFactoryAsyncHook(
+            azure_data_factory_conn_id=self.azure_data_factory_conn_id
+        ) as hook:
+            try:
+                self.log.info("Cancelling pipeline run %s", self.run_id)
+                await hook.cancel_pipeline_run(
+                    run_id=self.run_id,
+                    resource_group_name=self.resource_group_name,
+                    factory_name=self.factory_name,
+                )
+            except Exception:
+                self.log.exception("Failed to cancel pipeline run %s", self.run_id)

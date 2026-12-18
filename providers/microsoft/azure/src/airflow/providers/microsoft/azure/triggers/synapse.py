@@ -184,3 +184,15 @@ class AzureSynapsePipelineTrigger(BaseTrigger):
                         "run_id": self.run_id,
                     }
                 )
+
+    async def on_kill(self) -> None:
+        """Cancel the pipeline run when a user kills the deferred task."""
+        async with AzureSynapsePipelineAsyncHook(
+            azure_synapse_conn_id=self.azure_synapse_conn_id,
+            azure_synapse_workspace_dev_endpoint=self.azure_synapse_workspace_dev_endpoint,
+        ) as hook:
+            try:
+                self.log.info("Cancelling pipeline run %s", self.run_id)
+                await hook.cancel_pipeline_run(self.run_id)
+            except Exception:
+                self.log.exception("Failed to cancel pipeline run %s", self.run_id)
