@@ -228,6 +228,10 @@ a local venv. You can build the prod image with breeze and that will be used by 
 You can override the ``DOCKER_IMAGE`` environment variable to point to the image to test using the
 ``breeze testing airflow-ctl-integration-tests`` command.
 
+Pass ``--airflow-version`` (for example ``--airflow-version 3.3.2``) to run the tests against the released
+``apache/airflow:<version>-python<python>`` image instead. It takes precedence over ``DOCKER_IMAGE`` and
+cannot be combined with ``--image-name``.
+
 The airflowctl tests are in ``airflow-ctl-tests/`` folder in the main repo.
 
 Running integration core tests
