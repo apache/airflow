@@ -36,6 +36,14 @@ from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.common.compat.triggers import BaseEventTrigger
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
+try:
+    from airflow.sdk.exceptions import AirflowRuntimeError
+except ImportError:
+    # Airflow 2 has no Task SDK, and no asset state store whose errors would need catching.
+    class AirflowRuntimeError(Exception):  # type: ignore[no-redef]
+        """Never raised; stands in for the Task SDK error on Airflow 2."""
+
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -346,10 +354,12 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
     For a prefix the stored state holds the key and ``ETag`` of every object under it, about
     100 bytes per object, and every poll lists the whole prefix. Past roughly 600 objects the
     state exceeds the default ``[state_store] max_value_storage_bytes`` of 64 KB and each save
-    logs a warning; MySQL rejects it past 16 MB. For a large prefix configure
+    logs a warning; MySQL rejects it past 16 MB, after which the trigger keeps its state in
+    memory and logs a warning on every poll. For a large prefix configure
     ``[workers] state_store_backend`` to store the state outside the database, or send S3 event
     notifications to SQS and watch the queue instead.
 
+    Errors from the asset state store are logged and retried after ``poke_interval``.
     Throttling, 5xx and connection errors from S3 are logged and the poll is retried after
     ``poke_interval``; any other error, such as a 403 or a bucket that does not exist, fails the
     trigger.
@@ -458,24 +468,31 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
                 "so it is lost when the triggerer restarts"
             )
             return None
-        try:
-            # aget/aset landed in Airflow 3.3.2; 3.3.0 and 3.3.1 only expose the blocking API.
-            if hasattr(store, "aget"):
-                return await store.aget(self._watermark_key)
-            return await asyncio.to_thread(store.get, self._watermark_key)
-        except ValueError as error:
-            if _LEGACY_MULTI_ASSET_ERROR not in str(error):
-                raise
-            self._log_watermark_warning_once(
-                "Persisting the ETag requires a single watched asset on this Airflow version; "
-                "keeping it in memory, so it is lost when the triggerer restarts"
-            )
-            return None
+        while True:
+            try:
+                # aget/aset landed in Airflow 3.3.2; 3.3.0 and 3.3.1 only expose the blocking API.
+                if hasattr(store, "aget"):
+                    return await store.aget(self._watermark_key)
+                return await asyncio.to_thread(store.get, self._watermark_key)
+            except ValueError as error:
+                if _LEGACY_MULTI_ASSET_ERROR not in str(error):
+                    raise
+                self._log_watermark_warning_once(
+                    "Persisting the ETag requires a single watched asset on this Airflow version; "
+                    "keeping it in memory, so it is lost when the triggerer restarts"
+                )
+                return None
+            except AirflowRuntimeError as error:
+                # Starting without the stored state would fire again for reported objects, or, for
+                # a prefix, miss uploads made while the triggerer was down.
+                self._log_store_failure("Reading", error)
+                await asyncio.sleep(self.poke_interval)
 
-    async def _save_watermark(self, value: str | dict[str, str]) -> None:
+    async def _save_watermark(self, value: str | dict[str, str]) -> bool:
+        """Save ``value``; return False if the store failed and the save should be retried."""
         store = getattr(self, "asset_state_store", None)
         if store is None:
-            return
+            return True
         try:
             if hasattr(store, "aset"):
                 await store.aset(self._watermark_key, value)
@@ -488,6 +505,22 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
                 "Persisting the ETag requires a single watched asset on this Airflow version; "
                 "keeping it in memory, so it is lost when the triggerer restarts"
             )
+        except AirflowRuntimeError as error:
+            # Failing the trigger would restart it from the older stored state and fire the same
+            # events again, on every poll if the store keeps refusing the value.
+            self._log_store_failure("Saving", error)
+            return False
+        return True
+
+    def _log_store_failure(self, action: str, error: AirflowRuntimeError) -> None:
+        self.log.warning(
+            "%s the stored state for s3://%s/%s failed; retrying in %s seconds: %s",
+            action,
+            self.bucket_name,
+            self.bucket_key,
+            self.poke_interval,
+            error,
+        )
 
     def _log_invalid_state(self, stored: Any) -> None:
         self.log.warning(
@@ -502,11 +535,11 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
 
     async def _save_settled_state(self) -> None:
         """Save the newest queued state that is at least ``_SAVE_DELAY_SECONDS`` old."""
-        value = None
+        settled = None
         while self._pending_saves and time.monotonic() - self._pending_saves[0][0] >= _SAVE_DELAY_SECONDS:
-            value = self._pending_saves.popleft()[1]
-        if value is not None:
-            await self._save_watermark(value)
+            settled = self._pending_saves.popleft()
+        if settled is not None and not await self._save_watermark(settled[1]):
+            self._pending_saves.appendleft(settled)
 
     def _log_poll_failure(self, error: Exception) -> None:
         self.log.warning(

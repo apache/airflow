@@ -31,6 +31,8 @@ from airflow.providers.amazon.aws.triggers.s3 import (
     S3KeyTrigger,
     S3KeyUpdateTrigger,
 )
+from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
+from airflow.sdk.execution_time.comms import ErrorResponse
 from airflow.triggers.base import TriggerEvent
 
 
@@ -321,6 +323,10 @@ def _client_error(status, code):
 
 LEGACY_MULTI_ASSET_ERROR = ValueError(
     "Task has 2 concrete inlets and outlets — use context['asset_state_store'][MY_ASSET] to specify which"
+)
+
+STORE_ERROR = AirflowRuntimeError(
+    ErrorResponse(error=ErrorType.API_SERVER_ERROR, detail={"status_code": 503})
 )
 
 TRANSIENT_ERRORS = [
@@ -804,6 +810,49 @@ class TestS3KeyUpdateTrigger:
 
         with pytest.raises(ClientError, match="NotImplemented"):
             await _collect(trigger, 1)
+
+    @pytest.mark.asyncio
+    @async_mock.patch(
+        "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
+        new_callable=async_mock.AsyncMock,
+    )
+    async def test_retries_a_failed_load(self, mock_head, mock_get_async_conn):
+        """Starting without the stored ETag would fire again for an object already reported."""
+        self._conn(mock_get_async_conn)
+        mock_head.return_value = _head('"bbb"')
+        store = _store()
+        store.aget.side_effect = [STORE_ERROR, '"bbb"']
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
+        trigger.asset_state_store = store
+        trigger._log = async_mock.MagicMock(spec=logging.Logger)
+
+        payloads = await _collect(trigger, 1, timeout=0.2)
+
+        assert payloads == []
+        assert store.aget.await_count == 2
+        trigger._log.warning.assert_called_once()
+
+    @pytest.mark.asyncio
+    @async_mock.patch(
+        "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
+        new_callable=async_mock.AsyncMock,
+    )
+    async def test_retries_a_failed_save(self, mock_head, mock_get_async_conn):
+        """A store error must not fail the trigger, which would replay events from the older state."""
+        self._conn(mock_get_async_conn)
+        mock_head.return_value = _head('"aaa"')
+        store = _store()
+        store.aset.side_effect = [STORE_ERROR, None]
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
+        trigger.asset_state_store = store
+        trigger._log = async_mock.MagicMock(spec=logging.Logger)
+
+        payloads = await _collect(trigger, 2, timeout=0.2)
+
+        assert [p["etag"] for p in payloads] == ['"aaa"']
+        key = trigger._watermark_key
+        assert [c.args for c in store.aset.call_args_list] == [(key, '"aaa"'), (key, '"aaa"')]
+        trigger._log.warning.assert_called_once()
 
     @pytest.mark.parametrize(
         "other_kwargs",
