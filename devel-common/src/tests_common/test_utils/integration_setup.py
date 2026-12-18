@@ -370,31 +370,44 @@ def restart_postgres_container(postgres_container: str) -> bool:
     return True
 
 
-def ensure_postgres_max_connections(required: int) -> None:
-    """Raise the metadata DB's ``max_connections`` to ``required`` if it is lower, restarting it once."""
+def ensure_postgres_settings(*, max_connections: int, preload_libraries: Sequence[str] = ()) -> None:
+    """
+    Raise the metadata DB's ``max_connections`` to ``max_connections`` and load ``preload_libraries``.
+
+    Changes only what is missing, and restarts Postgres once if anything changed.
+    """
     try:
         current = int(run_psql("show max_connections"))
     except FileNotFoundError:
         raise RuntimeError("psql not found: this helper runs inside the breeze environment")
-    if current >= required:
+    loaded = [library for library in run_psql("show shared_preload_libraries").split(",") if library.strip()]
+    missing = [library for library in preload_libraries if library not in loaded]
+    if current >= max_connections and not missing:
         return
 
     # Persisted in the data volume; takes effect at server start, hence the restart.
-    run_psql(f"ALTER SYSTEM SET max_connections = {required}")
+    if current < max_connections:
+        run_psql(f"ALTER SYSTEM SET max_connections = {max_connections}")
+    if missing:
+        run_psql(f"ALTER SYSTEM SET shared_preload_libraries = '{','.join(loaded + missing)}'")
     postgres_container = find_postgres_container()
     log.info(
-        "Raised postgres max_connections from %s to %s; restarting %s", current, required, postgres_container
+        "Set postgres max_connections from %s to at least %s and preloaded %s; restarting %s",
+        current,
+        max_connections,
+        missing,
+        postgres_container,
     )
     if postgres_container is not None and restart_postgres_container(postgres_container):
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             with contextlib.suppress(subprocess.CalledProcessError):
-                if int(run_psql("show max_connections")) >= required:
+                if int(run_psql("show max_connections")) >= max_connections:
                     return
             time.sleep(2)
     raise RuntimeError(
-        f"postgres max_connections={current} is below the {required} needed. The new value is "
-        "persisted and applies after a restart, which could not be done from here: run "
+        f"postgres needs max_connections={max_connections} and the preloaded libraries {missing}. The "
+        "new values are persisted and apply after a restart, which could not be done from here: run "
         f"`docker restart {postgres_container or '<breeze project>-postgres-1'}` on the host, then re-run the test."
     )
 
@@ -454,8 +467,9 @@ def start_processes(
     worker_concurrency: int,
     api_server_workers: int,
     port: int = API_SERVER_PORT,
-    triggerer: bool = False,
+    triggerer_count: int = 0,
     env: dict[str, str] | None = None,
+    triggerer_env: dict[str, str] | None = None,
 ) -> tuple[dict[str, subprocess.Popen], float]:
     """Start the processes of a Celery executor setup, keyed by role, plus the scheduler's start time."""
     processes: dict[str, subprocess.Popen] = {}
@@ -468,9 +482,11 @@ def start_processes(
         for index in range(1, worker_count + 1):
             command = build_celery_worker_command(hostname=f"worker{index}", concurrency=worker_concurrency)
             processes[f"worker_{index}"] = start_process(command, env)
-        # Only for Dags that defer.
-        if triggerer:
-            processes["triggerer"] = start_process(["airflow", "triggerer"], env)
+        # Only for Dags that defer. ``triggerer_env`` defaults to ``env``.
+        for index in range(1, triggerer_count + 1):
+            processes[f"triggerer_{index}"] = start_process(
+                ["airflow", "triggerer"], triggerer_env if triggerer_env is not None else env
+            )
         # There isn't any actual execution before the scheduler start,
         # so timing starts here and includes the settle sleep below.
         scheduler_started_at = time.monotonic()
