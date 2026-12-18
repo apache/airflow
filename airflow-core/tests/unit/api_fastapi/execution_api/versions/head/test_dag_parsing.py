@@ -674,6 +674,14 @@ def test_file_without_a_result_keeps_its_dags_within_the_threshold(
         )
     )
     session.commit()
+    # A Dag the scheduler can run has a serialized Dag from an earlier parse.
+    existing_dag = DAG("existing", schedule=None)
+    existing_dag.fileloc = "/worker-only/dags/a.py"
+    existing_dag.relative_fileloc = "a.py"
+    SerializedDagModel.write_dag(
+        LazyDeserializedDAG.from_dag(existing_dag), bundle_name="bundle", session=session
+    )
+    session.commit()
     body.update(
         serialized_dags=[],
         source_codes=[],
