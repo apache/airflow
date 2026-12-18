@@ -21,8 +21,6 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
-
 from airflow.ti_deps.deps.base_ti_dep import BaseTIDep
 from airflow.utils.state import State, TaskInstanceState
 
@@ -55,7 +53,6 @@ class MappedTaskUpstreamDep(BaseTIDep):
         *,
         session: Session,
     ) -> Iterator[TIDepStatus]:
-        from airflow.models.taskinstance import TaskInstance
         from airflow.serialization.definitions.mappedoperator import is_mapped
 
         if ti.task is None:
@@ -82,17 +79,8 @@ class MappedTaskUpstreamDep(BaseTIDep):
                 if resolver.public_map_index(upstream) < 0
             ]
         else:
-            mapped_dependency_tis = (
-                session.scalars(
-                    select(TaskInstance).where(
-                        TaskInstance.task_id.in_(dependency_ids),
-                        TaskInstance.dag_id == ti.dag_id,
-                        TaskInstance.run_id == ti.run_id,
-                        TaskInstance.region_index == -1,
-                    )
-                ).all()
-                if dependency_ids
-                else []
+            mapped_dependency_tis = dep_context.get_mapped_dependency_tis(
+                ti.dag_id, ti.run_id, frozenset(dependency_ids), session=session
             )
         if not mapped_dependency_tis:
             yield self._passing_status(reason="There are no (unexpanded) mapped dependencies!")
