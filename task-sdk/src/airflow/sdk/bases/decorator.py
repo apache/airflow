@@ -318,7 +318,9 @@ class DecoratedOperator(BaseOperator):
     :param op_args: a list of positional arguments that will get unpacked when
         calling your callable (templated)
     :param multiple_outputs: If set to True, the decorated function's return value will be unrolled to
-        multiple XCom values. Dict will unroll to XCom values with its keys as XCom keys. Defaults to False.
+        multiple XCom values. Dict will unroll to XCom values with its keys as XCom keys. If not specified,
+        the value is inferred from the return type annotation (Mapping types enable multiple outputs). Set to
+        False to disable this inference and push at most one XCom value.
     :param kwargs_to_upstream: For certain operators, we might need to upstream certain arguments
         that would otherwise be absorbed by the DecoratedOperator (for example python_callable for the
         PythonOperator). This gives a user the option to upstream kwargs as needed.
@@ -942,8 +944,9 @@ def task_decorator_factory(
     :param python_callable: Function to decorate.
     :param multiple_outputs: If set to True, the decorated function's return
         value will be unrolled to multiple XCom values. Dict will unroll to XCom
-        values with its keys as XCom keys. If set to False (default), only at
-        most one XCom value is pushed.
+        values with its keys as XCom keys. If not specified, the value is inferred
+        from the return type annotation (Mapping types enable multiple outputs).
+        Set to False to disable this inference and push at most one XCom value.
     :param decorated_operator_class: The operator that executes the logic needed
         to run the python function in the correct environment.
 
