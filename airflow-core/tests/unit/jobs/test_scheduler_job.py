@@ -2879,6 +2879,73 @@ class TestSchedulerJob:
             TaskInstanceState.SCHEDULED,
         ]
 
+    @mock.patch.object(
+        DagVersion, "get_latest_version", autospec=True, side_effect=DagVersion.get_latest_version
+    )
+    def test_select_task_instances_to_queue_or_defer_reads_the_latest_dag_versions_once_per_batch(
+        self, mock_get_latest_version, dag_maker, session
+    ):
+        with dag_maker(dag_id="test_task_concurrency_latest_versions", session=session):
+            EmptyOperator(task_id="task", max_active_tis_per_dag=2)
+        self.job_runner = SchedulerJobRunner(job=Job())
+        first_run = dag_maker.create_dagrun()
+        second_run = dag_maker.create_dagrun_after(first_run, run_type=DagRunType.SCHEDULED)
+        for dag_run in (first_run, second_run):
+            assert dag_run.bundle_version is None
+            mark_scheduled(dag_run)
+        session.flush()
+        mock_get_latest_version.reset_mock()
+
+        queued_tis, _ = self.job_runner._select_task_instances_to_queue_or_defer(
+            32, make_pool_stats(), set(), session=session
+        )
+
+        assert len(queued_tis) == 2
+        mock_get_latest_version.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("slots_available", "executor"),
+        [
+            pytest.param(0, "secondary_exec", id="executor-full"),
+            pytest.param(8, "missing_exec", id="executor-not-found"),
+        ],
+    )
+    def test_select_task_instances_to_queue_or_defer_defers_start_from_trigger_held_back_by_an_executor(
+        self, dag_maker, mock_executors, session, slots_available, executor
+    ):
+        mock_executors[1].slots_available = slots_available
+        with dag_maker(dag_id="test_start_from_trigger_held_back_by_an_executor", session=session):
+            make_start_from_trigger_task("task")
+            EmptyOperator(task_id="queued")
+        self.job_runner = SchedulerJobRunner(job=Job())
+        first_run = dag_maker.create_dagrun()
+        second_run = dag_maker.create_dagrun_after(first_run, run_type=DagRunType.SCHEDULED)
+        resumed = first_run.get_task_instance("task", session=session)
+        queued = first_run.get_task_instance("queued", session=session)
+        pending = second_run.get_task_instance("task", session=session)
+        mark_scheduled(first_run, [resumed, queued])
+        mark_scheduled(second_run, [pending])
+        # Resumed by its trigger, this TI runs on an executor that cannot take it. The queued TI then fills
+        # the query for all TIs, so the TI of the same task to defer is left to the query for start_from_trigger.
+        resumed.start_from_trigger_pending = None
+        resumed.next_method = "execute_complete"
+        resumed.executor = executor
+        for ti, priority_weight in ((resumed, 3), (queued, 2), (pending, 1)):
+            ti.priority_weight = priority_weight
+        session.flush()
+
+        queued_tis, num_deferred_tis = self.job_runner._select_task_instances_to_queue_or_defer(
+            1, make_pool_stats(), set(), max_start_from_trigger_tis=1, session=session
+        )
+        session.flush()
+        session.expire_all()
+
+        assert ([(ti.run_id, ti.task_id) for ti in queued_tis], num_deferred_tis) == (
+            [(first_run.run_id, "queued")],
+            1,
+        )
+        assert (resumed.state, pending.state) == (TaskInstanceState.SCHEDULED, TaskInstanceState.DEFERRED)
+
     @pytest.mark.parametrize(
         ("max_tis", "max_start_from_trigger_tis", "expected_queries", "expected_queued", "expected_deferred"),
         [
@@ -4912,10 +4979,10 @@ class TestSchedulerJob:
         self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
         get_dag_for_run = self.job_runner.scheduler_dag_bag.get_dag_for_run
 
-        def fail_for_bad_dag(dag_run, session):
+        def fail_for_bad_dag(dag_run, session, *, latest_version_id=None):
             if dag_run.dag_id == bad_dag_id:
                 raise DeserializationError(bad_dag_id) from RuntimeError("Variable not found")
-            return get_dag_for_run(dag_run=dag_run, session=session)
+            return get_dag_for_run(dag_run=dag_run, session=session, latest_version_id=latest_version_id)
 
         caplog.clear()
         with (
@@ -4959,10 +5026,10 @@ class TestSchedulerJob:
         self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
         get_dag_for_run = self.job_runner.scheduler_dag_bag.get_dag_for_run
 
-        def fail_for_older_run(dag_run, session):
+        def fail_for_older_run(dag_run, session, *, latest_version_id=None):
             if dag_run.run_id == older_run.run_id:
                 raise DeserializationError(dag_id) from RuntimeError("Variable not found")
-            return get_dag_for_run(dag_run=dag_run, session=session)
+            return get_dag_for_run(dag_run=dag_run, session=session, latest_version_id=latest_version_id)
 
         caplog.clear()
         with (
