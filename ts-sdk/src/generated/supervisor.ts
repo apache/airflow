@@ -283,6 +283,7 @@ export type FromDefault = boolean;
  */
 export type ExecutionTimeout = number | null;
 export type MultiTeam = boolean;
+export type TaskStarted = boolean;
 export type Type15 = "TaskCallbackRequest";
 export type Filepath2 = string;
 export type BundleName3 = string;
@@ -292,6 +293,7 @@ export type VersionData3 = {
 } | null;
 export type Msg2 = string | null;
 export type EmailType = "failure" | "retry";
+export type TaskStarted1 = boolean;
 export type Type16 = "EmailRequest";
 export type CallbackRequests = (DagCallbackRequest | TaskCallbackRequest | EmailRequest)[];
 export type CallbacksRequireAck = boolean;
@@ -1106,6 +1108,7 @@ export interface TaskCallbackRequest {
   ti: TaskInstance;
   task_callback_type?: TaskInstanceState | null;
   context_from_server?: TIRunContext | null;
+  task_started?: TaskStarted;
   type?: Type15;
 }
 /**
@@ -1206,6 +1209,7 @@ export interface EmailRequest {
   ti: TaskInstance;
   email_type?: EmailType;
   context_from_server: TIRunContext;
+  task_started?: TaskStarted1;
   type?: Type16;
 }
 /**
