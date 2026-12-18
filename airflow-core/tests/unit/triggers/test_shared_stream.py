@@ -2122,6 +2122,62 @@ async def test_get_advance_lane_raise_terminates_poll():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure_location",
+    ["open_stream", "get_advance_lane"],
+)
+async def test_poll_producer_cancelled_error_terminates_group(failure_location):
+    """A producer-raised CancelledError fails subscribers instead of cancelling the poll."""
+    aclose_calls: list[int] = []
+
+    class _CancellingProducer(SharedStreamProducer):
+        async def open_stream(self):
+            if failure_location == "open_stream":
+                raise asyncio.CancelledError("producer cancelled stream")
+            yield {"n": 1}, "p1"
+            await asyncio.Event().wait()  # pragma: no cover
+
+        def get_advance_lane(self, broker_payload):
+            if failure_location == "get_advance_lane":
+                raise asyncio.CancelledError("producer cancelled lane")
+            return None
+
+        async def advance(self, batch):
+            pass
+
+        async def aclose(self):
+            aclose_calls.append(1)
+
+    class _CancellingTrigger(_ProgrammableSharedStreamTrigger):
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return _CancellingProducer()
+
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                yield TriggerEvent(raw)
+
+    trigger = _CancellingTrigger()
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+    stream = manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+    poll_task = manager._groups[key]._poll_task
+    assert poll_task is not None
+
+    try:
+        async with _consume_in_background(trigger.filter_shared_stream(stream)) as collector:
+            with pytest.raises(RuntimeError, match="Shared stream poll was cancelled") as exc_info:
+                await collector.wait_for(1)
+
+        assert isinstance(exc_info.value.__cause__, asyncio.CancelledError)
+        assert key not in manager._groups
+        await asyncio.wait_for(poll_task, timeout=1.0)
+        assert aclose_calls == [1]
+    finally:
+        await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
 async def test_stop_drains_all_lanes():
     """On stop the pump keeps draining until every resolved event in every lane is advanced."""
     release = asyncio.Event()

@@ -779,10 +779,14 @@ class _SharedStreamGroup:
                 f"shared stream for {self.key!r} returned without raising; "
                 "shared streams are expected to run for the lifetime of the group"
             )
-        except asyncio.CancelledError:
-            # ``stop()`` initiated this; the manager has already evicted the
-            # group and is awaiting our exit. Do not run the terminate path.
-            raise
+        except asyncio.CancelledError as exc:
+            if (task := asyncio.current_task()) is not None and task.cancelling():
+                # ``stop()`` initiated this; the manager has already evicted the
+                # group and is awaiting our exit. Do not run the terminate path.
+                raise
+            terminal_exc = RuntimeError("Shared stream poll was cancelled")
+            terminal_exc.__cause__ = exc
+            self.log.exception("Shared stream poll failed; propagating to subscribers", key=self.key)
         except Exception as exc:
             terminal_exc = exc
             self.log.exception("Shared stream poll failed; propagating to subscribers", key=self.key)
