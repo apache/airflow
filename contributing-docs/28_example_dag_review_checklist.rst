@@ -111,3 +111,18 @@ styles can be compared side by side:
 When introducing a new tutorial-style example, prefer copying the shape of
 these two files (module docstring, ``doc_md``, per-task docstrings, no
 external dependencies) rather than starting from scratch.
+
+Walk-through Examples
+---------------------
+
+The Tailwind walk-through examples live in ``airflow-core/src/airflow/example_dags/tailwind/``.
+Each one adds one concept to the same readings, in the order tracked in
+`#79138 <https://github.com/apache/airflow/issues/79138>`_. On top of the reference shape above:
+
+- [ ] ``doc_md`` starts with a ``###`` title and a list of ``Problem``, ``Level`` and ``Concept``.
+- [ ] Tags are lowercase: ``example``, ``tutorial``, one level (``basic`` or ``scenario``),
+  one storyline (``readings-pipeline`` or ``city-reporting``) and the features it shows.
+- [ ] A new feature tag is added to ``WALKTHROUGH_FEATURE_TAGS`` in
+  ``airflow-core/tests/unit/always/test_example_dags.py`` in the same PR.
+- [ ] The readings generator is copied unchanged, so every step sees the same data.
+- [ ] TaskFlow only, and it runs without connections, Variables or extra packages.

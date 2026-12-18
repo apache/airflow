@@ -106,6 +106,7 @@ def get_python_excluded_providers_folders() -> list[str]:
 def example_not_excluded_dags(xfail_db_exception: bool = False):
     example_dirs = [
         "airflow-core/**/example_dags/example_*.py",
+        "airflow-core/**/example_dags/tailwind/*.py",
         "tests/system/**/example_*.py",
         "providers/**/tests/system/**/example_*.py",
         "providers/**/example_dags/example_*.py",
@@ -237,3 +238,35 @@ def test_should_not_run_hook_connections(example: str, patch_get_dagbag_import_t
         "connections are created during DAG parsing. NOTE! Do not set conn_id to None to avoid it, just make "
         "sure that you do not create connection object in the `__init__` method of your operator."
     )
+
+
+WALKTHROUGH_EXAMPLES = sorted(
+    glob(f"{AIRFLOW_ROOT_PATH.as_posix()}/airflow-core/src/airflow/example_dags/tailwind/*.py")
+)
+WALKTHROUGH_REQUIRED_TAGS = {"example", "tutorial"}
+WALKTHROUGH_LEVEL_TAGS = {"basic", "scenario"}
+WALKTHROUGH_STORYLINE_TAGS = {"readings-pipeline", "city-reporting"}
+# Each walk-through step adds the feature tag it teaches.
+WALKTHROUGH_FEATURE_TAGS = {"scheduling"}
+
+
+def test_walkthrough_examples_found():
+    assert WALKTHROUGH_EXAMPLES
+
+
+@pytest.mark.parametrize("example", WALKTHROUGH_EXAMPLES, ids=relative_path)
+def test_walkthrough_example_tags(example: str):
+    dagbag = DagBag(dag_folder=example)
+    assert dagbag.dags
+    for dag in dagbag.dags.values():
+        assert dag.doc_md
+        assert dag.tags >= WALKTHROUGH_REQUIRED_TAGS
+        assert len(dag.tags & WALKTHROUGH_LEVEL_TAGS) == 1
+        assert len(dag.tags & WALKTHROUGH_STORYLINE_TAGS) == 1
+        assert dag.tags & WALKTHROUGH_FEATURE_TAGS
+        assert dag.tags <= (
+            WALKTHROUGH_REQUIRED_TAGS
+            | WALKTHROUGH_LEVEL_TAGS
+            | WALKTHROUGH_STORYLINE_TAGS
+            | WALKTHROUGH_FEATURE_TAGS
+        )
