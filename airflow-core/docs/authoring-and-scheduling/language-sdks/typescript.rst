@@ -351,8 +351,9 @@ Conditional branching
 
 As with ``dag.task``, the task id comes first, as in ``dag.if("has_rows", hasRows, { total })``, or is the
 handler's name when it is left out. The inputs follow the handler, and an optional last argument takes task
-options. The compiler checks that the handler returns a boolean. ``whenFalse`` is optional: without it,
-the ``whenTrue`` task is skipped when the condition is false.
+options. The compiler checks that the handler returns a boolean. ``whenTrue`` and ``whenFalse`` can be
+called in either order. ``whenTrue`` is required, and a condition without it fails when the Dag is read;
+``whenFalse`` is optional: without it, the ``whenTrue`` task is skipped when the condition is false.
 
 The tasks a condition guards take no input from it. To use a value the condition computed, read it with
 ``getClient().getXCom``.

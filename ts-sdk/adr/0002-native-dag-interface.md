@@ -163,8 +163,10 @@ first named `then` and `else`. An object with a callable `then` is a *thenable*:
 `dag.if` returns reached an `await`, the runtime would have handed its `then` a resolve function where
 a task reference belongs, which took a guard to report, and `dag.if(...).then(...)` read as promise
 code. Naming the branches after the outcome removes both: awaiting a condition hands it back, and a
-condition can be returned from an `async` function. A branch that is never named is still reported
-when the Dag is read, which `airflow-ts-pack` does before the bundle is deployed.
+condition can be returned from an `async` function. As Go's `Then` and `Else` do, both methods are on
+the condition and return it, so they can be called in either order. `whenTrue` is required, as Go
+requires `Then`: a condition without it is reported when the Dag is read, which `airflow-ts-pack` does
+before the bundle is deployed.
 
 **A branch is a real branch to Airflow.** The control edges serialize as ordinary order-only edges
 and carry no branch-candidate field, as that ADR's consequences require. The condition task is

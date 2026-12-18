@@ -392,10 +392,8 @@ interface XComSequence<T> extends AsyncIterable<T> {
 
 /** Branch targets take a mapped task too. */
 interface Condition {
-  then(target: TaskRef | MappedTaskRef | Condition | Branch): ConditionElse;
-}
-interface ConditionElse {
-  else(target: TaskRef | MappedTaskRef | Condition | Branch): void;
+  whenTrue(target: TaskRef | MappedTaskRef | Condition | Branch): Condition;
+  whenFalse(target: TaskRef | MappedTaskRef | Condition | Branch): Condition;
 }
 interface Branch {
   case(target: TaskRef | MappedTaskRef): Branch;

@@ -667,7 +667,8 @@ export type TaskInputs<TArgs> = {
 export type TaskOptions = TaskSpec;
 
 /**
- * A placed condition: name the task each outcome runs. `whenFalse` is optional.
+ * A placed condition: name the task each outcome runs, in either order. `whenTrue` is required and
+ * `whenFalse` is optional, as Go's `Then` and `Else` are.
  *
  * ```ts
  * dag.if("has_rows", hasRows, { rows: validated }).whenTrue(loadIfReady).whenFalse(loadFallback);
@@ -676,14 +677,12 @@ export type TaskOptions = TaskSpec;
 export interface Condition extends Node {
   /** Airflow task ID of the deciding task. */
   readonly taskId: string;
-  whenTrue(taskRef: TaskRef | Condition | Branch): ConditionElse;
+  /** Name the task that runs when the condition is true; it is skipped otherwise. */
+  whenTrue(taskRef: TaskRef | Condition | Branch): Condition;
+  /** Name the task that runs when the condition is false; it is skipped otherwise. */
+  whenFalse(taskRef: TaskRef | Condition | Branch): Condition;
   before(...downstream: readonly Node[]): Condition;
   after(...upstream: readonly Node[]): Condition;
-}
-
-/** What `.whenTrue(...)` returns: the other side, which a one-sided condition omits. */
-export interface ConditionElse {
-  whenFalse(taskRef: TaskRef | Condition | Branch): void;
 }
 
 /**
@@ -1012,10 +1011,10 @@ export class Dag {
             "not a task group",
         );
       }
-      if (side === "whenFalse" && taskRef === branches.whenTrue) {
+      if (taskRef === branches[side === "whenTrue" ? "whenFalse" : "whenTrue"]) {
         throw new Error(
           `Both branches of Dag "${this.dagId}" condition "${taskId}" are ` +
-            `"${taskRef.taskId}", so the condition decides nothing; drop the whenFalse branch`,
+            `"${taskRef.taskId}", so the condition decides nothing; name another task for one of them`,
         );
       }
       named.add(side);
@@ -1023,15 +1022,16 @@ export class Dag {
       condition.before(taskRef);
     };
 
-    const elseStep: ConditionElse = {
-      whenFalse: (taskRef) => name("whenFalse", taskRef),
-    };
     const placed: Condition = {
       dagId: this.dagId,
       taskId,
       whenTrue: (taskRef) => {
         name("whenTrue", taskRef);
-        return elseStep;
+        return placed;
+      },
+      whenFalse: (taskRef) => {
+        name("whenFalse", taskRef);
+        return placed;
       },
       ...this.#forwardEdges(condition, () => placed),
     };
@@ -1997,8 +1997,8 @@ export class Dag {
     for (const [taskId, branches] of this.#conditions) {
       if (branches.whenTrue === undefined) {
         throw new Error(
-          `Condition "${taskId}" of Dag "${this.dagId}" names no branch, so it decides nothing; ` +
-            "give it one with .whenTrue(task)",
+          `Condition "${taskId}" of Dag "${this.dagId}" has no whenTrue branch; name the task to ` +
+            "run when it is true with .whenTrue(task)",
         );
       }
     }

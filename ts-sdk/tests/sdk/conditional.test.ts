@@ -26,6 +26,7 @@ import {
   getDagTaskInputs,
   getDagTaskRecords,
   Label,
+  type Condition,
   type TaskRef,
 } from "../../src/sdk/dag.js";
 import { serializeDag } from "../../src/coordinator/serde.js";
@@ -257,6 +258,15 @@ describe("dag.if", () => {
     await expect(Promise.resolve(gate)).resolves.toBe(gate);
   });
 
+  it("names its branches in either order", async () => {
+    const { dag, ifReady, fallback, gated } = gatedDag("d", false);
+    expect(gated.whenFalse(fallback).whenTrue(ifReady)).toBe(gated);
+    finalizeDag(dag);
+
+    const { skipDownstreamTasks } = await runHandler(dag, "has_rows");
+    expect(skipDownstreamTasks).toHaveBeenCalledWith(["load_if_ready"]);
+  });
+
   it("takes another condition as a branch", () => {
     const { dag, ifReady, gated } = gatedDag();
     const inner = dag.if(async () => true, undefined, { taskId: "is_weekday" });
@@ -325,10 +335,16 @@ describe("dag.if", () => {
       );
     });
 
-    it("both branches naming the same task, which decides nothing", () => {
+    it.each([
+      ["whenTrue first", (gated: Condition, task: TaskRef) => gated.whenTrue(task).whenFalse(task)],
+      [
+        "whenFalse first",
+        (gated: Condition, task: TaskRef) => gated.whenFalse(task).whenTrue(task),
+      ],
+    ])("both branches naming the same task, %s", (_, nameBoth) => {
       const { ifReady, gated } = gatedDag();
 
-      expect(() => gated.whenTrue(ifReady).whenFalse(ifReady)).toThrowError(
+      expect(() => nameBoth(gated, ifReady)).toThrowError(
         /Both branches of Dag "d" condition "has_rows" are "load_if_ready", so the condition decides nothing/,
       );
     });
@@ -356,7 +372,16 @@ describe("dag.if", () => {
       const { dag } = gatedDag();
 
       expect(() => finalizeDag(dag)).toThrowError(
-        /Condition "has_rows" of Dag "d" names no branch, so it decides nothing/,
+        /Condition "has_rows" of Dag "d" has no whenTrue branch/,
+      );
+    });
+
+    it("a condition that names only whenFalse, when the Dag is read, as Go requires Then", () => {
+      const { dag, fallback, gated } = gatedDag();
+      gated.whenFalse(fallback);
+
+      expect(() => finalizeDag(dag)).toThrowError(
+        /Condition "has_rows" of Dag "d" has no whenTrue branch/,
       );
     });
   });

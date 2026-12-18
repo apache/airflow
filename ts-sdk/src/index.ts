@@ -33,7 +33,6 @@ export type { DagRunState, TriggerDagRunSpec, TriggerDagRunTask } from "./sdk/tr
 export type {
   Branch,
   Condition,
-  ConditionElse,
   DagSpec,
   LoopOptions,
   LoopRef,
