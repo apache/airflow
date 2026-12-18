@@ -82,6 +82,7 @@ with yours, and the report shows the two side by side.
    Due a run (the files it tests or its cases changed since its last recorded run):
      airflow-translations/locales/zh-CN
    Not due: agents-md, airflow-pr-draft-summary
+   Total: 6 agent sessions in 1 suite
    Comparing with main (b181181061)
    Suite airflow-translations/locales/zh-CN
      Tests: .agents/skills/airflow-translations/SKILL.md, .agents/skills/airflow-translations/locales/zh-CN.md (+ the skill's links)
@@ -211,8 +212,8 @@ prek run run-skill-eval-codex --hook-stage manual --all-files
 MODEL=gpt-5.4 prek run run-skill-eval-codex --hook-stage manual --all-files
 ```
 
-`EVAL_FULL`, `EVAL_REPEAT` and `SUITE=all` each multiply the number of agent sessions. The plan
-line shows the total before anything runs.
+`EVAL_FULL`, `EVAL_REPEAT` and `SUITE=all` each multiply the number of agent sessions. The
+`Total:` line shows the number for all suites before anything runs.
 
 ### Try a few cases without recording
 
@@ -228,8 +229,8 @@ PATH="$HOOK_ENV/bin:$PATH" SUITE=airflow-translations/locales/zh-CN \
   uv run --no-frozen dev/skill-evals/eval.py --filter-pattern "Triggerer"
 ```
 
-For Codex, look for `@openai/codex-sdk` instead and add `AGENT_RUNTIME=codex`. The plan line
-counts every case of the suite, including the ones the filter skips.
+For Codex, look for `@openai/codex-sdk` instead and add `AGENT_RUNTIME=codex`. The `Total:` and
+plan lines count every case of the suite, including the ones the filter skips.
 
 ## Write cases
 
@@ -331,8 +332,13 @@ leaving out `dev/skill-evals/`, all guidance and the case's `exclude_files`. Eac
 gets its own copy with its version of the guidance written in. The agent works in that copy,
 and everything is deleted when the run ends.
 
-The agent can use only what a contributor's agent would use to answer: the guidance and the
-repository.
+The eval keeps each agent isolated in two ways:
+
+- **What it sees.** Only what a contributor's agent would use to answer: the guidance and the
+  repository. A case then passes because of the guidance, not because the agent found the
+  answer somewhere else.
+- **What it can do.** Only read its copy and load skills. A run then changes nothing outside
+  its copy: no files written, nothing sent over the network, nothing done with your accounts.
 
 | What could reach the agent | How the eval keeps it out |
 |---|---|
@@ -342,11 +348,24 @@ repository.
 | Your own setup: settings, skills, plugins, `CLAUDE.md`, MCP servers, memory, past sessions | Each run uses a throwaway config folder under `.build/`. Only your login is used |
 | An answer from an earlier run | No cache, and agents keep no sessions |
 
+Your login is the one thing a run shares with you, and an account can bring tools of its own,
+such as connectors or publishing. So each runtime lists what the agent may use, and a tool
+that comes with an account or a newer runtime is left out until it is added on purpose:
+
+| Runtime | What the agent may use |
+|---|---|
+| Claude | `Read`, `Grep`, `Glob` and `Skill`, only inside its copy. Any call these rules don't allow is denied, whatever your Claude Code's default permission mode |
+| Codex | Its shell and file tools, in a sandbox that is read-only, offline and limited to the copy. Codex has no tool allowlist, so the eval turns off each default feature that adds other tools (`CODEX_DISABLED_FEATURES` in `eval_harness/runtimes.py`) |
+
 Known limits:
 
 - Each runtime offers its own built-in skills in every run: Claude Code's (such as
-  `code-review` and `init`) and Codex's (such as `skill-creator` and `openai-docs`). They come
-  with the pinned SDK, so every run with the same pins gets the same ones.
+  `code-review` and `init`) and Codex's (such as `skill-creator` and `openai-docs`). Claude
+  Code also loads its built-in plugins, which add skills but no tools. They come with the
+  pinned SDK, so every run with the same pins gets the same ones.
+- A new Codex version can add features that are on by default. When the Codex pin changes,
+  check `codex features list` and add any that give the agent new tools to
+  `CODEX_DISABLED_FEATURES`.
 - Codex also reads skills an administrator put in `/etc/codex/skills`.
 - The model's own knowledge can't be removed. The `baseline` column shows what it answers
   without the guidance.
