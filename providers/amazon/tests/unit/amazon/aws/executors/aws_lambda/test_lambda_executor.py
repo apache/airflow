@@ -493,11 +493,21 @@ class TestAwsLambdaExecutor:
             pytest.param(DEFAULT_DLQ_URL, {"command": ["callback"]}, "dead-letter", id="duplicate-in-dlq"),
         ],
     )
+    @pytest.mark.parametrize("settled_by", ["late-result", "release"])
+    @mock.patch.object(lambda_executor, "time", autospec=True)
     @mock.patch.object(
         lambda_executor, "calculate_next_attempt_delay", autospec=True, return_value=dt.timedelta(0)
     )
     def test_unconfirmed_callback_failure_retains_ownership_of_possible_worker(
-        self, mock_backoff, mock_executor, callback_workload, queue_url, failed_delivery, reason
+        self,
+        mock_backoff,
+        mock_time,
+        mock_executor,
+        callback_workload,
+        queue_url,
+        failed_delivery,
+        reason,
+        settled_by,
     ):
         from airflow.executors.workloads.callback import CallbackLaunchUnconfirmed
         from airflow.utils.state import CallbackState
@@ -533,17 +543,30 @@ class TestAwsLambdaExecutor:
         assert key in mock_executor.running
         assert not mock_executor.pending_workloads
         assert mock_executor.running_workloads[transport_key] == key
-        mock_executor.sqs_client.receive_message.return_value = {
-            "Messages": [
-                {
-                    "ReceiptHandle": "original",
-                    "Body": json.dumps({"task_key": transport_key, "return_code": 0}),
-                }
-            ]
-        }
-        mock_executor.process_queue(DEFAULT_QUEUE_URL)
-        assert mock_executor.get_event_buffer() == {key: (CallbackState.SUCCESS, None)}
+
+        # The scheduler loop that would release the held callback has stopped before ``end()``.
+        mock_time.monotonic.return_value = 0.0
+        mock_time.sleep.side_effect = AssertionError("end() waited for a held callback")
+        mock_executor.sqs_client.receive_message.return_value = {}
+        mock_executor.end(heartbeat_interval=0)
+        assert mock_executor.running_workloads[transport_key] == key
+
+        if settled_by == "release":
+            mock_executor.release_callback(key)
+            assert transport_key in mock_executor._released_callbacks
+        else:
+            mock_executor.sqs_client.receive_message.return_value = {
+                "Messages": [
+                    {
+                        "ReceiptHandle": "original",
+                        "Body": json.dumps({"task_key": transport_key, "return_code": 0}),
+                    }
+                ]
+            }
+            mock_executor.process_queue(DEFAULT_QUEUE_URL)
+            assert mock_executor.get_event_buffer() == {key: (CallbackState.SUCCESS, None)}
         assert not mock_executor.running_workloads
+        assert not mock_executor._unconfirmed_callbacks
         assert key not in mock_executor.running
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")

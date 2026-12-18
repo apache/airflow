@@ -116,6 +116,7 @@ class AwsLambdaExecutor(BaseExecutor):
         self.pending_workloads: deque = deque()
         self.running_workloads: dict[str, WorkloadKey] = {}
         self._released_callbacks: OrderedDict[str, float] = OrderedDict()
+        self._unconfirmed_callbacks: set[str] = set()
 
         # Check if self has the ExecutorConf set on the self.conf attribute, and if not, set it to the global
         # configuration object. This allows the changes to be backwards compatible with older versions of
@@ -496,6 +497,7 @@ class AwsLambdaExecutor(BaseExecutor):
         # AWS identifies the invocation by callback ID. A different invocation may have exchanged
         # the token, so the scheduler must check admission before settling the logical callback.
         self.running_workloads[transport_key] = key
+        self._unconfirmed_callbacks.add(transport_key)
         self.change_state(
             key, CallbackState.FAILED, info=CallbackLaunchUnconfirmed(reason), remove_running=False
         )
@@ -508,6 +510,7 @@ class AwsLambdaExecutor(BaseExecutor):
             if workload_key == key:
                 self._released_callbacks[transport_key] = time.monotonic()
                 del self.running_workloads[transport_key]
+                self._unconfirmed_callbacks.discard(transport_key)
         super().release_callback(key)
 
     def sync_running_workloads(self):
@@ -671,6 +674,7 @@ class AwsLambdaExecutor(BaseExecutor):
 
                 # Remove the workload from the tracking mapping.
                 self.running_workloads.pop(ser_task_key)
+                self._unconfirmed_callbacks.discard(ser_task_key)
                 if (
                     AIRFLOW_V_3_3_PLUS
                     and isinstance(workload_key, CallbackKey)
@@ -780,10 +784,13 @@ class AwsLambdaExecutor(BaseExecutor):
                     )
                     break
             self.sync()
-            if not self.running_workloads:
+            # Only the scheduler loop releases callbacks held after an unconfirmed launch, and it has
+            # stopped by now.
+            outstanding = self.running_workloads.keys() - self._unconfirmed_callbacks
+            if not outstanding:
                 self.log.info("All workloads completed; executor ending.")
                 break
-            self.log.info("Waiting for %d workload(s) to complete.", len(self.running_workloads))
+            self.log.info("Waiting for %d workload(s) to complete.", len(outstanding))
             time.sleep(heartbeat_interval)
 
     def terminate(self):

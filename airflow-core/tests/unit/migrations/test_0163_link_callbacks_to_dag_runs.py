@@ -36,7 +36,7 @@ from airflow.utils.sqlalchemy import UtcDateTime
 
 pytestmark = pytest.mark.db_test
 
-_migration = import_module("airflow.migrations.versions.0163_3_5_0_add_callback_lookup_index")
+_migration = import_module("airflow.migrations.versions.0163_3_5_0_link_callbacks_to_dag_runs")
 PREVIOUS_REVISION = _migration.down_revision
 
 metadata = sa.MetaData()

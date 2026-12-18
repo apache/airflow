@@ -62,7 +62,7 @@ def upgrade():
 
 
 def downgrade():
-    """Drop the index, and settle routed callbacks, which earlier versions neither route nor reap."""
+    """Settle routed callbacks, which earlier versions neither route nor reap, then undo the upgrade."""
     callback = sa.table(
         "callback",
         sa.column("type", sa.String),
