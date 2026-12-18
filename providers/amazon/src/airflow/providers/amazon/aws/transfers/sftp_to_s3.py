@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import stat
 import warnings
 from collections.abc import Sequence
 from tempfile import NamedTemporaryFile
@@ -55,6 +56,7 @@ class SFTPToS3Operator(BaseOperator):
     :param sftp_filenames: Only used if you want to move multiple files. You can pass
         a list with exact filenames present in the sftp path, or a prefix that all
         files must match. Use ``"*"`` to move all files within the sftp path.
+        With ``"*"`` or a prefix, subdirectories of the sftp path are skipped.
     :param aws_conn_id: The Airflow connection used for AWS credentials.
         If this is None or empty then the default boto3 behaviour is used. If
         running Airflow in a distributed manner and aws_conn_id is None or
@@ -174,6 +176,23 @@ class SFTPToS3Operator(BaseOperator):
                     data, self.s3_bucket, s3_key, ExtraArgs=extra_args or None, Callback=self.log.info
                 )
 
+    def _is_directory(self, sftp_client: paramiko.SFTPClient, entry: paramiko.SFTPAttributes) -> bool:
+        """
+        Tell whether a listed entry is a directory, following a symlink to its target.
+
+        ``listdir_attr`` reports the mode of a symlink itself, so a symlink to a directory
+        would otherwise be taken for a file. A broken symlink is kept as a file: the
+        transfer then applies ``fail_on_file_not_exist`` to it like to any missing file.
+        """
+        mode = entry.st_mode or 0
+        if stat.S_ISLNK(mode):
+            try:
+                mode = sftp_client.stat(f"{self.sftp_path}/{entry.filename}").st_mode or 0
+            except FileNotFoundError:
+                self.log.debug("Symlink %s/%s points to a missing target", self.sftp_path, entry.filename)
+                return False
+        return stat.S_ISDIR(mode)
+
     def execute(self, context: Context) -> None:
         self.s3_key = self.get_s3_key(self.s3_key)
 
@@ -185,12 +204,20 @@ class SFTPToS3Operator(BaseOperator):
         if self.sftp_filenames:
             if isinstance(self.sftp_filenames, str):
                 self.log.info("Getting files in %s", self.sftp_path)
-                list_dir = sftp_client.listdir(self.sftp_path)
+                list_dir: list[str] = []
+                directories: list[str] = []
+                for entry in sftp_client.listdir_attr(self.sftp_path):
+                    if self._is_directory(sftp_client, entry):
+                        directories.append(entry.filename)
+                    else:
+                        list_dir.append(entry.filename)
                 sftp_prefix: str = self.sftp_filenames
                 if sftp_prefix == "*":
                     files = list_dir
+                    skipped = directories
                 else:
                     files = [f for f in list_dir if f.startswith(sftp_prefix)]
+                    skipped = [d for d in directories if d.startswith(sftp_prefix)]
                     dropped = [f for f in list_dir if sftp_prefix in f and not f.startswith(sftp_prefix)]
                     if dropped:
                         omitted = len(dropped) - SKIPPED_SAMPLE_SIZE
@@ -202,6 +229,15 @@ class SFTPToS3Operator(BaseOperator):
                             dropped[:SKIPPED_SAMPLE_SIZE],
                             f" and {omitted} more" if omitted > 0 else "",
                         )
+                if skipped:
+                    omitted = len(skipped) - SKIPPED_SAMPLE_SIZE
+                    self.log.info(
+                        "Skipping %d subdirectory(ies) of %s, only files are transferred: %s%s",
+                        len(skipped),
+                        self.sftp_path,
+                        skipped[:SKIPPED_SAMPLE_SIZE],
+                        f" and {omitted} more" if omitted > 0 else "",
+                    )
 
                 for file in files:
                     self.log.info("Moving file %s", file)
