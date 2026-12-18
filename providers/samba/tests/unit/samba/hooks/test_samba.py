@@ -150,7 +150,11 @@ class TestSambaHook:
                 assert expected == provided
 
             # We expect keyword arguments to include the connection settings.
-            assert dict(kwargs, **connection_settings) == p_kwargs
+            expected_kwargs = dict(kwargs, **connection_settings)
+            if name == "open_file":
+                # The default mode is a read, which shares the file.
+                expected_kwargs["share_access"] = "rw"
+            assert expected_kwargs == p_kwargs
 
     @pytest.mark.parametrize(
         ("path", "path_type", "full_path"),
@@ -323,3 +327,26 @@ class TestSambaHook:
         result = samba_hook.open_file(path, mode=mode)
         assert result is not None, "open_file method returned None"
         assert hasattr(result, "write"), f"Error: {result} does not have a 'write' method"
+
+    @pytest.mark.parametrize(
+        ("mode", "share_access", "expected"),
+        [
+            pytest.param("r", None, "rw", id="read-shares"),
+            pytest.param("rb", None, "rw", id="binary-read-shares"),
+            pytest.param("w", None, None, id="write-stays-exclusive"),
+            pytest.param("ab", None, None, id="append-stays-exclusive"),
+            pytest.param("r+", None, None, id="read-write-stays-exclusive"),
+            pytest.param("rb", "r", "r", id="given-value-kept"),
+            pytest.param("rb", "", "", id="given-exclusive-kept"),
+        ],
+    )
+    @mock.patch("airflow.providers.samba.hooks.samba.smbclient.open_file", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    def test_open_file_share_access(self, get_conn_mock, open_file_mock, mode, share_access, expected):
+        get_conn_mock.return_value = Connection(
+            host="ip", schema="share", login="username", password="password"
+        )
+
+        SambaHook("samba_default").open_file("test_file.txt", mode=mode, share_access=share_access)
+
+        assert open_file_mock.call_args.kwargs["share_access"] == expected

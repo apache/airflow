@@ -35,7 +35,7 @@ from fsspec.implementations.smb import (
 from smbprotocol.exceptions import SMBOSError
 from smbprotocol.header import NtStatus
 
-from airflow.providers.samba.hooks.samba import SambaHook
+from airflow.providers.samba.hooks.samba import SambaHook, _resolve_share_access
 
 
 def _replace_backslashes(path: str) -> str:
@@ -219,6 +219,8 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
         # fsspec creates the folders itself for "w".
         if self.auto_mkdir and ("a" in mode or "x" in mode):
             self.makedirs(self._parent(path), exist_ok=True)
+        if self.share_access is None:
+            kwargs.setdefault("share_access", _resolve_share_access(mode, None))
         return super()._open(
             path,
             mode=mode,

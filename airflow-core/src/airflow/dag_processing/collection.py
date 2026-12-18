@@ -543,7 +543,7 @@ def _update_import_errors(
             )
         )
 
-    # Add or update the errors of the processed files
+    new_errors: dict[tuple[str, str], ParseImportError] = {}
     for key, stacktrace in import_errors.items():
         bundle_name_, relative_fileloc = key
 
@@ -562,23 +562,6 @@ def _update_import_errors(
                     stacktrace=stacktrace,
                 ),
             )
-            # sending notification when an existing dag import error occurs
-            try:
-                import_error = session.scalar(
-                    select(ParseImportError).where(
-                        ParseImportError.bundle_name == bundle_name_,
-                        ParseImportError.filename == relative_fileloc,
-                    )
-                )
-                if import_error is not None:
-                    get_listener_manager().hook.on_existing_dag_import_error(
-                        filename=import_error.full_file_path() if resolve_bundle_paths else relative_fileloc,
-                        stacktrace=stacktrace,
-                        bundle_name=bundle_name_,
-                        relative_fileloc=relative_fileloc,
-                    )
-            except Exception:
-                log.exception("error calling listener")
         else:
             import_error = ParseImportError(
                 filename=relative_fileloc,
@@ -588,16 +571,7 @@ def _update_import_errors(
                 stacktrace=stacktrace,
             )
             session.add(import_error)
-            # sending notification when a new dag import error occurs
-            try:
-                get_listener_manager().hook.on_new_dag_import_error(
-                    filename=import_error.full_file_path() if resolve_bundle_paths else relative_fileloc,
-                    stacktrace=stacktrace,
-                    bundle_name=bundle_name_,
-                    relative_fileloc=relative_fileloc,
-                )
-            except Exception:
-                log.exception("error calling listener")
+            new_errors[key] = import_error
         if mark_dags_stale:
             session.execute(
                 update(DagModel)
@@ -611,6 +585,37 @@ def _update_import_errors(
                 )
                 .execution_options(synchronize_session="fetch")
             )
+
+    # Resolving a bundle path for a listener may commit and close the scoped session.
+    # Finish every error write while the lock on the bundle is still held.
+    if not import_errors:
+        return
+    session.flush()
+    for key, stacktrace in import_errors.items():
+        bundle_name_, relative_fileloc = key
+        try:
+            if key in new_errors:
+                error = new_errors[key]
+                hook = get_listener_manager().hook.on_new_dag_import_error
+            else:
+                existing = session.scalar(
+                    select(ParseImportError).where(
+                        ParseImportError.bundle_name == bundle_name_,
+                        ParseImportError.filename == relative_fileloc,
+                    )
+                )
+                if existing is None:
+                    continue
+                error = existing
+                hook = get_listener_manager().hook.on_existing_dag_import_error
+            hook(
+                filename=error.full_file_path() if resolve_bundle_paths else relative_fileloc,
+                stacktrace=stacktrace,
+                bundle_name=bundle_name_,
+                relative_fileloc=relative_fileloc,
+            )
+        except Exception:
+            log.exception("error calling listener")
 
 
 def _iter_serialized_class_names(data: Any) -> Iterator[str]:
@@ -913,13 +918,16 @@ def update_dag_parsing_results_in_db(
             import_errors.update(serialize_errors)
     # Record import errors into the ORM - we don't retry on this one as it's not as critical that it works
     try:
-        _update_import_errors(
-            files_parsed=files_parsed if files_parsed is not None else set(),
-            import_errors=import_errors,
-            session=session,
-            resolve_bundle_paths=resolve_bundle_paths,
-            mark_dags_stale=mark_errored_dags_stale,
-        )
+        if not import_errors or bundle_name not in DagBundleModel.lock_for_import_error_update(
+            [bundle_name], session=session
+        ):
+            _update_import_errors(
+                files_parsed=files_parsed if files_parsed is not None else set(),
+                import_errors=import_errors,
+                session=session,
+                resolve_bundle_paths=resolve_bundle_paths,
+                mark_dags_stale=mark_errored_dags_stale,
+            )
     except Exception:
         if atomic:
             raise
