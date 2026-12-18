@@ -44,14 +44,6 @@ from airflow.providers.keycloak.auth_manager.resources import KeycloakResource
 from airflow.utils import cli as cli_utils
 from airflow.utils.providers_configuration_loader import providers_configuration_loaded
 
-try:
-    from airflow.api_fastapi.auth.managers.base_auth_manager import ExtendedResourceMethod
-except ImportError:
-    # Fallback for older Airflow versions where ExtendedResourceMethod doesn't exist
-    from airflow.api_fastapi.auth.managers.base_auth_manager import (
-        ResourceMethod as ExtendedResourceMethod,  # type: ignore[assignment]
-    )
-
 log = logging.getLogger(__name__)
 TEAM_SCOPED_RESOURCE_NAMES = {
     KeycloakResource.CONNECTION.value,
@@ -94,18 +86,6 @@ def _get_resource_methods() -> list[str]:
     if isinstance(ResourceMethod, type) and issubclass(ResourceMethod, Enum):
         return [method.value for method in ResourceMethod]
     return list(get_args(ResourceMethod))
-
-
-def _get_extended_resource_methods() -> list[str]:
-    """
-    Get list of extended resource method values.
-
-    Provides backwards compatibility for Airflow <3.2 where ExtendedResourceMethod
-    was a Literal type, and Airflow >=3.2 where it's an Enum.
-    """
-    if isinstance(ExtendedResourceMethod, type) and issubclass(ExtendedResourceMethod, Enum):
-        return [method.value for method in ExtendedResourceMethod]
-    return list(get_args(ExtendedResourceMethod))
 
 
 @cli_utils.action_cli
@@ -473,7 +453,7 @@ def _update_read_only_permission_resources(
     permission_id = match["id"]
     scopes = client.get_client_authz_scopes(client_uuid)
     resources = client.get_client_authz_resources(client_uuid)
-    scope_ids = [s["id"] for s in scopes if s["name"] in ["GET", "MENU", "LIST"]]
+    scope_ids = [s["id"] for s in scopes if s["name"] in ["GET", "LIST"]]
     resource_names = TEAM_SCOPED_RESOURCE_NAMES | GLOBAL_SCOPED_RESOURCE_NAMES
     resource_ids = [r["_id"] for r in resources if r["name"] in resource_names]
     policy_ids = _get_permission_policy_ids(client, client_uuid, permission_id)
@@ -700,7 +680,7 @@ def _get_permission_configs(
                     {
                         "name": f"Admin-{team}",
                         "type": "scope-based",
-                        "scope_names": _get_extended_resource_methods() + ["LIST"],
+                        "scope_names": _get_resource_methods() + ["LIST"],
                         "resources": [f"{resource}:{team}" for resource in TEAM_SCOPED_RESOURCE_NAMES],
                     },
                     {
@@ -736,7 +716,7 @@ def _get_permission_configs(
                 {
                     "name": "Admin",
                     "type": "scope-based",
-                    "scope_names": _get_extended_resource_methods() + ["LIST"],
+                    "scope_names": _get_resource_methods() + ["LIST"],
                     "resources": [
                         f"{resource}:{team}" for team in teams for resource in TEAM_SCOPED_RESOURCE_NAMES
                     ],
@@ -1001,7 +981,7 @@ def _update_admin_permission_resources(
     permission_id = match["id"]
     scopes = client.get_client_authz_scopes(client_uuid)
     resources = client.get_client_authz_resources(client_uuid)
-    scope_names = _get_extended_resource_methods() + ["LIST"]
+    scope_names = _get_resource_methods() + ["LIST"]
     scope_ids = [s["id"] for s in scopes if s["name"] in scope_names]
 
     resource_ids = [
@@ -1153,7 +1133,7 @@ def _attach_team_permissions(
         client_uuid,
         permission_name=f"Admin-{team}",
         policy_name=_team_role_policy_name(team, "Admin"),
-        scope_names=_get_extended_resource_methods() + ["LIST"],
+        scope_names=_get_resource_methods() + ["LIST"],
         resource_names=team_scoped_resources,
         _dry_run=_dry_run,
         authz_settings=authz_settings,
@@ -1300,7 +1280,7 @@ def _attach_superadmin_permissions(
             client_uuid,
             permission_name="Admin",
             policy_name=_role_policy_name(SUPER_ADMIN_ROLE_NAME),
-            scope_names=_get_extended_resource_methods() + ["LIST"],
+            scope_names=_get_resource_methods() + ["LIST"],
             resource_names=team_scoped_resources,
             decision_strategy="AFFIRMATIVE",
             _dry_run=False,
