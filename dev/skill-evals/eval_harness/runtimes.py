@@ -38,6 +38,31 @@ if TYPE_CHECKING:
 # workspace, while the eval still recorded a hash for the run.
 CODEX_PROJECT_DOC_MAX_BYTES = 1_048_576
 
+# Everything a Claude agent can use: reading the workspace and loading skills. It is a
+# list of what is allowed, so a tool that comes with the user's account or a newer
+# Claude Code is never offered. Without "Skill" no skill can load.
+CLAUDE_TOOLS = ["Read", "Grep", "Glob", "Skill"]
+
+# Codex has no tool allowlist, so the eval turns off every feature of the pinned Codex
+# that is on by default and gives the agent more than its shell and file tools: tools
+# that act on the user's account, the web or the desktop, or that start other agents.
+# What remains is kept read-only and offline by the sandbox. Recheck
+# `codex features list` when the Codex pin changes.
+CODEX_DISABLED_FEATURES = (
+    "apps",
+    "browser_use",
+    "browser_use_external",
+    "computer_use",
+    "goals",
+    "image_generation",
+    "in_app_browser",
+    "multi_agent",
+    "plugin_sharing",
+    "plugins",
+    "remote_plugin",
+    "skill_mcp_dependency_install",
+)
+
 
 class Runtime(ABC):
     """An agent that answers the cases as a promptfoo provider, apart from the user's own setup.
@@ -46,6 +71,10 @@ class Runtime(ABC):
     past sessions from its own config folders. ``start`` creates one throwaway folder for
     the eval, the runtime points its agent's config folders into it, and ``stop`` deletes
     it with everything the agent wrote there. Only the user's login is carried over.
+
+    The agent may only read its workspace and load skills, so a run changes nothing outside
+    the workspace. A login can bring tools of the user's account with it, so each runtime
+    states what the agent may use rather than what it may not.
     """
 
     name: str
@@ -99,13 +128,15 @@ class ClaudeRuntime(Runtime):
             # Every skill of the version is offered, so a case also shows whether the agent
             # picks the right one.
             "setting_sources": ["project"],
-            # Without an explicit list promptfoo allows Read/Grep/Glob/LS on any path, so the
-            # agent could read the real checkout, other workspaces or past eval transcripts.
-            # With none listed, Claude Code still reads inside working_dir and denies the rest.
+            "tools": CLAUDE_TOOLS,
+            # Permission rules for those tools, which decide where they may act. Without an
+            # explicit list promptfoo allows Read/Grep/Glob/LS on any path, so the agent could
+            # read the real checkout, other workspaces or past eval transcripts. With none,
+            # Claude Code reads only inside working_dir.
             "custom_allowed_tools": [],
-            # The agent only needs to read. Claude Code would still auto-approve read-only
-            # shell commands (which can reach outside the workspace) and offer the editing tools.
-            "disallowed_tools": ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"],
+            # A call the rules don't allow is denied. Left unset, what happens to it depends
+            # on the default mode of the user's Claude Code, which can approve it.
+            "permission_mode": "dontAsk",
             # claude.ai connectors come with the login, not from the config folder.
             "strict_mcp_config": True,
             # Every call of the eval shares the throwaway config folder, so no call may
@@ -201,6 +232,7 @@ def prepare_codex_home(home: Path, sdk_modules: Path) -> Path:
         "[history]\n"
         'persistence = "none"\n'
         "\n"
+        "[features]\n" + "".join(f"{feature} = false\n" for feature in CODEX_DISABLED_FEATURES) + "\n"
         "[permissions.eval-workspace.filesystem]\n"
         '":root" = "deny"\n'
         '":minimal" = "read"\n'

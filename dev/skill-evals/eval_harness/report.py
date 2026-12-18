@@ -512,6 +512,15 @@ def format_plan(runs: list[Run], repeat: int) -> str:
     )
 
 
+def format_total_plan(plans: list[list[Run]], repeat: int) -> str:
+    """Return the line that says how many agent sessions all the suites will start together."""
+    sessions = sum(count_planned_answers(runs, repeat) for runs in plans)
+    return (
+        f"Total: {sessions} agent session{'' if sessions == 1 else 's'}"
+        f" in {len(plans)} suite{'' if len(plans) == 1 else 's'}"
+    )
+
+
 def format_suite_header(suite: Suite, runtime: str, model: str | None, runs: list[Run], repeat: int) -> str:
     """Say what a suite tests, which agent answers it, and how many sessions it will start."""
     tested = [name for name in suite.subject if not name.startswith(tuple(f"{d}/" for d in SKILL_LINK_DIRS))]

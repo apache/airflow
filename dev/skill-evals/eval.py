@@ -84,6 +84,7 @@ from eval_harness.report import (
     format_run_line,
     format_selection,
     format_suite_header,
+    format_total_plan,
     format_trial_run,
     format_view_command,
     list_reported_files,
@@ -239,6 +240,7 @@ def run_eval() -> int:
         return 0
     # Every suite is planned, and so reads its guidance, before any agent is called.
     plans = [(suite, plan_runs(suite, list_versions(suite, base_sha, options.full))) for suite in suites]
+    print(format_total_plan([runs for _, runs in plans], options.repeat))
     runtime = RUNTIMES[options.runtime]()
     sdk_modules = find_sdk_modules(runtime)
     env = {
