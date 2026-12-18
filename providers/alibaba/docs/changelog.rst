@@ -26,10 +26,21 @@
 Changelog
 ---------
 
+4.2.0
+.....
+
 .. note::
   The OSS log reader now lists the objects that start with a task's log, to show a deferred task's trigger
   logs after it finishes. Reading logs needs the ``oss:ListObjects`` permission on the bucket; without it,
   a task's log is read alone.
+
+Features
+~~~~~~~~
+
+* ``Show a deferred task's trigger logs from OSS remote logs after the task finishes (#76631, #78055)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
 
 4.1.0
 .....

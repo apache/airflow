@@ -58,7 +58,8 @@ Curated toolset wrapping
     )
 
 The ``DbApiHook`` is resolved lazily from ``db_conn_id`` on first tool call
-via ``BaseHook.get_connection(conn_id).get_hook()``.
+via ``BaseHook.get_connection(conn_id).get_hook(hook_params=...)``, with the
+toolset's ``hook_params`` (see :ref:`sql-toolset-hook-params`).
 
 In read-only mode (``allow_writes=False``, the default) the ``query`` tool also
 accepts read-only metadata statements -- ``DESCRIBE``/``DESC`` and ``SHOW`` --
@@ -73,6 +74,14 @@ rejects by scanning the parsed statement for write operations. When
 ``allowed_tables`` is set it scopes these statements too: a ``DESCRIBE`` names a
 table, so its target must be on the list, while ``SHOW`` enumerates objects beyond
 any single table and is rejected outright (see :ref:`allowed-tables-enforcement`).
+
+In read-only mode, and with ``allow_writes=True`` while ``allowed_tables`` is set, a
+query that contains a SQL comment (``/*+ ... */`` hints included) or a Unicode-escaped
+identifier or string (``U&"..."``, ``U&'...'``) is rejected: the toolset sends the SQL
+as written, and the database can read those differently from the parser that checked
+it. When the connection has no dialect, the SQL is also read as MySQL and PostgreSQL would
+read it, so a string that ends in a backslash (``'C:\'``) is refused: MySQL reads ``\'``
+as an escaped quote. Set the connection's dialect to avoid this.
 
 The read-only check inspects statement types, not what a function does. By default
 (no ``allowed_tables``) a function call inside a ``SELECT`` is not examined, so
@@ -206,8 +215,57 @@ tables fully qualified (e.g. ``MODEL_ASTRO.DEPLOYMENT_IMAGE_DETAILS``), and
 single ``schema`` only covers one namespace, and leaving ``schema`` unset made
 introspection query a literal ``"None"`` schema and fail. Unqualified entries
 fall back to ``schema``, and table-name matching is case-insensitive (databases
-reflect identifiers in their own case). For tables in a different *database*, use
-a separate toolset whose connection points at that database.
+reflect identifiers in their own case).
+
+.. _sql-toolset-hook-params:
+
+A database other than the connection's default
+----------------------------------------------
+
+A connection names one database. When the same credentials can read another, pass
+it to the hook with ``hook_params`` instead of defining a second connection that
+differs in one field:
+
+.. code-block:: python
+
+    SQLToolset(
+        db_conn_id="snowflake_default",
+        hook_params={"database": "ANALYTICS"},
+        allowed_tables=["SALES.ORDERS"],
+    )
+
+``hook_params`` are keyword arguments for the constructor of the connection's hook,
+the same as ``hook_params`` on the SQL operators, so what they can set depends on
+the hook: ``database`` on Snowflake and PostgreSQL, and on Snowflake also ``role``,
+``warehouse`` and ``session_parameters``. ``list_tables``, ``get_schema`` and
+``query`` all go through that one hook.
+
+``list_tables``, ``get_schema`` and unqualified table names in a query use that one
+database. ``allowed_tables`` entries stay ``TABLE`` or ``SCHEMA.TABLE``, and a query
+that names a database (``RAW.SALES.ORDERS``) is refused while ``allowed_tables`` is
+set, whichever database the hook uses. Without ``allowed_tables`` a query is not
+checked for the database it names, so what the credentials can read is the only
+boundary. For tables in two databases, give the agent two toolsets with different
+``tool_prefix`` values.
+
+.. note::
+
+    Most hooks ignore a keyword argument they do not know, so a key the hook does not take
+    (``dbname`` for ``database``) leaves the agent on the connection's default database without an
+    error. A hook that does reject one fails the attempt with a
+    ``SQLToolsetConnectionError`` carrying the hook's own message (inside
+    :doc:`../code_mode` the model gets the error instead).
+
+With ``hook_params`` set, the toolset's id ends in a digest of them
+(``sql-snowflake_default-4ed37b2e``). :doc:`../durable_execution` and
+:doc:`../tool_approval` identify a toolset by its id, so a retry does not replay
+results recorded from another database, and a run paused for approval refuses to
+resume against a database other than the one it paused with. For the id to be the
+same in every process, the values must be JSON: strings, numbers, booleans,
+``None``, lists, and dicts with string keys. Anything else raises ``TypeError``
+when the toolset is created. The digest keeps the values out of the task log; it
+does not protect a secret, so keep credentials on the connection and not in
+``hook_params``.
 
 .. _sql-toolset-templated-connection:
 
@@ -227,7 +285,8 @@ and for what the task runs:
 Each task instance renders its own copy of the toolset, so the object in the Dag
 file keeps its template and no rendered connection carries over to another task
 instance. The task log records which connection each instance got, as a
-``Rendered toolset sql-warehouse_prod`` line. A toolset wrapped with
+``Rendered toolset sql-warehouse_prod`` line; rendered ``hook_params`` show there
+as the digest at the end of the id, not as values. A toolset wrapped with
 ``.prefixed()`` or ``.filtered()``, passed as a ``Toolset`` capability, or passed
 in ``agent_params["toolsets"]`` is rendered the same way. A ``Toolset``
 capability built from a callable is resolved when the run starts and is not
@@ -241,8 +300,11 @@ templated the same way (see :ref:`hook-toolset-templated-connection`).
     controls those, and a task can read any connection it names, so a templated
     ``db_conn_id`` taken from trigger input lets the trigger pick the database.
 
-Only the connection ID is templated. ``allowed_tables`` is validated when the
-toolset is created, so a template in it stays a literal table name.
+``hook_params`` is templated the same way, values at any depth, and the warning
+above applies to it too: ``hook_params={"database": "{{ params.db }}"}`` lets
+whoever triggers the Dag pick the database. Nothing else is templated.
+``allowed_tables`` is validated when the toolset is created, so a template in it
+stays a literal table name.
 ``DataFusionToolset`` takes data source configs and is not templated.
 
 One connection per customer
@@ -303,6 +365,8 @@ Parameters
 
 - ``db_conn_id``: Airflow connection ID for the database. Templated (see
   :ref:`sql-toolset-templated-connection`).
+- ``hook_params``: Keyword arguments for the connection's hook, such as
+  ``{"database": "ANALYTICS"}``. Templated (see :ref:`sql-toolset-hook-params`).
 - ``allowed_tables``: Restrict the agent to a fixed set of tables. Omit the
   argument (the default) to expose all tables in ``schema``. No value means
   allow-all: ``None`` and an empty list both raise ``ValueError``, so an allow-list
@@ -683,8 +747,9 @@ subqueries and joins.
 - It tells an unreachable database from a bad statement by when the error
   happens, not by what it says. Failing to reach the database fails the
   attempt straight away for Airflow to retry: the connection is not defined,
-  connecting fails (an unreachable host, rejected credentials), SQLAlchemy
-  cannot be set up for ``list_tables`` or ``get_schema`` (a dialect it cannot
+  the hook rejects one of ``hook_params``, connecting fails (an unreachable
+  host, rejected credentials), SQLAlchemy cannot be set up for ``list_tables``
+  or ``get_schema`` (a dialect it cannot
   load, a token it cannot fetch), or SQLAlchemy reports the connection lost
   while they run. With :doc:`../durable_execution` the retry queries the
   database again instead of replaying the failure. The task fails with

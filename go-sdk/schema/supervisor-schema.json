@@ -230,6 +230,18 @@
           ],
           "default": null,
           "title": "Extra"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
         }
       },
       "required": [
@@ -276,6 +288,18 @@
           ],
           "default": null,
           "title": "Extra"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
         },
         "type": {
           "const": "AssetResult",
@@ -453,6 +477,29 @@
         "name"
       ],
       "title": "BundleInfo",
+      "type": "object"
+    },
+    "BundleParseContext": {
+      "description": "The accepted settings that the files of a Dag bundle are parsed with.",
+      "properties": {
+        "importers": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "team_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Team Name"
+        }
+      },
+      "title": "BundleParseContext",
       "type": "object"
     },
     "ClearAssetStateStoreByName": {
@@ -974,6 +1021,17 @@
         "bundle_name": {
           "title": "Bundle Name",
           "type": "string"
+        },
+        "bundle_config": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleParseContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "callback_requests": {
           "items": {

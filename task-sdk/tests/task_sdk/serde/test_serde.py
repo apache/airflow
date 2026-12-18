@@ -551,14 +551,16 @@ class TestSerDe:
         assert set(iter_pydantic_models(SelfRefNode)) == {SelfRefNode}
 
     def test_incompatible_version(self):
+        classname = Y.__module__ + "." + Y.__qualname__
         data = dict(
             {
-                "__classname__": Y.__module__ + "." + Y.__qualname__,
+                "__classname__": classname,
                 "__version__": 2,
             }
         )
-        with pytest.raises(TypeError, match="newer than"):
+        with pytest.raises(TypeError) as ctx:
             deserialize(data)
+        assert str(ctx.value) == f"serialized version of {classname} is newer than module version (2 > 1)"
 
     def test_raise_undeserializable(self):
         data = dict(

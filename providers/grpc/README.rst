@@ -23,7 +23,7 @@
 
 Package ``apache-airflow-providers-grpc``
 
-Release: ``3.10.1``
+Release: ``3.10.2``
 
 
 `gRPC <https://grpc.io/>`__
@@ -36,7 +36,7 @@ This is a provider package for ``grpc`` provider. All classes for this provider 
 are in ``airflow.providers.grpc`` python package.
 
 You can find package information and changelog for the provider
-in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-grpc/3.10.1/>`_.
+in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-grpc/3.10.2/>`_.
 
 Installation
 ------------
@@ -56,9 +56,8 @@ PIP package                                 Version required
 ``apache-airflow``                          ``>=2.11.0``
 ``apache-airflow-providers-common-compat``  ``>=1.8.0``
 ``google-auth``                             ``>=1.0.0,<3.0.0``
-``google-auth-httplib2``                    ``>=0.0.1``
 ``grpcio``                                  ``>=1.59.0``
 ==========================================  ==================
 
 The changelog for the provider package can be found in the
-`changelog <https://airflow.apache.org/docs/apache-airflow-providers-grpc/3.10.1/changelog.html>`_.
+`changelog <https://airflow.apache.org/docs/apache-airflow-providers-grpc/3.10.2/changelog.html>`_.

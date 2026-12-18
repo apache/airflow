@@ -39,7 +39,7 @@ export const useRefreshOnNewDagRuns = (
   const previousLatestRunSignatureRef = useRef<string>("");
   const autoRefreshInterval = useConfig("auto_refresh_interval") as number;
 
-  const pollIntervalMs = Boolean(autoRefreshInterval) ? autoRefreshInterval * 1000 : 5000;
+  const pollIntervalMs = autoRefreshInterval ? autoRefreshInterval * 1000 : 5000;
 
   const { data: latestDagRun } = useDagServiceGetLatestRunInfo({ dagId }, undefined, {
     enabled: Boolean(dagId),

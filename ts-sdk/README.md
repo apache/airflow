@@ -39,12 +39,13 @@ import { Bundle, Dag } from "@apache-airflow/ts-sdk";
 
 const dag = new Dag("ts_hello", { schedule: "@daily", queue: "typescript" });
 
-const extract = dag.task("extract", async (): Promise<number> => 42);
-const report = dag.task("report", async ({ rows }: { rows: number }) => {
+const extract = async (): Promise<number> => 42;
+const report = async ({ rows }: { rows: number }) => {
   console.log(`extracted ${rows} rows`);
-});
+};
 
-report({ rows: extract() });
+const extracted = dag.task("extract", extract);
+dag.task("report", report, { rows: extracted });
 
 await new Bundle(dag).serve();
 ```

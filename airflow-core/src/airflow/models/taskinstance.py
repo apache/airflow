@@ -1322,13 +1322,15 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
     retry_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
     __table_args__ = (
+        # Do not index last_heartbeat_at or updated_at: every heartbeat writes both, and an index on either
+        # stops PostgreSQL from applying heartbeats as HOT updates (see
+        # test_ti_heartbeat_fast_path_writes_no_indexed_column).
         Index("ti_dag_state", dag_id, state),
         Index("ti_dag_run", dag_id, run_id),
         Index("ti_state", state),
         Index("ti_state_lkp", dag_id, task_id, run_id, state),
         Index("ti_pool", pool, state, priority_weight),
         Index("ti_trigger_id", trigger_id),
-        Index("ti_heartbeat", last_heartbeat_at),
         Index("ti_dag_version_id", dag_version_id),
         Index(
             "ti_current_state",
@@ -2668,7 +2670,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                 return
             timing = timezone.utcnow() - self.scheduled_dttm
         else:
-            raise NotImplementedError("no metric emission setup for state %s", new_state)
+            raise NotImplementedError(f"no metric emission setup for state {new_state}")
 
         stats.timing(
             f"task.{metric_name}",
@@ -2956,9 +2958,12 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
 
                 team_name = DagModel.get_team_name(self.dag_id, session=session)
 
+            # The scheduler has only the classpath, so unlike the Task SDK's `_defer_task` it cannot
+            # skip trigger classes that set `trigger_queue_inherited_from_task = False`.
             trigger_row = Trigger(
                 classpath=start_trigger_args.trigger_cls,
                 kwargs=trigger_kwargs,
+                queue=self.queue if conf.getboolean("triggerer", "queues_enabled") else None,
                 team_name=team_name,
                 dag_id=self.dag_id,
                 used_by_ref={"ti_id": str(self.id)},
@@ -3445,6 +3450,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         *,
         session: Session,
         producer_contexts: Mapping[str, ProducerContext] | None = None,
+        count_mapped_tis: Callable[..., int] | None = None,
     ) -> int | range | None:
         if TYPE_CHECKING:
             assert self.task
@@ -3456,6 +3462,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             relative=upstream,
             session=session,
             producer_contexts=producer_contexts,
+            count_mapped_tis=count_mapped_tis,
         )
 
     def clear_db_references(self, session: Session):
@@ -3798,6 +3805,7 @@ def _get_relevant_map_indexes(
     ti_count: int | None,
     session: Session,
     producer_contexts: Mapping[str, ProducerContext] | None = None,
+    count_mapped_tis: Callable[..., int] | None = None,
 ) -> int | range | None:
     """
     Infer the map indexes of a relative that's "relevant" to this ti.
@@ -3842,6 +3850,8 @@ def _get_relevant_map_indexes(
     :param relative: The relative task to find relevant map indexes for.
     :param ti_count: The total count of task instance this task was expanded
         by the scheduler, i.e. ``expanded_ti_count`` in the template context.
+    :param count_mapped_tis: A callable that replaces ``get_mapped_ti_count`` for the common ancestor's count,
+        e.g. a memoized one shared by every task instance checked in a scheduling pass.
     :return: Specific map index or map indexes to pull, or ``None`` if we
         want to "whole" return value (i.e. no mapped task groups involved).
     """
@@ -3866,7 +3876,7 @@ def _get_relevant_map_indexes(
     # should use a "partial" value. Let's break down the mapped ti count
     # between the ancestor and further expansion happened inside it.
 
-    ancestor_ti_count = get_mapped_ti_count(
+    ancestor_ti_count = (count_mapped_tis or get_mapped_ti_count)(
         common_ancestor, run_id, session=session, producer_contexts=producer_contexts
     )
     ancestor_map_index = map_index * ancestor_ti_count // ti_count
