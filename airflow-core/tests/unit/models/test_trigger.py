@@ -630,7 +630,7 @@ def test_submit_event_notifies_the_configured_asset_manager(mock_asset_manager, 
 
 @conf_vars({("core", "multi_team"): "True"})
 def test_submit_event_multi_team_only_queues_source_team_dags(session):
-    """In multi-team mode, a team's watcher trigger only queues DAGs belonging to that team."""
+    """In multi-team mode, a team's watcher trigger only queues Dags belonging to that team."""
     from airflow.models.asset import AssetDagRunQueue, DagScheduleAssetReference
     from airflow.models.dag import DagModel
     from airflow.models.dagbundle import DagBundleModel

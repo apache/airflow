@@ -247,7 +247,6 @@ class AssetManager(LoggingMixin):
         api_allow_global_consumers: bool = True,
         callback_sink: list[Callable[[], None]] | None = None,
         source_asset_watcher: AssetWatcherModel | None = None,
-        source_team: str | None = None,
         **kwargs,
     ) -> AssetEvent | None:
         """
@@ -276,7 +275,6 @@ class AssetManager(LoggingMixin):
         :param callback_sink: If specified, registration callbacks are added
             into the list instead of executed inline.
         :param source_asset_watcher: The asset watcher whose trigger emitted the event, if any.
-        :param source_team: Team name of the non-DAG source (e.g., an asset-watcher trigger).
         """
         from airflow.models.dag import DagModel
 
@@ -398,21 +396,14 @@ class AssetManager(LoggingMixin):
             callback_sink.append(partial(cls.notify_asset_changed, asset=asset))
             callback_sink.append(partial(cls.nofity_asset_event_emitted, asset_event=listener_asset_event))
 
-        if (
-            source_team is None
-            and source_asset_watcher is not None
-            and source_asset_watcher.trigger is not None
-        ):
-            source_team = source_asset_watcher.trigger.team_name
-
         team_name = None
         if conf.getboolean("core", "multi_team"):
             if task_instance:
                 from airflow.models.dag import DagModel
 
                 team_name = DagModel.get_team_name(task_instance.dag_id, session=session)
-            elif source_team is not None:
-                team_name = source_team
+            elif source_asset_watcher is not None and source_asset_watcher.trigger is not None:
+                team_name = source_asset_watcher.trigger.team_name
         stats.incr("asset.updates", tags=prune_dict({"team_name": team_name}))
 
         dags_to_queue = (
@@ -438,8 +429,8 @@ class AssetManager(LoggingMixin):
                 resolved_global_consumers = api_allow_global_consumers
             else:
                 resolved_source_teams = {team_name} if team_name else set()
-                resolved_consumer_teams = api_allow_consumer_teams
-                resolved_global_consumers = api_allow_global_consumers
+                resolved_consumer_teams = None
+                resolved_global_consumers = True
             dags_to_queue = cls._filter_dags_by_team(
                 dags_to_queue=dags_to_queue,
                 source_teams=resolved_source_teams,
