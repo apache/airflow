@@ -101,6 +101,24 @@ class TestDag:
 
         assert [task.task_id for task in dag.topological_sort()] == ["bridge", "group.a", "group.b"]
 
+    def test_dag_topological_sort_builds_task_group_dict_once(self):
+        with DAG("dag", schedule=None, start_date=DEFAULT_DATE) as dag:
+            with TaskGroup("group_a"):
+                BaseOperator(task_id="a")
+            with TaskGroup("group_b"):
+                BaseOperator(task_id="b")
+
+        with mock.patch.object(
+            TaskGroup,
+            "get_task_group_dict",
+            autospec=True,
+            side_effect=TaskGroup.get_task_group_dict,
+        ) as get_task_group_dict:
+            order = dag.topological_sort()
+
+        assert [task.task_id for task in order] == ["group_a.a", "group_b.b"]
+        assert get_task_group_dict.call_count == 1
+
     def test_dag_naive_start_date_string(self):
         DAG("DAG", schedule=None, default_args={"start_date": "2019-06-01"})
 
