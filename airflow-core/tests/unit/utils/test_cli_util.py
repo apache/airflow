@@ -226,7 +226,7 @@ class TestCliUtil:
                     "--conn-json",
                     '{"conn_type": "my-conn-type", "login": "my-login", "password": "********", '
                     '"host": "my-host", "port": 1234, "schema": "my-schema", "extra": {"param1": '
-                    '"val1", "param2": "val2"}}',
+                    '"********", "param2": "********"}}',
                 ],
                 True,
             ),
@@ -249,7 +249,7 @@ class TestCliUtil:
                     "--conn-type",
                     "generic",
                     "--conn-extra",
-                    '{"nested": {"password": "********"}, "region": "eu-west-1"}',
+                    '{"nested": "********", "region": "********"}',
                 ],
                 True,
             ),
@@ -268,7 +268,7 @@ class TestCliUtil:
                     "add",
                     "nested_conn",
                     "--conn-json",
-                    '{"conn_type": "generic", "extra": {"auth": {"password": "********"}}}',
+                    '{"conn_type": "generic", "extra": {"auth": "********"}}',
                 ],
                 True,
             ),
@@ -289,7 +289,7 @@ class TestCliUtil:
                     "add",
                     "eq_json_conn",
                     '--conn-json={"conn_type": "generic", "password": "********", '
-                    '"extra": {"auth": {"api_key": "********"}}}',
+                    '"extra": {"auth": "********"}}',
                 ],
                 True,
             ),
@@ -310,7 +310,7 @@ class TestCliUtil:
                     "eq_extra_conn",
                     "--conn-type",
                     "generic",
-                    '--conn-extra={"nested": {"password": "********"}}',
+                    '--conn-extra={"nested": "********"}',
                 ],
                 True,
             ),
@@ -504,7 +504,7 @@ class TestCliUtil:
                     "add",
                     "c1",
                     "--conn-uri",
-                    f"http://h/?api_key={MASKED}&region=eu",
+                    f"http://h/?api_key={MASKED}&region={MASKED}",
                 ],
                 id="conn-uri-query-parameter",
             ),
@@ -524,7 +524,7 @@ class TestCliUtil:
                     "add",
                     "c1",
                     "--conn-uri",
-                    f"http://h/?__extra__=%7B%22token%22%3A+%22{MASKED}%22%7D",
+                    f"http://h/?__extra__={MASKED}",
                 ],
                 id="conn-uri-encoded-extra",
             ),
@@ -731,7 +731,7 @@ class TestCliUtil:
                     "add",
                     "c1",
                     "--conn-uri",
-                    f"postgres://u:{MASKED}@h/db?x=http://y",
+                    f"postgres://u:{MASKED}@h/db?x={MASKED}",
                 ],
                 id="conn-uri-url-in-query",
             ),
@@ -751,7 +751,7 @@ class TestCliUtil:
                     "add",
                     "c1",
                     "--conn-uri",
-                    f"http://https://u:{MASKED}@h/p?next=http://z",
+                    f"http://https://u:{MASKED}@h/p?next={MASKED}",
                 ],
                 id="conn-uri-protocol-in-host-and-url-in-query",
             ),
@@ -866,9 +866,155 @@ class TestCliUtil:
                     "add",
                     "c1",
                     "--conn-uri",
-                    f"http://h/?nested=%7B%22password%22%3A+%22{MASKED}%22%7D",
+                    f"http://h/?nested={MASKED}",
                 ],
                 id="conn-uri-json-query-parameter",
+            ),
+            # Connection ``extra`` is recorded with its keys only, as the REST API audit log does.
+            pytest.param(
+                [
+                    "airflow",
+                    "connections",
+                    "add",
+                    "c1",
+                    "--conn-extra",
+                    '{"config": {"key": "S3CRET"}, "account_key": "S3CRET"}',
+                ],
+                {"conn_id": "c1", "conn_extra": '{"config": {"key": "S3CRET"}, "account_key": "S3CRET"}'},
+                [
+                    "airflow",
+                    "connections",
+                    "add",
+                    "c1",
+                    "--conn-extra",
+                    f'{{"config": "{MASKED}", "account_key": "{MASKED}"}}',
+                ],
+                id="conn-extra-records-keys-only",
+            ),
+            pytest.param(
+                ["airflow", "connections", "add", "c1", "--conn-extra", '["S3CRET"]'],
+                {"conn_id": "c1", "conn_extra": '["S3CRET"]'},
+                ["airflow", "connections", "add", "c1", "--conn-extra", MASKED],
+                id="conn-extra-not-an-object",
+            ),
+            pytest.param(
+                [
+                    "airflow",
+                    "connections",
+                    "add",
+                    "c1",
+                    "--conn-json",
+                    '{"conn_type": "wasb", "login": "acct", "extra": {"account_key": "S3CRET", "config": {"x": "S3CRET"}}}',
+                ],
+                {
+                    "conn_id": "c1",
+                    "conn_json": '{"conn_type": "wasb", "login": "acct", "extra": {"account_key": "S3CRET", "config": {"x": "S3CRET"}}}',
+                },
+                [
+                    "airflow",
+                    "connections",
+                    "add",
+                    "c1",
+                    "--conn-json",
+                    f'{{"conn_type": "wasb", "login": "acct", "extra": {{"account_key": "{MASKED}", "config": "{MASKED}"}}}}',
+                ],
+                id="conn-json-extra-object-records-keys-only",
+            ),
+            pytest.param(
+                [
+                    "airflow",
+                    "connections",
+                    "add",
+                    "c1",
+                    "--conn-json",
+                    '{"conn_type": "wasb", "extra": "{\\"account_key\\": \\"S3CRET\\"}"}',
+                ],
+                {
+                    "conn_id": "c1",
+                    "conn_json": '{"conn_type": "wasb", "extra": "{\\"account_key\\": \\"S3CRET\\"}"}',
+                },
+                [
+                    "airflow",
+                    "connections",
+                    "add",
+                    "c1",
+                    "--conn-json",
+                    f'{{"conn_type": "wasb", "extra": "{{\\"account_key\\": \\"{MASKED}\\"}}"}}',
+                ],
+                id="conn-json-extra-string-records-keys-only",
+            ),
+            pytest.param(
+                ["airflow", "connections", "add", "c1", "--conn-json", '{"extra": "S3CRET"}'],
+                {"conn_id": "c1", "conn_json": '{"extra": "S3CRET"}'},
+                ["airflow", "connections", "add", "c1", "--conn-json", f'{{"extra": "{MASKED}"}}'],
+                id="conn-json-extra-string-not-json",
+            ),
+            pytest.param(
+                [
+                    "airflow",
+                    "connections",
+                    "add",
+                    "c1",
+                    "--conn-json",
+                    '{"uri": "postgres://u:S3CRET@h/db?account_key=S3CRET&region=eu"}',
+                ],
+                {
+                    "conn_id": "c1",
+                    "conn_json": '{"uri": "postgres://u:S3CRET@h/db?account_key=S3CRET&region=eu"}',
+                },
+                [
+                    "airflow",
+                    "connections",
+                    "add",
+                    "c1",
+                    "--conn-json",
+                    f'{{"uri": "postgres://u:{MASKED}@h/db?account_key={MASKED}&region={MASKED}"}}',
+                ],
+                id="conn-json-uri",
+            ),
+            pytest.param(
+                [
+                    "airflow",
+                    "connections",
+                    "add",
+                    "c1",
+                    "--conn-uri",
+                    "http://h/?account_key=S3CRET&__extra__=%7B%22config%22%3A%22S3CRET%22%7D",
+                ],
+                {
+                    "conn_id": "c1",
+                    "conn_uri": "http://h/?account_key=S3CRET&__extra__=%7B%22config%22%3A%22S3CRET%22%7D",
+                },
+                [
+                    "airflow",
+                    "connections",
+                    "add",
+                    "c1",
+                    "--conn-uri",
+                    f"http://h/?account_key={MASKED}&__extra__={MASKED}",
+                ],
+                id="conn-uri-masks-every-query-value",
+            ),
+            # Options other than the connection ones keep redacting by key name.
+            pytest.param(
+                [
+                    "airflow",
+                    "dags",
+                    "trigger",
+                    "d1",
+                    "--conf",
+                    '{"config": {"region": "eu"}, "password": "S3CRET"}',
+                ],
+                {"dag_id": "d1", "conf": '{"config": {"region": "eu"}, "password": "S3CRET"}'},
+                [
+                    "airflow",
+                    "dags",
+                    "trigger",
+                    "d1",
+                    "--conf",
+                    f'{{"config": {{"region": "eu"}}, "password": "{MASKED}"}}',
+                ],
+                id="dags-trigger-conf-redacts-by-key-name",
             ),
             # ``-p`` that does not parse into a password is recorded as given.
             pytest.param(
@@ -1271,3 +1417,12 @@ def test_should_enable_hot_reload(dev_flag, env_var, expected):
 
     with mock.patch.dict(os.environ, env, clear=True):
         assert cli.should_enable_hot_reload(args) is expected
+
+
+@pytest.mark.parametrize("field", ["uri", "extra"])
+def test_conn_json_field_named_as_sensitive_is_masked_whole(field):
+    """A ``--conn-json`` field listed in ``sensitive_var_conn_names`` is masked whole, not redacted by part."""
+    value = json.dumps({field: "postgres://private-login@db.example/db", "host": "h"})
+    with mock.patch.object(cli, "_should_hide_key", autospec=True, side_effect=lambda key: key == field):
+        redacted = json.loads(cli._redact_conn_json_argument(value))
+    assert redacted == {field: cli.MASKED_VALUE, "host": "h"}
