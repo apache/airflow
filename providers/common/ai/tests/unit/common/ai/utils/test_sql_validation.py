@@ -509,6 +509,15 @@ class TestValidateSQLLockingReads:
         with pytest.raises(SQLSafetyError, match="Table hint"):
             validate_sql(sql, dialect="tsql")
 
+    @pytest.mark.parametrize("dialect", [None, "tsql"])
+    def test_locking_hint_after_alias_blocked(self, dialect):
+        """Without a dialect, ``FROM t a (UPDLOCK)`` parses the hint as a column alias."""
+        with pytest.raises(SQLSafetyError, match="Table hint 'UPDLOCK'"):
+            validate_sql("SELECT * FROM t a (UPDLOCK)", dialect=dialect)
+
+    def test_column_aliases_after_table_alias_allowed(self):
+        assert len(validate_sql("SELECT * FROM t AS a (x, y)")) == 1
+
     @pytest.mark.parametrize(
         "sql",
         [
@@ -565,6 +574,19 @@ class TestValidateSQLDialectFunctions:
             ("SELECT * FROM read_text('x.txt')", "duckdb"),
             ("SELECT * FROM glob('*')", "duckdb"),
             ("SELECT * FROM main.read_csv('x.csv')", "duckdb"),
+            ("SELECT * FROM read_duckdb('x.duckdb')", "duckdb"),
+            ("SELECT * FROM read_single_csv_file('x.csv')", "duckdb"),
+            ("SELECT * FROM read_single_parquet_file('x.parquet')", "duckdb"),
+            ("SELECT * FROM parquet_full_metadata('x.parquet')", "duckdb"),
+            ("SELECT * FROM parquet_bloom_probe('x.parquet', 'c', 1)", "duckdb"),
+            ("SELECT sleep_ms(1000)", "duckdb"),
+            (
+                "SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM t'))",
+                "duckdb",
+            ),
+            # They run a query string the walk cannot see into.
+            ("SELECT * FROM ts_stat('SELECT to_tsvector(body) FROM t')", "postgres"),
+            ("SELECT ts_rewrite('a'::tsquery, 'SELECT t, s FROM aliases')", "postgres"),
             ("SELECT load_extension('x')", "sqlite"),
             ("SELECT * FROM OPENROWSET('a', 'b', 'c')", "tsql"),
             ("SELECT SYSTEM$WAIT(10)", "snowflake"),
@@ -649,11 +671,44 @@ class TestValidateSQLDialectFunctions:
             'SELECT * FROM "orders_[0-9]"',
             'SELECT * FROM main."orders.csv"',
             'SELECT * FROM t JOIN "data.parquet" AS d ON t.id = d.id',
+            # DuckDB joins the name parts into the path.
+            'SELECT * FROM "/abs/dir/data".csv',
+            'SELECT * FROM "data".csv',
         ],
     )
     def test_duckdb_file_like_quoted_table_blocked(self, sql):
         with pytest.raises(SQLSafetyError, match="names a file"):
             validate_sql(sql, dialect="duckdb")
+
+    def test_duckdb_summarize_of_file_blocked(self):
+        with pytest.raises(SQLSafetyError, match="SUMMARIZE 'data.csv' reads a file"):
+            validate_sql("SELECT * FROM (SUMMARIZE 'data.csv')", dialect="duckdb")
+
+    def test_duckdb_summarize_of_table_allowed(self):
+        assert len(validate_sql("SELECT * FROM (SUMMARIZE orders)", dialect="duckdb")) == 1
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect", "allowed"),
+        [
+            ("SELECT * FROM read_parquet('x.parquet')", "duckdb", "read_parquet"),
+            ("SELECT * FROM READ_PARQUET('x.parquet')", "duckdb", "read_parquet"),
+            ("SELECT dbms_lock.sleep(1) FROM dual", "oracle", "dbms_lock.sleep"),
+        ],
+    )
+    def test_function_let_through_by_allowed_functions(self, sql, dialect, allowed):
+        assert len(validate_sql(sql, dialect=dialect, allowed_functions=frozenset({allowed}))) == 1
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            ("SELECT * FROM read_csv('x.csv')", "duckdb"),
+            ("SELECT * FROM 'x.parquet'", "duckdb"),
+            ("SELECT * FROM read_parquet('x.parquet') FOR UPDATE", "postgres"),
+        ],
+    )
+    def test_allowed_functions_leaves_other_checks_on(self, sql, dialect):
+        with pytest.raises(SQLSafetyError, match="not allowed"):
+            validate_sql(sql, dialect=dialect, allowed_functions=frozenset({"read_parquet"}))
 
     @pytest.mark.parametrize(
         "sql",

@@ -122,17 +122,24 @@ No single layer is sufficient on its own. They work together.
        and other locking table hints) are rejected too, and so are functions that read
        files or other servers, change state, take locks or sleep on the connection's
        engine (``pg_sleep``, ``set_config``, ``nextval`` on PostgreSQL; ``sleep``,
-       ``load_file`` on MySQL; ``read_csv``, ``read_parquet``, ``FROM 'file.csv'`` and a
-       quoted table name that looks like a file path, URL or glob pattern on DuckDB;
-       ``dbms_lock.sleep`` and the ``utl_http``/``utl_file`` packages on Oracle). With
-       ``allow_writes=True`` comments and Unicode escapes are rejected only when
-       ``allowed_tables`` is set; without it the SQL is sent as written.
+       ``load_file`` on MySQL; ``read_csv``, ``read_parquet``, ``FROM 'file.csv'``,
+       ``SUMMARIZE 'file.csv'`` and a quoted table name that looks like a file path, URL
+       or glob pattern on DuckDB; ``dbms_lock.sleep`` and the ``utl_http``/``utl_file``
+       packages on Oracle). A function named in ``allowed_functions`` is let through
+       this list, so ``allowed_functions=["read_parquet"]`` gives DuckDB its Parquet
+       reads back with every other check still on. With ``allow_writes=True`` comments
+       and Unicode escapes are rejected only when ``allowed_tables`` is set; without it
+       the SQL is sent as written.
      - Does not prevent the agent from reading sensitive data that the
        database user has SELECT access to. Without ``allowed_tables`` the function
        check is a fixed list of names per engine, applied only when the engine is
        known and whatever schema qualifies the call (so a user function that shares a
        listed name is refused too); a function missing from it still runs. It is a
-       second layer under a read-only database role, not a complete list.
+       second layer under a read-only database role, not a complete list. On DuckDB,
+       ``FROM data.csv`` without quotes reads the file too and cannot be told from a
+       table ``csv`` in schema ``data``: turn off file access with the hook's
+       ``settings`` (``enable_external_access=false``) when the agent should only read
+       tables.
        Setting ``allowed_tables`` adds a function check, but it rejects only functions
        sqlglot cannot type; typed syntax such as T-SQL ``NEXT VALUE FOR`` or Snowflake
        ``seq.nextval`` still passes. Use a least-privilege role and, where the database
@@ -154,7 +161,9 @@ No single layer is sufficient on its own. They work together.
        ``DESCRIBE``) is checked against the list before execution.
      - Rejects ``COPY`` and every function sqlglot cannot type (the channel for
        ``pg_read_file`` / ``query_to_xml`` / ``dblink``) unless named in
-       ``allowed_functions``. Fail-closed, but only as exact as the SQL parser. Not a
+       ``allowed_functions``. In read-only mode the per-engine function list above runs
+       first and also honours ``allowed_functions``, so a function named there passes
+       both checks. Fail-closed, but only as exact as the SQL parser. Not a
        security boundary -- always pair it with least-privilege database grants. See
        :ref:`allowed-tables-enforcement` below.
    * - **SQLToolset: allowed_columns**

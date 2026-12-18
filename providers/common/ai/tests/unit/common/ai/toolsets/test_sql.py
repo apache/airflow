@@ -2159,6 +2159,19 @@ class TestSQLToolsetAllowedTablesBypassRegressions:
         ts._hook.run.assert_not_called()
         assert _run_check(ts, sql)["valid"] is False
 
+    def test_read_only_allowed_functions_lets_a_listed_function_through(self):
+        """allowed_functions applies in read-only mode without allowed_tables too."""
+        ts = SQLToolset("c", allowed_functions=["read_parquet"])
+        ts._hook = _make_mock_db_hook(records=[(1,)], last_description=[("id",)])
+        ts._hook.dialect_name = "duckdb"
+
+        sql = "SELECT * FROM read_parquet('s3://bucket/orders.parquet')"
+        _run_query(ts, sql)
+
+        _assert_executed(ts._hook, sql)
+        with pytest.raises(ModelRetry, match="(?i)read_csv"):
+            _run_query(ts, "SELECT * FROM read_csv('s3://bucket/orders.csv')")
+
     def test_comment_still_runs_in_write_mode_without_allowed_tables(self):
         """Nothing is enforced without an allow-list in write mode, so a comment is not refused."""
         ts = SQLToolset("c", allow_writes=True)
