@@ -364,6 +364,102 @@ class TestDeadlineAlert:
         assert result == DEFAULT_DATE + timedelta(hours=1)
         assert reference.received_session is None
 
+    def test_serialized_custom_reference_required_kwargs_session(self):
+        class LegacyRequiredSessionReference(BaseDeadlineReference):
+            required_kwargs = {"session", "dagrun"}
+            received_session: object = "unset"
+
+            def _evaluate_with(self, *, session, dagrun):
+                self.received_session = session
+                return dagrun.queued_at
+
+        reference = LegacyRequiredSessionReference()
+        wrapper = SerializedReferenceModels.SerializedCustomReference(reference)
+        dagrun = SimpleNamespace(queued_at=DEFAULT_DATE)
+
+        with pytest.warns(RemovedInAirflow4Warning, match="`session` parameter in `_evaluate_with\\(\\)`"):
+            result = wrapper.evaluate_with(
+                interval=timedelta(hours=1),
+                dagrun=dagrun,
+            )
+
+        assert result == DEFAULT_DATE + timedelta(hours=1)
+        assert reference.received_session is None
+
+    def test_serialized_custom_reference_required_kwargs_session_without_session_param(self):
+        import warnings
+
+        class RequiredSessionNoParamReference(BaseDeadlineReference):
+            required_kwargs = {"session"}
+
+            def _evaluate_with(self, *, dagrun):
+                return dagrun.queued_at
+
+        wrapper = SerializedReferenceModels.SerializedCustomReference(RequiredSessionNoParamReference())
+        dagrun = SimpleNamespace(queued_at=DEFAULT_DATE)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = wrapper.evaluate_with(
+                interval=timedelta(hours=1),
+                dagrun=dagrun,
+            )
+
+        assert result == DEFAULT_DATE + timedelta(hours=1)
+        assert sum(1 for w in caught if issubclass(w.category, RemovedInAirflow4Warning)) == 1
+
+    def test_serialized_custom_reference_required_kwargs_session_with_var_kwargs(self):
+        import warnings
+
+        class RequiredSessionVarKwargsReference(BaseDeadlineReference):
+            required_kwargs = {"session"}
+            received_kwargs: dict[str, object]
+
+            def _evaluate_with(self, *, dagrun, **kwargs):
+                self.received_kwargs = kwargs
+                return dagrun.queued_at
+
+        reference = RequiredSessionVarKwargsReference()
+        wrapper = SerializedReferenceModels.SerializedCustomReference(reference)
+        dagrun = SimpleNamespace(queued_at=DEFAULT_DATE)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = wrapper.evaluate_with(
+                interval=timedelta(hours=1),
+                dagrun=dagrun,
+            )
+
+        assert result == DEFAULT_DATE + timedelta(hours=1)
+        assert reference.received_kwargs == {"session": None}
+        assert sum(1 for w in caught if issubclass(w.category, RemovedInAirflow4Warning)) == 1
+
+    def test_serialized_custom_reference_required_kwargs_session_with_only_var_kwargs(self):
+        import warnings
+
+        class RequiredSessionOnlyVarKwargsReference(BaseDeadlineReference):
+            required_kwargs = {"session"}
+            received_kwargs: dict[str, object]
+
+            def _evaluate_with(self, **kwargs):
+                self.received_kwargs = kwargs
+                return kwargs["dagrun"].queued_at
+
+        reference = RequiredSessionOnlyVarKwargsReference()
+        wrapper = SerializedReferenceModels.SerializedCustomReference(reference)
+        dagrun = SimpleNamespace(queued_at=DEFAULT_DATE)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = wrapper.evaluate_with(
+                interval=timedelta(hours=1),
+                dagrun=dagrun,
+            )
+
+        assert result == DEFAULT_DATE + timedelta(hours=1)
+        assert reference.received_kwargs == {"session": None, "dagrun": dagrun}
+        assert sum(1 for w in caught if issubclass(w.category, RemovedInAirflow4Warning)) == 1
+
     @pytest.mark.parametrize(
         ("reference", "expected_timing"),
         [

@@ -295,16 +295,37 @@ class SerializedReferenceModels:
 
         def evaluate_with(self, *, interval: timedelta, **kwargs: Any) -> datetime | None:
             """Evaluate the wrapped custom reference with the supplied context."""
-            evaluation_kwargs = _get_evaluation_kwargs(self.inner_ref, self.inner_ref._evaluate_with, kwargs)
             # Deprecated compat shim for custom references that still accept `session`.
-            if "session" in signature(self.inner_ref._evaluate_with).parameters:
+            params = signature(self.inner_ref._evaluate_with).parameters
+            has_session_param = "session" in params
+            has_var_kwargs = any(p.kind is p.VAR_KEYWORD for p in params.values())
+            required_kwargs = getattr(self.inner_ref, "required_kwargs", None)
+            requests_session_via_required = required_kwargs is not None and "session" in required_kwargs
+
+            if has_session_param:
                 warnings.warn(
                     "The `session` parameter in `_evaluate_with()` is deprecated and will be removed in "
                     "Airflow 4.0. Remove `session` from your `_evaluate_with()` signature.",
                     RemovedInAirflow4Warning,
                     stacklevel=2,
                 )
+            if has_session_param or requests_session_via_required:
+                kwargs = {**kwargs, "session": None}
+
+            evaluation_kwargs = _get_evaluation_kwargs(self.inner_ref, self.inner_ref._evaluate_with, kwargs)
+
+            if has_session_param or (requests_session_via_required and has_var_kwargs):
                 evaluation_kwargs["session"] = None
+            else:
+                evaluation_kwargs.pop("session", None)
+
+            if (
+                ("dagrun" in params or has_var_kwargs)
+                and "dagrun" not in evaluation_kwargs
+                and "dagrun" in kwargs
+            ):
+                evaluation_kwargs["dagrun"] = kwargs["dagrun"]
+
             deadline = self.inner_ref._evaluate_with(**evaluation_kwargs)
             return deadline + interval if deadline is not None else None
 

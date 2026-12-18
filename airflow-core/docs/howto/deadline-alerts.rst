@@ -631,7 +631,9 @@ followed by a more urgent escalation if the Dag is still running.
   of an ``AirflowPlugin``, so the plugins directory is the natural home for them.
 * **API Server Restart**: Restart the Airflow API Server after adding or modifying custom references.
 * **Dag run context**: Add a ``dagrun`` parameter to ``_evaluate_with()`` to use the Dag run being evaluated.
-  It is a detached snapshot exposing only ``dag_id``, ``logical_date``, ``queued_at``, and ``start_date``.
+  It is a detached snapshot exposing ``dag_id``, ``run_id``, ``run_type``, ``conf`` (a per-alert deep
+  copy), ``logical_date``, ``queued_at``, ``start_date``, ``data_interval_start``,
+  ``data_interval_end``, and ``run_after``.
   Declaring ``session`` in ``_evaluate_with()`` is deprecated, emits ``RemovedInAirflow4Warning``, and
   receives ``session=None``.
 * **Required Parameters** *(deprecated)*: ``required_kwargs`` declares which parameters your reference

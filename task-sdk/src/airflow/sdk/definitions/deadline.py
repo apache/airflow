@@ -58,9 +58,10 @@ class BaseDeadlineReference(ABC):
     For custom deadline references, users should inherit from this class and implement
     ``_evaluate_with()`` with deferred Core imports (imports inside the method body). Its
     keyword-only ``dagrun`` parameter receives a detached snapshot of the DagRun being evaluated
-    exposing only ``dag_id``, ``logical_date``, ``queued_at``, and ``start_date``; declaring
-    ``session`` in ``_evaluate_with()`` is deprecated, emits ``RemovedInAirflow4Warning``, and
-    receives ``session=None``. A custom
+    exposing ``dag_id``, ``run_id``, ``run_type``, ``conf`` (a per-alert deep copy), ``logical_date``,
+    ``queued_at``, ``start_date``, ``data_interval_start``, ``data_interval_end``, and
+    ``run_after``; declaring ``session`` in ``_evaluate_with()`` is deprecated, emits
+    ``RemovedInAirflow4Warning``, and receives ``session=None``. A custom
     reference must be decorated with ``@deadline_reference`` and listed in the ``deadline_references``
     attribute of an ``AirflowPlugin``; see :external:doc:`howto/deadline-alerts`.
     """

@@ -834,7 +834,6 @@ class SerializedDAG:
         dagrun_id = orm_dagrun.id
         dagrun_dag_id = orm_dagrun.dag_id
         bundle_name = orm_dagrun.dag_model.bundle_name
-        dagrun_snapshot = DeadlineDagRunSnapshot.from_dagrun(orm_dagrun)
 
         for alert_id, alert_name, alert_reference, alert_interval, alert_callback_def in stored_alerts:
             # Deadline creation is best-effort. Catch per alert so one bad alert cannot starve the rest or abort the DagRun.
@@ -857,7 +856,7 @@ class SerializedDAG:
                     SerializedReferenceModels.TYPES.DAGRUN,
                 ):
                     evaluate_kwargs: dict[str, Any] = {
-                        "dagrun": dagrun_snapshot,
+                        "dagrun": DeadlineDagRunSnapshot.from_dagrun(orm_dagrun),
                         "dag_id": dagrun_dag_id,
                         "run_id": run_id,
                     }

@@ -604,7 +604,9 @@ class TestCalculatedDeadlineReferences:
         reference = SerializedReferenceModels.AverageRuntimeDeadline(max_runs=5, min_runs=2)
         interval = timedelta(minutes=30)
 
-        with mock.patch("airflow._shared.timezones.timezone.utcnow", return_value=DEFAULT_DATE):
+        with mock.patch(
+            "airflow._shared.timezones.timezone.utcnow", return_value=DEFAULT_DATE, autospec=True
+        ):
             result = reference.evaluate_with(
                 interval=interval,
                 dagrun=SimpleNamespace(dag_id=DAG_ID),

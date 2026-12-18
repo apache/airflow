@@ -2190,20 +2190,35 @@ class TestDagRun:
                 callback=AsyncCallback(empty_callback_for_deadline),
             ),
         )
+        data_interval = scheduler_dag.timetable.infer_manual_data_interval(run_after=DEFAULT_DATE)
+        original_conf = {"nested": {"k": "v"}}
 
         with (
             mock.patch.object(
                 SerializedReferenceModels.DagRunLogicalDateDeadline,
                 "evaluate_with",
                 return_value=DEFAULT_DATE + datetime.timedelta(minutes=5),
+                autospec=True,
             ) as mock_evaluate,
             mock.patch(
-                "airflow.serialization.definitions.dag.get_recent_run_durations"
+                "airflow.serialization.definitions.dag.get_recent_run_durations",
+                autospec=True,
             ) as mock_get_durations,
         ):
-            self.create_dag_run(
-                dag=scheduler_dag,
+            orm_dagrun = scheduler_dag.create_dagrun(
+                run_id=scheduler_dag.timetable.generate_run_id(
+                    run_type=DagRunType.MANUAL,
+                    run_after=DEFAULT_DATE,
+                    data_interval=data_interval,
+                ),
+                run_type=DagRunType.MANUAL,
                 logical_date=DEFAULT_DATE,
+                data_interval=data_interval,
+                run_after=data_interval.end,
+                start_date=DEFAULT_DATE,
+                conf=original_conf,
+                state=DagRunState.RUNNING,
+                triggered_by=DagRunTriggeredByType.TEST,
                 session=session,
             )
 
@@ -2212,7 +2227,84 @@ class TestDagRun:
         passed_dagrun = mock_evaluate.call_args.kwargs["dagrun"]
         assert isinstance(passed_dagrun, DeadlineDagRunSnapshot)
         assert not isinstance(passed_dagrun, DagRun)
+        assert type(passed_dagrun.run_type) is str
+        for field in (
+            "dag_id",
+            "run_id",
+            "run_type",
+            "conf",
+            "logical_date",
+            "queued_at",
+            "start_date",
+            "data_interval_start",
+            "data_interval_end",
+            "run_after",
+        ):
+            assert getattr(passed_dagrun, field) == getattr(orm_dagrun, field)
+
+        assert passed_dagrun.conf is not None
+        passed_dagrun.conf["nested"]["k"] = "mutated"
+        passed_dagrun.conf["extra"] = 1
+        assert orm_dagrun.conf == {"nested": {"k": "v"}}
         mock_get_durations.assert_not_called()
+
+    def test_dagrun_deadline_conf_mutation_isolated_across_alerts(self, session, deadline_test_dag):
+        from copy import deepcopy
+
+        from airflow.serialization.definitions.deadline import SerializedReferenceModels
+
+        observed_confs: list[dict[str, object] | None] = []
+
+        def _evaluate_and_mutate(*_args, interval, dagrun, **_kwargs):
+            observed_confs.append(deepcopy(dagrun.conf))
+            dagrun.conf["nested"]["k"] = "mutated"
+            dagrun.conf["extra"] = 1
+            return DEFAULT_DATE + interval
+
+        scheduler_dag = deadline_test_dag(
+            deadline=[
+                DeadlineAlert(
+                    reference=DeadlineReference.DAGRUN_LOGICAL_DATE,
+                    interval=datetime.timedelta(minutes=15),
+                    callback=AsyncCallback(empty_callback_for_deadline),
+                ),
+                DeadlineAlert(
+                    reference=DeadlineReference.DAGRUN_LOGICAL_DATE,
+                    interval=datetime.timedelta(minutes=30),
+                    callback=AsyncCallback(empty_callback_for_deadline),
+                ),
+            ],
+        )
+        data_interval = scheduler_dag.timetable.infer_manual_data_interval(run_after=DEFAULT_DATE)
+
+        with mock.patch.object(
+            SerializedReferenceModels.DagRunLogicalDateDeadline,
+            "evaluate_with",
+            side_effect=_evaluate_and_mutate,
+            autospec=True,
+        ):
+            orm_dagrun = scheduler_dag.create_dagrun(
+                run_id=scheduler_dag.timetable.generate_run_id(
+                    run_type=DagRunType.MANUAL,
+                    run_after=DEFAULT_DATE,
+                    data_interval=data_interval,
+                ),
+                run_type=DagRunType.MANUAL,
+                logical_date=DEFAULT_DATE,
+                data_interval=data_interval,
+                run_after=data_interval.end,
+                start_date=DEFAULT_DATE,
+                conf={"nested": {"k": "v"}},
+                state=DagRunState.RUNNING,
+                triggered_by=DagRunTriggeredByType.TEST,
+                session=session,
+            )
+
+        assert observed_confs == [
+            {"nested": {"k": "v"}},
+            {"nested": {"k": "v"}},
+        ]
+        assert orm_dagrun.conf == {"nested": {"k": "v"}}
 
     def test_dagrun_deadline_average_runtime_fetches_durations_and_computes_deadline(
         self, session, deadline_test_dag
@@ -2240,10 +2332,11 @@ class TestDagRun:
         session.flush()
 
         with (
-            mock.patch("airflow._shared.timezones.timezone.utcnow", return_value=DEFAULT_DATE),
+            mock.patch("airflow._shared.timezones.timezone.utcnow", return_value=DEFAULT_DATE, autospec=True),
             mock.patch(
                 "airflow.serialization.definitions.dag.get_recent_run_durations",
-                wraps=get_recent_run_durations,
+                autospec=True,
+                side_effect=get_recent_run_durations,
             ) as mock_get_durations,
         ):
             new_run = self.create_dag_run(

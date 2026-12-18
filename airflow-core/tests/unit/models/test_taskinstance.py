@@ -6214,14 +6214,25 @@ def test_clear_task_instances_recalculates_custom_queued_deadlines(
     dag_maker, session, monkeypatch, timing, should_recalculate
 ):
     """Test that clearing tasks recalculates custom deadlines registered as queued-anchored."""
+    from copy import deepcopy
+
+    from airflow.models.deadline import DeadlineDagRunSnapshot
+
     # An offset of its own, so the new deadline can only come from the reference's own evaluation
     # and not from the queued_at the built-in reference would return.
     offset = datetime.timedelta(minutes=30)
+    captured_dagruns: list[object] = []
+    captured_confs: list[dict[str, object] | None] = []
 
     class CustomReference(BaseDeadlineReference):
         evaluation_timing = timing
 
         def _evaluate_with(self, *, dagrun):
+            captured_dagruns.append(dagrun)
+            captured_confs.append(deepcopy(dagrun.conf))
+            if dagrun.conf is not None:
+                dagrun.conf["nested"]["k"] = "mutated"
+                dagrun.conf["extra"] = 1
             return dagrun.queued_at + offset
 
     reference = encode_deadline_reference(CustomReference())
@@ -6239,7 +6250,7 @@ def test_clear_task_instances_recalculates_custom_queued_deadlines(
     ) as dag:
         EmptyOperator(task_id="task_1")
 
-    dag_run = dag_maker.create_dagrun()
+    dag_run = dag_maker.create_dagrun(conf={"nested": {"k": "v"}})
     ti = dag_run.get_task_instance("task_1", session=session)
     ti.set_state(TaskInstanceState.SUCCESS, session=session)
 
@@ -6271,16 +6282,64 @@ def test_clear_task_instances_recalculates_custom_queued_deadlines(
     )
     session.flush()
 
+    if should_recalculate:
+        second_interval = datetime.timedelta(hours=2)
+        second_alert = DeadlineAlertModel(
+            serialized_dag_id=deadline_alert.serialized_dag_id,
+            reference=reference,
+            interval=serialize(second_interval),
+            callback_def=serialize(AsyncCallback(empty_callback_for_deadline)),
+        )
+        session.add(second_alert)
+        session.flush()
+        session.add(
+            Deadline(
+                dagrun_id=dag_run.id,
+                deadline_alert_id=second_alert.id,
+                deadline_time=original_queued_at + offset + second_interval,
+                callback=AsyncCallback(empty_callback_for_deadline),
+                dag_id=dag_run.dag_id,
+            )
+        )
+        session.flush()
+
     tis = session.scalars(select(TI).where(TI.dag_id == dag.dag_id, TI.run_id == dag_run.run_id)).all()
     clear_task_instances(tis, session)
 
     dag_run = session.scalar(select(DagRun).where(DagRun.id == dag_run.id))
-    deadline = session.scalar(select(Deadline).where(Deadline.dagrun_id == dag_run.id))
+    deadlines = session.scalars(
+        select(Deadline).where(Deadline.dagrun_id == dag_run.id).order_by(Deadline.deadline_time)
+    ).all()
 
     if should_recalculate:
-        assert deadline.deadline_time == dag_run.queued_at + offset + interval
+        assert [d.deadline_time for d in deadlines] == [
+            dag_run.queued_at + offset + interval,
+            dag_run.queued_at + offset + datetime.timedelta(hours=2),
+        ]
+        assert len(captured_dagruns) == 2
+        assert captured_confs == [
+            {"nested": {"k": "v"}},
+            {"nested": {"k": "v"}},
+        ]
+        snapshot = captured_dagruns[0]
+        assert isinstance(snapshot, DeadlineDagRunSnapshot)
+        assert not isinstance(snapshot, DagRun)
+        for field in (
+            "dag_id",
+            "run_id",
+            "run_type",
+            "logical_date",
+            "queued_at",
+            "start_date",
+            "data_interval_start",
+            "data_interval_end",
+            "run_after",
+        ):
+            assert getattr(snapshot, field) == getattr(dag_run, field)
+        assert dag_run.conf == {"nested": {"k": "v"}}
     else:
-        assert deadline.deadline_time == original_deadline_time
+        assert len(deadlines) == 1
+        assert deadlines[0].deadline_time == original_deadline_time
 
 
 def test_clear_task_instances_skips_deadline_whose_reference_raises(dag_maker, session, monkeypatch):

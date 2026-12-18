@@ -20,6 +20,7 @@ import logging
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from inspect import signature
@@ -70,9 +71,15 @@ class DeadlineDagRunProtocol(Protocol):
     """The Dag run interface deadline references are evaluated against."""
 
     dag_id: str
+    run_id: str
+    run_type: str
+    conf: dict[str, Any] | None
     logical_date: datetime | None
     queued_at: datetime | None
     start_date: datetime | None
+    data_interval_start: datetime | None
+    data_interval_end: datetime | None
+    run_after: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,17 +87,29 @@ class DeadlineDagRunSnapshot:
     """Detached DagRun snapshot passed to deadline references."""
 
     dag_id: str
+    run_id: str
+    run_type: str
+    conf: dict[str, Any] | None
     logical_date: datetime | None
     queued_at: datetime | None
     start_date: datetime | None
+    data_interval_start: datetime | None
+    data_interval_end: datetime | None
+    run_after: datetime
 
     @classmethod
     def from_dagrun(cls, dagrun: DeadlineDagRunProtocol) -> DeadlineDagRunSnapshot:
         return cls(
             dag_id=dagrun.dag_id,
+            run_id=dagrun.run_id,
+            run_type=getattr(dagrun.run_type, "value", dagrun.run_type),
+            conf=deepcopy(dagrun.conf) if dagrun.conf is not None else None,
             logical_date=dagrun.logical_date,
             queued_at=dagrun.queued_at,
             start_date=dagrun.start_date,
+            data_interval_start=dagrun.data_interval_start,
+            data_interval_end=dagrun.data_interval_end,
+            run_after=dagrun.run_after,
         )
 
 
