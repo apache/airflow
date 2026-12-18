@@ -57,8 +57,10 @@ def serve_logs(port=None):
     # letting uvicorn reset it with its own default formatter.
     # access_log=False: the log server serves internal file content; HTTP access logs
     # are not needed and would be non-JSON noise when json_logs=True.
+    # factory=True: get_app is a factory; without it uvicorn warns on every start.
     uvicorn.run(
         "airflow.utils.serve_logs.log_server:get_app",
+        factory=True,
         host="",
         port=port,
         log_level=uvicorn_log_level,
