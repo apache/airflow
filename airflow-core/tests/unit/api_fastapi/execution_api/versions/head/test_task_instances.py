@@ -38,7 +38,8 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import ValidationError
-from sqlalchemy import Column, PrimaryKeyConstraint, UniqueConstraint, delete, select, update
+from sqlalchemy import Column, PrimaryKeyConstraint, UniqueConstraint, delete, event, select, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -70,6 +71,7 @@ from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dynamic_region import LOOP_DECISION_REASON_KEY, DynamicRegion
 from airflow.models.log import Log
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_coordinates import LOOP_GATE_OPERATOR, TaskCoordinateResolver
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.taskinstance import TaskInstance, clear_loop_task_instances, clear_task_instances
@@ -904,8 +906,15 @@ class TestTIRunState:
 
         # Patch only around the request so fixture setup above is untouched; force the DagRun
         # lookup (the only scalars() call before the guard) to return None.
-        with mock.patch("sqlalchemy.orm.Session.scalars", autospec=True) as mock_scalars:
-            mock_scalars.return_value.unique.return_value.one_or_none.return_value = None
+        from sqlalchemy import ScalarResult
+
+        with mock.patch(
+            "sqlalchemy.ext.asyncio.AsyncSession.scalars",
+            autospec=True,
+        ) as mock_scalars:
+            result_mock = mock.MagicMock(spec=ScalarResult)
+            result_mock.unique.return_value.one_or_none.return_value = None
+            mock_scalars.return_value = result_mock
             response = client.patch(
                 f"/execution/task-instances/{ti.id}/run",
                 json=self.RUN_PAYLOAD,
@@ -916,6 +925,112 @@ class TestTIRunState:
             "reason": "not_found",
             "message": f"DagRun with dag_id={ti.dag_id} and run_id={ti.run_id} not found",
         }
+
+    def test_ti_run_runs_no_sync_sql_on_event_loop(
+        self, client, session, create_task_instance, event_loop_queries
+    ):
+        """ti_run must use async DB I/O and execute zero sync SQL on the event loop."""
+        ti = create_task_instance(
+            task_id="test_ti_run_no_sync_sql_on_event_loop",
+            state=State.QUEUED,
+            session=session,
+        )
+        session.commit()
+
+        lock_query_used_async: list[bool] = []
+
+        def record_lock_query(connection, cursor, statement, parameters, context, executemany):
+            compiled = context.compiled
+            if compiled is None or not isinstance(compiled.statement, Select):
+                return
+            query = compiled.statement
+            selected = query.selected_columns
+            if (
+                selected
+                and selected[0].shares_lineage(TaskInstance.__table__.c.state)
+                and "FOR UPDATE" in str(query)
+            ):
+                lock_query_used_async.append(connection.dialect.is_async)
+
+        event.listen(Engine, "before_cursor_execute", record_lock_query)
+        try:
+            response = client.patch(
+                f"/execution/task-instances/{ti.id}/run",
+                json=self.RUN_PAYLOAD,
+            )
+        finally:
+            event.remove(Engine, "before_cursor_execute", record_lock_query)
+
+        assert response.status_code == 200
+        assert [query.site for query in event_loop_queries] == []
+        assert lock_query_used_async == [True]
+
+    @pytest.mark.backend("mysql", "postgres")
+    def test_ti_run_shares_in_flight_cold_dag_deserialization(self, client, dag_maker, mocker):
+        """Concurrent cold-cache starts for the same Dag version must deserialize it only once."""
+        with dag_maker("test_shared_cold_dag_deserialization", serialized=True):
+
+            @task.stub
+            def first_stub(): ...
+
+            @task.stub
+            def second_stub(): ...
+
+            first_stub()
+            second_stub()
+
+        dr = dag_maker.create_dagrun()
+        tis = {ti.task_id: ti for ti in dr.get_task_instances()}
+        for ti in tis.values():
+            ti.set_state(State.QUEUED)
+        dag_maker.session.commit()
+
+        orig_deserialize = SerializedDagModel._deserialize_dag
+        deserialize_calls = 0
+        first_started = Event()
+        release_first = Event()
+        second_miss = Event()
+        orig_read_dag = DBDagBag._read_dag
+
+        def slow_deserialize(data, dag_version_id, load_op_links):
+            nonlocal deserialize_calls
+            deserialize_calls += 1
+            if deserialize_calls == 1:
+                first_started.set()
+                assert release_first.wait(timeout=10)
+            return orig_deserialize(data, dag_version_id, load_op_links)
+
+        mocker.patch.object(
+            SerializedDagModel, "_deserialize_dag", side_effect=slow_deserialize, autospec=True
+        )
+
+        def observe_miss(dag_bag, serdag, **kwargs):
+            if first_started.is_set():
+                second_miss.set()
+            return orig_read_dag(dag_bag, serdag, **kwargs)
+
+        mocker.patch.object(DBDagBag, "_read_dag", side_effect=observe_miss, autospec=True)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut1 = pool.submit(
+                client.patch, f"/execution/task-instances/{tis['first_stub'].id}/run", json=self.RUN_PAYLOAD
+            )
+            try:
+                assert first_started.wait(timeout=10)
+                fut2 = pool.submit(
+                    client.patch,
+                    f"/execution/task-instances/{tis['second_stub'].id}/run",
+                    json=self.RUN_PAYLOAD,
+                )
+                assert second_miss.wait(timeout=10), "Second start did not reach the cold cache miss"
+            finally:
+                release_first.set()
+            resp1 = fut1.result(timeout=15)
+            resp2 = fut2.result(timeout=15)
+
+        assert resp1.status_code == 200
+        assert resp2.status_code == 200
+        assert deserialize_calls == 1
 
     @pytest.mark.parametrize(
         ("max_tries", "should_retry"),
