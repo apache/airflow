@@ -75,7 +75,7 @@ export function toPlainJson(
 export function describeType(value: unknown): string {
   if (value === null) return "null";
   if (Array.isArray(value)) return "an array";
-  if (typeof value === "number" && !Number.isInteger(value)) return String(value);
+  if (typeof value === "number" && !Number.isFinite(value)) return String(value);
   const noun =
     typeof value === "object" && !isPlainRecord(value) ? getClassName(value) : typeof value;
   return `${/^[aeiou]/i.test(noun) ? "an" : "a"} ${noun}`;
