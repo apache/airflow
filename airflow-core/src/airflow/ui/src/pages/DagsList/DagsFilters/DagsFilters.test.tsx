@@ -123,7 +123,7 @@ describe("Paused state pill", () => {
     renderFilters(`/dags${search}`);
 
     expect(await screen.findByTestId("paused-pill")).toHaveTextContent(expected);
-    expect(screen.getByTestId("location-search")).toHaveTextContent(search);
+    expect(getSearchParams().toString()).toBe(search.slice(1));
   });
 
   it("offers one state pill rather than a separate scheduling state", async () => {
@@ -255,6 +255,19 @@ describe("Dags list filtered from the URL", () => {
 
     expect(await screen.findByText("draining_dag")).toBeInTheDocument();
     expect(screen.queryByText("paused_dag")).not.toBeInTheDocument();
+  });
+
+  it("shows paused and draining Dags again once the state pill is removed", async () => {
+    server.use(dagsListHandler([...defaultDags, drainingDag]));
+    renderAt("/dags?scheduling_state=active", <DagsList />);
+
+    await screen.findByText("tutorial_taskflow_api_success");
+    expect(screen.queryByText("draining_dag")).not.toBeInTheDocument();
+
+    fireEvent.click(await screen.findByTestId("paused-pill-remove"));
+
+    expect(await screen.findByText("paused_dag")).toBeInTheDocument();
+    expect(await screen.findByText("draining_dag")).toBeInTheDocument();
   });
 
   it.each([

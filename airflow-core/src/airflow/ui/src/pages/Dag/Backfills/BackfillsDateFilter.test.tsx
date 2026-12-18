@@ -44,10 +44,21 @@ const renderBackfills = (search = "") =>
     </BaseWrapper>,
   );
 
-const getFromDateCells = () =>
-  within(screen.getByRole("table"))
-    .getAllByTestId("time-display")
-    .map((element) => element.getAttribute("datetime"));
+const getFromDateCells = () => {
+  const table = within(screen.getByRole("table"));
+  const fromColumn = table
+    .getAllByRole("columnheader")
+    .findIndex((header) => header.textContent.includes("table.from"));
+
+  return table
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) =>
+      within(within(row).getAllByRole("cell")[fromColumn] as HTMLElement)
+        .getByTestId("time-display")
+        .getAttribute("datetime"),
+    );
+};
 
 describe("Backfills start/end date filter", () => {
   it("shows all backfills when no date filter is applied", async () => {
