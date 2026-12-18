@@ -20,10 +20,10 @@ import logging
 import os
 import sys
 import threading
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import datetime
 from functools import cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import psutil
 from openlineage.client.serde import Serde
@@ -186,7 +186,9 @@ class OpenLineageListener:
     """OpenLineage listener sends events on task instance and dag run starts, completes and failures."""
 
     def __init__(self):
-        self._executor = None
+        self._executor: Executor | None = None
+        self._executor_lock = threading.Lock()
+        self._component: Any = None
         self.log = logging.getLogger(__name__)
         self.extractor_manager = ExtractorManager()
         self.adapter = OpenLineageAdapter()
@@ -862,15 +864,14 @@ class OpenLineageListener:
         error: None | str | BaseException = None,
     ) -> None:
         """
-        Emit an OL event from the scheduler when a TI transitions externally.
+        Emit an OL event when a TI transitions externally or via manual UI/API state change.
 
-        This path is only reached on the scheduler (``process_executor_events ->
-        handle_failure``, or manual UI/API state changes). Emission is routed through
-        the same ``ProcessPoolExecutor`` the DAG-run listeners use rather than through
-        ``_fork_execute``: the pool's ``_executor_initializer`` rebuilds the ORM once
-        per worker, so the child never shares a pooled Postgres SSL connection with
-        the scheduler, and bursts of external-state-change events no longer produce a
-        fork-per-event.
+        Reached on the scheduler (``process_executor_events -> handle_failure``) and on the API
+        server (manual UI/API state changes). Emission is routed through ``self.executor`` rather
+        than ``_fork_execute``: on the scheduler this uses ``ProcessPoolExecutor`` whose
+        ``_executor_initializer`` rebuilds the ORM once per worker so children never share a
+        pooled DB connection, and outside the scheduler it uses a single-worker
+        ``ThreadPoolExecutor`` to avoid forking multithreaded web server processes.
         """
         self.log.debug("`_on_task_instance_manual_state_change` was called with state: `%s`.", ti_state)
         end_date = timezone.utcnow()
@@ -1108,30 +1109,51 @@ class OpenLineageListener:
                     os._exit(0)
 
     @property
-    def executor(self) -> ProcessPoolExecutor:
-        if not self._executor:
-            self._executor = ProcessPoolExecutor(
-                max_workers=conf.dag_state_change_process_pool_size(),
-                initializer=_executor_initializer,
-            )
+    def _is_scheduler(self) -> bool:
+        # `Job.__init__` invokes `on_starting(component=self)` before `BaseJobRunner.__init__`
+        # assigns `job.job_type = "SchedulerJob"`, so evaluate `job_type` lazily here rather than
+        # inside `on_starting`.
+        return getattr(self._component, "job_type", None) == "SchedulerJob"
+
+    @property
+    def executor(self) -> Executor:
+        if self._executor is None:
+            with self._executor_lock:
+                if self._executor is None:
+                    if self._is_scheduler:
+                        self._executor = ProcessPoolExecutor(
+                            max_workers=conf.dag_state_change_process_pool_size(),
+                            initializer=_executor_initializer,
+                        )
+                    else:
+                        # Fail closed to a single-worker thread pool outside the scheduler (e.g.
+                        # the multithreaded FastAPI API server, where forking risks deadlocks,
+                        # leaked orphan workers, and inherited DB sockets). `max_workers=1`
+                        # serializes access to the process-wide `_get_process_adapter()` client.
+                        self._executor = ThreadPoolExecutor(
+                            max_workers=1,
+                            thread_name_prefix="openlineage-executor",
+                        )
         return self._executor
 
-    @hookimpl
+    @hookimpl(tryfirst=True)
     def on_starting(self, component) -> None:
         self.log.debug("on_starting: %s", component.__class__.__name__)
+        self._component = component
 
     @hookimpl
     def before_stopping(self, component) -> None:
         self.log.debug("before_stopping: %s", component.__class__.__name__)
-        if self._executor is None:
+        # Detach before shutting down so a later event rebuilds a fresh pool. Left attached, every
+        # subsequent submission would raise "cannot schedule new futures after shutdown" and drop
+        # its event for the remaining lifetime of the process.
+        with self._executor_lock:
+            executor, self._executor = self._executor, None
+        if executor is None:
             # Do not build a pool just to tear it down -- on the task runner this hook fires at the
             # end of every task, where no pool was ever needed.
             return
 
-        # Detach before shutting down so a later event rebuilds a fresh pool. Left attached, every
-        # subsequent submission would raise "cannot schedule new futures after shutdown" and drop
-        # its event for the remaining lifetime of the process.
-        executor, self._executor = self._executor, None
         try:
             with timeout(30):
                 executor.shutdown(wait=True)
@@ -1302,17 +1324,25 @@ class OpenLineageListener:
             self.log.warning("OpenLineage received exception in method on_dag_run_failed", exc_info=e)
 
     def submit_callable(self, callable, *args, **kwargs):
+        executor = self.executor
         try:
-            fut = self.executor.submit(callable, *args, **kwargs)
+            fut = executor.submit(callable, *args, **kwargs)
         except RuntimeError:
             # BrokenProcessPool subclasses RuntimeError, so this also covers a pool that was already
             # shut down ("cannot schedule new futures after shutdown"). The retry is deliberately
             # unguarded: every caller wraps this in `except BaseException`, and a second consecutive
             # failure deserves to surface in their warning rather than be swallowed here.
-            self.log.warning("ProcessPoolExecutor is unusable; recreating and retrying submission.")
-            if self._executor is not None:
-                self._executor.shutdown(wait=False)
-            self._executor = None
+            self.log.warning(
+                "%s is unusable; recreating and retrying submission.",
+                type(executor).__name__,
+            )
+            should_shutdown = False
+            with self._executor_lock:
+                if self._executor is executor:
+                    self._executor = None
+                    should_shutdown = True
+            if should_shutdown:
+                executor.shutdown(wait=False)
             fut = self.executor.submit(callable, *args, **kwargs)
         fut.add_done_callback(self.log_submit_error)
         return fut
