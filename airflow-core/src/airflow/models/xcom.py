@@ -185,6 +185,7 @@ class _XComOperations:
                 ["task_instance_id", "key"],
                 {"id": uuid6.uuid7(), "task_instance_id": task_instance_id, "key": key, **updated},
                 updated,
+                reuse_insert_columns=("value",),
             )
         )
         for existing in session.identity_map.values():

@@ -186,6 +186,7 @@ class RenderedTaskInstanceFields(Base):
                 ["task_instance_id"],
                 {"id": uuid6.uuid7(), "task_instance_id": task_instance_id, **updated},
                 updated,
+                reuse_insert_columns=("rendered_fields",),
             )
         )
         for existing in session.identity_map.values():
