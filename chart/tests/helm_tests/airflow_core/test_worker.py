@@ -336,6 +336,50 @@ class TestWorker:
             "valueFrom": {"configMapKeyRef": {"name": "my-config-map", "key": "my-key"}},
         } in jmespath.search("spec.template.spec.containers[0].env", docs[0])
 
+    def test_should_add_worker_pod_field_refs(self):
+        env = [
+            {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
+            {"name": "POD_NAMESPACE", "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
+        ]
+
+        docs = render_chart(
+            values={"executor": "CeleryExecutor", "workers": {"celery": {"env": env}}},
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search(
+                "spec.template.spec.containers[0].env[?name == 'POD_NAME' || name == 'POD_NAMESPACE']",
+                docs[0],
+            )
+            == env
+        )
+
+    def test_should_add_worker_pod_field_refs_with_api_version(self):
+        env = [
+            {
+                "name": "POD_NAME",
+                "valueFrom": {"fieldRef": {"fieldPath": "metadata.name", "apiVersion": "v1"}},
+            },
+            {
+                "name": "POD_NAMESPACE",
+                "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace", "apiVersion": "v1"}},
+            },
+        ]
+
+        docs = render_chart(
+            values={"executor": "CeleryExecutor", "workers": {"celery": {"env": env}}},
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search(
+                "spec.template.spec.containers[0].env[?name == 'POD_NAME' || name == 'POD_NAMESPACE']",
+                docs[0],
+            )
+            == env
+        )
+
     def test_should_add_extraEnvs_to_wait_for_migration_container(self):
         docs = render_chart(
             values={
