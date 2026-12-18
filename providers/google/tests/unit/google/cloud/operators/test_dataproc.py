@@ -4969,6 +4969,20 @@ class TestDataprocCreateBatchOperatorDurable:
             name=operation_name
         )
 
+    def test_attaching_to_existing_batch_waits_without_reading_it_first(self, mock_hook):
+        mock_hook.return_value.create_batch.side_effect = AlreadyExists("exists")
+        get_batch_calls_at_wait = []
+
+        def wait_for_batch(**kwargs):
+            get_batch_calls_at_wait.append(mock_hook.return_value.get_batch.call_count)
+            return Batch(state=Batch.State.SUCCEEDED)
+
+        mock_hook.return_value.wait_for_batch.side_effect = wait_for_batch
+
+        self._make_operator(batch_id=BATCH_ID).execute(self._context(None))
+
+        assert get_batch_calls_at_wait == [0]
+
     def test_on_kill_after_attaching_to_existing_batch_cancels_its_operation(self, mock_hook):
         operation_name = f"projects/{GCP_PROJECT}/regions/{GCP_REGION}/operations/op-1"
         mock_hook.return_value.create_batch.side_effect = AlreadyExists("exists")

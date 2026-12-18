@@ -2539,6 +2539,7 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
         self.operation: operation.Operation | None = None
         self._requested_batch_id: str | None = None
         self._batch: Batch | None = None
+        self._attached_batch_id: str | None = None
         self.asynchronous = asynchronous
         self.deferrable = deferrable
         self.polling_interval_seconds = polling_interval_seconds
@@ -2629,15 +2630,7 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
                 created = False
                 self.log.info("Batch with given id already exists.")
                 self.log.info("Attaching to the job %s if it is still running.", batch_id)
-                # Loaded so on_kill can cancel it: this attempt has no operation of its own.
-                self._batch = self.hook.get_batch(
-                    batch_id=batch_id,
-                    region=self.region,
-                    project_id=self.project_id,
-                    retry=self.retry,
-                    timeout=self.timeout,
-                    metadata=self.metadata,
-                )
+                self._attached_batch_id = batch_id
         if created:
             if self.operation and self.operation.metadata:
                 batch_id = self.operation.metadata.batch.split("/")[-1]
@@ -2764,9 +2757,16 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
     def on_kill(self):
         if self.operation:
             self.operation.cancel()
-        elif self._batch is not None and self._batch.operation:
-            # A reconnected attempt never created an operation; cancel the stored batch's own one.
-            self.hook.get_operations_client(self.region).cancel_operation(name=self._batch.operation)
+            return
+        batch = self._batch
+        if batch is None and self._attached_batch_id:
+            # Read here, not when attaching, so a transient error can't fail the try.
+            batch = self.hook.get_batch(
+                batch_id=self._attached_batch_id, region=self.region, project_id=self.project_id
+            )
+        if batch is not None and batch.operation:
+            # A reconnected or attached attempt has no operation of its own, so cancel the batch's.
+            self.hook.get_operations_client(self.region).cancel_operation(name=batch.operation)
 
     def handle_batch_status(
         self, context: Context, state: str, batch_id: str, state_message: str | None = None
@@ -2805,17 +2805,8 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
         self.log.info("Starting a new creation for batch_id %s", requested_batch_id)
         batch_id = requested_batch_id or previous_batch_id
         try:
-            self.operation = self.hook.create_batch(
-                region=self.region,
-                project_id=self.project_id,
-                batch=self.batch,
-                batch_id=requested_batch_id,
-                # A repeated request_id returns the deleted batch's operation.
-                request_id=None,
-                retry=self.retry,
-                timeout=self.timeout,
-                metadata=self.metadata,
-            )
+            # A repeated request_id returns the deleted batch's operation.
+            self.operation = self._create_batch(requested_batch_id, request_id=None)
         except AlreadyExists:
             self.log.info("Batch with given id already exists.")
             self.log.info("Attaching to the job %s if it is still running.", requested_batch_id)
