@@ -207,7 +207,10 @@ class TestNextKwargsBackwardCompat:
         from airflow.sdk.serde import serialize as serde_serialize
 
         original = {
-            "assets": [Asset("resume-data", uri="s3://bucket/key", group="g", extra={"k": 1})],
+            "assets": [
+                Asset("resume-data", uri="s3://bucket/key", group="g", extra={"k": 1}),
+                Asset("described", description="One row per order"),
+            ],
             "alias": AssetAlias("resume-alias"),
             "event": TIMESTAMP,
         }
@@ -241,8 +244,9 @@ class TestNextKwargsBackwardCompat:
         next_kwargs = response.json()["next_kwargs"]
         assert next_kwargs == expected
         result = BaseSerialization.deserialize(next_kwargs)
-        assert [(a.name, a.uri, a.group, a.extra) for a in result["assets"]] == [
-            ("resume-data", "s3://bucket/key", "g", {"k": 1})
+        assert [(a.name, a.uri, a.group, a.extra, a.description) for a in result["assets"]] == [
+            ("resume-data", "s3://bucket/key", "g", {"k": 1}, None),
+            ("described", "described", "asset", {}, "One row per order"),
         ]
         assert (result["alias"].name, result["alias"].group) == ("resume-alias", "asset")
         assert result["event"] == TIMESTAMP

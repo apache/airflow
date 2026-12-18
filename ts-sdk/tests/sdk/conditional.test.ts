@@ -118,6 +118,23 @@ describe("dag.if", () => {
     expect(getDagTaskInputs(dag).get("hasRows")).toEqual({ rows: extracted });
   });
 
+  it("takes its id first, as dag.task does", () => {
+    const dag = new Dag("d");
+    const loaded = dag.task("load", async () => undefined);
+    const published = dag.task("publish", async () => undefined);
+    const extracted = dag.task("extract", async () => 3);
+    dag
+      .if("has_rows", async ({ rows }: { rows: number }) => rows > 0, { rows: extracted })
+      .then(loaded);
+    dag
+      .taskGroup("checks")
+      .if("is_ready", async () => true, undefined, { retries: 2 })
+      .then(published);
+
+    expect(getDagTaskInputs(dag).get("has_rows")).toEqual({ rows: extracted });
+    expect(getDagTaskRecords(dag).get("checks.is_ready")?.spec).toEqual({ retries: 2 });
+  });
+
   it("requires the handler's inputs at compile time", () => {
     const dag = new Dag("d");
     async function hasRows({ rows }: { rows: number }): Promise<boolean> {
