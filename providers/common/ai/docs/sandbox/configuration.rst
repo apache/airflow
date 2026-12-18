@@ -351,6 +351,10 @@ be attached to:
     :start-after: [START howto_sandbox_spec_callable]
     :end-before: [END howto_sandbox_spec_callable]
 
+A param can be overridden when the Dag is triggered (unless ``core.dag_run_conf_overrides_params`` is
+``False``), so whoever triggers the Dag chooses the sandbox's allowlist. Restrict a param that decides
+the network policy, as the example does with ``enum``.
+
 On ``sbx`` the allowlist narrows a host policy that is already ``deny-all``, so declare
 ``host_network_policy="deny-all"``, the same as for a ``SandboxSpec`` given directly.
 Without it, a function returning a spec with ``allow_egress_to`` or
@@ -379,10 +383,9 @@ yourself inside the factory.
 
 How it behaves:
 
-- The function is called when the task is first rendered on the worker, never when the
-  Dag file is parsed. Rendering the same operator object again keeps the first result and
-  does not call the function again. Mapped task instances each call it with their own
-  context.
+- The function is called once per task attempt, when the task is rendered on the worker,
+  never when the Dag file is parsed. A retry calls it again. Mapped task instances each
+  call it with their own context.
 - The ``env`` it returns is used as is. It is not rendered as a Jinja template, so a
   value that contains ``{{`` reaches the sandbox unchanged.
 - The ``env`` keys and values must be strings, as for a ``SandboxSpec`` given directly

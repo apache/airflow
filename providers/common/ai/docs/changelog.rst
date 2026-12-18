@@ -75,6 +75,9 @@ Changelog
     capability, such as inside a wrapper capability: it is not rendered there. A literal
     ``{{``, ``{%`` or ``{#`` in such an ``env`` loaded in 1.3.0 and now has to move to
     ``toolsets``.
+  * An ``env`` value that is not a string, such as a number or the ``None`` a function
+    returns for a connection without a password, is now refused on every backend before the
+    sandbox is created. Before, only some backends refused it. Convert it with ``str()``.
 
 1.3.0
 .....

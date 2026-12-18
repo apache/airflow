@@ -711,6 +711,18 @@ class TestAgentOperatorToolsetTemplating:
         with pytest.raises(ValueError, match="contributed by a PrefixTools capability is not rendered"):
             AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[wrapped])
 
+    def test_templated_sandbox_inside_a_combined_capability_is_refused_when_the_dag_loads(self):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"API_TOKEN": "{{ conn.my_api.password }}"}, block_network=False),
+        )
+        combined = CombinedCapability([Thinking(), Toolset(toolset)])
+
+        with pytest.raises(
+            ValueError, match="contributed by a CombinedCapability capability is not rendered"
+        ):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[combined])
+
     def test_the_load_error_names_the_env_keys_and_never_a_value(self):
         toolset = SandboxToolset(
             _NoopBackend(),
@@ -2268,6 +2280,28 @@ class TestAgentOperatorCapabilities:
             assert "build_secret_named_spec" not in shown
             assert "sekrit-value" not in shown
             assert "203.0.113.7" not in shown
+
+    def test_sandbox_spec_env_rendered_value_does_not_reach_the_rendered_fields(self):
+        """The same view as the callable-spec test, for an ``env`` template on a spec given directly."""
+        task_runner = pytest.importorskip("airflow.sdk.execution_time.task_runner")
+        _serialize_template_field = getattr(task_runner, "_serialize_template_field", None)
+        if _serialize_template_field is None:
+            pytest.skip("task_runner._serialize_template_field is missing from this Airflow version")
+
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"TOKEN": "{{ params.token }}"}, block_network=False)
+        )
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", agent_params={"toolsets": [toolset]})
+
+        before = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
+        op.render_template_fields({"params": {"token": "sekrit-value"}})
+        (rendered,) = op.agent_params["toolsets"]
+        after = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
+
+        # The value now sits on the rendered copy; the serialized view must still not show it.
+        assert rendered._effective_spec.env == {"TOKEN": "sekrit-value"}
+        for serialized in (before, after):
+            assert "sekrit-value" not in serialized
 
     def test_durable_accepts_a_code_mode_capability(self, fake_harness):
         code_mode = _FakeCodeMode()
