@@ -180,6 +180,10 @@ time. For example, a Dag with a start date in the ``US/Eastern`` time zone
 with a schedule of ``0 0 * * *`` will run daily at 04:00 UTC during
 daylight savings time and at 05:00 otherwise.
 
+The ``timezone`` argument of the cron timetables and the temporal partition mappers also accepts a
+standard library ``zoneinfo.ZoneInfo`` with a key, such as ``ZoneInfo("Europe/Amsterdam")``. Airflow
+turns it into the ``pendulum`` time zone with the same key.
+
 Time deltas
 '''''''''''
 
