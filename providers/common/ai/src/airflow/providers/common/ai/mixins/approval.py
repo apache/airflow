@@ -36,6 +36,8 @@ if AIRFLOW_V_3_3_PLUS:
 
 log = logging.getLogger(__name__)
 
+TOOL_APPROVAL_TIMEOUT_DENIAL = "No reviewer answered within the approval timeout, so this call was not run."
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -109,6 +111,16 @@ def normalize_assigned_users(value: Any, *, param: str) -> list[HITLUser]:
         ):
             raise TypeError(f"{param} entries must be {{'id': str, 'name': str}} dicts, got {user!r}")
     return users
+
+
+def validate_tool_approval_timeout(timeout: timedelta | None, on_timeout: str) -> None:
+    """Raise ``ValueError`` when ``tool_approval_timeout`` and ``on_tool_approval_timeout`` cannot work together."""
+    if on_timeout not in ("fail", "deny"):
+        raise ValueError(f"on_tool_approval_timeout must be 'fail' or 'deny', got {on_timeout!r}.")
+    if timeout is not None and timeout <= timedelta(0):
+        raise ValueError(f"tool_approval_timeout must be positive, got {timeout!r}.")
+    if on_timeout == "deny" and timeout is None:
+        raise ValueError("on_tool_approval_timeout='deny' needs a tool_approval_timeout to fire.")
 
 
 def skip_downstream_on_reject(

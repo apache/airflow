@@ -78,14 +78,18 @@ DEFAULT_SENSITIVE_FIELDS = frozenset(
 
 DEFAULT_SENSITIVE_FIELD_NAMES = frozenset(
     {
+        "account_key",
         "app_key",
         "certificate",
+        "certificate_data",
         "credential",
         "keytab",
         "kube_config",
         "oauth",
         "routing_key",
+        "session_key",
         "thumbprint",
+        "webhook_endpoint",
         "write_key",
     }
 )

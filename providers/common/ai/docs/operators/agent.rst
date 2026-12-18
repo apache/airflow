@@ -418,6 +418,10 @@ Parameters
   its own, scale each limit by ``retries + 1``, or use ``usage_limits=None``
   to opt back out.
 
+  A retry after a request, token or cost limit trips fails before its first model
+  request, because the spent total carries over.
+  To fail the task without those retries, see :ref:`retry-policy-spent-usage-budget`.
+
   Clearing and rerunning a *finished* (failed or succeeded) task instance
   gets a fresh budget automatically; clearing a *running* task instance does
   not bump ``max_tries``, so the restarted attempt still sees the prior

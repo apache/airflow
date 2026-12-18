@@ -753,7 +753,7 @@ providers/fab/tests/unit/fab/db_manager/test_fab_db_manager.py::4
 providers/fab/tests/unit/fab/utils.py::1
 providers/fab/tests/unit/fab/www/test_auth.py::32
 providers/fab/tests/unit/fab/www/test_views.py::4
-providers/fab/tests/unit/fab/www/views/test_views_custom_user_views.py::3
+providers/fab/tests/unit/fab/www/views/test_views_custom_user_views.py::1
 providers/facebook/tests/unit/facebook/ads/hooks/test_ads.py::7
 providers/ftp/tests/unit/ftp/hooks/test_ftp.py::18
 providers/ftp/tests/unit/ftp/operators/test_ftp.py::17
@@ -1154,7 +1154,6 @@ providers/oracle/tests/unit/oracle/transfers/test_oracle_to_oracle.py::2
 providers/pagerduty/tests/unit/pagerduty/hooks/test_pagerduty.py::1
 providers/pagerduty/tests/unit/pagerduty/hooks/test_pagerduty_events.py::4
 providers/pagerduty/tests/unit/pagerduty/notifications/test_pagerduty.py::4
-providers/papermill/tests/unit/papermill/hooks/test_kernel.py::1
 providers/papermill/tests/unit/papermill/operators/test_papermill.py::7
 providers/pgvector/tests/unit/pgvector/hooks/test_pgvector.py::14
 providers/pgvector/tests/unit/pgvector/operators/test_pgvector.py::10
