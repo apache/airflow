@@ -198,6 +198,14 @@ class HiveCliHook(BaseHook):
                         jdbc_url += ";"
                     ssl = conn.extra_dejson.get("ssl", True)
                     zoo_keeper_namespace = conn.extra_dejson.get("zoo_keeper_namespace", "hiveserver2")
+                    if str(ssl).lower() not in ("true", "false"):
+                        raise RuntimeError("The ssl value should be either 'true' or 'false'")
+                    if not isinstance(zoo_keeper_namespace, str) or any(
+                        char in zoo_keeper_namespace for char in ";=?#"
+                    ):
+                        raise RuntimeError(
+                            "The zoo_keeper_namespace should not contain the ';', '=', '?' or '#' characters"
+                        )
                     jdbc_url += (
                         f"serviceDiscoveryMode=zooKeeper;ssl={ssl};zooKeeperNamespace={zoo_keeper_namespace}"
                     )

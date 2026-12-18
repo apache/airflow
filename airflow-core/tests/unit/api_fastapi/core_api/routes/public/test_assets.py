@@ -434,6 +434,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/1",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -450,6 +451,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/2",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -543,6 +545,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://watched/bucket/key/1",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -565,6 +568,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://watched/bucket/key/2",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -614,6 +618,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/1",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -629,6 +634,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/2",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -644,6 +650,7 @@ class TestGetAssets(TestAssets):
                     "uri": "s3://bucket/key/3",
                     "group": "asset",
                     "extra": {"foo": "bar"},
+                    "description": None,
                     "created_at": tz_datetime_format,
                     "updated_at": tz_datetime_format,
                     "scheduled_dags": [],
@@ -2019,6 +2026,7 @@ class TestGetAssetEndpoint(TestAssets):
             "uri": "s3://bucket/key/1",
             "group": "asset",
             "extra": {"foo": "bar"},
+            "description": None,
             "created_at": tz_datetime_format,
             "updated_at": tz_datetime_format,
             "scheduled_dags": [],
@@ -2028,6 +2036,16 @@ class TestGetAssetEndpoint(TestAssets):
             "watchers": [],
             "last_asset_event": {"id": None, "timestamp": None},
         }
+
+    def test_should_return_description(self, test_client):
+        self.create_provided_asset(
+            AssetModel(id=1, name="orders", uri="s3://bucket/orders", description="One row per order")
+        )
+
+        response = test_client.get("/assets/1")
+
+        assert response.status_code == 200
+        assert response.json()["description"] == "One row per order"
 
     @mock.patch(
         "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_asset"
@@ -2090,6 +2108,7 @@ class TestGetAssetEndpoint(TestAssets):
             "uri": "s3://watched/bucket/key/1",
             "group": "asset",
             "extra": {"foo": "bar"},
+            "description": None,
             "created_at": tz_datetime_format,
             "updated_at": tz_datetime_format,
             "scheduled_dags": [],
@@ -2151,6 +2170,7 @@ class TestGetAssetEndpoint(TestAssets):
             "uri": "s3://bucket/key/1",
             "group": "asset",
             "extra": {"password": "***"},
+            "description": None,
             "created_at": tz_datetime_format,
             "updated_at": tz_datetime_format,
             "scheduled_dags": [],
@@ -3167,6 +3187,25 @@ class TestPostAssetMaterialize(TestAssets):
         with dag_maker(self.DAG_ASSET_NO, schedule=None, session=session):
             EmptyOperator(task_id="task")
         session.commit()
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_materialize_masks_password_param_in_conf(self, test_client, session, dag_maker):
+        from airflow.sdk.definitions.param import Param
+
+        asset = session.get(AssetModel, 1).to_serialized()
+        with dag_maker(
+            self.DAG_ASSET1_ID,
+            schedule=None,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            session=session,
+        ):
+            EmptyOperator(task_id="task", outlets=asset)
+
+        response = test_client.post(
+            "/assets/1/materialize", json={"conf": {"one_time_code": "super-secret-value"}}
+        )
+        assert response.status_code == 200
+        assert response.json()["conf"] == {"one_time_code": "***"}
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     @mock.patch(

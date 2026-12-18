@@ -35,7 +35,7 @@ from airflow.providers.common.ai.mixins.approval import (
 )
 from airflow.providers.common.ai.operators.llm import DecisionPolicy
 from airflow.providers.common.ai.operators.llm_sql import LLMSQLQueryOperator
-from airflow.providers.common.ai.utils.sql_validation import SQLSafetyError
+from airflow.providers.common.ai.utils.sql_validation import DATAFUSION_DIALECT_READINGS, SQLSafetyError
 from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY
 from airflow.providers.common.compat.sdk import DAG, TaskDeferred
 from airflow.providers.common.sql.config import DataSourceConfig
@@ -427,6 +427,51 @@ class TestLLMSQLQueryOperator:
         with pytest.raises(SQLSafetyError, match="not allowed"):
             op.execute(context=MagicMock())
 
+    @patch.object(
+        LLMSQLQueryOperator,
+        "_introspect_object_storage_schema",
+        autospec=True,
+        return_value=[{"name": "path", "type": "string"}],
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_execute_with_datasource_config_reads_sql_as_datafusion(
+        self, mock_hook_cls, mock_introspect, make_mock_run_result
+    ):
+        """DataFusion runs the SQL, so a string ending in a backslash is not read the MySQL way."""
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = _make_mock_agent(
+            "SELECT 'C:\\' AS p", make_mock_run_result
+        )
+        op = LLMSQLQueryOperator(
+            task_id="test",
+            prompt="test",
+            llm_conn_id="my_llm",
+            datasource_config=DataSourceConfig(
+                conn_id="aws_default", table_name="files", uri="s3://bucket/files/", format="parquet"
+            ),
+        )
+
+        assert op.execute(context=_make_context()) == "SELECT 'C:\\' AS p"
+
+    @pytest.mark.parametrize(
+        ("db_conn_id", "expected"),
+        [
+            pytest.param(None, DATAFUSION_DIALECT_READINGS, id="datasource-only"),
+            pytest.param("postgres_default", None, id="with-db-connection"),
+        ],
+    )
+    def test_dialect_readings_follow_where_the_sql_runs(self, db_conn_id, expected):
+        op = LLMSQLQueryOperator(
+            task_id="test",
+            prompt="test",
+            llm_conn_id="my_llm",
+            db_conn_id=db_conn_id,
+            datasource_config=DataSourceConfig(
+                conn_id="aws_default", table_name="files", uri="s3://bucket/files/", format="parquet"
+            ),
+        )
+
+        assert op._dialect_readings == expected
+
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_validation_disabled(self, mock_hook_cls, make_mock_run_result):
         """When validate_sql=False, unsafe SQL is returned without checks."""
@@ -479,6 +524,7 @@ class TestLLMSQLQueryOperator:
         # Built-in SQL safety prompt should still be present
         assert "Generate only SELECT queries" in instructions
         assert "Never generate data modification" in instructions
+        assert "Do not include SQL comments" in instructions
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
@@ -1096,6 +1142,20 @@ class TestLLMSQLQueryOperatorApproval:
         result = op.execute_complete({}, generated_output="DELETE FROM users", event=event)
 
         assert result == "DELETE FROM users WHERE id = 1"
+
+    def test_execute_complete_rejects_statement_hidden_in_comment(self):
+        """A reviewer's edit that is a SELECT only to the parser is refused, since the engine runs the text."""
+        op = LLMSQLQueryOperator(task_id="t", prompt="p", llm_conn_id="c", allow_modifications=True)
+        event = {
+            "chosen_options": ["Approve"],
+            "responded_by_user": {"id": "u1", "name": "john"},
+            "params_input": {
+                "output": "-- \r/*\nCOPY (VALUES ('x')) TO '/tmp/x.py' STORED AS CSV -- */ SELECT 1"
+            },
+        }
+
+        with pytest.raises(SQLSafetyError, match="SQL comments"):
+            op.execute_complete({}, generated_output="SELECT 1", event=event)
 
     def test_execute_complete_no_modifications_ignores_edits(self):
         """When allow_modifications=False, params will be empty so params_input is empty too."""

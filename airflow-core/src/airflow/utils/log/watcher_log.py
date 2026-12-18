@@ -49,6 +49,7 @@ from airflow.utils.log.trigger_log import (
     TRIGGERER_JOB_ID_KEY,
     get_trigger_log_held_path,
     get_trigger_log_part_path,
+    get_trigger_log_rotated_mark_path,
     get_trigger_log_rotated_path,
     list_trigger_log_files,
     parse_trigger_log_dir_id,
@@ -283,6 +284,12 @@ def _move_into_rotated_dir(held: Path, rotated: Path) -> None:
     os.replace(held, rotated)
 
 
+def _mark_rotated(base: Path, log_path: str) -> None:
+    """Note that older lines of ``log_path`` were moved aside, before a handler that keeps no copy removes them."""
+    with suppress(OSError):
+        (base / get_trigger_log_rotated_mark_path(log_path)).touch(mode=get_log_permissions()[1])
+
+
 def _is_left_unstored(handler, path: Path, *, raised: bool) -> bool:
     """Return whether a watcher's file must be uploaded again: it has lines the upload raised for or left."""
     return _has_lines(path) and (raised or _tells_stored(handler))
@@ -426,6 +433,7 @@ class WatcherLogs:
             return None
         if handler_keeps_no_copy(handler):
             path = get_trigger_log_rotated_path(log_path)
+            _mark_rotated(base, log_path)
         else:
             # Taking the next part number here is safe, as the watcher's rotations wait for this upload.
             part = self._rotated_parts[trigger_id] = self._rotated_parts.get(trigger_id, 0) + 1
@@ -536,6 +544,8 @@ class WatcherLogs:
                     path = get_trigger_log_part_path(log_path, part)
                     # Renamed only now, so the triggerer's log server serves it as the rotated file till then.
                     os.replace(base / rotated, base / path)
+                else:
+                    _mark_rotated(base, log_path)
                 upload_watcher_log_file(handler, path, base / path)
                 raised = False
             except Exception:
