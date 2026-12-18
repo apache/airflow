@@ -608,7 +608,7 @@ def test_submit_event_passes_watcher_info_to_asset_listener(session, listener_ma
 
 @conf_vars({("core", "multi_team"): "True"})
 def test_submit_event_multi_team_only_queues_source_team_dags(session):
-    """In multi-team mode, a team's watcher trigger only queues DAGs belonging to that team."""
+    """In multi-team mode, a team's watcher trigger only queues Dags belonging to that team."""
     from airflow.models.asset import AssetDagRunQueue, DagScheduleAssetReference
     from airflow.models.dag import DagModel
     from airflow.models.dagbundle import DagBundleModel

@@ -1564,6 +1564,53 @@ class TestAssetMetricsTeamName:
         else:
             mock_stats.incr.assert_any_call("asset.updates")
 
+    @pytest.mark.usefixtures("clear_teams")
+    @pytest.mark.parametrize(
+        ("multi_team", "expect_team_tag"),
+        [
+            pytest.param("true", True, id="with_team"),
+            pytest.param("false", False, id="without_team"),
+        ],
+    )
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend")
+    def test_asset_updates_watcher_respects_team_name(
+        self, mock_get_backend, multi_team, expect_team_tag, session
+    ):
+        mock_stats = mock.MagicMock(spec=StatsLogger)
+        mock_get_backend.return_value = mock_stats
+
+        suffix = "with_team" if expect_team_tag else "without_team"
+        team_name = f"team_watcher_upd_{suffix}"
+        team = Team(name=team_name)
+        session.add(team)
+        session.flush()
+
+        trigger = Trigger(
+            classpath="airflow.triggers.testing.SuccessTrigger",
+            kwargs={},
+            team_name=team_name,
+        )
+        session.add(trigger)
+        session.flush()
+
+        asset_name = f"watcher_metric_asset_{suffix}"
+        asm = AssetModel(uri=f"test://{asset_name}", name=asset_name, group="asset")
+        asm.add_trigger(trigger, "my_watcher")
+        session.add(asm)
+        session.flush()
+
+        with conf_vars({("core", "multi_team"): multi_team}):
+            AssetManager.register_asset_change(
+                asset=asm.to_serialized(),
+                source_asset_watcher=asm.watchers[0],
+                session=session,
+            )
+
+        if expect_team_tag:
+            mock_stats.incr.assert_any_call("asset.updates", tags={"team_name": team_name})
+        else:
+            mock_stats.incr.assert_any_call("asset.updates")
+
 
 class TestFilterDagsByTeam:
     @conf_vars({("core", "multi_team"): "false"})

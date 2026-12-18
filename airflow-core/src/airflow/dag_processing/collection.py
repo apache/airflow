@@ -1528,7 +1528,7 @@ class AssetModelOperation(NamedTuple):
 
         # Update references from assets being used
         refs_to_add: dict[tuple[str, str], set[int]] = {}
-        watchers_to_remove: dict[tuple[str, str], set[int]] = {}
+        watchers_to_remove: dict[tuple[str, str], set[AssetWatcherModel]] = {}
         triggers: dict[int, dict] = {}
         # {(name, uri): {trigger_hash: watcher_name}}
         watcher_names: dict[tuple[str, str], dict[int, str]] = {}
@@ -1571,7 +1571,7 @@ class AssetModelOperation(NamedTuple):
             asset_model = assets[name_uri]
             trigger_hash_from_asset_model: set[int] = set()
             team_watchers: dict[int, list[AssetWatcherModel]] = {}
-            stale_foreign_watcher_ids: set[int] = set()
+            stale_foreign_watchers: set[AssetWatcherModel] = set()
             active_teams_for_asset = active_asset_teams.get(name_uri, set()) if multi_team else set()
 
             for watcher in asset_model.watchers:
@@ -1580,7 +1580,7 @@ class AssetModelOperation(NamedTuple):
                     # Keep another owner's watcher (a team, or teamless Dags) only while that
                     # owner still has an active, unpaused Dag scheduled on this asset.
                     if watcher_team not in active_teams_for_asset:
-                        stale_foreign_watcher_ids.add(id(watcher))
+                        stale_foreign_watchers.add(watcher)
                     continue
 
                 trigger_hash = BaseEventTrigger.hash(watcher.trigger.classpath, watcher.trigger.kwargs)
@@ -1613,19 +1613,19 @@ class AssetModelOperation(NamedTuple):
                     )
                     watcher.name = watcher_name
 
-            # Optimization: no diff between the DB and DAG definitions and no stale foreign watchers
-            if trigger_hash_from_asset == trigger_hash_from_asset_model and not stale_foreign_watcher_ids:
+            # Optimization: no diff between the DB and Dag definitions and no stale foreign watchers
+            if trigger_hash_from_asset == trigger_hash_from_asset_model and not stale_foreign_watchers:
                 continue
 
             diff_to_add = trigger_hash_from_asset - trigger_hash_from_asset_model
             diff_to_remove = trigger_hash_from_asset_model - trigger_hash_from_asset
             if diff_to_add:
                 refs_to_add[name_uri] = diff_to_add
-            remove_ids = set(stale_foreign_watcher_ids)
+            remove_watchers = set(stale_foreign_watchers)
             for trigger_hash in diff_to_remove:
-                remove_ids.update(id(watcher) for watcher in team_watchers.get(trigger_hash, ()))
-            if remove_ids:
-                watchers_to_remove[name_uri] = remove_ids
+                remove_watchers.update(team_watchers.get(trigger_hash, ()))
+            if remove_watchers:
+                watchers_to_remove[name_uri] = remove_watchers
 
         if refs_to_add:
             all_trigger_hashes: set[int] = {
@@ -1689,10 +1689,10 @@ class AssetModelOperation(NamedTuple):
 
         if watchers_to_remove:
             # Remove old references
-            for name_uri, remove_ids in watchers_to_remove.items():
+            for name_uri, remove_watchers in watchers_to_remove.items():
                 asset_model = assets[name_uri]
                 asset_model.watchers = [
-                    watcher for watcher in asset_model.watchers if id(watcher) not in remove_ids
+                    watcher for watcher in asset_model.watchers if watcher not in remove_watchers
                 ]
 
         # Remove references from assets no longer used
