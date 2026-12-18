@@ -255,6 +255,18 @@ class TestS3VectorsPutVectorsOperator:
 
 QUERY_VECTOR = {"float32": [0.1, 0.2, 0.3, 0.4]}
 QUERY_RESULTS = [{"key": "vec1", "distance": 0.95, "metadata": {"label": "test"}}]
+QUERY_TEXTS = [{"text": "airflow", "metadataKey": "content"}]
+HYBRID_RESULTS = [
+    {
+        "key": "vec1",
+        "scores": {
+            "fused": 0.03,
+            "bm25Scores": [{"metadataKey": "content", "score": 1.2}],
+            "vectorDistance": 0.05,
+        },
+        "metadata": {"content": "Apache Airflow"},
+    }
+]
 
 
 class TestS3VectorsQueryVectorsOperator:
@@ -294,6 +306,68 @@ class TestS3VectorsQueryVectorsOperator:
 
         call_kwargs = mock_conn.query_vectors.call_args[1]
         assert call_kwargs["filter"] == {"equals": {"key": "label", "value": "test"}}
+
+    def test_execute_hybrid_search(self):
+        operator = S3VectorsQueryVectorsOperator(
+            task_id="hybrid_query",
+            vector_bucket_name=BUCKET_NAME,
+            index_name=INDEX_NAME,
+            top_k=5,
+            query_vector=QUERY_VECTOR,
+            query_texts=QUERY_TEXTS,
+            query_mode="ENHANCED",
+            return_scores=True,
+        )
+        mock_conn = MagicMock()
+        mock_conn.query_vectors.return_value = {"vectors": HYBRID_RESULTS, "distanceMetric": "cosine"}
+        operator.hook.conn = mock_conn
+
+        result = operator.execute({})
+
+        mock_conn.query_vectors.assert_called_once_with(
+            vectorBucketName=BUCKET_NAME,
+            indexName=INDEX_NAME,
+            topK=5,
+            queryVector=QUERY_VECTOR,
+            queryTexts=QUERY_TEXTS,
+            queryMode="ENHANCED",
+            returnMetadata=True,
+            returnDistance=True,
+            returnScores=True,
+        )
+        assert result == HYBRID_RESULTS
+
+    def test_execute_full_text_only(self):
+        operator = S3VectorsQueryVectorsOperator(
+            task_id="text_query",
+            vector_bucket_name=BUCKET_NAME,
+            index_name=INDEX_NAME,
+            top_k=5,
+            query_texts=QUERY_TEXTS,
+        )
+        mock_conn = MagicMock()
+        mock_conn.query_vectors.return_value = {"vectors": []}
+        operator.hook.conn = mock_conn
+
+        operator.execute({})
+
+        call_kwargs = mock_conn.query_vectors.call_args[1]
+        assert call_kwargs["queryTexts"] == QUERY_TEXTS
+        assert "queryVector" not in call_kwargs
+
+    def test_execute_without_query_raises(self):
+        operator = S3VectorsQueryVectorsOperator(
+            task_id="empty_query",
+            vector_bucket_name=BUCKET_NAME,
+            index_name=INDEX_NAME,
+            top_k=5,
+        )
+        mock_conn = MagicMock()
+        operator.hook.conn = mock_conn
+
+        with pytest.raises(ValueError, match="query_vector.*query_texts"):
+            operator.execute({})
+        mock_conn.query_vectors.assert_not_called()
 
     def test_template_fields(self):
         validate_template_fields(self.operator)
