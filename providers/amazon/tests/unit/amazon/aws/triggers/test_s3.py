@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 from contextlib import aclosing, suppress
 from datetime import datetime
@@ -288,6 +289,24 @@ async def _collect(trigger, count, timeout=10.0):
     return payloads
 
 
+async def _assert_not_saved_until_the_sleep_ends(trigger, store, *, events):
+    """
+    Take ``events`` events, then let the trigger reach its sleep and check that nothing was saved.
+
+    ``trigger.poke_interval`` must be long enough that the sleep is still running when checked.
+    """
+    async with aclosing(trigger.run()) as generator:
+        for _ in range(events):
+            await anext(generator)
+        store.aset.assert_not_awaited()
+        resumed = asyncio.ensure_future(anext(generator))
+        await asyncio.sleep(0)
+        store.aset.assert_not_awaited()
+        resumed.cancel()
+        with suppress(asyncio.CancelledError):
+            await resumed
+
+
 def _store(stored=None, *, supports_async=True):
     """Build an asset state store accessor; pre-3.3.2 accessors only have get/set."""
     methods = ["get", "set", "aget", "aset"] if supports_async else ["get", "set"]
@@ -470,11 +489,11 @@ class TestS3KeyUpdateTrigger:
     async def test_persists_the_watermark_on_each_event(self, mock_head, mock_get_async_conn, supports_async):
         self._conn(mock_get_async_conn)
         store = _store(supports_async=supports_async)
-        mock_head.side_effect = [_head('"aaa"'), _head('"bbb"'), _head('"bbb"')]
+        mock_head.side_effect = itertools.chain([_head('"aaa"')], itertools.repeat(_head('"bbb"')))
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
         trigger.asset_state_store = store
 
-        payloads = await _collect(trigger, 2)
+        payloads = await _collect(trigger, 3, timeout=0.2)
 
         assert [p["etag"] for p in payloads] == ['"aaa"', '"bbb"']
         key = trigger._watermark_key
@@ -497,12 +516,14 @@ class TestS3KeyUpdateTrigger:
         set_method = store.aset if supports_async else store.set
         get_method.side_effect = ValueError
         set_method.side_effect = ValueError
-        mock_head.side_effect = [_head('"aaa"'), _head('"aaa"'), _head('"bbb"')]
+        mock_head.side_effect = itertools.chain(
+            [_head('"aaa"'), _head('"aaa"')], itertools.repeat(_head('"bbb"'))
+        )
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
         trigger.asset_state_store = store
         trigger._log = async_mock.MagicMock(spec=logging.Logger)
 
-        payloads = await _collect(trigger, 2)
+        payloads = await _collect(trigger, 3, timeout=0.2)
 
         assert [(p["previous_etag"], p["etag"]) for p in payloads] == [(None, '"aaa"'), ('"aaa"', '"bbb"')]
         assert set_method.call_count == 2
@@ -540,11 +561,13 @@ class TestS3KeyUpdateTrigger:
         """Re-uploading identical content after a delete is a new object, as in prefix mode."""
         self._conn(mock_get_async_conn)
         store = _store()
-        mock_head.side_effect = [_head('"aaa"'), _head(None), _head(None), _head('"aaa"')]
+        mock_head.side_effect = itertools.chain(
+            [_head('"aaa"'), _head(None), _head(None)], itertools.repeat(_head('"aaa"'))
+        )
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
         trigger.asset_state_store = store
 
-        payloads = await _collect(trigger, 2)
+        payloads = await _collect(trigger, 3, timeout=0.2)
 
         assert [(p["previous_etag"], p["etag"]) for p in payloads] == [(None, '"aaa"'), (None, '"aaa"')]
         key = trigger._watermark_key
@@ -565,6 +588,21 @@ class TestS3KeyUpdateTrigger:
         payloads = await _collect(trigger, 1)
 
         assert [(p["previous_etag"], p["etag"]) for p in payloads] == [(None, '"aaa"')]
+
+    @pytest.mark.asyncio
+    @async_mock.patch(
+        "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
+        new_callable=async_mock.AsyncMock,
+    )
+    async def test_saves_the_watermark_only_after_the_sleep(self, mock_head, mock_get_async_conn):
+        """The ETag must not be stored before the triggerer has had a poll interval to persist the event."""
+        self._conn(mock_get_async_conn)
+        mock_head.return_value = _head('"aaa"')
+        store = _store()
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=60)
+        trigger.asset_state_store = store
+
+        await _assert_not_saved_until_the_sleep_ends(trigger, store, events=1)
 
     @pytest.mark.parametrize(
         "other_kwargs",
@@ -711,18 +749,11 @@ class TestS3KeyUpdateTriggerPrefix:
         ]
 
     @pytest.mark.asyncio
-    async def test_saves_the_map_after_the_batch_is_emitted(self, mock_get_async_conn):
-        """A trigger stopped part-way through a batch must not have saved the unreported objects."""
-        self._conn(
-            mock_get_async_conn,
-            [],
-            [_obj("dir/a.csv", '"a1"'), _obj("dir/b.csv", '"b1"')],
-        )
-        store = _store()
-        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
+    async def test_saves_the_map_only_after_the_sleep(self, mock_get_async_conn):
+        """The map must not be stored before the triggerer has had a poll interval to persist the batch."""
+        self._conn(mock_get_async_conn, [_obj("dir/a.csv", '"a1"'), _obj("dir/b.csv", '"b1"')])
+        store = _store("{}")
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=60)
         trigger.asset_state_store = store
 
-        payloads = await _collect(trigger, 1)
-
-        assert [p["bucket_key"] for p in payloads] == ["dir/a.csv"]
-        assert [c.args for c in store.aset.call_args_list] == [(trigger._watermark_key, "{}")]
+        await _assert_not_saved_until_the_sleep_ends(trigger, store, events=2)

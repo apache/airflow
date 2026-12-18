@@ -294,11 +294,20 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
       objects already there without firing. Deleting an object does not fire; uploading it
       again does. Folder objects (keys ending with ``/``) are ignored.
 
-    What the trigger last reported is kept in the asset state store, so a triggerer restart
-    does not fire again for an object already reported. Without a usable store (Airflow before
-    3.3.0, or before 3.5.0 when one trigger watches several assets) it only lives in memory: on
-    each triggerer restart a single key fires once for the current object, and a prefix records
-    its objects again, so an upload made while the triggerer was down does not fire.
+    What the trigger last reported is saved in the asset state store at the start of the next
+    poll, so a triggerer restart does not fire again for an object already reported. A restart
+    within ``poke_interval`` of an event can fire that event again; it never drops one. Without a
+    usable store (Airflow before 3.3.0, or before 3.5.0 when one trigger watches several assets)
+    it only lives in memory: on each triggerer restart a single key fires once for the current
+    object, and a prefix records its objects again, so an upload made while the triggerer was
+    down does not fire.
+
+    For a prefix the stored state holds the key and ``ETag`` of every object under it, about
+    100 bytes per object, and every poll lists the whole prefix. Past roughly 600 objects the
+    state exceeds the default ``[state_store] max_value_storage_bytes`` of 64 KB and each save
+    logs a warning; MySQL rejects it past 16 MB. For a large prefix configure
+    ``[workers] state_store_backend`` to store the state outside the database, or send S3 event
+    notifications to SQS and watch the queue instead.
 
     Watching a single key needs ``s3:GetObject`` on the key. To wait for a key that does not
     exist yet it also needs ``s3:ListBucket`` on the bucket: without it S3 answers a missing key
@@ -468,7 +477,15 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
             # "" marks a deleted key: the store rejects None, and S3 never returns an empty ETag.
             self.last_seen_etag = stored or None
 
+        # The triggerer writes a yielded event to the database on a later pass of its loop, about
+        # a second after the yield, while a store write lands at once. Saving one poll late, after
+        # the sleep, keeps a crash from recording an object as reported before its event exists.
+        # A crash during the sleep fires the event again instead.
+        unsaved: str | None = None
         while True:
+            if unsaved is not None:
+                await self._save_watermark(unsaved)
+                unsaved = None
             # head_object returns None while the key does not exist yet; keep polling until
             # it appears.
             head = (
@@ -484,11 +501,11 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
             etag = head.get("ETag")
             if etag is None and self.last_seen_etag is not None:
                 # Forget a deleted object so that uploading it again fires, as in prefix mode.
-                await self._save_watermark("")
+                unsaved = ""
                 self.last_seen_etag = None
             elif etag is not None and etag != self.last_seen_etag:
                 previous_etag = self.last_seen_etag
-                await self._save_watermark(etag)
+                unsaved = etag
                 self.last_seen_etag = etag
                 yield self._build_event(
                     self.bucket_key, etag, previous_etag, head.get("LastModified"), head.get("ContentLength")
@@ -514,24 +531,28 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         stored = await self._load_watermark()
         seen: dict[str, str] | None = json.loads(stored) if stored is not None else None
 
+        # Saved one poll late for the reason given in _watch_key.
+        unsaved: dict[str, str] | None = None
         while True:
+            if unsaved is not None:
+                await self._save_watermark(json.dumps(unsaved, sort_keys=True))
+                unsaved = None
             objects = await self._list_objects(client)
             current = {key: obj["ETag"] for key, obj in objects.items()}
             if current != seen:
-                if seen is not None:
+                previous, seen, unsaved = seen, current, current
+                if previous is not None:
                     changed = sorted(
-                        (obj for key, obj in objects.items() if seen.get(key) != obj["ETag"]),
+                        (obj for key, obj in objects.items() if previous.get(key) != obj["ETag"]),
                         key=lambda obj: (obj["LastModified"], obj["Key"]),
                     )
                     for obj in changed:
                         yield self._build_event(
-                            obj["Key"], obj["ETag"], seen.get(obj["Key"]), obj["LastModified"], obj["Size"]
+                            obj["Key"],
+                            obj["ETag"],
+                            previous.get(obj["Key"]),
+                            obj["LastModified"],
+                            obj["Size"],
                         )
-                # Saved after the events rather than before: a trigger stopped part-way through a
-                # batch fires the whole batch again after a restart instead of losing the rest.
-                # Saving once per event would avoid the repeats, but rewrites the full map for
-                # every object when many land in one poll.
-                await self._save_watermark(json.dumps(current, sort_keys=True))
-                seen = current
 
             await asyncio.sleep(self.poke_interval)
