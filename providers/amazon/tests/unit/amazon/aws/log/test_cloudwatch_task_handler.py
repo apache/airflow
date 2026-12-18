@@ -1392,6 +1392,33 @@ class TestCloudWatchPerStreamFlush:
         assert _events(callback_logs) == ["callback-line"]
 
     @pytest.mark.parametrize(
+        "long_task",
+        [
+            pytest.param(
+                f"dag_id={'d' * 200}/run_id={'r:' * 100}/task_id={'t' * 80}/attempt=1.log", id="hashed"
+            ),
+            pytest.param(
+                f"dag_id={'d' * 200}/run_id={'r' * 196}:x/task_id={'t' * 17}/attempt=1.log", id="455-chars"
+            ),
+        ],
+    )
+    def test_trigger_prefix_of_a_long_task_log_lists_its_trigger_streams(self, tmp_path, long_task):
+        subject = self._make_io(tmp_path)
+        triggers = [f"{long_task}.trigger.{job_id}.log" for job_id in (3, 4)]
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            self._emit(proc, tmp_path, long_task, "task-line")
+            for path in triggers:
+                self._emit(proc, tmp_path, path, path.rpartition(".trigger.")[2])
+            for path in (long_task, *triggers):
+                subject.upload(path, None)
+
+        _, logs = subject.stream(f"{long_task}.trigger.", None)
+
+        assert sorted(_events(logs)) == ["3.log", "4.log"]
+
+    @pytest.mark.parametrize(
         "rel_path",
         [
             pytest.param(

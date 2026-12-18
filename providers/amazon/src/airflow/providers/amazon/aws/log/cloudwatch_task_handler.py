@@ -71,7 +71,8 @@ _CLOUDWATCH_HASH_LEN = 16
 # Reserve headroom for ``.trigger.<job_id>.log`` so a task's stream name stays a prefix
 # of its trigger streams even when the task log path itself is close to 512 characters.
 _CLOUDWATCH_MAX_BASE_LENGTH = 460
-_CLOUDWATCH_TRIGGER_SUFFIX_RE = re.compile(r"\.trigger\.\d+\.log$")
+# A ``<task log>.trigger.`` prefix, which lists a try's trigger streams, is split the same way.
+_CLOUDWATCH_TRIGGER_SUFFIX_RE = re.compile(r"\.trigger\.(?:\d+\.log)?$")
 
 
 def _shorten_stream_name(name: str, max_length: int) -> str:

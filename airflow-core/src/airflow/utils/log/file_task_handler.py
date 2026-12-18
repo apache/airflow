@@ -976,7 +976,66 @@ class FileTaskHandler(logging.Handler):
             else:
                 sources.append(f"Could not read served logs: {e}")
                 logger.exception("Could not read served logs")
+        if getattr(ti, "triggerer_job", None) and (trigger := getattr(ti, "trigger", None)) is not None:
+            self._read_from_earlier_triggerers(ti, trigger, worker_log_rel_path, sources, log_streams)
         return sources, log_streams
+
+    def _read_from_earlier_triggerers(
+        self, ti, trigger, worker_log_rel_path: str, sources: LogSourceInfo, log_streams: list[RawLogStream]
+    ) -> None:
+        """Read the trigger's files of the triggerer jobs before this one, from hosts whose log server serves them."""
+        from airflow.utils.log.trigger_log_reader import (
+            LATE_OWNER_TIMEOUT,
+            _forget_served,
+            _get_late_unanswered_reason,
+            _get_served_jobs,
+            _mark_late_unanswered,
+            _may_hold_unstored,
+            _note_served,
+        )
+        from airflow.utils.session import create_session
+
+        with create_session() as session:
+            served = _get_served_jobs(trigger, session=session)
+        # A host whose log server could not be read is asked once, and named once, for a file it had: only such a
+        # file can hold lines no store has. Each host is kept with why it was not read, until that is said.
+        failed: dict[str, str | None] = {}
+        for job_id, (hostname, late) in served.items():
+            if job_id == ti.triggerer_job.id:
+                continue
+            rel_path = self.add_triggerer_suffix(worker_log_rel_path, job_id=job_id)
+            url = get_log_server_url(hostname, rel_path, LogType.TRIGGER)
+            named = _may_hold_unstored(hostname, rel_path)
+            if hostname in failed:
+                if named and (reason := failed[hostname]) is not None:
+                    failed[hostname] = None
+                    sources.append(f"Could not read {url}: {reason}")
+                continue
+            if late and (not_asked := _get_late_unanswered_reason(hostname)) is not None:
+                reason = not_asked
+            else:
+                try:
+                    response = fetch_logs_from_service(
+                        url, rel_path, timeout=LATE_OWNER_TIMEOUT if late else None
+                    )
+                except Exception as e:
+                    if late:
+                        _mark_late_unanswered(hostname)
+                    reason = str(e)
+                else:
+                    if response.status_code == 404:
+                        _forget_served(hostname, rel_path)
+                    elif response.status_code == 200:
+                        _note_served(hostname, rel_path)
+                    if response.status_code == 200 and int(response.headers.get("Content-Length", 0)) > 0:
+                        sources.append(url)
+                        log_streams.append(
+                            _stream_lines_by_chunk(io.TextIOWrapper(cast("IO[bytes]", response.raw)))
+                        )
+                    continue
+            failed[hostname] = None if named else reason
+            if named:
+                sources.append(f"Could not read {url}: {reason}")
 
     def _read_remote_logs(self, ti, try_number, metadata=None) -> LogResponse | StreamingLogResponse:
         """
