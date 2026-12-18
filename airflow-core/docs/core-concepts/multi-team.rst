@@ -1079,10 +1079,10 @@ When Multi-Team mode is disabled, the ``access_control`` parameter is accepted b
 Asset Watcher Events
 ^^^^^^^^^^^^^^^^^^^^
 
-Events emitted by an asset watcher count as produced by the team that declared the watcher (or as global
-when declared by a teamless Dag) rather than as global events. Each owner (team or teamless) declaring the
-same watcher on an asset gets its own trigger, so teams sharing a source should each use their own queue or
-consumer group, or list each other in ``producer_teams``.
+Events emitted by an asset watcher count as produced by the team that declared the watcher rather than as
+global events. A watcher declared by a teamless Dag still produces global events. Each owner (team or teamless)
+declaring the same watcher on an asset gets its own trigger, so teams sharing a source should each use their
+own queue or consumer group, or list each other in ``producer_teams``.
 
 Real-World Example: Cross-Team Data Pipeline
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
