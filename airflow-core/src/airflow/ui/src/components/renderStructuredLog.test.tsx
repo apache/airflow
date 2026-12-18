@@ -199,8 +199,8 @@ describe("extractTIContext", () => {
   it("ignores TI fields logged as null, e.g. by callback triggers", () => {
     const nullContext = { dag_id: null, event: "trigger starting", task_id: null, ti_id: null };
 
-    expect(extractTIContext([nullContext as never])).toBeUndefined();
-    expect(extractTIContext([nullContext as never, { dag_id: "my_dag", event: "x" }])).toEqual({
+    expect(extractTIContext([nullContext])).toBeUndefined();
+    expect(extractTIContext([nullContext, { dag_id: "my_dag", event: "x" }])).toEqual({
       dag_id: "my_dag",
     });
   });

@@ -92,13 +92,12 @@ export const remPlugin = {
                 },
                 fix(fixer) {
                   // For string literals, replace the entire value
-                  if (attr.value !== null && attr.value.type === AST_NODE_TYPES.Literal) {
+                  if (attr.value?.type === AST_NODE_TYPES.Literal) {
                     return fixer.replaceText(attr.value, `{${fixedValue}}`);
                   }
 
                   // For JSX expressions with literal values, replace just the literal
-                  return attr.value !== null &&
-                    attr.value.type === AST_NODE_TYPES.JSXExpressionContainer &&
+                  return attr.value?.type === AST_NODE_TYPES.JSXExpressionContainer &&
                     attr.value.expression.type === AST_NODE_TYPES.Literal
                     ? fixer.replaceText(attr.value.expression, fixedValue)
                     : null;
