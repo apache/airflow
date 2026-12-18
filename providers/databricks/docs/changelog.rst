@@ -26,6 +26,13 @@
 Changelog
 ---------
 
+.. note::
+
+    ``DatabricksSqlHook.run`` now cancels a statement that exceeds ``execution_timeout`` and raises
+    ``DatabricksSqlExecutionTimeout``. Previously the statement ran to completion. The timeout now
+    also counts the time spent opening the connection, so a short ``execution_timeout`` can start
+    failing when the connection is slow to open.
+
 7.27.0
 ......
 

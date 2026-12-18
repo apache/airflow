@@ -18,7 +18,6 @@
 #
 from __future__ import annotations
 
-import threading
 from collections import namedtuple
 from datetime import timedelta
 from unittest import mock
@@ -32,14 +31,13 @@ from databricks.sql.client import Cursor
 from databricks.sql.types import Row
 
 from airflow.models import Connection
-from airflow.providers.common.compat.sdk import AirflowException, AirflowOptionalProviderFeatureException
+from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler, fetch_one_handler
 from airflow.providers.databricks.exceptions import DatabricksSqlExecutionTimeout
 from airflow.providers.databricks.hooks.databricks_sql import (
     DatabricksSqlHook,
     _format_query_tag_value,
     _format_query_tags,
-    create_timeout_thread,
 )
 
 TASK_ID = "databricks-sql-operator"
@@ -111,12 +109,6 @@ def mock_get_requests():
 
     # Stop the patcher after the test
     mock_patch.stop()
-
-
-@pytest.fixture
-def mock_timer():
-    with patch("threading.Timer") as mock_timer:
-        yield mock_timer
 
 
 def test_sqlachemy_url_property():
@@ -538,107 +530,6 @@ def test_incorrect_column_names(row_objects, fields_names):
     assert result._fields == fields_names
 
 
-@pytest.mark.parametrize(
-    ("sql", "execution_timeout", "cursor_descriptions", "cursor_results"),
-    [
-        (
-            "select * from test.test",
-            timedelta(microseconds=0),
-            ("id", "value"),
-            (Row(id=1, value=2), Row(id=11, value=12)),
-        )
-    ],
-)
-def test_execution_timeout_exceeded(
-    mock_get_conn,
-    mock_get_requests,
-    sql,
-    execution_timeout,
-    cursor_descriptions,
-    cursor_results,
-):
-    with (
-        patch(
-            "airflow.providers.databricks.hooks.databricks_sql.create_timeout_thread"
-        ) as mock_create_timeout_thread,
-        patch.object(DatabricksSqlHook, "_run_command") as mock_run_command,
-    ):
-        conn = mock.MagicMock()
-        cur = mock.MagicMock(
-            rowcount=len(cursor_results),
-            description=get_cursor_descriptions(cursor_descriptions),
-        )
-
-        mock_event = mock.MagicMock()
-        mock_event.is_set.return_value = True  # simulate timeout
-
-        mock_timer = mock.MagicMock()
-
-        mock_create_timeout_thread.return_value = (mock_timer, mock_event)
-
-        mock_run_command.side_effect = Exception("Mocked exception")
-
-        cur.fetchall.return_value = cursor_results
-        conn.cursor.return_value = cur
-        mock_get_conn.side_effect = [conn]
-
-        with pytest.raises(AirflowException) as exc_info:
-            DatabricksSqlHook(sql_endpoint_name="Test").run(
-                sql=sql,
-                execution_timeout=execution_timeout,
-                handler=fetch_all_handler,
-            )
-
-        assert "Timeout threshold exceeded" in str(exc_info.value)
-
-
-@pytest.mark.parametrize(
-    "cursor_descriptions",
-    [(("id", "value"),)],
-)
-def test_create_timeout_thread(mock_get_conn, mock_get_requests, cursor_descriptions):
-
-    cur = mock.MagicMock(
-        rowcount=1,
-        description=get_cursor_descriptions(cursor_descriptions),
-    )
-
-    timeout = timedelta(seconds=1)
-
-    timer, event = create_timeout_thread(cur=cur, execution_timeout=timeout)
-
-    assert timer is not None
-    assert event is not None
-    assert not event.is_set()
-
-    timer.cancel()
-
-
-@pytest.mark.parametrize(
-    "cursor_descriptions",
-    [(("id", "value"),)],
-)
-def test_create_timeout_thread_no_timeout(
-    mock_get_conn,
-    mock_get_requests,
-    mock_timer,
-    cursor_descriptions,
-):
-    cur = mock.MagicMock(
-        rowcount=1,
-        description=get_cursor_descriptions(cursor_descriptions),
-    )
-
-    timer, timeout_event = create_timeout_thread(
-        cur=cur,
-        execution_timeout=None,
-    )
-
-    mock_timer.assert_not_called()
-    assert timer is None
-    assert timeout_event is None
-
-
 def test_get_openlineage_default_schema_with_no_schema_set():
     hook = DatabricksSqlHook()
     assert hook.get_openlineage_default_schema() == "default"
@@ -1027,43 +918,71 @@ class TestDatabricksSqlHookQueryTagsParamOrder:
             assert hook.query_tags is None
 
 
-def test_statement_timeout_cancels_cursor():
-    cursor = mock.create_autospec(Cursor, instance=True, spec_set=True)
-    timer, event = create_timeout_thread(cursor, timedelta(milliseconds=1))
-    assert timer is not None
-    timer.join(timeout=5)
-    assert event is not None
-    assert event.is_set()
-    cursor.cancel.assert_called_once_with()
+@patch("airflow.providers.databricks.hooks.databricks_sql.sleep", autospec=True)
+@patch(
+    "airflow.providers.databricks.hooks.databricks_sql.monotonic",
+    autospec=True,
+    side_effect=[10, 12, 13, 14.5, 15],
+)
+def test_statement_cancelled_at_deadline(monotonic, sleep, mock_get_conn):
+    cur = mock.create_autospec(Cursor, instance=True)
+    cur.is_query_pending.return_value = True
+    mock_get_conn.return_value.cursor.return_value = cur
 
-
-@patch("airflow.providers.databricks.hooks.databricks_sql.create_timeout_thread", autospec=True)
-@patch.object(DatabricksSqlHook, "_run_command", autospec=True)
-def test_timeout_without_connector_exception(run_command, create_timer, mock_get_conn):
-    event = mock.create_autospec(threading.Event, instance=True)
-    event.is_set.return_value = True
-    create_timer.return_value = (None, event)
     with pytest.raises(DatabricksSqlExecutionTimeout):
         DatabricksSqlHook().run("SELECT 1", execution_timeout=timedelta(seconds=5))
+
+    sleep.assert_called_once_with(0.5)
+    cur.cancel.assert_called_once_with()
+    cur.get_async_execution_result.assert_not_called()
     mock_get_conn.return_value.close.assert_called_once_with()
 
 
-@patch("airflow.providers.databricks.hooks.databricks_sql.monotonic", autospec=True, side_effect=[10, 13])
+@patch("airflow.providers.databricks.hooks.databricks_sql.monotonic", autospec=True, side_effect=[10, 12, 15])
+def test_deadline_passed_during_submission_cancels_without_polling(monotonic, mock_get_conn):
+    cur = mock.create_autospec(Cursor, instance=True)
+    mock_get_conn.return_value.cursor.return_value = cur
+
+    with pytest.raises(DatabricksSqlExecutionTimeout):
+        DatabricksSqlHook().run("SELECT 1", execution_timeout=timedelta(seconds=5))
+
+    cur.is_query_pending.assert_not_called()
+    cur.cancel.assert_called_once_with()
+
+
+@patch("airflow.providers.databricks.hooks.databricks_sql.send_sql_hook_lineage", autospec=True)
+@patch("airflow.providers.databricks.hooks.databricks_sql.sleep", autospec=True)
 @patch(
-    "airflow.providers.databricks.hooks.databricks_sql.create_timeout_thread",
+    "airflow.providers.databricks.hooks.databricks_sql.monotonic",
     autospec=True,
-    return_value=(None, None),
+    side_effect=[10, 11, 11, 12, 12.5],
 )
-@patch.object(DatabricksSqlHook, "_run_command", autospec=True)
-def test_connection_time_reduces_statement_timeout(run_command, create_timer, monotonic, mock_get_conn):
-    DatabricksSqlHook().run("SELECT 1", execution_timeout=timedelta(seconds=5))
-    create_timer.assert_called_once_with(mock_get_conn.return_value.cursor.return_value, timedelta(seconds=2))
+def test_statement_finished_before_deadline(monotonic, sleep, send_lineage, mock_get_conn):
+    cur = mock.create_autospec(Cursor, instance=True)
+    cur.is_query_pending.side_effect = [True, False]
+    cur.description = get_cursor_descriptions(["id", "value"])
+    cur.fetchall.return_value = [Row(id=1, value=2)]
+    mock_get_conn.return_value.cursor.return_value = cur
+
+    result = DatabricksSqlHook().run(
+        "SELECT 1", parameters={"a": 1}, handler=fetch_all_handler, execution_timeout=timedelta(seconds=5)
+    )
+
+    assert result == [(1, 2)]
+    cur.execute_async.assert_called_once_with("SELECT 1", {"a": 1})
+    sleep.assert_called_once_with(1)
+    cur.get_async_execution_result.assert_called_once_with()
+    cur.cancel.assert_not_called()
+    send_lineage.assert_called_once_with(context=mock.ANY, sql="SELECT 1", sql_parameters={"a": 1}, cur=cur)
 
 
 @patch("airflow.providers.databricks.hooks.databricks_sql.monotonic", autospec=True, side_effect=[10, 15])
-@patch.object(DatabricksSqlHook, "_run_command", autospec=True)
-def test_connection_exhausts_statement_timeout(run_command, monotonic, mock_get_conn):
+def test_connection_exhausts_statement_timeout(monotonic, mock_get_conn):
+    cur = mock.create_autospec(Cursor, instance=True)
+    mock_get_conn.return_value.cursor.return_value = cur
+
     with pytest.raises(DatabricksSqlExecutionTimeout):
         DatabricksSqlHook().run("SELECT 1", execution_timeout=timedelta(seconds=5))
-    run_command.assert_not_called()
+
+    cur.execute_async.assert_not_called()
     mock_get_conn.return_value.close.assert_called_once_with()
