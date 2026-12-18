@@ -29,7 +29,8 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
 
 import airflow
 from airflow import settings
@@ -970,6 +971,30 @@ class TestCliUtil:
             if key[0] in groups
         }
         assert expected == actual
+
+    def test_action_log_preserves_caller_transaction(self):
+        engine = create_engine("sqlite:///:memory:")
+        try:
+            Log.__table__.create(engine)
+            with Session(engine) as session:
+                session.execute(Log.__table__.insert().values(event="unrelated_pending_work"))
+
+                cli_action_loggers.default_action_log(
+                    sub_command="version",
+                    user="test-user",
+                    task_id=None,
+                    dag_id=None,
+                    logical_date=None,
+                    host_name="test-host",
+                    full_command="airflow version",
+                    session=session,
+                )
+
+                assert set(session.scalars(select(Log.event))) == {"unrelated_pending_work", "cli_version"}
+                session.rollback()
+                assert list(session.scalars(select(Log.event))) == []
+        finally:
+            engine.dispose()
 
     def test_action_log_records_team_name(self, session):
         namespace = Namespace(team_name="payments")
