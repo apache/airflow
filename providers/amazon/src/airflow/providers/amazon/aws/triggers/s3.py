@@ -30,7 +30,10 @@ from airflow.triggers.base import BaseTrigger, TriggerEvent
 if TYPE_CHECKING:
     from datetime import datetime
 
-# Prefix of the asset state store key holding the last-reported ETag; the full key is
+    from aiobotocore.client import AioBaseClient
+
+# Prefix of the asset state store key holding the last-reported ETag (for a watched prefix, a
+# JSON map of object key to ETag); the full key is
 # suffixed per watched object so several watchers on one asset do not overwrite each other.
 _WATERMARK_KEY_PREFIX = "s3_key_update_etag"
 
@@ -277,24 +280,33 @@ class S3KeysUnchangedTrigger(BaseTrigger):
 
 class S3KeyUpdateTrigger(BaseEventTrigger):
     """
-    Fire an event whenever a single S3 object is updated.
+    Fire an event whenever an S3 object, or any object under an S3 "directory", is updated.
 
-    Polls ``head_object`` for ``bucket_key`` and emits an event when the object's ``ETag``
-    differs from the one the trigger last reported, which makes an upload to that key usable
-    as a scheduling signal. It watches one exact key, not a prefix: a new object under a
-    "directory" does not fire.
+    ``bucket_key`` selects what is watched:
 
-    The last-reported ETag is kept in the asset state store, so a triggerer restart does not
-    fire again for an object already reported. Without a usable store (Airflow before 3.3.0,
-    or before 3.5.0 when one trigger watches several assets) it only lives in memory, and every
-    triggerer restart fires once for the current object.
+    * A key such as ``reports/daily.csv`` watches that one object. The trigger polls
+      ``head_object`` and emits an event when the object's ``ETag`` differs from the one it last
+      reported. With no ``last_seen_etag`` and nothing stored, the current object is the first
+      event.
+    * A key ending with ``/`` such as ``reports/`` watches every object under that prefix,
+      including nested ones. The trigger polls ``list_objects_v2`` and emits one event per
+      object that is new or has a new ``ETag``, oldest first. On its first run it records the
+      objects already there without firing. Deleting an object does not fire.
 
-    The connection needs ``s3:GetObject`` on the key. To wait for a key that does not exist yet
-    it also needs ``s3:ListBucket`` on the bucket: without it S3 answers a missing key with 403
-    instead of 404, and the trigger fails instead of polling.
+    What the trigger last reported is kept in the asset state store, so a triggerer restart
+    does not fire again for an object already reported. Without a usable store (Airflow before
+    3.3.0, or before 3.5.0 when one trigger watches several assets) it only lives in memory: on
+    each triggerer restart a single key fires once for the current object, and a prefix records
+    its objects again, so an upload made while the triggerer was down does not fire.
+
+    Watching a single key needs ``s3:GetObject`` on the key. To wait for a key that does not
+    exist yet it also needs ``s3:ListBucket`` on the bucket: without it S3 answers a missing key
+    with 403 instead of 404, and the trigger fails instead of polling. Watching a prefix needs
+    ``s3:ListBucket`` on the bucket.
 
     :param bucket_name: Name of the S3 bucket.
-    :param bucket_key: Key of the object to watch.
+    :param bucket_key: Key of the object to watch, or a prefix ending with ``/`` to watch every
+        object under it.
     :param aws_conn_id: Optional. Reference to the S3 connection. Default: ``"aws_default"``.
     :param poke_interval: Optional. Seconds between polls. Default: ``60``.
     :param region_name: Optional. AWS region for the hook. Default: ``None``.
@@ -303,7 +315,7 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
     :param botocore_config: Optional. Configuration dictionary for the underlying botocore
         client. Default: ``None``.
     :param last_seen_etag: Optional. ETag already reported. Leave unset to treat the current
-        object as the first event. Default: ``None``.
+        object as the first event. Only valid for a single key. Default: ``None``.
     :param hook_params: Optional. Additional parameters passed to the hook. Default: ``None``.
     """
 
@@ -321,6 +333,8 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         hook_params: dict | None = None,
     ) -> None:
         super().__init__()
+        if last_seen_etag is not None and bucket_key.endswith("/"):
+            raise ValueError("last_seen_etag cannot be set when bucket_key is a prefix ending with '/'")
         self.bucket_name = bucket_name
         self.bucket_key = bucket_key
         self.aws_conn_id = aws_conn_id
@@ -384,7 +398,7 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         if store is None:
             self._log_watermark_warning_once(
                 "Asset state store is unavailable; keeping the last-reported ETag in memory, "
-                "so a triggerer restart re-emits the current object"
+                "so it is lost when the triggerer restarts"
             )
             return None
         try:
@@ -396,7 +410,7 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
             # Before Airflow 3.5.0 a trigger shared by several assets cannot use the store.
             self._log_watermark_warning_once(
                 "Persisting the ETag requires a single watched asset on this Airflow version; "
-                "keeping it in memory, so a triggerer restart re-emits the current object"
+                "keeping it in memory, so it is lost when the triggerer restarts"
             )
             return None
 
@@ -412,11 +426,39 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         except ValueError:
             self._log_watermark_warning_once(
                 "Persisting the ETag requires a single watched asset on this Airflow version; "
-                "keeping it in memory, so a triggerer restart re-emits the current object"
+                "keeping it in memory, so it is lost when the triggerer restarts"
             )
 
+    def _build_event(
+        self,
+        key: str,
+        etag: str,
+        previous_etag: str | None,
+        last_modified: datetime | None,
+        size: int | None,
+    ) -> TriggerEvent:
+        return TriggerEvent(
+            {
+                "bucket_name": self.bucket_name,
+                "bucket_key": key,
+                "etag": etag,
+                "previous_etag": previous_etag,
+                "last_modified": last_modified.isoformat() if last_modified is not None else None,
+                "size": size,
+            }
+        )
+
     async def run(self) -> AsyncIterator[TriggerEvent]:
-        """Poll the object and emit an event each time its ETag changes."""
+        """Poll the watched object or prefix and emit an event each time an ETag changes."""
+        async with await self.hook.get_async_conn() as client:
+            if self.bucket_key.endswith("/"):
+                events = self._watch_prefix(client)
+            else:
+                events = self._watch_key(client)
+            async for event in events:
+                yield event
+
+    async def _watch_key(self, client: AioBaseClient) -> AsyncIterator[TriggerEvent]:
         # serialize() is captured once when the trigger row is created, so a value mutated on
         # self is lost when the triggerer restarts and the current object would be re-emitted as
         # an update. The watermark survives that; the kwarg only seeds the first run.
@@ -424,38 +466,62 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         if stored is not None:
             self.last_seen_etag = stored
 
-        async with await self.hook.get_async_conn() as client:
-            while True:
-                # head_object returns None while the key does not exist yet; keep polling until
-                # it appears.
-                head = (
-                    await self.hook.get_head_object_async(
-                        client=client, key=self.bucket_key, bucket_name=self.bucket_name
-                    )
-                    or {}
+        while True:
+            # head_object returns None while the key does not exist yet; keep polling until
+            # it appears.
+            head = (
+                await self.hook.get_head_object_async(
+                    client=client, key=self.bucket_key, bucket_name=self.bucket_name
                 )
-                # Re-uploading byte-identical content usually keeps the ETag, so it usually does
-                # not fire, even on a versioned bucket where each upload gets a new VersionId.
-                # It can fire when the ETag is not an MD5 of the data (SSE-KMS, SSE-C, or a
-                # multipart upload with a different part size).
-                etag = head.get("ETag")
-                if etag is not None and etag != self.last_seen_etag:
-                    previous_etag = self.last_seen_etag
+                or {}
+            )
+            # Re-uploading byte-identical content usually keeps the ETag, so it usually does
+            # not fire, even on a versioned bucket where each upload gets a new VersionId.
+            # It can fire when the ETag is not an MD5 of the data (SSE-KMS, SSE-C, or a
+            # multipart upload with a different part size).
+            etag = head.get("ETag")
+            if etag is not None and etag != self.last_seen_etag:
+                previous_etag = self.last_seen_etag
+                await self._save_watermark(etag)
+                self.last_seen_etag = etag
+                yield self._build_event(
+                    self.bucket_key, etag, previous_etag, head.get("LastModified"), head.get("ContentLength")
+                )
 
-                    await self._save_watermark(etag)
-                    self.last_seen_etag = etag
-                    last_modified = head.get("LastModified")
-                    yield TriggerEvent(
-                        {
-                            "bucket_name": self.bucket_name,
-                            "bucket_key": self.bucket_key,
-                            "etag": etag,
-                            "previous_etag": previous_etag,
-                            "last_modified": (
-                                last_modified.isoformat() if last_modified is not None else None
-                            ),
-                            "size": head.get("ContentLength"),
-                        }
+            await asyncio.sleep(self.poke_interval)
+
+    async def _list_objects(self, client: AioBaseClient) -> dict[str, dict[str, Any]]:
+        params: dict[str, Any] = {"Bucket": self.bucket_name, "Prefix": self.bucket_key}
+        if self.hook._requester_pays:
+            params["RequestPayer"] = "requester"
+        objects: dict[str, dict[str, Any]] = {}
+        async for page in client.get_paginator("list_objects_v2").paginate(**params):
+            for obj in page.get("Contents", []):
+                # The S3 console creates a zero-byte object named after the folder itself.
+                if obj["Key"] != self.bucket_key:
+                    objects[obj["Key"]] = obj
+        return objects
+
+    async def _watch_prefix(self, client: AioBaseClient) -> AsyncIterator[TriggerEvent]:
+        # A prefix can already hold many objects, so the first run records them instead of
+        # firing once per object.
+        stored = await self._load_watermark()
+        seen: dict[str, str] | None = json.loads(stored) if stored is not None else None
+
+        while True:
+            objects = await self._list_objects(client)
+            current = {key: obj["ETag"] for key, obj in objects.items()}
+            if current != seen:
+                await self._save_watermark(json.dumps(current, sort_keys=True))
+                if seen is not None:
+                    changed = sorted(
+                        (obj for key, obj in objects.items() if seen.get(key) != obj["ETag"]),
+                        key=lambda obj: (obj["LastModified"], obj["Key"]),
                     )
+                    for obj in changed:
+                        yield self._build_event(
+                            obj["Key"], obj["ETag"], seen.get(obj["Key"]), obj["LastModified"], obj["Size"]
+                        )
+                seen = current
 
-                await asyncio.sleep(self.poke_interval)
+            await asyncio.sleep(self.poke_interval)

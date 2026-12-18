@@ -545,3 +545,132 @@ class TestS3KeyUpdateTrigger:
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k")
 
         assert trigger._watermark_key != S3KeyUpdateTrigger(**other_kwargs)._watermark_key
+
+
+def _obj(key, etag, last_modified=datetime(2026, 10, 5, 12, 0, 0), size=1):
+    return {"Key": key, "ETag": etag, "LastModified": last_modified, "Size": size}
+
+
+def _paginating_client(*listings):
+    """
+    Build a client whose ``list_objects_v2`` returns one listing per poll, split over two pages.
+
+    The last listing repeats once the others are used up.
+    """
+
+    async def paginate(**kwargs):
+        objects = next(remaining, listings[-1])
+        middle = len(objects) // 2
+        for page in (objects[:middle], objects[middle:]):
+            yield {"Contents": page} if page else {}
+
+    remaining = iter(listings)
+    paginator = async_mock.MagicMock(spec=["paginate"])
+    paginator.paginate.side_effect = paginate
+    client = async_mock.MagicMock(spec=["get_paginator"])
+    client.get_paginator.return_value = paginator
+    return client
+
+
+@async_mock.patch("airflow.providers.amazon.aws.triggers.s3.S3Hook.get_async_conn")
+class TestS3KeyUpdateTriggerPrefix:
+    @staticmethod
+    def _conn(mock_get_async_conn, *listings):
+        client = _paginating_client(*listings)
+        mock_get_async_conn.return_value.__aenter__.return_value = client
+        return client
+
+    def test_rejects_last_seen_etag_for_prefix(self, mock_get_async_conn):
+        with pytest.raises(ValueError, match="last_seen_etag"):
+            S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", last_seen_etag='"aaa"')
+
+    @pytest.mark.asyncio
+    async def test_records_existing_objects_then_fires_per_new_or_updated_object(self, mock_get_async_conn):
+        """The first listing only sets the baseline; later changes fire oldest first."""
+        later = datetime(2026, 10, 5, 13, 0, 0)
+        client = self._conn(
+            mock_get_async_conn,
+            [_obj("dir/a.csv", '"a1"'), _obj("dir/b.csv", '"b1"')],
+            [_obj("dir/a.csv", '"a1"'), _obj("dir/b.csv", '"b1"')],
+            [
+                _obj("dir/a.csv", '"a1"'),
+                _obj("dir/b.csv", '"b2"', last_modified=later, size=7),
+                _obj("dir/sub/c.csv", '"c1"'),
+            ],
+        )
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
+
+        payloads = await _collect(trigger, 2)
+
+        assert payloads == [
+            {
+                "bucket_name": "b",
+                "bucket_key": "dir/sub/c.csv",
+                "etag": '"c1"',
+                "previous_etag": None,
+                "last_modified": "2026-10-05T12:00:00",
+                "size": 1,
+            },
+            {
+                "bucket_name": "b",
+                "bucket_key": "dir/b.csv",
+                "etag": '"b2"',
+                "previous_etag": '"b1"',
+                "last_modified": "2026-10-05T13:00:00",
+                "size": 7,
+            },
+        ]
+        client.get_paginator.assert_called_with("list_objects_v2")
+        client.get_paginator.return_value.paginate.assert_called_with(Bucket="b", Prefix="dir/")
+
+    @pytest.mark.asyncio
+    async def test_ignores_folder_marker_and_deletions(self, mock_get_async_conn):
+        """A deleted object does not fire, and fires again as new once it is re-uploaded."""
+        self._conn(
+            mock_get_async_conn,
+            [_obj("dir/", '"marker"'), _obj("dir/a.csv", '"a1"')],
+            [_obj("dir/", '"marker2"')],
+            [_obj("dir/", '"marker2"'), _obj("dir/a.csv", '"a1"')],
+        )
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
+
+        payloads = await _collect(trigger, 1)
+
+        assert [(p["bucket_key"], p["previous_etag"]) for p in payloads] == [("dir/a.csv", None)]
+
+    @pytest.mark.asyncio
+    async def test_passes_requester_pays(self, mock_get_async_conn):
+        client = self._conn(mock_get_async_conn, [])
+        trigger = S3KeyUpdateTrigger(
+            bucket_name="b", bucket_key="dir/", poke_interval=0.01, hook_params={"requester_pays": True}
+        )
+
+        await _collect(trigger, 1, timeout=0.05)
+
+        client.get_paginator.return_value.paginate.assert_called_with(
+            Bucket="b", Prefix="dir/", RequestPayer="requester"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("supports_async", [True, False], ids=["async", "sync_fallback"])
+    async def test_resumes_from_and_persists_the_stored_map(self, mock_get_async_conn, supports_async):
+        """A restarted triggerer fires only for objects that changed since the stored map."""
+        self._conn(
+            mock_get_async_conn,
+            [_obj("dir/a.csv", '"a1"'), _obj("dir/b.csv", '"b1"')],
+            [_obj("dir/a.csv", '"a1"'), _obj("dir/b.csv", '"b1"')],
+            [_obj("dir/b.csv", '"b1"')],
+        )
+        store = _store('{"dir/a.csv": "\\"a1\\""}', supports_async=supports_async)
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
+        trigger.asset_state_store = store
+
+        payloads = await _collect(trigger, 2, timeout=0.3)
+
+        assert [p["bucket_key"] for p in payloads] == ["dir/b.csv"]
+        key = trigger._watermark_key
+        set_method = store.aset if supports_async else store.set
+        assert [c.args for c in set_method.call_args_list] == [
+            (key, '{"dir/a.csv": "\\"a1\\"", "dir/b.csv": "\\"b1\\""}'),
+            (key, '{"dir/b.csv": "\\"b1\\""}'),
+        ]
