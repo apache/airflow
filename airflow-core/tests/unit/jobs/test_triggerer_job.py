@@ -108,7 +108,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dynamic_region import DynamicRegion
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance
-from airflow.models.trigger import RecordedFailure
+from airflow.models.trigger import RecordedFailure, UnstorableTriggerEventError
 from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
@@ -5789,6 +5789,36 @@ def test_a_callback_whose_result_cannot_be_stored_fails_with_the_reason_in_its_l
     [line] = (tmp_path / "callback.log").read_text().splitlines()
     assert json.loads(line).items() >= {"level": "error", "reason": reason}.items()
     assert jobless_supervisor.logger_cache == {}
+
+
+def test_a_finished_trigger_keeps_its_log_open_until_its_last_queued_event_is_handled(
+    jobless_supervisor, mocker, tmp_path
+):
+    trigger_id = 1
+    events = [TriggerEventEntry(trigger_id, TriggerEvent(i), None) for i in range(TRIGGER_BATCH_SIZE + 1)]
+    # Only the last event, which the first batch leaves for the next pass, cannot be stored.
+    mocker.patch.object(
+        TriggerRunnerSupervisor,
+        "on_trigger_event",
+        autospec=True,
+        side_effect=[None] * TRIGGER_BATCH_SIZE + [UnstorableTriggerEventError("The event cannot be stored")],
+    )
+
+    with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+        jobless_supervisor.logger_cache[trigger_id] = TriggerLoggingFactory(log_path="trigger.log")
+        jobless_supervisor._handle_request(
+            messages.TriggerStateChanges(events=events, finished=[trigger_id]),
+            log=MagicMock(spec=FilteringBoundLogger),
+            req_id=0,
+        )
+        jobless_supervisor.handle_events()
+        assert trigger_id in jobless_supervisor.logger_cache
+        jobless_supervisor.handle_events()
+        jobless_supervisor._log_upload_executor.shutdown(wait=True)
+
+    assert jobless_supervisor.logger_cache == {}
+    [line] = (tmp_path / "trigger.log").read_text().splitlines()
+    assert json.loads(line).items() >= {"level": "error", "reason": "The event cannot be stored"}.items()
 
 
 class CustomTrigger(BaseTrigger):
