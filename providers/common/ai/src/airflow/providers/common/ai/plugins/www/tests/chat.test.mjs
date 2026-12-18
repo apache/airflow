@@ -404,13 +404,16 @@ for (const [outcome, feedbackResponse] of [
   });
 }
 
-test("a poll that is still pending prevents overlapping reads", async (t) => {
+test("polls never overlap, recover from a read error, and stop when the task ends", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const pending = Promise.withResolvers();
   let reads = 0;
   mock.method(globalThis, "fetch", async () => {
     reads += 1;
     if (reads === 2) return pending.promise;
+    if (reads === 4) {
+      return Response.json({ detail: { message: "Task ended", task_active: false } }, { status: 404 });
+    }
     return Response.json(baseSession());
   });
 
@@ -423,6 +426,11 @@ test("a poll that is still pending prevents overlapping reads", async (t) => {
   await act(async () => t.mock.timers.tick(3000));
   assert.equal(reads, 3);
   assert.doesNotMatch(chat.text(), /Read failed/);
+
+  await act(async () => t.mock.timers.tick(3000));
+  assert.match(chat.text(), /Task ended/);
+  await act(async () => t.mock.timers.tick(3000));
+  assert.equal(reads, 4);
 });
 
 test("a delayed feedback response preserves a newer review round", async (t) => {
