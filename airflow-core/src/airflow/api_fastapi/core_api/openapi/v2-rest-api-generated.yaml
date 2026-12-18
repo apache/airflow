@@ -15191,6 +15191,7 @@ components:
           anyOf:
           - type: string
             maxLength: 50
+            minLength: 1
           - type: 'null'
           title: Team Name
       additionalProperties: false
@@ -15329,6 +15330,7 @@ components:
           anyOf:
           - type: string
             maxLength: 50
+            minLength: 1
           - type: 'null'
           title: Team Name
       additionalProperties: false
@@ -15413,6 +15415,7 @@ components:
           anyOf:
           - type: string
             maxLength: 50
+            minLength: 1
           - type: 'null'
           title: Team Name
         commit_on_success:
@@ -18489,6 +18492,7 @@ components:
           anyOf:
           - type: string
             maxLength: 50
+            minLength: 1
           - type: 'null'
           title: Team Name
       additionalProperties: false
@@ -18542,6 +18546,7 @@ components:
           anyOf:
           - type: string
             maxLength: 50
+            minLength: 1
           - type: 'null'
           title: Team Name
       additionalProperties: false
@@ -20932,6 +20937,7 @@ components:
           anyOf:
           - type: string
             maxLength: 50
+            minLength: 1
           - type: 'null'
           title: Team Name
       additionalProperties: false

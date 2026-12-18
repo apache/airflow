@@ -85,7 +85,7 @@ class PoolPatchBody(StrictBaseModel):
     slots: PoolSlots | None = None
     description: str | None = None
     include_deferred: bool | None = None
-    team_name: str | None = Field(max_length=50, default=None)
+    team_name: str | None = Field(min_length=1, max_length=50, default=None)
 
     @model_validator(mode="after")
     def validate_team_name(self) -> PoolPatchBody:
@@ -104,7 +104,7 @@ class PoolBody(BasePool, StrictBaseModel):
     pool: Annotated[str, StringConstraints(pattern=r"\S", max_length=256)] = Field(alias="name")
     description: str | None = None
     include_deferred: bool = False
-    team_name: str | None = Field(max_length=50, default=None)
+    team_name: str | None = Field(min_length=1, max_length=50, default=None)
 
     @model_validator(mode="after")
     def validate_team_name(self) -> PoolBody:
