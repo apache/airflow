@@ -265,7 +265,11 @@
           "__var": {
             "type": "object",
             "required": [ "task_id" ],
-            "properties": { "task_id": { "type": "string" } }
+            "properties": {
+              "task_id": { "type": "string" },
+              "pool_slots": { "type": "integer" },
+              "priority_weight": { "type": "integer" }
+            }
           }
         }
       }
@@ -320,13 +324,13 @@
         "retries": { "type": "number", "default": 0 },
         "queue": { "type": "string", "default": "default" },
         "pool": { "type": "string", "default": "default_pool" },
-        "pool_slots": { "type": "number", "default": 1 },
+        "pool_slots": { "type": "integer", "default": 1 },
         "execution_timeout": { "$ref": "#/definitions/timedelta" },
         "retry_delay": { "$ref": "#/definitions/timedelta", "default": 300.0 },
         "retry_exponential_backoff": { "type": "number", "default": 0 },
         "max_retry_delay": { "$ref": "#/definitions/timedelta" },
         "params": { "$ref": "#/definitions/params" },
-        "priority_weight": { "type": "number", "default": 1 },
+        "priority_weight": { "type": "integer", "default": 1 },
         "weight_rule": { "type": "string", "default": "downstream" },
         "executor": { "type": "string" },
         "executor_config": { "$ref": "#/definitions/dict" },
