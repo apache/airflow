@@ -223,6 +223,28 @@ class CloudSecretManagerBackend(BaseSecretsBackend, LoggingMixin):
 
         return self._get_secret(self.variables_prefix, key, team_name)
 
+    def set_variable(self, key: str, value: str, team_name: str | None = None) -> None:
+        """
+        Set Airflow Variable in Google Cloud Secret Manager by adding a new secret version.
+
+        :param key: Variable Key
+        :param value: Variable Value
+        :param team_name: Team name associated to the task trying to set the variable (if any)
+        """
+        if self.variables_prefix is None:
+            return
+
+        if self._names_a_team_namespace(key):
+            self._log_refusal("variable", key)
+            return
+
+        if team_name:
+            secret_id = self._build_team_secret_name(self.variables_prefix, team_name, key)
+        else:
+            secret_id = self.build_path(self.variables_prefix, key, self.sep)
+
+        self.client.set_secret(secret_id=secret_id, secret_value=value, project_id=self.project_id)
+
     def get_config(self, key: str) -> str | None:
         """
         Get Airflow Configuration.
