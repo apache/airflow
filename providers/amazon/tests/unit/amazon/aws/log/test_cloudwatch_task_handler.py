@@ -83,9 +83,7 @@ def _cleanup_cloudwatch_handlers():
     # up to FLUSH_TIMEOUT waiting for an undrainable queue — mock_aws is gone.
     # Closing here while mock_aws is still active drains cleanly.
     yield
-    for handler in list(CloudWatchRemoteLogIO._live_handlers):
-        with contextlib.suppress(Exception):
-            handler.close()
+    CloudWatchRemoteLogIO._close_live_handlers()
     for handler_ref in logging._handlerList[:]:
         handler = handler_ref()
         if handler is not None and isinstance(handler, CloudWatchLogHandler):
@@ -1370,6 +1368,20 @@ class TestCloudWatchPerStreamFlush:
                     assert handler.shutting_down is False
                 finally:
                     release_create.set()
+
+    def test_atexit_hook_flushes_queued_logs_without_upload_or_close(self, tmp_path):
+        subject = self._make_io(tmp_path)
+        stream = "triggers/trigger_id=4/triggerer_job_id=1/trigger.log"
+
+        with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
+            proc = subject.processors[0]
+            for i in range(20):
+                self._emit(proc, tmp_path, stream, f"line-{i}")
+
+            CloudWatchRemoteLogIO._close_live_handlers()
+
+            _, logs = subject.stream(stream, None)
+            assert _events(logs) == [f"line-{i}" for i in range(20)]
 
 
 @pytest.mark.db_test

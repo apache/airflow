@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import atexit
 import contextlib
 import copy
 import inspect
@@ -575,6 +576,13 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             ),
         }
 
+    @classmethod
+    def _close_live_handlers(cls) -> None:
+        """Flush and close all live watchtower handlers at process exit."""
+        for handler in list(cls._live_handlers):
+            with contextlib.suppress(Exception):
+                handler.close()
+
     def _parse_log_event_as_dumped_json(self, event: CloudWatchLogEvent) -> str:
         event_dt = datetime.fromtimestamp(event["timestamp"] / 1000.0, tz=UTC).isoformat()
         event_msg = event["message"]
@@ -586,6 +594,12 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             message = {"timestamp": event_dt, "event": event_msg}
 
         return json.dumps(message)
+
+
+# Watchtower handlers owned by CloudWatchRemoteLogIO are unregistered from stdlib
+# logging._handlerList so dictConfig() resets do not close or block on them.
+# Flush them explicitly on normal process exit via atexit instead.
+atexit.register(CloudWatchRemoteLogIO._close_live_handlers)
 
 
 class CloudwatchTaskHandler(FileTaskHandler, LoggingMixin):
