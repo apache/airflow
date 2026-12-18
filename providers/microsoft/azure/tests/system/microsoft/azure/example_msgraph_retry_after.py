@@ -17,7 +17,7 @@
 """
 Wait for the ``Retry-After`` Microsoft Graph sent before running a throttled task again.
 
-Needs Airflow 3.3 or later, which added retry policies.
+Needs Airflow 3.4 or later, which added ``RetryDecision.reschedule`` to retry policies.
 """
 
 from __future__ import annotations
