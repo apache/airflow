@@ -178,6 +178,13 @@ This will create the following test users:
     * op:op               (Op role)
     * testadmin:testadmin (Admin role)
 
+**KeycloakAuthManager**
+
+Run Breeze with ``--backend postgres --auth-manager KeycloakAuthManager`` to use the Keycloak auth manager. Breeze
+starts Keycloak and creates a realm and a client for Airflow, but no users or permissions. See
+`Setting up Keycloak Client for Breeze <../../../contributing-docs/21_keycloak_client_settings.rst>`_ for the
+next steps.
+
 .. note::
     ``airflow users`` command is only available when `FAB auth manager <https://airflow.apache.org/docs/apache-airflow-providers-fab/stable/auth-manager/index.html>`_ is enabled.
 
