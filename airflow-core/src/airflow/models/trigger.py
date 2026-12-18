@@ -34,6 +34,7 @@ from sqlalchemy import (
     and_,
     case,
     delete,
+    false,
     func,
     or_,
     select,
@@ -52,7 +53,7 @@ from airflow.models.taskinstance import TaskInstance
 from airflow.serialization.enums import stringify_encoding_keys
 from airflow.triggers.base import AssetTriggerEvent, BaseTaskEndEvent
 from airflow.utils.session import NEW_SESSION, provide_session
-from airflow.utils.sqlalchemy import UtcDateTime, with_row_locks
+from airflow.utils.sqlalchemy import UtcDateTime, get_dialect_name, with_row_locks
 from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
@@ -487,28 +488,25 @@ class Trigger(Base):
         # One Dag bag for the whole event, so a trigger that ends many tasks of a Dag loads it once.
         dag_bag = DBDagBag()
         resumed_task = False
-        waiting = (
-            TaskInstance.trigger_id == trigger_id,
-            TaskInstance.state == TaskInstanceState.DEFERRED,
-            TaskInstance.working_set.is_(True),
-        )
-        candidates = select(TaskInstance.id).where(*waiting).order_by(TaskInstance.id)
-        for ti_id in session.scalars(candidates).all():
-            # Claim before dispatch: a task-end event can enqueue callbacks before changing state.
-            result = session.execute(
+        if get_dialect_name(session) == "sqlite":
+            # SQLite ignores FOR UPDATE. Reserve the writer before reading without changing any rows.
+            session.execute(
                 update(TaskInstance)
-                .where(TaskInstance.id == ti_id, *waiting)
-                .values(trigger_id=None)
+                .where(false())
+                .values(state=TaskInstance.state)
                 .execution_options(synchronize_session=False)
             )
-            matched = getattr(result, "rowcount", None)
-            if matched == 0:
-                continue
-            if matched != 1:
-                raise RuntimeError(f"Unexpected row count claiming task instance {ti_id}: {matched}")
-            task_instance = session.scalars(
-                select(TaskInstance).where(TaskInstance.id == ti_id).execution_options(populate_existing=True)
-            ).one()
+
+        # Dispatch can enqueue callbacks before the state change. Lock even when scheduler
+        # row locking is disabled, and refresh attempts already in the identity map.
+        candidates = (
+            select(TaskInstance)
+            .where(TaskInstance.trigger_id == trigger_id, TaskInstance.state == TaskInstanceState.DEFERRED)
+            .order_by(TaskInstance.id)
+            .with_for_update(of=TaskInstance, key_share=True)
+            .execution_options(populate_existing=True)
+        )
+        for task_instance in session.scalars(candidates):
             handle_event_submit(event, task_instance=task_instance, session=session, dag_bag=dag_bag)
             resumed_task = True
 
