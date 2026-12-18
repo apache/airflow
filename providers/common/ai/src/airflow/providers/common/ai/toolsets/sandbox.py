@@ -433,7 +433,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         # claimed now, so a wrong handle or a held sandbox fails the run before the
         # model has spent anything, and the tool descriptions can state the lifetime.
         # Read here, not in the thread: the exception being handled belongs to this frame.
-        self._handling_at_enter = sys.exc_info()[1]
+        self._handling_at_enter = sys.exception()
         await asyncio.to_thread(self._open_run)
         return self
 
@@ -561,7 +561,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         entered is not it: that run was started from inside an ``except`` block, and it
         may well have succeeded.
         """
-        handling = sys.exc_info()[1]
+        handling = sys.exception()
         return handling is not None and handling is not self._handling_at_enter
 
     def __enter__(self) -> Self:

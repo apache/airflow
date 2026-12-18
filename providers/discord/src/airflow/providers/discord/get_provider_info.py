@@ -52,7 +52,10 @@ def get_provider_info():
                 "hook-name": "Discord",
                 "connection-type": "discord",
                 "conn-fields": {
-                    "webhook_endpoint": {"label": "Webhook Endpoint", "schema": {"type": ["string", "null"]}}
+                    "webhook_endpoint": {
+                        "label": "Webhook Endpoint",
+                        "schema": {"type": ["string", "null"], "format": "password"},
+                    }
                 },
             }
         ],

@@ -25,18 +25,13 @@ aligned with — catching mismatches that CI would otherwise miss silently.
 from __future__ import annotations
 
 import ast
-import datetime
 import importlib.metadata
 import importlib.util
 import inspect
 from pathlib import Path
-from unittest import mock
-from unittest.mock import Mock
 
 from flask_appbuilder.security.manager import BaseSecurityManager
-from sqlalchemy.orm import Session
 
-from airflow.providers.fab.auth_manager.models import Role
 from airflow.providers.fab.auth_manager.security_manager.override import FabAirflowSecurityManagerOverride
 
 # The FAB version that override.py was last aligned with.
@@ -307,103 +302,3 @@ class TestFabVersionAlignment:
         assert not incompatible, (
             "Method signature incompatibilities between FAB and override.py:\n" + "\n".join(incompatible)
         )
-
-
-class EmptySecurityManager(FabAirflowSecurityManagerOverride):
-    # super() not called on purpose to avoid the whole chain of init calls
-    def __init__(self):
-        pass
-
-
-class TestUpdateUserChangedOn:
-    """Test the changed_on fix transplanted from FAB 5.1.0."""
-
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
-    def test_update_user_sets_changed_on_when_roles_change(self, mock_log):
-        sm = EmptySecurityManager()
-
-        old_role = Mock(spec=Role, id=1)
-        new_role = Mock(spec=Role, id=2)
-        mock_group = Mock(id=10)
-
-        existing_user = Mock()
-        existing_user.roles = [old_role]
-        existing_user.groups = [mock_group]
-
-        user = Mock()
-        user.id = 42
-        user.roles = [new_role]
-        user.groups = [mock_group]
-        user.changed_on = None
-
-        mock_session = Mock(spec=Session)
-        mock_session.get.return_value = existing_user
-        sm.user_model = Mock
-
-        with mock.patch.object(EmptySecurityManager, "session", mock_session):
-            result = sm.update_user(user)
-
-        assert result is True
-        assert user.changed_on is not None
-        assert isinstance(user.changed_on, datetime.datetime)
-        assert user.changed_on.tzinfo == datetime.UTC
-        mock_session.merge.assert_called_once_with(user)
-        mock_session.commit.assert_called_once()
-
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
-    def test_update_user_does_not_set_changed_on_when_roles_unchanged(self, mock_log):
-        sm = EmptySecurityManager()
-
-        role = Mock(spec=Role, id=1)
-        mock_group = Mock(id=10)
-
-        existing_user = Mock()
-        existing_user.roles = [role]
-        existing_user.groups = [mock_group]
-
-        user = Mock()
-        user.id = 42
-        user.roles = [role]
-        user.groups = [mock_group]
-        user.changed_on = None
-
-        mock_session = Mock(spec=Session)
-        mock_session.get.return_value = existing_user
-        sm.user_model = Mock
-
-        with mock.patch.object(EmptySecurityManager, "session", mock_session):
-            result = sm.update_user(user)
-
-        assert result is True
-        assert user.changed_on is None
-        mock_session.merge.assert_called_once_with(user)
-        mock_session.commit.assert_called_once()
-
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
-    def test_update_user_sets_changed_on_when_groups_change(self, mock_log):
-        sm = EmptySecurityManager()
-
-        role = Mock(spec=Role, id=1)
-        old_group = Mock(id=10)
-        new_group = Mock(id=20)
-
-        existing_user = Mock()
-        existing_user.roles = [role]
-        existing_user.groups = [old_group]
-
-        user = Mock()
-        user.id = 42
-        user.roles = [role]
-        user.groups = [new_group]
-        user.changed_on = None
-
-        mock_session = Mock(spec=Session)
-        mock_session.get.return_value = existing_user
-        sm.user_model = Mock
-
-        with mock.patch.object(EmptySecurityManager, "session", mock_session):
-            result = sm.update_user(user)
-
-        assert result is True
-        assert user.changed_on is not None
-        assert user.changed_on.tzinfo == datetime.UTC

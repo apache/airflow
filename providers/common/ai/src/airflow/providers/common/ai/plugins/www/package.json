@@ -1,6 +1,6 @@
 {
   "name": "hitl-review",
-  "packageManager": "pnpm@9.14.2",
+  "packageManager": "pnpm@10.34.9",
   "private": true,
   "version": "0.0.0",
   "engines": {
@@ -43,7 +43,7 @@
     "@vitejs/plugin-react-swc": "^4.2.3",
     "happy-dom": "^21.0.1",
     "typescript": "~5.9.3",
-    "vite": "^8.1.6",
+    "vite": "^8.1.7",
     "vite-plugin-css-injected-by-js": "^3.5.2",
     "vite-plugin-dts": "^4.5.4"
   },

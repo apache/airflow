@@ -30,14 +30,15 @@ import {
 } from "../../src/sdk/dag.js";
 import { serializeDag } from "../../src/coordinator/serde.js";
 import { brand } from "../../src/sdk/brand.js";
-import type { TaskClient } from "../../src/sdk/client.js";
+import type { CoordinatorClient } from "../../src/coordinator/client.js";
 import { runInTaskScope, type TaskContext } from "../../src/sdk/task.js";
+import { fakeOf } from "../helpers/casts.js";
 
 function branchedDag(dagId = "d", choose?: (refs: Record<string, TaskRef>) => unknown) {
   const dag = new Dag(dagId);
-  const long = dag.task("handle_long", async () => undefined)();
-  const short = dag.task("handle_short", async () => undefined)();
-  const other = dag.task("handle_other", async () => undefined)();
+  const long = dag.task("handle_long", async () => undefined);
+  const short = dag.task("handle_short", async () => undefined);
+  const other = dag.task("handle_other", async () => undefined);
   const refs = { long, short, other };
   const decider = dag.switch(async () => (choose ? (choose(refs) as TaskRef) : long), undefined, {
     taskId: "pick_path",
@@ -53,8 +54,8 @@ function branded<T extends object>(value: T): T {
 async function runHandler(dag: Dag, taskId: string, args: unknown = {}) {
   const skipDownstreamTasks = vi.fn(async () => undefined);
   const setXCom = vi.fn(async () => undefined);
-  const client = { skipDownstreamTasks, setXCom } as unknown as TaskClient;
-  const ctx = { dagId: dag.dagId, taskId } as unknown as TaskContext;
+  const client = fakeOf<CoordinatorClient>({ skipDownstreamTasks, setXCom });
+  const ctx = fakeOf<TaskContext>({ dagId: dag.dagId, taskId });
   const handler = getDagTaskRecords(dag).get(taskId)!.fn;
   const returned = await runInTaskScope({ ctx, client }, () =>
     (handler as (args: unknown) => Promise<unknown>)(args),
@@ -63,6 +64,21 @@ async function runHandler(dag: Dag, taskId: string, args: unknown = {}) {
 }
 
 describe("dag.switch", () => {
+  it("takes its id first, as dag.task does", () => {
+    const dag = new Dag("d");
+    const long = dag.task("handle_long", async () => undefined);
+    const routed = dag.task("handle_routed", async () => undefined);
+    dag.switch("pick_path", async () => long).case(long);
+    dag
+      .taskGroup("routing")
+      .switch("pick", async () => routed)
+      .case(routed);
+
+    expect(dag.taskIds).toEqual(
+      expect.arrayContaining(["pick_path", "routing.pick", "handle_long", "handle_routed"]),
+    );
+  });
+
   it("marks the decider as deciding skips, which Airflow reads on a clear", () => {
     const { dag, long, short, decider } = branchedDag();
     decider.case(long).case(short);
@@ -134,8 +150,8 @@ describe("dag.switch", () => {
       decider.case(long).case(short);
 
       const skipDownstreamTasks = vi.fn(async () => undefined);
-      const client = { skipDownstreamTasks, setXCom: vi.fn() } as unknown as TaskClient;
-      const ctx = { dagId: "d", taskId: "pick_path" } as unknown as TaskContext;
+      const client = fakeOf<CoordinatorClient>({ skipDownstreamTasks, setXCom: vi.fn() });
+      const ctx = fakeOf<TaskContext>({ dagId: "d", taskId: "pick_path" });
       const handler = getDagTaskRecords(dag).get("pick_path")!.fn;
 
       await expect(
@@ -149,7 +165,7 @@ describe("dag.switch", () => {
 
   it("carries edges of its own, like any task", () => {
     const { dag, long, decider } = branchedDag();
-    const extracted = dag.task("extract", async () => undefined)();
+    const extracted = dag.task("extract", async () => undefined);
     decider.case(long);
 
     decider.after(extracted);
@@ -160,10 +176,10 @@ describe("dag.switch", () => {
     });
   });
 
-  it("takes the decider's id from the handler's name, and its inputs from the factory", () => {
+  it("takes the decider's id from the handler's name, and its inputs as a task does", () => {
     const dag = new Dag("d");
-    const long = dag.task("handle_long", async () => undefined)();
-    const extracted = dag.task("extract", async () => 3)();
+    const long = dag.task("handle_long", async () => undefined);
+    const extracted = dag.task("extract", async () => 3);
     async function pickPath({ rows }: { rows: number }): Promise<TaskRef> {
       return rows > 1 ? long : long;
     }
@@ -176,7 +192,7 @@ describe("dag.switch", () => {
 
   it("stands at the other end of an edge, as Go's .After(pick) does", () => {
     const { dag, long, decider } = branchedDag();
-    const notified = dag.task("notify", async () => undefined)();
+    const notified = dag.task("notify", async () => undefined);
     decider.case(long);
 
     notified.after(decider);
@@ -186,8 +202,8 @@ describe("dag.switch", () => {
 
   it("declares a switch in a task group, under the group's prefix", async () => {
     const dag = new Dag("d");
-    const long = dag.task("handle_long", async () => undefined)();
-    const short = dag.task("handle_short", async () => undefined)();
+    const long = dag.task("handle_long", async () => undefined);
+    const short = dag.task("handle_short", async () => undefined);
     const pick = dag
       .taskGroup("routing")
       .switch(async () => long, undefined, { taskId: "pick_path" });
@@ -213,7 +229,8 @@ describe("dag.switch", () => {
     it("a labelled case", () => {
       const { long, decider } = branchedDag();
 
-      expect(() => decider.case(Label.of("long").on(long) as never)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => decider.case(Label.of("long").on(long))).toThrowError(
         'A case of "pick_path" of Dag "d" was given Label.of(...).on(...); label a branch ' +
           'edge by redrawing it from "pick_path" with before(Label.of("text").on(task))',
       );
@@ -223,7 +240,8 @@ describe("dag.switch", () => {
       const { dag, decider } = branchedDag();
       const group = dag.taskGroup("staging");
 
-      expect(() => decider.case(group as never)).toThrowError(
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => decider.case(group)).toThrowError(
         /A case of Dag "d" branch "pick_path" has to be a task, not a task group/,
       );
     });

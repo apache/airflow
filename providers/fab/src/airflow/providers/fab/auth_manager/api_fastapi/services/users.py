@@ -213,7 +213,7 @@ class FABAuthManagerUsers:
             # supported way to change a password -- already does this; going through the
             # user-management API must not silently skip it.
             #
-            # Deliberately ordered *after* persistence, unlike `reset_password`.
+            # Deliberately ordered *after* persistence, as in `reset_password`.
             # `reset_user_sessions` commits its deletions immediately, so invalidating
             # first would log the user out even when the password update then fails,
             # leaving the old password working and the user evicted for nothing.
