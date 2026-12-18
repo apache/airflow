@@ -41,12 +41,16 @@ from airflow_breeze.utils.fork_ci_messages import (
     JOB_STATUS_CONTEXT_PREFIX,
     STALE_JOB_STATUS,
     STATUS_CONTEXT,
+    STATUS_STATES,
+    TURNS,
+    WHY_FORK_CI,
     BaseCheck,
     FailedJob,
     JobCounts,
     Marker,
     parse_marker,
     render_marker,
+    status_description,
 )
 from airflow_breeze.utils.fork_ci_reconcile import (
     GATE_PROTECTED_PATHS,
@@ -275,11 +279,11 @@ def test_setup_required_comment_gives_the_command():
     [
         pytest.param(
             "STARTUP_FAILURE",
-            "Fork CI run could not start - check your fork's Actions settings",
+            "Author's turn: check your fork's Actions settings",
             True,
             id="startup-failure",
         ),
-        pytest.param("FAILURE", "Fork CI failed - see Details", False, id="failure"),
+        pytest.param("FAILURE", "Author's turn: fix the failed jobs", False, id="failure"),
     ],
 )
 def test_a_run_that_could_not_start_points_to_the_fork_settings(
@@ -292,7 +296,8 @@ def test_a_run_that_could_not_start_points_to_the_fork_settings(
     assert plan.state == ForkState.FAILED
     assert plan.draft is None
     assert plan.status == ("failure", RUN_URL, expected_description)
-    assert ("**Fork CI: could not start.**" in plan.marker_comment) is explains_settings
+    assert f"**{expected_description}**" in plan.marker_comment
+    assert ("GitHub could not start the `Tests (AMD)` run" in plan.marker_comment) is explains_settings
     assert ("Settings > Actions > General" in plan.marker_comment) is explains_settings
     assert '"state": "failed"' in plan.marker_comment
 
@@ -439,7 +444,8 @@ def test_green_keeps_an_author_draft_out_of_the_review_queue(last_draft_actor):
     assert plan.draft is None
     assert plan.add_labels == []
     assert plan.remove_labels == ["ready for maintainer review"]
-    assert "Mark it ready for review when it is." in plan.marker_comment
+    assert "**Author's turn: mark it ready for review**" in plan.marker_comment
+    assert plan.status == ("success", RUN_URL, "Author's turn: mark it ready for review")
 
 
 def test_green_labels_a_ready_pull_request():
@@ -458,11 +464,7 @@ def test_green_is_not_trusted_when_ci_files_change():
     assert plan.draft is None
     assert plan.add_labels == ["needs project ci"]
     assert plan.remove_labels == ["ready for maintainer review"]
-    assert plan.status == (
-        "pending",
-        RUN_URL,
-        "Fork CI passed, but CI files changed - a maintainer must run project CI",
-    )
+    assert plan.status == ("pending", RUN_URL, "Maintainers' turn: review the CI change and run project CI")
     assert plan.attention == []
     assert plan.ci_passed is None
     changes.assert_called_once_with()
@@ -475,10 +477,12 @@ def test_green_is_not_trusted_when_ci_files_change():
             "github-actions[bot]",
             False,
             ["needs project ci"],
-            "run project CI for it before it can be merged",
+            "**Maintainers' turn: review the CI change and run project CI**",
             id="bot-draft-undrafted",
         ),
-        pytest.param("someone", None, [], "Once you mark it ready for review", id="author-draft-kept"),
+        pytest.param(
+            "someone", None, [], "**Author's turn: mark it ready for review**", id="author-draft-kept"
+        ),
     ],
 )
 def test_green_unverified_does_not_keep_a_bot_draft(
@@ -529,42 +533,45 @@ def test_needs_project_ci_label_is_removed_outside_green_unverified(
     assert "needs project ci" not in plan.add_labels
 
 
-GREEN_STATUS = ("success", RUN_URL, "Fork CI passed - see Details")
-UNVERIFIED_STATUS = (
-    "pending",
-    RUN_URL,
-    "Fork CI passed, but CI files changed - a maintainer must run project CI",
-)
+GREEN_STATUS = ("success", RUN_URL, "Maintainers' turn: review")
+UNVERIFIED_STATUS = ("pending", RUN_URL, "Maintainers' turn: review the CI change and run project CI")
 
 
 CI_PASSED = ("success", RUN_URL, "Fork CI passed; base main@def4567890 was 3 commits behind, no overlap")
 CI_PASSED_REVOKED = ("pending", RUN_URL, "Fork CI result no longer trusted for this commit")
 OVERLAPPING_BASE = BaseCheck(MERGE_BASE, 3, ("a.py",))
-REBASE_NEEDED = ("pending", RUN_URL, "Rebase on main and push: main changed 1 of the same files since")
+REBASE_NEEDED = (
+    "pending",
+    RUN_URL,
+    "Author's turn: rebase and push - the base branch changed 1 of the same files since",
+)
 
 
 @pytest.mark.parametrize(
-    ("fork", "changes_ci_files", "base", "ci_passed_state", "expected"),
+    ("fork", "changes_ci_files", "base", "ci_passed_before", "expected"),
     [
         pytest.param(GREEN, False, CURRENT_BASE, None, CI_PASSED, id="green-posts-success"),
-        pytest.param(GREEN, False, CURRENT_BASE, "success", None, id="green-already-posted"),
-        pytest.param(GREEN, False, CURRENT_BASE, "pending", CI_PASSED, id="green-after-revoke"),
+        pytest.param(GREEN, False, CURRENT_BASE, CI_PASSED, None, id="green-already-posted"),
+        pytest.param(GREEN, False, CURRENT_BASE, CI_PASSED_REVOKED, CI_PASSED, id="green-after-revoke"),
         pytest.param(GREEN, True, CURRENT_BASE, None, None, id="unverified-gets-none"),
         pytest.param(GREEN, False, OVERLAPPING_BASE, None, REBASE_NEEDED, id="old-base-asks-to-rebase"),
-        pytest.param(GREEN, False, OVERLAPPING_BASE, "success", REBASE_NEEDED, id="old-base-revokes"),
-        pytest.param(GREEN, False, OVERLAPPING_BASE, "pending", None, id="old-base-already-pending"),
+        pytest.param(GREEN, False, OVERLAPPING_BASE, CI_PASSED, REBASE_NEEDED, id="old-base-revokes"),
+        pytest.param(GREEN, False, OVERLAPPING_BASE, REBASE_NEEDED, None, id="old-base-already-pending"),
+        pytest.param(
+            GREEN, False, OVERLAPPING_BASE, CI_PASSED_REVOKED, REBASE_NEEDED, id="old-base-after-revoke"
+        ),
         pytest.param(GREEN, False, None, None, None, id="base-not-compared-gets-none"),
-        pytest.param(GREEN, False, None, "success", CI_PASSED_REVOKED, id="base-not-compared-revokes"),
+        pytest.param(GREEN, False, None, CI_PASSED, CI_PASSED_REVOKED, id="base-not-compared-revokes"),
         pytest.param(
             ForkObservation(suite_status="COMPLETED", suite_conclusion="FAILURE", run_url=RUN_URL),
             False,
             CURRENT_BASE,
-            "success",
+            CI_PASSED,
             CI_PASSED_REVOKED,
             id="failed-rerun-revokes",
         ),
         pytest.param(
-            GREEN, True, CURRENT_BASE, "success", CI_PASSED_REVOKED, id="unverified-after-retarget-revokes"
+            GREEN, True, CURRENT_BASE, CI_PASSED, CI_PASSED_REVOKED, id="unverified-after-retarget-revokes"
         ),
         pytest.param(
             ForkObservation(suite_status="IN_PROGRESS", run_url=RUN_URL),
@@ -577,10 +584,14 @@ REBASE_NEEDED = ("pending", RUN_URL, "Rebase on main and push: main changed 1 of
     ],
 )
 def test_ci_passed_reports_trusted_green_on_a_current_base_only(
-    fork, changes_ci_files, base, ci_passed_state, expected
+    fork, changes_ci_files, base, ci_passed_before, expected
 ):
+    state, _, description = ci_passed_before or (None, None, None)
     plan, _, _ = _classify(
-        _pr(ci_passed_state=ci_passed_state), fork, changes_ci_files=changes_ci_files, base=base
+        _pr(ci_passed_state=state, ci_passed_description=description),
+        fork,
+        changes_ci_files=changes_ci_files,
+        base=base,
     )
 
     assert plan.ci_passed == expected
@@ -656,7 +667,7 @@ def test_green_records_the_base_it_tested(pr_overrides, compared, expected_base)
         pytest.param(UNVERIFIED_STATUS, None, ForkState.GREEN_UNVERIFIED, False, id="status-unverified"),
         pytest.param(None, None, ForkState.GREEN, True, id="no-status-on-new-commit"),
         pytest.param(
-            ("pending", RUN_URL, "Fork CI running - see Details"),
+            ("pending", RUN_URL, "No action needed: CI is running in the fork"),
             None,
             ForkState.GREEN,
             True,
@@ -665,11 +676,18 @@ def test_green_records_the_base_it_tested(pr_overrides, compared, expected_base)
         pytest.param(None, _marker("green"), ForkState.GREEN, True, id="marker-is-not-trusted"),
         pytest.param(("success", RUN_URL, "forged"), None, ForkState.GREEN, True, id="unknown-status"),
         pytest.param(
-            ("success", RUN_URL, "Fork CI passed - see Details (130 jobs passed)"),
+            ("success", RUN_URL, "Maintainers' turn: review (130 jobs passed)"),
             None,
             ForkState.GREEN,
             False,
             id="status-green-with-passed-jobs",
+        ),
+        pytest.param(
+            ("success", RUN_URL, "Author's turn: mark it ready for review"),
+            None,
+            ForkState.GREEN,
+            False,
+            id="status-green-author-draft",
         ),
         pytest.param(
             (UNVERIFIED_STATUS[0], RUN_URL, f"{UNVERIFIED_STATUS[2]} (1 job passed)"),
@@ -722,32 +740,62 @@ def test_green_is_not_trusted_for_a_head_shared_across_bases():
     changes.assert_not_called()
 
 
+def test_an_author_draft_on_a_head_shared_across_bases_waits_for_its_author():
+    plan, _, _ = _classify(_pr(last_draft_actor="someone"), GREEN, head_shared_across_bases=True)
+
+    assert plan.state == ForkState.GREEN_UNVERIFIED
+    assert plan.status == ("pending", RUN_URL, "Author's turn: mark it ready for review")
+    assert "**Author's turn: mark it ready for review**" in plan.marker_comment
+    assert plan.add_labels == []
+
+
 @pytest.mark.parametrize(
     ("status", "expected"),
     [
+        pytest.param(("success", RUN_URL, "Maintainers' turn: review (12 jobs passed)"), "green", id="green"),
         pytest.param(
-            ("success", RUN_URL, "Fork CI passed - see Details (12 jobs passed)"), "green", id="green"
+            ("success", RUN_URL, "Author's turn: rebase and push (12 jobs passed)"),
+            "green",
+            id="green-on-an-old-base",
         ),
         pytest.param(
-            ("pending", RUN_URL, "Fork CI running - see Details (1 job passed)"), "running", id="running"
+            ("pending", RUN_URL, "No action needed: CI is running in the fork (1 job passed)"),
+            "running",
+            id="running",
         ),
         pytest.param(
-            ("error", RUN_URL, "Project CI ran for a gated pull request - see Details (3 jobs passed)"),
+            (
+                "error",
+                RUN_URL,
+                "Maintainers' turn: check the project CI run that should not have run (3 jobs passed)",
+            ),
             None,
             id="count-on-a-state-without-one",
         ),
         pytest.param(
-            ("success", RUN_URL, "Fork CI passed - see Details (many jobs passed)"), None, id="no-number"
+            ("success", RUN_URL, "Maintainers' turn: review (many jobs passed)"), None, id="no-number"
         ),
         pytest.param(
-            ("failure", RUN_URL, "Fork CI failed - see Details (97 jobs passed, 31 cancelled)"),
+            ("failure", RUN_URL, "Author's turn: fix the failed jobs (97 jobs passed, 31 cancelled)"),
             "failed",
             id="with-cancelled",
+        ),
+        pytest.param(
+            ("success", RUN_URL, "Fork CI passed - see Details (12 jobs passed)"),
+            "green",
+            id="written-before-the-turn-texts",
         ),
     ],
 )
 def test_status_state_reads_job_counts(status, expected):
     assert status_state(status) == expected
+
+
+@pytest.mark.parametrize("case", [case for case in TURNS if case.state in STATUS_STATES])
+def test_status_state_reads_back_every_turn(case):
+    description = status_description(case, JobCounts(97, 31))
+
+    assert status_state((STATUS_STATES[case.state], RUN_URL, description)) == (case.state)
 
 
 @pytest.mark.parametrize(
@@ -756,26 +804,32 @@ def test_status_state_reads_job_counts(status, expected):
         pytest.param(
             None,
             JobCounts(130),
-            ("success", RUN_URL, "Fork CI passed - see Details (130 jobs passed)"),
+            ("success", RUN_URL, "Maintainers' turn: review (130 jobs passed)"),
             id="counted",
         ),
         pytest.param(
-            ("success", RUN_URL, "Fork CI passed - see Details (130 jobs passed)"),
+            ("success", RUN_URL, "Maintainers' turn: review (130 jobs passed)"),
             None,
             None,
             id="count-kept-when-jobs-not-read",
         ),
         pytest.param(
-            ("success", RUN_URL, "Fork CI passed - see Details (129 jobs passed)"),
+            ("success", RUN_URL, "Maintainers' turn: review (129 jobs passed)"),
             JobCounts(130),
-            ("success", RUN_URL, "Fork CI passed - see Details (130 jobs passed)"),
+            ("success", RUN_URL, "Maintainers' turn: review (130 jobs passed)"),
             id="count-updated",
         ),
         pytest.param(
-            ("success", RUN_URL, "Fork CI passed - see Details (130 jobs passed, 2 cancelled)"),
+            ("success", RUN_URL, "Maintainers' turn: review (130 jobs passed, 2 cancelled)"),
             None,
             None,
             id="cancelled-count-kept",
+        ),
+        pytest.param(
+            ("success", RUN_URL, "Author's turn: mark it ready for review (130 jobs passed)"),
+            None,
+            ("success", RUN_URL, "Maintainers' turn: review (130 jobs passed)"),
+            id="count-kept-when-the-turn-changes",
         ),
     ],
 )
@@ -797,7 +851,7 @@ def test_fork_status_shows_the_job_counts(current_status, job_counts, expected_s
 
 
 def test_fork_status_does_not_carry_a_count_into_another_state():
-    running = ("pending", RUN_URL, "Fork CI running - see Details (40 jobs passed)")
+    running = ("pending", RUN_URL, "No action needed: CI is running in the fork (40 jobs passed)")
     plan = classify(
         _pr(current_status=running),
         GREEN,
@@ -883,7 +937,7 @@ def test_nudge_on_transition_from_setup_required():
 
     assert plan.state == ForkState.AWAITING_PUSH
     assert len(plan.new_comments) == 1
-    assert "Push this branch again" in plan.new_comments[0]
+    assert plan.new_comments[0].startswith("**Author's turn: push a new commit**")
 
 
 @pytest.mark.parametrize(
@@ -901,7 +955,7 @@ def test_comment_when_workflow_disabled_after_it_worked(marker, workflow_state, 
 
     assert plan.state == ForkState.SETUP_REQUIRED
     assert len(plan.new_comments) == 1
-    assert "Fork CI stopped running" in plan.new_comments[0]
+    assert plan.new_comments[0].startswith("**Author's turn: enable CI in your fork again**")
     assert expected_reason in plan.new_comments[0]
     assert "gh workflow enable ci-amd.yml -R someone/airflow" in plan.new_comments[0]
 
@@ -934,7 +988,7 @@ def test_close_clock(marker, should_close):
     if should_close:
         assert plan.state == ForkState.CLOSED
         assert '"state": "closed"' in plan.marker_comment
-        assert "Reopening restarts" in plan.new_comments[0]
+        assert "which restarts the 7-day period" in plan.new_comments[0]
         assert plan.status is None
     else:
         assert plan.state == ForkState.SETUP_REQUIRED
@@ -981,17 +1035,32 @@ def test_unfinished_closure_is_retried(reopened_at):
     assert plan.state == ForkState.CLOSED
     assert plan.close is True
     assert plan.marker_comment is None
-    assert "Reopening restarts" in plan.new_comments[0]
+    assert "which restarts the 7-day period" in plan.new_comments[0]
     assert plan.remove_labels == ["needs project ci"]
 
 
-BYPASSED_STATUS = ("error", PROJECT_RUN_URL, "Project CI ran for a gated pull request - see Details")
+BYPASSED_STATUS = (
+    "error",
+    PROJECT_RUN_URL,
+    "Maintainers' turn: check the project CI run that should not have run",
+)
 
 
 @pytest.mark.parametrize(
     ("pr_overrides", "expected_link"),
     [
         pytest.param({"current_status": BYPASSED_STATUS}, PROJECT_RUN_URL, id="never-reopened"),
+        pytest.param(
+            {
+                "current_status": (
+                    "error",
+                    PROJECT_RUN_URL,
+                    "Project CI ran for a gated pull request - see Details",
+                )
+            },
+            PROJECT_RUN_URL,
+            id="status-written-before-the-turn-texts",
+        ),
         pytest.param(
             {"current_status": BYPASSED_STATUS, "last_reopened_by_anyone_at": NOW},
             PROJECT_RUN_URL,
@@ -1041,8 +1110,10 @@ def test_release_with_use_project_ci():
     assert plan.status == (
         "success",
         "https://github.com/apache/airflow/pull/42/checks",
-        "Project CI in use (label `use project ci`) - see the checks",
+        "No action needed: moved to project CI",
     )
+    assert "the label alone starts nothing" in plan.marker_comment
+    assert WHY_FORK_CI not in plan.marker_comment
     assert plan.attention == []
     find_bypass.assert_not_called()
 
@@ -1089,9 +1160,10 @@ def test_base_branch_without_gate_releases():
     assert plan.status == (
         "success",
         "https://github.com/apache/airflow/pull/42/checks",
-        "Project CI in use (base branch without fork CI) - see the checks",
+        "No action needed: the base branch uses project CI",
     )
     assert "`v2-10-test` does not use fork CI" in plan.marker_comment
+    assert WHY_FORK_CI not in plan.marker_comment
     find_bypass.assert_not_called()
 
 
@@ -1193,11 +1265,7 @@ def test_gate_tampering_closes(pr_overrides, checked):
     if checked:
         assert plan.state == ForkState.GATE_BYPASSED
         assert plan.draft is None
-        assert plan.status == (
-            "error",
-            PROJECT_RUN_URL,
-            "Project CI ran for a gated pull request - see Details",
-        )
+        assert plan.status == BYPASSED_STATUS
         assert PROJECT_RUN_URL in plan.new_comments[0]
         assert len(plan.attention) == 1
     else:
@@ -2730,7 +2798,7 @@ def test_run_reconcile_rereads_workflow_state_while_awaiting_push(client, tmp_pa
     )
 
     assert client.set_status.call_args.args[:3] == (1, "sha1", "error")
-    assert "Fork CI stopped running" in client.create_comment.call_args.args[1]
+    assert "Author's turn: enable CI in your fork again" in client.create_comment.call_args.args[1]
 
 
 @pytest.mark.parametrize(
@@ -3848,9 +3916,12 @@ def test_job_status_reporter_compares_contexts_case_insensitively(client):
 @pytest.mark.parametrize(
     ("marker", "workflow_state", "expected_text"),
     [
-        pytest.param(_marker("setup_required"), "active", "Push this branch again", id="nudge"),
+        pytest.param(_marker("setup_required"), "active", "Author's turn: push a new commit", id="nudge"),
         pytest.param(
-            _marker("awaiting_push"), "disabled_manually", "Fork CI stopped running", id="workflow-disabled"
+            _marker("awaiting_push"),
+            "disabled_manually",
+            "Author's turn: enable CI in your fork again",
+            id="workflow-disabled",
         ),
     ],
 )
@@ -3940,7 +4011,7 @@ def test_a_change_to_the_gate_closes():
     assert plan.status == (
         "error",
         "https://github.com/apache/airflow/pull/42/files",
-        "Pull request changes the fork CI gate - see the comment",
+        "Author's turn: remove the change to the fork CI gate",
     )
     assert "changes the fork CI gate: it changes `x`" in plan.new_comments[0]
     assert '"state": "gate_modified"' in plan.marker_comment
@@ -5398,6 +5469,136 @@ def test_job_status_reporter_keeps_the_jobs_it_read(client):
 
 
 FAILED_JOB = FailedJob("Static checks", "https://job/1", "failure")
+FORK_ACTIONS_URL = "https://github.com/someone/airflow/actions/workflows/ci-amd.yml"
+READY = ("fork ci required", "ready for maintainer review")
+FORK_SUCCESS = {"ci_passed_state": "success", "ci_passed_description": FORK_CI_PASSED_DESCRIPTION}
+
+
+@pytest.mark.parametrize(
+    ("marker", "fork", "pr_overrides", "status_before", "expected_status", "expected_ci_passed"),
+    [
+        pytest.param(
+            _marker("setup_required", gate_checked=True),
+            ForkObservation(workflow_state="disabled_fork"),
+            {},
+            ("error", FORK_ACTIONS_URL, "Fork CI not set up - see the pull request comment"),
+            ("error", FORK_ACTIONS_URL, "Author's turn: enable CI in your fork"),
+            None,
+            id="setup_required",
+        ),
+        pytest.param(
+            _marker("awaiting_push", gate_checked=True),
+            ForkObservation(workflow_state="active"),
+            {},
+            (
+                "pending",
+                FORK_ACTIONS_URL,
+                "Fork CI enabled, waiting for a push - see the pull request comment",
+            ),
+            ("pending", FORK_ACTIONS_URL, "Author's turn: push a new commit"),
+            None,
+            id="awaiting_push",
+        ),
+        pytest.param(
+            _marker("running", gate_checked=True),
+            ForkObservation(suite_status="IN_PROGRESS", run_url=RUN_URL),
+            {"is_draft": False},
+            ("pending", RUN_URL, "Fork CI running - see Details (40 jobs passed)"),
+            ("pending", RUN_URL, "No action needed: CI is running in the fork (40 jobs passed)"),
+            None,
+            id="running",
+        ),
+        pytest.param(
+            dataclasses.replace(_marker("failed", gate_checked=True), failed_run="1:1"),
+            COMPLETED_RUN,
+            {"is_draft": False},
+            ("failure", RUN_URL, "Fork CI failed - see Details (97 jobs passed, 31 cancelled)"),
+            ("failure", RUN_URL, "Author's turn: fix the failed jobs (97 jobs passed, 31 cancelled)"),
+            None,
+            id="failed",
+        ),
+        pytest.param(
+            dataclasses.replace(_marker("green", gate_checked=True), base=CURRENT_BASE),
+            GREEN,
+            {"is_draft": False, "labels": READY, **FORK_SUCCESS},
+            ("success", RUN_URL, "Fork CI passed - see Details (130 jobs passed)"),
+            ("success", RUN_URL, "Maintainers' turn: review (130 jobs passed)"),
+            None,
+            id="green",
+        ),
+        pytest.param(
+            dataclasses.replace(_marker("green", gate_checked=True), base=CURRENT_BASE),
+            GREEN,
+            {"last_draft_actor": "someone", **FORK_SUCCESS},
+            ("success", RUN_URL, "Fork CI passed - see Details (130 jobs passed)"),
+            ("success", RUN_URL, "Author's turn: mark it ready for review (130 jobs passed)"),
+            None,
+            id="green-author-draft",
+        ),
+        pytest.param(
+            dataclasses.replace(_marker("green", gate_checked=True), base=OVERLAPPING_BASE),
+            GREEN,
+            {
+                "is_draft": False,
+                "labels": READY,
+                "ci_passed_state": "pending",
+                "ci_passed_description": "Rebase on main and push: main changed 1 of the same files since",
+            },
+            ("success", RUN_URL, "Fork CI passed - see Details (130 jobs passed)"),
+            ("success", RUN_URL, "Author's turn: rebase and push (130 jobs passed)"),
+            REBASE_NEEDED,
+            id="green-old-base",
+        ),
+        pytest.param(
+            dataclasses.replace(_marker("green_unverified", gate_checked=True), base=CURRENT_BASE),
+            GREEN,
+            {"is_draft": False, "labels": ("fork ci required", "needs project ci")},
+            (
+                "pending",
+                RUN_URL,
+                "Fork CI passed, but CI files changed - a maintainer must run project CI (130 jobs passed)",
+            ),
+            (
+                "pending",
+                RUN_URL,
+                "Maintainers' turn: review the CI change and run project CI (130 jobs passed)",
+            ),
+            None,
+            id="green_unverified",
+        ),
+    ],
+)
+def test_a_pull_request_showing_the_texts_from_before_the_turns_converges_in_one_run(
+    client, marker, fork, pr_overrides, status_before, expected_status, expected_ci_passed
+):
+    pr = _pr(
+        marker=marker,
+        marker_comment_id=7,
+        marker_comment_body=f"{render_marker(marker)}\n\n**Fork CI: {marker.state}.** Text from before.",
+        current_status=status_before,
+        **pr_overrides,
+    )
+    plan = classify(
+        pr,
+        fork,
+        config=CONFIG,
+        now=NOW,
+        repo=REPO,
+        find_bypass_run=lambda: None,
+        changes_ci_files=lambda: pytest.fail("the green decision was taken again"),
+        compare_base=lambda: pytest.fail("the base was compared again"),
+        find_failed_jobs=lambda: [FAILED_JOB],
+    )
+    apply_plan(client, pr, plan)
+
+    assert plan.state.value == marker.state
+    assert plan.status == expected_status
+    assert parse_marker(plan.marker_comment) == marker
+    assert plan.ci_passed == expected_ci_passed
+    assert (plan.new_comments, plan.close, plan.draft) == ([], False, None)
+    assert (plan.add_labels, plan.remove_labels) == ([], [])
+    client.update_comment.assert_called_once_with(42, 7, plan.marker_comment)
+    client.create_comment.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -5454,7 +5655,7 @@ def test_state_comment_is_left_for_the_next_run_only_when_it_shows_the_head_fail
     )
 
     assert plan.state == ForkState.FAILED
-    assert plan.status == ("failure", RUN_URL, "Fork CI failed - see Details")
+    assert plan.status == ("failure", RUN_URL, "Author's turn: fix the failed jobs")
     assert plan.remove_labels == ["ready for maintainer review"]
     if kept:
         assert plan.marker_comment is None
