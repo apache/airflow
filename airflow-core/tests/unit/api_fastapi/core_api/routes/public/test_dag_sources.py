@@ -198,7 +198,7 @@ class TestGetDAGSource:
 
     @pytest.fixture
     def colocated_unreadable_dag(self, session, test_dag):
-        """Insert a second ``DagModel`` sharing the requested Dag's source file."""
+        """Insert a second active ``DagModel`` sharing the requested Dag's source file."""
         requested = session.scalar(select(DagModel).where(DagModel.dag_id == TEST_DAG_ID))
         colocated = DagModel(
             dag_id="other_dag_in_same_file",
@@ -206,10 +206,27 @@ class TestGetDAGSource:
             relative_fileloc=requested.relative_fileloc,
             bundle_name=requested.bundle_name,
             is_paused=False,
+            is_stale=False,
         )
         session.add(colocated)
         session.commit()
         return colocated
+
+    @pytest.fixture
+    def colocated_stale_dag(self, session, test_dag):
+        """Insert a stale ``DagModel`` sharing the requested Dag's source file."""
+        requested = session.scalar(select(DagModel).where(DagModel.dag_id == TEST_DAG_ID))
+        stale = DagModel(
+            dag_id="stale_dag_in_same_file",
+            fileloc=requested.fileloc,
+            relative_fileloc=requested.relative_fileloc,
+            bundle_name=requested.bundle_name,
+            is_paused=False,
+            is_stale=True,
+        )
+        session.add(stale)
+        session.commit()
+        return stale
 
     @mock.patch("airflow.api_fastapi.core_api.routes.public.dag_sources.get_auth_manager")
     def test_source_is_redacted_when_caller_cannot_read_all_dags_in_file(
@@ -253,3 +270,27 @@ class TestGetDAGSource:
             "dag_display_name": TEST_DAG_DISPLAY_NAME,
             "language": "python",
         }
+
+    @mock.patch(
+        "airflow.api_fastapi.core_api.routes.public.dag_sources.get_auth_manager",
+        autospec=True,
+    )
+    def test_source_is_not_redacted_when_colocated_dag_is_stale(
+        self, mock_get_auth_manager, test_client, test_dag, colocated_stale_dag
+    ):
+        mock_get_auth_manager.return_value.get_authorized_dag_ids.return_value = {TEST_DAG_ID}
+        dag_content = self._get_dag_file_code(test_dag.fileloc)
+
+        response: Response = test_client.get(
+            f"{API_PREFIX}/{TEST_DAG_ID}", headers={"Accept": "application/json"}
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "content": dag_content,
+            "dag_id": TEST_DAG_ID,
+            "version_number": 1,
+            "dag_display_name": TEST_DAG_DISPLAY_NAME,
+            "language": "python",
+        }
+        mock_get_auth_manager.return_value.get_authorized_dag_ids.assert_called_once_with(user=mock.ANY)
