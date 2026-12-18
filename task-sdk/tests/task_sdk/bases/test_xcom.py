@@ -1364,6 +1364,38 @@ class TestStoreAndLoadValue:
 
         assert result == [f"{prefix} a", f"{prefix} b"]
 
+    @pytest.mark.parametrize(
+        ("backend", "prefix"),
+        [
+            pytest.param(StoreXCom, "loaded", id="load_value"),
+            pytest.param(LegacyXCom, "deserialized", id="deserialize_value"),
+        ],
+    )
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.asyncio
+    async def test_reading_an_iterated_result_loads_each_value_through_the_configured_backend(
+        self, backend, prefix, use_async, mock_supervisor_comms
+    ):
+        """A backend customises these reads with load_value: they are batched, so get_one is not called."""
+        reply = XComSequenceSliceResult(root=["a", "b"])
+        iterable = XComIterable(task_id="task", dag_id="dag", run_id="run", length=2)
+
+        with (
+            mock.patch("airflow.sdk.execution_time.xcom.XCom", backend),
+            mock.patch.object(backend, "get_one", autospec=True) as get_one,
+            mock.patch.object(backend, "aget_one", autospec=True) as aget_one,
+        ):
+            if use_async:
+                mock_supervisor_comms.asend.return_value = reply
+                reads = [[value async for value in iterable]]
+            else:
+                mock_supervisor_comms.send.return_value = reply
+                reads = [list(iterable), iterable[:]]
+
+        assert all(read == [f"{prefix} a", f"{prefix} b"] for read in reads)
+        get_one.assert_not_called()
+        aget_one.assert_not_called()
+
     @pytest.mark.parametrize("use_async", [False, True])
     @pytest.mark.asyncio
     async def test_get_by_keys_sends_the_producers_region_and_pass(self, use_async, mock_supervisor_comms):
