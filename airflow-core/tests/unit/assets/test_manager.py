@@ -1573,7 +1573,7 @@ class TestAssetMetricsTeamName:
             pytest.param("false", False, id="without_team"),
         ],
     )
-    @mock.patch("airflow._shared.observability.metrics.stats._get_backend")
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
     def test_asset_updates_watcher_respects_team_name(
         self, mock_get_backend, multi_team, expect_team_tag, session
     ):
