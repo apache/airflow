@@ -106,6 +106,9 @@ def _is_image_present_locally(image: str) -> bool:
 # Every mode that composes localstack.yml points the AWS SDK at it this way; the
 # connection each mode's Dags use is set next to the rest of that mode's config.
 LOCALSTACK_AWS_ENV = "AWS_DEFAULT_REGION=us-east-1\nAWS_ENDPOINT_URL_S3=http://localstack:4566\n"
+# The search backend modes rotate an asset watcher's file after every line, and the triggerer uploads each
+# rotated file, so a watcher's lines reach remote logging while it runs.
+WATCHER_LOG_ROTATION_ENV = "AIRFLOW__TRIGGERER__WATCHER_LOG_MAX_BYTES=1\n"
 
 
 def _copy_localstack_files(tmp_dir):
@@ -153,6 +156,7 @@ def _setup_elasticsearch_integration(dot_env_file, tmp_dir):
         "AIRFLOW__ELASTICSEARCH__JSON_FORMAT=true\n"
         "AIRFLOW__ELASTICSEARCH__WRITE_TO_ES=true\n"
         "AIRFLOW__ELASTICSEARCH__TARGET_INDEX=airflow-e2e-logs\n"
+        f"{WATCHER_LOG_ROTATION_ENV}"
     )
     os.environ["ENV_FILE_PATH"] = str(dot_env_file)
 
@@ -173,6 +177,7 @@ def _setup_opensearch_integration(dot_env_file, tmp_dir):
         "AIRFLOW__OPENSEARCH__TARGET_INDEX=airflow-e2e-logs\n"
         "AIRFLOW__OPENSEARCH__HOST_FIELD=host\n"
         "AIRFLOW__OPENSEARCH__OFFSET_FIELD=offset\n"
+        f"{WATCHER_LOG_ROTATION_ENV}"
     )
     os.environ["ENV_FILE_PATH"] = str(dot_env_file)
 

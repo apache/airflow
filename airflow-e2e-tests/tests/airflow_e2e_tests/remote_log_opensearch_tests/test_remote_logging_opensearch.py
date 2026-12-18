@@ -21,3 +21,4 @@ from airflow_e2e_tests.e2e_test_utils.base_remote_log_search_test import BaseRem
 
 class TestRemoteLoggingOpenSearch(BaseRemoteLoggingSearchTest):
     search_url = "http://localhost:9200"
+    stores_watcher_logs = True

@@ -299,6 +299,16 @@ class AirflowClient:
             endpoint=endpoint,
         )
 
+    def get_assets(self, name_pattern: str) -> list[dict]:
+        """List the assets whose name matches *name_pattern*, each with its watchers."""
+        return self._make_request(method="GET", endpoint="assets", params={"name_pattern": name_pattern})[
+            "assets"
+        ]
+
+    def get_trigger_logs(self, trigger_id: int):
+        """Get the newest lines a trigger logged; for an asset watcher, the lines of its own log."""
+        return self._make_request(method="GET", endpoint=f"triggers/{trigger_id}/logs")
+
     def get_event_logs(self, dag_id: str, run_id: str, task_id: str | None = None) -> list[dict]:
         """List the audit log events of a Dag run, or of one of its tasks, oldest first."""
         params = {"dag_id": dag_id, "run_id": run_id, "order_by": "event_log_id"}
