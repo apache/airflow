@@ -55,6 +55,19 @@ Changelog
   ``U&`` escapes differently from the parser. Without a ``dialect``, the SQL is also read
   as MySQL and PostgreSQL would read it.
 
+.. warning::
+  **Locking reads and engine functions that reach outside the query now fail SQL validation**
+
+  The same validation now also rejects locking reads (``FOR UPDATE``, ``FOR SHARE``,
+  ``LOCK IN SHARE MODE``, T-SQL ``WITH (UPDLOCK)`` and other locking table hints) and, for
+  a known dialect, calls to functions that read files or other servers, change state, take
+  locks or wait: for example ``pg_sleep``, ``nextval``, ``dblink`` and ``query_to_xml`` on
+  PostgreSQL, ``sleep`` and ``load_file`` on MySQL, and ``read_csv``, ``read_parquet`` and
+  ``FROM 'data.csv'`` on DuckDB. Generated SQL that used them now fails the task. In
+  ``SQLToolset``, ``allowed_functions`` now applies in read-only mode without
+  ``allowed_tables`` too: name a function there (``allowed_functions=["read_parquet"]``)
+  to let it through.
+
 1.3.0
 .....
 

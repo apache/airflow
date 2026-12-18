@@ -260,6 +260,8 @@ _DIALECT_REJECTED_FUNCTIONS: dict[str, frozenset[str]] = {
             "query_to_xmlschema",
             "set_config",
             "setval",
+            "ts_rewrite",
+            "ts_stat",
         }
     ),
     "mysql": frozenset(
@@ -283,9 +285,12 @@ _DIALECT_REJECTED_FUNCTIONS: dict[str, frozenset[str]] = {
             "iceberg_metadata",
             "iceberg_scan",
             "iceberg_snapshots",
+            "json_execute_serialized_sql",
             "mysql_execute",
             "mysql_query",
+            "parquet_bloom_probe",
             "parquet_file_metadata",
+            "parquet_full_metadata",
             "parquet_kv_metadata",
             "parquet_metadata",
             "parquet_scan",
@@ -299,6 +304,7 @@ _DIALECT_REJECTED_FUNCTIONS: dict[str, frozenset[str]] = {
             "read_blob",
             "read_csv",
             "read_csv_auto",
+            "read_duckdb",
             "read_json",
             "read_json_auto",
             "read_json_objects",
@@ -307,8 +313,11 @@ _DIALECT_REJECTED_FUNCTIONS: dict[str, frozenset[str]] = {
             "read_ndjson_auto",
             "read_ndjson_objects",
             "read_parquet",
+            "read_single_csv_file",
+            "read_single_parquet_file",
             "read_text",
             "read_xlsx",
+            "sleep_ms",
             "sniff_csv",
             "sqlite_attach",
             "sqlite_scan",
@@ -716,6 +725,7 @@ def validate_sql(
     allow_multiple_statements: bool = False,
     allow_read_only_metadata: bool = False,
     dialect_readings: tuple[str | None, ...] | None = None,
+    allowed_functions: frozenset[str] = frozenset(),
 ) -> list[exp.Expr]:
     """
     Parse SQL and verify all statements are in the allowed types list.
@@ -759,6 +769,9 @@ def validate_sql(
         Unicode-escape checks when no ``dialect`` is given; ``None`` stands for sqlglot's
         default. Ignored when ``dialect`` is set. Defaults to the default, MySQL and
         PostgreSQL readings; pass :data:`DATAFUSION_DIALECT_READINGS` for DataFusion.
+    :param allowed_functions: Case-folded names of functions to let through although they
+        are listed for ``dialect`` (``read_parquet`` on DuckDB); a package member is named
+        with its package (``dbms_lock.sleep``). Every other check still applies.
     :return: List of parsed sqlglot Expression objects.
     :raises SQLSafetyError: If the SQL is empty, contains disallowed statement types,
         contains a comment or a Unicode escape, or has multiple statements when not
@@ -798,7 +811,7 @@ def validate_sql(
     if run_data_modifying_scan:
         _check_for_data_modifying_nodes(parsed)
         _check_for_locking_reads(parsed)
-        _check_for_rejected_functions(parsed, sql=sql, dialect=dialect)
+        _check_for_rejected_functions(parsed, sql=sql, dialect=dialect, allowed_functions=allowed_functions)
 
     return parsed
 
@@ -1001,8 +1014,13 @@ def _check_for_locking_reads(statements: list[exp.Expr]) -> None:
 def _legacy_locking_hint(table: exp.Table) -> str | None:
     """Return the locking hint ``table`` carries in the legacy form without ``WITH``, if any."""
     alias = table.args.get("alias")
-    if isinstance(alias, exp.TableAlias) and alias.name.casefold() in _LEGACY_LOCKING_TABLE_HINTS:
-        return alias.name
+    if isinstance(alias, exp.TableAlias):
+        if alias.name.casefold() in _LEGACY_LOCKING_TABLE_HINTS:
+            return alias.name
+        # Without a dialect, ``FROM t a (UPDLOCK)`` reads the hint as a column alias.
+        for column in alias.columns:
+            if isinstance(column, exp.Identifier) and column.name.casefold() in _LEGACY_LOCKING_TABLE_HINTS:
+                return column.name
     if isinstance(table.this, exp.Anonymous):
         for arg in table.this.expressions:
             if (
@@ -1071,12 +1089,13 @@ def _is_file_like_quoted_table(table: exp.Table) -> bool:
     quoted name is refused when it contains ``/``, ``\``, ``://``, ``*``, ``?`` or ``[``, or
     ends (case-insensitively) in a data-file extension such as ``.csv`` or ``.parquet`` or
     a compression suffix such as ``.gz`` (``.csv.gz`` included). Other quoted names
-    (``"My Table"``, ``"a.b"``) pass.
+    (``"My Table"``, ``"a.b"``) pass. Every part of a qualified name counts, as DuckDB reads
+    ``"/dir/data".csv`` as the file ``/dir/data.csv``.
     """
-    ident = table.this
-    if not isinstance(ident, exp.Identifier) or not ident.args.get("quoted"):
+    parts = [part for part in table.parts if isinstance(part, exp.Identifier)]
+    if not any(part.args.get("quoted") for part in parts):
         return False
-    name = ident.name.casefold()
+    name = ".".join(part.name for part in parts).casefold()
     if any(marker in name for marker in _FILE_NAME_MARKERS):
         return True
     if name.endswith(_COMPRESSION_EXTENSIONS):
@@ -1084,7 +1103,13 @@ def _is_file_like_quoted_table(table: exp.Table) -> bool:
     return name.endswith(_FILE_NAME_EXTENSIONS)
 
 
-def _check_for_rejected_functions(statements: list[exp.Expr], *, sql: str, dialect: str | None) -> None:
+def _check_for_rejected_functions(
+    statements: list[exp.Expr],
+    *,
+    sql: str,
+    dialect: str | None,
+    allowed_functions: frozenset[str] = frozenset(),
+) -> None:
     """
     Reject calls to the functions listed for ``dialect``.
 
@@ -1093,12 +1118,15 @@ def _check_for_rejected_functions(statements: list[exp.Expr], *, sql: str, diale
     qualifies it, since extensions install their functions into any schema. On DuckDB, a table
     reference written as a string literal (``FROM 'data.csv'``) is rejected too, since it
     reads the file like ``read_csv``, and so is a double-quoted table name that looks like a
-    file path, URL or glob pattern (``FROM "data.csv"``, ``FROM "dir/data"``).
+    file path, URL or glob pattern (``FROM "data.csv"``, ``FROM "dir/data"``), and
+    ``SUMMARIZE`` over a string literal, which summarizes that file.
 
     :param statements: Parsed sqlglot statements.
     :param sql: The SQL text the statements were parsed from.
     :param dialect: The sqlglot dialect the statements were parsed with. Nothing is
         checked when it is ``None`` or has no list.
+    :param allowed_functions: Case-folded names (``dbms_lock.sleep`` for a package member)
+        to let through although they are listed.
     :raises SQLSafetyError: If a statement calls a listed function.
     """
     key = dialect or ""
@@ -1118,7 +1146,7 @@ def _check_for_rejected_functions(statements: list[exp.Expr], *, sql: str, diale
                     if members is None or folded in members:
                         denied = True
                         name = f"{qualifier[-1]}.{name}"
-                if denied:
+                if denied and name.casefold() not in allowed_functions:
                     raise SQLSafetyError(
                         f"Function '{name}' is not allowed in read-only mode on {dialect}: it reads "
                         f"files or other servers, changes state, takes locks or waits."
@@ -1130,4 +1158,13 @@ def _check_for_rejected_functions(statements: list[exp.Expr], *, sql: str, diale
             ):
                 raise SQLSafetyError(
                     f"Table reference '{node.name}' names a file, which is not allowed in read-only mode."
+                )
+            if (
+                dialect == "duckdb"
+                and isinstance(node, exp.Summarize)
+                and isinstance(node.this, exp.Literal)
+                and node.this.is_string
+            ):
+                raise SQLSafetyError(
+                    f"SUMMARIZE '{node.this.name}' reads a file, which is not allowed in read-only mode."
                 )
