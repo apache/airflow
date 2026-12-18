@@ -149,6 +149,58 @@ sensor waits until the timeout (with a warning in the log on every poke when the
 other 404, such as an unknown route behind a wrong path prefix or ``api_version="v2"`` pointed at an
 Airflow 2 webserver, fails the task.
 
+.. _howto/operator:RemoteTriggerDagRunOperator:
+
+RemoteTriggerDagRunOperator
+---------------------------
+
+Use the :class:`~airflow.providers.http.operators.remote_trigger_dagrun.RemoteTriggerDagRunOperator` to trigger a
+Dag in **another** Airflow instance.
+:class:`~airflow.providers.standard.operators.trigger_dagrun.TriggerDagRunOperator` only triggers Dags of the
+Airflow it runs in; this operator uses the REST API of the remote Airflow instead.
+
+.. code-block:: python
+
+    from airflow.providers.http.operators.remote_trigger_dagrun import RemoteTriggerDagRunOperator
+
+    trigger_partner_report = RemoteTriggerDagRunOperator(
+        task_id="trigger_partner_report",
+        http_conn_id="partner_airflow",
+        trigger_dag_id="partner_report",
+        conf={"day": "{{ ds }}"},
+        wait_for_completion=True,
+        poke_interval=60,
+        retries=3,
+    )
+
+The connection, ``api_version`` and the authentication work as for the
+:ref:`RemoteExternalTaskSensor <howto/operator:RemoteExternalTaskSensor>`, but the user also needs the permission
+to trigger the remote Dag. The run ID of the remote run is pushed to XCom with the key ``trigger_run_id``.
+
+**Retries do not trigger the Dag twice.** The answer to a trigger request can get lost on the way although the
+remote run was created. The operator therefore derives the run ID from its own task instance, so that it is the
+same on every retry, and a retry goes on with the run an earlier try triggered:
+
+* With ``wait_for_completion=True`` it waits for a run that is still going, and replaces a run that failed with a
+  new one.
+* Without it, the task succeeds as soon as the run exists, whatever its state.
+* Clearing the task triggers a new run.
+
+The run ID also contains ``[api] base_url`` (``[webserver] base_url`` in Airflow 2) of the Airflow the operator
+runs in. If two Airflow instances with the same ``base_url`` run the same Dag, for example both with the default
+one, and trigger the same remote Dag, set ``trigger_run_id`` yourself.
+
+With ``trigger_run_id`` or ``logical_date``, the remote Dag may already have a run with that ID or date that this
+task did not trigger. The task then fails without retries, or is skipped with ``skip_when_already_exists=True``. A
+remote run that failed is not replaced in this case: clear it in the remote Airflow before the next retry.
+
+While it waits, the task keeps its worker slot. Set ``execution_timeout`` to limit the wait, for example because the
+run of a paused Dag stays queued. To free the slot, do not wait in this task, and wait in a
+``RemoteExternalTaskSensor`` with ``mode="reschedule"`` instead: it finds the run by its logical date, so pass the
+same ``logical_date`` to the operator.
+
+Deferrable mode, resetting an existing run, and a link to the remote UI are not supported yet.
+
 .. _howto/operator:HttpOperator:
 
 HttpOperator
