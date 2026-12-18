@@ -57,10 +57,14 @@ class KinesisTrigger(BaseEventTrigger):
 
     :param stream_name: Name of the Kinesis Data Stream to watch.
     :param aws_conn_id: AWS connection id.
-    :param shard_iterator_type: Position used when a shard has no checkpoint. ``LATEST`` only sees records
-        that arrive after the watcher starts; ``TRIM_HORIZON`` starts from the oldest retained record.
-        Only these types are supported because ``AT_TIMESTAMP`` requires a timestamp and sequence-number
-        types require a starting sequence number for each shard. Checkpoints handle resuming each shard.
+    :param shard_iterator_type: Starting position for a shard with no valid checkpoint.
+        ``LATEST`` only sees records that arrive after the watcher starts; ``TRIM_HORIZON`` starts from
+        the oldest retained record. Only these types are supported because ``AT_TIMESTAMP`` requires a
+        timestamp and sequence-number types require a starting sequence number for each shard.
+
+        Checkpoints resume known shards AFTER their saved sequence number. Unknown shards
+        (e.g., newly created during resharding or when all checkpointed shards are removed) start
+        from ``TRIM_HORIZON`` to avoid skipping records written before the triggerer restart.
     :param batch_size: Maximum records per ``GetRecords`` call and trigger event. Must be between 1 and
         10,000. Record data is base64-encoded before it is stored in the metadata database, so use a
         conservative value for large records.
@@ -295,15 +299,32 @@ class KinesisTrigger(BaseEventTrigger):
                 if shard_id in known_shard_ids
             }
             checkpoint_dirty = sequence_numbers != loaded_sequence_numbers
+
+            # Determine the initial iterator type for unknown shards:
+            # - If a checkpoint was loaded (regardless of whether its shards still exist),
+            #   unknown shards start from TRIM_HORIZON to avoid skipping records from
+            #   resharded streams during triggerer downtime.
+            # - If no checkpoint was loaded (first-time startup), use the configured type.
+            initial_iterator_type = "TRIM_HORIZON" if loaded_sequence_numbers else self.shard_iterator_type
+
             iterators: dict[str, str] = {}
             fallback_iterator_types: dict[str, str] = {}
 
             for shard_id in shard_ids:
+                after_sequence_number = sequence_numbers.get(shard_id)
+                if after_sequence_number:
+                    # Shard has a checkpoint - resume from saved position
+                    fallback_type = self.shard_iterator_type
+                else:
+                    # No checkpoint for this shard - use initial iterator type
+                    after_sequence_number = None
+                    fallback_type = initial_iterator_type
+                fallback_iterator_types[shard_id] = fallback_type
                 iterators[shard_id] = await self._get_shard_iterator(
                     client,
                     shard_id,
-                    sequence_numbers.get(shard_id),
-                    self.shard_iterator_type,
+                    after_sequence_number,
+                    fallback_type,
                 )
 
             while True:

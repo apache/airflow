@@ -32,6 +32,7 @@ AWS_CONN_ID = "test-aws-conn"
 REGION_NAME = "us-east-1"
 SHARD_ID = "shardId-000000000000"
 CHILD_SHARD_ID = "shardId-000000000001"
+NEW_SHARD_ID = "shardId-000000000002"
 
 
 class ExpiredIteratorException(Exception):
@@ -729,3 +730,157 @@ async def test_run_sleeps_after_empty_and_busy_sweeps(mock_sleep, hook_property,
         await anext(generator)
 
     mock_sleep.assert_awaited_once_with(10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "checkpoint_exists_with_removed_shards",
+        "checkpoint_pruned_partially",
+    ],
+)
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
+@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
+async def test_unknown_shard_recovery_uses_trim_horizon_during_checkpoint_recovery(
+    mock_sleep, hook_property, trigger, scenario
+):
+    """
+    Regression test for #78935: During checkpoint recovery, unknown shards (e.g., newly created
+    during resharding or when all checkpointed shards are removed from the stream) should start
+    from TRIM_HORIZON to avoid skipping records written before the triggerer restart, even if
+    LATEST is configured.
+    """
+    # In both scenarios, we have a checkpoint with known sequence numbers, so unknown shards
+    # should use TRIM_HORIZON
+    if scenario == "checkpoint_exists_with_removed_shards":
+        # Old shard exists in checkpoint but is no longer in the stream
+        checkpoint = {SHARD_ID: "100"}
+        client, _ = create_client([{"Shards": [{"ShardId": NEW_SHARD_ID}]}])
+        expected_iterator_type = "TRIM_HORIZON"
+    else:  # checkpoint_pruned_partially
+        checkpoint = {SHARD_ID: "100", "old-shard": "200"}
+        client, _ = create_client([{"Shards": [{"ShardId": SHARD_ID}, {"ShardId": NEW_SHARD_ID}]}])
+        expected_iterator_type_known = "AFTER_SEQUENCE_NUMBER"
+        expected_iterator_type_unknown = "TRIM_HORIZON"
+
+    client.get_shard_iterator.return_value = {"ShardIterator": "iterator"}
+    client.get_records.return_value = {"Records": [], "NextShardIterator": "next-iterator"}
+    mock_sleep.side_effect = StopPolling
+    configure_hook(hook_property, client)
+    configure_checkpoint_store(trigger, checkpoint)
+
+    with pytest.raises(StopPolling):
+        await anext(trigger.run())
+
+    # Verify that the unknown shard was initialized with TRIM_HORIZON
+    call_args = [call.kwargs for call in client.get_shard_iterator.await_args_list]
+    if scenario == "checkpoint_exists_with_removed_shards":
+        assert len(call_args) == 1
+        assert call_args[0] == {
+            "StreamName": STREAM_NAME,
+            "ShardId": NEW_SHARD_ID,
+            "ShardIteratorType": expected_iterator_type,
+        }
+    else:  # checkpoint_pruned_partially
+        # Known shard should use AFTER_SEQUENCE_NUMBER
+        assert call_args[0] == {
+            "StreamName": STREAM_NAME,
+            "ShardId": SHARD_ID,
+            "ShardIteratorType": expected_iterator_type_known,
+            "StartingSequenceNumber": "100",
+        }
+        # Unknown shard should use TRIM_HORIZON
+        assert call_args[1] == {
+            "StreamName": STREAM_NAME,
+            "ShardId": NEW_SHARD_ID,
+            "ShardIteratorType": expected_iterator_type_unknown,
+        }
+
+
+@pytest.mark.asyncio
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
+@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
+async def test_checkpointed_shard_known_shard_uses_after_sequence_number(mock_sleep, hook_property, trigger):
+    """
+    Verify that when a checkpoint exists, known shards resume from AFTER_SEQUENCE_NUMBER
+    while unknown shards use TRIM_HORIZON.
+    """
+    checkpoint = {SHARD_ID: "100"}
+    client, _ = create_client(
+        [
+            {"Shards": [{"ShardId": SHARD_ID}, {"ShardId": NEW_SHARD_ID}]},
+        ]
+    )
+
+    # Configure responses: first call for known shard, then for unknown shard
+    client.get_shard_iterator.side_effect = [
+        {"ShardIterator": "known-shard-iterator"},
+        {"ShardIterator": "unknown-shard-iterator"},
+    ]
+    client.get_records.return_value = {"Records": [], "NextShardIterator": "next-iterator"}
+    mock_sleep.side_effect = StopPolling
+    configure_hook(hook_property, client)
+    configure_checkpoint_store(trigger, checkpoint)
+
+    with pytest.raises(StopPolling):
+        await anext(trigger.run())
+
+    # Known shard should use AFTER_SEQUENCE_NUMBER
+    assert client.get_shard_iterator.await_args_list[0] == mock.call(
+        StreamName=STREAM_NAME,
+        ShardId=SHARD_ID,
+        ShardIteratorType="AFTER_SEQUENCE_NUMBER",
+        StartingSequenceNumber="100",
+    )
+    # Unknown shard should use TRIM_HORIZON
+    assert client.get_shard_iterator.await_args_list[1] == mock.call(
+        StreamName=STREAM_NAME,
+        ShardId=NEW_SHARD_ID,
+        ShardIteratorType="TRIM_HORIZON",
+    )
+
+
+@pytest.mark.asyncio
+@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
+@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
+async def test_unknown_shard_expired_iterator_preserves_trim_horizon(mock_sleep, hook_property, trigger):
+    """
+    Verify that when an iterator expires for an unknown shard during recovery,
+    the fallback to TRIM_HORIZON is preserved.
+    """
+    checkpoint = {SHARD_ID: "100"}
+    client, _ = create_client([{"Shards": [{"ShardId": NEW_SHARD_ID}]}])
+    # _get_records retries up to 2 times on ExpiredIteratorException
+    # Sequence: get_shard_iterator (startup) -> get_records (expire) -> get_shard_iterator (recovery 1)
+    #           -> get_records (expire) -> get_shard_iterator (recovery 2) -> get_records (success)
+    client.get_shard_iterator.side_effect = [
+        {"ShardIterator": "initial-iterator"},  # Initial iterator during startup
+        {"ShardIterator": "first-recovered-iterator"},  # First recovery
+        {"ShardIterator": "second-recovered-iterator"},  # Second recovery
+    ]
+    client.get_records.side_effect = [
+        ExpiredIteratorException,  # First get_records call - iterator expires
+        ExpiredIteratorException,  # Second get_records call - still expires
+        {"Records": [create_record("101")], "NextShardIterator": "next-iterator"},
+    ]
+    mock_sleep.side_effect = StopPolling
+    configure_hook(hook_property, client)
+    store = configure_checkpoint_store(trigger, checkpoint)
+
+    generator = trigger.run()
+    event = await anext(generator)
+    assert event.payload["message_batch"][0]["SequenceNumber"] == "101"
+
+    with pytest.raises(StopPolling):
+        await anext(generator)
+
+    store.set.assert_called_once_with(trigger._asset_store_checkpoint_key, {NEW_SHARD_ID: "101"})
+
+    # All iterators should be created with TRIM_HORIZON (because checkpoint exists)
+    call_args = [call.kwargs for call in client.get_shard_iterator.await_args_list]
+    assert len(call_args) == 3  # 1 initial + 2 recovery calls
+    for args in call_args:
+        assert args["StreamName"] == STREAM_NAME
+        assert args["ShardId"] == NEW_SHARD_ID
+        assert args["ShardIteratorType"] == "TRIM_HORIZON"
