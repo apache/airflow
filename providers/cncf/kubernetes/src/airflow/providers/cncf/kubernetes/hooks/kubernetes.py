@@ -1112,6 +1112,28 @@ class AsyncKubernetesHook(KubernetesHook):
             await cached.close()
 
     @generic_api_retry
+    async def list_pods(self, namespace: str, label_selector: str) -> list[async_client.V1Pod]:
+        """
+        List pods in the given namespace matching the label selector.
+
+        :param namespace: Kubernetes namespace.
+        :param label_selector: Label selector to filter pods (e.g. ``job-name=my-job``).
+        :return: List of V1Pod objects.
+        """
+        async with self.get_conn() as connection:
+            try:
+                v1_api = async_client.CoreV1Api(connection)
+                response = await v1_api.list_namespaced_pod(
+                    namespace=namespace,
+                    label_selector=label_selector,
+                )
+                return list(response.items) if response.items else []
+            except async_client.ApiException as e:
+                if e.status == 403:
+                    raise KubernetesApiPermissionError("Permission denied (403) from Kubernetes API.") from e
+                raise
+
+    @generic_api_retry
     async def get_pod(self, name: str, namespace: str) -> async_client.V1Pod:
         """
         Get pod's object.

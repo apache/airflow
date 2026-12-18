@@ -22,7 +22,10 @@ from unittest import mock
 import pytest
 from kubernetes.client import models as k8s
 
+from airflow.providers.cncf.kubernetes.hooks.kubernetes import AsyncKubernetesHook
 from airflow.providers.cncf.kubernetes.triggers.job import KubernetesJobTrigger
+from airflow.providers.cncf.kubernetes.utils.pod_manager import PodCommandException, PodManager
+from airflow.providers.cncf.kubernetes.utils.xcom_sidecar import PodDefaults
 from airflow.triggers.base import TriggerEvent
 
 TRIGGER_PATH = "airflow.providers.cncf.kubernetes.triggers.job.{}"
@@ -216,3 +219,326 @@ class TestKubernetesJobTrigger:
         await trigger.cleanup()
 
         mock_close.assert_awaited_once_with(trigger.hook)
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{TRIGGER_CLASS}.pod_manager", new_callable=mock.PropertyMock)
+    @mock.patch(f"{TRIGGER_CLASS}.hook", new_callable=mock.PropertyMock)
+    async def test_run_do_xcom_push_retry_after_sidecar_stopped(self, mock_hook_prop, mock_pod_manager_prop):
+        """Retry pod appears only after the original pod's failed base container sidecar is stopped."""
+        trigger = KubernetesJobTrigger(
+            job_name=JOB_NAME,
+            job_namespace=NAMESPACE,
+            pod_names=["pod-1"],
+            pod_namespace=NAMESPACE,
+            base_container_name=CONTAINER_NAME,
+            poll_interval=0,
+            do_xcom_push=True,
+        )
+
+        mock_hook = mock.create_autospec(AsyncKubernetesHook, instance=True)
+        mock_hook_prop.return_value = mock_hook
+        mock_pod_manager = mock.create_autospec(PodManager, instance=True)
+        mock_pod_manager_prop.return_value = mock_pod_manager
+
+        def _make_pod(name: str, phase: str, base_exit_code: int | None, sidecar_running: bool) -> k8s.V1Pod:
+            base_status = k8s.V1ContainerStatus(
+                name=CONTAINER_NAME,
+                image="img",
+                image_id="id",
+                ready=False,
+                restart_count=0,
+                state=k8s.V1ContainerState(
+                    terminated=(
+                        k8s.V1ContainerStateTerminated(exit_code=base_exit_code)
+                        if base_exit_code is not None
+                        else None
+                    ),
+                    running=k8s.V1ContainerStateRunning() if base_exit_code is None else None,
+                ),
+            )
+            sidecar_status = k8s.V1ContainerStatus(
+                name=PodDefaults.SIDECAR_CONTAINER_NAME,
+                image="sidecar",
+                image_id="id",
+                ready=sidecar_running,
+                restart_count=0,
+                state=k8s.V1ContainerState(
+                    running=k8s.V1ContainerStateRunning() if sidecar_running else None,
+                    terminated=None if sidecar_running else k8s.V1ContainerStateTerminated(exit_code=0),
+                ),
+            )
+            return k8s.V1Pod(
+                metadata=k8s.V1ObjectMeta(name=name, namespace=NAMESPACE),
+                status=k8s.V1PodStatus(
+                    phase=phase,
+                    container_statuses=[base_status, sidecar_status],
+                    init_container_statuses=[],
+                ),
+            )
+
+        pod_1_failed_base = _make_pod("pod-1", "Running", base_exit_code=1, sidecar_running=True)
+        pod_1_terminated = _make_pod("pod-1", "Failed", base_exit_code=1, sidecar_running=False)
+        pod_2_running = _make_pod("pod-2", "Running", base_exit_code=None, sidecar_running=True)
+        pod_2_succeeded = _make_pod("pod-2", "Running", base_exit_code=0, sidecar_running=True)
+
+        mock_job = mock.create_autospec(k8s.V1Job, instance=True)
+        mock_job.metadata = k8s.V1ObjectMeta(name=JOB_NAME, namespace=NAMESPACE)
+        mock_job.to_dict.return_value = {"job": "dict"}
+
+        mock_hook.get_job_status.return_value = mock_job
+        mock_hook.is_job_complete.side_effect = [False, False, True]
+        mock_hook.is_job_failed.return_value = False
+        mock_hook.list_pods.side_effect = [
+            [pod_1_failed_base],
+            [pod_1_terminated, pod_2_running],
+            [pod_1_terminated, pod_2_succeeded],
+        ]
+        mock_pod_manager.extract_xcom.return_value = '{"result": "ok"}'
+
+        event = await trigger.run().asend(None)
+
+        mock_pod_manager.extract_xcom_kill.assert_called_once_with(pod_1_failed_base)
+        mock_hook.wait_until_container_started.assert_awaited_once_with(
+            name="pod-2",
+            namespace=NAMESPACE,
+            container_name=PodDefaults.SIDECAR_CONTAINER_NAME,
+            poll_interval=0,
+        )
+        mock_pod_manager.extract_xcom.assert_called_once_with(pod_2_succeeded)
+        assert event.payload["status"] == "success"
+        assert event.payload["xcom_result"] == ['{"result": "ok"}']
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{TRIGGER_CLASS}.pod_manager", new_callable=mock.PropertyMock)
+    @mock.patch(f"{TRIGGER_CLASS}.hook", new_callable=mock.PropertyMock)
+    async def test_run_do_xcom_push_parallel_pods(self, mock_hook_prop, mock_pod_manager_prop):
+        """For multi-pod parallel Jobs, XCom is extracted from every pod as it finishes."""
+        trigger = KubernetesJobTrigger(
+            job_name=JOB_NAME,
+            job_namespace=NAMESPACE,
+            pod_names=["pod-a", "pod-b"],
+            pod_namespace=NAMESPACE,
+            base_container_name=CONTAINER_NAME,
+            poll_interval=0,
+            do_xcom_push=True,
+        )
+
+        mock_hook = mock.create_autospec(AsyncKubernetesHook, instance=True)
+        mock_hook_prop.return_value = mock_hook
+        mock_pod_manager = mock.create_autospec(PodManager, instance=True)
+        mock_pod_manager_prop.return_value = mock_pod_manager
+
+        def _make_pod(name: str, base_exit_code: int | None) -> k8s.V1Pod:
+            return k8s.V1Pod(
+                metadata=k8s.V1ObjectMeta(name=name, namespace=NAMESPACE),
+                status=k8s.V1PodStatus(
+                    phase="Running",
+                    container_statuses=[
+                        k8s.V1ContainerStatus(
+                            name=CONTAINER_NAME,
+                            image="img",
+                            image_id="id",
+                            ready=False,
+                            restart_count=0,
+                            state=k8s.V1ContainerState(
+                                terminated=(
+                                    k8s.V1ContainerStateTerminated(exit_code=base_exit_code)
+                                    if base_exit_code is not None
+                                    else None
+                                ),
+                                running=k8s.V1ContainerStateRunning() if base_exit_code is None else None,
+                            ),
+                        ),
+                    ],
+                    init_container_statuses=[],
+                ),
+            )
+
+        pod_a_done = _make_pod("pod-a", base_exit_code=0)
+        pod_b_running = _make_pod("pod-b", base_exit_code=None)
+        pod_b_done = _make_pod("pod-b", base_exit_code=0)
+
+        mock_job = mock.create_autospec(k8s.V1Job, instance=True)
+        mock_job.metadata = k8s.V1ObjectMeta(name=JOB_NAME, namespace=NAMESPACE)
+        mock_job.to_dict.return_value = {"job": "dict"}
+
+        mock_hook.get_job_status.return_value = mock_job
+        mock_hook.is_job_complete.side_effect = [False, True]
+        mock_hook.is_job_failed.return_value = False
+        mock_hook.list_pods.side_effect = [
+            [pod_a_done, pod_b_running],
+            [pod_a_done, pod_b_done],
+        ]
+        mock_pod_manager.extract_xcom.side_effect = ['{"pod": "a"}', '{"pod": "b"}']
+
+        event = await trigger.run().asend(None)
+
+        assert mock_pod_manager.extract_xcom.call_args_list == [
+            mock.call(pod_a_done),
+            mock.call(pod_b_done),
+        ]
+        assert event.payload["xcom_result"] == ['{"pod": "a"}', '{"pod": "b"}']
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{TRIGGER_CLASS}.pod_manager", new_callable=mock.PropertyMock)
+    @mock.patch(f"{TRIGGER_CLASS}.hook", new_callable=mock.PropertyMock)
+    async def test_run_do_xcom_push_permanent_failure_stops_sidecars(
+        self, mock_hook_prop, mock_pod_manager_prop
+    ):
+        """When all retry attempts fail, sidecars are stopped and the trigger yields error without hanging."""
+        trigger = KubernetesJobTrigger(
+            job_name=JOB_NAME,
+            job_namespace=NAMESPACE,
+            pod_names=["pod-1"],
+            pod_namespace=NAMESPACE,
+            base_container_name=CONTAINER_NAME,
+            poll_interval=0,
+            do_xcom_push=True,
+        )
+
+        mock_hook = mock.create_autospec(AsyncKubernetesHook, instance=True)
+        mock_hook_prop.return_value = mock_hook
+        mock_pod_manager = mock.create_autospec(PodManager, instance=True)
+        mock_pod_manager_prop.return_value = mock_pod_manager
+
+        def _make_failed_pod(name: str, sidecar_running: bool) -> k8s.V1Pod:
+            return k8s.V1Pod(
+                metadata=k8s.V1ObjectMeta(name=name, namespace=NAMESPACE),
+                status=k8s.V1PodStatus(
+                    phase="Running" if sidecar_running else "Failed",
+                    container_statuses=[
+                        k8s.V1ContainerStatus(
+                            name=CONTAINER_NAME,
+                            image="img",
+                            image_id="id",
+                            ready=False,
+                            restart_count=0,
+                            state=k8s.V1ContainerState(terminated=k8s.V1ContainerStateTerminated(exit_code=1)),
+                        ),
+                        k8s.V1ContainerStatus(
+                            name=PodDefaults.SIDECAR_CONTAINER_NAME,
+                            image="sidecar",
+                            image_id="id",
+                            ready=sidecar_running,
+                            restart_count=0,
+                            state=k8s.V1ContainerState(
+                                running=k8s.V1ContainerStateRunning() if sidecar_running else None,
+                                terminated=None
+                                if sidecar_running
+                                else k8s.V1ContainerStateTerminated(exit_code=0),
+                            ),
+                        ),
+                    ],
+                    init_container_statuses=[],
+                ),
+            )
+
+        pod_1_running_sidecar = _make_failed_pod("pod-1", sidecar_running=True)
+        pod_1_stopped = _make_failed_pod("pod-1", sidecar_running=False)
+        pod_2_running_sidecar = _make_failed_pod("pod-2", sidecar_running=True)
+
+        mock_job = mock.create_autospec(k8s.V1Job, instance=True)
+        mock_job.metadata = k8s.V1ObjectMeta(name=JOB_NAME, namespace=NAMESPACE)
+        mock_job.to_dict.return_value = {"job": "dict"}
+
+        mock_hook.get_job_status.return_value = mock_job
+        mock_hook.is_job_complete.side_effect = [False, True]
+        mock_hook.is_job_failed.return_value = "BackoffLimitExceeded"
+        mock_hook.list_pods.side_effect = [
+            [pod_1_running_sidecar],
+            [pod_1_stopped, pod_2_running_sidecar],
+        ]
+
+        event = await trigger.run().asend(None)
+
+        assert mock_pod_manager.extract_xcom_kill.call_args_list == [
+            mock.call(pod_1_running_sidecar),
+            mock.call(pod_2_running_sidecar),
+        ]
+        mock_pod_manager.extract_xcom.assert_not_called()
+        assert event.payload["status"] == "error"
+        assert event.payload["message"] == "Job failed with error: BackoffLimitExceeded"
+        assert event.payload["xcom_result"] == []
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{TRIGGER_CLASS}.pod_manager", new_callable=mock.PropertyMock)
+    @mock.patch(f"{TRIGGER_CLASS}.hook", new_callable=mock.PropertyMock)
+    async def test_run_do_xcom_push_extract_xcom_kill_error_resilience(
+        self, mock_hook_prop, mock_pod_manager_prop
+    ):
+        """If extract_xcom_kill raises PodCommandException, the trigger logs a warning and continues."""
+        trigger = KubernetesJobTrigger(
+            job_name=JOB_NAME,
+            job_namespace=NAMESPACE,
+            pod_names=["pod-1"],
+            pod_namespace=NAMESPACE,
+            base_container_name=CONTAINER_NAME,
+            poll_interval=0,
+            do_xcom_push=True,
+        )
+
+        mock_hook = mock.create_autospec(AsyncKubernetesHook, instance=True)
+        mock_hook_prop.return_value = mock_hook
+        mock_pod_manager = mock.create_autospec(PodManager, instance=True)
+        mock_pod_manager_prop.return_value = mock_pod_manager
+
+        pod_1_failed = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="pod-1", namespace=NAMESPACE),
+            status=k8s.V1PodStatus(
+                phase="Running",
+                container_statuses=[
+                    k8s.V1ContainerStatus(
+                        name=CONTAINER_NAME,
+                        image="img",
+                        image_id="id",
+                        ready=False,
+                        restart_count=0,
+                        state=k8s.V1ContainerState(terminated=k8s.V1ContainerStateTerminated(exit_code=1)),
+                    ),
+                    k8s.V1ContainerStatus(
+                        name=PodDefaults.SIDECAR_CONTAINER_NAME,
+                        image="sidecar",
+                        image_id="id",
+                        ready=True,
+                        restart_count=0,
+                        state=k8s.V1ContainerState(running=k8s.V1ContainerStateRunning()),
+                    ),
+                ],
+                init_container_statuses=[],
+            ),
+        )
+        pod_2_succeeded = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name="pod-2", namespace=NAMESPACE),
+            status=k8s.V1PodStatus(
+                phase="Running",
+                container_statuses=[
+                    k8s.V1ContainerStatus(
+                        name=CONTAINER_NAME,
+                        image="img",
+                        image_id="id",
+                        ready=False,
+                        restart_count=0,
+                        state=k8s.V1ContainerState(terminated=k8s.V1ContainerStateTerminated(exit_code=0)),
+                    ),
+                ],
+                init_container_statuses=[],
+            ),
+        )
+
+        mock_job = mock.create_autospec(k8s.V1Job, instance=True)
+        mock_job.metadata = k8s.V1ObjectMeta(name=JOB_NAME, namespace=NAMESPACE)
+        mock_job.to_dict.return_value = {"job": "dict"}
+
+        mock_hook.get_job_status.return_value = mock_job
+        mock_hook.is_job_complete.side_effect = [False, True]
+        mock_hook.is_job_failed.return_value = False
+        mock_hook.list_pods.side_effect = [[pod_1_failed], [pod_1_failed, pod_2_succeeded]]
+        mock_pod_manager.extract_xcom_kill.side_effect = PodCommandException("kill failed")
+        mock_pod_manager.extract_xcom.return_value = '{"ok": true}'
+
+        event = await trigger.run().asend(None)
+
+        mock_pod_manager.extract_xcom_kill.assert_called_once_with(pod_1_failed)
+        mock_pod_manager.extract_xcom.assert_called_once_with(pod_2_succeeded)
+        assert event.payload["status"] == "success"
+        assert event.payload["xcom_result"] == ['{"ok": true}']
