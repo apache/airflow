@@ -21,7 +21,8 @@ from unittest import mock
 import pytest
 from jsonschema import FormatChecker
 
-from airflow.serialization.definitions.param import SerializedParam
+from airflow.exceptions import ParamValidationError
+from airflow.serialization.definitions.param import SerializedParam, SerializedParamsDict
 
 
 class TestSerializedParam:
@@ -74,3 +75,85 @@ class TestSerializedParam:
     def test_string_iso8601_datetime_accepted_unchanged(self, value, recwarn):
         assert SerializedParam(value, type="string", format="date-time").resolve(raises=True) == value
         assert not recwarn.list
+
+
+AFTER_START = {"formatExclusiveMinimum": {"$data": "1/start"}}
+ON_OR_AFTER_START = {"formatMinimum": {"$data": "1/start"}}
+
+
+def _date_range(start, end, bound, fmt):
+    nullable = {"type": ["null", "string"], "format": fmt}
+    return SerializedParamsDict(
+        {"start": SerializedParam(start, **nullable), "end": SerializedParam(end, **nullable, **bound)}
+    )
+
+
+class TestSerializedParamsDictDateBounds:
+    @pytest.mark.parametrize(
+        ("start", "end", "bound", "fmt"),
+        [
+            pytest.param("2026-10-01", "2026-10-01", ON_OR_AFTER_START, "date", id="on-or-after-equal"),
+            pytest.param(
+                "2026-10-01T10:00:00+02:00",
+                "2026-10-01T09:00:00+00:00",
+                AFTER_START,
+                "date-time",
+                id="later-in-utc",
+            ),
+            pytest.param("2026-10-02", None, AFTER_START, "date", id="end-empty"),
+            pytest.param(None, "2026-10-01", AFTER_START, "date", id="start-empty"),
+        ],
+    )
+    def test_validate_passes(self, start, end, bound, fmt):
+        assert _date_range(start, end, bound, fmt).validate() == {"start": start, "end": end}
+
+    @pytest.mark.parametrize(
+        ("start", "end", "bound", "fmt", "match"),
+        [
+            pytest.param(
+                "2026-10-01T00:00:00+00:00",
+                "2026-10-01T00:00:00+00:00",
+                AFTER_START,
+                "date-time",
+                "must be after start",
+                id="after-equal",
+            ),
+            pytest.param(
+                "2026-10-02",
+                "2026-10-01",
+                ON_OR_AFTER_START,
+                "date",
+                "must be on or after start",
+                id="on-or-after-before",
+            ),
+            pytest.param(
+                "2026-10-01",
+                "2026-10-02",
+                {"formatMinimum": "2026-10-01"},
+                "date",
+                "formatMinimum must be",
+                id="literal-bound",
+            ),
+            pytest.param(
+                "2026-10-01",
+                "2026-10-02",
+                {"formatMinimum": {"$data": "1/missing"}},
+                "date",
+                "formatMinimum must be",
+                id="unknown-param",
+            ),
+        ],
+    )
+    def test_validate_fails(self, start, end, bound, fmt, match):
+        with pytest.raises(ParamValidationError, match=f"Invalid input for param end: .*{match}"):
+            _date_range(start, end, bound, fmt).validate()
+
+    def test_validate_fails_on_unparseable_bound(self):
+        params = SerializedParamsDict(
+            {
+                "start": SerializedParam("not-a-date"),
+                "end": SerializedParam("2026-10-02", type="string", format="date", **ON_OR_AFTER_START),
+            }
+        )
+        with pytest.raises(ParamValidationError, match="Invalid input for param end: Invalid isoformat"):
+            params.validate()
