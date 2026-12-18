@@ -111,7 +111,7 @@ class BulkVariableService(BulkService[VariableBody]):
     def handle_bulk_create(self, action: BulkCreateAction, results: BulkActionResponse) -> None:
         """Bulk create variables."""
         to_create_keys = {variable.key for variable in action.entities}
-        _, matched_keys, not_found_keys = self.categorize_keys(to_create_keys)
+        existing_variables_dict, matched_keys, not_found_keys = self.categorize_keys(to_create_keys)
 
         try:
             if action.action_on_existence == BulkActionOnExistence.FAIL and matched_keys:
@@ -126,11 +126,19 @@ class BulkVariableService(BulkService[VariableBody]):
 
             for variable in action.entities:
                 if variable.key in create_keys:
+                    description = variable.description
+                    if (
+                        variable.key in existing_variables_dict
+                        and "description" not in variable.model_fields_set
+                    ):
+                        # An overwrite that omits the description keeps the stored one, while an explicit
+                        # null still clears it, as for pools and connections.
+                        description = existing_variables_dict[variable.key].description
                     # VariableBody already JSON-encodes non-string values, so no serialize_json here.
                     Variable.set(
                         key=variable.key,
                         value=variable.value,
-                        description=variable.description,
+                        description=description,
                         session=self.session,
                     )
                     results.success.append(variable.key)

@@ -1794,3 +1794,37 @@ class TestBulkVariables(TestVariableEndpoint):
         session.commit()
         updated_variables = session.scalars(select(Variable).where(Variable.key.in_(keys))).all()
         assert {variable.val for variable in updated_variables} == {"new_value"}
+
+    @pytest.mark.parametrize(
+        ("description_fields", "expected_description"),
+        [
+            pytest.param({}, TEST_VARIABLE_DESCRIPTION, id="omitted"),
+            pytest.param({"description": "new description"}, "new description", id="supplied"),
+            pytest.param({"description": None}, None, id="explicit-null"),
+        ],
+    )
+    def test_bulk_create_overwrite_preserves_unset_description(
+        self, test_client, session, description_fields, expected_description
+    ):
+        """An overwrite that omits ``description`` keeps the stored one; an explicit null clears it."""
+        self.create_variables()
+
+        response = test_client.patch(
+            "/variables",
+            json={
+                "actions": [
+                    {
+                        "action": "create",
+                        "action_on_existence": "overwrite",
+                        "entities": [{"key": TEST_VARIABLE_KEY, "value": "new_value", **description_fields}],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 200, response.json()
+        assert response.json()["create"]["success"] == [TEST_VARIABLE_KEY]
+        session.expire_all()
+        variable = session.scalar(select(Variable).where(Variable.key == TEST_VARIABLE_KEY))
+        assert variable.val == "new_value"
+        assert variable.description == expected_description
