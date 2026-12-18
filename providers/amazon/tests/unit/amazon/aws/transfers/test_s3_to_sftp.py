@@ -462,3 +462,19 @@ class TestS3ToSFTPOperatorInit:
     def test_validate_destination_path_allows_contained(self):
         sftp_path = "/srv/sftp/incoming/"
         validate_destination_path(sftp_path + "sub/dir/report.csv", sftp_path, base_name="sftp_path")
+
+
+@pytest.mark.parametrize(
+    ("s3_key", "expected"),
+    [
+        ("reports/a.csv", "reports/a.csv"),
+        ("/reports/a.csv", "reports/a.csv"),
+        ("s3://bucket/reports/a.csv", "reports/a.csv"),
+        ("reports/a?b.csv", "reports/a?b.csv"),
+        ("reports/a#b.csv", "reports/a#b.csv"),
+        ("reports/a?b#c.csv", "reports/a?b#c.csv"),
+        ("s3://bucket/reports/a?b#c.csv", "reports/a?b#c.csv"),
+    ],
+)
+def test_get_s3_key_preserves_question_mark_and_hash(s3_key, expected):
+    assert S3ToSFTPOperator.get_s3_key(s3_key) == expected

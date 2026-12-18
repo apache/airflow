@@ -350,3 +350,19 @@ class TestSFTPToS3OperatorInit:
         )
         assert op.sftp_filenames == sftp_filenames
         assert op.s3_filenames == s3_filenames
+
+
+@pytest.mark.parametrize(
+    ("s3_key", "expected"),
+    [
+        ("reports/a.csv", "reports/a.csv"),
+        ("/reports/a.csv", "reports/a.csv"),
+        ("s3://bucket/reports/a.csv", "reports/a.csv"),
+        ("reports/a?b.csv", "reports/a?b.csv"),
+        ("reports/a#b.csv", "reports/a#b.csv"),
+        ("reports/a?b#c.csv", "reports/a?b#c.csv"),
+        ("s3://bucket/reports/a?b#c.csv", "reports/a?b#c.csv"),
+    ],
+)
+def test_get_s3_key_preserves_question_mark_and_hash(s3_key, expected):
+    assert SFTPToS3Operator.get_s3_key(s3_key) == expected
