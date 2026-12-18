@@ -19,10 +19,12 @@
 
 from __future__ import annotations
 
+import errno
 import heapq
 import io
 import logging
 import os
+import stat
 from collections.abc import Generator, Iterator
 from contextlib import suppress
 from datetime import datetime
@@ -206,6 +208,46 @@ def get_log_server_url(hostname: str, log_relative_path: str, log_type: LogType 
         f"http://{hostname}:{conf.get('logging', config_key, fallback=config_default)}/log/",
         log_relative_path,
     )
+
+
+def _open_below_folder(base_folder: str, path: str) -> IO[str]:
+    """
+    Open a resolved path that lies below ``base_folder`` for reading, without following symlinks.
+
+    Each component of ``path`` below ``base_folder`` is opened relative to its parent's
+    descriptor with ``O_NOFOLLOW``, so the open fails if any component is a symlink by now.
+    ``path`` must already be resolved, so a path that was free of symlinks when it was
+    resolved opens as before.
+
+    :param base_folder: The resolved folder to open ``path`` from.
+    :param path: The resolved path to open, below ``base_folder``.
+    :return: A text file object for ``path``.
+    """
+    parts = Path(os.path.relpath(path, base_folder)).parts
+    if not parts:
+        raise IsADirectoryError(errno.EISDIR, "Not a log file", path)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    # O_PATH (Linux) opens a directory with search permission alone, as a plain open() of the
+    # file below it needs; elsewhere the directories must also be readable.
+    directory = getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0)
+    dir_fd = os.open(base_folder, directory)
+    try:
+        for part in parts[:-1]:
+            next_fd = os.open(part, directory | nofollow, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = next_fd
+        # O_NONBLOCK so that opening a FIFO found at the log file's name does not wait for a writer.
+        file_fd = os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+            raise OSError(errno.EINVAL, "Not a regular log file", path)
+        os.set_blocking(file_fd, True)
+        return os.fdopen(file_fd, encoding="utf-8")
+    except BaseException:
+        os.close(file_fd)
+        raise
 
 
 def _stream_lines_by_chunk(
@@ -850,7 +892,11 @@ class FileTaskHandler(logging.Handler):
             return sources, log_streams
 
         for path in paths:
-            resolved_path = os.path.realpath(path)
+            try:
+                resolved_path = os.path.realpath(path)
+            except OSError:
+                # The path changed while it was being resolved; skip it rather than fail the read.
+                continue
             try:
                 if os.path.commonpath([base_log_folder, resolved_path]) != base_log_folder:
                     continue
@@ -860,12 +906,12 @@ class FileTaskHandler(logging.Handler):
                 # Windows); treat that as "not contained" and skip the file.
                 continue
 
-            # Open the resolved path so the file we read is the same one we
-            # just validated above. Append to ``sources`` only after a
-            # successful ``open`` so ``sources`` and ``log_streams`` stay
-            # aligned.
+            # Open the resolved path from the base log folder without following
+            # symlinks, so the file we read is the same one we just validated
+            # above. Append to ``sources`` only after a successful open so
+            # ``sources`` and ``log_streams`` stay aligned.
             try:
-                log_stream = _stream_lines_by_chunk(open(resolved_path, encoding="utf-8"))
+                log_stream = _stream_lines_by_chunk(_open_below_folder(base_log_folder, resolved_path))
             except OSError:
                 continue
             sources.append(os.fspath(path))
