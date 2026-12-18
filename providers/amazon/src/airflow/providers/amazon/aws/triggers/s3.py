@@ -287,11 +287,12 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
     * A key such as ``reports/daily.csv`` watches that one object. The trigger polls
       ``head_object`` and emits an event when the object's ``ETag`` differs from the one it last
       reported. With no ``last_seen_etag`` and nothing stored, the current object is the first
-      event.
+      event. Deleting the object does not fire; uploading it again does.
     * A key ending with ``/`` such as ``reports/`` watches every object under that prefix,
       including nested ones. The trigger polls ``list_objects_v2`` and emits one event per
       object that is new or has a new ``ETag``, oldest first. On its first run it records the
-      objects already there without firing. Deleting an object does not fire.
+      objects already there without firing. Deleting an object does not fire; uploading it
+      again does. Folder objects (keys ending with ``/``) are ignored.
 
     What the trigger last reported is kept in the asset state store, so a triggerer restart
     does not fire again for an object already reported. Without a usable store (Airflow before
@@ -464,7 +465,8 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         # an update. The watermark survives that; the kwarg only seeds the first run.
         stored = await self._load_watermark()
         if stored is not None:
-            self.last_seen_etag = stored
+            # "" marks a deleted key: the store rejects None, and S3 never returns an empty ETag.
+            self.last_seen_etag = stored or None
 
         while True:
             # head_object returns None while the key does not exist yet; keep polling until
@@ -480,7 +482,11 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
             # It can fire when the ETag is not an MD5 of the data (SSE-KMS, SSE-C, or a
             # multipart upload with a different part size).
             etag = head.get("ETag")
-            if etag is not None and etag != self.last_seen_etag:
+            if etag is None and self.last_seen_etag is not None:
+                # Forget a deleted object so that uploading it again fires, as in prefix mode.
+                await self._save_watermark("")
+                self.last_seen_etag = None
+            elif etag is not None and etag != self.last_seen_etag:
                 previous_etag = self.last_seen_etag
                 await self._save_watermark(etag)
                 self.last_seen_etag = etag
@@ -497,8 +503,8 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
         objects: dict[str, dict[str, Any]] = {}
         async for page in client.get_paginator("list_objects_v2").paginate(**params):
             for obj in page.get("Contents", []):
-                # The S3 console creates a zero-byte object named after the folder itself.
-                if obj["Key"] != self.bucket_key:
+                # The S3 console creates a zero-byte object, ending with "/", for each folder.
+                if not obj["Key"].endswith("/"):
                     objects[obj["Key"]] = obj
         return objects
 
@@ -512,7 +518,6 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
             objects = await self._list_objects(client)
             current = {key: obj["ETag"] for key, obj in objects.items()}
             if current != seen:
-                await self._save_watermark(json.dumps(current, sort_keys=True))
                 if seen is not None:
                     changed = sorted(
                         (obj for key, obj in objects.items() if seen.get(key) != obj["ETag"]),
@@ -522,6 +527,11 @@ class S3KeyUpdateTrigger(BaseEventTrigger):
                         yield self._build_event(
                             obj["Key"], obj["ETag"], seen.get(obj["Key"]), obj["LastModified"], obj["Size"]
                         )
+                # Saved after the events rather than before: a trigger stopped part-way through a
+                # batch fires the whole batch again after a restart instead of losing the rest.
+                # Saving once per event would avoid the repeats, but rewrites the full map for
+                # every object when many land in one poll.
+                await self._save_watermark(json.dumps(current, sort_keys=True))
                 seen = current
 
             await asyncio.sleep(self.poke_interval)

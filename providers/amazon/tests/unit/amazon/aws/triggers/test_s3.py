@@ -531,6 +531,41 @@ class TestS3KeyUpdateTrigger:
         assert [p["etag"] for p in payloads] == ['"aaa"', '"bbb"']
         trigger._log.warning.assert_called_once()
 
+    @pytest.mark.asyncio
+    @async_mock.patch(
+        "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
+        new_callable=async_mock.AsyncMock,
+    )
+    async def test_fires_again_after_delete_and_reupload(self, mock_head, mock_get_async_conn):
+        """Re-uploading identical content after a delete is a new object, as in prefix mode."""
+        self._conn(mock_get_async_conn)
+        store = _store()
+        mock_head.side_effect = [_head('"aaa"'), _head(None), _head(None), _head('"aaa"')]
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
+        trigger.asset_state_store = store
+
+        payloads = await _collect(trigger, 2)
+
+        assert [(p["previous_etag"], p["etag"]) for p in payloads] == [(None, '"aaa"'), (None, '"aaa"')]
+        key = trigger._watermark_key
+        assert [c.args for c in store.aset.call_args_list] == [(key, '"aaa"'), (key, ""), (key, '"aaa"')]
+
+    @pytest.mark.asyncio
+    @async_mock.patch(
+        "airflow.providers.amazon.aws.triggers.s3.S3Hook.get_head_object_async",
+        new_callable=async_mock.AsyncMock,
+    )
+    async def test_resumes_after_a_stored_deletion(self, mock_head, mock_get_async_conn):
+        """A key deleted before a restart reports no previous ETag when it comes back."""
+        self._conn(mock_get_async_conn)
+        mock_head.return_value = _head('"aaa"')
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
+        trigger.asset_state_store = _store("")
+
+        payloads = await _collect(trigger, 1)
+
+        assert [(p["previous_etag"], p["etag"]) for p in payloads] == [(None, '"aaa"')]
+
     @pytest.mark.parametrize(
         "other_kwargs",
         [
@@ -624,17 +659,17 @@ class TestS3KeyUpdateTriggerPrefix:
         client.get_paginator.return_value.paginate.assert_called_with(Bucket="b", Prefix="dir/")
 
     @pytest.mark.asyncio
-    async def test_ignores_folder_marker_and_deletions(self, mock_get_async_conn):
-        """A deleted object does not fire, and fires again as new once it is re-uploaded."""
+    async def test_ignores_folder_markers_and_deletions(self, mock_get_async_conn):
+        """Folder objects never fire; a deleted object fires again as new once re-uploaded."""
         self._conn(
             mock_get_async_conn,
             [_obj("dir/", '"marker"'), _obj("dir/a.csv", '"a1"')],
             [_obj("dir/", '"marker2"')],
-            [_obj("dir/", '"marker2"'), _obj("dir/a.csv", '"a1"')],
+            [_obj("dir/", '"marker2"'), _obj("dir/sub/", '"marker3"'), _obj("dir/a.csv", '"a1"')],
         )
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
 
-        payloads = await _collect(trigger, 1)
+        payloads = await _collect(trigger, 2, timeout=0.3)
 
         assert [(p["bucket_key"], p["previous_etag"]) for p in payloads] == [("dir/a.csv", None)]
 
@@ -674,3 +709,20 @@ class TestS3KeyUpdateTriggerPrefix:
             (key, '{"dir/a.csv": "\\"a1\\"", "dir/b.csv": "\\"b1\\""}'),
             (key, '{"dir/b.csv": "\\"b1\\""}'),
         ]
+
+    @pytest.mark.asyncio
+    async def test_saves_the_map_after_the_batch_is_emitted(self, mock_get_async_conn):
+        """A trigger stopped part-way through a batch must not have saved the unreported objects."""
+        self._conn(
+            mock_get_async_conn,
+            [],
+            [_obj("dir/a.csv", '"a1"'), _obj("dir/b.csv", '"b1"')],
+        )
+        store = _store()
+        trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
+        trigger.asset_state_store = store
+
+        payloads = await _collect(trigger, 1)
+
+        assert [p["bucket_key"] for p in payloads] == ["dir/a.csv"]
+        assert [c.args for c in store.aset.call_args_list] == [(trigger._watermark_key, "{}")]
