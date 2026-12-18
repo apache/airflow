@@ -16,14 +16,19 @@
 # under the License.
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest import mock
 
+import pendulum
 import pytest
 
 from airflow import plugins_manager
 from airflow._shared.module_loading import qualname
+from airflow._shared.timezones.timezone import parse_timezone
 from airflow.partition_mappers.base import RollupMapper
+from airflow.partition_mappers.fixed_key import FixedKeyMapper
 from airflow.partition_mappers.temporal import (
     StartOfDayMapper,
     StartOfHourMapper,
@@ -61,45 +66,268 @@ class TestDayWindow:
         members = list(DayWindow().to_upstream(period_start))
         assert members == [datetime(2024, 6, 10, h) for h in range(24)]
 
-    def test_day_window_yields_24_naive_steps_regardless_of_dst(self):
-        """DayWindow always yields exactly 24 naive steps; it does not know about DST."""
-        # 2024-03-10: US Eastern spring-forward (clocks skip 02:00 → 03:00).
+    def test_day_window_tz_none_yields_24_naive_steps(self):
+        """With no timezone (naive upstream mapper) DayWindow always yields 24 naïve steps."""
+        # 2024-03-10 / 2024-11-03 are US Eastern DST days, but with tz=None the window is
+        # timezone-agnostic and yields a fixed 24 naive hourly steps.
         spring_forward = datetime(2024, 3, 10)
         assert list(DayWindow().to_upstream(spring_forward)) == [datetime(2024, 3, 10, h) for h in range(24)]
+        assert list(DayWindow().to_upstream_tz(spring_forward, None)) == [
+            datetime(2024, 3, 10, h) for h in range(24)
+        ]
 
-        # 2024-11-03: US Eastern fall-back (clocks repeat 01:00 → 01:00).
         fall_back = datetime(2024, 11, 3)
         assert list(DayWindow().to_upstream(fall_back)) == [datetime(2024, 11, 3, h) for h in range(24)]
+        assert list(DayWindow().to_upstream_tz(fall_back, None)) == [
+            datetime(2024, 11, 3, h) for h in range(24)
+        ]
 
-    @pytest.mark.xfail(
-        reason=(
-            "DayWindow with a local-timezone upstream mapper cannot satisfy the rollup on a "
-            "spring-forward day: the 02:00 ET gap causes one naive step to encode to "
-            "03:00 ET, which upstream producers never emit. This is an accepted limitation "
-            "of naive 24-hour stepping — the documented mitigation is to use UTC input_format "
-            "so local-clock ambiguity never arises. See DayWindow's docstring."
-        ),
-        strict=True,
-    )
-    def test_day_window_rollup_under_yields_on_spring_forward_with_local_tz(self):
-        """
-        Rollup with a local-timezone upstream mapper is unsatisfiable on spring-forward days.
-
-        DayWindow generates 24 naive steps. StartOfDayMapper(timezone="America/New_York")
-        encodes each step into a local-time key. On 2024-03-10 (spring-forward), 02:00
-        local time does not exist — the encoder produces "2024-03-10T03" for *two*
-        consecutive steps. One expected upstream key ("2024-03-10T02") is never emitted
-        by any real producer, so to_upstream returns a frozenset of 23 *distinct* keys.
-        The rollup window requires all 24 and therefore can never be satisfied.
-        """
-        mapper = RollupMapper(
-            upstream_mapper=StartOfDayMapper(timezone="America/New_York", input_format="%Y-%m-%dT%H"),
+    @staticmethod
+    def _rollup(timezone: str, fmt: str) -> RollupMapper:
+        return RollupMapper(
+            upstream_mapper=StartOfDayMapper(timezone=timezone, input_format=fmt),
             window=DayWindow(),
         )
+
+    def test_day_window_spring_forward_local_tz_yields_23_keys(self):
+        """
+        On a spring-forward day a local-timezone rollup expects the 23 real local hours.
+
+        2024-03-10 US Eastern skips 02:00 -> 03:00, so the day has 23 hours. DayWindow is
+        DST-aware and yields those 23 (no ``2024-03-10T02`` gap key), so the rollup is
+        satisfied instead of waiting forever for a key no producer emits.
+        """
+        mapper = self._rollup("America/New_York", "%Y-%m-%dT%H")
         upstream_keys = mapper.to_upstream("2024-03-10")
-        # A correctly functioning rollup would expect exactly 24 distinct upstream keys.
-        # On spring-forward this assertion fails because only 23 distinct keys are produced.
+        assert len(upstream_keys) == 23
+        assert "2024-03-10T02" not in upstream_keys
+        assert {"2024-03-10T01", "2024-03-10T03"} <= upstream_keys
+
+    def test_day_window_spring_forward_with_offset_yields_23_keys(self):
+        mapper = self._rollup("America/New_York", "%Y-%m-%dT%H%z")
+        upstream_keys = mapper.to_upstream("2024-03-10")
+        assert len(upstream_keys) == 23
+        assert "2024-03-10T01-0500" in upstream_keys
+        assert "2024-03-10T03-0400" in upstream_keys
+
+    def test_day_window_fall_back_without_offset_yields_24_keys(self):
+        """Without %z the repeated 01:00 hour shares one key, so 24 distinct keys satisfy the rollup."""
+        mapper = self._rollup("America/New_York", "%Y-%m-%dT%H")
+        upstream_keys = mapper.to_upstream("2024-11-03")
         assert len(upstream_keys) == 24
+        assert "2024-11-03T01" in upstream_keys
+
+    def test_day_window_fall_back_with_offset_yields_25_keys(self):
+        """With %z the two fall-back 01:00 occurrences encode as distinct keys."""
+        mapper = self._rollup("America/New_York", "%Y-%m-%dT%H%z")
+        upstream_keys = mapper.to_upstream("2024-11-03")
+        assert len(upstream_keys) == 25
+        assert "2024-11-03T01-0400" in upstream_keys
+        assert "2024-11-03T01-0500" in upstream_keys
+        assert "2024-11-03T02-0500" in upstream_keys
+
+    def test_day_window_non_dst_local_day_yields_24_keys(self):
+        mapper = self._rollup("America/New_York", "%Y-%m-%dT%H")
+        assert len(mapper.to_upstream("2024-06-10")) == 24
+
+    def test_day_window_utc_mapper_yields_24_keys_on_dst_day(self):
+        mapper = self._rollup("UTC", "%Y-%m-%dT%H")
+        assert len(mapper.to_upstream("2024-03-10")) == 24
+
+    def test_day_window_fixed_offset_timezone_yields_24_keys(self):
+        mapper = RollupMapper(
+            upstream_mapper=StartOfDayMapper(
+                timezone=pendulum.fixed_timezone(5 * 3600 + 30 * 60),  # +05:30
+                input_format="%Y-%m-%dT%H",
+            ),
+            window=DayWindow(),
+        )
+        assert len(mapper.to_upstream("2024-03-10")) == 24
+        assert len(mapper.to_upstream("2024-11-03")) == 24
+
+    def test_day_window_australia_sydney_dst(self):
+        """Southern-hemisphere DST: spring-forward and fall-back in Australia/Sydney."""
+        spring_keys = self._rollup("Australia/Sydney", "%Y-%m-%dT%H").to_upstream("2024-10-06")
+        assert len(spring_keys) == 23
+        assert "2024-10-06T02" not in spring_keys
+
+        assert len(self._rollup("Australia/Sydney", "%Y-%m-%dT%H").to_upstream("2024-04-07")) == 24
+        fall_offset_keys = self._rollup("Australia/Sydney", "%Y-%m-%dT%H%z").to_upstream("2024-04-07")
+        assert len(fall_offset_keys) == 25
+        assert "2024-04-07T02+1100" in fall_offset_keys
+        assert "2024-04-07T02+1000" in fall_offset_keys
+
+    def test_day_window_midnight_dst_transitions(self):
+        """Zones whose DST transition happens at midnight are enumerated like any other day."""
+        # Havana springs forward at midnight (00:00 -> 01:00) and falls back at 01:00 (-> 00:00).
+        havana_spring = self._rollup("America/Havana", "%Y-%m-%dT%H%z").to_upstream("2024-03-10")
+        assert len(havana_spring) == 23
+        assert "2024-03-10T00-0500" not in havana_spring
+        assert "2024-03-10T01-0400" in havana_spring
+        assert "2024-03-10T23-0400" in havana_spring
+
+        havana_fall = self._rollup("America/Havana", "%Y-%m-%dT%H%z").to_upstream("2024-11-03")
+        assert len(havana_fall) == 25
+        assert "2024-11-03T00-0400" in havana_fall
+        assert "2024-11-03T00-0500" in havana_fall
+        assert "2024-11-03T23-0500" in havana_fall
+        assert len(self._rollup("America/Havana", "%Y-%m-%dT%H").to_upstream("2024-11-03")) == 24
+
+        # Santiago springs forward at midnight (00:00 -> 01:00) and falls back at the end of
+        # 2024-04-06 (23:00 occurs with both offsets).
+        santiago_spring = self._rollup("America/Santiago", "%Y-%m-%dT%H%z").to_upstream("2024-09-08")
+        assert len(santiago_spring) == 23
+        assert "2024-09-08T00-0400" not in santiago_spring
+        assert "2024-09-08T01-0300" in santiago_spring
+        assert "2024-09-08T23-0300" in santiago_spring
+
+        santiago_fall = self._rollup("America/Santiago", "%Y-%m-%dT%H%z").to_upstream("2024-04-06")
+        assert len(santiago_fall) == 25
+        assert "2024-04-06T23-0300" in santiago_fall
+        assert "2024-04-06T23-0400" in santiago_fall
+
+    @pytest.mark.parametrize(
+        ("timezone", "day"),
+        [
+            pytest.param("America/New_York", "2024-03-10", id="ny-spring"),
+            pytest.param("America/New_York", "2024-11-03", id="ny-fall"),
+            pytest.param("America/New_York", "2024-06-10", id="ny-non-dst"),
+            pytest.param("Europe/Madrid", "2024-03-31", id="madrid-spring"),
+            pytest.param("Europe/Madrid", "2024-10-27", id="madrid-fall"),
+            pytest.param("Australia/Sydney", "2024-10-06", id="sydney-spring"),
+            pytest.param("Australia/Sydney", "2024-04-07", id="sydney-fall"),
+            pytest.param("America/Santiago", "2024-09-08", id="santiago-spring"),
+            pytest.param("America/Santiago", "2024-04-06", id="santiago-fall"),
+            pytest.param("America/Havana", "2024-03-10", id="havana-spring"),
+            pytest.param("America/Havana", "2024-11-03", id="havana-fall"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "fmt",
+        [
+            pytest.param("%Y-%m-%dT%H", id="wall-clock"),
+            pytest.param("%Y-%m-%dT%H%z", id="with-offset"),
+        ],
+    )
+    def test_day_window_expected_keys_match_hourly_producer(self, timezone, day, fmt):
+        """
+        The window's expected keys equal what an hourly producer emits on that local day.
+
+        Simulate a producer emitting one partition event per real local hour of the day and
+        encoding each with the mapper's input_format; the rollup's required key set must match.
+        """
+        tz = parse_timezone(timezone)
+        t = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=UTC) - timedelta(days=2)
+        produced: set[str] = set()
+        for _ in range(24 * 6):
+            local = t.astimezone(tz)
+            if local.strftime("%Y-%m-%d") == day:
+                produced.add(local.strftime(fmt))
+            t += timedelta(hours=1)
+        mapper = RollupMapper(
+            upstream_mapper=StartOfDayMapper(timezone=timezone, input_format=fmt),
+            window=DayWindow(),
+        )
+        assert mapper.to_upstream(day) == frozenset(produced)
+
+    def test_day_window_accepts_aware_decoded_downstream(self):
+        """An aware downstream key (output_format with %z) anchors the day in the mapper timezone."""
+        mapper = RollupMapper(
+            upstream_mapper=StartOfDayMapper(
+                timezone="America/New_York",
+                input_format="%Y-%m-%dT%H%z",
+                output_format="%Y-%m-%dT%H%z",
+            ),
+            window=DayWindow(),
+        )
+        assert mapper.to_upstream("2024-03-10T00-0500") == self._rollup(
+            "America/New_York", "%Y-%m-%dT%H%z"
+        ).to_upstream("2024-03-10")
+
+    def test_day_window_backward_spring_forward_local_tz_includes_anchor(self):
+        """Backward local-timezone day windows mirror forward semantics and skip the DST gap."""
+        mapper = RollupMapper(
+            upstream_mapper=StartOfDayMapper(timezone="America/New_York", input_format="%Y-%m-%dT%H"),
+            window=DayWindow(direction=Window.Direction.BACKWARD),
+        )
+        upstream_keys = mapper.to_upstream("2024-03-11")
+        assert len(upstream_keys) == 23
+        assert "2024-03-10T00" not in upstream_keys
+        assert "2024-03-10T02" not in upstream_keys
+        assert "2024-03-11T00" in upstream_keys
+
+    def test_day_window_backward_fall_back_local_tz_includes_anchor(self):
+        """Backward local-timezone day windows exclude the prior day's anchor and include this one."""
+        mapper = RollupMapper(
+            upstream_mapper=StartOfDayMapper(timezone="America/New_York", input_format="%Y-%m-%dT%H"),
+            window=DayWindow(direction=Window.Direction.BACKWARD),
+        )
+        upstream_keys = mapper.to_upstream("2024-11-04")
+        assert len(upstream_keys) == 24
+        assert "2024-11-03T00" not in upstream_keys
+        assert "2024-11-04T00" in upstream_keys
+
+        offset_keys = RollupMapper(
+            upstream_mapper=StartOfDayMapper(timezone="America/New_York", input_format="%Y-%m-%dT%H%z"),
+            window=DayWindow(direction=Window.Direction.BACKWARD),
+        ).to_upstream("2024-11-04")
+        assert len(offset_keys) == 25
+        assert "2024-11-03T01-0400" in offset_keys
+        assert "2024-11-03T01-0500" in offset_keys
+        assert "2024-11-04T00-0500" in offset_keys
+
+
+class TestToUpstreamTzShim:
+    """Custom Window subclasses keep the one-arg to_upstream contract via to_upstream_tz."""
+
+    def test_custom_one_arg_window_works_with_rollup(self):
+        class CustomOneArgWindow(Window):
+            expected_decoded_type = str
+
+            def to_upstream(self, decoded_downstream: Any) -> Iterable[Any]:
+                return (decoded_downstream, f"{decoded_downstream}-extra")
+
+        mapper = RollupMapper(
+            upstream_mapper=FixedKeyMapper("all"),
+            window=CustomOneArgWindow(),
+        )
+        assert mapper.to_upstream("all") == frozenset({"all", "all-extra"})
+
+    def test_custom_one_arg_window_ignores_temporal_mapper_timezone(self):
+        class CustomOneArgWindow(Window):
+            expected_decoded_type = datetime
+
+            def to_upstream(self, decoded_downstream: datetime) -> Iterable[Any]:
+                return (decoded_downstream, decoded_downstream + timedelta(days=1))
+
+        mapper = RollupMapper(
+            upstream_mapper=StartOfDayMapper(
+                timezone="America/New_York",
+                input_format="%Y-%m-%dT%H",
+                output_format="%Y-%m-%d",
+            ),
+            window=CustomOneArgWindow(),
+        )
+        assert mapper.to_upstream("2024-03-10") == frozenset({"2024-03-10T00", "2024-03-11T00"})
+
+    def test_base_to_upstream_tz_delegates_to_to_upstream(self):
+        class CustomOneArgWindow(Window):
+            def to_upstream(self, decoded_downstream: Any) -> Iterable[Any]:
+                return (decoded_downstream,)
+
+        window = CustomOneArgWindow()
+        assert list(window.to_upstream_tz("anchor", tz=None)) == ["anchor"]
+        assert list(window.to_upstream_tz("anchor", tz=pendulum.timezone("UTC"))) == ["anchor"]
+
+
+class TestPartitionMapperTzinfoContract:
+    def test_base_mapper_tzinfo_is_none(self):
+        assert FixedKeyMapper("all").tzinfo is None
+
+    def test_temporal_mapper_exposes_configured_tzinfo(self):
+        mapper = StartOfDayMapper(timezone="America/New_York")
+        assert mapper.tzinfo is not None
+        assert str(mapper.tzinfo) == "America/New_York"
 
 
 class TestWeekWindow:
@@ -410,6 +638,17 @@ class TestRollupMapperComposition:
                 DayWindow(),
                 "2024-06-10",
                 id="day",
+            ),
+            pytest.param(
+                # The window carries no tz state - the timezone lives on the mapper and is
+                # serialized there, so the restored rollup must still reproduce the DST-correct
+                # 23-key set on a spring-forward day.
+                lambda: StartOfDayMapper(
+                    timezone="America/New_York", input_format="%Y-%m-%dT%H", output_format="%Y-%m-%d"
+                ),
+                DayWindow(),
+                "2024-03-10",
+                id="day-local-tz-dst",
             ),
             pytest.param(
                 lambda: StartOfQuarterMapper(input_format="%Y-%m"),

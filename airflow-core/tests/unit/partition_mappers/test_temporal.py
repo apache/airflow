@@ -195,6 +195,24 @@ class TestTemporalMappers:
         encoded = mapper.encode_upstream(decoded)
         assert encoded == "2024-03-12T18:30:00"
 
+    def test_encode_upstream_preserves_both_fall_back_occurrences(self):
+        """Aware datetimes keep their offset/fold so the repeated local hour encodes distinctly."""
+        mapper = StartOfDayMapper(
+            timezone="America/New_York",
+            input_format="%Y-%m-%dT%H%z",
+        )
+        # 2024-11-03 01:00 America/New_York occurs at 05:00Z (-0400) and 06:00Z (-0500).
+        assert mapper.encode_upstream(datetime(2024, 11, 3, 5, 0, tzinfo=UTC)) == "2024-11-03T01-0400"
+        assert mapper.encode_upstream(datetime(2024, 11, 3, 6, 0, tzinfo=UTC)) == "2024-11-03T01-0500"
+
+        ny = pendulum.timezone("America/New_York")
+        assert mapper.encode_upstream(datetime(2024, 11, 3, 1, 0, tzinfo=ny, fold=0)) == (
+            "2024-11-03T01-0400"
+        )
+        assert mapper.encode_upstream(datetime(2024, 11, 3, 1, 0, tzinfo=ny, fold=1)) == (
+            "2024-11-03T01-0500"
+        )
+
     def test_start_of_week_decode_rejects_trailing_garbage(self):
         """malformed downstream_key with trailing garbage must raise, not silently match a substring."""
         mapper = StartOfWeekMapper()
