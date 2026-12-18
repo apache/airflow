@@ -92,11 +92,14 @@ class PartitionSelectorMixin(StrictBaseModel):
         )
 
     def _validate_partition_date_window_order(self) -> None:
-        if (
-            self.partition_date_start is not None
-            and self.partition_date_end is not None
-            and self.partition_date_start > self.partition_date_end
-        ):
+        if self.partition_date_start is None or self.partition_date_end is None:
+            return
+        # Comparing a naive and an aware datetime raises TypeError, which pydantic does not turn into a 422.
+        if (self.partition_date_start.tzinfo is None) != (self.partition_date_end.tzinfo is None):
+            raise ValueError(
+                "partition_date_start and partition_date_end must both include a timezone offset or both omit it."
+            )
+        if self.partition_date_start > self.partition_date_end:
             raise ValueError("partition_date_start must be on or before partition_date_end.")
 
     def _check_exactly_one_selection_mode(
@@ -130,6 +133,11 @@ class BaseDAGRunClear(StrictBaseModel):
         "If not specified, falls back to the DAG-level ``rerun_with_latest_version`` parameter, "
         "then the ``[core] rerun_with_latest_version`` config option, "
         "and finally ``False``.",
+    )
+    keep_task_state: bool = Field(
+        default=False,
+        description="Keep the task state store entries of the cleared task instances so the next "
+        "attempt resumes from them. By default they are discarded, so the task starts over.",
     )
     note: str | None = Field(default=None, max_length=1000)
 

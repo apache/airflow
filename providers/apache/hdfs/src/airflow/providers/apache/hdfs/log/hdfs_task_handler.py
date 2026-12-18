@@ -20,6 +20,7 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+import re
 import shutil
 from functools import cached_property
 from pathlib import Path
@@ -27,6 +28,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import attrs
+from hdfs import HdfsError
 
 from airflow.providers.apache.hdfs.hooks.webhdfs import WebHDFSHook
 from airflow.providers.common.compat.sdk import conf
@@ -37,6 +39,9 @@ if TYPE_CHECKING:
     from airflow.models.taskinstance import TaskInstance
     from airflow.sdk.types import RuntimeTaskInstanceProtocol as RuntimeTI
     from airflow.utils.log.file_task_handler import LogMessages, LogSourceInfo
+
+# The hdfs client overwrites a file by uploading ``<name>.temp-<microseconds>`` and renaming it.
+_UPLOAD_TEMP_FILE = re.compile(r".+\.temp-\d+")
 
 
 @attrs.define(kw_only=True)
@@ -93,14 +98,41 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
         return WebHDFSHook(webhdfs_conn_id=conf.get("logging", "REMOTE_LOG_CONN_ID"))
 
     def read(self, relative_path: str, ti: RuntimeTI | None) -> tuple[LogSourceInfo, LogMessages]:
-        logs = []
         messages = []
         file_path = os.path.join(self.remote_base, relative_path)
-        if self.hook.check_for_path(file_path):
-            logs.append(self.hook.read_file(file_path).decode("utf-8"))
+        if relative_path.endswith("/"):
+            # Every file under the directory, such as the rotated/ parts of an asset watcher's log.
+            directory = file_path.rstrip("/")
+            paths = sorted(self._list_files(directory)) if self.hook.check_for_path(directory) else []
         else:
+            # Every file the path is a prefix of, such as ``<task log>.trigger.<triggerer job id>.log``.
+            directory, name = os.path.split(file_path)
+            try:
+                paths = sorted(
+                    os.path.join(directory, child)
+                    for child, status in self.hook.get_conn().list(directory, status=True)
+                    if child.startswith(name)
+                    and status.get("type") != "DIRECTORY"
+                    and not _UPLOAD_TEMP_FILE.fullmatch(child)
+                )
+            except HdfsError:
+                paths = [file_path] if self.hook.check_for_path(file_path) else []
+        messages.extend(paths)
+        logs = [self.hook.read_file(path).decode("utf-8") for path in paths]
+        if not logs:
             messages.append(f"No logs found on hdfs for ti={ti}")
         return messages, logs
+
+    def _list_files(self, directory: str) -> list[str]:
+        """Return the files in ``directory``, recursing into subdirectories."""
+        files = []
+        for child, status in self.hook.get_conn().list(directory, status=True):
+            path = os.path.join(directory, child)
+            if status.get("type") == "DIRECTORY":
+                files.extend(self._list_files(path))
+            else:
+                files.append(path)
+        return files
 
 
 class HdfsTaskHandler(FileTaskHandler, LoggingMixin):

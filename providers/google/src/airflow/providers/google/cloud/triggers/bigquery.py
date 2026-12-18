@@ -151,8 +151,10 @@ class BigQueryInsertJobTrigger(BaseTrigger):
                 run_ids=[ti.run_id],
                 map_index=ti.map_index,
             )
+            # The execution API keys a mapped task instance as ``<task_id>_<map_index>``.
+            task_key = ti.task_id if ti.map_index < 0 else f"{ti.task_id}_{ti.map_index}"
             try:
-                task_state = task_states_response[ti.run_id][ti.task_id]
+                task_state = task_states_response[ti.run_id][task_key]
             except Exception:
                 msg = (
                     f"TaskInstance with dag_id: {ti.dag_id}, task_id: {ti.task_id}, "
@@ -267,7 +269,9 @@ class BigQueryCheckTrigger(BigQueryInsertJobTrigger):
         try:
             while True:
                 # Poll for job execution status
-                job_status = await hook.get_job_status(job_id=self.job_id, project_id=self.project_id)
+                job_status = await hook.get_job_status(
+                    job_id=self.job_id, project_id=self.project_id, location=self.location
+                )
                 if job_status["status"] == "success":
                     query_results = await hook.get_job_output(job_id=self.job_id, project_id=self.project_id)
                     records = await hook.aget_records(query_results)
@@ -683,7 +687,9 @@ class BigQueryValueCheckTrigger(BigQueryInsertJobTrigger):
         try:
             while True:
                 # Poll for job execution status
-                response_from_hook = await hook.get_job_status(job_id=self.job_id, project_id=self.project_id)
+                response_from_hook = await hook.get_job_status(
+                    job_id=self.job_id, project_id=self.project_id, location=self.location
+                )
                 if response_from_hook["status"] == "success":
                     query_results = await hook.get_job_output(job_id=self.job_id, project_id=self.project_id)
                     records = await hook.aget_records(query_results)

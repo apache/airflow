@@ -106,6 +106,8 @@ Bases
 
 .. autoclass:: airflow.sdk.ResumableJobMixin
 
+.. autoclass:: airflow.sdk.ResumeDecision
+
 .. autoapiclass:: airflow.sdk.BaseHook
 
 Callbacks
@@ -123,6 +125,8 @@ Deadline Alerts
 .. autoclass:: airflow.sdk.DeadlineAlert
 
 .. autoclass:: airflow.sdk.DeadlineReference
+
+.. autoclass:: airflow.sdk.DeadlineContext
 
 .. autoclass:: airflow.sdk.BaseDeadlineReference
 

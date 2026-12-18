@@ -27,6 +27,23 @@
 Changelog
 ---------
 
+4.15.0
+......
+
+Features
+~~~~~~~~
+
+* ``Support reading a trigger's logs by trigger id from HDFS remote logs (#76560)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+
 4.14.2
 ......
 

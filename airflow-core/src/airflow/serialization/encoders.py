@@ -291,8 +291,7 @@ def encode_stored_callback_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     Deadline callback kwargs travel in their encoded form from the serialized Dag to the
     component that runs the callback, and only that component decodes them. Kwargs stored by
     earlier versions in decoded form are serialized here, so the result is fully encoded either
-    way. This is only for the kwargs of the callback definition; values provided at runtime,
-    such as the callback ``context``, are serialized by :func:`encode_queued_callback_kwargs`.
+    way. This is only for the kwargs of the callback definition.
 
     :meta private:
     """
@@ -308,23 +307,6 @@ def encode_stored_callback_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
         return serialize(value)
 
     return {str(k): _encode(v) for k, v in kwargs.items()}
-
-
-def encode_queued_callback_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """
-    Serialize the kwargs of a queued callback: its stored kwargs plus the runtime ``context``.
-
-    Only the stored kwargs keep their encoded form. The ``context`` is provided at runtime and
-    is serialized strictly with serde, as any other value.
-
-    :meta private:
-    """
-    from airflow.sdk.serde import serialize
-
-    encoded = encode_stored_callback_kwargs({k: v for k, v in kwargs.items() if k != "context"})
-    if "context" in kwargs:
-        encoded["context"] = serialize(kwargs["context"])
-    return encoded
 
 
 _BUILTIN_DEADLINE_MODULES = (

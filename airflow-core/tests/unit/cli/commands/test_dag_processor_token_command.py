@@ -38,12 +38,45 @@ BUNDLE_CONFIG = [
 ]
 
 
-class _StopRotation(Exception):
+class _StopRotation(BaseException):
     pass
 
 
 def _decode(token: str) -> dict:
     return jwt.decode(token, options={"verify_signature": False})
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1_800_000_000.0
+        self.suspend_for = 0.0
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds + self.suspend_for
+        self.suspend_for = 0.0
+
+
+@pytest.fixture
+def clock():
+    fake = _Clock()
+    with mock.patch.object(dag_processor_token_command, "time", fake):
+        yield fake
+
+
+def _patch_write(clock: _Clock, written_at: list[float], *outcomes: Exception | None):
+    remaining = iter(outcomes)
+
+    def write(path, token):
+        written_at.append(clock.now)
+        if (outcome := next(remaining)) is not None:
+            raise outcome
+
+    return mock.patch.object(
+        dag_processor_token_command, "write_token_file", autospec=True, side_effect=write
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -99,18 +132,46 @@ class TestDagProcessorTokenCommand:
 
         assert not token_file.exists()
 
-    @mock.patch.object(dag_processor_token_command, "write_token_file", autospec=True)
-    @mock.patch.object(
-        dag_processor_token_command.time, "sleep", autospec=True, side_effect=[None, _StopRotation]
-    )
-    def test_rotation_keeps_the_session(self, mock_sleep, mock_write, tmp_path):
-        with pytest.raises(_StopRotation):
+    def test_rotation_keeps_the_session(self, clock, tmp_path):
+        written_at: list[float] = []
+        with (
+            _patch_write(clock, written_at, None, _StopRotation()) as mock_write,
+            pytest.raises(_StopRotation),
+        ):
             self._run("--token-file", str(tmp_path / "token"), "--valid-for", "120", "--rotate")
 
         first, second = (_decode(call.args[1]) for call in mock_write.call_args_list)
         assert first["sub"] == second["sub"]
         assert first["jti"] != second["jti"]
-        mock_sleep.assert_called_with(60)
+        assert written_at[1] - written_at[0] == 60
+
+    def test_rotation_renews_right_after_a_suspend(self, clock, tmp_path):
+        clock.suspend_for = 3600
+        written_at: list[float] = []
+        with _patch_write(clock, written_at, None, _StopRotation()), pytest.raises(_StopRotation):
+            self._run("--token-file", str(tmp_path / "token"), "--valid-for", "120", "--rotate")
+
+        assert written_at[1] - written_at[0] == 3600 + dag_processor_token_command.RENEWAL_CHECK_INTERVAL
+
+    def test_rotation_renews_right_after_a_suspend_during_the_write(self, clock, tmp_path):
+        written_at: list[float] = []
+
+        def write(path, token):
+            written_at.append(clock.now)
+            if len(written_at) == 1:
+                clock.now += 3600
+            else:
+                raise _StopRotation
+
+        with (
+            mock.patch.object(
+                dag_processor_token_command, "write_token_file", autospec=True, side_effect=write
+            ),
+            pytest.raises(_StopRotation),
+        ):
+            self._run("--token-file", str(tmp_path / "token"), "--valid-for", "120", "--rotate")
+
+        assert written_at[1] - written_at[0] == 3600
 
     def test_restart_keeps_the_session_for_the_same_bundles(self, tmp_path):
         token_file = tmp_path / "token"
@@ -139,33 +200,20 @@ class TestDagProcessorTokenCommand:
 
         assert _decode(token_file.read_text())["sub"] != first["sub"]
 
-    @mock.patch.object(
-        dag_processor_token_command.time,
-        "sleep",
-        autospec=True,
-        side_effect=[None, None, None, _StopRotation],
-    )
-    @mock.patch.object(
-        dag_processor_token_command,
-        "write_token_file",
-        autospec=True,
-        side_effect=[None, OSError("disk full"), OSError("disk full"), None],
-    )
-    def test_rotation_retries_a_failed_write_after_the_first_token(self, _, mock_sleep, tmp_path):
-        with pytest.raises(_StopRotation):
+    def test_rotation_retries_a_failed_write_after_the_first_token(self, clock, tmp_path):
+        written_at: list[float] = []
+        outcomes = (None, OSError("disk full"), OSError("disk full"), None, _StopRotation())
+        with _patch_write(clock, written_at, *outcomes), pytest.raises(_StopRotation):
             self._run("--token-file", str(tmp_path / "token"), "--valid-for", "120", "--rotate")
 
-        assert [call.args[0] for call in mock_sleep.call_args_list] == [60, 2, 4, 60]
+        assert [later - earlier for earlier, later in zip(written_at, written_at[1:])] == [60, 2, 4, 60]
 
-    @mock.patch.object(dag_processor_token_command.time, "sleep", autospec=True)
-    @mock.patch.object(
-        dag_processor_token_command, "write_token_file", autospec=True, side_effect=OSError("disk full")
-    )
-    def test_first_write_failure_is_not_retried(self, _, mock_sleep, tmp_path):
-        with pytest.raises(OSError, match="disk full"):
+    def test_first_write_failure_is_not_retried(self, clock, tmp_path):
+        written_at: list[float] = []
+        with _patch_write(clock, written_at, OSError("disk full")), pytest.raises(OSError, match="disk full"):
             self._run("--token-file", str(tmp_path / "token"), "--rotate")
 
-        mock_sleep.assert_not_called()
+        assert written_at == [clock.now]
 
 
 class TestWriteTokenFile:

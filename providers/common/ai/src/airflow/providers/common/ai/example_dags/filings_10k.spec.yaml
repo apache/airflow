@@ -1,0 +1,53 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# The rules for 10-K filings, kept apart from the Dag code and used by the 10-K examples. It covers
+# complete annual reports, 10-K and 10-KT. A 10-K/A often holds only Part III or exhibits, so
+# amendments need a spec of their own. Validated by DocumentSpec in document_spec.py.
+---
+document_type: form_10k
+version: "0.1"  # quoted, so YAML keeps it a string
+
+# Where the 10-K examples fetch filings from: the latest filing of these forms on SEC EDGAR, with
+# EDGAR's fields filling the metadata below. What to fetch is kept apart from what to accept
+# (vocabularies), so changing one cannot change the other. The checks don't read this section.
+source:
+  sec_edgar:
+    forms: ["10-K", "10-KT"]
+    metadata: {form_type: form, fiscal_period_end: reportDate, filing_date: filingDate}
+
+# Metadata every filing must carry. The SEC identifies a filer by its CIK and the period by the
+# date the fiscal year ended; the ticker is for the label, since tickers change.
+required_metadata: [cik, ticker, fiscal_period_end, form_type]
+
+# Allowed values for metadata fields. A 10-KT is the annual report for a changed fiscal year end.
+vocabularies:
+  form_type: ["10-K", "10-KT"]
+
+# Items every filing must contain, from the SEC's Form 10-K. The 10-K examples embed these items.
+required_sections:
+  - {item: "1", title: Business}
+  - {item: "1A", title: Risk Factors}
+  - item: "7"
+    title: "Management's Discussion and Analysis of Financial Condition and Results of Operations"
+  - {item: "8", title: Financial Statements and Supplementary Data}
+
+# An item counts only when its text is at least this long, so a table of contents line does not.
+min_section_chars: 200
+
+# How chunks are labeled for embedding, so similar filings from different years stay apart.
+chunk_label: "{ticker} | {form_type} | fiscal year ended {fiscal_period_end}"

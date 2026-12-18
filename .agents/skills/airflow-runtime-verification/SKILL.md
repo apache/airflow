@@ -1,0 +1,162 @@
+---
+name: airflow-runtime-verification
+description: Verify a change to Airflow core or the Task SDK against a running Airflow started from the checkout in Breeze. Use when asked to check that a change works in a running Airflow, or to show what a user sees before and after a change. Covers starting an isolated instance without a terminal, driving it through a Dag file, the REST API, the CLI and the UI, keeping the evidence and removing the instance.
+---
+
+<!-- SPDX-License-Identifier: Apache-2.0
+     https://www.apache.org/licenses/LICENSE-2.0 -->
+
+# Verify a change against a running Airflow
+
+Unit tests show that a function returns what the test expects. They do not show that a Dag file is
+parsed, scheduled and run, or that the REST API, the CLI and the UI report the result. This skill
+starts Airflow from the sources of the current checkout, uses it the way a user does and keeps what
+it saw.
+
+It covers `airflow-core` and `task-sdk`. The commands that depend on the changed area live next to
+its code (step 1), so a new area gets runtime verification by adding a section there, without
+changing this skill. It does not cover providers that need an external service, and it does not
+measure speed: use the [performance harness](../airflow-performance-harness/SKILL.md) for that.
+It adds to the tests the change needs; it does not replace them. To reproduce a reported issue from
+its example code, follow
+[`reproducer-conventions.md`](../../../.apache-magpie-overrides/reproducer-conventions.md); use this
+skill when the behaviour needs the scheduler, the API server or the UI.
+
+Breeze needs Docker. If Breeze cannot run, stop and say which call failed; do not build a
+substitute environment.
+
+## Workflow
+
+Replace `<run>` with a short name for this verification (lowercase letters, digits, dashes). Use a
+new `<run>` for every start. The compose project of the instance is `verify-<run>`, and `<web>` is
+the host port of its API server, which step 3 prints. The sections that step 1 finds use these
+names, plus `<dag_id>` and `<dag_run_id>` for the Dag and the run under test. Run every command
+from the root of the checkout under test. The scripts live in [`scripts/`](scripts/) next to this
+file; call them by their literal path, so that permission rules and command guards can see what
+runs. They need `curl` and `python3` on the host.
+
+1. **Find the recipes of the changed area.** Each area keeps its recipe in the
+   `## Runtime verification` section of an `AGENTS.md` next to its code. Run this in the worktree of
+   the change. It prints every `AGENTS.md` with such a section between a changed file and the root
+   of the repository:
+
+   ```bash
+   base=$(git merge-base HEAD upstream/main) || { echo "No merge base with upstream/main: run git fetch upstream main" >&2; false; } && {
+     changed=$(git diff --name-only "$base"; git ls-files --others --exclude-standard)
+     git ls-files --cached --others --exclude-standard '*AGENTS.md' | xargs grep -l '^## Runtime verification$' \
+       | while read -r agents_file; do
+           if printf '%s\n' "$changed" | grep -q "^${agents_file%AGENTS.md}"; then echo "$agents_file"; fi
+         done
+   }
+   ```
+
+   If it prints nothing, follow the baseline Dag run in
+   [`task-sdk/AGENTS.md`](../../../task-sdk/AGENTS.md#runtime-verification), and name in the report
+   the changed folders that have no section of their own. A section can name options for the
+   start in step 2.
+
+2. **Start Airflow in its own compose project.** Run this as a background command; it keeps running
+   until the instance is removed.
+
+   ```bash
+   .agents/skills/airflow-runtime-verification/scripts/start.sh <run> --backend postgres --python 3.11
+   ```
+
+   It runs `airflow standalone` in `breeze shell --project-name verify-<run>`, with the output in
+   `files/verify/<run>/standalone.log`. Docker picks the host ports of the instance, so two runs
+   never get the same one, and publishes them on `127.0.0.1` only. `airflow standalone` runs the
+   API server, the scheduler, the Dag processor and the triggerer with the `LocalExecutor`, with
+   the example Dags off and every user an administrator. Use the Python version and the backend
+   the task names (`postgres`, `mysql` or `sqlite`); without them the script uses `postgres` and
+   `3.11`. It stops with an error on a Python version that Breeze does not support. The start
+   does not change the backend and the Python version that Breeze saved for other Breeze commands
+   in this checkout. The script sets `ANSWER=no`, which answers the question Breeze asks when the
+   CI image is older than the checkout ("Do you want to build the image"): the start goes on with
+   the image that exists.
+
+3. **Wait until every component is healthy.** An open port is not enough.
+
+   ```bash
+   .agents/skills/airflow-runtime-verification/scripts/wait-healthy.sh <run>
+   ```
+
+   It waits up to 300 seconds (a second argument changes that) for `metadatabase`, `scheduler`,
+   `triggerer` and `dag_processor` to report healthy, then prints `healthy: http://localhost:<web>`.
+   On a timeout it exits with `1` and prints the end of `standalone.log`, which holds the reason.
+
+4. **Check that the instance runs this checkout.**
+
+   ```bash
+   .agents/skills/airflow-runtime-verification/scripts/check-checkout.sh <run>
+   ```
+
+   It exits with `1` unless the container of the run publishes port 8080 and mounts `airflow-core`
+   of this checkout. It prints `<web>` and the container name, which changes with every start.
+   Repeat the check whenever a result is surprising. The scheduler and the API server load the
+   Python sources when they start: after editing `airflow-core/` or `task-sdk/`, remove the
+   instance and start it again.
+
+5. **Drive it the way a user would.** Follow every section that step 1 found. Prove the change on
+   the surface the user of the change touches, and read the result back from a second one.
+
+6. **Keep the evidence.** Save what proves the result under `files/verify/<run>/`: the request and
+   the response with its status code, the command with its output and exit code, the screenshot.
+   This form keeps a command, its output and its exit code together:
+
+   ```bash
+   { <command>; echo "exit_code=$?"; } 2>&1 | tee -a files/verify/<run>/commands.log
+   ```
+
+   Report the run name, the commit and these paths with the result.
+
+7. **Remove the instance.**
+
+   ```bash
+   .agents/skills/airflow-runtime-verification/scripts/stop.sh <run>
+   ```
+
+   It runs `breeze down --project-name verify-<run> --cleanup-build-cache`, which removes the
+   containers, the network and the volumes of `verify-<run>`, the build cache volume included: no
+   later run uses this project. The background command from step 2 then exits with code 143; that
+   is expected. Delete the Dag files this run added to `files/dags/`. The evidence stays.
+
+## What counts as proof
+
+- The real user path: a Dag file the Dag processor parsed, a public `/api/v2` route, a real CLI
+  command. Not an internal function called from a script, not a direct database write.
+- The action and the state after it: the trigger call and the final run state, the `PATCH` and a
+  later `GET`.
+- A second surface: a run triggered through the API is read back in the CLI or the UI.
+- For a before and after claim, two instances from two worktrees (the change and its merge base),
+  two run names, two sets of ports, the same Dag and the same commands.
+- A step that could not be done is reported as skipped with the reason, never as verified another
+  way.
+
+## Pitfalls
+
+- Never run `breeze down` without `--project-name`: it removes the Breeze environment of the whole
+  checkout, including its database.
+- Because of `ANSWER=no`, an outdated CI image is not rebuilt. If the start then fails on an
+  import, for example `ModuleNotFoundError` for a provider, rebase onto a recent `main` or rebuild
+  with `SKIP_SAVING_CHOICES=true breeze ci-image build --python 3.11`.
+- In a worktree that never built the CI image for the Python version of the start, Breeze does not
+  ask that question. It starts to build the image, unless the image on the machine was built from
+  the same sources. This also applies to the worktree of the merge base in a before and after
+  check. Run `SKIP_SAVING_CHOICES=true breeze ci-image build --python <version>` once in such a
+  worktree, with the version you pass to `start.sh`, before the first start there.
+- Every user is an administrator in this instance, so permissions are not exercised, and the
+  recipes send no credentials. For a change about authentication or permissions, add
+  `--require-login` to `start.sh`. A request without a token then gets `401`, and `trigger-dag.sh`
+  stops with an error on that instance. Get a token for one of the users Breeze configures (`admin`,
+  `viewer`, `user`, `op`, each with its name as the password) and send it with every request:
+
+  ```bash
+  curl -s -X POST -H 'Content-Type: application/json' http://localhost:<web>/auth/token \
+    -d '{"username": "viewer", "password": "viewer"}'
+  curl -s -H "Authorization: Bearer <access_token>" http://localhost:<web>/api/v2/dags
+  ```
+
+- `files/dags/` belongs to the checkout, so every instance started from it parses the same files.
+  Start each Dag file name and Dag id with `verify_`, so they are easy to find and to delete.
+- Breeze also writes the task logs to `logs/` in the checkout. Git ignores that folder and
+  `breeze down` does not empty it.

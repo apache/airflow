@@ -21,7 +21,7 @@
 """Airflow skill-eval harness.
 
 Test whether AGENTS.md guidance affects agent decisions by comparing
-arms with and without the guidance. Each arm is a git worktree of the
+arms with and without the guidance. Each arm is a shared clone of the
 real repo — the agent sees actual source files.
 
 Usage:
@@ -29,7 +29,7 @@ Usage:
     prek run run-skill-eval-codex --hook-stage manual --all-files
 
 Env knobs: AGENT_RUNTIME (set by the Codex hook), MODEL, SKILL_NAME, EVAL_REPEAT,
-EVAL_FULL (baseline arm).
+EVAL_FULL (baseline arm), SKILL_EVAL_CLAUDE_TOKEN_FILE (Claude token for the eval only).
 Promptfoo flags like --filter* are argv-only — wire them as fixed entry
 args on a hook variant when needed.
 
@@ -64,6 +64,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 AGENTS_SRC = REPO_ROOT / "AGENTS.md"
 CASES_DIR = SCRIPT_DIR / "cases"
 HASH_FILE = SCRIPT_DIR / "last-eval-hash.txt"
+# One suite per skill: cases/*.yaml, the output-schema.json its answers follow, and
+# the last-eval-hash.txt a SKILL_NAME run records.
+SKILL_EVALS_DIR = SCRIPT_DIR / "skills"
 
 # Tool state lives under .build (repo-scoped, established cleanup culture);
 # per-run reports go to files/ per the AGENTS.md output convention.
@@ -72,7 +75,7 @@ RESULTS_FILE = REPO_ROOT / "files" / "skill-evals" / "results.json"
 
 # Shared with the check-eval-hash prek hook so recorded and verified hashes can't drift.
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "ci" / "prek"))
-from check_eval_hash import compute_guidance_hash, write_recorded_hash  # noqa: E402
+from check_eval_hash import compute_guidance_hash, compute_skill_hash, write_recorded_hash  # noqa: E402
 
 OUTPUT_FORMAT = {
     "type": "json_schema",
@@ -115,7 +118,12 @@ def find_sdk_modules(runtime: str) -> Path:
         # PROMPTFOO_DISABLE_UPDATE avoids an outdated version banner on stdout when a newer
         # promptfoo is published upstream, which would otherwise break this exact match.
         version = run(
-            ["promptfoo", "--version"], env={**os.environ, "PROMPTFOO_DISABLE_UPDATE": "1"}
+            ["promptfoo", "--version"],
+            env={
+                **os.environ,
+                "PROMPTFOO_DISABLE_UPDATE": "1",
+                "PROMPTFOO_CONFIG_DIR": str(PROMPTFOO_STATE_DIR),
+            },
         ).stdout.strip()
         if version == PROMPTFOO_VERSION:
             pf_pkg = Path(promptfoo_bin).resolve()
@@ -135,27 +143,24 @@ def find_sdk_modules(runtime: str) -> Path:
     sys.exit(1)
 
 
-def check_claude_md_symlink(base_branch: str) -> None:
-    """Verify CLAUDE.md is a symlink to AGENTS.md, in the working tree and on the base branch.
+def read_claude_token_env(runtime: str) -> dict[str, str]:
+    """Return CLAUDE_CODE_OAUTH_TOKEN read from SKILL_EVAL_CLAUDE_TOKEN_FILE, if set.
 
-    The Claude Agent SDK reads CLAUDE.md. Swapping AGENTS.md between arms only
-    affects the agent while CLAUDE.md resolves to it — if CLAUDE.md ever becomes
-    a regular file, every arm would read identical guidance and the eval would
-    silently measure nothing.
+    The token goes only into the promptfoo subprocess environment, so it does
+    not have to be exported for the whole (agent) session.
     """
-    link = REPO_ROOT / "CLAUDE.md"
-    working_ok = link.is_symlink() and os.readlink(link) == "AGENTS.md"
-    tree_entry = run(["git", "-C", str(REPO_ROOT), "ls-tree", base_branch, "CLAUDE.md"]).stdout
-    target = run(["git", "-C", str(REPO_ROOT), "show", f"{base_branch}:CLAUDE.md"]).stdout
-    branch_ok = tree_entry.startswith("120000") and target == "AGENTS.md"
-    if not (working_ok and branch_ok):
-        print(
-            "Error: CLAUDE.md must be a symlink to AGENTS.md (in the working tree"
-            f" and on '{base_branch}'). The eval swaps AGENTS.md between arms and"
-            " relies on the agent reading it through that symlink.",
-            file=sys.stderr,
-        )
+    token_file = os.environ.get("SKILL_EVAL_CLAUDE_TOKEN_FILE")
+    if runtime != "claude" or not token_file:
+        return {}
+    try:
+        token = Path(token_file).expanduser().read_text().strip()
+    except OSError as e:
+        print(f"Error: cannot read SKILL_EVAL_CLAUDE_TOKEN_FILE ({token_file}): {e}", file=sys.stderr)
         sys.exit(1)
+    if not token:
+        print(f"Error: SKILL_EVAL_CLAUDE_TOKEN_FILE ({token_file}) is empty.", file=sys.stderr)
+        sys.exit(1)
+    return {"CLAUDE_CODE_OAUTH_TOKEN": token}
 
 
 def resolve_base_branch() -> str:
@@ -175,67 +180,73 @@ def git_show_file(base_branch: str, path: str, dest: Path) -> bool:
     return True
 
 
-def create_worktree(
+def create_arm(
     work_dir: Path,
     name: str,
-    base_branch: str,
+    base_sha: str,
     agents_file: Path | None,
-    worktrees: list[Path],
     skill_name: str | None = None,
     skill_file: Path | None = None,
 ) -> Path:
-    """Create a git worktree arm with the specified AGENTS.md and optional SKILL.md."""
-    wt_dir = work_dir / name
-    result = run(
+    """Create an arm checkout with the specified AGENTS.md and optional SKILL.md.
+
+    A shared clone, unlike ``git worktree add``, writes nothing into the main
+    repo's ``.git``, so the eval also runs where that is read-only, such as an
+    agent sandbox.
+    """
+    arm_dir = work_dir / name
+    for cmd in (
+        ["git", "clone", "--quiet", "--shared", "--no-checkout", str(REPO_ROOT), str(arm_dir)],
+        # Global hooks (e.g. a post-checkout hook) must not run in a throwaway clone.
         [
             "git",
             "-C",
-            str(REPO_ROOT),
-            "worktree",
-            "add",
+            str(arm_dir),
+            "-c",
+            "core.hooksPath=/dev/null",
+            "checkout",
             "--quiet",
             "--detach",
-            str(wt_dir),
-            base_branch,
-        ]
-    )
-    if result.returncode != 0:
-        print(
-            f"Error: 'git worktree add' failed for arm '{name}':\n{result.stderr.strip()}",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    # Register before mutating the checkout so cleanup covers this worktree
-    # even if a later step in this function fails.
-    worktrees.append(wt_dir)
+            base_sha,
+        ],
+    ):
+        result = run(cmd)
+        if result.returncode != 0:
+            print(
+                f"Error: '{' '.join(cmd[:4])} ...' failed for arm '{name}':\n{result.stderr.strip()}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
+    # A base branch that still tracks the CLAUDE.md symlink would make the SDK
+    # read CLAUDE.md files only (skipping nested AGENTS.md), unlike the other arms.
+    (arm_dir / "CLAUDE.md").unlink(missing_ok=True)
     if agents_file is None:
-        # Baseline arm: remove all guidance. CLAUDE.md is a symlink to
-        # AGENTS.md — drop it too so the SDK finds no dangling link.
-        (wt_dir / "AGENTS.md").unlink(missing_ok=True)
-        (wt_dir / "CLAUDE.md").unlink(missing_ok=True)
+        (arm_dir / "AGENTS.md").unlink(missing_ok=True)
     else:
-        shutil.copy2(agents_file, wt_dir / "AGENTS.md")
+        shutil.copy2(agents_file, arm_dir / "AGENTS.md")
 
     if skill_name and skill_file:
-        skill_dir = wt_dir / ".agents" / "skills" / skill_name
+        skill_dir = arm_dir / ".agents" / "skills" / skill_name
         skill_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(skill_file, skill_dir / "SKILL.md")
 
-    return wt_dir
+    return arm_dir
 
 
-def remove_worktree(wt_dir: Path) -> None:
-    run(["git", "-C", str(REPO_ROOT), "worktree", "remove", "--force", str(wt_dir)])
-
-
-def build_provider(label: str, working_dir: Path, model: str | None, skill_name: str | None = None) -> dict:
+def build_provider(
+    label: str,
+    working_dir: Path,
+    model: str | None,
+    skill_name: str | None = None,
+    output_format: dict = OUTPUT_FORMAT,
+) -> dict:
     config: dict = {
         "apiKeyRequired": False,
         "setting_sources": ["project"],
         "append_allowed_tools": ["Read", "Grep", "Glob"],
         "working_dir": str(working_dir),
-        "output_format": OUTPUT_FORMAT,
+        "output_format": output_format,
     }
     if model:
         config["model"] = model
@@ -245,7 +256,11 @@ def build_provider(label: str, working_dir: Path, model: str | None, skill_name:
 
 
 def build_codex_provider(
-    label: str, working_dir: Path, model: str | None, detect_skill_usage: bool = False
+    label: str,
+    working_dir: Path,
+    model: str | None,
+    detect_skill_usage: bool = False,
+    output_format: dict = OUTPUT_FORMAT,
 ) -> dict:
     config = {
         "approval_policy": "never",
@@ -254,7 +269,7 @@ def build_codex_provider(
             "project_doc_max_bytes": CODEX_PROJECT_DOC_MAX_BYTES,
         },
         "network_access_enabled": False,
-        "output_schema": OUTPUT_FORMAT["schema"],
+        "output_schema": output_format["schema"],
         "sandbox_mode": "read-only",
         "web_search_mode": "disabled",
         "working_dir": str(working_dir),
@@ -307,6 +322,23 @@ def main() -> int:
             print(f"Error: {skill_src} not found", file=sys.stderr)
             return 1
 
+    # A skill with its own suite runs only that suite's cases, against its own output
+    # schema, and records its own hash. Without one, SKILL_NAME runs the AGENTS.md cases.
+    skill_suite = SKILL_EVALS_DIR / skill_name if skill_name else None
+    if skill_suite is not None and not (skill_suite / "cases").is_dir():
+        skill_suite = None
+    output_format = OUTPUT_FORMAT
+    cases_glob = f"{CASES_DIR}/*.yaml"
+    hash_file = HASH_FILE
+    if skill_suite is not None:
+        schema_file = skill_suite / "output-schema.json"
+        if not schema_file.is_file():
+            print(f"Error: {schema_file} not found — every skill suite needs one", file=sys.stderr)
+            return 1
+        output_format = {"type": "json_schema", "schema": json.loads(schema_file.read_text())}
+        cases_glob = f"{skill_suite}/cases/*.yaml"
+        hash_file = skill_suite / "last-eval-hash.txt"
+
     # Parse flags — argv (hook entry args) plus single-value env knobs,
     # since `prek run` can't forward arguments. No filter knob on purpose:
     # a lingering export must not be able to change what the proof claims.
@@ -328,15 +360,15 @@ def main() -> int:
         return 1
 
     base_branch = resolve_base_branch()
-    if runtime == "claude":
-        check_claude_md_symlink(base_branch)
 
     # Hash before building arms so edits made mid-run aren't recorded as tested.
-    guidance_hash = compute_guidance_hash(AGENTS_SRC, CASES_DIR)
+    if skill_suite is not None and skill_src is not None:
+        guidance_hash = compute_skill_hash(skill_src, skill_suite)
+    else:
+        guidance_hash = compute_guidance_hash(AGENTS_SRC, CASES_DIR)
 
-    # Temp dir for config and worktrees
+    # Temp dir for config and arm checkouts
     work_dir = Path(tempfile.mkdtemp())
-    worktrees: list[Path] = []
 
     try:
         # promptfoo resolves the selected agent SDK from the config directory
@@ -363,32 +395,28 @@ def main() -> int:
             skill_changed = run(["diff", "-q", str(main_skill), str(skill_src)]).returncode != 0
         need_working = agents_changed or skill_changed
 
-        # Assemble arms. Prune first to self-heal stale worktree registrations
-        # left behind by a previously interrupted run.
-        print("Assembling arms (git worktrees) ...")
-        run(["git", "-C", str(REPO_ROOT), "worktree", "prune"])
+        print("Assembling arms (shared clones) ...")
+        base_sha = run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", base_branch]).stdout.strip()
 
-        arm_main = create_worktree(
-            work_dir, "main", base_branch, main_agents, worktrees, skill_name, main_skill
-        )
+        arm_main = create_arm(work_dir, "main", base_sha, main_agents, skill_name, main_skill)
 
         arm_working = None
         if need_working:
-            arm_working = create_worktree(
-                work_dir, "working", base_branch, AGENTS_SRC, worktrees, skill_name, skill_src
-            )
+            arm_working = create_arm(work_dir, "working", base_sha, AGENTS_SRC, skill_name, skill_src)
         else:
             print("  AGENTS.md unchanged — skipping working arm")
 
         arm_baseline = None
         if full_mode:
-            arm_baseline = create_worktree(work_dir, "baseline", base_branch, None, worktrees)
+            arm_baseline = create_arm(work_dir, "baseline", base_sha, None)
 
         # Generate config (JSON — valid promptfoo config, keeps the script stdlib-only)
         def provider(label: str, arm: Path, selected_skill: str | None = None) -> dict:
             if runtime == "codex":
-                return build_codex_provider(label, arm, model, detect_skill_usage=bool(selected_skill))
-            return build_provider(label, arm, model, selected_skill)
+                return build_codex_provider(
+                    label, arm, model, detect_skill_usage=bool(selected_skill), output_format=output_format
+                )
+            return build_provider(label, arm, model, selected_skill, output_format=output_format)
 
         providers = [provider("main", arm_main, skill_name)]
         if arm_working:
@@ -404,7 +432,7 @@ def main() -> int:
             "prompts": ["{{request}}"],
             "providers": providers,
             "defaultTest": default_test,
-            "tests": f"file://{SCRIPT_DIR}/cases/*.yaml",
+            "tests": f"file://{cases_glob}",
         }
         config_path = work_dir / "promptfooconfig.json"
         config_path.write_text(json.dumps(config, indent=2))
@@ -431,7 +459,11 @@ def main() -> int:
         result = subprocess.run(
             ["promptfoo", "eval", "-c", str(config_path), "--output", str(RESULTS_FILE), *promptfoo_args],
             check=False,
-            env={**os.environ, "PROMPTFOO_CONFIG_DIR": str(PROMPTFOO_STATE_DIR)},
+            env={
+                **os.environ,
+                "PROMPTFOO_CONFIG_DIR": str(PROMPTFOO_STATE_DIR),
+                **read_claude_token_env(runtime),
+            },
         )
 
         # 0 = all passed, 100 = some assertions failed — both mean the eval
@@ -441,9 +473,9 @@ def main() -> int:
         partial_run = any(arg.startswith("--filter") for arg in promptfoo_args)
         provider_errors = count_provider_errors(RESULTS_FILE)
         if result.returncode in (0, 100) and not partial_run and not provider_errors:
-            write_recorded_hash(guidance_hash, HASH_FILE)
+            write_recorded_hash(guidance_hash, hash_file, skill_name if skill_suite is not None else None)
             print()
-            print(f"Recorded eval run in {HASH_FILE.relative_to(REPO_ROOT)} — commit it with your change.")
+            print(f"Recorded eval run in {hash_file.relative_to(REPO_ROOT)} — commit it with your change.")
         elif partial_run:
             print()
             print("Partial run (--filter*) — hash not recorded; run the full case set to update it.")
@@ -460,8 +492,6 @@ def main() -> int:
         return result.returncode
 
     finally:
-        for wt in worktrees:
-            remove_worktree(wt)
         shutil.rmtree(work_dir, ignore_errors=True)
 
 

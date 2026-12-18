@@ -254,7 +254,7 @@ describe("hitl", () => {
       [
         "a param schema that is not JSON",
         { subject: "s", options: ["a"], params: { n: { value: 1, schema: { max: Infinity } } } },
-        /param "n" key "schema" holds Infinity, which JSON cannot carry/,
+        /param "n" key "schema" holds Infinity at max, which JSON cannot carry/,
       ],
       [
         "a param with a key it does not declare",
@@ -347,7 +347,8 @@ describe("approval", () => {
         /approval\(\.\.\.\) option "params": "_options" is not allowed in params/,
       ],
     ])("%s", (_label, spec, error) => {
-      expect(() => approval(spec as never)).toThrowError(error);
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => approval(spec)).toThrowError(error);
     });
   });
 });

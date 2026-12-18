@@ -42,7 +42,6 @@ vi.mock("openapi/queries", () => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { dir: () => "ltr" },
-    // eslint-disable-next-line id-length
     t: (key: string) => key,
   }),
 }));
@@ -53,6 +52,7 @@ vi.mock("src/utils", () => ({
   useAutoRefresh: () => false,
 }));
 vi.mock("./DagImportErrors", () => ({ DagImportErrors: () => null }));
+vi.mock("./FailingTriggers", () => ({ FailingTriggers: () => null }));
 vi.mock("./PluginImportErrors", () => ({ PluginImportErrors: () => null }));
 
 // Dashboard renders under the /home route. Mount Stats as that route's element so relative links

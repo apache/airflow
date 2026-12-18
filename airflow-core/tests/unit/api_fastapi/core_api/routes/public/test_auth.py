@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 
 from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN, BaseAuthManager
 from airflow.api_fastapi.common.types import CliLoginMethods
+from airflow.api_fastapi.core_api.security import MAX_TOKENS_REVOKED_PER_LOGOUT
 from airflow.models.revoked_token import RevokedToken
 
 from tests_common.test_utils.config import conf_vars
@@ -329,6 +330,36 @@ class TestLogoutTokenRevocation:
         assert response.status_code == 307
         assert RevokedToken.is_revoked("test-jti-both-bearer") is True
         assert RevokedToken.is_revoked("test-jti-both-cookie") is True
+
+    @pytest.mark.parametrize("separate_headers", [False, True], ids=["one-header", "two-headers"])
+    def test_logout_revokes_every_token_cookie(self, logout_client, separate_headers):
+        """A browser holding ``_token`` cookies for several paths sends them all; each is revoked."""
+        auth_manager = logout_client.app.state.auth_manager
+        cookies = [
+            f"{COOKIE_NAME_JWT_TOKEN}={self._mint(auth_manager, 'test-jti-subpath')}",
+            f"{COOKIE_NAME_JWT_TOKEN}={self._mint(auth_manager, 'test-jti-root-path')}",
+        ]
+        headers = [("Cookie", c) for c in cookies] if separate_headers else [("Cookie", "; ".join(cookies))]
+
+        with patch.object(auth_manager, "get_url_logout", return_value=None):
+            response = logout_client.get("/auth/logout", headers=headers, follow_redirects=False)
+
+        assert response.status_code == 307
+        assert RevokedToken.is_revoked("test-jti-root-path") is True
+        assert RevokedToken.is_revoked("test-jti-subpath") is True
+
+    def test_logout_revokes_a_bounded_number_of_token_cookies(self, logout_client):
+        """Logout needs no authentication, so a request piling up ``_token`` cookies must not make it validate them all."""
+        auth_manager = logout_client.app.state.auth_manager
+        jtis = [f"test-jti-{i}" for i in range(MAX_TOKENS_REVOKED_PER_LOGOUT + 1)]
+        cookie = "; ".join(f"{COOKIE_NAME_JWT_TOKEN}={self._mint(auth_manager, jti)}" for jti in jtis)
+
+        with patch.object(auth_manager, "get_url_logout", return_value=None):
+            response = logout_client.get("/auth/logout", headers={"Cookie": cookie}, follow_redirects=False)
+
+        assert response.status_code == 307
+        assert all(RevokedToken.is_revoked(jti) for jti in jtis[:-1])
+        assert RevokedToken.is_revoked(jtis[-1]) is False
 
     def test_logout_revokes_both_even_when_a_trusted_user_is_cached(self, logout_app):
         """The trusted-middleware shortcut must not change what logout revokes.

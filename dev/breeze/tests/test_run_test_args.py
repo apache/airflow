@@ -306,6 +306,20 @@ def test_setup_teardown_timeout_has_minimum_floor(
     assert f"--execution-timeout={expected_execution}" in arg_str
 
 
+def test_stall_diagnosis_report_is_written_per_test_type_and_backend(mock_run_command):
+    """Parallel test types share /files, so each needs its own report for the CI artifact upload."""
+    _run_test(
+        shell_params=ShellParams(test_group=GroupOfTests.CORE, test_type="API", backend="postgres"),
+        extra_pytest_args=(),
+        python_version="3.10",
+        output=None,
+        test_timeout=60,
+        skip_docker_compose_down=True,
+    )
+    args = mock_run_command.call_args_list[1].args[0]
+    assert "--diagnose-test-stalls-output=/files/test-stalls-api-postgres.txt" in args
+
+
 @pytest.fixture
 def mock_is_ci_environment():
     with patch("airflow_breeze.commands.testing_commands.is_ci_environment") as mck:

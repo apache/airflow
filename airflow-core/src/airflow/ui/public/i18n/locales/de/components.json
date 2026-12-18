@@ -23,6 +23,7 @@
     "partitionsAffected_other": "{{count, number}} Partitionen werden aufgefüllt:",
     "partitionsNone": "Keine Partitionen entsprechen dem ausgewählten Bereich.",
     "permissionDenied": "Testlauf fehlgeschlagen: Benutzer hat keine Berechtigung, Auffüllungen zu erstellen.",
+    "progressSummary": "{{success, number}} erfolgreich, {{failed, number}} fehlgeschlagen, {{remaining, number}} offen",
     "reprocessBehavior": "Auffüll-Modus",
     "run": "Auffüllung starten",
     "running": "Laufend",
@@ -61,13 +62,16 @@
   "dagWarnings": {
     "error_one": "1 Fehler",
     "errorAndWarning": "1 Fehler und {{warningText}}",
+    "failingWatcher": "Beobachter {{watcherName}} bei {{assetName}} ist fehlgeschlagen",
     "types": {
       "asset conflict": "Asset-Konflikt",
+      "asset partition pending": "Wartende partitionierte Dag Läufe",
       "duplicate dag id": "Doppelte Dag ID",
       "non-existent pool": "Nicht vorhandener Pool",
       "runtime varying value": "Zur Laufzeit veränderlicher Wert",
       "task group cycle": "Zyklus in der Task Gruppe"
     },
+    "viewTrigger": "Benachrichtigung sehen",
     "warning_one": "1 Warnung",
     "warning_other": "{{count, number}} Warnungen"
   },
@@ -95,6 +99,7 @@
   },
   "flexibleForm": {
     "durationPlaceholder": "Dauer im ISO-8601-Format (z.B. 'PT1H30M' für 1 Stunde und 30 Minuten)",
+    "objectInputFormat": "Eingabeformat für {{name}}",
     "placeholder": "Wählen Sie einen Wert",
     "placeholderArray": "Fügen Sie einen Eintrag pro Zeile um eine Liste zu erzeugen",
     "placeholderExamples": "Tippen Sie ein paar Buchstaben für Vorschläge",
@@ -104,7 +109,9 @@
     "validationErrorArrayNotNumbers": "Alle Elemente in der Liste müssen numerisch sein.",
     "validationErrorArrayNotObject": "Alle Elemente in der Liste müssen Objekte (Dictionary) sein.",
     "validationErrorDuration": "Angegebene Dauer erfüllt das ISO-8601-Format nicht",
-    "validationErrorRequired": "Dieses Feld ist ein Pflichtfeld und muss gefüllt werden"
+    "validationErrorRequired": "Dieses Feld ist ein Pflichtfeld und muss gefüllt werden.",
+    "validationErrorYamlNumber": "Verwenden Sie endliche Zahlen in der Konfiguration.",
+    "validationErrorYamlObject": "YAML-Zuordnung für diesen Objektparameter eingeben."
   },
   "graph": {
     "directionDown": "Von Oben nach Unten",
@@ -114,6 +121,8 @@
     "downloadImage": "Graph-Bild herunterladen",
     "downloadImageError": "Herunterladen des Graph-Bildes fehlgeschlagen.",
     "downloadImageErrorTitle": "Herunterladen fehlgeschlagen",
+    "mappedCount_one": "{{count, number}} gemappt",
+    "mappedCount_other": "{{count, number}} gemappt",
     "otherDagRuns": "+Weitere Dag Läufe",
     "taskCount_one": "{{count, number}} Task",
     "taskCount_other": "{{count, number}} Tasks",

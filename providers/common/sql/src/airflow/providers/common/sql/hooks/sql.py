@@ -160,11 +160,12 @@ class DbApiHook(BaseHook):
         should be done before calling the ``DBApiHook.__init__()``.
     :param log_sql: Whether to log SQL query when it's executed. Defaults to *True*.
 
-    The ``cancel_on_interrupt`` attribute (default ``True``) controls whether a statement interrupted by
+    The ``cancel_on_interrupt`` attribute (default ``False``) controls whether a statement interrupted by
     the ``execution_timeout`` of the task (or a keyboard interrupt) is cancelled through ``cancel_query``
-    before the interruption propagates. Set it to ``False`` to leave such a statement running.
-    :class:`~airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator` sets it from its
-    ``cancel_on_kill`` parameter.
+    before the interruption propagates. With the default, such a statement is left running, as before, for
+    every caller of ``run`` (check operators, sensors, ``GenericTransfer``, user code). Set it to ``True``
+    to opt in. :class:`~airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator` sets it from
+    its ``cancel_on_kill`` parameter.
     """
 
     # Override to provide the connection name.
@@ -206,8 +207,12 @@ class DbApiHook(BaseHook):
         # The cursor whose statement is running right now (set by ``_track_running_cursor``), used by
         # ``cancel_query``
         self._running_cursor: Any = None
-        # Whether ``_track_running_cursor`` cancels a statement interrupted by a timeout or keyboard interrupt
-        self.cancel_on_interrupt = True
+        # Set by ``cancel_query`` so that ``run`` stops, see ``_track_running_cursor``
+        self._cancel_requested = False
+        # Whether ``_track_running_cursor`` cancels a statement interrupted by a timeout or keyboard
+        # interrupt. Off by default so that callers of ``run`` other than ``SQLExecuteQueryOperator``
+        # keep their behaviour.
+        self.cancel_on_interrupt = False
         self._insert_statement_format: str | None = kwargs.get("insert_statement_format")
         self._replace_statement_format: str | None = kwargs.get("replace_statement_format")
         self._escape_word_format: str | None = kwargs.get("escape_word_format")
@@ -404,6 +409,41 @@ class DbApiHook(BaseHook):
         """
         columns = self.inspector.get_columns(table_name, schema=schema)
         return [{"name": col["name"], "type": str(col["type"])} for col in columns]
+
+    def get_table_comment(self, table_name: str, schema: str | None = None) -> str | None:
+        """
+        Return the table comment using SQLAlchemy Inspector.
+
+        :param table_name: Name of the table.
+        :param schema: Optional schema/namespace name.
+        :return: The comment, or ``None`` when the table has none or the dialect cannot report comments.
+        """
+        try:
+            comment = self.inspector.get_table_comment(table_name, schema=schema)
+        except NotImplementedError:
+            return None
+        return comment.get("text") or None
+
+    def get_table_columns_with_comments(
+        self, table_name: str, schema: str | None = None
+    ) -> list[dict[str, str]]:
+        """
+        Return column names and types for a table, plus each column's comment where one exists.
+
+        Same as :meth:`get_table_schema`, except that a column carries a ``comment`` key
+        only when the dialect reports a non-empty comment for it.
+
+        :param table_name: Name of the table.
+        :param schema: Optional schema/namespace name.
+        :return: List of dicts with ``name`` and ``type`` keys, and ``comment`` when present.
+        """
+        result: list[dict[str, str]] = []
+        for col in self.inspector.get_columns(table_name, schema=schema):
+            column = {"name": col["name"], "type": str(col["type"])}
+            if comment := col.get("comment"):
+                column["comment"] = comment
+            result.append(column)
+        return result
 
     @cached_property
     def dialect_name(self) -> str:
@@ -825,30 +865,35 @@ class DbApiHook(BaseHook):
         else:
             raise ValueError("List of SQL statements is empty")
         _last_result = None
-        with self._create_autocommit_connection(autocommit) as conn:
-            with closing(conn.cursor()) as cur:
-                results = []
-                for sql_statement in sql_list:
-                    # Tracked through the handler too: drivers such as ``trino`` return from ``execute``
-                    # with the first rows and keep the statement running while the handler fetches the rest.
-                    with self._track_running_cursor(cur):
-                        self._run_command(cur, sql_statement, parameters)
+        try:
+            with self._create_autocommit_connection(autocommit) as conn:
+                with closing(conn.cursor()) as cur:
+                    results = []
+                    for sql_statement in sql_list:
+                        # Tracked through the handler too: drivers such as ``trino`` return from ``execute``
+                        # with the first rows and keep the statement running while the handler fetches the
+                        # rest.
+                        with self._track_running_cursor(cur):
+                            self._run_command(cur, sql_statement, parameters)
+                            if handler is not None:
+                                result = self._make_common_data_structure(handler(cur))
+
                         if handler is not None:
-                            result = self._make_common_data_structure(handler(cur))
+                            if handlers.return_single_query_results(sql, return_last, split_statements):
+                                _last_result = result
+                                _last_description = cur.description
+                            else:
+                                results.append(result)
+                                self.descriptions.append(cur.description)
 
-                    if handler is not None:
-                        if handlers.return_single_query_results(sql, return_last, split_statements):
-                            _last_result = result
-                            _last_description = cur.description
-                        else:
-                            results.append(result)
-                            self.descriptions.append(cur.description)
-
-            # If autocommit was set to False or db does not support autocommit, we do a manual commit.
-            if not self.get_autocommit(conn):
-                conn.commit()
-            # Logs all database messages or errors sent to the client
-            self.get_db_log_messages(conn)
+                # If autocommit was set to False or db does not support autocommit, we do a manual commit.
+                if not self.get_autocommit(conn):
+                    conn.commit()
+                # Logs all database messages or errors sent to the client
+                self.get_db_log_messages(conn)
+        finally:
+            # A request that came after the last statement must not stop the next ``run`` of this hook
+            self._cancel_requested = False
 
         if handler is None:
             return None
@@ -906,32 +951,71 @@ class DbApiHook(BaseHook):
         """
         Make ``cur`` the cursor that ``cancel_query`` cancels while the block runs.
 
-        An interruption that is not an ``Exception`` (``AirflowTaskTimeout`` raised from ``SIGALRM`` when the
-        ``execution_timeout`` of the task elapses, ``KeyboardInterrupt``) cancels the statement before it
-        propagates (unless ``cancel_on_interrupt`` is ``False``): ``on_kill`` is only called after it has
-        unwound through ``run``, which closes the cursor and the connection on the way, so cancelling there
-        would be too late.
+        When ``cancel_on_interrupt`` is ``True`` (it is ``False`` by default), an interruption that is not an
+        ``Exception`` (``AirflowTaskTimeout`` raised from ``SIGALRM`` when the ``execution_timeout`` of the
+        task elapses, ``KeyboardInterrupt``) cancels the statement before it propagates: ``on_kill`` is only
+        called after it has unwound through ``run``, which closes the cursor and the connection on the way,
+        so cancelling there would be too late.
+
+        After a call to ``cancel_query``, the block raises ``RuntimeError`` instead of running when the call
+        came before it, and once the statement returns normally when the call came during it (``trino``
+        returns normally from a cancelled statement), so that ``run`` neither starts the next statement nor
+        commits.
 
         Nested blocks for the same cursor leave the tracking to the outermost one, so that ``run`` keeps the
-        cursor tracked from ``_run_command`` through the result handler.
+        cursor tracked from ``_run_command`` through the result handler. A nested block still raises on
+        entry after a call to ``cancel_query``: ``_run_command`` enters it right before ``cursor.execute``,
+        and a cancel sent to a cursor that has not started its statement yet does not stop that statement.
         """
         if self._running_cursor is cur:
+            if self._cancel_requested:
+                raise self._cancelled_before_start()
             yield
             return
+        if self._cancel_requested:
+            self._cancel_requested = False
+            raise self._cancelled_before_start()
         self._running_cursor = cur
         try:
             yield
         except Exception:
             raise
-        except BaseException:
+        except BaseException as interruption:
+            # Not in a signal handler anymore: the interruption has unwound out of the frame it was raised
+            # in, including any log call it interrupted, so logging is safe here
             if self.cancel_on_interrupt:
                 try:
-                    self.cancel_query()
+                    cancelled = self.cancel_query()
                 except Exception:
-                    self.log.exception("Failed to cancel the running SQL statement")
+                    self.log.exception(
+                        "Failed to cancel the SQL statement interrupted by %s", type(interruption).__name__
+                    )
+                else:
+                    if cancelled:
+                        self.log.info(
+                            "Cancelled the SQL statement interrupted by %s", type(interruption).__name__
+                        )
+                    else:
+                        self.log.warning(
+                            "%s could not cancel the SQL statement interrupted by %s, it keeps running on "
+                            "the database until it completes",
+                            type(self).__name__,
+                            type(interruption).__name__,
+                        )
             raise
         finally:
             self._running_cursor = None
+            # Also cleared on failure, for hooks that call ``_run_command`` from their own ``run``
+            cancelled, self._cancel_requested = self._cancel_requested, False
+        if cancelled:
+            raise RuntimeError(
+                f"{type(self).__name__}.cancel_query() was called while the SQL statement was running"
+            )
+
+    def _cancelled_before_start(self) -> RuntimeError:
+        return RuntimeError(
+            f"{type(self).__name__}.cancel_query() was called before the SQL statement started"
+        )
 
     def cancel_query(self) -> bool:
         """
@@ -945,38 +1029,56 @@ class DbApiHook(BaseHook):
         hooks that execute statements through ``run`` or ``_run_command``. Hooks that execute statements
         in another way can override this method.
 
+        Calling this method also stops ``run``, whether or not a statement is running: no further statement
+        is started, including when the call came while ``run`` was connecting or between two statements, and
+        a cancelled statement that the driver returns from normally (e.g. ``trino``) raises ``RuntimeError``.
+        The request is dropped when ``run`` returns.
+
         The default implementation relies on the cancellation extensions offered by many DB-API drivers:
-        ``cursor.cancel()`` is used when the cursor provides it (e.g. ``trino``), otherwise
-        ``connection.cancel()`` is used when the cursor exposes its connection and the connection provides
-        it (e.g. ``psycopg`` or ``oracledb`` in its default thin mode). This only helps with drivers that
-        return to Python to handle signals while a statement is running. Drivers that block in C until the statement completes (e.g.
+        ``cursor.cancel()`` is used when the cursor provides it (e.g. ``trino``), otherwise, or when it
+        raises (e.g. ``vertica-python``), ``connection.cancel()`` is used when the cursor exposes its
+        connection and the connection provides it (e.g. ``psycopg`` or ``oracledb`` in its default thin
+        mode). This only helps with drivers that return to Python to handle signals while a statement is
+        running. Drivers that block in C until the statement completes (e.g.
         ``psycopg2``, ``sqlite3``, ``mysqlclient`` or ``mysql-connector-python``) never let the signal
         handlers run during the statement: ``on_kill`` is not called before the task process is killed,
         and the ``execution_timeout`` is only raised once the statement has returned. Hooks for such
         databases can override this method and cancel the statement in a database specific way, for
         example by issuing a ``KILL QUERY`` command on a separate connection.
 
+        This method does not log, and overrides should not either: ``on_kill`` calls it from the ``SIGTERM``
+        handler, which can interrupt the main thread while it is writing a log line, and a log call in the
+        handler then waits forever for the lock of the log output that the interrupted call holds. The
+        caller logs the outcome once it is back in normal code.
+
         :return: ``True`` if a cancellation request was sent to the database, ``False`` if no running
             statement is tracked or the driver does not support cancelling a running statement.
         """
+        self._cancel_requested = True
         cur = self._running_cursor
         if cur is None:
-            # Not a problem: the statement has already completed, or was cancelled when it was interrupted
-            self.log.info(
-                "No SQL statement is running in %s, there is nothing to cancel.", type(self).__name__
-            )
             return False
-        for name, target in (("cursor", cur), ("connection", getattr(cur, "connection", None))):
+        first_error: Exception | None = None
+        last_error: Exception | None = None
+        for target in (cur, getattr(cur, "connection", None)):
             cancel = getattr(target, "cancel", None)
-            if callable(cancel):
-                self.log.info("Cancelling the running SQL statement through %s.cancel()", name)
+            if not callable(cancel):
+                continue
+            try:
                 cancel()
-                return True
-        self.log.warning(
-            "The database driver used by %s does not support cancelling a running SQL statement; "
-            "the statement keeps running on the database until it completes.",
-            type(self).__name__,
-        )
+            except Exception as e:
+                # vertica-python's Cursor.cancel() always raises NotSupportedError and tells callers to use
+                # Connection.cancel() instead, so the connection is tried next.
+                if first_error is None:
+                    first_error = e
+                last_error = e
+                continue
+            return True
+        if last_error is not None:
+            if last_error is first_error:
+                raise last_error
+            # The connection's error says why the cancel did not reach the database; the cursor's is the cause
+            raise last_error from first_error
         return False
 
     def set_autocommit(self, conn, autocommit):

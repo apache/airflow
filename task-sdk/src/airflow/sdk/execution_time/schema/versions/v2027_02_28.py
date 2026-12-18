@@ -22,11 +22,15 @@ New bodies in this version:
 
 - ``HITLDetailResponseResult``: the supervisor's reply when a running task reads its own
   Human-in-the-loop response.
+- ``DagCallbacksStarted``: before running one callback request of its batch, a parse process asks
+  the manager for permission and waits for the answer, so requests that never started can be retried safely.
+- ``DagCallbacksNotFound``: a parse process reports that its import found nothing to run
+  for one callback request of its batch.
 """
 
 from __future__ import annotations
 
-from cadwyn import (
+from cadwyn_core import (
     RequestInfo,
     ResponseInfo,
     VersionChange,
@@ -36,9 +40,21 @@ from cadwyn import (
     schema,
 )
 
+from airflow.dag_processing.processor import DagFileParseRequest  # noqa: SDK002
 from airflow.sdk.api.datamodels._generated import TIRunContext, TISuccessStatePayload, VariableResponse
 from airflow.sdk.exceptions import ErrorType
-from airflow.sdk.execution_time.comms import ErrorResponse, PutVariable
+from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable
+
+
+class AddCallbackContextToDagFileParseRequest(VersionChange):
+    """Carry the manager's callback acknowledgment policy and bundle team to the parse child."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(DagFileParseRequest).field("callbacks_require_ack").didnt_exist,
+        schema(DagFileParseRequest).field("team_name").didnt_exist,
+    )
 
 
 class AddExecutionTimeoutToSupervisorTIRunContext(VersionChange):
@@ -107,3 +123,19 @@ class AddXComBackendErrorType(VersionChange):
         """Report the failure as a generic one to a runtime whose version has no type for it."""
         if response.body.get("error") == ErrorType.XCOM_BACKEND_ERROR.value:
             response.body["error"] = ErrorType.GENERIC_ERROR.value
+
+
+class AddRegionToGetXCom(VersionChange):
+    """
+    Add ``region_id`` and ``region_index`` to ``GetXCom``, naming the producer's region and pass.
+
+    The supervisor-schema mirror of the execution API's ``AddRegionToXComFilterParams``: an iterated
+    task's result reads its items from the pass that pushed them, whoever reads it.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(GetXCom).field("region_id").didnt_exist,
+        schema(GetXCom).field("region_index").didnt_exist,
+    )

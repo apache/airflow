@@ -26,7 +26,7 @@ Introduction
 Apache Airflow has a robust trove of operators that can be used to implement the various tasks that make up your
 workflow. Airflow is essentially a graph (Directed Acyclic Graph) made up of tasks (nodes) and dependencies (edges).
 
-A task defined or implemented by a operator is a unit of work in your data pipeline.
+A task defined or implemented by an operator is a unit of work in your data pipeline.
 
 The purpose of this guide is to define tasks involving interactions with a YDB database with
 the :class:`~airflow.providers.ydb.operators.YDBExecuteQueryOperator`.

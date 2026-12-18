@@ -86,7 +86,7 @@ export const DateInput = ({
           value={inputValue}
           w="full"
         />
-        {Boolean(inputValue) && !Boolean(disabled) && (
+        {Boolean(inputValue) && !disabled && (
           <IconButton
             aria-label={`Clear ${field} ${inputType}`}
             onClick={(event) => {

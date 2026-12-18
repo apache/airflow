@@ -94,7 +94,7 @@ Once called, the DataflowRunPipelineOperator will return the Google Cloud
 `Dataflow Job <https://cloud.google.com/dataflow/docs/reference/data-pipelines/rest/v1/Job>`__
 created by running the given pipeline.
 
-Here is an streaming example of Dataflow Pipeline by running DataflowCreatePipelineOperator:
+Here is a streaming example of Dataflow Pipeline by running DataflowCreatePipelineOperator:
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/dataflow/example_dataflow_pipeline_streaming.py
    :language: python

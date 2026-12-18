@@ -751,7 +751,7 @@ class TestConnection:
         modal_connection()
         fake.Sandbox.create_error = fake.exception.AuthError("token revoked")
 
-        with pytest.raises(SandboxTerminalError, match="token on connection 'my_modal'") as raised:
+        with pytest.raises(SandboxTerminalError, match="credentials on connection 'my_modal'") as raised:
             backend_class(modal_conn_id="my_modal").create(spec=SandboxSpec())
         assert "MODAL_TOKEN_ID" not in str(raised.value)
 

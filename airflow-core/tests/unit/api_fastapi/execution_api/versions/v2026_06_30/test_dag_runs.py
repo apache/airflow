@@ -119,21 +119,19 @@ def dag_run_with_consumed_event(session, dag_maker):
 
 
 @pytest.mark.usefixtures("dag_run_with_consumed_event")
-def test_get_dag_run_returns_no_consumed_asset_events(old_ver_client):
-    """Bare-DagRun routes serialize no consumed asset events, so they need no partition_key converter."""
+def test_get_dag_run_strips_partition_key_from_consumed_asset_events(old_ver_client):
     response = old_ver_client.get("/execution/dag-runs/test_dag_run_consumed_event/run1")
 
     assert response.status_code == 200
-    # The Dag run really has a consumed event carrying a partition_key, but this route does not
-    # eager-load the relationship and ``safe_extract_from_orm`` defaults it away. Assert the empty
-    # list rather than the absence of the key: an ``all(...)`` over these events would hold
-    # vacuously and pass even with the version gate deleted.
-    assert response.json()["consumed_asset_events"] == []
+    events = response.json()["consumed_asset_events"]
+    # Not vacuous: the run has one event, and it carries a partition_key in the head version.
+    assert [event["source_run_id"] for event in events] == ["r1"]
+    assert "partition_key" not in events[0]
 
 
 @pytest.mark.usefixtures("dag_run_with_consumed_event")
 def test_get_previous_dag_run_returns_no_consumed_asset_events(old_ver_client):
-    """Same invariant via /previous, which also returns a bare DagRun."""
+    """/previous does not load the run's consumed asset events, so it needs no partition_key converter."""
     response = old_ver_client.get(
         "/execution/dag-runs/previous",
         params={

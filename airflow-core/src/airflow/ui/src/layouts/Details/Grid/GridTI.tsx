@@ -41,6 +41,8 @@ const buildBackCardShadow = (state: string) =>
 type Props = {
   readonly dagId: string;
   readonly hasNote?: boolean;
+  /** The expanded mapped task's selected map index is listed, so its row carries the selection. */
+  readonly hasSelectedMapRow?: boolean;
   readonly instance: LightGridTaskInstanceSummary;
   readonly isGroup?: boolean;
   readonly isMapped?: boolean | null;
@@ -56,6 +58,7 @@ type Props = {
 export const GridTI = ({
   dagId,
   hasNote = false,
+  hasSelectedMapRow = false,
   instance,
   isGroup,
   isMapped,
@@ -65,7 +68,12 @@ export const GridTI = ({
   runId,
   taskId,
 }: Props) => {
-  const { groupId: selectedGroupId, runId: selectedRunId, taskId: selectedTaskId } = useParams();
+  const {
+    groupId: selectedGroupId,
+    mapIndex: selectedMapIndex,
+    runId: selectedRunId,
+    taskId: selectedTaskId,
+  } = useParams();
   const { colorMode = "light" } = useColorMode();
   const location = useLocation();
 
@@ -78,6 +86,8 @@ export const GridTI = ({
         dagId,
         isGroup,
         isMapped: Boolean(isMapped),
+        // Switching runs on the same mapped task keeps the selected map index.
+        mapIndex: isMapped && selectedTaskId === taskId ? selectedMapIndex : undefined,
         runId,
         taskId,
       })
@@ -89,7 +99,7 @@ export const GridTI = ({
     instance.latest_region_index,
   ).toString();
 
-  const isSelectedRow = selectedTaskId === taskId || selectedGroupId === taskId;
+  const isSelectedRow = (selectedTaskId === taskId && !hasSelectedMapRow) || selectedGroupId === taskId;
   const isSelectedTaskInstance = isMultiSelected ?? (selectedRunId === runId && isSelectedRow);
   const selectedOutlineColor = SELECTED_TASK_OUTLINE_COLOR[colorMode];
   const isStacked = Boolean(isMapped) || Boolean(isGroup);

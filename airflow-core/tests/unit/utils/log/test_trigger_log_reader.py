@@ -1,0 +1,1684 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+from __future__ import annotations
+
+import datetime
+import functools
+import itertools
+import json
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
+
+import pytest
+import requests
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from airflow._shared.timezones import timezone
+from airflow.jobs.job import Job, JobState
+from airflow.models.callback import Callback
+from airflow.models.taskinstance import TaskInstance
+from airflow.models.trigger import Trigger, TriggerKind
+from airflow.utils.log import trigger_log_reader
+from airflow.utils.log.file_task_handler import FileTaskHandler
+from airflow.utils.log.trigger_log import get_trigger_log_dir
+from airflow.utils.log.trigger_log_reader import (
+    _get_last_dead_jobs_on_live_hosts,
+    _get_triggerer_job_ends,
+    _get_triggerer_job_ids,
+    read_trigger_logs,
+    read_trigger_logs_since,
+    read_trigger_logs_with_cursor,
+)
+
+from tests_common.test_utils.config import conf_vars
+
+TRY_LOG = "dag_id=d/run_id=r/task_id=t/attempt=2.log"
+
+
+def _line(second: int, event: str, trigger_id: int = 7) -> str:
+    stamp = f"2026-10-21T12:00:{second:02d}Z"
+    return json.dumps({"timestamp": stamp, "event": event, "level": "info", "trigger_id": trigger_id})
+
+
+def _task_line(second: int, event: str) -> str:
+    return json.dumps({"timestamp": f"2026-10-21T12:00:{second:02d}Z", "event": event, "ti_id": "ti"})
+
+
+def _at(second):
+    return datetime.datetime(2026, 10, 21, 12, 0, second, tzinfo=datetime.UTC)
+
+
+def _dir(job_id: int | None = None, trigger_id: int = 7) -> str:
+    return get_trigger_log_dir(trigger_id, job_id)
+
+
+def _url(path: str) -> str:
+    return f"http://trig-a:8794/log/{path}"
+
+
+def _write(path, *lines):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{line}\n" for line in lines))
+
+
+def _trigger(trigger_id, owner, kind=TriggerKind.ASSET_WATCHER, **attrs):
+    """A trigger of ``kind`` on the live triggerer ``owner`` (job id, hostname), or on none."""
+    trigger = mock.Mock(spec=Trigger, id=trigger_id, kind=kind, **attrs)
+    trigger.triggerer_job = owner and mock.Mock(spec=Job, id=owner[0], hostname=owner[1], end_date=None)
+    trigger.is_owner_alive.return_value = owner is not None
+    return trigger
+
+
+def _read(owner=None, tail_lines=10, trigger=None, read=read_trigger_logs):
+    return read(trigger or _trigger(7, owner), tail_lines=tail_lines, session=mock.Mock(spec=Session))
+
+
+def _events(messages):
+    return [m.event for m in messages if not m.event.startswith("::")]
+
+
+def _response(status_code, text, content_range=None, body=None):
+    headers = {"content-range": content_range} if content_range else {}
+    body = text.encode() if body is None else body
+    response = mock.Mock(spec=requests.Response, status_code=status_code, text=text, headers=headers)
+    response.iter_content.side_effect = lambda chunk_size: (
+        body[i : i + chunk_size] for i in range(0, len(body), chunk_size)
+    )
+    return response
+
+
+def _live(*lines):
+    return _response(200, "".join(f"{line}\n" for line in lines))
+
+
+def _remote(files, read=None):
+    """Answer a remote path with the ``files`` (path: lines) it starts, in order, as a store lists them."""
+
+    def stream(path):
+        if read is not None:
+            read.append(path)
+        yield from files[path]
+
+    def answer(prefix, tail_lines):
+        paths = [path for path in files if path.startswith(prefix)]
+        return [f"s3://b/{path}" for path in paths], [stream(path) for path in paths]
+
+    return answer
+
+
+@pytest.fixture
+def base_log_folder(tmp_path):
+    with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+        yield tmp_path
+
+
+@pytest.fixture(autouse=True)
+def triggerer_jobs():
+    with mock.patch.object(
+        trigger_log_reader, "_get_triggerer_job_ids", autospec=True, return_value=[]
+    ) as jobs:
+        yield jobs
+
+
+@pytest.fixture(autouse=True)
+def triggerer_job_ends():
+    # No end known: the walk stops once it has tail_lines lines.
+    with mock.patch.object(
+        trigger_log_reader, "_get_triggerer_job_ends", autospec=True, return_value={}
+    ) as ends:
+        yield ends
+
+
+@pytest.fixture(autouse=True)
+def dead_jobs_on_live_hosts():
+    with mock.patch.object(
+        trigger_log_reader, "_get_last_dead_jobs_on_live_hosts", autospec=True, return_value={}
+    ) as jobs:
+        yield jobs
+
+
+@pytest.fixture
+def fetch():
+    with mock.patch.object(trigger_log_reader, "fetch_logs_from_service", autospec=True) as fetch:
+        yield fetch
+
+
+@pytest.fixture
+def no_remote():
+    with mock.patch.object(
+        trigger_log_reader, "_read_remote_streams", autospec=True, return_value=([], [])
+    ) as remote:
+        yield remote
+
+
+@pytest.fixture
+def task_trigger():
+    ti = mock.Mock(spec=TaskInstance, id="ti", try_number=2)
+    with (
+        mock.patch.object(
+            trigger_log_reader, "prepare_task_log_contexts", autospec=True, return_value={"ti": "ctx"}
+        ),
+        mock.patch.object(
+            trigger_log_reader, "render_task_log_filename", autospec=True, return_value=TRY_LOG
+        ),
+    ):
+        yield lambda owner: _trigger(5, owner, TriggerKind.TASK, task_instance=ti)
+
+
+@pytest.mark.usefixtures("no_remote")
+def test_merges_every_triggerers_local_files_in_time_order_and_tails(base_log_folder):
+    _write(base_log_folder / f"{_dir(3)}/rotated/trigger.log", _line(1, "a1"), _line(3, "a3"))
+    _write(base_log_folder / f"{_dir(3)}/trigger.log", _line(5, "a5"))
+    _write(base_log_folder / f"{_dir(4)}/trigger.log", _line(2, "b2"), _line(4, "b4"), _line(6, "b6"))
+    _write(base_log_folder / f"{_dir(4, trigger_id=70)}/trigger.log", _line(0, "another trigger"))
+
+    messages = _read(None, 4)
+
+    assert _events(messages) == ["a3", "b4", "a5", "b6"]
+    assert messages[0].sources == [
+        f"{_dir(4)}/trigger.log",
+        f"{_dir(3)}/rotated/trigger.log",
+        f"{_dir(3)}/trigger.log",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("head", "content_range"),
+    [
+        pytest.param("ial line\n", "bytes 9000-9999/10000", id="drops-the-partial-first-line"),
+        pytest.param("", "bytes 0-99/100", id="keeps-the-first-line-of-a-range-from-the-start"),
+    ],
+)
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_live_tail_asks_the_owner_for_a_range(fetch, head, content_range):
+    fetch.return_value = _response(206, f"{head}{_line(1, 'x')}\n{_line(2, 'y')}\n", content_range)
+
+    messages = _read((3, "trig-a"), 2)
+
+    path = f"{_dir(3)}/trigger.log"
+    assert fetch.call_args_list[0] == mock.call(
+        _url(path), path, headers={"Range": "bytes=-4096"}, timeout=None
+    )
+    assert _events(messages) == ["x", "y"]
+    assert messages[0].sources == [_url(f"{_dir(3)}/trigger.log")]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_a_live_log_server_that_stops_mid_body_is_a_source_note_not_an_error(fetch, no_remote):
+    response = mock.Mock(spec=requests.Response, status_code=206, headers={"content-range": "bytes 0-99/100"})
+    type(response).text = mock.PropertyMock(
+        side_effect=requests.exceptions.ConnectionError("Read timed out.")
+    )
+    response.iter_content.side_effect = requests.exceptions.ConnectionError("Read timed out.")
+    fetch.return_value = response
+    no_remote.return_value = ([f"s3://b/{_dir(3)}/trigger.log"], [iter([_line(1, "stored")])])
+
+    messages = _read((3, "trig-a"), 2)
+
+    assert _events(messages)[:-1] == ["stored"]
+    assert _events(messages)[-1].startswith("Could not read")
+    assert any(s.startswith(f"Could not read {_url(f'{_dir(3)}/trigger.log')}") for s in messages[0].sources)
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+@conf_vars({("logging", "trigger_log_server_port"): None, ("logging", "triggerer_log_server_port"): "9002"})
+def test_live_tail_uses_the_deprecated_port_option_as_task_logs_do(fetch):
+    fetch.return_value = _live(_line(1, "x"))
+
+    _read((3, "trig-a"), 1)
+
+    assert fetch.call_args_list[0].args[0] == f"http://trig-a:9002/log/{_dir(3)}/trigger.log"
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_short_live_file_is_completed_from_the_owners_held_and_rotated_files(fetch):
+    fetch.side_effect = [
+        _live(_line(6, "new")),
+        _live(_line(5, "held")),
+        _response(206, f"tial\n{_line(3, 'old3')}\n{_line(4, 'old4')}\n", "bytes 10-99/100"),
+    ]
+
+    messages = _read((3, "trig-a"), 3)
+
+    rotated = f"{_dir(3)}/rotated/trigger.log"
+    assert fetch.call_args_list[2] == mock.call(
+        _url(rotated), rotated, headers={"Range": "bytes=-2048"}, timeout=None
+    )
+    assert _events(messages) == ["old4", "held", "new"]
+    assert messages[0].sources == [
+        _url(f"{_dir(3)}/trigger.log"),
+        _url(f"{_dir(3)}/trigger.held.log"),
+        _url(rotated),
+    ]
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_no_rotated_file_on_the_owner_is_not_reported(fetch):
+    fetch.side_effect = [_live(_line(5, "new")), _response(404, ""), _response(404, "")]
+
+    messages = _read((3, "trig-a"), 3)
+
+    assert _events(messages) == ["new"]
+    assert messages[0].sources == [_url(f"{_dir(3)}/trigger.log")]
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_an_empty_live_file_is_not_an_error(fetch):
+    fetch.side_effect = [_response(416, ""), _response(404, ""), _live(_line(1, "older"))]
+
+    messages = _read((3, "trig-a"), 2)
+
+    assert _events(messages) == ["older"]
+    assert messages[0].sources == [_url(f"{_dir(3)}/trigger.log"), _url(f"{_dir(3)}/rotated/trigger.log")]
+
+
+@pytest.mark.usefixtures("no_remote")
+def test_an_unreachable_owner_is_reported_and_the_rest_still_read(fetch, base_log_folder):
+    fetch.side_effect = ConnectionError("refused")
+    _write(base_log_folder / f"{_dir(2)}/trigger.log", _line(1, "older"))
+
+    messages = _read((3, "trig-a"))
+
+    assert fetch.call_count == 1
+    assert _events(messages)[:-1] == ["older"]
+    assert _events(messages)[-1].startswith("Could not read")
+    assert messages[0].sources[0] == f"Could not read {_url(f'{_dir(3)}/trigger.log')}: refused"
+
+
+@pytest.mark.usefixtures("no_remote")
+def test_a_log_server_that_refuses_the_read_is_reported(fetch, base_log_folder):
+    # As when the triggerer's [api] secret_key is not the API server's.
+    fetch.return_value = _response(403, "Forbidden")
+    _write(base_log_folder / f"{_dir(2)}/trigger.log", _line(1, "older"))
+
+    messages = _read((3, "trig-a"))
+
+    assert fetch.call_count == 1
+    assert _events(messages) == [
+        "older",
+        f"Could not read {_url(f'{_dir(3)}/trigger.log')}: the log server answered HTTP 403",
+    ]
+
+
+@pytest.mark.parametrize("kind", [TriggerKind.ASSET_WATCHER, TriggerKind.TASK, TriggerKind.CALLBACK])
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+@conf_vars({("triggerer", "triggerer_health_check_threshold"): "30"})
+def test_a_late_triggerer_is_read_live_briefly_until_too_late_or_stopped(fetch, task_trigger, kind):
+    context = {"dag_run": {"dag_run_id": "r"}}
+    callback = mock.Mock(spec=Callback, id="0199", data={"dag_id": "d", "kwargs": {"context": context}})
+    owner = (3, "trig-a")
+    trigger = task_trigger(owner) if kind == TriggerKind.TASK else _trigger(7, owner, kind, callback=callback)
+    trigger.is_owner_alive.return_value = False
+    job = trigger.triggerer_job
+    job.latest_heartbeat = timezone.utcnow() - datetime.timedelta(seconds=295)
+    fetch.side_effect = served = [_live(_line(1, "still logging")), _response(404, ""), _response(404, "")]
+
+    lines, cursor = _read(trigger=trigger, read=read_trigger_logs_with_cursor)
+    job.latest_heartbeat -= datetime.timedelta(seconds=10)
+    fetch.side_effect = served
+    too_late = _read(trigger=trigger)
+    job.latest_heartbeat, job.end_date = timezone.utcnow(), _at(2)
+
+    assert (_events(lines), cursor) == (["still logging"], None)
+    assert _events(too_late) == _events(_read(trigger=trigger)) == ["No logs found."]
+    assert {c.kwargs.get("timeout") for c in fetch.call_args_list} == {trigger_log_reader.LATE_OWNER_TIMEOUT}
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_only_a_few_reads_wait_at_once_for_a_late_triggerer_that_does_not_answer(fetch):
+    answer, asked = threading.Event(), threading.Semaphore(0)
+
+    def log_server(url, *args, **kwargs):
+        if url == f"http://trig-b:8794/log/{_dir(4, 8)}/trigger.log":
+            return _live(_line(1, "trig-b answers"))
+        if "trig-b" in url:
+            return _response(404, "")
+        asked.release()
+        answer.wait(5)
+        raise requests.exceptions.ReadTimeout("Read timed out")
+
+    fetch.side_effect = log_server
+    frozen, other = _trigger(7, (3, "trig-a")), _trigger(8, (4, "trig-b"))
+    for trigger in (frozen, other):
+        trigger.is_owner_alive.return_value = False
+        trigger.triggerer_job.latest_heartbeat = timezone.utcnow() - datetime.timedelta(seconds=60)
+    waiting = trigger_log_reader.LATE_OWNER_MAX_READS
+    with ThreadPoolExecutor(waiting) as pool:
+        held = [pool.submit(_read, trigger=frozen) for _ in range(waiting)]
+        assert all(asked.acquire(timeout=5) for _ in range(waiting))
+        turned_away = _read(trigger=frozen)
+        other_late = _read(trigger=other)
+        answer.set()
+        timed_out = [future.result() for future in held]
+
+    def asked_trig_a():
+        return sum("trig-a" in call.args[0] for call in fetch.call_args_list)
+
+    assert asked_trig_a() == waiting
+    assert _events(turned_away) == [
+        "No logs found.",
+        f"Could not read {_url(f'{_dir(3)}/trigger.log')}: its triggerer is late to heartbeat and has not "
+        f"answered {waiting} other reads yet",
+    ]
+    assert _events(other_late) == ["trig-b answers"]
+    assert all(_events(messages)[-1].endswith("Read timed out") for messages in timed_out)
+    fetch.side_effect = lambda *args, **kwargs: _response(404, "")
+    assert _events(_read(trigger=frozen)) == ["No logs found."]
+    assert asked_trig_a() == waiting + 3
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_lines_also_streamed_with_their_time_to_the_millisecond_appear_once(fetch, no_remote):
+    def line(stamp, event):
+        return json.dumps({"timestamp": f"2026-10-21T12:00:{stamp}", "event": event, "trigger_id": 7})
+
+    fetch.return_value = _live(line("01.123456Z", "x"), line("02.000999Z", "y"))
+    no_remote.return_value = (
+        ["stream"],
+        [iter([line("01.123000+00:00", "x"), line("02.001000+00:00", "y")])],
+    )
+
+    assert _events(_read((3, "trig-a"))) == ["x", "y"]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_remote_logs_are_found_by_the_triggers_prefix(no_remote):
+    no_remote.return_value = ([f"s3://bucket/{_dir(3)}/trigger.log"], [iter([_line(1, "uploaded")])])
+
+    messages = _read()
+
+    no_remote.assert_called_once_with(f"{_dir()}/", tail_lines=10)
+    assert _events(messages) == ["uploaded"]
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_no_logs():
+    assert [m.event for m in _read()] == ["No logs found."]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_no_file_yet_on_a_new_owner_is_said_plainly_and_older_lines_still_read(fetch, no_remote):
+    fetch.return_value = _response(404, "")
+    no_remote.return_value = ([f"s3://bucket/{_dir(3)}/trigger.log"], [iter([_line(1, "older")])])
+
+    messages = _read((4, "trig-b"))
+
+    assert _events(messages) == ["older"]
+    assert messages[0].sources == [
+        f"http://trig-b:8794/log/{_dir(4)}/trigger.log: no file yet, the trigger has not logged on this triggerer",
+        f"s3://bucket/{_dir(3)}/trigger.log",
+    ]
+
+
+def test_a_task_trigger_reads_only_the_trigger_part_of_its_task_try_log(
+    fetch, task_trigger, base_log_folder, no_remote
+):
+    fetch.return_value = _live(_line(9, "live on job 4"))
+    _write(base_log_folder / TRY_LOG, _line(1, "the worker's lines"))
+    _write(base_log_folder / f"{TRY_LOG}.trigger.3.log", _line(2, "on job 3"))
+    _write(base_log_folder / "dag_id=d/run_id=r/task_id=t/attempt=1.log.trigger.3.log", _line(0, "try 1"))
+
+    messages = _read(trigger=task_trigger((4, "trig-b")))
+
+    assert _events(messages) == ["on job 3", "live on job 4"]
+    assert fetch.call_args.args[1] == f"{TRY_LOG}.trigger.4.log"
+    no_remote.assert_called_once_with(f"{TRY_LOG}.trigger.", tail_lines=10)
+
+
+@mock.patch.object(
+    FileTaskHandler,
+    "add_triggerer_suffix",
+    autospec=True,
+    side_effect=lambda full_path, job_id=None: f"{full_path}.trg" + (f".{job_id}.log" if job_id else ""),
+)
+def test_a_task_trigger_log_is_named_as_the_task_log_handler_names_it(
+    _, fetch, task_trigger, base_log_folder, no_remote
+):
+    fetch.return_value = _live(_line(9, "live on job 4"))
+    _write(base_log_folder / f"{TRY_LOG}.trg.3.log", _line(2, "on job 3"))
+
+    messages = _read(trigger=task_trigger((4, "trig-b")))
+
+    assert _events(messages) == ["on job 3", "live on job 4"]
+    assert fetch.call_args.args[1] == f"{TRY_LOG}.trg.4.log"
+    no_remote.assert_called_once_with(f"{TRY_LOG}.trg.", tail_lines=10)
+
+
+def test_a_callback_trigger_reads_the_callback_log(fetch, base_log_folder, no_remote):
+    data = {"dag_id": "d", "kwargs": {"context": {"dag_run": {"dag_run_id": "r"}}}}
+    callback = mock.Mock(spec=Callback, id="0199", data=data)
+    _write(base_log_folder / "triggerer_callbacks/d/r/0199/callback.log", _line(1, "callback ran"))
+
+    messages = _read(trigger=_trigger(6, None, TriggerKind.CALLBACK, callback=callback))
+
+    assert _events(messages) == ["callback ran"]
+    fetch.assert_not_called()
+    no_remote.assert_called_once_with("triggerer_callbacks/d/r/0199/callback.log", tail_lines=10)
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_a_callback_log_path_outside_the_log_folder_is_not_read(no_remote):
+    callback = mock.Mock(spec=Callback, id="0199", data={"dag_id": "..", "kwargs": {}})
+
+    messages = _read(trigger=_trigger(6, None, TriggerKind.CALLBACK, callback=callback))
+
+    assert _events(messages) == [
+        "Not reading a log outside the log folder: triggerer_callbacks/../unknown/0199/callback.log"
+    ]
+    no_remote.assert_not_called()
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize("streams", [False, True], ids=["read-only-handler", "stream-handler"])
+# The merge sorts only within a buffer, here two lines, as it would past HEAP_DUMP_SIZE lines of a long log.
+@mock.patch("airflow.utils.log.file_task_handler.HALF_HEAP_DUMP_SIZE", 1)
+@mock.patch("airflow.utils.log.file_task_handler.HEAP_DUMP_SIZE", 2)
+@mock.patch.object(trigger_log_reader, "get_remote_task_log", autospec=True)
+def test_remote_logs_of_several_triggerers_merge_by_time(get_remote_task_log, streams):
+    # Key order puts job 10's file before job 9's, though job 9 ran first.
+    job_10 = f"{_line(5, 'job 10, first')}\n{_line(6, 'job 10, last')}\n"
+    job_9 = f"{_line(1, 'job 9, first')}\n{_line(2, 'job 9, last')}\n"
+    remote_io = mock.Mock(spec=["read", "stream"] if streams else ["read"])
+    remote_io.read.return_value = ([f"s3://b/{_dir(10)}/", f"s3://b/{_dir(9)}/"], [job_10, job_9])
+    if streams:
+        remote_io.stream.return_value = (
+            [f"gs://b/{_dir(10)}/", f"gs://b/{_dir(9)}/"],
+            [iter(job_10.splitlines()), iter(job_9.splitlines())],
+        )
+    get_remote_task_log.return_value = remote_io
+
+    assert _events(_read(None, 3)) == ["job 9, last", "job 10, first", "job 10, last"]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_a_watcher_is_read_newest_triggerer_first_until_enough_lines(no_remote, triggerer_jobs):
+    # Job 11 is alive but never ran the trigger; job 3 ran it long ago.
+    triggerer_jobs.return_value = [11, 10, 9, 3]
+    no_remote.side_effect = _remote(
+        {
+            f"{_dir(10)}/trigger.log": [_line(5, "job 10, a"), _line(6, "job 10, b")],
+            f"{_dir(9)}/trigger.log": [_line(1, "job 9, a"), _line(2, "job 9, b")],
+            f"{_dir(3)}/trigger.log": [_line(0, "job 3")],
+        }
+    )
+
+    messages = _read(None, 3)
+
+    assert [c.args[0] for c in no_remote.call_args_list] == [f"{_dir(11)}/", f"{_dir(10)}/", f"{_dir(9)}/"]
+    assert _events(messages) == ["job 9, b", "job 10, a", "job 10, b"]
+    assert messages[0].sources == [
+        f"s3://b/{_dir(10)}/trigger.log",
+        f"s3://b/{_dir(9)}/trigger.log",
+        "Older logs, of triggerer job 3, were not read.",
+    ]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_a_watcher_moved_to_an_older_triggerer_is_read_there_first(fetch, no_remote, triggerer_jobs):
+    # Job 5 ran the watcher until it stopped; job 3, started before it, runs it now.
+    triggerer_jobs.return_value = [3, 5]
+    no_remote.side_effect = _remote({f"{_dir(5)}/trigger.log": [_line(1, "job 5, a"), _line(2, "job 5, b")]})
+    fetch.return_value = _live(_line(5, "job 3, a"), _line(6, "job 3, b"))
+
+    messages = _read((3, "trig-a"), 2)
+
+    assert _events(messages) == ["job 3, a", "job 3, b"]
+    assert messages[0].sources[-1] == "Older logs, of triggerer job 5, were not read."
+
+
+@pytest.mark.parametrize(
+    ("job_5", "live", "expected"),
+    [
+        pytest.param(
+            {"trigger.log": [_line(4, "job 5, a"), _line(5, "job 5, b"), _line(6, "job 5, c")]},
+            [_line(1, "job 3, a"), _line(2, "job 3, b"), _line(7, "job 3, c"), _line(8, "job 3, d")],
+            ["job 5, b", "job 5, c", "job 3, c", "job 3, d"],
+            id="keeps-the-lines-logged-in-between",
+        ),
+        pytest.param(
+            {
+                "rotated/1.log": [_line(4, "job 5, a")],
+                "rotated/2.log": [_line(5, "job 5, b")],
+                "trigger.log": [_line(6, "job 5, c")],
+            },
+            [_line(1, "job 3, a"), _line(8, "job 3, b")],
+            ["job 5, a", "job 5, b", "job 5, c", "job 3, b"],
+            id="reads-all-newer-lines-of-a-later-job-not-only-those-missing",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("base_log_folder")
+def test_a_watcher_back_on_a_triggerer_that_ran_it_before(
+    fetch, no_remote, triggerer_jobs, triggerer_job_ends, job_5, live, expected
+):
+    # Job 3 ran the watcher, job 5 took it over and stopped at 12:00:06, and job 3 runs it again.
+    triggerer_jobs.return_value = [3, 5]
+    triggerer_job_ends.return_value = {5: _at(6)}
+    no_remote.side_effect = _remote({f"{_dir(5)}/{name}": lines for name, lines in job_5.items()})
+    fetch.return_value = _live(*live)
+
+    assert _events(_read((3, "trig-a"), 4)) == expected
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_a_job_that_ended_before_the_oldest_line_kept_is_not_read(
+    fetch, no_remote, triggerer_jobs, triggerer_job_ends
+):
+    triggerer_jobs.return_value = [3, 5, 2]
+    triggerer_job_ends.return_value = {5: _at(4), 2: _at(1)}
+    no_remote.side_effect = _remote({f"{_dir(5)}/trigger.log": [_line(3, "job 5, a"), _line(4, "job 5, b")]})
+    fetch.return_value = _live(_line(5, "job 3, a"), _line(6, "job 3, b"))
+
+    messages = _read((3, "trig-a"), 2)
+
+    assert _events(messages) == ["job 3, a", "job 3, b"]
+    assert [c.args[0] for c in no_remote.call_args_list] == [f"{_dir(3)}/"]
+    assert messages[0].sources[-1] == "Older logs, of triggerer jobs 2 to 5, were not read."
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize("uploaded", [False, True])
+def test_a_killed_triggerers_files_are_read_through_the_triggerer_restarted_on_its_host(
+    fetch, no_remote, triggerer_jobs, dead_jobs_on_live_hosts, uploaded
+):
+    # Job 3 was killed on trig-a and restarted there as job 4, which has not uploaded job 3's files yet unless
+    # ``uploaded``; the watcher moved to job 5 on trig-b.
+    triggerer_jobs.return_value = [5, 4, 3]
+    dead_jobs_on_live_hosts.return_value = {3: "trig-a"}
+    no_remote.side_effect = _remote({f"{_dir(3)}/trigger.log": [_line(1, "job 3, a")]})
+    served = {
+        f"http://trig-b:8794/log/{_dir(5)}/trigger.log": [_line(5, "job 5")],
+        _url(f"{_dir(3)}/trigger.log"): [] if uploaded else [_line(1, "job 3, a"), _line(2, "job 3, b")],
+    }
+    fetch.side_effect = lambda url, relative_path, **_: (
+        _live(*served[url]) if served.get(url) else _response(404, "")
+    )
+
+    messages = _read((5, "trig-b"))
+
+    assert not any(_dir(4) in c.args[0] for c in fetch.call_args_list)
+    assert _events(messages) == ["job 3, a", *([] if uploaded else ["job 3, b"]), "job 5"]
+    assert messages[0].sources == [
+        f"http://trig-b:8794/log/{_dir(5)}/trigger.log",
+        *([] if uploaded else [_url(f"{_dir(3)}/trigger.log")]),
+        f"s3://b/{_dir(3)}/trigger.log",
+    ]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "READ_MAX_BYTES", 2 * (len(_line(3, "job 10, 3")) + 1))
+def test_a_request_reads_at_most_the_byte_cap_newest_lines_first(no_remote, triggerer_jobs):
+    triggerer_jobs.return_value = [10, 9]
+    no_remote.side_effect = _remote(
+        {
+            f"{_dir(10)}/trigger.log": [_line(s, f"job 10, {s}") for s in range(3, 6)],
+            f"{_dir(9)}/trigger.log": [_line(1, "job 9")],
+        }
+    )
+
+    messages = _read()
+
+    assert _events(messages) == ["job 10, 4", "job 10, 5"]
+    assert [c.args[0] for c in no_remote.call_args_list] == [f"{_dir(10)}/"]
+    assert messages[0].sources[-1] == trigger_log_reader._NOT_READ_PAST_CAP
+
+
+@pytest.mark.usefixtures("no_remote")
+def test_triggerers_of_a_watcher_are_also_found_from_its_local_directories(base_log_folder, triggerer_jobs):
+    triggerer_jobs.return_value = [4]
+    _write(base_log_folder / f"{_dir(4)}/trigger.log", _line(5, "job 4"))
+    _write(base_log_folder / f"{_dir(2)}/rotated/trigger.log", _line(1, "job 2, rotated"))
+    _write(base_log_folder / f"{_dir(2)}/trigger.log", _line(2, "job 2"))
+
+    assert _events(_read(None, 2)) == ["job 2", "job 4"]
+    assert _events(_read(None, 1)) == ["job 4"]
+
+
+@pytest.mark.parametrize("on_disk", [True, False], ids=["local", "remote"])
+def test_a_watchers_lines_from_a_triggerer_without_a_job_are_read(
+    on_disk, no_remote, triggerer_jobs, base_log_folder
+):
+    # Job 4 is a triggerer with a Job; the other runs through the Execution API and has none.
+    triggerer_jobs.return_value = [4]
+    jobless = f"{get_trigger_log_dir(7, uuid.UUID(int=1))}/trigger.log"
+    _write(base_log_folder / f"{_dir(4)}/trigger.log", _line(1, "job 4"))
+    if on_disk:
+        _write(base_log_folder / jobless, _line(2, "no job"))
+    else:
+        no_remote.side_effect = _remote({jobless: [_line(2, "no job")]})
+
+    trigger = _trigger(7, None, triggerer_id=4 if on_disk else None)
+
+    assert _events(_read(trigger=trigger)) == ["job 4", "no job"]
+
+
+@pytest.mark.usefixtures("no_remote")
+@mock.patch.object(trigger_log_reader, "READ_MAX_BYTES", 2 * (len(_line(1, "no job, 1")) + 1))
+def test_a_triggerer_without_a_job_does_not_use_up_the_bytes_of_the_jobs(
+    base_log_folder, triggerer_jobs, triggerer_job_ends
+):
+    triggerer_jobs.return_value = [4]
+    triggerer_job_ends.return_value = {4: _at(9)}
+    jobless = f"{get_trigger_log_dir(7, uuid.UUID(int=1))}/trigger.log"
+    _write(base_log_folder / jobless, _line(1, "no job, 1"), _line(2, "no job, 2"), _line(3, "no job, 3"))
+    _write(base_log_folder / f"{_dir(4)}/trigger.log", _line(5, "job 4, 5"), _line(6, "job 4, 6"))
+
+    messages = _read(trigger=_trigger(7, None, triggerer_id=4), tail_lines=2)
+
+    assert _events(messages) == ["job 4, 5", "job 4, 6"]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_only_the_newest_remote_files_of_a_triggerer_without_a_job_are_read_for_its_watcher(
+    no_remote, triggerer_jobs
+):
+    # The whole directory is listed while no Job holds the watcher: job 4's files are the walk's to read.
+    triggerer_jobs.return_value = [4]
+    jobless = get_trigger_log_dir(7, uuid.UUID(int=1))
+    read = []
+    no_remote.side_effect = _remote(
+        {
+            f"{_dir(4)}/trigger.log": [_line(1, "job 4")],
+            f"{jobless}/rotated/trigger.log": [_line(2, "no job, 2")],
+            f"{jobless}/trigger.log": [_line(3, "no job, 3")],
+        },
+        read,
+    )
+
+    messages = _read(trigger=_trigger(7, None, triggerer_id=None), tail_lines=1)
+
+    assert _events(messages) == ["no job, 3"]
+    assert read == [f"{jobless}/trigger.log", f"{_dir(4)}/trigger.log"]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_remote_files_of_a_triggerer_without_a_job_are_not_read_while_a_job_holds_the_watcher(
+    no_remote, triggerer_jobs
+):
+    # Nothing records which triggerers without a Job ran a trigger, so their remote files are only
+    # found while no Job holds it.
+    triggerer_jobs.return_value = [4]
+    jobless = get_trigger_log_dir(7, uuid.UUID(int=1))
+    no_remote.side_effect = _remote(
+        {f"{_dir(4)}/trigger.log": [_line(1, "job 4")], f"{jobless}/trigger.log": [_line(2, "no job")]}
+    )
+
+    assert _events(_read(trigger=_trigger(7, None, triggerer_id=4))) == ["job 4"]
+
+
+@pytest.mark.usefixtures("no_remote")
+def test_a_job_with_no_row_is_read_after_the_lines_of_a_triggerer_without_a_job(base_log_folder):
+    # As after ``airflow db clean``: job 4 has no row, so its end is unknown.
+    jobless = f"{get_trigger_log_dir(7, uuid.UUID(int=1))}/trigger.log"
+    _write(base_log_folder / jobless, _line(1, "no job, 1"), _line(2, "no job, 2"))
+    _write(base_log_folder / f"{_dir(4)}/trigger.log", _line(5, "job 4, 5"), _line(6, "job 4, 6"))
+
+    messages = _read(trigger=_trigger(7, None, triggerer_id=4), tail_lines=2)
+
+    assert _events(messages) == ["job 4, 5", "job 4, 6"]
+
+
+@pytest.mark.db_test
+def test_the_triggerers_of_a_watcher_ran_since_it_was_created_the_last_to_heartbeat_first(session):
+    created = timezone.utcnow()
+
+    def add_job(seconds_after, job_type="TriggererJob"):
+        job = Job(job_type=job_type, latest_heartbeat=created + datetime.timedelta(seconds=seconds_after))
+        session.add(job)
+        session.flush()
+        return job
+
+    before, scheduler = add_job(-60), add_job(2, job_type="SchedulerJob")
+    # Added first, so with the lower id, but heartbeating last.
+    older_alive, newer_stopped = add_job(2), add_job(1)
+
+    job_ids = _get_triggerer_job_ids(mock.Mock(spec=Trigger, created_date=created), session=session)
+
+    ours = {before.id, scheduler.id, older_alive.id, newer_stopped.id}
+    assert [job_id for job_id in job_ids if job_id in ours] == [older_alive.id, newer_stopped.id]
+    session.rollback()
+
+
+@pytest.mark.db_test
+@conf_vars({("triggerer", "triggerer_health_check_threshold"): "30"})
+def test_a_triggerer_job_ended_at_its_end_else_its_last_heartbeat_and_the_health_threshold(session):
+    now = timezone.utcnow()
+    stopped = Job(job_type="TriggererJob", latest_heartbeat=now, end_date=now + datetime.timedelta(seconds=1))
+    killed = Job(job_type="TriggererJob", latest_heartbeat=now)
+    session.add_all([stopped, killed])
+    session.flush()
+
+    ends = _get_triggerer_job_ends([stopped.id, killed.id], session=session)
+
+    assert ends == {
+        stopped.id: now + datetime.timedelta(seconds=1),
+        killed.id: now + datetime.timedelta(seconds=30),
+    }
+    session.rollback()
+
+
+@pytest.mark.db_test
+def test_the_last_job_to_stop_on_each_host_a_live_triggerer_runs_on_is_found(session):
+    now = timezone.utcnow()
+
+    def add_job(hostname, seconds_ago, state=JobState.RUNNING):
+        job = Job(job_type="TriggererJob", hostname=hostname, state=state)
+        job.latest_heartbeat = now - datetime.timedelta(seconds=seconds_ago)
+        session.add(job)
+        session.flush()
+        return job
+
+    restarted = add_job("trig-a", 0)
+    killed = add_job("trig-a", 60)
+    killed_before = add_job("trig-a", 120, state=JobState.SUCCESS)
+    alive_elsewhere = add_job("trig-b", 0)
+    killed_alone = add_job("trig-c", 60)
+
+    found = _get_last_dead_jobs_on_live_hosts(
+        [job.id for job in (restarted, killed, killed_before, alive_elsewhere, killed_alone)], session=session
+    )
+
+    assert found == {killed.id: "trig-a"}
+    session.rollback()
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_lines_that_share_only_their_text_or_repeat_in_one_stream_are_all_kept(no_remote):
+    def line(n, stamp="01.000100"):
+        return json.dumps({"timestamp": f"2026-10-21T12:00:{stamp}Z", "event": "received", "n": n})
+
+    repeats = [line(3, stamp) for stamp in ("01.000900", "01.001500", "01.002900")]
+    no_remote.return_value = (["stream"], [iter([line(1), line(2), line(3), *repeats])])
+
+    assert [m.model_dump().get("n") for m in _read() if m.event == "received"] == [1, 2, 3, 3, 3, 3]
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_long_live_lines_are_read_by_asking_for_a_larger_range(fetch):
+    text = "".join(f"{_line(s, 'x' * 3000)}\n" for s in range(1, 4))
+    fetch.side_effect = [
+        # 4 KiB: the tail of one line only.
+        _response(206, text[-4096:], content_range=f"bytes {len(text) - 4096}-{len(text) - 1}/{len(text)}"),
+        _response(206, text, content_range=f"bytes 0-{len(text) - 1}/{len(text)}"),
+    ]
+
+    messages = _read((3, "trig-a"), 2)
+
+    assert [len(e) for e in _events(messages)] == [3000, 3000]
+    assert fetch.call_args_list[1].kwargs["headers"] == {"Range": f"bytes=-{4096 * 8}"}
+
+
+@mock.patch.object(trigger_log_reader, "READ_MAX_JOBS", 3)
+def test_a_watcher_is_looked_for_on_at_most_the_newest_triggerer_jobs(
+    no_remote, triggerer_jobs, base_log_folder
+):
+    triggerer_jobs.return_value = list(range(100, 96, -1))
+    no_remote.side_effect = _remote({f"{_dir(98)}/trigger.log": [_line(1, "job 98")]})
+    _write(base_log_folder / f"{_dir(5)}/trigger.log", _line(0, "job 5"))
+
+    messages = _read()
+
+    assert triggerer_jobs.call_args.kwargs["limit"] == 4
+    assert [c.args[0] for c in no_remote.call_args_list] == [f"{_dir(j)}/" for j in (100, 99, 98, 5)]
+    assert _events(messages) == ["job 5", "job 98"]
+    assert messages[0].sources[-1] == "Logs of triggerer jobs before 98 were not looked for."
+
+
+def test_after_a_remote_read_fails_older_jobs_are_read_only_locally(
+    no_remote, triggerer_jobs, base_log_folder
+):
+    triggerer_jobs.return_value = [10, 9, 8]
+    no_remote.side_effect = TimeoutError("connect timeout")
+    _write(base_log_folder / f"{_dir(8)}/trigger.log", _line(1, "job 8"))
+
+    messages = _read()
+
+    assert [c.args[0] for c in no_remote.call_args_list] == [f"{_dir(10)}/"]
+    assert _events(messages)[:-1] == ["job 8"]
+    assert _events(messages)[-1].startswith("Could not read")
+    assert messages[0].sources == [
+        "Could not read remote logs: connect timeout",
+        trigger_log_reader._REMOTE_NOT_READ_AFTER_FAILURE,
+        f"{_dir(8)}/trigger.log",
+    ]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_a_remote_stream_that_fails_while_read_is_reported_and_the_live_lines_kept(fetch, no_remote):
+    def throttled():
+        raise RuntimeError("ThrottlingException")
+        yield
+
+    fetch.return_value = _live(_line(5, "live"))
+    no_remote.return_value = (["stream"], [throttled()])
+
+    messages = _read((3, "trig-a"))
+
+    assert _events(messages)[:-1] == ["live"]
+    assert _events(messages)[-1].startswith("Could not read")
+    assert "Could not read remote logs: ThrottlingException" in messages[0].sources
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_live_line_with_unicode_line_separators_stays_whole(fetch):
+    event = "ls\u2028ps\u2029nel\x85end"
+    fetch.return_value = _live(
+        json.dumps({"timestamp": "2026-10-21T12:00:01Z", "event": event, "level": "info"}, ensure_ascii=False)
+    )
+
+    assert _events(_read((3, "trig-a"))) == [event]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_remote_lines_without_the_watchers_trigger_id_are_dropped(no_remote, triggerer_jobs):
+    # A notice stamped now, one per triggerer job, would push the watcher's own lines out.
+    triggerer_jobs.return_value = [4, 3]
+    noise = [
+        _line(3, "another trigger", trigger_id=70),
+        json.dumps({"timestamp": "2026-10-21T12:59:59Z", "event": "No log stream found."}),
+    ]
+    no_remote.side_effect = _remote(
+        {
+            f"{_dir(4)}/trigger.log": [_line(2, "job 4"), *noise],
+            f"{_dir(3)}/trigger.log": [_line(1, "job 3"), *noise],
+        }
+    )
+
+    assert _events(_read(None, 2)) == ["job 3", "job 4"]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize("triggerer_id", [3, None], ids=["job-walk", "no-job-holds-it"])
+def test_a_remote_file_the_store_could_not_read_is_named_in_the_sources(
+    no_remote, triggerer_jobs, triggerer_id
+):
+    # S3RemoteLogIO answers an object it could not read with this line instead of raising.
+    triggerer_jobs.return_value = [3]
+    error = f"Could not read logs from s3://b/{_dir(3)}/trigger.log with error: An error occurred (SlowDown)"
+    no_remote.side_effect = _remote(
+        {f"{_dir(3)}/rotated/trigger.000001.log": [_line(1, "part 1")], f"{_dir(3)}/trigger.log": [error]}
+    )
+
+    messages = _read(trigger=_trigger(7, None, triggerer_id=triggerer_id), tail_lines=2)
+
+    assert _events(messages) == ["part 1", error]
+    assert error in messages[0].sources
+
+
+_LIST_FAILED = "could not list blobs Operation returned an invalid status 'Forbidden'"
+_BLOB_NOT_READ = f"Unable to read remote blob '{_dir(4)}/trigger.log' in container 'logs'\nForbidden"
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize(
+    ("newest", "shown"),
+    [
+        pytest.param(
+            ([f"tried listing blobs with prefix={_dir(4)}/", _LIST_FAILED], None),
+            ["No logs found.", _LIST_FAILED],
+            id="list",
+        ),
+        pytest.param(
+            ([f"wasb://logs/{_dir(4)}/trigger.log", _BLOB_NOT_READ], []), ["job 3", _BLOB_NOT_READ], id="blob"
+        ),
+    ],
+)
+@mock.patch.object(trigger_log_reader, "get_remote_task_log", autospec=True)
+def test_what_azure_blob_storage_could_not_read_is_shown(get_remote_task_log, triggerer_jobs, newest, shown):
+    # WasbRemoteLogIO.read says what failed in its sources, worded its own way, instead of raising.
+    triggerer_jobs.return_value = [4, 3]
+    remote_io = mock.Mock(spec=["read"])
+    remote_io.read.side_effect = lambda path, ti: (
+        newest
+        if path == f"{_dir(4)}/"
+        else ([f"wasb://logs/{_dir(3)}/trigger.log"], [f"{_line(1, 'job 3')}\n"])
+    )
+    get_remote_task_log.return_value = remote_io
+
+    messages = _read()
+
+    # As when S3's or GCS's listing raises, a failed listing stops the remote reads of older jobs.
+    assert _events(messages) == shown
+    assert shown[-1] in messages[0].sources
+
+
+def _blob_not_read(job_id: int, name: str) -> str:
+    return f"Unable to read remote blob '{_dir(job_id)}/{name}' in container 'logs'\nBlobNotFound"
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize(
+    ("name", "shown", "jobs_read"),
+    [
+        pytest.param("rotated/", ["job 3", "job 4", "job 5", "job 6"], [6, 5, 4, 3], id="folder"),
+        pytest.param(
+            "trigger.held.log",
+            ["job 4", "job 5", "job 6", *(_blob_not_read(job, "trigger.held.log") for job in (6, 5, 4))],
+            [6, 5, 4],
+            id="blob",
+        ),
+    ],
+)
+@mock.patch.object(trigger_log_reader, "get_remote_task_log", autospec=True)
+def test_only_a_blob_azure_blob_storage_could_not_read_counts_as_unreadable(
+    get_remote_task_log, triggerer_jobs, name, shown, jobs_read
+):
+    # Listing a directory one level deep, WasbRemoteLogIO.read also tries to read the folder in it as a blob.
+    triggerer_jobs.return_value = [6, 5, 4, 3]
+    remote_io = mock.Mock(spec=["read"])
+    remote_io.read.side_effect = lambda path, ti: (
+        [f"wasb://logs/{path}trigger.log", _blob_not_read(int(path[-2]), name)],
+        [f"{_line(int(path[-2]), f'job {path[-2]}')}\n"],
+    )
+    get_remote_task_log.return_value = remote_io
+
+    messages = _read()
+
+    assert _events(messages) == shown
+    assert [c.args[0] for c in remote_io.read.call_args_list] == [f"{_dir(job)}/" for job in jobs_read]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_no_older_remote_file_of_a_watcher_is_read_once_the_store_could_not_read_three(
+    no_remote, triggerer_jobs
+):
+    triggerer_jobs.return_value = [5, 4, 3, 2]
+    errors = [
+        f"Could not read logs from s3://b/{_dir(job)}/trigger.log with error: An error occurred (SlowDown)"
+        for job in (5, 4, 3)
+    ]
+    read: list[str] = []
+    no_remote.side_effect = _remote(
+        {
+            f"{_dir(5)}/trigger.log": [errors[0]],
+            f"{_dir(4)}/rotated/trigger.000001.log": [_line(2, "job 4, part 1")],
+            f"{_dir(4)}/trigger.log": [errors[1]],
+            f"{_dir(3)}/trigger.log": [errors[2]],
+            f"{_dir(2)}/trigger.log": [_line(1, "job 2")],
+        },
+        read,
+    )
+
+    messages = _read()
+
+    assert read == [
+        f"{_dir(5)}/trigger.log",
+        f"{_dir(4)}/trigger.log",
+        f"{_dir(4)}/rotated/trigger.000001.log",
+        f"{_dir(3)}/trigger.log",
+    ]
+    assert [c.args[0] for c in no_remote.call_args_list] == [f"{_dir(5)}/", f"{_dir(4)}/", f"{_dir(3)}/"]
+    assert _events(messages) == ["job 4, part 1", *errors]
+    assert messages[0].sources[-1] == trigger_log_reader._REMOTE_NOT_READ_AFTER_NOTICE
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize(("throttled", "shown"), [(1, ["job 4", "newer"]), (3, ["No logs found."])])
+def test_a_file_the_store_could_not_read_stops_only_the_older_files_of_its_triggerer_without_a_job(
+    no_remote, triggerer_jobs, throttled, shown
+):
+    # Triggerers without a Job are listed by id, not by time, and a store can throttle each one's prefix.
+    triggerer_jobs.return_value = [4]
+    names = ["rotated/trigger.000001.log", "rotated/trigger.000002.log", "trigger.log"]
+    older = [f"{get_trigger_log_dir(7, uuid.UUID(int=i))}/" for i in range(throttled)]
+    files = {f"{d}{name}": [f"Could not read logs from s3://b/{d}{name}"] for d in older for name in names}
+    newer = f"{get_trigger_log_dir(7, uuid.UUID(int=9))}/trigger.log"
+    no_remote.side_effect = _remote(
+        {**files, newer: [_line(2, "newer")], f"{_dir(4)}/trigger.log": [_line(1, "job 4")]}
+    )
+
+    messages = _read(trigger=_trigger(7, None, triggerer_id=None))
+
+    assert _events(messages) == [*shown, *(files[f"{d}trigger.log"][0] for d in older)]
+    assert trigger_log_reader._TRIGGERER_NOT_READ in messages[0].sources
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize("streaming", [False, True], ids=["listed", "by-name"])
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True)
+def test_a_task_triggers_remote_files_are_not_read_once_the_store_could_not_read_three(
+    is_streaming, task_trigger, no_remote, triggerer_jobs, streaming
+):
+    is_streaming.return_value = streaming
+    triggerer_jobs.return_value = [5, 4, 3, 2, 1]
+    errors = [
+        f"Could not read logs from s3://b/{TRY_LOG}.trigger.{job}.log with error: An error occurred (SlowDown)"
+        for job in (5, 3, 2)
+    ]
+    read: list[str] = []
+    no_remote.side_effect = _remote(
+        {
+            f"{TRY_LOG}.trigger.5.log": [errors[0]],
+            f"{TRY_LOG}.trigger.4.log": [_task_line(1, "on job 4")],
+            f"{TRY_LOG}.trigger.3.log": [errors[1]],
+            f"{TRY_LOG}.trigger.2.log": [errors[2]],
+            f"{TRY_LOG}.trigger.1.log": [_task_line(0, "on job 1")],
+        },
+        read,
+    )
+
+    messages = _read(trigger=task_trigger(None))
+
+    assert read == [f"{TRY_LOG}.trigger.{job}.log" for job in (5, 4, 3, 2)]
+    assert _events(messages) == ["on job 4", *errors]
+    assert messages[0].sources[-1] == trigger_log_reader._REMOTE_NOT_READ_AFTER_NOTICE
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_a_watchers_remote_files_are_read_newest_first_until_enough_lines(no_remote, triggerer_jobs):
+    triggerer_jobs.return_value = [3]
+    files = {
+        f"{_dir(3)}/rotated/trigger.000001.log": [_line(1, "part 1")],
+        f"{_dir(3)}/rotated/trigger.000002.log": [_line(2, "part 2"), _line(3, "part 2, b")],
+        f"{_dir(3)}/rotated/trigger.000003.log": [_line(4, "part 3")],
+        f"{_dir(3)}/trigger.log": [_line(5, "uploaded when it left")],
+    }
+    read: list[str] = []
+    no_remote.side_effect = _remote(files, read)
+
+    assert _events(_read()) == ["part 1", "part 2", "part 2, b", "part 3", "uploaded when it left"]
+    read.clear()
+    assert _events(_read(None, 3)) == ["part 2, b", "part 3", "uploaded when it left"]
+    assert read == [f"{_dir(3)}/trigger.log", *(f"{_dir(3)}/rotated/trigger.00000{n}.log" for n in (3, 2))]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "READ_MAX_BYTES", 2 * (len(_line(1, "part 1")) + 1))
+def test_the_byte_cap_holds_across_a_watchers_remote_files(no_remote, triggerer_jobs):
+    triggerer_jobs.return_value = [3]
+    no_remote.side_effect = _remote(
+        {f"{_dir(3)}/rotated/trigger.00000{n}.log": [_line(n, f"part {n}")] for n in range(1, 5)}
+    )
+
+    messages = _read()
+
+    assert _events(messages) == ["part 3", "part 4"]
+    assert messages[0].sources[-1] == trigger_log_reader._NOT_READ_PAST_CAP
+
+
+@pytest.mark.usefixtures("no_remote")
+def test_a_triggerer_directory_with_only_numbered_rotated_files_is_read_from_a_shared_disk(base_log_folder):
+    _write(base_log_folder / f"{_dir(3)}/rotated/trigger.000002.log", _line(1, "job 3, rotated"))
+    _write(base_log_folder / f"{_dir(4)}/trigger.log", _line(2, "job 4"))
+
+    messages = _read()
+
+    assert _events(messages) == ["job 3, rotated", "job 4"]
+    assert messages[0].sources == [f"{_dir(4)}/trigger.log", f"{_dir(3)}/rotated/trigger.000002.log"]
+
+
+@pytest.mark.usefixtures("no_remote")
+def test_a_watchers_file_linked_from_outside_the_log_folder_is_not_read(base_log_folder, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside") / "secret.log"
+    _write(outside, _line(1, "not a log"))
+    (base_log_folder / f"{_dir(3)}/rotated").mkdir(parents=True)
+    (base_log_folder / f"{_dir(3)}/rotated/trigger.000001.log").symlink_to(outside)
+    _write(base_log_folder / f"{_dir(3)}/trigger.log", _line(2, "live"))
+
+    messages = _read()
+
+    assert _events(messages) == ["live"]
+    assert messages[0].sources == [f"{_dir(3)}/trigger.log"]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_lines_of_the_same_millisecond_stay_in_order_across_a_watchers_files(no_remote, triggerer_jobs):
+    triggerer_jobs.return_value = [3]
+    no_remote.side_effect = _remote(
+        {
+            f"{_dir(3)}/rotated/trigger.000001.log": [_line(1, "a"), _line(2, "b")],
+            f"{_dir(3)}/rotated/trigger.000002.log": [_line(2, "c"), _line(3, "d")],
+            f"{_dir(3)}/trigger.log": [_line(3, "e")],
+        }
+    )
+
+    assert _events(_read()) == ["a", "b", "c", "d", "e"]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+def test_a_streaming_handlers_watcher_streams_are_read_by_name_not_by_listing_a_directory(
+    _, no_remote, triggerer_jobs
+):
+    triggerer_jobs.return_value = [4, 3]
+    no_remote.side_effect = _remote(
+        {f"{_dir(4)}/trigger.log": [_line(2, "job 4")], f"{_dir(3)}/trigger.log": [_line(1, "job 3")]}
+    )
+
+    messages = _read()
+
+    assert [c.args[0] for c in no_remote.call_args_list] == [f"{_dir(j)}/trigger.log" for j in (4, 3)]
+    assert _events(messages) == ["job 3", "job 4"]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+def test_a_streaming_handler_that_cannot_list_still_reads_the_watchers_streams_by_name(
+    _, no_remote, triggerer_jobs
+):
+    # While no triggerer holds the watcher its streams are listed too, which a role can lack permission for.
+    triggerer_jobs.return_value = [4, 3]
+    by_name = _remote(
+        {f"{_dir(4)}/trigger.log": [_line(2, "job 4")], f"{_dir(3)}/trigger.log": [_line(1, "job 3")]}
+    )
+
+    def answer(path, tail_lines):
+        if path.endswith("/"):
+            raise PermissionError("not authorized to perform: logs:DescribeLogStreams")
+        return by_name(path, tail_lines)
+
+    no_remote.side_effect = answer
+
+    messages = _read(trigger=_trigger(7, None, triggerer_id=None))
+
+    assert _events(messages)[:-1] == ["job 3", "job 4"]
+    assert messages[0].sources[0] == (
+        "Could not read remote logs: not authorized to perform: logs:DescribeLogStreams"
+    )
+    assert trigger_log_reader._REMOTE_NOT_READ_AFTER_FAILURE not in messages[0].sources
+
+
+class _LazyProcessorsIO:
+    @functools.cached_property
+    def processors(self):
+        raise ConnectionError("the log store is unreachable")
+
+
+@pytest.mark.parametrize(
+    ("remote_io", "streaming"),
+    [
+        pytest.param(None, False, id="no-remote-logging"),
+        pytest.param(mock.Mock(spec=["read", "processors"], processors=()), False, id="stores-files"),
+        pytest.param(mock.Mock(spec=["read", "processors"], processors=(print,)), True, id="streams-lines"),
+        pytest.param(_LazyProcessorsIO(), True, id="not-built-to-tell"),
+    ],
+)
+@mock.patch.object(trigger_log_reader, "get_remote_task_log", autospec=True)
+def test_a_handler_streams_when_it_has_processors(get_remote_task_log, remote_io, streaming):
+    get_remote_task_log.return_value = remote_io
+
+    assert trigger_log_reader._is_remote_handler_streaming() is streaming
+
+
+class _TailingIO:
+    def stream(self, relative_path, ti, *, tail_lines=None):
+        return [f"{relative_path} {tail_lines}"], [iter([_line(1, "last")])]
+
+
+class _OlderIO:
+    def stream(self, relative_path, ti):
+        return [relative_path], [iter([_line(1, "last")])]
+
+
+@pytest.mark.parametrize(
+    ("remote_io", "source"),
+    [
+        pytest.param(_TailingIO(), f"{_dir(3)}/trigger.log 25", id="asked-for-the-end-of-each-log"),
+        pytest.param(_OlderIO(), f"{_dir(3)}/trigger.log", id="without-tail-lines-asked-as-before"),
+    ],
+)
+@mock.patch.object(trigger_log_reader, "get_remote_task_log", autospec=True)
+def test_a_stream_is_asked_for_tail_lines_if_it_takes_them(get_remote_task_log, remote_io, source):
+    get_remote_task_log.return_value = remote_io
+
+    sources, streams = trigger_log_reader._read_remote_streams(f"{_dir(3)}/trigger.log", tail_lines=25)
+
+    assert sources == [source]
+    assert [list(stream) for stream in streams] == [[_line(1, "last")]]
+
+
+def test_the_tail_of_several_triggerers_files_is_their_newest_lines_in_time_order():
+    # Newest triggerer first, as the reader passes them; more lines than the task log merge holds.
+    def lines(minute: int, count: int, tag: str) -> list[str]:
+        start = datetime.datetime(2026, 10, 21, 12, minute, tzinfo=datetime.UTC)
+        stamps = (start + datetime.timedelta(milliseconds=20 * i) for i in range(count))
+        return [json.dumps({"timestamp": s.isoformat(), "event": f"{tag} {i}"}) for i, s in enumerate(stamps)]
+
+    oldest, older, newest = lines(0, 3940, "a"), lines(2, 1088, "b"), lines(4, 7502, "c")
+    every = [json.loads(line)["event"] for line in oldest + older + newest]
+
+    tail = trigger_log_reader._build_tail([], [newest, older, oldest], tail_lines=10_000)
+
+    assert [message.event for message in tail[2:]] == every[-10_000:]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+def test_a_streaming_handlers_task_trigger_streams_are_read_by_name_one_per_triggerer(
+    _, task_trigger, no_remote, triggerer_jobs
+):
+    # Job 2 never ran the trigger: its stream name is answered with a notice.
+    triggerer_jobs.return_value = [4, 3, 2]
+    no_remote.side_effect = _remote(
+        {
+            f"{TRY_LOG}.trigger.4.log": [_task_line(3, "on job 4")],
+            # A stream holding lines of the try is kept whole, a line without the id too.
+            f"{TRY_LOG}.trigger.3.log": [
+                _task_line(1, "on job 3"),
+                json.dumps({"timestamp": _at(2).isoformat(), "event": "no id"}),
+            ],
+            f"{TRY_LOG}.trigger.2.log": [
+                json.dumps({"timestamp": "2026-10-21T12:59:59Z", "event": "No log stream found."})
+            ],
+        }
+    )
+
+    messages = _read(trigger=task_trigger(None))
+
+    assert [c.args[0] for c in no_remote.call_args_list] == [f"{TRY_LOG}.trigger.{j}.log" for j in (4, 3, 2)]
+    assert _events(messages) == ["on job 3", "no id", "on job 4"]
+    assert messages[0].sources == [f"s3://b/{TRY_LOG}.trigger.4.log", f"s3://b/{TRY_LOG}.trigger.3.log"]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+def test_a_task_triggers_older_streams_are_not_read_once_the_remote_store_failed(
+    _, task_trigger, no_remote, triggerer_jobs
+):
+    triggerer_jobs.return_value = [4, 3, 2]
+    no_remote.side_effect = OSError("connect timeout")
+
+    messages = _read(trigger=task_trigger(None))
+
+    assert no_remote.call_count == 1
+    assert _events(messages)[:-1] == ["No logs found."]
+    assert _events(messages)[-1].startswith("Could not read")
+    assert messages[0].sources == [
+        "Could not read remote logs: connect timeout",
+        trigger_log_reader._REMOTE_NOT_READ_AFTER_FAILURE,
+    ]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+def test_a_task_triggers_streams_are_read_until_enough_lines(_, task_trigger, no_remote, triggerer_jobs):
+    triggerer_jobs.return_value = [4, 3]
+    no_remote.side_effect = _remote({f"{TRY_LOG}.trigger.4.log": [_task_line(1, "a"), _task_line(2, "b")]})
+
+    messages = _read(trigger=task_trigger(None), tail_lines=2)
+
+    assert [c.args[0] for c in no_remote.call_args_list] == [f"{TRY_LOG}.trigger.4.log"]
+    assert _events(messages) == ["a", "b"]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+def test_a_task_trigger_back_on_a_triggerer_that_ran_it_before(
+    _, task_trigger, no_remote, triggerer_jobs, triggerer_job_ends
+):
+    # Job 4 ran the trigger, job 5 took it over and stopped at 12:00:06, and job 4 runs it again.
+    triggerer_jobs.return_value = [4, 5]
+    triggerer_job_ends.return_value = {5: _at(6)}
+    no_remote.side_effect = _remote(
+        {
+            f"{TRY_LOG}.trigger.4.log": [_task_line(s, f"job 4, {c}") for s, c in zip((1, 2, 7, 8), "abcd")],
+            f"{TRY_LOG}.trigger.5.log": [_task_line(4, "job 5, a"), _task_line(5, "job 5, b")],
+        }
+    )
+
+    messages = _read(trigger=task_trigger(None), tail_lines=4)
+
+    assert _events(messages) == ["job 5, a", "job 5, b", "job 4, c", "job 4, d"]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "READ_MAX_BYTES", 100)
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+def test_a_task_triggers_streams_share_one_byte_budget(_, task_trigger, no_remote, triggerer_jobs):
+    triggerer_jobs.return_value = [4, 3]
+    no_remote.return_value = (["stream"], [iter([_task_line(1, "older"), _task_line(2, "newer")])])
+
+    messages = _read(trigger=task_trigger(None))
+
+    # Job 4's stream alone is over the budget: job 3's is not read.
+    assert no_remote.call_count == 1
+    assert _events(messages) == ["newer"]
+    assert messages[0].sources[-1] == trigger_log_reader._NOT_READ_PAST_CAP
+
+
+def test_keep_newest_keeps_at_most_max_lines():
+    assert trigger_log_reader._keep_newest(["a", "bb", "ccc"], 100, max_lines=2) == (["bb", "ccc"], 9)
+
+
+def _cursor(offset, job_id=3, trigger_id=7, before=""):
+    path = f"{_dir(job_id)}/trigger.log"
+    mark = trigger_log_reader._mark(before.encode())
+    return {"trigger_id": trigger_id, "job_id": job_id, "path": path, "offset": offset, "mark": mark}
+
+
+@pytest.mark.parametrize(
+    ("live", "offset", "before"),
+    [
+        pytest.param(_live(_line(1, "x")), len(_line(1, "x")) + 1, f"{_line(1, 'x')}\n", id="whole-file"),
+        pytest.param(
+            _response(206, f"ial\n{_line(1, 'x')}\n{{partial", "bytes 9000-9999/10000"),
+            10000 - len("{partial"),
+            f"{_line(1, 'x')}\n",
+            id="tail-of-a-file-ending-mid-line",
+        ),
+        pytest.param(_response(404, ""), 0, "", id="no-file-yet"),
+    ],
+)
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_full_read_returns_a_cursor_past_the_last_whole_live_line(fetch, live, offset, before):
+    fetch.side_effect = lambda url, path, **_: (
+        live if path == f"{_dir(3)}/trigger.log" else _response(404, "")
+    )
+
+    _, cursor = _read((3, "trig-a"), read=read_trigger_logs_with_cursor)
+
+    assert cursor == _cursor(offset, before=before)
+
+
+@pytest.mark.usefixtures("no_remote")
+def test_a_full_read_returns_no_line_past_its_cursor_from_a_log_folder_shared_with_the_triggerer(
+    fetch, base_log_folder
+):
+    def live_read(url, path, **_):
+        # The live read sees one line; the triggerer then logs another to the shared file.
+        _write(base_log_folder / _dir(3) / "trigger.log", _line(1, "old"), _line(2, "new"))
+        return _live(_line(1, "old")) if path == f"{_dir(3)}/trigger.log" else _response(404, "")
+
+    _write(base_log_folder / _dir(3) / "trigger.log", _line(1, "old"))
+    fetch.side_effect = live_read
+    lines, cursor = _read((3, "trig-a"), read=read_trigger_logs_with_cursor)
+
+    assert (_events(lines), cursor) == (
+        ["old"],
+        _cursor(len(_line(1, "old")) + 1, before=f"{_line(1, 'old')}\n"),
+    )
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize("task", [False, True], ids=["watcher", "task"])
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+def test_a_full_read_returns_no_line_past_its_cursor_from_the_stream_the_live_file_is_sent_to(
+    _, fetch, no_remote, task_trigger, triggerer_jobs, task
+):
+    old, new = (
+        json.dumps({**json.loads(_line(s, event)), "ti_id": "ti"}) for s, event in ((1, "old"), (2, "new"))
+    )
+    live = f"{TRY_LOG}.trigger.3.log" if task else f"{_dir(3)}/trigger.log"
+    triggerer_jobs.return_value = [3]
+    fetch.side_effect = lambda url, path, **_: _live(old) if path == live else _response(404, "")
+    # The triggerer sends each line to the stream as it logs it: a line can land just after the live read.
+    no_remote.side_effect = lambda path, tail_lines: ([path], [iter([old, new] if fetch.called else [old])])
+    trigger = task_trigger((3, "trig-a")) if task else _trigger(7, (3, "trig-a"))
+    lines, cursor = _read(trigger=trigger, read=read_trigger_logs_with_cursor)
+
+    assert (_events(lines), cursor["offset"]) == (["old"], len(old) + 1)
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_no_cursor_without_a_live_triggerer(fetch):
+    assert _read(read=read_trigger_logs_with_cursor)[1] is None
+    fetch.assert_not_called()
+
+
+def test_a_cursor_read_asks_only_the_live_file_from_its_offset(fetch, no_remote):
+    before = f"{_line(3, 'old')}\n"
+    start = 100 - len(before)
+    fetch.return_value = _response(
+        206, f"{before}{_line(4, 'new')}\n{{still being wri", f"bytes {start}-199/200"
+    )
+
+    messages, cursor = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(100, before=before))
+
+    fetch.assert_called_once_with(
+        _url(f"{_dir(3)}/trigger.log"),
+        f"{_dir(3)}/trigger.log",
+        headers={"Range": f"bytes={start}-{100 + trigger_log_reader.READ_MAX_BYTES - 1}"},
+    )
+    no_remote.assert_not_called()
+    assert [m.event for m in messages] == ["new"]
+    assert cursor == _cursor(100 + len(_line(4, "new")) + 1, before=f"{_line(4, 'new')}\n")
+
+
+@pytest.mark.parametrize(
+    ("size", "expected"),
+    [
+        pytest.param(1100, ["new"], id="as-much-as-a-request-keeps"),
+        pytest.param(1101, None, id="more"),
+    ],
+)
+def test_a_cursor_read_of_more_than_a_request_keeps_says_to_read_everything_again(fetch, size, expected):
+    before = f"{_line(3, 'old')}\n"
+    start = 100 - len(before)
+    fetch.return_value = _response(206, f"{before}{_line(4, 'new')}\n", f"bytes {start}-{size - 1}/{size}")
+
+    with mock.patch.object(trigger_log_reader, "READ_MAX_BYTES", 1000):
+        read = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(100, before=before))
+
+    assert fetch.call_args.kwargs["headers"] == {"Range": f"bytes={start}-1099"}
+    assert (read and _events(read[0])) == expected
+    assert fetch.return_value.close.called
+    assert fetch.return_value.iter_content.called == (expected is not None)
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_line_still_being_written_is_shown_once_whole_on_the_next_read(fetch):
+    one, two = _line(1, "one"), _line(2, "two")
+    # The triggerer is still writing the second line when the tab loads.
+    fetch.side_effect = lambda url, path, **_: (
+        _response(200, f"{one}\n{two[:20]}") if path == f"{_dir(3)}/trigger.log" else _response(404, "")
+    )
+    lines, cursor = _read((3, "trig-a"), read=read_trigger_logs_with_cursor)
+    fetch.side_effect = None
+    size = len(one) + len(two) + 2
+    fetch.return_value = _response(206, f"{one}\n{two}\n", f"bytes 0-{size - 1}/{size}")
+    since, _ = read_trigger_logs_since(_trigger(7, (3, "trig-a")), cursor)
+
+    assert (_events(lines), _events(since)) == (["one"], ["two"])
+
+
+def test_a_cursor_read_of_a_file_replaced_by_a_longer_one_says_to_read_everything_again(fetch):
+    # A rotation started a new file that has grown past the offset: the line before it is another one.
+    before = f"{_line(3, 'old')}\n"
+    fetch.return_value = _response(206, f"{_line(8, 'other')}\n{_line(9, 'newer')}\n", "bytes 50-199/400")
+
+    assert read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(100, before=before)) is None
+
+
+@pytest.mark.parametrize(
+    ("response", "offset", "expected"),
+    [
+        pytest.param(
+            _response(206, "x\n", "bytes 98-99/100"), 100, ([], _cursor(100, before="x\n")), id="nothing-new"
+        ),
+        pytest.param(
+            _response(416, "", "bytes */100"), 100, None, id="file-replaced-by-one-as-long-as-the-offset"
+        ),
+        pytest.param(_response(404, ""), 0, ([], _cursor(0)), id="waits-for-a-file-not-created-yet"),
+        pytest.param(_response(404, ""), 100, None, id="file-gone"),
+        pytest.param(_response(416, "", "bytes */40"), 100, None, id="file-replaced-by-a-shorter-one"),
+        pytest.param(_response(200, "everything"), 100, None, id="range-not-served"),
+        pytest.param(requests.exceptions.ConnectionError("refused"), 100, None, id="read-fails"),
+    ],
+)
+def test_a_cursor_read_says_when_to_read_everything_again(fetch, response, offset, expected):
+    fetch.side_effect = [response]
+    before = "x\n" if offset else ""
+
+    assert read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(offset, before=before)) == expected
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        pytest.param(_trigger(7, (4, "trig-b")), id="moved-to-another-triggerer"),
+        pytest.param(_trigger(7, None), id="no-live-triggerer"),
+        pytest.param(_trigger(8, (3, "trig-a")), id="cursor-of-another-trigger"),
+    ],
+)
+def test_a_cursor_read_of_a_trigger_not_on_the_cursors_triggerer_reads_nothing(fetch, trigger):
+    assert read_trigger_logs_since(trigger, _cursor(100)) is None
+    fetch.assert_not_called()
+
+
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_log_server_answering_more_than_asked_is_not_read_past_it(fetch):
+    # As one that ignores the range would, with the whole file.
+    fetch.return_value = _live(*(_line(1, f"line {i}") for i in range(100)))
+
+    messages = _read((3, "trig-a"), 1)
+
+    assert _events(messages) == [
+        "No logs found.",
+        f"Could not read {_url(f'{_dir(3)}/trigger.log')}: the log server answered more than the 2048 bytes asked",
+    ]
+    fetch.return_value.close.assert_called()
+
+
+@pytest.mark.parametrize("token", [False, True], ids=["full-read", "token-read"])
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+@mock.patch.object(trigger_log_reader, "LIVE_READ_MAX_SECONDS", -1)
+def test_a_log_server_that_keeps_sending_is_read_for_at_most_the_live_read_deadline(fetch, token):
+    fetch.return_value = _response(206, f"{_line(1, 'x')}\n", "bytes 0-99/100")
+
+    if token:
+        assert read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(0)) is None
+    else:
+        assert _events(_read((3, "trig-a"), 1))[-1].endswith(": the log server took more than -1 s to answer")
+    fetch.return_value.close.assert_called()
+
+
+@pytest.mark.parametrize("token", [False, True], ids=["full-read", "token-read"])
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_no_database_connection_is_held_while_a_log_server_is_read(fetch, token):
+    session = mock.Mock(spec=Session, new=[], dirty=[], deleted=[])
+    session.in_transaction.return_value = True
+    committed_before_read = []
+    fetch.side_effect = lambda *args, **kwargs: (
+        committed_before_read.append(session.commit.called) or _response(404, "")
+    )
+
+    if token:
+        read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(0), session=session)
+    else:
+        read_trigger_logs_with_cursor(_trigger(7, (3, "trig-a")), tail_lines=1, session=session)
+
+    assert committed_before_read
+    assert all(committed_before_read)
+
+
+@pytest.mark.db_test
+@pytest.mark.parametrize("token", [False, True], ids=["full-read", "token-read"])
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_read_does_not_commit_the_changes_its_caller_has_not_flushed(fetch, triggerer_jobs, session, token):
+    fetch.return_value = _response(404, "")
+    # The read's own queries flush the caller's changes.
+    triggerer_jobs.side_effect = lambda *args, session, **kwargs: session.flush() or []
+    session.scalar(select(func.count(Job.id)))
+    hostname = f"not-committed-{uuid.uuid4()}"
+    session.add(Job(job_type="TriggererJob", hostname=hostname))
+
+    if token:
+        read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(0), session=session)
+    else:
+        read_trigger_logs_with_cursor(_trigger(7, (3, "trig-a")), tail_lines=1, session=session)
+
+    session.rollback()
+    assert not session.scalar(select(func.count(Job.id)).where(Job.hostname == hostname))
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "time", autospec=True)
+@mock.patch.object(trigger_log_reader, "get_remote_task_log", autospec=True)
+def test_remote_logs_are_read_for_at_most_the_remote_read_deadline(get_remote_task_log, time_mock, fetch):
+    # Each look at the clock is 20 s later: the store answers the listing in time, then is still sending.
+    time_mock.monotonic.side_effect = itertools.count(0, 20)
+    remote_io = mock.Mock(spec=["stream"])
+    remote_io.stream.return_value = (
+        [f"s3://b/{_dir(3)}/trigger.log"],
+        [iter([_line(1, "stored 1"), _line(2, "stored 2")])],
+    )
+    get_remote_task_log.return_value = remote_io
+    fetch.side_effect = lambda url, path, **_: (
+        _live(_line(3, "live")) if path == f"{_dir(3)}/trigger.log" else _response(404, "")
+    )
+
+    messages, _ = read_trigger_logs_with_cursor(
+        _trigger(7, (3, "trig-a")), tail_lines=10, session=mock.Mock(spec=Session)
+    )
+
+    assert _events(messages) == ["live", "Could not read remote logs: a request reads them for at most 30 s"]
+
+
+@pytest.mark.parametrize("token", [False, True], ids=["full-read", "token-read"])
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_cursor_counts_the_bytes_of_lines_that_are_not_utf_8(fetch, token):
+    line = _line(1, "x").encode().replace(b'"x"', b'"\xff"') + b"\n"
+    text = line.decode(errors="replace")
+    if token:
+        fetch.return_value = _response(206, text, f"bytes 0-{len(line) - 1}/{len(line)}", line)
+        _, cursor = read_trigger_logs_since(_trigger(7, (3, "trig-a")), _cursor(0))
+    else:
+        fetch.side_effect = lambda url, path, **_: (
+            _response(200, text, body=line) if path == f"{_dir(3)}/trigger.log" else _response(404, "")
+        )
+        _, cursor = _read((3, "trig-a"), read=read_trigger_logs_with_cursor)
+
+    assert cursor["offset"] == len(line)
+
+
+@pytest.mark.usefixtures("no_remote")
+@mock.patch.object(trigger_log_reader, "READ_MAX_JOBS", 2)
+def test_a_watcher_is_looked_for_in_at_most_as_many_more_jobs_found_only_in_the_local_folder(base_log_folder):
+    for job_id in range(1, 6):
+        _write(base_log_folder / f"{_dir(job_id)}/trigger.log", _line(job_id, f"job {job_id}"))
+
+    messages = _read(None, 10)
+
+    assert _events(messages) == ["job 4", "job 5"]
+    assert "Local logs of triggerer jobs 1 to 3 were not read." in messages[0].sources
+
+
+@pytest.mark.parametrize("other_big_read", [False, True], ids=["alone", "beside-another-big-read"])
+@mock.patch.object(trigger_log_reader, "CURSOR_BIG_READ_BYTES", 10)
+def test_a_big_cursor_read_waits_for_another_to_end(fetch, other_big_read):
+    before = f"{_line(3, 'old')}\n"
+    start = 100 - len(before)
+    fetch.return_value = _response(206, f"{before}{_line(4, 'new')}\n", f"bytes {start}-199/200")
+    read = functools.partial(read_trigger_logs_since, _trigger(7, (3, "trig-a")), _cursor(100, before=before))
+
+    if other_big_read:
+        with trigger_log_reader._big_cursor_read, pytest.raises(trigger_log_reader.TriggerLogsBusyError):
+            read()
+        fetch.return_value.iter_content.assert_not_called()
+    else:
+        assert _events(read()[0]) == ["new"]
+    assert not trigger_log_reader._big_cursor_read.locked()
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "get_remote_task_log", autospec=True)
+def test_a_remote_file_that_fails_while_read_loses_only_itself(get_remote_task_log):
+    def refused():
+        raise OSError("403 GET newest")
+        yield
+
+    remote_io = mock.Mock(spec=["stream"])
+    remote_io.stream.return_value = (
+        [f"gs://b/{_dir(9)}/trigger.log", f"gs://b/{_dir(10)}/trigger.log"],
+        [iter([_line(1, "job 9")]), refused()],
+    )
+    get_remote_task_log.return_value = remote_io
+
+    assert _events(_read(None, 3)) == ["job 9", "Could not read remote logs: 403 GET newest"]

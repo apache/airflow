@@ -27,6 +27,81 @@ Changelog
 ---------
 
 .. note::
+  The CloudWatch log reader now lists the streams of a task's log, to show a deferred task's trigger logs
+  after it finishes. Reading logs needs the ``logs:DescribeLogStreams`` permission on the log group; without
+  it, a task's log is read from its own stream alone.
+
+9.42.0
+......
+
+.. warning::
+  ``BedrockCreateGuardrailOperator``, ``BedrockUpdateGuardrailOperator`` and
+  ``BedrockCreateGuardrailVersionOperator`` now wait for the guardrail to reach ``READY`` before
+  returning, so the task role needs the ``bedrock:GetGuardrail`` permission. Pass
+  ``wait_for_completion=False`` to restore the previous behaviour.
+
+.. note::
+
+    ``BatchOperator`` supports durable execution and ``durable`` defaults to ``True``. A retry now
+    reconnects to the Batch job the previous try submitted instead of submitting a new one. This
+    applies to the synchronous path only. Pass ``durable=False`` to keep the old behaviour.
+    Reconnecting needs Airflow 3.3 or later. On Airflow 3.3 and 3.4 most clears keep the stored job
+    id, so a cleared task whose job already succeeded returns without submitting a new one.
+
+Features
+~~~~~~~~
+
+* ``Support reading a trigger's logs by trigger id from CloudWatch remote logs (#76560)``
+* ``Support Athena workgroups with managed query results in 'AthenaSQLHook' and require PyAthena 3.28.0 or later (#77563)``
+* ``Add an S3 object storage provider for the DataFusion-based 'AnalyticsOperator' to the Amazon provider, installed with the 'datafusion' extra (#64941)``
+* ``Support durable execution for AWS BatchOperator (#77158)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix deferrable 'AthenaSparkOperator' failing to resume when the task is resumed with only the trigger event, as in 'dag.test()' (#77991)``
+* ``Fix deferrable S3KeySensor passing context to check_fn without kwargs (#77989)``
+* ``Avoid mutating input token in AwsAuthManager.deserialize_user() (#77366)``
+* ``Render AwsToAwsBaseOperator dest_aws_conn_id only once (#77911)``
+* ``Avoid importing duckdb in AwsDuckDBHook when the DuckDB provider is missing (#76335)``
+* ``Fix AthenaSQLHook when no AWS connection ID is supplied (#76397)``
+* ``Respect base_url scheme and port in AwsAuthManager SAML request (#77368)``
+* ``Retry EKS Fargate profile creation while the cluster has an update in progress (#77505)``
+* ``Make the EKS executor handle expired tokens correctly with kubernetes client 37 (#77168)``
+* ``Fix async S3Hook bucket resolution from service config (#76857)``
+* ``Fix 'EksPodOperator' authentication failing for deferred tasks that start together and for connections that set endpoint_url (#77163, #77419)``
+* ``Retry Bedrock guardrail changes while the guardrail is in transition (#77225)``
+* ``Fix Bedrock guardrail operators returning before guardrail is ready (#76646)``
+* ``Fail deferrable Bedrock, Comprehend, Kinesis Analytics and OpenSearch Serverless sensors when the trigger reports an error, instead of passing early (#76848)``
+* ``Honor next_url in AwsAuthManager.get_url_login() (#77280) (#77282)``
+
+Misc
+~~~~
+
+* ``Add the 'warn_deprecated' helper and the 'RemovedFeatureError' exception for deprecating features in the Amazon provider (#77574)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document S3-compatible remote logging in the Amazon provider (#69190)``
+* ``Add a deprecation policy page to the Amazon provider docs (#77457)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Document what clearing a task does to the stored Glue run id and Redshift Data statement id, and how to keep it (#76968)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Retry the EKS Fargate one-step system test teardown when the profile deletion fails (#77826)``
+   * ``Add unit tests for amazon aws lambda executor utils and docker app (#72265) (#77626)``
+   * ``Fix mock assertions in provider tests that never ran (#77510)``
+   * ``Show some more details about durable execution benefits on the task logs page (#76833)``
+   * ``Move BatchOperator durable execution note out of 9.41.0 changelog (#77417)``
+   * ``Delete the CloudWatch log groups left by system tests (#76996)``
+   * ``Skip Bedrock sensor trigger test when aiobotocore is not installed (#77362)``
+
+9.41.0
+......
+
+.. note::
 
     ``SageMakerTrainingOperator`` supports durable execution and ``durable`` defaults to ``True``.
     A retry now reconnects to the training job the previous try submitted instead of submitting a
@@ -34,6 +109,37 @@ Changelog
     to the synchronous path only; a deferrable run is unchanged. Pass ``durable=False`` to keep
     submitting a new job on every try. Reconnecting needs Airflow 3.3 or later; below that the
     operator behaves as with ``durable=False``.
+
+Features
+~~~~~~~~
+
+* ``Redirect to the requested page after AWS SAML login (#77209)``
+* ``Add S3ArchiveDagBundle for single-archive staging (#73015)``
+* ``Support Athena managed query results in AthenaHook (#77067)``
+* ``Add deferrable support to AthenaSparkOperator (#75915)``
+* ``Support durable execution in SageMakerTrainingOperator (#76036, #76964)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix templated page_size staying a string in mapped SqlToS3Operator tasks (#77153)``
+* ``Rename the cluster_id attribute and template field of the Neptune cluster operators to db_cluster_id, matching the constructor argument (#70491)``
+* ``Fix AwsEksExecutor dying with a 401 after its credentials rotate (#76332)``
+* ``Fix unexpected stdout output in async S3Hook decorator (#76855)``
+
+Misc
+~~~~
+
+* ``Raise boto3 and botocore minimum to 1.43.6 (#76334)``
+
+Doc-only
+~~~~~~~~
+
+* ``Let the Athena Spark example Dag follow default_deferrable (#77173)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Delete the CloudWatch log group left by example_mwaa_serverless (#76810)``
 
 9.40.0
 ......

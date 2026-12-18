@@ -32,6 +32,7 @@ from pydantic import BaseModel, RootModel, ValidationError, create_model
 from pydantic.fields import FieldInfo
 
 from airflowctl.api.datamodels.auth_generated import LoginBody, LoginResponse
+from airflowctl.api.datamodels.device_authorization import DEVICE_CODE_GRANT_TYPE, DeviceAuthorization
 from airflowctl.api.datamodels.generated import (
     AssetAliasCollectionResponse,
     AssetAliasResponse,
@@ -49,10 +50,12 @@ from airflowctl.api.datamodels.generated import (
     BulkBodyVariableBody,
     BulkResponse,
     ClearTaskInstancesBody,
+    CliLoginMetadataResponse,
     Config,
     ConnectionBody,
     ConnectionCollectionResponse,
     ConnectionResponse,
+    ConnectionTestBody,
     ConnectionTestResponse,
     CreateAssetEventsBody,
     DAGCollectionResponse,
@@ -100,7 +103,7 @@ from airflowctl.api.datamodels.generated import (
     XComResponseNative,
     XComUpdateBody,
 )
-from airflowctl.exceptions import AirflowCtlConnectionException
+from airflowctl.exceptions import AirflowCtlConnectionException, AirflowCtlException
 
 if TYPE_CHECKING:
     from airflowctl.api.client import Client
@@ -143,6 +146,10 @@ def _parse_json_or_str(value: str) -> Any:
         return json.loads(value)
     except (ValueError, TypeError):
         return value
+
+
+def _cap_timeout(default: float | None, cap: float) -> float:
+    return cap if default is None else min(default, cap)
 
 
 # Generic Server Response Error
@@ -368,6 +375,66 @@ class LoginOperations:
         return LoginResponse.model_validate_json(
             self.client.post("/token/cli", json=login.model_dump(mode="json")).content
         )
+
+    def get_cli_login_metadata(self, api_url: str) -> CliLoginMetadataResponse:
+        """Return the login methods the API server offers, or none for servers without CLI login discovery."""
+        try:
+            response = self.client.get(
+                f"{api_url.rstrip('/')}/api/v2/auth/cli/metadata",
+                extensions={"airflowctl_suppress_error_log": True},
+            )
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code != 404:
+                raise
+            return CliLoginMetadataResponse(
+                grant_types_supported=[],
+                code_challenge_methods_supported=[],
+                authorization_endpoint=None,
+                device_authorization_endpoint=None,
+                token_endpoint=None,
+            )
+        return CliLoginMetadataResponse.model_validate_json(response.content)
+
+    def login_with_authorization_code(
+        self, token_url: str, code: str, code_verifier: str, redirect_uri: str
+    ) -> LoginResponse:
+        """Redeem an authorization code from the browser login for a CLI token."""
+        response = self.client.post(
+            token_url,
+            json={
+                "grant_type": "authorization_code",
+                "code": code,
+                "code_verifier": code_verifier,
+                "redirect_uri": redirect_uri,
+            },
+        )
+        return LoginResponse.model_validate_json(response.content)
+
+    def start_device_authorization(self, device_authorization_url: str) -> DeviceAuthorization:
+        """Start a device code login and return the code the user must approve."""
+        return DeviceAuthorization.model_validate_json(self.client.post(device_authorization_url).content)
+
+    def login_with_device_code(self, token_url: str, device_code: str, *, timeout: float) -> LoginResponse:
+        """
+        Redeem an approved device code for a CLI token.
+
+        The request is not retried, and each of its phases (connect, write, read) waits at most
+        ``timeout`` seconds.
+        """
+        default = self.client.timeout
+        response = self.client.post(
+            token_url,
+            json={"grant_type": DEVICE_CODE_GRANT_TYPE, "device_code": device_code},
+            timeout=httpx.Timeout(
+                connect=_cap_timeout(default.connect, timeout),
+                read=_cap_timeout(default.read, timeout),
+                write=_cap_timeout(default.write, timeout),
+                pool=_cap_timeout(default.pool, timeout),
+            ),
+            # Polling gets a 400 until the user approves the login.
+            extensions={"airflowctl_suppress_error_log": True, "airflowctl_no_retry": True},
+        )
+        return LoginResponse.model_validate_json(response.content)
 
 
 # Operations
@@ -595,13 +662,22 @@ class ConnectionsOperations(BaseOperations):
 
     def test(
         self,
-        connection: ConnectionBody,
+        connection: ConnectionTestBody,
     ) -> ConnectionTestResponse | ServerResponseError:
-        """Test a connection."""
-        self.response = self.client.post(
-            "connections/test",
-            json=connection.model_dump(mode="json", by_alias=True, exclude_none=True),
-        )
+        """
+        Test a connection.
+
+        With only ``connection_id`` (and maybe ``team_name``) set, the server tests the stored
+        connection. Otherwise it tests exactly this connection, so the fields left unset are sent as null.
+        """
+        body = connection.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if "conn_type" in body and body.keys() <= {"connection_id", "team_name", "conn_type"}:
+            raise AirflowCtlException(
+                "Send only connection_id to test the stored connection, or the full connection to test."
+            )
+        if not body.keys() <= {"connection_id", "team_name"}:
+            body = connection.model_dump(mode="json", by_alias=True)
+        self.response = self.client.post("connections/test", json=body)
         return validate_response(self.response.content, ConnectionTestResponse)
 
 

@@ -305,6 +305,43 @@ class TestAthenaOperator:
             MOCK_DATA["workgroup"],
         )
 
+    @mock.patch.object(AthenaHook, "check_query_status", autospec=True, side_effect=("SUCCEEDED",))
+    @mock.patch.object(AthenaHook, "run_query", autospec=True, return_value=ATHENA_QUERY_ID)
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
+    def test_execute_with_engine_version(self, mock_conn, mock_run_query, mock_check_query_status):
+        op = AthenaOperator(**self.default_op_kwargs, aws_conn_id=None, engine_version="DuckDB")
+
+        op.execute({})
+        mock_run_query.assert_called_once_with(
+            op.hook,
+            MOCK_DATA["query"],
+            query_context,
+            {},
+            MOCK_DATA["client_request_token"],
+            MOCK_DATA["workgroup"],
+            engine_version="DuckDB",
+        )
+
+    @mock.patch.object(AthenaHook, "poll_query_status", autospec=True, return_value="SUCCEEDED")
+    def test_execute_with_hook_without_engine_version_parameter(self, mock_poll_query_status):
+        class AthenaHookWithoutEngineVersion(AthenaHook):
+            def run_query(  # type: ignore[override]
+                self,
+                query,
+                query_context,
+                result_configuration=None,
+                client_request_token=None,
+                workgroup="primary",
+            ):
+                return ATHENA_QUERY_ID
+
+        class CustomAthenaOperator(AthenaOperator):
+            aws_hook_class = AthenaHookWithoutEngineVersion
+
+        op = CustomAthenaOperator(**self.default_op_kwargs, aws_conn_id=None)
+
+        assert op.execute({}) == ATHENA_QUERY_ID
+
     @mock.patch.object(AthenaHook, "run_query", return_value=ATHENA_QUERY_ID)
     def test_is_deferred(self, mock_run_query):
         self.athena.deferrable = True
@@ -464,3 +501,20 @@ class TestAthenaOperator:
 
     def test_template_fields(self):
         validate_template_fields(self.athena)
+
+    def test_engine_version_is_rendered(self):
+        op = AthenaOperator(**self.default_op_kwargs, engine_version="{{ params.engine_version }}")
+
+        op.render_template_fields({"params": {"engine_version": "DuckDB"}})
+
+        assert op.engine_version == "DuckDB"
+
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
+    def test_execute_rejects_blank_rendered_engine_version(self, mock_conn):
+        op = AthenaOperator(**self.default_op_kwargs, engine_version="{{ params.engine_version }}")
+        op.render_template_fields({"params": {"engine_version": ""}})
+
+        with pytest.raises(ValueError, match="engine_version cannot be blank"):
+            op.execute({})
+
+        mock_conn.assert_not_called()
