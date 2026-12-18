@@ -14331,6 +14331,38 @@ export const $HistoricalMetricDataResponse = {
     description: 'Historical Metric Data serializer for responses.'
 } as const;
 
+export const $IterationProgressResponse = {
+    properties: {
+        total: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Total'
+        },
+        succeeded: {
+            type: 'integer',
+            title: 'Succeeded'
+        },
+        skipped: {
+            type: 'integer',
+            title: 'Skipped'
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed'
+        }
+    },
+    type: 'object',
+    required: ['total', 'succeeded', 'skipped', 'failed'],
+    title: 'IterationProgressResponse',
+    description: 'How far the instances of a running iterated task got, added up.'
+} as const;
+
 export const $LightGridTaskInstanceSummary = {
     properties: {
         task_id: {
@@ -14461,6 +14493,16 @@ export const $LightGridTaskInstanceSummary = {
                 }
             ],
             title: 'Mapped Count'
+        },
+        iteration_progress: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/IterationProgressResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
