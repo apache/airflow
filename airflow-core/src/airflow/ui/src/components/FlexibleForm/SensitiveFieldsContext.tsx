@@ -16,12 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
-import { useQuery } from "@tanstack/react-query";
-
-import { ConfigService } from "openapi/requests/services.gen";
+import { useConfigServiceGetSensitiveFieldNames } from "openapi/queries";
 
 type SensitiveFieldsApi = {
   /** Whether the backend has returned a verdict for this name. */
@@ -45,49 +43,59 @@ export const useSensitiveFields = () => useContext(SensitiveFieldsContext);
  * and sent in one request. Without a provider the hook returns `null` and nothing is masked.
  */
 export const SensitiveFieldsProvider = ({ children }: { readonly children: ReactNode }) => {
-  const [names, setNames] = useState<Array<string>>([]);
-  const collected = useRef(new Set<string>());
+  const [verdicts, setVerdicts] = useState<Map<string, boolean>>(new Map());
+  const asked = useRef(new Set<string>());
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const { mutate } = useConfigServiceGetSensitiveFieldNames();
 
+  // A pending batch dies with the provider instead of firing after unmount.
   useEffect(
     () => () => {
-      if (timer.current !== undefined) {
-        clearTimeout(timer.current);
-      }
+      clearTimeout(timer.current);
     },
     [],
   );
 
-  const register = useCallback((name: string) => {
-    if (collected.current.has(name)) {
+  const register = (name: string) => {
+    if (asked.current.has(name) || verdicts.has(name)) {
       return;
     }
-    collected.current.add(name);
+    asked.current.add(name);
     // One request per batch of rows instead of one per field.
     timer.current ??= setTimeout(() => {
       timer.current = undefined;
-      setNames([...collected.current].sort());
+      const batch = [...asked.current].filter((entry) => !verdicts.has(entry));
+
+      if (batch.length === 0) {
+        return;
+      }
+
+      mutate(
+        { requestBody: { names: batch } },
+        {
+          onSuccess: ({ names }) => {
+            const sensitive = new Set(names);
+
+            setVerdicts((previous) => {
+              const next = new Map(previous);
+
+              for (const entry of batch) {
+                next.set(entry, sensitive.has(entry));
+              }
+
+              return next;
+            });
+          },
+        },
+      );
     }, 100);
-  }, []);
+  };
 
-  const { data } = useQuery({
-    enabled: names.length > 0,
-    queryFn: () => ConfigService.getSensitiveFieldNames({ requestBody: { names } }),
-    queryKey: ["sensitiveFieldNames", names],
-    staleTime: Infinity,
-  });
-
-  const sensitive = useMemo(() => new Set(data?.names ?? []), [data]);
-
-  const known = useMemo(() => new Set(data === undefined ? [] : names), [data, names]);
-  const value = useMemo<SensitiveFieldsApi>(
-    () => ({
-      isKnown: (name: string) => known.has(name),
-      isSensitive: (name: string) => sensitive.has(name),
-      register,
-    }),
-    [known, sensitive, register],
-  );
+  const value = {
+    isKnown: (name: string) => verdicts.has(name),
+    isSensitive: (name: string) => verdicts.get(name) === true,
+    register,
+  };
 
   return <SensitiveFieldsContext.Provider value={value}>{children}</SensitiveFieldsContext.Provider>;
 };

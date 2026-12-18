@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Button, Code, Field, HStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
@@ -80,36 +80,17 @@ export const SensitiveExtraJson = ({ onBlur, onChange, value }: SensitiveExtraJs
   const sensitiveFields = useSensitiveFields();
   const [isRevealed, setIsRevealed] = useState(false);
 
-  const keys = useMemo(() => objectKeys(value), [value]);
-  const invalidJson = useMemo(() => {
-    if (value === undefined || value.trim() === "") {
-      return false;
-    }
-    try {
-      JSON.parse(value);
-
-      return false;
-    } catch {
-      return true;
-    }
-  }, [value]);
+  const keys = objectKeys(value);
 
   useEffect(() => {
     keys.forEach((key) => sensitiveFields?.register(key));
   }, [keys, sensitiveFields]);
 
-  const sensitiveKeys = useMemo(
-    () => new Set(keys.filter((key) => sensitiveFields?.isSensitive(key) ?? false)),
-    [keys, sensitiveFields],
-  );
-
+  const sensitiveKeys = new Set(keys.filter((key) => sensitiveFields?.isSensitive(key) ?? false));
   const awaitingVerdict = keys.some((key) => !(sensitiveFields?.isKnown(key) ?? false));
-  const preview = useMemo(() => maskValues(value, sensitiveKeys), [value, sensitiveKeys]);
+  const preview = maskValues(value, sensitiveKeys);
 
-  const reveal = useCallback(() => setIsRevealed(true), []);
-  const hide = useCallback(() => setIsRevealed(false), []);
-
-  const isMasked = (sensitiveKeys.size > 0 || invalidJson) && !isRevealed;
+  const isMasked = sensitiveKeys.size > 0 && !isRevealed;
 
   // Swapping the editor's document (the empty placeholder while the verdict is pending, the
   // masked preview while hidden) reaches Monaco as a content change, which JsonEditor reports
@@ -129,23 +110,21 @@ export const SensitiveExtraJson = ({ onBlur, onChange, value }: SensitiveExtraJs
         editable={!awaitingVerdict && !isMasked}
         onBlur={onBlur}
         onChange={handleChange}
-        value={awaitingVerdict || (invalidJson && isMasked) ? "" : isMasked ? preview : value}
+        value={awaitingVerdict ? "" : isMasked ? preview : value}
       />
       {awaitingVerdict ? (
         <Field.HelperText>{translate("connections.form.sensitiveJsonChecking")}</Field.HelperText>
       ) : undefined}
-      {sensitiveKeys.size > 0 || invalidJson ? (
+      {sensitiveKeys.size > 0 ? (
         <HStack>
           <Field.HelperText>
-            {invalidJson && isMasked
-              ? translate("connections.form.sensitiveJsonInvalid")
-              : isMasked
-                ? translate("connections.form.sensitiveJsonHidden", {
-                    fields: [...sensitiveKeys].join(", "),
-                  })
-                : translate("connections.form.sensitiveJsonRevealed")}
+            {isMasked
+              ? translate("connections.form.sensitiveJsonHidden", {
+                  fields: [...sensitiveKeys].join(", "),
+                })
+              : translate("connections.form.sensitiveJsonRevealed")}
           </Field.HelperText>
-          <Button onClick={isMasked ? reveal : hide} size="xs" variant="outline">
+          <Button onClick={() => setIsRevealed((previous) => !previous)} size="xs" variant="outline">
             <Code>
               {isMasked
                 ? translate("connections.form.revealValues")

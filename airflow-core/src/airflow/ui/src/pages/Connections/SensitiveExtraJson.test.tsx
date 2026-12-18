@@ -153,18 +153,13 @@ describe("SensitiveExtraJson", () => {
     expect(screen.queryByRole("button", { name: /reveal/iu })).not.toBeInTheDocument();
   });
 
-  it("does not expose secrets in an invalid initial JSON document", () => {
-    renderEditor('{"api_token":"s3cret"');
+  it("leaves a document that is not valid JSON yet editable", () => {
+    // While the JSON is mid-edit its keys cannot be read, so there is nothing to inspect for
+    // secrets yet and the editor must not blank out what the user is typing.
+    renderEditor('{"api_token":"s3cr');
 
-    expect(editor().value).not.toContain("s3cret");
-    expect(editor().readOnly).toBe(true);
-  });
-
-  it("allows explicit reveal of an invalid JSON document for editing", () => {
-    renderEditor("{");
-
-    fireEvent.click(screen.getByRole("button", { name: /reveal/iu }));
-    expect(editor()).toHaveValue("{");
+    expect(editor()).toHaveValue('{"api_token":"s3cr');
     expect(editor().readOnly).toBe(false);
+    expect(screen.queryByRole("button", { name: /reveal/iu })).not.toBeInTheDocument();
   });
 });

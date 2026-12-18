@@ -289,3 +289,8 @@ class TestSensitiveFieldNames:
 
         assert response.status_code == 200
         assert response.json()["names"] == []
+
+    def test_should_respond_401(self, unauthenticated_test_client):
+        response = unauthenticated_test_client.post("/config/sensitive-fields", json={"names": ["password"]})
+
+        assert response.status_code == 401

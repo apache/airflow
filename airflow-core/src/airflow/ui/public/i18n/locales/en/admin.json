@@ -44,7 +44,6 @@
       "selectConnectionType": "Select Connection Type",
       "standardFields": "Standard Fields",
       "sensitiveJsonHidden": "Values for {{fields}} are hidden in this view. Reveal them to read or edit the JSON.",
-      "sensitiveJsonInvalid": "The JSON could not be inspected for secrets. Reveal it to edit.",
       "sensitiveJsonChecking": "Checking field names. The JSON is hidden until the check succeeds.",
       "sensitiveJsonRevealed": "Values are shown in plain text while the JSON is revealed.",
       "revealValues": "Reveal",
