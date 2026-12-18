@@ -57,6 +57,11 @@ PYDANTIC_MODEL_QUALNAME = "pydantic.main.BaseModel"
 
 DEFAULT_VERSION = 0
 
+# attrs field metadata key. A field that sets it is left out of the serialized data while it is None, so
+# that a field added to a class does not stop Task SDK versions without that field from reading objects
+# that never set it.
+OMIT_IF_NONE = "serde_omit_if_none"
+
 # Signals that ``apache-airflow-task-sdk`` registers operator-declared deserialization
 # classes during a worker-side walk over the loaded DAG (see the task runner). Providers
 # probe this to drop their back-compat ``__init__`` registration when the SDK supports the walk.
@@ -231,7 +236,7 @@ def serialize(o: object, depth: int = 0) -> U | None:
         qn = "builtins.tuple"
         classname = qn
 
-    if is_pydantic_model(o):
+    if is_pydantic_model(o) and qn not in _serializers:
         # to match the generic Pydantic serializer and deserializer in _serializers and _deserializers
         qn = PYDANTIC_MODEL_QUALNAME
         # the actual Pydantic model class to encode
@@ -277,7 +282,11 @@ def serialize(o: object, depth: int = 0) -> U | None:
     # attr annotated
     if attr.has(cls):
         # Only include attributes which we can pass back to the classes constructor
-        data = attr.asdict(cast("attr.AttrsInstance", o), recurse=False, filter=lambda a, v: a.init)
+        data = attr.asdict(
+            cast("attr.AttrsInstance", o),
+            recurse=False,
+            filter=lambda a, v: a.init and not (v is None and a.metadata.get(OMIT_IF_NONE)),
+        )
         dct[DATA] = serialize(data, depth + 1)
         return dct
 
@@ -374,10 +383,8 @@ def deserialize(o: T | None, full=True, type_hint: Any = None) -> object:
         class_version = getattr(cls, "__version__", 0)
         if int(version) > class_version:
             raise TypeError(
-                "serialized version of %s is newer than module version (%s > %s)",
-                classname,
-                version,
-                class_version,
+                f"serialized version of {classname} is newer than module version "
+                f"({version} > {class_version})"
             )
 
         deserialize_value = deserialize(value)

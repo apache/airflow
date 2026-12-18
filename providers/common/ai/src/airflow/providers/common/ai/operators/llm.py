@@ -23,11 +23,14 @@ from datetime import timedelta
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from pydantic import BaseModel
 from pydantic_ai.usage import RunUsage
 
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
-from airflow.providers.common.ai.mixins.approval import LLMApprovalMixin, normalize_assigned_users
+from airflow.providers.common.ai.mixins.approval import (
+    LLMApprovalMixin,
+    normalize_assigned_users,
+    skip_downstream_on_reject,
+)
 from airflow.providers.common.ai.mixins.cancellable_run import CancellableAgentRunMixin
 from airflow.providers.common.ai.mixins.usage_budget import UsageBudgetMixin
 from airflow.providers.common.ai.observability import (
@@ -56,7 +59,11 @@ from airflow.providers.common.ai.utils.logging import (
     log_run_summary,
     log_run_usage,
 )
-from airflow.providers.common.ai.utils.output_type import dump_output_to_json, rehydrate_pydantic_output
+from airflow.providers.common.ai.utils.output_type import (
+    dump_output_for_xcom,
+    dump_output_to_json,
+    rehydrate_pydantic_output,
+)
 from airflow.providers.common.ai.utils.prompt import describe_prompt
 from airflow.providers.common.ai.utils.usage import coerce_usage_limits
 from airflow.providers.common.ai.utils.usage_budget import copy_run_usage, subtract_run_usage
@@ -82,6 +89,7 @@ if TYPE_CHECKING:
 
     from pydantic_ai import Agent
     from pydantic_ai.agent import AgentRunResult
+    from pydantic_ai.output import OutputSpec
     from pydantic_ai.settings import ModelSettings
     from pydantic_ai.usage import UsageLimits
 
@@ -104,6 +112,7 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
     via a Pydantic ``BaseModel``. When ``output_type`` is a ``BaseModel`` subclass,
     the model instance is returned to XCom unchanged so downstream tasks can
     type-hint it directly (e.g. ``def downstream(result: MyModel) -> None``).
+    Inside a list of types (``[MyModel, int]``) the model is returned as a ``dict`` instead.
     The class is auto-registered for deserialization in each process that parses
     the DAG, so no edit to ``[core] allowed_deserialization_classes`` is required.
     The Pydantic class must be defined at module scope: classes nested inside
@@ -131,7 +140,7 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
 
     :param prompt: The prompt to send to the LLM.
     :param llm_conn_id: Connection ID for the LLM provider.
-    :param model_id: Model identifier (e.g. ``"openai:gpt-5"``).
+    :param model_id: Model identifier (e.g. ``"openai:gpt-6.1-sol"``).
         Overrides the model stored in the connection's extra field.
     :param fallback_conn_ids: Connection IDs to fail over to, in order, when
         the primary provider is unavailable. Overrides the ``fallback_conn_ids``
@@ -143,9 +152,14 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
     :param system_prompt: System-level instructions for the LLM agent.
     :param output_type: Expected output type. Default ``str``. A single type
         (``str``, ``int``, ``list[str]``, a Pydantic ``BaseModel`` subclass) or a
-        union (``A | B``). For a ``BaseModel`` subclass, the model instance is
+        union (``A | B``). A list of types (``[str, int]``) is also accepted and treated
+        as alternatives (a union). pydantic-ai output markers (``ToolOutput(...)``,
+        ``NativeOutput(...)``) and output functions are also accepted.
+        For a ``BaseModel`` subclass, the model instance is
         returned to XCom unchanged so downstream tasks can type-hint it
-        directly. The class must be defined at module scope -- nested classes
+        directly, except inside a list of types, where it is returned as a ``dict``
+        because the worker registers only the classes it finds in a single type or a union.
+        The class must be defined at module scope -- nested classes
         cannot be deserialized from XCom.
     :param model_settings: Pydantic AI :class:`~pydantic_ai.settings.ModelSettings`
         for the model call, such as ``temperature`` or ``max_tokens``, including
@@ -228,12 +242,11 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         connection does not silently switch off a control the author set. Independent of
         ``require_approval``, which always asks. ``on_uncertain="review"`` needs Airflow 3.1+,
         like ``require_approval``. Default ``None``: no gate, behaviour unchanged.
-    :param serialize_output: If ``True`` and ``output_type`` is a Pydantic
-        ``BaseModel`` subclass, the model instance is dumped to a ``dict`` via
-        ``model_dump()`` before being pushed to XCom. Default ``False`` --
-        the Pydantic instance flows through XCom unchanged. Set to ``True``
-        when a downstream consumer needs the dict shape (e.g. sending to an
-        external system that expects JSON-style payloads).
+    :param serialize_output: If ``True``, an output that is itself a Pydantic ``BaseModel`` is
+        dumped with ``model_dump()`` before being pushed to XCom, so ``date`` and ``Decimal``
+        fields keep their types. Default ``False``: a model whose class the worker registers from
+        ``output_type`` flows through XCom unchanged. Some outputs are pushed as dicts either way;
+        see :ref:`When a model arrives as a dict <structured-output-dict-shape>`.
     """
 
     deserialization_allowed_class_fields: ClassVar[tuple[str, ...]] = ("output_type",)
@@ -263,7 +276,7 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         model_id: str | None = None,
         fallback_conn_ids: list[str] | None = None,
         system_prompt: str = "",
-        output_type: type | UnionType = str,
+        output_type: OutputSpec[Any] | UnionType = str,
         model_settings: ModelSettings | None = None,
         output_retries: int | None = None,
         usage_limits: UsageLimits | dict[str, Any] | None = None,
@@ -380,6 +393,22 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
             retries=self.output_retries,
         )
 
+    def build_agent(self) -> Agent[object, Any]:
+        """
+        Build the pydantic-ai Agent this task runs, from the operator's config.
+
+        ``execute`` runs the agent this returns, so an eval or test can call it on a task from
+        a Dag (for example ``dag.get_task("summarize").build_agent()``) to run the same agent,
+        with the same connection, model settings, instructions and output type. Each call
+        builds a new agent. A subclass that builds its agent differently should override
+        this and call it from ``execute``, so both return the same agent.
+
+        Template fields are only rendered during a task run, so outside one every template
+        field (``system_prompt``, ``llm_conn_id``, ``model_id``, ``model_settings`` and the
+        rest) is used as written.
+        """
+        return self._create_agent(output_type=self.output_type, instructions=self.system_prompt)
+
     def execute(self, context: Context) -> Any:
         if self._may_review:
             self.validate_approval_prompt()  # type: ignore[misc]
@@ -387,7 +416,7 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
 
-        agent = self._create_agent(output_type=self.output_type, instructions=self.system_prompt)
+        agent = self.build_agent()
 
         result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
         output = result.output
@@ -431,11 +460,7 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
                 )
             self.defer_for_approval(context, output, body=body, decision=record)  # type: ignore[misc]
 
-        if self._serialize_model_output and isinstance(output, BaseModel):
-            # ``serialize_output=True``, or an ``apache-airflow-task-sdk`` version without the worker-side
-            # deserialization-class walk: dump to a dict so XCom carries a plain
-            # JSON payload that deserializes without an allow-list entry.
-            output = output.model_dump()
+        output = dump_output_for_xcom(output, self.output_type, serialize_output=self._serialize_model_output)
 
         self._clear_usage_budget(context)
         return output
@@ -622,17 +647,11 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         return ti if callable(getattr(ti, "xcom_push", None)) else None
 
     def _skip_downstream_on_reject(self, context: Context, error: HITLRejectException) -> None:
-        self.log.info("%s Skipping downstream tasks...", error)
-        # The record was finalized before the exception. On an unmapped task skip() hands the skip to
-        # the supervisor by raising; on a mapped one it records the skip in XCom and returns.
+        # The record was finalized before the exception.
         self._clear_usage_budget(context)
-        task = context["task"]
-        tasks = (
-            task.get_flat_relatives(upstream=False)
-            if self.ignore_downstream_trigger_rules
-            else task.get_direct_relatives(upstream=False)
+        skip_downstream_on_reject(
+            self, context, error, ignore_downstream_trigger_rules=self.ignore_downstream_trigger_rules
         )
-        self.skip(ti=context["ti"], tasks=(t for t in tasks if not t.is_teardown))
 
     def _push_xcom(self, context: Context, key: str, value: Any) -> None:
         """Push ``value`` under ``key`` on XCom, honoring ``do_xcom_push`` and a missing task instance."""

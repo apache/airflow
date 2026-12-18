@@ -26,8 +26,11 @@ import pytest
 from google.api_core.gapic_v1.method import DEFAULT
 from google.cloud.bigquery_datatransfer_v1.types import TransferConfig
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.google.cloud.hooks.bigquery_dts import (
+    AsyncBigQueryDataTransferServiceHook,
     AsyncBiqQueryDataTransferServiceHook,
+    BigQueryDataTransferServiceHook,
     BiqQueryDataTransferServiceHook,
 )
 
@@ -62,7 +65,7 @@ class TestBigQueryDataTransferHook:
             "airflow.providers.google.cloud.hooks.bigquery_dts.GoogleBaseHook.__init__",
             new=mock_base_gcp_hook_no_default_project_id,
         ):
-            self.hook = BiqQueryDataTransferServiceHook()
+            self.hook = BigQueryDataTransferServiceHook()
             self.hook.get_credentials = mock.MagicMock(return_value=CREDENTIALS)
 
     def test_disable_auto_scheduling(self):
@@ -125,20 +128,20 @@ class TestBigQueryDataTransferHook:
         )
 
 
-class TestAsyncBiqQueryDataTransferServiceHook:
+class TestAsyncBigQueryDataTransferServiceHook:
     HOOK_MODULE_PATH = "airflow.providers.google.cloud.hooks.bigquery_dts"
 
     @pytest.fixture
     def mock_client(self):
         with mock.patch(
-            f"{self.HOOK_MODULE_PATH}.AsyncBiqQueryDataTransferServiceHook._get_conn",
+            f"{self.HOOK_MODULE_PATH}.AsyncBigQueryDataTransferServiceHook._get_conn",
             new_callable=AsyncMock,
         ) as mock_client:
             yield mock_client
 
     @pytest.fixture
     def hook(self):
-        return AsyncBiqQueryDataTransferServiceHook()
+        return AsyncBigQueryDataTransferServiceHook()
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
@@ -160,3 +163,19 @@ class TestAsyncBiqQueryDataTransferServiceHook:
             timeout=None,
             metadata=(),
         )
+
+
+def test_deprecated_biqquery_hook_warns_and_subclasses_new_hook():
+    with mock.patch(
+        "airflow.providers.google.cloud.hooks.bigquery_dts.GoogleBaseHook.__init__",
+        new=mock_base_gcp_hook_no_default_project_id,
+    ):
+        with pytest.warns(AirflowProviderDeprecationWarning, match="BigQueryDataTransferServiceHook"):
+            hook = BiqQueryDataTransferServiceHook()
+    assert isinstance(hook, BigQueryDataTransferServiceHook)
+
+
+def test_deprecated_async_biqquery_hook_warns_and_subclasses_new_hook():
+    with pytest.warns(AirflowProviderDeprecationWarning, match="AsyncBigQueryDataTransferServiceHook"):
+        hook = AsyncBiqQueryDataTransferServiceHook()
+    assert isinstance(hook, AsyncBigQueryDataTransferServiceHook)

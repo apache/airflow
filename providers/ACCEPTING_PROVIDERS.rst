@@ -48,7 +48,9 @@ Prerequisites for proposing a new provider
    describe how the integration will be continuously validated. The community encourages stewards
    to run system tests and publish results on a publicly accessible dashboard. See the
    `System Test Dashboards <https://airflow.apache.org/ecosystem/#airflow-provider-system-test-dashboards>`_
-   for examples of how existing providers handle this.
+   for examples of how existing providers handle this. If the service can run in a container, a
+   Breeze integration that runs the tests in Airflow's CI can take the place of a dashboard. See
+   `Airflow Integration Tests <../contributing-docs/testing/integration_tests.rst>`_.
 
 Approval process
 -----------------
@@ -58,14 +60,18 @@ Accepting new community providers requires a ``[DISCUSS]`` thread on the Airflow
 
 The discussion thread should include:
 
-* Description of the integration and its value to the Airflow ecosystem
-* Identification of the proposed stewards and their sponsoring committer(s)
-* Commitment to meet incubation health metrics within 6 months
-* Plan for participating in quarterly governance updates
-* Sponsoring committer(s) if you already have alignment with one or asking for a volunteer
+* What the integration does and why it is valuable to Airflow users
+* How system tests will run and whether their results will be published on a public dashboard,
+  if the provider integrates with a live external service
+* The proposed stewards
+* The sponsoring committer(s), or a request for a volunteer if you don't have one yet
+* A link to the working implementation, ideally a draft PR that stays in draft until the
+  proposal is accepted
+* A commitment to meet the incubation health metrics within 6 months and to take part in
+  quarterly governance updates
 
 If no objections are raised within 7 days, the proposal is considered accepted and the
-contributor may proceed with opening a PR.
+contributor may mark their draft PR ready for review, or open a PR if they have not yet.
 
 Discussion thread template
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

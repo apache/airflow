@@ -46,6 +46,8 @@ import { ProvidersPage } from "../pages/ProvidersPage";
 import { RequiredActionsPage } from "../pages/RequiredActionsPage";
 import { TaskInstancePage } from "../pages/TaskInstancePage";
 import { TaskInstancesPage } from "../pages/TaskInstancesPage";
+import { TaskLoopsPage } from "../pages/TaskLoopsPage";
+import { TriggersPage } from "../pages/TriggersPage";
 import { VariablePage } from "../pages/VariablePage";
 import { XComsPage } from "../pages/XComsPage";
 
@@ -75,6 +77,8 @@ export type PomFixtures = {
   requiredActionsPage: RequiredActionsPage;
   taskInstancePage: TaskInstancePage;
   taskInstancesPage: TaskInstancesPage;
+  taskLoopsPage: TaskLoopsPage;
+  triggersPage: TriggersPage;
   variablePage: VariablePage;
   xcomsPage: XComsPage;
 };
@@ -155,6 +159,12 @@ export const test = base.extend<PomFixtures, PomWorkerFixtures>({
   },
   taskInstancesPage: async ({ page }, use) => {
     await use(new TaskInstancesPage(page));
+  },
+  taskLoopsPage: async ({ page }, use) => {
+    await use(new TaskLoopsPage(page));
+  },
+  triggersPage: async ({ page }, use) => {
+    await use(new TriggersPage(page));
   },
   variablePage: async ({ page }, use) => {
     await use(new VariablePage(page));

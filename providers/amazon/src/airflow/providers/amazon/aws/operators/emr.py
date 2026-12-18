@@ -22,10 +22,10 @@ import copy
 import warnings
 from collections.abc import Sequence
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
-from botocore.exceptions import WaiterError
+from botocore.exceptions import ClientError, WaiterError
 
 from airflow.providers.amazon.aws.hooks.emr import EmrContainerHook, EmrHook, EmrServerlessHook
 from airflow.providers.amazon.aws.links.emr import (
@@ -67,14 +67,19 @@ from airflow.providers.common.compat.openlineage.utils.spark import (
     inject_parent_job_information_into_spark_properties,
     inject_transport_information_into_emr_serverless_properties,
 )
-from airflow.providers.common.compat.sdk import AirflowException, conf, mask_secret
+from airflow.providers.common.compat.sdk import AirflowException, ResumableJobMixin, conf, mask_secret
 from airflow.utils.helpers import exactly_one, prune_dict
 
 if TYPE_CHECKING:
+    from pydantic import JsonValue
+
     from airflow.sdk import Context
 
+# CANCEL_PENDING is left out: it always ends CANCELLED, which the step_complete waiter raises on.
+_EMR_STEP_ACTIVE_STATES = ("PENDING", "RUNNING")
 
-class EmrAddStepsOperator(AwsBaseOperator[EmrHook]):
+
+class EmrAddStepsOperator(ResumableJobMixin, AwsBaseOperator[EmrHook]):
     """
     An operator that adds steps to an existing EMR job_flow.
 
@@ -109,9 +114,14 @@ class EmrAddStepsOperator(AwsBaseOperator[EmrHook]):
     :param openlineage_inject_parent_job_info: If True, injects OpenLineage parent job information
         into Spark steps so the Spark job emits a ``parentRunFacet`` linking back to the Airflow task.
         Defaults to the ``openlineage.spark_inject_parent_job_info`` config value.
+    :param durable: If True (the default), the cluster id and step ids are persisted to the task state
+        store before waiting, and a retry reconnects to those steps instead of adding them again. It
+        applies only with ``wait_for_completion=True`` in synchronous mode, not to a deferrable run. It
+        needs Airflow 3.3 or later. On older versions the operator behaves as if ``durable=False``.
     """
 
     aws_hook_class = EmrHook
+    external_id_key = "emr_add_steps"
     template_fields: Sequence[str] = aws_template_fields(
         "job_flow_id",
         "job_flow_name",
@@ -142,10 +152,14 @@ class EmrAddStepsOperator(AwsBaseOperator[EmrHook]):
         openlineage_inject_parent_job_info: bool = conf.getboolean(
             "openlineage", "spark_inject_parent_job_info", fallback=False
         ),
+        durable: bool | None = None,
         **kwargs,
     ):
         if not exactly_one(job_flow_id is None, job_flow_name is None):
             raise AirflowException("Exactly one of job_flow_id or job_flow_name must be specified.")
+        # Named here (not left to **kwargs) so default_args reaches it on every supported Airflow version.
+        if durable is not None:
+            kwargs["durable"] = durable
         super().__init__(**kwargs)
         cluster_states = cluster_states or []
         steps = steps or []
@@ -216,6 +230,30 @@ class EmrAddStepsOperator(AwsBaseOperator[EmrHook]):
             log_uri=get_log_uri(emr_client=self.hook.conn, job_flow_id=job_flow_id),
         )
 
+        self._job_flow_id = job_flow_id
+        if not should_defer(deferrable=self.deferrable, wait_for_completion=self.wait_for_completion):
+            if not self.wait_for_completion:
+                # Durable needs the wait: without it, a clear that keeps task state returns the old step ids.
+                return self._add_steps(job_flow_id, context)
+            self.execute_resumable(context)
+            return self._step_ids
+
+        step_ids = self._add_steps(job_flow_id, context)
+        self.defer(
+            trigger=EmrAddStepsTrigger(
+                job_flow_id=job_flow_id,
+                step_ids=step_ids,
+                aws_conn_id=self.aws_conn_id,
+                region_name=self.region_name,
+                verify=self.verify,
+                botocore_config=self.botocore_config,
+                waiter_max_attempts=self.waiter_max_attempts,
+                waiter_delay=self.waiter_delay,
+            ),
+            method_name="execute_complete",
+        )
+
+    def _add_steps(self, job_flow_id: str, context: Context) -> list[str]:
         self.log.info("Adding steps to %s", job_flow_id)
 
         # steps may arrive as a string representing a list
@@ -226,31 +264,62 @@ class EmrAddStepsOperator(AwsBaseOperator[EmrHook]):
         if self.openlineage_inject_parent_job_info:
             self.log.info("Injecting OpenLineage parent job information into EMR Spark steps.")
             steps = self._inject_openlineage_parent_job_information(steps, context)
-        defer = should_defer(deferrable=self.deferrable, wait_for_completion=self.wait_for_completion)
-        step_ids = self.hook.add_job_flow_steps(
+        return self.hook.add_job_flow_steps(
             job_flow_id=job_flow_id,
             steps=steps,
-            wait_for_completion=self.wait_for_completion and not defer,
-            waiter_delay=self.waiter_delay,
-            waiter_max_attempts=self.waiter_max_attempts,
+            wait_for_completion=False,
             execution_role_arn=self.execution_role_arn,
         )
-        if defer:
-            self.defer(
-                trigger=EmrAddStepsTrigger(
-                    job_flow_id=job_flow_id,
-                    step_ids=step_ids,
-                    aws_conn_id=self.aws_conn_id,
-                    region_name=self.region_name,
-                    verify=self.verify,
-                    botocore_config=self.botocore_config,
-                    waiter_max_attempts=self.waiter_max_attempts,
-                    waiter_delay=self.waiter_delay,
-                ),
-                method_name="execute_complete",
+
+    def submit_job(self, context: Context) -> dict[str, Any]:
+        return {"job_flow_id": self._job_flow_id, "step_ids": self._add_steps(self._job_flow_id, context)}
+
+    def get_job_status(self, external_id: JsonValue, context: Context) -> str:
+        """
+        Collapse the step states to the first failed state, ``RUNNING``, or ``COMPLETED``.
+
+        A failed step wins over running ones: waiting would raise on it anyway, so the retry starts over.
+        """
+        job = cast("dict[str, Any]", external_id)
+        if job["job_flow_id"] != self._job_flow_id:
+            # Saved on a cluster this try no longer targets, e.g. one an upstream task replaced.
+            return "NOT_FOUND"
+        try:
+            states = [
+                self.hook.conn.describe_step(ClusterId=job["job_flow_id"], StepId=step_id)["Step"]["Status"][
+                    "State"
+                ]
+                for step_id in job["step_ids"]
+            ]
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "InvalidRequestException":
+                return "NOT_FOUND"
+            raise
+        failed = next((s for s in states if s != "COMPLETED" and s not in _EMR_STEP_ACTIVE_STATES), None)
+        if failed:
+            return failed
+        if any(state in _EMR_STEP_ACTIVE_STATES for state in states):
+            return "RUNNING"
+        return "COMPLETED"
+
+    def is_job_active(self, status: str) -> bool:
+        return status == "RUNNING"
+
+    def is_job_succeeded(self, status: str) -> bool:
+        return status == "COMPLETED"
+
+    def poll_until_complete(self, external_id: JsonValue, context: Context) -> None:
+        job = cast("dict[str, Any]", external_id)
+        # A reconnecting retry calls only this method, so execute() reads the ids from here.
+        self._step_ids = job["step_ids"]
+        if self.wait_for_completion:
+            self.hook.wait_for_steps(
+                job["job_flow_id"], job["step_ids"], self.waiter_delay, self.waiter_max_attempts
             )
 
-        return step_ids
+    def get_job_result(self, external_id: JsonValue, context: Context) -> list[str]:
+        self._step_ids = cast("dict[str, Any]", external_id)["step_ids"]
+        return self._step_ids
 
     def execute_complete(self, context: Context, event: dict[str, Any] | None = None) -> str:
         validated_event = validate_execute_complete_event(event)
@@ -1317,6 +1386,12 @@ class EmrServerlessStartJobOperator(AwsBaseOperator[EmrServerlessHook]):
         into the EMR Serverless ``spark-defaults`` configuration so the Spark job sends OL events
         to the same backend as Airflow. Defaults to the
         ``openlineage.spark_inject_transport_info`` config value.
+    :param flex_execution: If True, the job run uses EMR Serverless Flex capacity. If not set,
+        ``flexExecution`` is not sent and the service default (Flex disabled) applies.
+        Requires ``botocore>=1.44.4``. If ``aiobotocore`` is installed (needed for
+        ``deferrable=True``), it may pin ``botocore`` below 1.44.4; in that case the parameter
+        is rejected as unknown until an ``aiobotocore`` release supporting ``botocore>=1.44.4``
+        is available.
     """
 
     aws_hook_class = EmrServerlessHook
@@ -1362,6 +1437,7 @@ class EmrServerlessStartJobOperator(AwsBaseOperator[EmrServerlessHook]):
         openlineage_inject_transport_info: bool = conf.getboolean(
             "openlineage", "spark_inject_transport_info", fallback=False
         ),
+        flex_execution: bool | None = None,
         **kwargs,
     ):
         waiter_delay = 60 if waiter_delay is NOTSET else waiter_delay
@@ -1382,6 +1458,7 @@ class EmrServerlessStartJobOperator(AwsBaseOperator[EmrServerlessHook]):
         self.cancel_on_kill = cancel_on_kill
         self.openlineage_inject_parent_job_info = openlineage_inject_parent_job_info
         self.openlineage_inject_transport_info = openlineage_inject_transport_info
+        self.flex_execution = flex_execution
         super().__init__(**kwargs)
 
         self.client_request_token = client_request_token or str(uuid4())
@@ -1441,6 +1518,8 @@ class EmrServerlessStartJobOperator(AwsBaseOperator[EmrServerlessHook]):
         }
         if configuration_overrides is not None:
             args["configurationOverrides"] = configuration_overrides
+        if self.flex_execution is not None:
+            args["flexExecution"] = {"enabled": self.flex_execution}
         response = self.hook.conn.start_job_run(
             **args,
         )

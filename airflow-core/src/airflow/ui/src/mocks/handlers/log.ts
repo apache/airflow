@@ -18,7 +18,7 @@
  */
 import { http, HttpResponse, type HttpHandler } from "msw";
 
-const ti = {
+const taskInstance = {
   dag_id: "log_grouping",
   dag_run_id: "<OVERRIDE_BELOW>",
   dag_version: {
@@ -63,7 +63,7 @@ const ti = {
 
 export const handlers: Array<HttpHandler> = [
   http.get("/api/v2/dags/log_grouping/dagRuns/manual__2025-02-18T12:19/taskInstances/generate/-1", () =>
-    HttpResponse.json({ ...ti, dag_run_id: "manual__2025-02-18T12:19" }),
+    HttpResponse.json({ ...taskInstance, dag_run_id: "manual__2025-02-18T12:19" }),
   ),
   http.get("/api/v2/dags/log_grouping/dagRuns/manual__2025-02-18T12:19/taskInstances/generate/logs/1", () =>
     HttpResponse.json({
@@ -201,7 +201,7 @@ export const handlers: Array<HttpHandler> = [
   ),
   http.get("/api/v2/dags/log_grouping/dagRuns/manual__2025-02-18T12:19/taskInstances/ti_context/-1", () =>
     HttpResponse.json({
-      ...ti,
+      ...taskInstance,
       dag_run_id: "manual__2025-02-18T12:19",
       task_display_name: "ti_context",
       task_id: "ti_context",
@@ -256,7 +256,7 @@ export const handlers: Array<HttpHandler> = [
   ),
   http.get("/api/v2/dags/log_grouping/dagRuns/manual__2025-02-18T12:19/taskInstances/log_source/-1", () =>
     HttpResponse.json({
-      ...ti,
+      ...taskInstance,
       dag_run_id: "manual__2025-02-18T12:19",
       task_display_name: "log_source",
       task_id: "log_source",

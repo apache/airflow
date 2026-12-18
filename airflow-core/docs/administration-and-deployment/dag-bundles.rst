@@ -40,6 +40,84 @@ Why are Dag bundles important?
 - **Scalability**: With Dag bundles, Airflow can efficiently manage large numbers of Dags by organizing them into logical units.
 - **Flexibility**: Dag bundles enable seamless integration with external systems, such as Git repositories, to source Dags.
 
+Reloading bundle configuration
+------------------------------
+
+Starting in Airflow 3.5, deployments can enable bundle configuration reloads by supplying
+:ref:`config:dag_processor__dag_bundle_config_list` through a command or a secrets backend.
+This is supported for database-backed Dag processors. HTTP-backed Dag processors require
+literal bundle configuration and reject command or secret configuration at startup. Reloading
+through HTTP will need catalog provisioning and activation/deactivation support in a future change.
+
+For example, configure a command that reads a deployment-managed JSON file:
+
+.. code-block:: bash
+
+    export AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST_CMD='cat /opt/airflow/bundles.json'
+
+The command must print the same JSON list accepted by ``dag_bundle_config_list``. It can also
+fetch the list from an external service. Configure the command with a timeout when it performs
+network requests. Use ``AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST_SECRET`` to read a changing
+value from a configured secrets backend instead. Normal configuration precedence applies; a
+literal environment variable overrides the command and secret variants.
+
+The Dag processor checks the list every :ref:`config:dag_processor__bundle_refresh_check_interval`
+seconds. Newly configured bundles begin processing, and removed bundles stop processing. Failed,
+invalid, or blank reads retain the last accepted configuration. A successful read containing
+``[]`` removes all configured bundles. A process starting without an accepted configuration
+cannot recover one from another process; an invalid or unavailable source prevents startup,
+while ``[]`` starts with no bundles.
+
+Only additions and removals are supported during reload. Changing an existing bundle's
+configuration rejects the entire list, including unrelated additions and removals. Each rejected
+read is logged and retried on the next check. Revert the changed entry or publish it under a new
+bundle name to allow the list to be accepted.
+
+The last accepted list is held only in memory. A restarted process accepts the current valid
+source as its initial configuration, including definitions rejected before restart. To change an
+existing definition without renaming the bundle, stop the affected components before publishing
+the change and restart them together. During a rolling restart, old and new Dag processors can
+use different definitions. If the list also adds or removes bundles, those processors can
+repeatedly overwrite each other's bundle active state.
+
+Publish complete lists atomically; a valid list that accidentally omits a bundle is treated as
+an intentional removal. Commands must report failures with a nonzero exit status, rather than
+returning ``[]``. Unchanged bundle instances are reused. Failed bundle construction is retried with
+the same definition, without treating that bundle as removed. Correcting the definition is a
+configuration change, so publish the corrected bundle under a new name. Database synchronization is
+retried before applying changes to the runtime list. In multi-team mode, a bundle's team must
+already exist. Pre-create the team or run ``airflow teams sync`` against the published list;
+the next check retries the entire list.
+
+Unfiltered Dag processors reconcile bundle active state in the database on every check. Removed
+bundles are marked inactive, and the existing stale-Dag scan marks their Dags stale. For supported
+additions and removals, processors can temporarily see different lists; they converge when
+surviving processors see the same list and continue reconciling. This does not provide immediate
+agreement across processors.
+
+Processors started with ``--bundle-name`` stop processing removed bundles locally, but never
+mark missing bundles inactive globally because their configuration may be partial. A processor
+that sees the complete list is needed for global deactivation.
+
+After a removal, an unfiltered Dag processor clears existing import errors for inactive bundles
+in bounded batches on subsequent bundle checks. A parse result arriving after deactivation cannot
+add an import error for that bundle. If a bundle becomes active again before cleanup reaches it,
+its errors are kept.
+
+Keep the command or secrets backend available to all components that resolve bundles, including
+workers. The Dag processor passes accepted importer settings and team ownership to its parsing
+processes, so parsing uses the list the Dag processor accepted rather than a newer read. A fresh
+interpreter may still run the command or read the secret at startup for log masking. If the command
+cannot be started during masking, the parser can still use the settings supplied by its parent.
+Other components cache their own last accepted list; there is no shared configuration snapshot.
+A worker looking up an unknown bundle attempts one fresh read, even before the normal refresh
+interval expires; further lookups of that name in the same process wait for the interval. Names
+and team lookups do not require bundle classes to be installed locally. Finish existing runs before
+removing a bundle when those runs must complete: tasks and callbacks can still need its definition,
+and stale Dags do not continue normal scheduling. Literal configuration and edits to ``airflow.cfg``
+retain their existing startup behavior.
+
+
 Types of Dag bundles
 --------------------
 Airflow supports multiple types of Dag Bundles, each catering to specific use cases:
@@ -261,6 +339,30 @@ Some caveats:
 * A failing refresh looks like one that is not due, since a refresh that raises is logged and leaves
   ``last_refreshed`` at its last success. Check the Dag processor logs, and
   ``/api/v2/jobs?job_type=DagProcessorJob`` for a live processor.
+  If the refresh may have changed files, parsing pauses until a refresh succeeds. The processor
+  logs the affected bundle and reports the total number of deferred files through
+  ``dag_processing.files_awaiting_source``. On metrics backends that support tags,
+  ``dag_processing.files_awaiting_source_by_bundle`` provides counts tagged with ``bundle_name``, and
+  with ``team_name`` in multi-team mode.
+  A provider that reports an unchanged source after failure lets ordinary parsing continue against
+  the previous source while refresh retries continue. Currently only ``GitDagBundle`` reports this,
+  for credential and fetch failures, in git provider releases that support it; the S3, GCS and
+  Azure Blob Storage bundles pause on any refresh failure. Explicit reparse requests wait for a
+  successful refresh. A Dag processor started with ``--num-runs`` does not exit while files wait for
+  a paused bundle, so it finishes only after that bundle refreshes successfully.
+  If listing the bundle's Dag files fails after a successful refresh, the processor keeps parsing the
+  files it listed before, from the refreshed source; if only recording the refresh fails, it parses
+  the bundle's current files. In both cases it retries the refresh after the bundle's
+  :ref:`config:dag_processor__refresh_interval`, or sooner when a reparse is requested.
+  When the Dag processor publishes its results through the Execution API, a failed listing instead
+  pauses the bundle's parsing until a listing succeeds. The processor retries after about one
+  :ref:`config:dag_processor__bundle_refresh_check_interval` and doubles the wait after each further
+  failure, up to the bundle's ``refresh_interval``. A successful listing resets the wait.
+  Parsing also stays paused until the API server accepts the new listing. While the server cannot
+  be reached or answers 408, 429 or a 5xx error, the processor sends it again with a backoff of up to
+  :ref:`config:workers__execution_api_retry_wait_max`. If the listing is too large to send, or the
+  server rejects it as too large, the processor waits for the bundle's ``refresh_interval`` before
+  refreshing and listing it again.
 * A new version does not mean the new Dags are running, because bundles are refreshed before their
   Dags are parsed.
 * The version and the import-error count together cannot confirm that a particular commit parsed,
@@ -424,6 +526,25 @@ The following methods are abstract and must be implemented in your custom bundle
 **refresh**
     This method should handle refreshing the bundle's contents from its source (e.g., pulling the latest changes from a remote repository).
     This is used by the Dag processor periodically to ensure that the bundle is up-to-date.
+
+    By default, the processor waits for imports using the current source to finish before refreshing.
+    Set the class attribute ``refresh_changes_source = False`` only when ``refresh()`` never changes
+    those files, as with ``LocalDagBundle``. File discovery still runs without waiting for active imports.
+
+    A failed refresh normally pauses new parses because files may have been partially updated.
+    When the installed Airflow core exposes
+    ``airflow.dag_processing.bundles.base.DagBundleRefreshError``, a provider can raise it with
+    ``source_unchanged=True`` when it guarantees that the previous source remains intact and usable.
+    The processor can then continue ordinary parsing of that source. In that case, automatic refresh retries wait for the bundle's
+    :ref:`config:dag_processor__refresh_interval` after each failed attempt, with eligibility checked
+    every :ref:`config:dag_processor__bundle_refresh_check_interval`.
+    A pending explicit reparse request still waits for a successful refresh and follows this retry
+    delay; a new explicit request bypasses the delay. An unchanged
+    version identifier alone is insufficient to make this guarantee, particularly after a partial
+    checkout or submodule update.
+
+    Providers must check for this class rather than infer availability from the Airflow version,
+    and preserve the original exception when the class is unavailable.
 
 Optional Methods
 ~~~~~~~~~~~~~~~~

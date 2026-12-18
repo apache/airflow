@@ -1467,7 +1467,12 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
                 "threshold": threshold,
                 "ignore_zero": self.ignore_zero,
             }
-            if cur == 0 or ref == 0:
+            if cur is None or ref is None:
+                # Aggregates such as SUM return NULL over no rows; a missing metric fails even with ignore_zero.
+                ratios[metric] = None
+                single_metric_results["ratio"] = None
+                single_metric_results["success"] = False
+            elif cur == 0 or ref == 0:
                 ratios[metric] = None
                 single_metric_results["ratio"] = None
                 single_metric_results["success"] = self.ignore_zero
@@ -1516,6 +1521,15 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
 
         self.log.info("All tests have passed")
 
+    @staticmethod
+    def _get_actual_ratio(details: dict[str, Any]) -> str:
+        if details["ratio"] is not None:
+            return str(details["ratio"])
+        # No ratio is computed for a NULL or zero metric; keep missing data apart from a real zero.
+        if details["current_metric"] is None or details["past_metric"] is None:
+            return "NULL"
+        return "0"
+
     def _build_check_results(self, all_tests_results: dict[str, dict[str, Any]]) -> list[SQLCheckResult]:
         try:
             return [
@@ -1528,7 +1542,7 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
                     content=self.ratio_formula_expressions.get(self.ratio_formula, self.ratio_formula).format(
                         current=details["current_metric"], past=details["past_metric"]
                     ),
-                    actual=str(details["ratio"]) if details["ratio"] is not None else "0",
+                    actual=self._get_actual_ratio(details),
                     description="Ratio of current metric to historical baseline must be below the threshold",
                     params={
                         "threshold": details["threshold"],
@@ -1916,11 +1930,12 @@ class SQLInsertRowsOperator(BaseSQLOperator):
             raise AirflowSkipException(f"Skipping task {self.task_id} because no rows.")
 
         self.log.debug("Table: %s", self.table_name_with_schema)
-        self.log.debug("Column names: %s", self.column_names)
         if self.preoperator:
             self.log.debug("Running preoperator")
             self.log.debug(self.preoperator)
             self.get_db_hook().run(self.preoperator)
+        # Read after the preoperator, which may create or alter the table.
+        self.log.debug("Column names: %s", self.column_names)
         self._insert_rows(rows=rows, context=context)
         if self.postoperator:
             self.log.debug("Running postoperator")

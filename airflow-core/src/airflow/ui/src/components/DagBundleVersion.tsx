@@ -27,12 +27,13 @@ const SHORT_VERSION_LENGTH = 7;
 
 type Props = {
   readonly bundleUrl: string | null;
-  readonly lastRefreshed: string | null;
+  readonly lastRefreshed?: string | null;
+  readonly shortenOnlySha?: boolean;
   readonly version: string | null;
 };
 
-/** The version a bundle currently holds, linked to the commit it names where that is known. */
-export const DagBundleVersion = ({ bundleUrl, lastRefreshed, version }: Props) => {
+/** A bundle version, linked to its source when the matching URL is available. */
+export const DagBundleVersion = ({ bundleUrl, lastRefreshed, shortenOnlySha = false, version }: Props) => {
   const { t: translate } = useTranslation("browse");
 
   if (version === null) {
@@ -47,15 +48,33 @@ export const DagBundleVersion = ({ bundleUrl, lastRefreshed, version }: Props) =
     );
   }
 
-  const short = version.slice(0, SHORT_VERSION_LENGTH);
+  const isSha = (version.length === 40 || version.length === 64) && !/[^\da-f]/iu.test(version);
+  const abbreviate = !shortenOnlySha || isSha;
+  const label = abbreviate ? version.slice(0, SHORT_VERSION_LENGTH) : version;
 
   return (
-    <Tooltip content={version}>
+    <Tooltip content={version} disabled={!abbreviate} portalled>
       {bundleUrl === null ? (
-        <Text fontFamily="mono">{short}</Text>
+        <Text
+          as="span"
+          fontFamily="mono"
+          maxW="20ch"
+          overflowWrap="anywhere"
+          tabIndex={abbreviate ? 0 : undefined}
+        >
+          {label}
+        </Text>
       ) : (
-        <Link color="fg.info" fontFamily="mono" href={bundleUrl} rel="noreferrer" target="_blank">
-          {short}
+        <Link
+          color="fg.info"
+          fontFamily="mono"
+          href={bundleUrl}
+          maxW="20ch"
+          overflowWrap="anywhere"
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          {label}
         </Link>
       )}
     </Tooltip>

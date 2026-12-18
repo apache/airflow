@@ -50,7 +50,6 @@ from airflow._shared.state import TaskScope
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.common.dagbag import DagBagDep, get_latest_version_of_dag
 from airflow.api_fastapi.common.db.common import AsyncSessionDep, SessionDep
-from airflow.api_fastapi.common.db.dags import eager_load_teams
 from airflow.api_fastapi.common.types import UtcDateTime
 from airflow.api_fastapi.compat import HTTP_422_UNPROCESSABLE_CONTENT
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
@@ -89,6 +88,7 @@ from airflow.api_fastapi.execution_api.security import (
     require_auth,
     skip_auto_ti_attempt_live,
 )
+from airflow.api_fastapi.execution_api.services.dag_runs import get_dag_run_for_context
 from airflow.api_fastapi.execution_api.services.task_instances import (
     client_supports_arg_bindings,
     get_arg_bindings,
@@ -116,7 +116,7 @@ from airflow.models.task_coordinates import (
 from airflow.models.taskinstance import TaskInstance as TI, _stop_remaining_tasks
 from airflow.models.taskreschedule import TaskReschedule
 from airflow.models.trigger import Trigger, handle_event_submit
-from airflow.models.xcom import build_xcom_read_query, xcom_entity
+from airflow.models.xcom import EXTERNAL_CLEAR_TARGET_XCOM_KEY, XComModel, build_xcom_read_query, xcom_entity
 from airflow.serialization.definitions.assets import SerializedAsset, SerializedAssetUniqueKey
 from airflow.state import get_state_backend
 from airflow.triggers.base import TriggerEvent
@@ -319,19 +319,7 @@ def ti_run(
             else ()
         )
 
-        dr = (
-            session.scalars(
-                select(DR)
-                .filter_by(dag_id=ti.dag_id, run_id=ti.run_id)
-                .options(
-                    joinedload(DR.consumed_asset_events),
-                    *eager_load_teams(DR.dag_model),
-                    *dag_tag_options,
-                )
-            )
-            .unique()
-            .one_or_none()
-        )
+        dr = get_dag_run_for_context(ti.dag_id, ti.run_id, *dag_tag_options, session=session)
 
         if not dr:
             log.error("DagRun not found", dag_id=ti.dag_id, run_id=ti.run_id)
@@ -344,11 +332,9 @@ def ti_run(
             )
 
         # Send the keys to the worker, which deletes those XComs. The server cannot delete them itself,
-        # because for a Python task the task runner also purges them from a custom XCom backend, and only
-        # workers can reach that backend. For a language SDK task (Java, Go, TypeScript), the supervisor
-        # deletes these XComs before the runtime starts the task and does not purge them, because those
-        # runtimes push their XComs straight to the API server, so the XCom values never pass through the
-        # backend.
+        # because the worker also purges them from a custom XCom backend, and only workers can reach that
+        # backend. For a language SDK task (Java, Go, TypeScript), the supervisor deletes and purges them
+        # before the runtime starts the task.
 
         # However, do not clear it for deferral
         xcom_keys: list[str] = []
@@ -570,6 +556,7 @@ def ti_update_state(
             DR.logical_date,
             DagModel.owners,
             TI.working_set,
+            TI.queue,
         )
         .select_from(TI)
         .join(DR, and_(TI.dag_id == DR.dag_id, TI.run_id == DR.run_id))
@@ -578,7 +565,7 @@ def ti_update_state(
         .with_for_update(of=TI)
         .execution_options(include_all_attempts=True)
     )
-    # A 12-column select exceeds SQLAlchemy's typed ``select()`` overloads, so the row is untyped.
+    # A 13-column select exceeds SQLAlchemy's typed ``select()`` overloads, so the row is untyped.
     previous_state: str | None
     try_number: int
     max_tries: int
@@ -591,6 +578,7 @@ def ti_update_state(
     logical_date: datetime | None
     owners: str | None
     working_set: bool | None
+    ti_queue: str | None
     try:
         (
             previous_state,
@@ -605,6 +593,7 @@ def ti_update_state(
             logical_date,
             owners,
             working_set,
+            ti_queue,
         ) = tuple(session.execute(old).one())
         log.debug(
             "Retrieved current task instance state",
@@ -683,7 +672,14 @@ def ti_update_state(
 
     # We exclude_unset to avoid updating fields that are not set in the payload
     data = ti_patch_payload.model_dump(
-        exclude={"task_outlets", "outlet_events", "retry_delay_seconds", "retry_reason", "loop_decision"},
+        exclude={
+            "task_outlets",
+            "outlet_events",
+            "retry_delay_seconds",
+            "retry_reason",
+            "loop_decision",
+            "external_clear_target",
+        },
         exclude_unset=True,
     )
     if "rendered_map_index" in data:
@@ -699,6 +695,7 @@ def ti_update_state(
             query=query,
             dag_id=dag_id,
             dag_bag=dag_bag,
+            ti_queue=ti_queue,
         )
     except DataError:
         # Let DataErrorHandler return a 422 instead of silently marking the TI FAILED below.
@@ -771,6 +768,17 @@ def ti_update_state(
         )
 
     if updated_state == TaskInstanceState.SUCCESS:
+        if (
+            isinstance(ti_patch_payload, TISuccessStatePayload)
+            and (target := ti_patch_payload.external_clear_target) is not None
+        ):
+            # Written here, from the validated payload, because tasks cannot write this key themselves.
+            XComModel.set_for_attempt(
+                task_instance_id=task_instance_id,
+                key=EXTERNAL_CLEAR_TARGET_XCOM_KEY,
+                value=target.model_dump(mode="json"),
+                session=session,
+            )
         if conf.getboolean("state_store", "clear_on_success"):
             scope = TaskScope(
                 dag_id=dag_id,
@@ -876,11 +884,8 @@ def _handle_fail_fast_for_dag(ti: TI, dag_id: str, session: SessionDep, dag_bag:
         return
 
     # Only load SerializedDAG when fail_fast=True (rare case ~1%)
-    ser_dag = dag_bag.get_dag_for_run(dag_run=dr, session=session)
-    if ser_dag:
-        task_dict = getattr(ser_dag, "task_dict")
-        task_teardown_map = {k: v.is_teardown for k, v in task_dict.items()}
-        _stop_remaining_tasks(task_instance=ti, task_teardown_map=task_teardown_map, session=session)
+    if ser_dag := dag_bag.get_dag_for_run(dag_run=dr, session=session):
+        _stop_remaining_tasks(task_instance=ti, dag=ser_dag, session=session)
 
 
 def _validate_outlet_event_partition_keys(outlet_events: list[dict[str, Any]]) -> None:
@@ -912,6 +917,7 @@ def _create_ti_state_update_query_and_update_state(
     session: SessionDep,
     dag_bag: DagBagDep,
     dag_id: str,
+    ti_queue: str | None,
 ) -> tuple[Update, TaskInstanceState, Sequence[Callable[[], None]]]:
     asset_callbacks: Sequence[Callable[[], None]] = ()
     if isinstance(ti_patch_payload, (TITerminalStatePayload, TIRetryStatePayload, TISuccessStatePayload)):
@@ -959,21 +965,22 @@ def _create_ti_state_update_query_and_update_state(
         if ti_patch_payload.trigger_timeout is not None:
             timeout = timezone.utcnow() + ti_patch_payload.trigger_timeout
 
-        trigger_kwargs = ti_patch_payload.trigger_kwargs
-        if not isinstance(trigger_kwargs, str):
-            # If it's passed as a string, assume the client encrypted it, otherwise assume it doesn't need to
-            # be. Just JSON serialize it
-            trigger_kwargs = json.dumps(trigger_kwargs)
+        # Older Task SDKs send the Dag file's queue, which a cluster policy may have overridden, so
+        # that one is swapped for the task instance's queue. Any other queue the worker chose is kept.
+        trigger_queue = ti_patch_payload.queue
+        if trigger_queue is not None and ti_queue not in (None, trigger_queue):
+            task = get_task(dag_bag, session.get(TI, task_instance_id), session=session)
+            if task is not None and task.queue == trigger_queue:
+                trigger_queue = ti_queue
 
-        trigger_row = Trigger(
+        trigger_row = Trigger.from_serialized_kwargs(
             classpath=ti_patch_payload.classpath,
-            kwargs={},
-            queue=ti_patch_payload.queue,
+            serialized_kwargs=ti_patch_payload.trigger_kwargs,
+            queue=trigger_queue,
             team_name=get_team_name_for_ti(task_instance_id, session),
             dag_id=dag_id,
-            owner_ref={"ti_id": str(task_instance_id)},
+            used_by_ref={"ti_id": str(task_instance_id)},
         )
-        trigger_row.encrypted_kwargs = trigger_kwargs
         session.add(trigger_row)
         session.flush()
 
