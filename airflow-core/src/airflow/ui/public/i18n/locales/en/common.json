@@ -493,6 +493,7 @@
     "hostname": "Hostname",
     "id": "ID",
     "iteration": "Iteration",
+    "iterationProgress": "Indexed tasks done",
     "loopDecision": "Decision",
     "loopIterations": "Iterations run",
     "maxTries": "Max Tries",

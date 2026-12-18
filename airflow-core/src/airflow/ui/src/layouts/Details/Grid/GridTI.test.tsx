@@ -100,6 +100,33 @@ const renderGridTI = (
   );
 
 describe("GridTI", () => {
+  it("shows the iteration progress of a running task in place of its state icon", () => {
+    renderGridTI(`/dags/example_dag/runs/${SELECTED_RUN_ID}/tasks/selected_task`, {
+      instance: {
+        ...taskInstance,
+        iteration_progress: { failed: 0, skipped: 0, succeeded: 2, total: 4 },
+        state: "running",
+      },
+    });
+
+    expect(screen.getByTestId("iteration-progress-pie")).toBeInTheDocument();
+  });
+
+  it.each<{ instance: LightGridTaskInstanceSummary }>([
+    { instance: { ...taskInstance, iteration_progress: null, state: "running" } },
+    {
+      instance: {
+        ...taskInstance,
+        iteration_progress: { failed: 1, skipped: 0, succeeded: 3, total: 4 },
+        state: "up_for_retry",
+      },
+    },
+  ])("keeps the state icon when the task has no progress or is not running", ({ instance }) => {
+    renderGridTI(`/dags/example_dag/runs/${SELECTED_RUN_ID}/tasks/selected_task`, { instance });
+
+    expect(screen.queryByTestId("iteration-progress-pie")).not.toBeInTheDocument();
+  });
+
   it.each<{
     childStates: Record<string, number>;
     primaryState: LightGridTaskInstanceSummary["state"];
