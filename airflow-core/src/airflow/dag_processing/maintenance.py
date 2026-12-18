@@ -29,6 +29,7 @@ from airflow._shared.timezones import timezone
 from airflow.dag_processing.timeouts import get_job_heartbeat_timeout
 from airflow.exceptions import AirflowConfigException
 from airflow.jobs.job import Job, JobState
+from airflow.models.asset import build_has_asset_references_filter, remove_references_to_deleted_dags
 from airflow.models.dag import DagModel
 from airflow.models.dag_processor_publication_receipt import DagProcessorPublicationReceipt
 from airflow.models.dagbundle import DagBundleModel
@@ -43,7 +44,7 @@ log = structlog.get_logger(__name__)
 
 
 def cleanup_processor_metadata(batch_size: int = 500) -> None:
-    """Drain inactive Dags and retired checkpoints, committing each bounded batch."""
+    """Drain inactive Dags, stale Dags' asset references and retired checkpoints, committing each batch."""
     if batch_size < 1:
         raise ValueError("batch_size must be positive")
     while True:
@@ -68,6 +69,7 @@ def cleanup_processor_metadata(batch_size: int = 500) -> None:
                 dag.is_stale = True
         if len(dags) < batch_size:
             break
+    _remove_stale_dag_asset_references(batch_size)
     # Each key needs two bind parameters; older SQLite versions allow only 999.
     key_batch_size = min(batch_size, 499)
     while True:
@@ -118,6 +120,33 @@ def cleanup_processor_metadata(batch_size: int = 500) -> None:
                     )
                 )
         if len(checkpoint_keys) < key_batch_size:
+            break
+
+
+def _remove_stale_dag_asset_references(batch_size: int) -> None:
+    # Dags in a disabled bundle (including Dags left over from an Airflow 2 upgrade) cannot come
+    # back without a configuration change, but kept their references, which kept their assets
+    # active and blocked any other asset with the same URI. This sweep does not touch Dags stale
+    # in an active bundle: they may reappear on the next parse, and the file-removed path in the
+    # Dag processor already decides when to clean them.
+    has_references = build_has_asset_references_filter(DagModel.dag_id)
+    inactive_bundles = select(DagBundleModel.name).where(DagBundleModel.active.is_(False))
+    # Defensive: paging by dag_id means a row left in place (e.g. by a concurrent parse) cannot stall the loop.
+    last_dag_id: str | None = None
+    while True:
+        with create_session() as session:
+            query = select(DagModel.dag_id).where(
+                DagModel.is_stale.is_(True), DagModel.bundle_name.in_(inactive_bundles), has_references
+            )
+            if last_dag_id is not None:
+                query = query.where(DagModel.dag_id > last_dag_id)
+            query = query.order_by(DagModel.dag_id).limit(batch_size)
+            dag_ids = session.scalars(with_row_locks(query, session=session, skip_locked=True)).all()
+            if dag_ids:
+                if removed := remove_references_to_deleted_dags(session=session, dag_ids=dag_ids):
+                    log.info("Removed asset references of stale Dags", dag_ids=removed)
+                last_dag_id = dag_ids[-1]
+        if len(dag_ids) < batch_size:
             break
 
 
