@@ -489,7 +489,7 @@ metrics:
 
   - name: "deadline_alerts.deadline_handling_failed"
     description: "Number of missed deadlines whose alert was not sent because handling them failed.
-    Metric with dag_id tagging."
+    Metric with dag_id and dagrun_id tagging, and team_name tagging in multi-team deployments."
     type: "counter"
     legacy_name: "-"
     name_variables: []

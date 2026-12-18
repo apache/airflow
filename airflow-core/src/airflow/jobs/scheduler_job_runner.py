@@ -37,6 +37,7 @@ from itertools import groupby
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from uuid import UUID
 
+import tenacity
 from sqlalchemy import (
     Text,
     and_,
@@ -2314,7 +2315,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
     def _handle_expired_deadline(self, deadline_id: UUID, *, session: Session) -> None:
         try:
-            for attempt in run_with_db_retries(logger=self.log):
+            # Retry only errors a retry can fix, such as a deadlock: each retry sleeps holding the row locks.
+            for attempt in run_with_db_retries(
+                logger=self.log, retry=tenacity.retry_if_exception_type(OperationalError)
+            ):
                 with attempt, session.begin_nested():
                     deadline = session.scalars(
                         select(Deadline)
@@ -2327,11 +2331,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
     def _fail_expired_deadline(self, deadline_id: UUID, *, error: Exception, session: Session) -> None:
         # Loading the callback may be what failed, so update the rows without loading them.
-        callback_id, dag_id, run_id = session.execute(
+        row = session.execute(
             select(Deadline.callback_id, DagRun.dag_id, DagRun.run_id)
             .outerjoin(DagRun, DagRun.id == Deadline.dagrun_id)
             .where(Deadline.id == deadline_id)
-        ).one()
+        ).one_or_none()
+        if row is None:
+            return
+        callback_id, dag_id, run_id = row
         session.execute(
             update(Deadline)
             .where(Deadline.id == deadline_id)
@@ -2347,7 +2354,15 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
             .execution_options(synchronize_session=False)
         )
-        stats.incr("deadline_alerts.deadline_handling_failed", tags=prune_dict({"dag_id": dag_id}))
+        team_name = (
+            DagModel.get_team_name(dag_id, session=session)
+            if dag_id and conf.getboolean("core", "multi_team")
+            else None
+        )
+        stats.incr(
+            "deadline_alerts.deadline_handling_failed",
+            tags=prune_dict({"dag_id": dag_id, "dagrun_id": run_id, "team_name": team_name}),
+        )
         self.log.error(
             "Marked expired deadline %s of Dag %s, run %s as missed without sending its alert",
             deadline_id,

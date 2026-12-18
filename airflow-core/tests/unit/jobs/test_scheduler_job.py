@@ -14106,7 +14106,6 @@ class TestSchedulerJob:
         session.commit()
         broken_id, other_id = broken_deadline.id, other_deadline.id
 
-        handle_miss = Deadline.handle_miss
         if failure == "unloadable_callback":
             # Callback data as migration 0094 wrote it: loading it raises KeyError.
             unwrapped = {"__type": "dict", "__var": {"path": "classpath.notify", "kwargs": {"text": "hi"}}}
@@ -14116,27 +14115,31 @@ class TestSchedulerJob:
                 .values(data=type_coerce(unwrapped, JSON().with_variant(JSONB(), "postgresql")))
             )
             session.commit()
-            side_effect = handle_miss
-        else:
 
-            def side_effect(deadline, session):
-                # Queue the callback first, so the savepoint has a trigger to undo.
-                handle_miss(deadline, session)
-                if deadline.id != broken_id:
-                    return
-                if failure == "error_after_queueing":
-                    raise RuntimeError("boom")
+        handle_miss = Deadline.handle_miss
+        handled_ids: list[list[UUID]] = []
+
+        def side_effect(deadline, session):
+            handled_ids[-1].append(deadline.id)
+            # Queue the callback first, so the savepoint has a trigger to undo.
+            handle_miss(deadline, session)
+            if deadline.id != broken_id:
+                return
+            if failure == "error_after_queueing":
+                raise RuntimeError("boom")
+            if failure == "rejected_write":
                 # Rejected by the database; on PostgreSQL this also aborts the transaction.
                 session.execute(insert(Trigger.__table__).values(classpath=None))
 
-        with mock.patch.object(Deadline, "handle_miss", autospec=True, side_effect=side_effect) as spy:
+        with mock.patch.object(Deadline, "handle_miss", autospec=True, side_effect=side_effect):
             for _ in range(2):
-                spy.reset_mock()
+                handled_ids.append([])
                 self.job_runner = SchedulerJobRunner(job=Job(), num_runs=1, executors=[MockExecutor()])
                 self.job_runner._execute()
 
-        # The second run finds nothing left to handle.
-        spy.assert_not_called()
+        # None of these errors is retried, and the second run finds nothing left to handle.
+        assert handled_ids[0].count(broken_id) <= 1
+        assert handled_ids[1] == []
         session.expire_all()
         # The broken callback cannot be loaded as an object.
         rows = {
@@ -14161,7 +14164,9 @@ class TestSchedulerJob:
             if call.args[0] == "deadline_alerts.deadline_handling_failed"
         ]
         assert failed_metric_calls == [
-            mock.call("deadline_alerts.deadline_handling_failed", tags={"dag_id": dag_id})
+            mock.call(
+                "deadline_alerts.deadline_handling_failed", tags={"dag_id": dag_id, "dagrun_id": "broken"}
+            )
         ]
 
         # The shared cleanup deletes triggers before callbacks.
@@ -14183,15 +14188,15 @@ class TestSchedulerJob:
         session.commit()
 
         handle_miss = Deadline.handle_miss
-        rejected = False
+        failed = False
 
         def side_effect(deadline, session):
-            nonlocal rejected
+            nonlocal failed
             handle_miss(deadline, session)
-            if not rejected:
-                rejected = True
-                # Rejected by the database the first time only.
-                session.execute(insert(Trigger.__table__).values(classpath=None))
+            if not failed:
+                failed = True
+                # A transient database error, the first time only.
+                raise OperationalError("INSERT INTO trigger", {}, Exception("connection lost"))
 
         with mock.patch.object(Deadline, "handle_miss", autospec=True, side_effect=side_effect):
             self.job_runner = SchedulerJobRunner(job=Job(), num_runs=1, executors=[MockExecutor()])
@@ -14206,6 +14211,39 @@ class TestSchedulerJob:
         # The shared cleanup deletes triggers before callbacks.
         session.execute(update(Callback).values(trigger_id=None))
         session.commit()
+
+    def test_failing_an_expired_deadline_that_no_longer_exists_does_not_raise(self, session):
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor()])
+
+        self.job_runner._fail_expired_deadline(uuid4(), error=RuntimeError("boom"), session=session)
+
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
+    def test_expired_deadline_handling_failed_metric_has_team_name(
+        self, mock_get_backend, dag_maker, session, team_bundle
+    ):
+        mock_stats = mock.MagicMock(spec=StatsLogger)
+        mock_get_backend.return_value = mock_stats
+        dag_id = "test_deadline_handling_failed_team"
+        with dag_maker(dag_id=dag_id, bundle_name="testing", session=session):
+            EmptyOperator(task_id="empty")
+        deadline = Deadline(
+            deadline_time=timezone.utcnow() - timedelta(minutes=5),
+            callback=AsyncCallback("classpath.notify"),
+            dagrun_id=dag_maker.create_dagrun(run_id="team_run").id,
+            dag_id=dag_id,
+            deadline_alert_id=None,
+        )
+        session.add(deadline)
+        session.flush()
+
+        with conf_vars({("core", "multi_team"): "true"}):
+            self.job_runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor()])
+            self.job_runner._fail_expired_deadline(deadline.id, error=RuntimeError("boom"), session=session)
+
+        mock_stats.incr.assert_any_call(
+            "deadline_alerts.deadline_handling_failed",
+            tags={"dag_id": dag_id, "dagrun_id": "team_run", "team_name": "testing"},
+        )
 
     @mock.patch("airflow.models.Deadline.handle_miss")
     def test_process_expired_deadlines_no_deadlines_found(self, mock_handle_miss, session):
