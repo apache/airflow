@@ -25,8 +25,10 @@ from unittest import mock
 
 import pytest
 from google.api_core.exceptions import Aborted, AlreadyExists, PermissionDenied
+from google.api_core.operation import Operation
+from google.auth.exceptions import RefreshError
 from google.cloud.exceptions import GoogleCloudError
-from google.cloud.run_v2 import Job, Service
+from google.cloud.run_v2 import Execution, Job, Service
 
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 from airflow.providers.google.cloud.operators.cloud_run import (
@@ -38,7 +40,7 @@ from airflow.providers.google.cloud.operators.cloud_run import (
     CloudRunListJobsOperator,
     CloudRunUpdateJobOperator,
 )
-from airflow.providers.google.cloud.triggers.cloud_run import RunJobStatus
+from airflow.providers.google.cloud.triggers.cloud_run import CANCEL_EXECUTION_TIMEOUT_SECONDS, RunJobStatus
 
 CLOUD_RUN_HOOK_PATH = "airflow.providers.google.cloud.operators.cloud_run.CloudRunHook"
 CLOUD_RUN_SERVICE_HOOK_PATH = "airflow.providers.google.cloud.operators.cloud_run.CloudRunServiceHook"
@@ -64,6 +66,13 @@ JOB.name = JOB_NAME
 
 SERVICE = Service()
 SERVICE.name = SERVICE_NAME
+
+
+def _started_operation(execution_name):
+    """Build a mock of a started job's ``Operation`` whose ``Execution`` metadata is ``execution_name``."""
+    operation = mock.MagicMock(spec=Operation)
+    operation.metadata.name = execution_name
+    return operation
 
 
 class TestCloudRunCreateJobOperator:
@@ -194,6 +203,101 @@ class TestCloudRunExecuteJobOperator:
 
         with pytest.raises(TaskDeferred):
             operator.execute(mock.MagicMock())
+
+    @pytest.mark.parametrize("cancel_on_kill", [True, False])
+    @mock.patch(CLOUD_RUN_HOOK_PATH, autospec=True)
+    def test_execute_deferrable_passes_cancel_settings_to_trigger(self, hook_mock, cancel_on_kill):
+        operation = _started_operation(EXECUTION_FULL_NAME)
+        operation.metadata.log_uri = None
+        hook_mock.return_value.execute_job.return_value = operation
+        operator = CloudRunExecuteJobOperator(
+            task_id=TASK_ID,
+            project_id=PROJECT_ID,
+            region=REGION,
+            job_name=JOB_NAME,
+            deferrable=True,
+            cancel_on_kill=cancel_on_kill,
+        )
+
+        with pytest.raises(TaskDeferred) as deferred:
+            operator.execute(mock.MagicMock(spec=dict))
+
+        assert deferred.value.trigger.cancel_on_kill is cancel_on_kill
+        assert deferred.value.trigger.execution_name == EXECUTION_FULL_NAME
+
+    @mock.patch(CLOUD_RUN_HOOK_PATH, autospec=True)
+    def test_on_kill_cancels_the_execution(self, hook_mock):
+        operator = CloudRunExecuteJobOperator(
+            task_id=TASK_ID, project_id=PROJECT_ID, region=REGION, job_name=JOB_NAME
+        )
+        operator.operation = _started_operation(EXECUTION_FULL_NAME)
+
+        operator.on_kill()
+
+        hook_mock.return_value.cancel_execution.assert_called_once_with(
+            execution_name=EXECUTION_FULL_NAME,
+            region=REGION,
+            use_regional_endpoint=False,
+            timeout=CANCEL_EXECUTION_TIMEOUT_SECONDS,
+        )
+
+    @pytest.mark.parametrize(
+        ("cancel_on_kill", "operation"),
+        [
+            pytest.param(False, _started_operation(EXECUTION_FULL_NAME), id="cancel-on-kill-disabled"),
+            pytest.param(True, None, id="job-not-started"),
+            pytest.param(True, _started_operation(""), id="no-execution-name"),
+        ],
+    )
+    @mock.patch(CLOUD_RUN_HOOK_PATH, autospec=True)
+    def test_on_kill_does_not_cancel(self, hook_mock, cancel_on_kill, operation):
+        operator = CloudRunExecuteJobOperator(
+            task_id=TASK_ID,
+            project_id=PROJECT_ID,
+            region=REGION,
+            job_name=JOB_NAME,
+            cancel_on_kill=cancel_on_kill,
+        )
+        operator.operation = operation
+
+        operator.on_kill()
+
+        hook_mock.return_value.cancel_execution.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(PermissionDenied("Permission denied."), id="api-error"),
+            pytest.param(RefreshError("Token refresh failed."), id="auth-error"),
+        ],
+    )
+    @mock.patch(CLOUD_RUN_HOOK_PATH, autospec=True)
+    def test_on_kill_swallows_cancel_errors(self, hook_mock, error):
+        hook_mock.return_value.cancel_execution.side_effect = error
+        operator = CloudRunExecuteJobOperator(
+            task_id=TASK_ID, project_id=PROJECT_ID, region=REGION, job_name=JOB_NAME
+        )
+        operator.operation = _started_operation(EXECUTION_FULL_NAME)
+
+        operator.on_kill()
+
+        hook_mock.return_value.cancel_execution.assert_called_once()
+
+    @mock.patch(CLOUD_RUN_HOOK_PATH, autospec=True)
+    def test_on_kill_after_the_execution_finished_does_not_cancel(self, hook_mock):
+        operation = _started_operation(EXECUTION_FULL_NAME)
+        operation.metadata.log_uri = None
+        operation.result.return_value = Execution(task_count=3, succeeded_count=3)
+        hook_mock.return_value.execute_job.return_value = operation
+        hook_mock.return_value.get_job.return_value = JOB
+        operator = CloudRunExecuteJobOperator(
+            task_id=TASK_ID, project_id=PROJECT_ID, region=REGION, job_name=JOB_NAME
+        )
+
+        operator.execute(context=mock.MagicMock(spec=dict))
+        operator.on_kill()
+
+        hook_mock.return_value.cancel_execution.assert_not_called()
 
     @mock.patch(f"{CLOUD_RUN_EXECUTION_DETAILS_LINK_PATH}.persist")
     @mock.patch(CLOUD_RUN_HOOK_PATH)
