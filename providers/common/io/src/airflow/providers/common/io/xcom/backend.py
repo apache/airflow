@@ -219,6 +219,71 @@ class XComObjectStorageBackend(BaseXCom):
         except (FileNotFoundError, TypeError, ValueError):
             return data
 
+    @classmethod
+    def get_path(
+        cls,
+        *,
+        key: str,
+        dag_id: str,
+        task_id: str,
+        run_id: str,
+        map_index: int | None = None,
+    ) -> ObjectStoragePath | None:
+        """
+        Return where an XCom value is stored in object storage, without reading it.
+
+        A value at least ``xcom_objectstorage_threshold`` bytes large is written to object storage and the
+        database only keeps its path; this returns that path, so that a tool able to read the file itself
+        (a query engine reading JSON from object storage, for example) does not need the value to be loaded
+        into the task first.
+
+        :param key: The key of the XCom.
+        :param dag_id: The Dag id of the task instance that pushed it.
+        :param task_id: The task id of the task instance that pushed it.
+        :param run_id: The Dag run id of the task instance that pushed it.
+        :param map_index: The map index of the task instance that pushed it; *None* (default) for a
+            non-mapped task.
+        :return: The path, or *None* when there is no such XCom or its value is stored in the database
+            (smaller than ``xcom_objectstorage_threshold``). The path keeps the connection id of
+            ``xcom_objectstorage_path`` (``s3://conn_id@bucket/...``), which Airflow needs to open it; a tool
+            outside Airflow needs the URL without it, as the ``xcom_path`` macro renders it.
+        :raises TypeError: if the configured XCom backend is not this one, so no value has a path.
+        :raises ValueError: if the task is mapped, at least one of its values is in object storage and no
+            ``map_index`` is given: each instance's value has its own path. Before Airflow 3.5 such a read
+            finds no XCom, so it returns *None* instead.
+        """
+        if not AIRFLOW_V_3_0_PLUS:
+            raise NotImplementedError("Looking up where an XCom value is stored requires Airflow 3")
+
+        from airflow.sdk.execution_time.xcom import resolve_xcom_backend
+
+        if not issubclass(backend := resolve_xcom_backend(), XComObjectStorageBackend):
+            raise TypeError(
+                f"The configured XCom backend {backend.__module__}.{backend.__qualname__} does not store values "
+                f"in object storage; set [core] xcom_backend to "
+                f"{XComObjectStorageBackend.__module__}.{XComObjectStorageBackend.__qualname__}"
+            )
+        # BaseXCom's own deserialization stops at the value as kept in the database: the path of a value
+        # written to object storage, instead of the file's content.
+        stored = BaseXCom.get_one(key=key, dag_id=dag_id, task_id=task_id, run_id=run_id, map_index=map_index)
+        # Without a map index, Airflow 3.5+ reads a mapped task's XComs as a list of its instances' values.
+        if map_index is None and isinstance(stored, list) and any(map(cls._find_path, stored)):
+            raise ValueError(
+                f"The XCom {key!r} from task {task_id!r} holds one value per mapped task instance, each with "
+                "its own path; pass the map_index of the instance whose path you need"
+            )
+        return cls._find_path(stored)
+
+    @staticmethod
+    def _find_path(stored: Any) -> ObjectStoragePath | None:
+        """Return the path a value kept in the database names, or *None* when it is the value itself."""
+        if stored is None:  # No such XCom.
+            return None
+        try:
+            return XComObjectStorageBackend._get_full_path(stored)
+        except (TypeError, ValueError):  # Stored in the database.
+            return None
+
     @staticmethod
     def purge(xcom: XComResult, session: Session | None = None) -> None:
         if not isinstance(xcom.value, str):
