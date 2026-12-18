@@ -1417,8 +1417,12 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     self.held_discarded_seqs.setdefault(entry.trigger_id, []).append(entry.persist_seq)
                 else:
                     self.persisted_event_seqs.append(entry.persist_seq)
-        while self.finished_with_queued_events:
-            self.finalize_trigger_log(self.finished_with_queued_events.pop())
+        if self.finished_with_queued_events:
+            # A batch can leave some of a finished trigger's events for the next pass; keep its log open for them.
+            still_queued = {entry.trigger_id for entry in self.events}
+            for trigger_id in self.finished_with_queued_events - still_queued:
+                self.finalize_trigger_log(trigger_id)
+            self.finished_with_queued_events &= still_queued
 
     def _fail_trigger_of_refused_event(
         self, trigger_id: int, error: DataError | UnstorableTriggerEventError
