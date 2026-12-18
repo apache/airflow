@@ -106,31 +106,31 @@ Each tab below declares the same Dag, ``orders_daily``:
 
             // A task group: its task ids are "extract.eu" and "extract.us".
             const extract = dag.taskGroup("extract");
-            const eu = extract.task("eu", async (): Promise<number> => 120)();
-            const us = extract.task("us", async (): Promise<number> => 80)();
+            const eu = extract.task("eu", async (): Promise<number> => 120);
+            const us = extract.task("us", async (): Promise<number> => 80);
 
             // Passing a task's result draws the dependency and delivers the value.
-            const summarize = dag.task("summarize", async ({ eu, us }: { eu: number; us: number }) => eu + us);
-            const total = summarize({ eu, us });
+            const summarize = async ({ eu, us }: { eu: number; us: number }) => eu + us;
+            const total = dag.task("summarize", summarize, { eu, us });
 
-            const load = dag.task("load", async ({ total, table }: { total: number; table: string }) => {
+            const load = async ({ total, table }: { total: number; table: string }) => {
               console.log(`Loading ${total} orders into ${table}`);
-            });
-            const loaded = load({ total, table: "warehouse.orders" });
-            const alerted = dag.task("alert", async () => console.log("No orders today"))();
+            };
+            const loaded = dag.task("load", load, { total, table: "warehouse.orders" });
+            const alerted = dag.task("alert", async () => console.log("No orders today"));
 
             // if / else: the side not taken is skipped.
             const hasOrders = async ({ total }: { total: number }) => total > 0;
-            dag.if(hasOrders, { total }, { taskId: "has_orders" }).then(loaded).else(alerted);
+            dag.if("has_orders", hasOrders, { total }).then(loaded).else(alerted);
 
             // switch / case: the decider returns the task to run.
-            const full = dag.task("report_full", async () => console.log("Full report"))();
-            const brief = dag.task("report_brief", async () => console.log("Brief report"))();
+            const full = dag.task("report_full", async () => console.log("Full report"));
+            const brief = dag.task("report_brief", async () => console.log("Brief report"));
             const pickReport = async ({ total }: { total: number }) => (total > 1000 ? full : brief);
-            dag.switch(pickReport, { total }, { taskId: "pick_report" }).case(full).case(brief);
+            dag.switch("pick_report", pickReport, { total }).case(full).case(brief);
 
             // Trigger another Dag after the load, on a labeled edge.
-            const triggered = dag.task("trigger_finance", triggerDagRun({ dagId: "finance_close" }))();
+            const triggered = dag.task("trigger_finance", triggerDagRun({ dagId: "finance_close" }));
             loaded.before(Label.of("hand off").on(triggered));
 
             await new Bundle(dag).serve();

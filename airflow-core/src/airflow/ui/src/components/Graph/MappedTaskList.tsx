@@ -25,7 +25,7 @@ import { MappedPager } from "src/components/MappedPager";
 import { StateBadge } from "src/components/StateBadge";
 import { MiddleTruncatedLabel } from "src/components/TaskName";
 
-import { stripExecutionParams } from "src/utils/executionParams";
+import { setExecutionCoordinates, stripExecutionParams } from "src/utils/executionParams";
 
 import { MAPPED_ROW_HEIGHT_PX } from "./mappedNodeLayout";
 
@@ -83,7 +83,11 @@ export const MappedTaskList = ({ dagId, instances, onPageChange, page, pageCount
               replace
               to={{
                 pathname: `/dags/${dagId}/runs/${runId}/tasks/${taskId}/mapped/${instance.map_index}`,
-                search: stripExecutionParams(searchParams).toString(),
+                search: setExecutionCoordinates(
+                  stripExecutionParams(searchParams),
+                  instance.region_id,
+                  instance.region_index,
+                ).toString(),
               }}
             >
               {/* Leading with the index keeps rows apart when a long rendered label is truncated. */}

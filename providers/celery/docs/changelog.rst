@@ -27,6 +27,18 @@
 Changelog
 ---------
 
+.. note::
+   With ``[celery] ssl_active = True`` and a RabbitMQ (AMQP) broker, the host name in the broker
+   certificate is now checked against the host in ``broker_url``. If the certificate does not
+   contain that host name or IP address, set the new ``[celery] ssl_check_hostname`` option to
+   ``False``. The check is not made when the broker host is ``localhost``, ``127.0.0.1`` or ``::1``,
+   when ``broker_url``, ``broker_read_url`` or ``broker_write_url`` lists several brokers (separated
+   by ``;`` or given as a list), or when ``broker_read_url`` or ``broker_write_url`` points to a
+   different host. The broker URLs are read from ``[celery]``, ``extra_celery_config``, the
+   ``celery_config_options`` module and the ``CELERY_BROKER_URL``, ``CELERY_BROKER_READ_URL`` and
+   ``CELERY_BROKER_WRITE_URL`` environment variables. A skipped check is logged as a warning unless
+   the broker is local.
+
 4.0.1
 .....
 

@@ -41,7 +41,12 @@ from cadwyn_core import (
 )
 
 from airflow.dag_processing.processor import DagFileParseRequest  # noqa: SDK002
-from airflow.sdk.api.datamodels._generated import TIRunContext, TISuccessStatePayload, VariableResponse
+from airflow.sdk.api.datamodels._generated import (
+    AssetResponse,
+    TIRunContext,
+    TISuccessStatePayload,
+    VariableResponse,
+)
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable
 
@@ -54,6 +59,21 @@ class AddCallbackContextToDagFileParseRequest(VersionChange):
     instructions_to_migrate_to_previous_version = (
         schema(DagFileParseRequest).field("callbacks_require_ack").didnt_exist,
         schema(DagFileParseRequest).field("team_name").didnt_exist,
+    )
+
+
+class AddDescriptionToAssetResult(VersionChange):
+    """
+    Add the ``description`` stored on an asset to ``AssetResult`` and to the asset of an asset event.
+
+    The supervisor-schema mirror of the execution API's ``AddAssetDescriptionField``.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        # AssetResult inherits the field, and Cadwyn only removes a field from the class that declares it.
+        schema(AssetResponse).field("description").didnt_exist,
     )
 
 
@@ -123,6 +143,16 @@ class AddXComBackendErrorType(VersionChange):
         """Report the failure as a generic one to a runtime whose version has no type for it."""
         if response.body.get("error") == ErrorType.XCOM_BACKEND_ERROR.value:
             response.body["error"] = ErrorType.GENERIC_ERROR.value
+
+
+class AddBundleConfigToDagFileParseRequest(VersionChange):
+    """Carry accepted importer settings and team ownership to the parsing process."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(DagFileParseRequest).field("bundle_config").didnt_exist,
+    )
 
 
 class AddRegionToGetXCom(VersionChange):

@@ -73,9 +73,11 @@ from airflow.providers.common.ai.exceptions import (
 )
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
 from airflow.providers.common.ai.mixins.approval import (
+    TOOL_APPROVAL_TIMEOUT_DENIAL,
     LLMApprovalMixin,
     normalize_assigned_users,
     skip_downstream_on_reject,
+    validate_tool_approval_timeout,
 )
 from airflow.providers.common.ai.mixins.cancellable_run import CancellableAgentRunMixin
 from airflow.providers.common.ai.mixins.hitl_review import HITLReviewMixin
@@ -85,6 +87,7 @@ from airflow.providers.common.ai.observability import (
     make_task_instance_run_key,
     stamp_identity_on_agent_spans,
 )
+from airflow.providers.common.ai.skills import AgentSkills
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
 from airflow.providers.common.ai.utils.logging import (
@@ -582,9 +585,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         how ``SandboxToolset(attach_to="{{ ti.xcom_pull('provision') }}")``
         receives the sandbox an upstream task created. Each task instance renders
         its own copy and logs the rendered toolset id; the toolset object in the
-        Dag file is not modified. Derive the connection ID from values the Dag
-        controls rather than ``params`` or ``dag_run.conf``, which whoever triggers
-        the Dag controls.
+        Dag file is not modified. ``SQLToolset.hook_params`` is templated the same
+        way and is part of that toolset's id. Derive the connection ID and
+        ``hook_params`` from values the Dag controls rather than ``params`` or
+        ``dag_run.conf``, which whoever triggers the Dag controls.
     :param capabilities: pydantic-ai capabilities for the agent, e.g.
         ``[Thinking(effort="high"), WebSearch()]``. A capability bundles tools,
         instructions, model settings and lifecycle hooks; pydantic-ai wraps their
@@ -719,14 +723,15 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         ``message_history`` so the next run can resume. Persisting that transcript
         under a session key (e.g. in object storage) is the DAG's responsibility.
         The transcript is cumulative and grows each turn; for long sessions use an
-        object-storage XCom backend or trim old turns. Not supported together with
-        ``enable_hitl_review`` (raises) -- the post-review transcript is not yet
-        recoverable.
+        object-storage XCom backend or trim old turns. With ``enable_hitl_review``,
+        the transcript is pushed once the reviewer approves, and includes each
+        feedback turn and the answers to it.
     :param emit_message_history: Push the post-run transcript to XCom under the key
         ``message_history``. Defaults to ``True`` when ``message_history`` is set and ``False``
         otherwise. Set ``True`` to record a single-turn run without seeding it, or ``False``
-        to keep a seeded run from pushing it. Not supported together with
-        ``enable_hitl_review`` (raises).
+        to keep a seeded run from pushing it. With ``enable_hitl_review``, the transcript
+        of the approved output is pushed, and nothing is pushed when the review ends
+        without an approval.
 
     **HITL Review parameters** (requires the ``hitl_review`` plugin):
 
@@ -920,6 +925,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
 
         # The answer the HITL reviewer is looking at, as the agent returned it.
         self._output_under_review: Any = None
+        # The conversation that ends with that answer.
+        self._messages_under_review: list[ModelMessage] = []
         # The agent _record_review_feedback built for the next regeneration, until it takes it.
         self._regeneration_agent: Agent[object, Any] | None = None
 
@@ -940,16 +947,6 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             if (problem := self._durable_problem()) is not None:
                 raise ValueError(f"{problem} Or drop durable=True.")
 
-        if message_history is not None and enable_hitl_review:
-            # The post-review transcript is not recoverable today (run_hitl_review
-            # returns only the final string), so emitting the pre-review transcript
-            # would silently drop the human-approved turns. Block until HITL can
-            # surface the final message history.
-            raise ValueError("message_history and enable_hitl_review=True cannot be used together.")
-
-        if emit_message_history and enable_hitl_review:
-            raise ValueError("emit_message_history and enable_hitl_review=True cannot be used together.")
-
         if enable_hitl_review:
             self._reject_sandbox_without_review_continuity()
 
@@ -965,14 +962,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         self.ignore_downstream_trigger_rules = ignore_downstream_trigger_rules
         self._can_skip_downstream = enable_hitl_review and not fail_on_reject
 
-        if on_tool_approval_timeout not in ("fail", "deny"):
-            raise ValueError(
-                f"on_tool_approval_timeout must be 'fail' or 'deny', got {on_tool_approval_timeout!r}."
-            )
-        if tool_approval_timeout is not None and tool_approval_timeout <= timedelta(0):
-            raise ValueError(f"tool_approval_timeout must be positive, got {tool_approval_timeout!r}.")
-        if on_tool_approval_timeout == "deny" and tool_approval_timeout is None:
-            raise ValueError("on_tool_approval_timeout='deny' needs a tool_approval_timeout to fire.")
+        validate_tool_approval_timeout(tool_approval_timeout, on_tool_approval_timeout)
         self.tool_approval_timeout = tool_approval_timeout
         self.on_tool_approval_timeout = on_tool_approval_timeout
         self.tool_approval_assigned_users = normalize_assigned_users(
@@ -1348,11 +1338,14 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         Return the toolsets ``_build_agent`` hands the agent, including functions that build one per run.
 
         Unlike ``_declared_toolsets``, ``agent_params["toolsets"]`` counts only when
-        ``toolsets=`` is empty, because ``_build_agent`` ignores it otherwise.
+        ``toolsets=`` is empty, because ``_build_agent`` ignores it otherwise. It also holds the file
+        toolset of a top-level ``AgentSkills``, which pydantic-ai registers with the other toolsets.
         """
         candidates = list(self.toolsets or self.agent_params.get("toolsets") or [])
         for capability in self._declared_capabilities:
             if (toolset := _resolve_capability_toolset(capability)) is not None:
+                candidates.append(toolset)
+            elif isinstance(capability, AgentSkills) and (toolset := capability.get_toolset()) is not None:
                 candidates.append(toolset)
         return candidates
 
@@ -1718,20 +1711,21 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         if self._usage_budget and (run_usage := self._run_usage) is not None:
             self._log_cumulative_usage(run_usage)
 
-        if self.emit_message_history:
-            self._emit_message_history(context, result)
+        if self.emit_message_history and not self.enable_hitl_review:
+            self._emit_message_history(context, result.all_messages())
 
         output = result.output
 
         if self.enable_hitl_review:
             self._output_under_review = output
+            self._messages_under_review = result.all_messages()
             try:
                 with self._durable_review(context):
                     # On Airflow 3.3+ this parks the task, and the review ends in resume_hitl_review.
                     approved = self.run_hitl_review(
                         context,
                         output,
-                        message_history=result.all_messages(),
+                        message_history=self._messages_under_review,
                     )
                     return self.complete_hitl_review(context, approved, state=None)
             except HITLRejectException as e:
@@ -2025,7 +2019,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "Tool calls denied: nobody answered within tool_approval_timeout=%s",
                 self.tool_approval_timeout,
             )
-            return ToolDenied("No reviewer answered within the approval timeout, so this call was not run.")
+            return ToolDenied(TOOL_APPROVAL_TIMEOUT_DENIAL)
         if LLMApprovalMixin.APPROVE in event["chosen_options"]:
             self.log.info("Tool calls approved by %s", LLMApprovalMixin._describe_responder(event))
             return True
@@ -2192,9 +2186,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             return ModelMessagesTypeAdapter.validate_json(raw)
         return ModelMessagesTypeAdapter.validate_python(raw)
 
-    def _emit_message_history(self, context: Context, result: Any) -> None:
+    def _emit_message_history(self, context: Context, messages: list[ModelMessage]) -> None:
         """Push the full post-run transcript to XCom for the next turn to resume."""
-        transcript = ModelMessagesTypeAdapter.dump_json(result.all_messages()).decode()
+        transcript = ModelMessagesTypeAdapter.dump_json(messages).decode()
         context["task_instance"].xcom_push(key="message_history", value=transcript)
 
     def _emit_run_metadata(self, context: Context, result: Any, *, usage: RunUsage) -> None:
@@ -2248,6 +2242,13 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                     self.output_type, saved["output_json"], serialize_output=False, is_edited=False
                 )
             )
+        if self.emit_message_history:
+            messages = (
+                self._messages_under_review
+                if state is None
+                else ModelMessagesTypeAdapter.validate_python(saved["messages"])
+            )
+            self._emit_message_history(context, messages)
         self._end_review(context)
         return result
 
@@ -2438,4 +2439,5 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         log_run_summary(self.log, result, usage=regen_usage)
 
         self._output_under_review = result.output
-        return self._to_string(result.output), result.all_messages()
+        self._messages_under_review = result.all_messages()
+        return self._to_string(result.output), self._messages_under_review

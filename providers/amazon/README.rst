@@ -70,6 +70,7 @@ PIP package                                 Version required
 ``jmespath``                                ``>=0.7.0``
 ``sagemaker-studio``                        ``>=1.0.25,<1.1.0``
 ``marshmallow``                             ``>=3``
+``python-slugify``                          ``>=5.0``
 ==========================================  ======================================
 
 Optional cross provider package dependencies

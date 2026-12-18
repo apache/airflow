@@ -74,7 +74,7 @@ airflow-core/tests/unit/cli/commands/test_kerberos_command.py::10
 airflow-core/tests/unit/cli/commands/test_legacy_commands.py::1
 airflow-core/tests/unit/cli/commands/test_partition_command.py::1
 airflow-core/tests/unit/cli/commands/test_scheduler_command.py::31
-airflow-core/tests/unit/cli/commands/test_standalone_command.py::38
+airflow-core/tests/unit/cli/commands/test_standalone_command.py::34
 airflow-core/tests/unit/cli/commands/test_task_command.py::10
 airflow-core/tests/unit/cli/commands/test_team_command.py::3
 airflow-core/tests/unit/cli/commands/test_triggerer_command.py::15
@@ -109,7 +109,7 @@ airflow-core/tests/unit/models/test_dag_version.py::4
 airflow-core/tests/unit/models/test_dagbag.py::34
 airflow-core/tests/unit/models/test_dagcode.py::3
 airflow-core/tests/unit/models/test_dagrun.py::41
-airflow-core/tests/unit/models/test_deadline.py::14
+airflow-core/tests/unit/models/test_deadline.py::11
 airflow-core/tests/unit/models/test_deadline_alert.py::1
 airflow-core/tests/unit/models/test_mappedoperator.py::2
 airflow-core/tests/unit/models/test_renderedtifields.py::1
@@ -316,7 +316,7 @@ providers/amazon/tests/unit/amazon/aws/operators/test_ec2.py::4
 providers/amazon/tests/unit/amazon/aws/operators/test_ecr.py::3
 providers/amazon/tests/unit/amazon/aws/operators/test_ecs.py::94
 providers/amazon/tests/unit/amazon/aws/operators/test_eks.py::125
-providers/amazon/tests/unit/amazon/aws/operators/test_emr_add_steps.py::13
+providers/amazon/tests/unit/amazon/aws/operators/test_emr_add_steps.py::6
 providers/amazon/tests/unit/amazon/aws/operators/test_emr_containers.py::39
 providers/amazon/tests/unit/amazon/aws/operators/test_emr_create_job_flow.py::8
 providers/amazon/tests/unit/amazon/aws/operators/test_emr_modify_cluster.py::2
@@ -597,9 +597,6 @@ providers/cncf/kubernetes/tests/unit/cncf/kubernetes/triggers/test_job.py::13
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/triggers/test_pod.py::78
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/utils/test_container.py::2
 providers/cncf/kubernetes/tests/unit/cncf/kubernetes/utils/test_pod_manager.py::277
-providers/cohere/tests/unit/cohere/hooks/test_cohere.py::2
-providers/cohere/tests/unit/cohere/operators/test_embedding.py::6
-providers/cohere/tests/unit/cohere/operators/test_rerank.py::2
 providers/common/ai/tests/unit/common/ai/batch/test_pydantic_ai_backend.py::2
 providers/common/ai/tests/unit/common/ai/conftest.py::2
 providers/common/ai/tests/unit/common/ai/decorators/test_agent.py::1
@@ -640,7 +637,7 @@ providers/common/ai/tests/unit/common/ai/toolsets/test_datafusion.py::5
 providers/common/ai/tests/unit/common/ai/toolsets/test_hook.py::16
 providers/common/ai/tests/unit/common/ai/toolsets/test_logging.py::31
 providers/common/ai/tests/unit/common/ai/toolsets/test_mcp.py::13
-providers/common/ai/tests/unit/common/ai/toolsets/test_skills.py::7
+providers/common/ai/tests/unit/common/ai/toolsets/test_skills.py::5
 providers/common/ai/tests/unit/common/ai/toolsets/test_sql.py::88
 providers/common/ai/tests/unit/common/ai/utils/test_file_analysis.py::2
 providers/common/ai/tests/unit/common/ai/utils/test_logging.py::2
@@ -744,7 +741,6 @@ providers/fab/tests/unit/fab/auth_manager/cli_commands/test_permissions_command.
 providers/fab/tests/unit/fab/auth_manager/cli_commands/test_sync_perm_command.py::4
 providers/fab/tests/unit/fab/auth_manager/cli_commands/test_user_command.py::1
 providers/fab/tests/unit/fab/auth_manager/models/test_db.py::30
-providers/fab/tests/unit/fab/auth_manager/security_manager/test_fab_alignment.py::13
 providers/fab/tests/unit/fab/auth_manager/security_manager/test_override.py::76
 providers/fab/tests/unit/fab/auth_manager/test_fab_auth_manager.py::57
 providers/fab/tests/unit/fab/auth_manager/test_middleware.py::26
@@ -756,7 +752,7 @@ providers/fab/tests/unit/fab/db_manager/test_fab_db_manager.py::4
 providers/fab/tests/unit/fab/utils.py::1
 providers/fab/tests/unit/fab/www/test_auth.py::32
 providers/fab/tests/unit/fab/www/test_views.py::4
-providers/fab/tests/unit/fab/www/views/test_views_custom_user_views.py::3
+providers/fab/tests/unit/fab/www/views/test_views_custom_user_views.py::1
 providers/facebook/tests/unit/facebook/ads/hooks/test_ads.py::7
 providers/ftp/tests/unit/ftp/hooks/test_ftp.py::18
 providers/ftp/tests/unit/ftp/operators/test_ftp.py::17
@@ -863,7 +859,7 @@ providers/google/tests/unit/google/cloud/operators/test_cloud_run.py::115
 providers/google/tests/unit/google/cloud/operators/test_cloud_sql.py::70
 providers/google/tests/unit/google/cloud/operators/test_cloud_storage_transfer_service.py::74
 providers/google/tests/unit/google/cloud/operators/test_compute.py::171
-providers/google/tests/unit/google/cloud/operators/test_dataflow.py::48
+providers/google/tests/unit/google/cloud/operators/test_dataflow.py::47
 providers/google/tests/unit/google/cloud/operators/test_dataform.py::40
 providers/google/tests/unit/google/cloud/operators/test_datafusion.py::39
 providers/google/tests/unit/google/cloud/operators/test_datapipeline.py::4
@@ -915,7 +911,7 @@ providers/google/tests/unit/google/cloud/sensors/test_pubsub.py::10
 providers/google/tests/unit/google/cloud/sensors/test_tasks.py::2
 providers/google/tests/unit/google/cloud/sensors/test_vertex_ai.py::7
 providers/google/tests/unit/google/cloud/sensors/test_workflows.py::6
-providers/google/tests/unit/google/cloud/transfers/test_adls_to_gcs.py::12
+providers/google/tests/unit/google/cloud/transfers/test_adls_to_gcs.py::7
 providers/google/tests/unit/google/cloud/transfers/test_azure_blob_to_gcs.py::4
 providers/google/tests/unit/google/cloud/transfers/test_azure_fileshare_to_gcs.py::10
 providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_bigquery.py::12
@@ -1017,8 +1013,6 @@ providers/http/tests/unit/http/notifications/test_http.py::5
 providers/http/tests/unit/http/operators/test_http.py::4
 providers/http/tests/unit/http/sensors/test_http.py::13
 providers/http/tests/unit/http/triggers/test_http.py::18
-providers/huggingface/tests/unit/huggingface/assets/test_huggingface.py::1
-providers/huggingface/tests/unit/huggingface/operators/test_datasets.py::4
 providers/ibm/db2/tests/unit/ibm/db2/dialects/test_db2.py::1
 providers/ibm/db2/tests/unit/ibm/db2/hooks/test_db2.py::15
 providers/ibm/mq/tests/conftest.py::7
@@ -1044,7 +1038,7 @@ providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_commands.py::92
 providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_utils.py::1
 providers/keycloak/tests/unit/keycloak/auth_manager/routes/test_login.py::37
 providers/keycloak/tests/unit/keycloak/auth_manager/routes/test_token.py::11
-providers/keycloak/tests/unit/keycloak/auth_manager/services/test_token.py::87
+providers/keycloak/tests/unit/keycloak/auth_manager/services/test_token.py::85
 providers/keycloak/tests/unit/keycloak/auth_manager/test_keycloak_auth_manager.py::96
 providers/keycloak/tests/unit/keycloak/auth_manager/test_middleware.py::8
 providers/keycloak/tests/unit/keycloak/cli/test_definition.py::2
@@ -1159,7 +1153,6 @@ providers/oracle/tests/unit/oracle/transfers/test_oracle_to_oracle.py::2
 providers/pagerduty/tests/unit/pagerduty/hooks/test_pagerduty.py::1
 providers/pagerduty/tests/unit/pagerduty/hooks/test_pagerduty_events.py::4
 providers/pagerduty/tests/unit/pagerduty/notifications/test_pagerduty.py::4
-providers/papermill/tests/unit/papermill/hooks/test_kernel.py::1
 providers/papermill/tests/unit/papermill/operators/test_papermill.py::7
 providers/pgvector/tests/unit/pgvector/hooks/test_pgvector.py::14
 providers/pgvector/tests/unit/pgvector/operators/test_pgvector.py::10
@@ -1191,7 +1184,7 @@ providers/segment/tests/unit/segment/operators/test_segment_track_event.py::2
 providers/sendgrid/tests/unit/sendgrid/utils/test_emailer.py::3
 providers/sftp/tests/conftest.py::6
 providers/sftp/tests/unit/sftp/decorators/sensors/test_sftp.py::4
-providers/sftp/tests/unit/sftp/hooks/test_sftp.py::144
+providers/sftp/tests/unit/sftp/hooks/test_sftp.py::140
 providers/sftp/tests/unit/sftp/operators/test_sftp.py::25
 providers/sftp/tests/unit/sftp/sensors/test_sftp.py::18
 providers/sftp/tests/unit/sftp/test_exceptions.py::2

@@ -70,7 +70,7 @@ const ClearTaskInstanceConfirmationDialog = ({
   const taskCurrentState = firstInstance?.state;
 
   useEffect(() => {
-    if (!isFetching && !Boolean(error) && open && data) {
+    if (!isFetching && !error && open && data) {
       const isInTriggeringState = taskCurrentState === "queued" || taskCurrentState === "scheduled";
 
       if (!preventRunningTask || !isInTriggeringState) {
@@ -102,7 +102,7 @@ const ClearTaskInstanceConfirmationDialog = ({
               {translate("common:task.documentation")}
             </Text>
           </VStack>
-        ) : Boolean(error) ? (
+        ) : error ? (
           <>
             <Dialog.Header>
               <Dialog.Title>{translate("dags:runAndTaskActions.confirmationDialog.title")}</Dialog.Title>

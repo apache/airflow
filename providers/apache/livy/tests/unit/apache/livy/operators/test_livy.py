@@ -22,7 +22,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from airflow.models import Connection
+from airflow.models import Connection, TaskInstance
 from airflow.models.dag import DAG
 from airflow.providers.apache.livy.hooks.livy import BatchState, LivyHook
 from airflow.providers.apache.livy.operators.livy import (
@@ -230,6 +230,33 @@ class TestLivyOperator:
         mock_dump_logs.assert_called_once_with(BATCH_ID)
         mock_get_batch.assert_called_once_with(BATCH_ID)
         self.mock_context["ti"].xcom_push.assert_called_once_with(key="app_id", value=APP_ID)
+
+    @patch("airflow.providers.apache.livy.operators.livy.LivyOperator.defer", autospec=True)
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state",
+        autospec=True,
+        return_value=BatchState.RUNNING,
+    )
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.post_batch",
+        autospec=True,
+        return_value=BATCH_ID,
+    )
+    def test_execution_deferrable_passes_endpoint_prefix_to_trigger(self, mock_post, mock_get, mock_defer):
+        task = LivyOperator(
+            livy_conn_id="livyunittest",
+            livy_endpoint_prefix="/livy",
+            file="sparkapp",
+            polling_interval=1,
+            dag=self.dag,
+            task_id="livy_example",
+            deferrable=True,
+        )
+        task.execute(context=self.mock_context)
+
+        mock_defer.assert_called_once()
+        trigger = mock_defer.call_args.kwargs["trigger"]
+        assert trigger._endpoint_prefix == "/livy"
 
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.dump_batch_logs",
@@ -707,6 +734,28 @@ class TestLivyOperatorResumable:
         operator.hook.post_batch.assert_called_once()
         assert polled == [7]
 
+    @pytest.mark.parametrize(
+        ("stored", "prior_status", "expected_batch_id"),
+        [
+            pytest.param({}, None, BATCH_ID, id="fresh-submit"),
+            pytest.param({"livy_batch_id": 7}, "success", 7, id="already-succeeded"),
+            pytest.param({"livy_batch_id": 7}, "running", 7, id="reconnect"),
+        ],
+    )
+    def test_returns_batch_id_and_pushes_app_id_once(self, stored, prior_status, expected_batch_id):
+        """On reconnect the mixin never calls get_job_result, so the result must not depend on it."""
+        operator = self._make_operator()
+        operator.hook = self._make_hook()
+        operator.hook.get_batch_state.return_value = BatchState.SUCCESS
+        operator.get_job_status = lambda external_id, context: prior_status
+        ti = MagicMock(spec=TaskInstance)
+
+        result = operator.execute(context={"task_state_store": FakeTaskStateStore(stored), "ti": ti})
+
+        assert result == expected_batch_id
+        operator.hook.get_batch.assert_called_once_with(expected_batch_id)
+        ti.xcom_push.assert_called_once_with(key="app_id", value=APP_ID)
+
     def test_status_helpers_classify_real_batch_states(self):
         operator = self._make_operator()
         operator.hook = self._make_hook()
@@ -736,6 +785,6 @@ class TestLivyOperatorResumable:
         hook.get_batch_state.return_value = BatchState.SUCCESS
         operator.hook = hook
 
-        operator.poll_until_complete(55, {})
+        operator.poll_until_complete(55, {"ti": MagicMock(spec=TaskInstance)})
 
         assert operator._batch_id == 55

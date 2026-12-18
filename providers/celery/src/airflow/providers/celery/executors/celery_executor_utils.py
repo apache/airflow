@@ -129,9 +129,17 @@ def get_celery_configuration() -> dict[str, Any]:
 @providers_configuration_loaded
 def _get_celery_app() -> Celery:
     """Init providers before importing the configuration, so the _SECRET and _CMD options work."""
-    celery_app_name = conf.get("celery", "CELERY_APP_NAME")
+    from airflow.providers.celery.executors.default_celery import (
+        DEFAULT_CELERY_CONFIG,
+        drop_unverifiable_amqp_server_hostname,
+    )
 
-    return Celery(celery_app_name, config_source=get_celery_configuration())
+    celery_app_name = conf.get("celery", "CELERY_APP_NAME")
+    config = get_celery_configuration()
+    if config is not DEFAULT_CELERY_CONFIG:
+        config = drop_unverifiable_amqp_server_hostname(config)
+
+    return Celery(celery_app_name, config_source=config)
 
 
 def create_celery_app(team_conf: ExecutorConf | AirflowConfigParser) -> Celery:
@@ -143,6 +151,7 @@ def create_celery_app(team_conf: ExecutorConf | AirflowConfigParser) -> Celery:
     """
     from airflow.providers.celery.executors.default_celery import (
         DEFAULT_CELERY_CONFIG,
+        drop_unverifiable_amqp_server_hostname,
         get_default_celery_config,
     )
 
@@ -166,6 +175,7 @@ def create_celery_app(team_conf: ExecutorConf | AirflowConfigParser) -> Celery:
         user_config = getattr(import_module(module_path), attr_name)
         if user_config is not DEFAULT_CELERY_CONFIG and isinstance(user_config, dict):
             config.update(user_config)
+            config = drop_unverifiable_amqp_server_hostname(config)
 
     celery_app = Celery(celery_app_name, config_source=config)
 

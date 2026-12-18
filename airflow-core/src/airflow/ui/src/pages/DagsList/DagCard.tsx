@@ -79,7 +79,7 @@ export const DagCard = ({
     >
       <Flex alignItems="center" bg="bg.muted" justifyContent="space-between" px={3} py={1}>
         <HStack>
-          <Tooltip content={dag.description} disabled={!Boolean(dag.description)}>
+          <Tooltip content={dag.description} disabled={!dag.description}>
             <RouterLink color="fg.info" data-testid="dag-id" fontWeight="bold" to={`/dags/${dag.dag_id}`}>
               {dag.dag_display_name}
             </RouterLink>
@@ -131,11 +131,8 @@ export const DagCard = ({
           <Stat data-testid="next-run" label={translate("dagDetails.nextRun")}>
             {dag.is_paused ? undefined : dag.scheduling_state === "draining" ? (
               <DrainingBadge dagId={dag.dag_id} />
-            ) : Boolean(dag.next_dagrun_run_after) ? (
-              <DagRunInfo
-                logicalDate={dag.next_dagrun_logical_date}
-                runAfter={dag.next_dagrun_run_after as string}
-              />
+            ) : dag.next_dagrun_run_after ? (
+              <DagRunInfo logicalDate={dag.next_dagrun_logical_date} runAfter={dag.next_dagrun_run_after} />
             ) : undefined}
           </Stat>
         </GridItem>

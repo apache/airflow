@@ -25,7 +25,7 @@ import { StateIcon } from "src/components/StateIcon";
 import TaskInstanceTooltip from "src/components/TaskInstanceTooltip";
 
 import { useColorMode } from "src/context/colorMode";
-import { stripExecutionParams } from "src/utils/executionParams";
+import { setExecutionCoordinates, stripExecutionParams } from "src/utils/executionParams";
 
 import { SELECTED_TASK_OUTLINE_COLOR, TASK_BAR_HEIGHT_PX } from "./constants";
 
@@ -78,7 +78,11 @@ export const MappedGridTI = ({ dagId, instance, mapIndex, rowId, runId, taskId }
               replace
               to={{
                 pathname: `/dags/${dagId}/runs/${runId}/tasks/${taskId}/mapped/${mapIndex}`,
-                search: stripExecutionParams(searchParams).toString(),
+                search: setExecutionCoordinates(
+                  stripExecutionParams(searchParams),
+                  instance.region_id,
+                  instance.region_index,
+                ).toString(),
               }}
             >
               <Badge
