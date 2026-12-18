@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import math
 import signal
 import socket
 import threading
@@ -42,7 +43,7 @@ if TYPE_CHECKING:
 
     from structlog.typing import FilteringBoundLogger
 
-    from airflow.sdk.api.client import Client
+    from airflow.sdk.api.client import Client, ServerResponseError
     from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance
 
 
@@ -52,9 +53,11 @@ class _ThreadTracker(ProcessTracker):
     TimeoutExpired = BlockingIOError
     ProcessNotFound = BrokenPipeError
 
-    def __init__(self, status: socket.socket) -> None:
+    def __init__(self, status: socket.socket, host_pid: int) -> None:
         # The API uses hostname and pid to distinguish a duplicate delivery from a retried start.
         self._id = threading.get_native_id()
+        self.host_pid = host_pid
+        self.host_lost = False
         self.status = status
         self.status.setblocking(False)
         self.stopped = False
@@ -64,11 +67,12 @@ class _ThreadTracker(ProcessTracker):
         return self._id
 
     def wait(self, timeout: float | None) -> int:
-        # ActivitySubprocess polls after servicing task sockets. EOF without a result is a crash.
+        # Even a failed operator sends a status byte. EOF or a reset means the host was lost.
         try:
             result = self.status.recv(1)
         except ConnectionResetError:
-            return 1
+            result = b""
+        self.host_lost = not result
         return int(self.stopped or result != b"\x00")
 
     def send_signal(self, s: signal.Signals) -> None:
@@ -80,6 +84,33 @@ class _ThreadTracker(ProcessTracker):
 class _ThreadSupervisor(ActivitySubprocess):
     _process: _ThreadTracker
 
+    def _stop_after_heartbeat_failure(self, rejection: ServerResponseError | None = None) -> None:
+        self.kill(signal.SIGTERM)
+        self.process_log.error(
+            "Asked the task thread to stop. Blocking calls can still run and cause side effects.",
+            detail=rejection.detail if rejection is not None else "Too many failed heartbeats",
+        )
+
+    def _log_abnormal_exit(self, exit_code: int) -> None:
+        if self._process.host_lost:
+            self.process_log.error(
+                "Lost contact with the shared thread host before it reported a task result",
+                host_pid=self._process.host_pid,
+            )
+        elif not self._process.stopped:
+            self.process_log.warning("Task thread exited abnormally", exit_code=exit_code)
+
+    def _get_heartbeat_timeout(self) -> float:
+        # A blocked thread can outlive its last heartbeat. Keep waiting for socket activity.
+        return math.inf if self._process.stopped else super()._get_heartbeat_timeout()
+
+    def _stop_on_overtime(self) -> None:
+        self.kill()
+        self.process_log.warning(
+            "Asked the task thread to stop after task completion. Cleanup may still be running.",
+            reported_state=self._terminal_state,
+        )
+
     def kill(
         self,
         signal_to_send: signal.Signals = signal.SIGINT,
@@ -88,6 +119,7 @@ class _ThreadSupervisor(ActivitySubprocess):
     ) -> None:
         # Revoking the request channel prevents a late success after a failed heartbeat.
         self._process.send_signal(signal_to_send)
+        self._task_end_time_monotonic = None
         with suppress(OSError):
             self.stdin.shutdown(socket.SHUT_RDWR)
             self._on_socket_closed(self.stdin)
@@ -150,7 +182,7 @@ class ThreadCoordinator(BaseCoordinator):
                         raise TaskLaunchError("Thread host exited before task startup")
                 except OSError as e:
                     raise TaskLaunchError("Thread host failed to accept a task") from e
-            tracker = _ThreadTracker(status)
+            tracker = _ThreadTracker(status, host.process.pid)
             supervisor = _ThreadSupervisor(
                 id=what.id,
                 pid=tracker.pid,

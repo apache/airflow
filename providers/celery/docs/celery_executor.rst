@@ -93,7 +93,8 @@ Threaded tasks with many Git bundle versions
 
 With the default Python coordinator, the Celery ``threads`` pool starts a
 fresh Python process for each task. The main worker thread handles shutdown
-signals.
+signals. Use local logging with this pool. Remote logging can temporarily
+put credentials in the environment inherited by other tasks.
 
 For short, trusted, thread-safe tasks, a dedicated worker can run several task
 instances in one Python process per Dag bundle version. This experimental mode

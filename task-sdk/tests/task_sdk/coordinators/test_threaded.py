@@ -18,7 +18,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from textwrap import dedent
@@ -31,7 +33,7 @@ from uuid6 import uuid7
 
 from airflow.sdk.api.client import Client, ServerResponseError, TaskInstanceOperations, XComOperations
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, TaskInstanceState
-from airflow.sdk.coordinators.threaded import ThreadCoordinator
+from airflow.sdk.coordinators.threaded import ThreadCoordinator, _ThreadSupervisor, _ThreadTracker
 from airflow.sdk.exceptions import TaskAlreadyRunningError
 from airflow.sdk.execution_time import supervisor
 
@@ -46,6 +48,7 @@ def coordinator(tmp_path, monkeypatch):
         dedent(
             """
             import os
+            import threading
             from datetime import timedelta
 
             from airflow.sdk import DAG, BaseOperator, get_current_context
@@ -56,6 +59,10 @@ def coordinator(tmp_path, monkeypatch):
                 def execute(self, context):
                     ti = context["ti"]
                     ti.xcom_push(key="pid", value=os.getpid())
+                    if self.task_id == "wait":
+                        threading.Event().wait(60)
+                    if self.task_id == "crash":
+                        os._exit(1)
                     if self.task_id == "fail":
                         raise ValueError("operator failed")
                     if self.task_id == "defer":
@@ -71,6 +78,8 @@ def coordinator(tmp_path, monkeypatch):
 
             with DAG("test_dag", schedule=None):
                 ProbeOperator(task_id="probe")
+                ProbeOperator(task_id="wait")
+                ProbeOperator(task_id="crash")
                 ProbeOperator(task_id="fail")
                 ProbeOperator(task_id="defer")
                 ProbeOperator(task_id="impersonate", run_as_user="other-user")
@@ -148,6 +157,7 @@ def test_concurrent_runs_share_only_their_bundle_host(coordinator, make_client, 
         assert context.args[1:5] == (run_id, "probe", "context", [run_id, None])
         # The worker reads stdout and structured logs on separate channels.
         messages = [entry["event"] for entry in events]
+        assert not any("SIGSEGV signal handler" in m or "TimeoutPosix" in m for m in messages), events
         assert sorted(m for m in messages if m.startswith(("running ", "output "))) == [
             f"output {run_id}",
             f"running {run_id}",
@@ -192,6 +202,49 @@ def test_operator_failure_leaves_host_usable(coordinator, make_client):
     first.xcoms.set.assert_called_once()
     assert first.xcoms.set.call_args.args[4] == second.xcoms.set.call_args_list[0].args[4]
     assert second.xcoms.set.call_args.args[4] == ["second", None]
+
+
+def test_overtime_requests_stop_once_and_ignores_stale_heartbeat(make_client):
+    capture = structlog.testing.LogCapture()
+    status, peer = socket.socketpair()
+    with status, peer, socket.socket() as requests:
+        tracker = _ThreadTracker(status, host_pid=123)
+        task = _ThreadSupervisor(
+            id=uuid7(),
+            pid=tracker.pid,
+            process=tracker,
+            stdin=requests,
+            client=make_client(),
+            process_log=structlog.wrap_logger(None, processors=[capture]).bind(),
+        )
+        with task.selector:
+            task._terminal_state = TaskInstanceState.SUCCESS
+            task._task_end_time_monotonic = -supervisor.TASK_OVERTIME_THRESHOLD - 1
+            task._handle_process_overtime_if_needed()
+            task._handle_process_overtime_if_needed()
+            assert tracker.stopped
+            assert task._get_heartbeat_timeout() == math.inf
+            assert [e["event"] for e in capture.entries] == [
+                "Asked the task thread to stop after task completion. Cleanup may still be running."
+            ]
+
+
+def test_host_crash_is_visible_to_other_tasks(coordinator, make_client):
+    waiting, crashing = make_client("waiting"), make_client("crashing")
+    started = threading.Event()
+    waiting.xcoms.set.side_effect = lambda *args, **kwargs: started.set()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        neighbour = pool.submit(_execute, coordinator, waiting, "wait")
+        assert started.wait(30)
+        crashed = pool.submit(_execute, coordinator, crashing, "crash")
+        for future in (neighbour, crashed):
+            result, events = future.result(timeout=45)
+            assert result.final_state == TaskInstanceState.FAILED, events
+            assert any(
+                e["event"] == "Lost contact with the shared thread host before it reported a task result"
+                and e["host_pid"] == waiting.xcoms.set.call_args.args[4]
+                for e in events
+            ), events
 
 
 def test_missing_task_reschedules_during_startup(coordinator, make_client):
@@ -270,6 +323,9 @@ def test_heartbeat_stop_prevents_further_sdk_calls(coordinator, make_client, mon
     client.task_instances.heartbeat.side_effect = heartbeat
     result, events = _execute(coordinator, client)
     assert result.final_state == state, events
+    messages = [e["event"] for e in events]
+    assert "Asked the task thread to stop. Blocking calls can still run and cause side effects." in messages
+    assert not any("Terminating process" in m or "Task killed!" in m for m in messages)
     assert any(entry["event"] == "cleaning up" for entry in events), events
     client.xcoms.set.assert_called_once()
     client.task_instances.finish.assert_called_once()

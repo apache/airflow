@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from airflow.sdk._shared.module_loading.dag_file import get_unique_dag_module_name, might_contain_dag
 from airflow.sdk.configuration import conf
-from airflow.sdk.definitions._internal.contextmanager import DagContext
+from airflow.sdk.definitions._internal.contextmanager import DagContext, _thread_context
 from airflow.sdk.definitions.dag import DAG
 from airflow.sdk.exceptions import AirflowConfigException
 from airflow.sdk.execution_time.timeout import timeout
@@ -239,10 +239,13 @@ class PythonDagImporter(AbstractDagImporter[FileDagDefinition]):
                 DagImportError(source_reference=repr(definition), message=msg, error_type="segfault")
             )
 
-        try:
-            signal.signal(signal.SIGSEGV, _handle_sigsegv)
-        except (ValueError, AttributeError):
-            log.warning("SIGSEGV signal handler registration failed. Not in the main thread")
+        # Neither the crash handler nor the import alarm can be installed by a task thread.
+        threaded = _thread_context.get() is not None
+        if not threaded:
+            try:
+                signal.signal(signal.SIGSEGV, _handle_sigsegv)
+            except (ValueError, AttributeError):
+                log.warning("SIGSEGV signal handler registration failed. Not in the main thread")
 
         log.debug("Importing %r (bundle: %s)", definition, bundle.name)
         mod_name = get_unique_dag_module_name(repr(definition))
@@ -302,7 +305,7 @@ class PythonDagImporter(AbstractDagImporter[FileDagDefinition]):
                 f"Value ({dagbag_import_timeout}) from get_dagbag_import_timeout must be int or float"
             )
 
-        if dagbag_import_timeout <= 0:
+        if threaded or dagbag_import_timeout <= 0:
             return parse()
 
         timeout_msg = (

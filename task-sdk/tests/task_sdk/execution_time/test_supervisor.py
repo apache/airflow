@@ -287,6 +287,26 @@ class TestSupervisor:
             with expectation:
                 supervise_task(**kw)
 
+    @conf_vars({("logging", "remote_logging"): "True"})
+    @patch.object(supervisor, "_configure_logging", autospec=True)
+    def test_default_worker_thread_rejects_remote_logging_before_loading_credentials(self, configure):
+        ti = TaskInstance(
+            id=uuid7(), task_id="extract", dag_id="etl", run_id="r", try_number=1, dag_version_id=uuid7()
+        )
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(
+                supervise_task,
+                ti=ti,
+                dag_rel_path="etl.py",
+                bundle_info=FAKE_BUNDLE,
+                token="",
+                log_path="task.log",
+                client=mock.Mock(spec=sdk_client.Client),
+            )
+            with pytest.raises(ValueError, match="requires local logging"):
+                result.result()
+        configure.assert_not_called()
+
     @pytest.mark.enable_redact
     @patch.object(supervisor.WatchedSubprocess, "start", autospec=True)
     @patch.object(supervisor, "task_process_uses_exec", autospec=True, return_value=False)

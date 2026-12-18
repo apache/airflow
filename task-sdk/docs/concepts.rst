@@ -85,7 +85,8 @@ slot as usual.
 
     Only use this mode when all code on the worker is trusted and thread-safe.
     Tasks from the same Dag bundle version share memory, imports and file
-    descriptors. A crash can stop every task in that process. A task can also
+    descriptors. A crash can stop every task in that process. The task logs
+    identify the lost host by its process ID. A task can also
     interfere with another task's channels. Use separate process workers when
     isolation matters.
 
@@ -111,9 +112,12 @@ workers after changing unversioned code, as imported modules can stay in memory.
 * Use ``get_current_context()`` for task details. Threads do not export
   ``AIRFLOW_CTX_*``. Avoid changing the environment, working directory or
   signal handlers. Threads created by operators can lose the task context.
-* Set timeouts on external calls. Cancellation closes the task's SDK channel.
-  A task can continue until it makes an SDK call or returns. Python cannot
-  forcibly stop a single thread blocked in a library call.
+* Set timeouts on external calls. Cancellation closes the task's SDK channel
+  and asks the thread to stop. A blocking call can still finish and cause
+  side effects. Make retries safe even if the previous call is still running.
+* Keep Dag imports short. Python signal handlers and the signal-based
+  ``dagbag_import_timeout`` are unavailable in task threads. A blocked import
+  delays all other imports in the same host.
 * Use local logging. Python output and logs follow the task's context.
   Native writes to file descriptors 1 and 2 go to the shared process.
 * Route mapped tasks, tasks with ``execution_timeout`` or ``run_as_user``, and
