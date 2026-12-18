@@ -22,6 +22,7 @@ from collections.abc import AsyncIterator, Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from asgiref.sync import sync_to_async
 from google.cloud.aiplatform_v1 import (
     BatchPredictionJob,
     HyperparameterTuningJob,
@@ -33,7 +34,7 @@ from google.cloud.aiplatform_v1 import (
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.google.cloud.hooks.vertex_ai.agent_engine import AgentEngineAsyncHook, serialize_value
 from airflow.providers.google.cloud.hooks.vertex_ai.batch_prediction_job import BatchPredictionJobAsyncHook
-from airflow.providers.google.cloud.hooks.vertex_ai.custom_job import CustomJobAsyncHook
+from airflow.providers.google.cloud.hooks.vertex_ai.custom_job import CustomJobAsyncHook, CustomJobHook
 from airflow.providers.google.cloud.hooks.vertex_ai.hyperparameter_tuning_job import (
     HyperparameterTuningJobAsyncHook,
 )
@@ -404,7 +405,12 @@ class CustomPythonPackageTrainingJobTrigger(BaseVertexAIJobTrigger):
 
 
 class CustomJobTrigger(BaseTrigger):
-    """Trigger that waits until a Vertex AI Custom job completes."""
+    """
+    Trigger that waits until a Vertex AI Custom job completes.
+
+    :param cancel_on_kill: If True (default), cancel the Custom job when the user acts on the
+        deferred task (mark-failed, clear or mark-succeeded).
+    """
 
     def __init__(
         self,
@@ -414,6 +420,7 @@ class CustomJobTrigger(BaseTrigger):
         gcp_conn_id: str = "google_cloud_default",
         impersonation_chain: str | Sequence[str] | None = None,
         poll_interval: int = 10,
+        cancel_on_kill: bool = True,
     ):
         super().__init__()
         self.project_id = project_id
@@ -422,6 +429,7 @@ class CustomJobTrigger(BaseTrigger):
         self.gcp_conn_id = gcp_conn_id
         self.impersonation_chain = impersonation_chain
         self.poll_interval = poll_interval
+        self.cancel_on_kill = cancel_on_kill
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         return (
@@ -433,7 +441,41 @@ class CustomJobTrigger(BaseTrigger):
                 "gcp_conn_id": self.gcp_conn_id,
                 "impersonation_chain": self.impersonation_chain,
                 "poll_interval": self.poll_interval,
+                "cancel_on_kill": self.cancel_on_kill,
             },
+        )
+
+    async def on_kill(self) -> None:
+        """Cancel the Custom job when the user acts on the deferred task."""
+        if not self.cancel_on_kill or not self.custom_job_id:
+            return
+        self.log.info(
+            "Cancelling Custom job. Project ID: %s, Location: %s, Job ID: %s",
+            self.project_id,
+            self.location,
+            self.custom_job_id,
+        )
+        try:
+            # Build the synchronous hook and cancel inside the worker thread: the hook resolves the
+            # connection eagerly during construction, which must not run in the triggerer's event loop.
+            await sync_to_async(self._cancel_job)()
+            self.log.info("Cancellation requested for Custom job %s.", self.custom_job_id)
+        except Exception:
+            self.log.exception(
+                "Failed to cancel Custom job %s. The job may still be running.",
+                self.custom_job_id,
+            )
+
+    def _cancel_job(self) -> None:
+        """Request cancellation without waiting for the job to reach a terminal state."""
+        hook = CustomJobHook(
+            gcp_conn_id=self.gcp_conn_id,
+            impersonation_chain=self.impersonation_chain,
+        )
+        hook.cancel_custom_job(
+            project_id=self.project_id,
+            region=self.location,
+            custom_job=self.custom_job_id,
         )
 
     @cached_property
