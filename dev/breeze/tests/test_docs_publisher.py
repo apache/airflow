@@ -14,11 +14,13 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
+
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
+from packaging.version import InvalidVersion
 
 from airflow_breeze.utils import docs_publisher
 from airflow_breeze.utils.docs_publisher import DocsPublisher
@@ -61,6 +63,7 @@ def test_publish_skips_package_without_staged_docs_before_resolving_version(
         raise SystemExit("Version must not be resolved when the docs were not staged")
 
     monkeypatch.setattr(docs_publisher, "get_java_sdk_version", fail_version_resolution)
+
     publisher = DocsPublisher(package_name="java-sdk", output=None, verbose=False)
 
     return_code, message = publisher.publish(override_versioned=False, airflow_site_dir=airflow_site_dir)
@@ -132,3 +135,47 @@ def test_publish_ts_sdk_version_falls_back_to_package_json(generated_path, airfl
     ts_sdk_archive = Path(airflow_site_dir) / "docs-archive" / "ts-sdk"
     assert (ts_sdk_archive / "0.1.0-alpha.0" / "index.html").read_text() == "docs"
     assert (ts_sdk_archive / "stable.txt").read_text() == "0.1.0-alpha.0\n"
+
+
+@pytest.mark.parametrize(
+    ("published", "incoming", "expected"),
+    [
+        ("1.3.0", "1.2.0", "1.3.0"),
+        ("1.3.0", "1.3.0", "1.3.0"),
+        ("1.3.0", "1.4.0", "1.4.0"),
+        ("1.9.0", "1.10.0", "1.10.0"),
+        ("1.3.0", "1.3.0rc1", "1.3.0"),
+        ("1.3.0-SNAPSHOT", "1.3.0", "1.3.0"),
+        ("1.3.0", "1.3.0-SNAPSHOT", "1.3.0"),
+        ("1.3.0-SNAPSHOT", "1.3.0-SNAPSHOT", "1.3.0-SNAPSHOT"),
+    ],
+)
+def test_publish_preserves_newer_stable_version(
+    generated_path, airflow_site_dir, published, incoming, expected
+):
+    archive = Path(airflow_site_dir) / "docs-archive" / "java-sdk"
+    existing = archive / published
+    existing.mkdir(parents=True)
+    (existing / "index.html").write_text("previous docs", encoding="utf-8")
+    (archive / "stable.txt").write_text(published + "\n", encoding="utf-8")
+    _stage_java_sdk_docs(generated_path, incoming)
+    publisher = DocsPublisher("java-sdk", None, False)
+    assert publisher.publish(True, airflow_site_dir) == (0, "Docs published: java-sdk")
+    assert (archive / incoming / "index.html").read_text(encoding="utf-8") == "docs"
+    assert (archive / "stable.txt").read_text(encoding="utf-8") == expected + "\n"
+    if incoming != published:
+        assert (existing / "index.html").read_text(encoding="utf-8") == "previous docs"
+
+
+@pytest.mark.parametrize(("published", "incoming"), [("invalid", "1.3.0"), ("1.3.0", "invalid")])
+def test_invalid_version_does_not_replace_docs(generated_path, airflow_site_dir, published, incoming):
+    archive = Path(airflow_site_dir) / "docs-archive" / "java-sdk"
+    target = archive / incoming
+    target.mkdir(parents=True)
+    (target / "index.html").write_text("previous docs", encoding="utf-8")
+    (archive / "stable.txt").write_text(published + "\n", encoding="utf-8")
+    _stage_java_sdk_docs(generated_path, incoming)
+    with pytest.raises(InvalidVersion):
+        DocsPublisher("java-sdk", None, False).publish(True, airflow_site_dir)
+    assert (target / "index.html").read_text(encoding="utf-8") == "previous docs"
+    assert (archive / "stable.txt").read_text(encoding="utf-8") == published + "\n"
