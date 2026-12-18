@@ -53,6 +53,26 @@ class TestHBaseCLIHook:
     """Test HBase Administration Hook."""
 
     @patch("airflow.providers.apache.hbase.hooks.hbase_cli.HBaseCLIHook.get_connection")
+    def test_prepare_command_uses_worker_configuration(self, mock_get_conn):
+        mock_get_conn.return_value = Connection(
+            conn_id="hbase_cli_default",
+            conn_type="hbase_cli",
+            host="unused-host",
+            port=1234,
+            login="unused-login",
+            password="unused-password",
+            extra='{"java_home": "/custom/java", "hbase_home": "/custom/hbase"}',
+        )
+        hbase_cli.os.environ["HBASE_CONF_DIR"] = "/worker/hbase-conf"
+
+        command, env = HBaseCLIHook()._prepare_command(["backup", "history"])
+
+        assert command == ["/custom/hbase/bin/hbase", "backup", "history"]
+        assert env["JAVA_HOME"] == "/custom/java"
+        assert env["HBASE_HOME"] == "/custom/hbase"
+        assert env["HBASE_CONF_DIR"] == "/worker/hbase-conf"
+
+    @patch("airflow.providers.apache.hbase.hooks.hbase_cli.HBaseCLIHook.get_connection")
     @patch("airflow.providers.apache.hbase.hooks.hbase_cli.subprocess.run", autospec=True)
     def test_create_backup_set(self, mock_run, mock_get_conn):
         """Test create backup set."""
