@@ -418,6 +418,7 @@ class TestExecuteTaskMakeVersionData:
         *,
         has_created_dag_version=True,
         ti_dag_version_data=None,
+        created_bundle_name="test-bundle",
     ):
         """Build a mock TI with the attributes ExecuteTask.make() reads.
 
@@ -458,6 +459,7 @@ class TestExecuteTaskMakeVersionData:
         ti.dag_version.version_data = ti_dag_version_data
 
         if has_created_dag_version:
+            ti.dag_run.created_dag_version.bundle_name = created_bundle_name
             ti.dag_run.created_dag_version.bundle_version = bundle_version
             ti.dag_run.created_dag_version.version_data = version_data
         else:
@@ -494,6 +496,22 @@ class TestExecuteTaskMakeVersionData:
         assert workload.bundle_info.version == "abc123"
         assert workload.bundle_info.version_data is None
 
+    @pytest.mark.parametrize(
+        ("bundle_version", "expected_name"),
+        [
+            pytest.param("abc123", "old-bundle", id="pinned-run-keeps-its-bundle"),
+            pytest.param(None, "test-bundle", id="unpinned-run-follows-the-current-bundle"),
+        ],
+    )
+    def test_bundle_name_after_the_dag_moves_bundles(self, bundle_version, expected_name):
+        ti = self._make_mock_ti(
+            bundle_version=bundle_version, version_data=None, created_bundle_name="old-bundle"
+        )
+
+        workload = ExecuteTask.make(ti)
+
+        assert workload.bundle_info.name == expected_name
+
     def test_mid_run_dag_version_bump_uses_run_pinned_manifest(self):
         """Regression: a mid-run DAG re-parse can bump ti.dag_version to a newer version while the
         run stays pinned. make() must ship the run's pinned manifest (created_dag_version), not the
@@ -518,7 +536,9 @@ class TestExecuteCallbackMakeVersionData:
     """Tests for ExecuteCallback.make() threading version_data through BundleInfo."""
 
     @staticmethod
-    def _make_mocks(bundle_version, version_data, *, has_created_dag_version=True):
+    def _make_mocks(
+        bundle_version, version_data, *, has_created_dag_version=True, created_bundle_name="test-bundle"
+    ):
         """Build mock Callback + DagRun with the attributes ExecuteCallback.make() reads."""
         from unittest.mock import Mock
 
@@ -534,6 +554,7 @@ class TestExecuteCallbackMakeVersionData:
         dag_run.dag_model.bundle_name = "test-bundle"
         dag_run.dag_model.relative_fileloc = "dags/test_dag.py"
         if has_created_dag_version:
+            dag_run.created_dag_version.bundle_name = created_bundle_name
             dag_run.created_dag_version.bundle_version = bundle_version
             dag_run.created_dag_version.version_data = version_data
         else:
@@ -560,6 +581,22 @@ class TestExecuteCallbackMakeVersionData:
 
         assert workload.bundle_info.version is None
         assert workload.bundle_info.version_data is None
+
+    @pytest.mark.parametrize(
+        ("bundle_version", "expected_name"),
+        [
+            pytest.param("abc123", "old-bundle", id="pinned-run-keeps-its-bundle"),
+            pytest.param(None, "test-bundle", id="unpinned-run-follows-the-current-bundle"),
+        ],
+    )
+    def test_bundle_name_after_the_dag_moves_bundles(self, bundle_version, expected_name):
+        callback, dag_run = self._make_mocks(
+            bundle_version=bundle_version, version_data=None, created_bundle_name="old-bundle"
+        )
+
+        workload = ExecuteCallback.make(callback=callback, dag_run=dag_run)
+
+        assert workload.bundle_info.name == expected_name
 
     def test_missing_created_dag_version_yields_none(self):
         """A pinned run without a created_dag_version yields no version_data."""
