@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from unittest import mock
 
@@ -24,7 +25,13 @@ import pytest
 from task_sdk.definitions.test_callback import TEST_CALLBACK_KWARGS, TEST_CALLBACK_PATH, UNIMPORTABLE_DOT_PATH
 
 from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
-from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference, VariableInterval
+from airflow.sdk.definitions.deadline import (
+    BaseDeadlineReference,
+    DagRunQueuedAtDeadline,
+    DeadlineAlert,
+    DeadlineReference,
+    VariableInterval,
+)
 from airflow.sdk.definitions.variable import Variable
 from airflow.sdk.exceptions import AirflowRuntimeError, RemovedInAirflow4Warning
 
@@ -146,6 +153,104 @@ class TestDeadlineAlert:
 
         alert_set = {alert1, alert2}
         assert len(alert_set) == 1
+
+    @pytest.mark.parametrize(
+        ("ref1", "ref2", "should_equal"),
+        [
+            pytest.param(
+                DeadlineReference.FIXED_DATETIME(DEFAULT_DATE),
+                DeadlineReference.FIXED_DATETIME(DEFAULT_DATE),
+                True,
+                id="fixed_datetime_same",
+            ),
+            pytest.param(
+                DeadlineReference.FIXED_DATETIME(DEFAULT_DATE),
+                DeadlineReference.FIXED_DATETIME(DEFAULT_DATE + timedelta(hours=1)),
+                False,
+                id="fixed_datetime_different",
+            ),
+            pytest.param(
+                DeadlineReference.AVERAGE_RUNTIME(max_runs=10, min_runs=5),
+                DeadlineReference.AVERAGE_RUNTIME(max_runs=10, min_runs=5),
+                True,
+                id="average_runtime_same",
+            ),
+            pytest.param(
+                DeadlineReference.AVERAGE_RUNTIME(max_runs=5),
+                DeadlineReference.AVERAGE_RUNTIME(max_runs=10),
+                False,
+                id="average_runtime_different_max_runs",
+            ),
+            pytest.param(
+                DeadlineReference.AVERAGE_RUNTIME(max_runs=10, min_runs=2),
+                DeadlineReference.AVERAGE_RUNTIME(max_runs=10, min_runs=5),
+                False,
+                id="average_runtime_different_min_runs",
+            ),
+        ],
+    )
+    def test_deadline_alert_equality_and_hash_with_parameterized_references(self, ref1, ref2, should_equal):
+        alert1 = DeadlineAlert(
+            reference=ref1,
+            interval=timedelta(hours=1),
+            callback=TEST_DEADLINE_CALLBACK,
+        )
+        alert2 = DeadlineAlert(
+            reference=ref2,
+            interval=timedelta(hours=1),
+            callback=TEST_DEADLINE_CALLBACK,
+        )
+
+        assert (alert1 == alert2) is should_equal
+        assert (alert2 == alert1) is should_equal
+        assert len({alert1, alert2}) == (1 if should_equal else 2)
+        if should_equal:
+            assert hash(alert1) == hash(alert2)
+
+    def test_deadline_alert_equality_is_symmetric_for_reference_subclasses(self):
+        class SubQueuedAtDeadline(DagRunQueuedAtDeadline):
+            pass
+
+        base_alert = DeadlineAlert(
+            reference=DeadlineReference.DAGRUN_QUEUED_AT,
+            interval=timedelta(hours=1),
+            callback=TEST_DEADLINE_CALLBACK,
+        )
+        sub_alert = DeadlineAlert(
+            reference=SubQueuedAtDeadline(),
+            interval=timedelta(hours=1),
+            callback=TEST_DEADLINE_CALLBACK,
+        )
+
+        assert sub_alert != base_alert
+        assert base_alert != sub_alert
+        assert len({base_alert, sub_alert}) == 2
+
+    def test_deadline_alert_with_unhashable_custom_dataclass_reference(self):
+        @dataclass
+        class CustomOffsetDeadline(BaseDeadlineReference):
+            offset_minutes: int = 5
+
+        alert1 = DeadlineAlert(
+            reference=CustomOffsetDeadline(5),
+            interval=timedelta(hours=1),
+            callback=TEST_DEADLINE_CALLBACK,
+        )
+        alert2 = DeadlineAlert(
+            reference=CustomOffsetDeadline(5),
+            interval=timedelta(hours=1),
+            callback=TEST_DEADLINE_CALLBACK,
+        )
+        alert3 = DeadlineAlert(
+            reference=CustomOffsetDeadline(10),
+            interval=timedelta(hours=1),
+            callback=TEST_DEADLINE_CALLBACK,
+        )
+
+        assert alert1 == alert2
+        assert hash(alert1) == hash(alert2)
+        assert alert1 != alert3
+        assert len({alert1, alert2, alert3}) == 2
 
     @pytest.mark.parametrize(
         ("test_callback", "expected_name", "expected_pass"),
@@ -279,6 +384,50 @@ class TestDeadlineAlert:
 
         assert alert.interval == timedelta(hours=1)
         assert type(alert.interval) is timedelta
+
+
+class TestDeadlineReference:
+    @pytest.mark.parametrize(
+        ("ref1", "ref2", "should_equal"),
+        [
+            pytest.param(
+                DeadlineReference.FIXED_DATETIME(DEFAULT_DATE),
+                DeadlineReference.FIXED_DATETIME(DEFAULT_DATE),
+                True,
+                id="fixed_datetime_same",
+            ),
+            pytest.param(
+                DeadlineReference.FIXED_DATETIME(DEFAULT_DATE),
+                DeadlineReference.FIXED_DATETIME(DEFAULT_DATE + timedelta(hours=1)),
+                False,
+                id="fixed_datetime_different",
+            ),
+            pytest.param(
+                DeadlineReference.AVERAGE_RUNTIME(max_runs=10, min_runs=5),
+                DeadlineReference.AVERAGE_RUNTIME(max_runs=10, min_runs=5),
+                True,
+                id="average_runtime_same",
+            ),
+            pytest.param(
+                DeadlineReference.AVERAGE_RUNTIME(max_runs=5),
+                DeadlineReference.AVERAGE_RUNTIME(max_runs=10),
+                False,
+                id="average_runtime_different_max_runs",
+            ),
+            pytest.param(
+                DeadlineReference.AVERAGE_RUNTIME(max_runs=10, min_runs=2),
+                DeadlineReference.AVERAGE_RUNTIME(max_runs=10, min_runs=5),
+                False,
+                id="average_runtime_different_min_runs",
+            ),
+        ],
+    )
+    def test_parameterized_references_hashable_and_compare_by_value(self, ref1, ref2, should_equal):
+        assert (ref1 == ref2) is should_equal
+        assert (ref2 == ref1) is should_equal
+        assert len({ref1, ref2}) == (1 if should_equal else 2)
+        if should_equal:
+            assert hash(ref1) == hash(ref2)
 
 
 class TestVariableInterval:

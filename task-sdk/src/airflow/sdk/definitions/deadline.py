@@ -113,7 +113,7 @@ class DagRunExecutionStartedDeadline(BaseDeadlineReference):
     evaluation_timing = DAGRUN_EXECUTION_STARTED_TIMING
 
 
-@dataclass
+@dataclass(eq=False)
 class FixedDatetimeDeadline(BaseDeadlineReference):
     """A deadline that always returns a fixed datetime."""
 
@@ -132,7 +132,7 @@ class FixedDatetimeDeadline(BaseDeadlineReference):
         return cls(_datetime=timezone.from_timestamp(reference_data["datetime"]))
 
 
-@dataclass
+@dataclass(eq=False)
 class AverageRuntimeDeadline(BaseDeadlineReference):
     """A deadline that calculates the average runtime from past DAG runs."""
 
@@ -240,15 +240,20 @@ class DeadlineAlert:
         if not isinstance(other, DeadlineAlert):
             return NotImplemented
         return (
-            isinstance(self.reference, type(other.reference))
+            self.reference == other.reference
             and self.interval == other.interval
             and self.callback == other.callback
         )
 
     def __hash__(self) -> int:
+        try:
+            reference_hash = hash(self.reference)
+        except TypeError:
+            # Custom @dataclass references set __hash__ = None unless eq=False or frozen=True.
+            reference_hash = hash(type(self.reference).__name__)
         return hash(
             (
-                type(self.reference).__name__,
+                reference_hash,
                 self.interval,
                 self.callback,
             )
