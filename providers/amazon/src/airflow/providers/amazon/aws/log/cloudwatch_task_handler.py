@@ -109,6 +109,8 @@ def _check_bool(instance: Any, attribute: attrs.Attribute, value: Any) -> None:
 # How long, in seconds, a task log's stream listing is reused, and how many listings are kept.
 _STREAM_NAMES_TTL = 60
 _STREAM_NAMES_MAX_ENTRIES = 1024
+# Watchtower defaults to 60 s, which loses up to a minute of logs on an abrupt stop (kill -9 / OOM).
+_DEFAULT_SEND_INTERVAL = 5
 
 
 @attrs.define(kw_only=True)
@@ -121,6 +123,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
     log_group_arn: str
     log_stream_name: str = ""
+    send_interval: int = _DEFAULT_SEND_INTERVAL
     log_group: str = attrs.field(init=False, repr=False)
     region_name: str = attrs.field(init=False, repr=False)
     _cached_handler: watchtower.CloudWatchLogHandler | None = attrs.field(
@@ -189,6 +192,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             log_group_name=self.log_group,
             log_stream_name=self.log_stream_name,
             use_queues=True,
+            send_interval=self.send_interval,
             boto3_client=self.hook.get_conn(),
             json_serialize_default=_json_serialize or json_serialize_legacy,
         )
@@ -287,6 +291,14 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             return
 
         handler.flush()
+        with contextlib.suppress(AttributeError, TypeError):
+            for stream, q in list(handler.queues.items()):
+                if q.unfinished_tasks > 0:
+                    self.log.warning(
+                        "Timed out waiting to flush CloudWatch log stream %s; %d queued item(s) remain",
+                        stream,
+                        q.unfinished_tasks,
+                    )
 
     def _flush_stream(self, path: os.PathLike | str) -> None:
         handler = self._cached_handler
@@ -305,14 +317,24 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
 
         try:
             queues = handler.queues
+            target_stream = direct
             q = queues.get(direct)
             if q is None and dir_stream is not None:
                 # Rotated and held watcher files share the live file's stream under its producer dir.
+                target_stream = dir_stream
                 q = queues.get(dir_stream)
             if q is not None:
                 q.put(handler.FLUSH)
                 with q.all_tasks_done:
-                    q.all_tasks_done.wait_for(lambda: q.unfinished_tasks == 0, timeout=handler.FLUSH_TIMEOUT)
+                    drained = q.all_tasks_done.wait_for(
+                        lambda: q.unfinished_tasks == 0, timeout=handler.FLUSH_TIMEOUT
+                    )
+                if not drained:
+                    self.log.warning(
+                        "Timed out waiting to flush CloudWatch log stream %s; %d queued item(s) remain",
+                        target_stream,
+                        q.unfinished_tasks,
+                    )
         except (AttributeError, TypeError):
             if dir_stream is not None:
                 if not self._warned_flush_fallback:

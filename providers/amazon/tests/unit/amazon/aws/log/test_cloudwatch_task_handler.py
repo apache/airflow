@@ -1292,6 +1292,56 @@ class TestCloudWatchPerStreamFlush:
         assert fake_handler.flush.call_count == 2
         mock_warn.assert_called_once()
 
+    def test_default_send_interval_is_short_and_configurable(self, tmp_path):
+        default_io = self._make_io(tmp_path)
+        assert default_io.handler.send_interval == 5
+
+        with conf_vars(
+            {
+                ("logging", "base_log_folder"): tmp_path.as_posix(),
+                ("logging", "remote_base_log_folder"): f"cloudwatch://{TASKS_ARN}",
+                ("logging", "delete_local_logs"): "False",
+                ("logging", "remote_task_handler_kwargs"): '{"send_interval": 2}',
+            }
+        ):
+            custom_io = CloudWatchRemoteLogIO.from_config()
+            self._ios.append(custom_io)
+            assert custom_io.handler.send_interval == 2
+
+    @pytest.mark.parametrize("method", ["upload", "close"])
+    def test_flush_timeout_names_stream_with_undelivered_events(self, tmp_path, method):
+        subject = self._make_io(tmp_path)
+        stuck_stream = "triggers/trigger_id=10/triggerer_job_id=3/trigger.log"
+        cond = mock.MagicMock(spec=["__enter__", "__exit__", "wait_for"])
+        cond.__enter__.return_value = cond
+        cond.__exit__.return_value = False
+        cond.wait_for.return_value = False
+        stuck_queue = mock.Mock(
+            spec=["put", "all_tasks_done", "unfinished_tasks"],
+            all_tasks_done=cond,
+            unfinished_tasks=3,
+        )
+        fake_handler = mock.Mock(
+            spec=["queues", "FLUSH", "FLUSH_TIMEOUT", "flush", "shutting_down"],
+            queues={stuck_stream: stuck_queue},
+            FLUSH=object(),
+            FLUSH_TIMEOUT=0.01,
+            shutting_down=False,
+        )
+        subject._cached_handler = fake_handler
+
+        with mock.patch.object(subject.log, "warning", autospec=True) as mock_log_warn:
+            if method == "upload":
+                subject.upload(stuck_stream, None)
+            else:
+                subject.close()
+
+        mock_log_warn.assert_called_once_with(
+            "Timed out waiting to flush CloudWatch log stream %s; %d queued item(s) remain",
+            stuck_stream,
+            3,
+        )
+
 
 @pytest.mark.db_test
 class TestCloudwatchTaskHandler:
