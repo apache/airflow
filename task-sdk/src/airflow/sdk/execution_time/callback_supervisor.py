@@ -56,6 +56,7 @@ from airflow.sdk.execution_time.context import (
     build_deadline_callback_context,
     convert_stored_callback_context,
     render_callback_kwargs,
+    set_current_team_name,
 )
 from airflow.sdk.execution_time.request_handlers import (
     handle_get_connection,
@@ -329,6 +330,7 @@ class CallbackSubprocess(WatchedSubprocess):
         deadline_time: str | None = None,
         multi_team: bool = False,
         bundle_info: _BundleInfoLike | None = None,
+        team_name: str | None = None,
         client: Client,
         logger: FilteringBoundLogger | None = None,
         **kwargs,
@@ -344,6 +346,9 @@ class CallbackSubprocess(WatchedSubprocess):
 
             _log = structlog.get_logger(logger_name="callback_runner")
             task_runner.SUPERVISOR_COMMS = CommsDecoder[ToTask, CallbackToSupervisor](log=_log)
+            # Set before initializing the bundle or importing callback code, so that secret
+            # lookups made at import time already resolve to the owning team's values.
+            set_current_team_name(team_name)
             bundle_path = None
 
             # If bundle info is provided, initialize the bundle and ensure its path is importable.
@@ -569,6 +574,7 @@ def supervise_callback(
     multi_team: bool = False,
     log_path: str | None = None,
     bundle_info: _BundleInfoLike | None = None,
+    team_name: str | None = None,
     token: str = "",
     server: str | None = None,
     client: Client | None = None,
@@ -588,6 +594,7 @@ def supervise_callback(
     :param multi_team: Whether the deployment runs in multi-team mode, as the scheduler sees it.
     :param log_path: Path to write logs, if required.
     :param bundle_info: When provided, the bundle's path is added to sys.path so callbacks in Dag Bundles are importable.
+    :param team_name: Team owning the Dag, so Connection and Variable lookups use its secrets.
     :param token: Authentication token for the API client.
     :param server: Base URL of the API server.
     :param client: Optional preconfigured client for communication with the server (mostly for tests).
@@ -628,6 +635,7 @@ def supervise_callback(
                 deadline_time=deadline_time,
                 multi_team=multi_team,
                 bundle_info=bundle_info,
+                team_name=team_name,
                 client=client,
                 logger=logger,
                 subprocess_logs_to_stdout=True,
