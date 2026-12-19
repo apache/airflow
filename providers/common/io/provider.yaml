@@ -68,6 +68,7 @@ integrations:
     how-to-guide:
       - /docs/apache-airflow-providers-common-io/operators.rst
       - /docs/apache-airflow-providers-common-io/transfer.rst
+      - /docs/apache-airflow-providers-common-io/transfer_stats.rst
     tags: [software]
 
 operators:
@@ -77,6 +78,10 @@ operators:
 
 xcom:
   - airflow.providers.common.io.xcom.backend
+
+plugins:
+  - name: common_io_transfer_stats
+    plugin-class: airflow.providers.common.io.plugins.transfer_stats.TransferStatsPlugin
 
 asset-uris:
   - schemes: [file]
