@@ -210,44 +210,31 @@ There are various valid values for the ``schedule`` argument::
 
     For more information different types of scheduling, see :doc:`/authoring-and-scheduling/index`.
 
-Every time you run a Dag, you are creating a new instance of that Dag which
-Airflow calls a :doc:`Dag Run <dag-run>`. Dag Runs can run in parallel for the
-same Dag, and each has a defined data interval, which identifies the period of
-data the tasks should operate on.
+Every time you run a Dag, Airflow creates a new :doc:`Dag Run <dag-run>`.
+Dag Runs for the same Dag can run in parallel. Their timetable determines
+their :ref:`data intervals <data-interval>`, which identify the period of data
+the tasks should process.
 
-As an example of why this is useful, consider writing a Dag that processes a
-daily set of experimental data. It's been rewritten, and you want to run it on
-the previous 3 months of data---no problem, since Airflow can *backfill* the Dag
-and run copies of it for every day in those previous 3 months, all at once.
+For example, to process one day of data per run, use a data-interval
+timetable such as :ref:`CronDataIntervalTimetable`. You can then
+:doc:`backfill <backfill>` several months of data and process each day in its
+own run. By default in Airflow 3, a cron schedule such as ``@daily`` uses
+:ref:`CronTriggerTimetable`, whose data interval starts and ends at the
+trigger time.
 
-Those Dag Runs will all have been started on the same actual day, but each Dag
-Run will have one data interval covering a single day in that 3 month period,
-and that data interval is all the tasks, operators and sensors inside the Dag
-look at when they run.
+When Airflow creates a Dag Run, the Dag's tasks become
+:ref:`Task Instances <concepts:task-instances>`.
 
-In much the same way a Dag instantiates into a Dag Run every time it's run,
-Tasks specified inside a Dag are also instantiated into
-:ref:`Task Instances <concepts:task-instances>` along with it.
-
-A Dag run will have a start date when it starts, and end date when it ends.
-This period describes the time when the Dag actually 'ran.' Aside from the Dag
-run's start and end date, there is another date called *logical date*
-(formally known as execution date), which describes the intended time a
-Dag run is scheduled or triggered. The reason why this is called
-*logical* is because of the abstract nature of it having multiple meanings,
-depending on the context of the Dag run itself.
-
-For example, if a Dag run is manually triggered by the user, its logical date would be the
-date and time of which the Dag run was triggered, and the value should be equal
-to Dag run's start date. However, when the Dag is being automatically scheduled, with certain
-schedule interval put in place, the logical date is going to indicate the time
-at which it marks the start of the data interval, where the Dag run's start
-date would then be the logical date + scheduled interval.
+A Dag Run's start and end dates record when the run actually started and
+finished. The *logical date* (formerly called *execution date*) is a
+separate value. For scheduled runs, it comes from the timetable. For
+manually triggered runs, it can be supplied explicitly and can differ
+from the actual start date.
 
 .. tip::
 
-    For more information on ``logical date``, see :ref:`data-interval` and
-    :ref:`faq:what-does-execution-date-mean`.
+    See :ref:`data-interval` and :ref:`faq:what-does-execution-date-mean`
+    for more about logical dates and scheduling.
 
 Dag Assignment
 --------------
