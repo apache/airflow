@@ -908,9 +908,12 @@ class DAG:
         """
         from airflow.sdk.definitions.taskgroup import TaskGroup
 
+        # Built once: each nested group's topological_sort would otherwise walk the whole Dag.
+        group_dict = self.task_group.get_task_group_dict()
+
         # TODO: Remove in RemovedInAirflow3Warning
         def nested_topo(group):
-            for node in group.topological_sort():
+            for node in group.topological_sort(group_dict=group_dict):
                 if isinstance(node, TaskGroup):
                     yield from nested_topo(node)
                 else:
