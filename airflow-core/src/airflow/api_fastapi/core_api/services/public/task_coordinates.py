@@ -36,6 +36,7 @@ from airflow.models.dynamic_region import (
 )
 from airflow.models.task_coordinates import TaskCoordinateResolver, public_map_index_expression
 from airflow.models.taskinstance import TaskInstance
+from airflow.utils.session import create_session
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -234,6 +235,29 @@ def _task_scope(
     )
 
 
+def _get_log_task_scope(
+    dag_id: str,
+    dag_run_id: str,
+    task_id: str,
+    dag_bag: DagBagDep,
+    map_index: int = -1,
+    region_id: Annotated[UUID | None, Query()] = None,
+    region_index: Annotated[int | None, Query(ge=-1)] = None,
+) -> TaskScope:
+    # FastAPI dispatches sync dependencies and the route separately. Don't hold a connection
+    # waiting for a worker to run the route while other workers wait for the pool.
+    with create_session(scoped=False) as session:
+        return _task_scope(
+            dag_id=dag_id,
+            dag_run_id=dag_run_id,
+            task_id=task_id,
+            resolver=TaskCoordinateResolver(dag_bag, session),
+            map_index=map_index,
+            region_id=region_id,
+            region_index=region_index,
+        )
+
+
 def _unmapped_task_scope(
     dag_id: str,
     dag_run_id: str,
@@ -253,4 +277,5 @@ def _unmapped_task_scope(
 
 
 TaskScopeDep = Annotated[TaskScope, Depends(_task_scope)]
+LogTaskScopeDep = Annotated[TaskScope, Depends(_get_log_task_scope)]
 UnmappedTaskScopeDep = Annotated[TaskScope, Depends(_unmapped_task_scope)]
