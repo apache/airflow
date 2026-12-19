@@ -421,7 +421,7 @@ class ContextTest {
 
     Assertions.assertEquals(
       "Fields FoldClash.targetTable and FoldClash.targettable differ only in case or underscores, so the SDK " +
-        "cannot tell which one a Dag run conf key should go to. Rename one of them.",
+        "cannot tell which one a key should go to. Rename one of them.",
       error.message,
     )
   }
