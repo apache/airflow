@@ -373,6 +373,31 @@ class TestS3RemoteLogIO:
         assert len(errors) == 1
         assert errors[0].exc_info is not None
 
+    def test_stream_reports_a_listing_failure_instead_of_raising(self, caplog):
+        error = ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "ListObjectsV2")
+
+        with mock.patch.object(S3Hook, "list_keys", side_effect=error):
+            with caplog.at_level(logging.ERROR):
+                messages, log_streams = self.subject.stream("1.log", self.ti)
+
+        assert log_streams == []
+        assert len(messages) == 1
+        assert messages[0].startswith(f"Could not list logs in {self.remote_log_location} with error:")
+        assert "ListObjectsV2" in messages[0]
+        errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+        assert len(errors) == 1
+        assert errors[0].exc_info is not None
+
+    def test_read_reports_a_listing_failure_instead_of_raising(self):
+        error = ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "ListObjectsV2")
+
+        with mock.patch.object(S3Hook, "list_keys", side_effect=error):
+            messages, logs = self.subject.read("1.log", self.ti)
+
+        assert len(messages) == 1
+        assert messages[0].startswith(f"Could not list logs in {self.remote_log_location} with error:")
+        assert logs is None
+
     def test_write(self):
         with mock.patch.object(self.subject.log, "error") as mock_error:
             self.subject.write("text", self.remote_log_location)
@@ -584,6 +609,25 @@ class TestS3TaskHandler:
             expected = "*** No logs found on s3 for ti=<TaskInstance: dag_for_testing_s3_task_handler.task_for_testing_s3_log_handler test [success]>\n"
             assert expected in actual
             assert metadata[0] == {"end_of_log": True, "log_pos": 0}
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Log streams are only read on Airflow 3")
+    def test_read_shows_the_other_logs_when_s3_refuses_to_list(self):
+        error = ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "ListObjectsV2")
+        self.s3_task_handler._read_from_logs_server = mock.Mock(
+            return_value=(["http://worker/log"], [iter(["Served line"])])
+        )
+        ti = copy.copy(self.ti)
+        ti.state = TaskInstanceState.SUCCESS
+
+        with mock.patch.object(S3Hook, "list_keys", side_effect=error):
+            log, metadata = self.s3_task_handler.read(ti)
+
+        log = list(log)
+        texts = [message.event for message in log]
+        texts += [source for message in log for source in (getattr(message, "sources", None) or [])]
+        assert any(text.startswith("Could not list logs in s3://bucket/") for text in texts)
+        assert "Served line" in texts
+        assert metadata["end_of_log"] is True
 
     # TODO: Remove when we stop testing for 2.11 compatibility
     @conf_vars({("core", "use_historical_filename_templates"): "True"})
