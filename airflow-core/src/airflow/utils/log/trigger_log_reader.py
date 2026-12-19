@@ -33,13 +33,14 @@ import re
 import threading
 import time
 from collections import deque
+from collections.abc import Iterable as IterableABC
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID
 
 import requests
-from sqlalchemy import not_, select
+from sqlalchemy import func, not_, select
 
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf
@@ -94,6 +95,8 @@ _STORE_COULD_NOT_LIST = "could not list blobs"
 _STORE_BLOB_NOT_READ = "Unable to read remote blob"
 # How OSS, HDFS and CloudWatch say in their sources that a listing failed before they read by exact name.
 _HANDLER_COULD_NOT_LIST = "Could not list "
+# Fallback notice kept in sources when a streaming handler lacks listing permission and reads by job name.
+_REMOTE_LIST_FALLBACK_PREFIX = "Could not list remote logs: "
 _REMOTE_NOT_READ_AFTER_FAILURE = (
     "Remote logs of older triggerer jobs were not read: the remote log store failed."
 )
@@ -118,6 +121,10 @@ _ROTATED_LINES_NOT_FOUND = (
     "Lines logged since the last refresh may be missing before these: the log file was rotated, and a file it"
     " was rotated to could not be read."
 )
+_MOVED_LINES_NOT_FOUND = (
+    "Lines an older triggerer job logged since the last refresh may be missing: its log file moved, and could not"
+    " be read where it went."
+)
 _ROTATED_OFF_NOT_STORED = (
     "Could not read the lines just before the oldest still on the triggerer: it rotated them off before the remote"
     " log store had them, so some may be missing."
@@ -136,12 +143,22 @@ LOG_SERVER_GONE_SECONDS = 30
 # When each of those (host, job directory) is asked again, and the lock that guards them.
 _log_servers_gone: dict[tuple[str, str], float] = {}
 _log_servers_gone_lock = threading.Lock()
-# Most triggerer jobs looked at for a watcher: each costs a remote read, and every triggerer start is a job.
+# When a late triggerer's log server last could not be read, by host: it is not asked again for one health check
+# threshold, so a triggerer that stopped answering costs each API server process one wait, not one per read.
+_late_unanswered: dict[str, float] = {}
+# Most triggerer jobs whose remote files or streams are read for one trigger.
 READ_MAX_JOBS = 50
+_EPOCH = datetime.datetime.min.replace(tzinfo=datetime.UTC)
 # Recent lines remembered to drop copies read from another source.
 _SEEN_MAX = 10_000
 # While set, where each live file read ends (just past its last whole line), and a mark of the line before.
 _live_ends: ContextVar[dict[str, tuple[int, list]] | None] = ContextVar("_live_ends", default=None)
+# While set, where each live file a log server had ends and its mark, by host and file; None for one not read.
+_live_reads: ContextVar[dict[tuple[str, str], tuple[int, list] | None] | None] = ContextVar(
+    "_live_reads", default=None
+)
+# While a read runs, the hosts whose log server could not be read: each is asked once, and named once.
+_hosts_failed: ContextVar[set[str] | None] = ContextVar("_hosts_failed", default=None)
 # Most bytes before a cursor's offset it checks are still there: a rotation replaces the file, and the new one can
 # have a line as long, ending alike, at the same offset, so a line is marked from its start, where its time is.
 _MARK_MAX_BYTES = CURSOR_READ_MAX_BYTES
@@ -238,6 +255,14 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
     A task's trigger logs to ``<try log>.trigger.<triggerer job id>.log``, a callback's to the callback's log,
     and an asset watcher to its own files. Needs ``triggerer_job`` and the owner loaded.
     """
+    reset = _hosts_failed.set(set())
+    try:
+        return _read_trigger_logs(trigger, tail_lines=tail_lines, session=session)
+    finally:
+        _hosts_failed.reset(reset)
+
+
+def _read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) -> list[StructuredLogMessage]:
     job = trigger.triggerer_job
     stale = not trigger.is_owner_alive()
     owner = (job.id, job.hostname) if job is not None and (not stale or _is_a_little_late(job)) else None
@@ -250,22 +275,32 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
         try_log = render_task_log_filename(ti, ti.try_number, context=context)
         prefix = f"{FileTaskHandler.add_triggerer_suffix(try_log)}."
         live = FileTaskHandler.add_triggerer_suffix(try_log, job_id=owner[0]) if owner else None
-        if _is_remote_handler_streaming() and (
-            job_ids := _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS)
-        ):
+        others = [
+            (FileTaskHandler.add_triggerer_suffix(try_log, job_id=job_id), (job_id, hostname), late)
+            for job_id, (hostname, late) in _get_served_jobs(trigger, session=session).items()
+            if owner is None or job_id != owner[0]
+        ]
+        if _is_remote_handler_streaming():
             return _read_task_trigger_streams(
+                trigger,
                 str(ti.id),
                 try_log,
                 prefix,
-                job_ids,
                 live=live,
                 owner=owner,
                 live_late=stale,
+                others=others,
                 tail_lines=tail_lines,
                 session=session,
             )
         return _read_tail(
-            stored=prefix, local=[prefix], live=live, owner=owner, live_late=stale, tail_lines=tail_lines
+            stored=prefix,
+            local=[prefix],
+            live=live,
+            owner=owner,
+            live_late=stale,
+            others=others,
+            tail_lines=tail_lines,
         )
     if (
         kind == TriggerKind.CALLBACK
@@ -277,8 +312,19 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
                 validate_log_path_component(component)
         except ValueError:
             return [StructuredLogMessage(event=f"Not reading a log outside the log folder: {path}")]
+        # A callback's file has the same name on every triggerer: ask each other host that serves a job's files.
+        hosts: dict[str, tuple[tuple[int, str | None], bool]] = {}
+        for job_id, (hostname, late) in _get_served_jobs(trigger, session=session).items():
+            if owner is None or hostname != owner[1]:
+                hosts.setdefault(hostname, ((job_id, hostname), late))
         return _read_tail(
-            stored=path, local=[path], live=path, owner=owner, live_late=stale, tail_lines=tail_lines
+            stored=path,
+            local=[path],
+            live=path,
+            owner=owner,
+            live_late=stale,
+            others=[(path, job, late) for job, late in hosts.values()],
+            tail_lines=tail_lines,
         )
     return _read_watcher_tail(trigger, owner=owner, tail_lines=tail_lines, session=session)
 
@@ -296,15 +342,18 @@ def read_trigger_logs_with_cursor(
     database connection while a log server or store answers, it commits the session before each such read,
     unless the session has changes not flushed yet when called; changes already flushed are committed.
     """
+    job = trigger.triggerer_job
     ends: dict[str, tuple[int, list]] = {}
+    reads: dict[tuple[str, str], tuple[int, list] | None] = {}
     reset = _live_ends.set(ends)
+    reset_reads = _live_reads.set(reads)
     reset_read = _reading.set((_releasable(session), time.monotonic() + REMOTE_READ_MAX_SECONDS))
     try:
         lines = read_trigger_logs(trigger, tail_lines=tail_lines, session=session)
     finally:
         _live_ends.reset(reset)
+        _live_reads.reset(reset_reads)
         _reading.reset(reset_read)
-    job = trigger.triggerer_job
     if not ends or job is None or not job.hostname or not trigger.is_owner_alive():
         return lines, None
     path = _get_live_path(trigger, job.id, session=session)
@@ -312,7 +361,20 @@ def read_trigger_logs_with_cursor(
         return lines, None
     offset, mark = ends[path]
     cursor = {"trigger_id": trigger.id, "job_id": job.id, "path": path, "offset": offset, "mark": mark}
-    if trigger.kind == TriggerKind.ASSET_WATCHER:
+    watcher = trigger.kind == TriggerKind.ASSET_WATCHER
+    # The other jobs' files read live, each read on from where this read ended in it.
+    others = []
+    for (host, other), end in reads.items():
+        if (host, other) == (job.hostname, path):
+            continue
+        at = _get_other(host, other, end if end is None or not watcher else ends.get(other, end))
+        # A watcher's is placed as its own file is: past the file before a live file with no line yet, if one was read.
+        if watcher and end is not None and (past := _get_cursor_past_rotation(at, ends)).get("part") != 0:
+            at = past
+        others.append(at)
+    if others:
+        cursor["others"] = others
+    if watcher:
         cursor = _get_cursor_past_rotation(cursor, ends)
     return lines, cursor
 
@@ -355,15 +417,17 @@ def read_trigger_logs_since(
     """
     Return the lines the trigger's triggerer logged since ``cursor``, the cursor to read on from, and whether more.
 
-    Only the live file is read, and at most ``CURSOR_READ_MAX_BYTES`` of it: when more was logged since, the lines
+    The live file is read, and at most ``CURSOR_READ_MAX_BYTES`` of it: when more was logged since, the lines
     up to the last whole one read are returned, with a cursor that reads on from it and True. An asset watcher's
     file replaced by a rotation is read on in the files it was rotated to. A watcher no longer on the cursor's
     triggerer, or whose triggerer is late, is read on in its files there or as stored, to their end; then, once it
-    is on another live triggerer, in that one's files from their start. None when the lines can't be read this
-    way: another kind's trigger moved to another triggerer, its file was replaced, or its read failed. A watcher
-    whose log server fails keeps its cursor, and says once that newer lines are not shown yet. Raises
-    ``TriggerLogsBusyError`` for more than ``CURSOR_BIG_READ_BYTES`` since, or a read of rotated files, while
-    another such read runs. Commits the session before the read, as ``read_trigger_logs_with_cursor`` does.
+    is on another live triggerer, in that one's files from their start. Each other job's file a full read read live,
+    and the files of a job a watcher left, are read on too, as ``_read_others_since`` does, and the lines are merged
+    in time order. None when the lines can't be read this way: another kind's trigger moved to another
+    triggerer, its file was replaced, or its read failed. A watcher whose log server fails keeps its cursor, and
+    says once that newer lines are not shown yet. Raises ``TriggerLogsBusyError`` for more than
+    ``CURSOR_BIG_READ_BYTES`` since, or a read of rotated files, while another such read runs. Commits the session
+    before the read, as ``read_trigger_logs_with_cursor`` does.
     """
     releasable = _releasable(session)
     job = trigger.triggerer_job
@@ -374,26 +438,197 @@ def read_trigger_logs_since(
     if owner is None or owner.id != cursor["job_id"]:
         if (left_on := _get_left_host(trigger, cursor, session=session)) is None:
             return None
+    watched = cursor.get("others", [])
+    hosts: dict[str, bool] = {}
+    if watched:
+        # Whether the host of each file is late, to wait for it briefly; one no triggerer runs on serves none.
+        # Without a session that can't be told, so it is read in full.
+        if session is None:
+            return None
+        hosts = {hostname: late for hostname, late in _get_served_jobs(trigger, session=session).values()}
     _release_connection(releasable)
     # A watcher's rotated files can be in the store: read for at most ``REMOTE_READ_MAX_SECONDS``, as a full read.
     reset_read = _reading.set((releasable, time.monotonic() + REMOTE_READ_MAX_SECONDS))
     try:
-        if left_on is not None:
-            return _read_rotated_since(trigger, cursor, left_on=left_on, moved_to=owner)
-        # A rotation can move a file between the log server finding it and opening it, which cuts its answer
-        # off: asked again, it answers for the file where it is now. Not again once the notice was shown.
-        for _ in range(1 if cursor.get("slow") else 2):
-            try:
-                return _read_since(trigger, cursor, job.hostname)
-            except _LogServerUnreadable as e:
-                if trigger.kind != TriggerKind.ASSET_WATCHER:
-                    return None
-                if not e.cut_off:
-                    break
-        notice = [] if cursor.get("slow") else [StructuredLogMessage(event=_LOG_SERVER_NOT_READ)]
-        return notice, {**cursor, "slow": True}, False
+        if (read := _read_own_since(trigger, cursor, left_on=left_on, owner=owner)) is None:
+            return None
+        lines, after, more = read
+        if not watched and not after.get("others"):
+            return read
+        own_host = owner.hostname if owner is not None and after["job_id"] == owner.id else left_on
+        # A file this read handed over from is read on from the next one.
+        added = after.get("others", [])[len(watched) :]
+        other_lines, others, other_more = _read_others_since(trigger, watched, hosts)
+        return (
+            _merge_in_time([lines, *other_lines]),
+            _watch(after, [*others, *added], own_host),
+            more or other_more,
+        )
     finally:
         _reading.reset(reset_read)
+
+
+def _read_own_since(
+    trigger: Trigger, cursor: dict, *, left_on: str | None, owner: Job | None
+) -> tuple[list[StructuredLogMessage], dict, bool] | None:
+    """Read on from ``cursor`` in the trigger's own files, as ``read_trigger_logs_since`` does."""
+    if left_on is not None:
+        return _read_rotated_since(trigger, cursor, left_on=left_on, moved_to=owner)
+    hostname = trigger.triggerer_job.hostname
+    # A rotation can move a file between the log server finding it and opening it, which cuts its answer
+    # off: asked again, it answers for the file where it is now. Not again once the notice was shown.
+    for _ in range(1 if cursor.get("slow") else 2):
+        try:
+            return _read_since(trigger, cursor, hostname)
+        except _LogServerUnreadable as e:
+            if trigger.kind != TriggerKind.ASSET_WATCHER:
+                return None
+            if not e.cut_off:
+                break
+    notice = [] if cursor.get("slow") else [StructuredLogMessage(event=_LOG_SERVER_NOT_READ)]
+    return notice, {**cursor, "slow": True}, False
+
+
+def _get_other(host: str, path: str, end: tuple[int, list] | None) -> dict:
+    """Return how a cursor keeps another job's file it reads on in: offset None for one not read yet."""
+    offset, mark = end if end is not None else (None, [0, ""])
+    return {"host": host, "path": path, "offset": offset, "mark": mark}
+
+
+def _watch(cursor: dict, others: list[dict], own_host: str | None) -> dict:
+    """
+    Return ``cursor`` reading on in ``others`` too, but in its own file.
+
+    A cursor before the first file of the job it moved to reads on in that file where the tab's read of it ended.
+    """
+    kept = [other for other in others if (other["host"], other["path"]) != (own_host, cursor["path"])]
+    own = next((other for other in others if other not in kept and other["offset"] is not None), None)
+    after = {key: value for key, value in cursor.items() if key != "others"}
+    if own is not None and after.get("part") == 0 and not after["offset"]:
+        position = {key: value for key, value in own.items() if key not in ("host", "path")}
+        after = {**_get_cursor_at(after, None, own["offset"], own["mark"]), **position}
+    return {**after, "others": kept} if kept else after
+
+
+def _read_others_since(
+    trigger: Trigger, others: list[dict], hosts: dict[str, bool]
+) -> tuple[list[list[StructuredLogMessage]], list[dict], bool]:
+    """
+    Read on in each of ``others``, other jobs' files a cursor reads on in, from where the last read of it ended.
+
+    Return their lines, where each ends now, and whether one has more than a read keeps, as
+    ``_read_other_since`` reads each. A file is dropped once no triggerer runs on its host. A host that does not
+    answer is asked again next time, and, late, after one health check threshold.
+    """
+    lines: list[list[StructuredLogMessage]] = []
+    kept: list[dict] = []
+    more = False
+    failed: set[str] = set()
+    for other in others:
+        host = other["host"]
+        if host not in hosts:
+            continue
+        late = hosts[host]
+        if host in failed or (
+            late
+            and _late_unanswered_notice(host, get_log_server_url(host, other["path"], LogType.TRIGGER))
+            is not None
+        ):
+            kept.append(other)
+            continue
+        try:
+            other_lines, after, other_more = _read_other_since(
+                trigger, other, timeout=LATE_OWNER_TIMEOUT if late else None
+            )
+        except _LogServerUnreadable:
+            failed.add(host)
+            if late:
+                _mark_late_unanswered(host)
+            kept.append(other)
+            continue
+        lines.append(other_lines)
+        if after is not None:
+            kept.append(after)
+        more = more or other_more
+    return lines, kept, more
+
+
+def _read_other_since(
+    trigger: Trigger, other: dict, *, timeout: float | None
+) -> tuple[list[StructuredLogMessage], dict | None, bool]:
+    """
+    Read on in one other job's file a cursor reads on in; return its lines, where it ends now, and whether more.
+
+    Where it ends is None once it is read to its end and gone from its host, or its host has none of it. A file a
+    full read could not read is read from its start. An asset watcher's is one place in all of that job's files, as
+    the trigger's own is: one no longer where it was read is read on in the files it went to, on its host or in the
+    store, as ``_read_rotated_since`` reads them, and so is one with no line read yet, from their start. Another
+    kind's, stored and then removed or emptied by its host, is read on as stored, as ``_read_moved_since`` does.
+    """
+    host, path = other["host"], other["path"]
+    at = other if other["offset"] is not None else {**other, "offset": 0}
+    watcher = trigger.kind == TriggerKind.ASSET_WATCHER
+    gone = False
+    if not (watcher and {"part", "search", "stream"} & other.keys()):
+        try:
+            return _read_live_since(at, host, timeout=timeout, missing_ok=False)
+        except _LiveFileReplaced as e:
+            gone = isinstance(e, _LiveFileGone)
+        if gone and (other["offset"] is None or not (watcher or at["offset"])):
+            return [], None, False
+        if not watcher:
+            try:
+                moved_lines, stored_live = _read_moved_since(at)
+            except _RemoteReadsTimedOut:
+                # Looked for again next time.
+                return [], other, False
+            return moved_lines, None if gone or stored_live else _get_other(host, path, (0, [0, ""])), False
+        if not at["mark"][0]:
+            at = {**at, "part": 0}
+    files = _RotatedFiles(host, path, timeout=timeout)
+    files.live_gone = gone
+    read = _read_rotated_since(trigger, at, beside=files)
+    if read is None:
+        return [], None, False
+    lines, after, more = read
+    return lines, None if after.pop("ended", False) else after, more
+
+
+def _read_moved_since(other: dict) -> tuple[list[StructuredLogMessage], bool]:
+    """
+    Return the lines past ``other``'s offset in its file as stored once its host removed or emptied it, and if found.
+
+    Read to its end, else with a notice that lines may be missing after them; not found, the notice alone.
+    """
+    mark = other["mark"]
+    found = _RotatedFiles(other["host"], other["path"], left=True).read_stored_live(
+        other["offset"] - mark[0], CURSOR_READ_MAX_BYTES, mark
+    )
+    stored_live = found is not None
+    if found is None:
+        return [StructuredLogMessage(event=_MOVED_LINES_NOT_FOUND)], False
+    data, ended = found
+    data = data[: data.rfind(b"\n") + 1]
+    first = data.find(b"\n") + 1 if other.get("long_line") else 0
+    moved = list(_merge_lines([data[first:].decode(errors="replace").split("\n")[:-1]]))
+    if not ended:
+        moved.append(StructuredLogMessage(event=_MOVED_LINES_NOT_FOUND))
+    return moved, stored_live
+
+
+def _merge_in_time(streams: list[list[StructuredLogMessage]]) -> list[StructuredLogMessage]:
+    """Merge lines read from several files, each in time order, by time; a line without one stays after its last."""
+
+    def keyed(index: int, messages: list[StructuredLogMessage]):
+        last: datetime.datetime = DEFAULT_SORT_DATETIME
+        for number, message in enumerate(messages):
+            last = message.timestamp or last
+            yield (last, index, number), message
+
+    merged = heapq.merge(
+        *(keyed(i, messages) for i, messages in enumerate(streams)), key=lambda line: line[0]
+    )
+    return [message for _, message in merged]
 
 
 def _get_left_host(trigger: Trigger, cursor: dict, *, session: Session | None) -> str | None:
@@ -415,6 +650,18 @@ def _get_start_cursor(trigger: Trigger, job: Job) -> dict:
     return {"trigger_id": trigger.id, "job_id": job.id, "path": path, "offset": 0, "mark": [0, ""], "part": 0}
 
 
+def _hand_over(trigger: Trigger, cursor: dict, job: Job, left_at: dict | None = None) -> dict:
+    """
+    Return a cursor before the first of a watcher's files on job ``job``, reading on in those ``cursor`` reads on in.
+
+    With ``left_at``, where the read ended in the files of the job it left, as another job's file a cursor reads on
+    in: also there, as that triggerer can still log to them, as once it resumes after a stall.
+    """
+    start = _get_start_cursor(trigger, job)
+    others = [*cursor.get("others", []), *([] if left_at is None else [left_at])]
+    return {**start, "others": others} if others else start
+
+
 def _read_since(
     trigger: Trigger, cursor: dict, hostname: str
 ) -> tuple[list[StructuredLogMessage], dict, bool] | None:
@@ -424,12 +671,15 @@ def _read_since(
     return _read_rotated_since(trigger, cursor)
 
 
-def _read_live_since(cursor: dict, hostname: str) -> tuple[list[StructuredLogMessage], dict, bool]:
+def _read_live_since(
+    cursor: dict, hostname: str, *, timeout: float | None = None, missing_ok: bool = True
+) -> tuple[list[StructuredLogMessage], dict, bool]:
     """
     Read on from ``cursor`` in the trigger's live file on ``hostname``, as ``read_trigger_logs_since`` does.
 
-    Raises ``_LiveFileReplaced`` when the file is not the cursor's any more, as after a rotation, and
-    ``_LogServerUnreadable`` when the log server did not answer as one does.
+    Raises ``_LiveFileReplaced`` when the file is not the cursor's any more, as after a rotation, ``_LiveFileGone``
+    when it is not there past its start (or at all, unless ``missing_ok``), and ``_LogServerUnreadable`` when the
+    log server did not answer as one does.
     """
     path, offset = cursor["path"], cursor["offset"]
     # The line before the offset is read again: if it is not the same, the file was replaced, as by a rotation.
@@ -441,6 +691,7 @@ def _read_live_since(cursor: dict, hostname: str) -> tuple[list[StructuredLogMes
             get_log_server_url(hostname, path, LogType.TRIGGER),
             path,
             headers={"Range": f"bytes={offset - marked}-{offset + CURSOR_READ_MAX_BYTES - 1}"},
+            **({"timeout": timeout} if timeout else {}),
         )
         size = response.headers.get("content-range", "").rpartition("/")[2]
         if response.status_code == 206 and size.isdigit() and int(size) - offset > CURSOR_BIG_READ_BYTES:
@@ -457,7 +708,7 @@ def _read_live_since(cursor: dict, hostname: str) -> tuple[list[StructuredLogMes
             _big_cursor_read.release()
         raise _LogServerUnreadable(path) from e
     try:
-        if response.status_code == 404 and offset == 0:
+        if response.status_code == 404 and offset == 0 and missing_ok:
             # The trigger has not logged on this triggerer yet.
             return [], cursor, False
         if response.status_code == 416:
@@ -466,7 +717,7 @@ def _read_live_since(cursor: dict, hostname: str) -> tuple[list[StructuredLogMes
                 return [], cursor, False
             raise _LiveFileReplaced
         if response.status_code == 404:
-            raise _LiveFileReplaced
+            raise _LiveFileGone
         if response.status_code != 206:
             raise _LogServerUnreadable(path)
         if marked:
@@ -499,7 +750,12 @@ def _read_live_since(cursor: dict, hostname: str) -> tuple[list[StructuredLogMes
 
 
 def _read_rotated_since(
-    trigger: Trigger, cursor: dict, *, left_on: str | None = None, moved_to: Job | None = None
+    trigger: Trigger,
+    cursor: dict,
+    *,
+    left_on: str | None = None,
+    moved_to: Job | None = None,
+    beside: _RotatedFiles | None = None,
 ) -> tuple[list[StructuredLogMessage], dict, bool] | None:
     """
     Read on from ``cursor`` in the files an asset watcher's live file was rotated to, then in the new live file.
@@ -507,17 +763,20 @@ def _read_rotated_since(
     A cursor in a replaced live file finds its file again, newest first, by the line before its offset; one before
     the watcher's first file on its triggerer reads them from their start. With ``left_on``, the host of a
     triggerer job the watcher left or whose triggerer is late, its files are read there or as stored, to their
-    end, and then, if the watcher is on live triggerer ``moved_to``, the cursor returned is before its files.
+    end, and then, if the watcher is on live triggerer ``moved_to``, the cursor returned is before its files. With
+    ``beside``, another job's files the cursor is in, beside the trigger's own, read as those of its triggerer are:
+    once read to their end with that job's live file gone, the cursor returned is marked ``ended``.
     """
     job = trigger.triggerer_job
     mark = cursor.get("mark") or [0, ""]
     start = cursor.get("part") == 0 or (left_on is not None and not mark[0] and "part" not in cursor)
-    if left_on is None:
+    if left_on is None and beside is None:
         if job is None or not job.hostname or trigger.kind != TriggerKind.ASSET_WATCHER:
             return None
         if not (mark[0] or start) or cursor["path"] != get_trigger_log_relative_path(trigger.id, job.id):
             return None
-    files = _RotatedFiles(left_on or job.hostname, cursor["path"], left=left_on is not None)
+    files = beside or _RotatedFiles(left_on or job.hostname, cursor["path"], left=left_on is not None)
+    missing = _ROTATED_LINES_NOT_FOUND if beside is None else _MOVED_LINES_NOT_FOUND
     lines: list[StructuredLogMessage] = []
     after = cursor
     found: tuple[int | str | None, bytes, bool] | None = None
@@ -529,7 +788,7 @@ def _read_rotated_since(
         """Add a streaming store's lines; return the cursor after them while it has more than one answer keeps."""
         nonlocal after, streamed_bytes
         if streamed is None:
-            lines.append(StructuredLogMessage(event=_ROTATED_LINES_NOT_FOUND))
+            lines.append(StructuredLogMessage(event=missing))
             return None
         lines.extend(streamed.messages)
         if streamed.more:
@@ -538,6 +797,27 @@ def _read_rotated_since(
             # Until the read moves on into a file, it reads on after the last of them, which leave fewer bytes.
             after, streamed_bytes = {**cursor, "stream": streamed.last}, streamed.size
         return None
+
+    def end(at: dict) -> dict:
+        """Return ``at``, past the last of the files, marked ended once read beside and that job's live file is gone."""
+        return {**at, "ended": True} if beside is not None and files.live_gone else at
+
+    def read_rest_streamed(left_at: dict | None) -> tuple[list[StructuredLogMessage], dict, bool]:
+        """Read the rest of the lines in a streaming store, with no file left; then on in ``moved_to``'s, or end."""
+        since = _get_stream_since(cursor, mark)
+        streamed = _read_stream_since(cursor["path"], since, None, trigger_id=trigger.id)
+        last = (streamed.last if streamed is not None else None) or since
+        # The store can still be behind on what the job logged after its newest line here: read on there.
+        behind = bool(last and time.time() * 1000 - last[0] < STREAM_LAG_MAX_SECONDS * 1000)
+        if streamed is None and behind:
+            return lines, after, False
+        if (more := add_streamed(streamed)) is not None:
+            return lines, more, True
+        if behind:
+            return lines, after, False
+        if moved_to is None:
+            return lines, {**after, "ended": True}, False
+        return lines, _hand_over(trigger, cursor, moved_to, left_at), False
 
     # As a big live read: it can parse ``CURSOR_READ_MAX_BYTES`` of lines, and stream more looking for its file.
     if not _big_cursor_read.acquire(blocking=False):
@@ -548,10 +828,10 @@ def _read_rotated_since(
             step = files.read_next(0, cursor, CURSOR_READ_MAX_BYTES)
             if isinstance(step, bool):
                 if files.left and moved_to is not None and not step:
-                    return [], _get_start_cursor(trigger, moved_to), False
-                return [], cursor, step
+                    return [], _hand_over(trigger, cursor, moved_to), False
+                return [], cursor if step else end(cursor), step
             if step[3]:
-                lines.append(StructuredLogMessage(event=_ROTATED_LINES_NOT_FOUND))
+                lines.append(StructuredLogMessage(event=missing))
             elif step[0] != 1 and _is_remote_handler_streaming():
                 # A streaming store keeps no rotated file: lines before the first file here are only in its stream.
                 try:
@@ -579,9 +859,14 @@ def _read_rotated_since(
                 found = candidate, *read
                 break
         position, long_line = (0, False) if start else (cursor["offset"], cursor.get("long_line", False))
+        newest = None
         if found is None and files.left:
-            # Not found on the triggerer it left nor in the store: on from the start of the files of the one it is
-            # on now, saying lines may be missing; until then, looked for again.
+            # The newest file of the job still on the triggerer it left is read on in, as on its own triggerer: the
+            # store need not have what that triggerer logged there, as while it was frozen.
+            newest = files.read_newest(CURSOR_READ_MAX_BYTES)
+        if found is None and files.left and newest is not None and newest[0] is None and not newest[1]:
+            # Not found on the triggerer it left nor in the store, with no file of it left there: on from the start
+            # of the files of the one it is on now, saying lines may be missing; until then, looked for again.
             if moved_to is None:
                 # A streaming store has the lines it logged until it stopped: read on there, as no file is left.
                 try:
@@ -595,20 +880,13 @@ def _read_rotated_since(
                 if (more := add_streamed(streamed)) is not None:
                     return lines, more, True
                 return lines, after, False
-            # A streaming store has the rest of its lines there, if any.
-            since = _get_stream_since(cursor, mark)
-            streamed = _read_stream_since(cursor["path"], since, None, trigger_id=trigger.id)
-            last = (streamed.last if streamed is not None else None) or since
-            # The store can still be behind on what the job logged after its newest line here: read on there.
-            behind = bool(last and time.time() * 1000 - last[0] < STREAM_LAG_MAX_SECONDS * 1000)
-            if streamed is None and behind:
-                return lines, after, False
-            if (more := add_streamed(streamed)) is not None:
-                return lines, more, True
-            if behind:
-                return lines, after, False
-            return lines, _get_start_cursor(trigger, moved_to), False
-        if found is None and "part" not in cursor and "stream" not in cursor:
+            # A streaming store has the rest of its lines there, if any. Its log server can answer again, as a
+            # triggerer frozen whole resumes: read on there then.
+            in_live = files.log_server_gone and not {"part", "search", "stream"} & cursor.keys()
+            return read_rest_streamed(
+                _get_other(files.hostname, cursor["path"], (cursor["offset"], mark)) if in_live else None
+            )
+        if found is None and newest is None and "part" not in cursor and "stream" not in cursor:
             # A stopping triggerer stores its live file, then empties or removes it: read on in the stored copy.
             stored = files.read_stored_live(position - mark[0], CURSOR_READ_MAX_BYTES, mark)
             if stored is not None and stored[0]:
@@ -618,7 +896,11 @@ def _read_rotated_since(
                 live = files.read(None, 0, CURSOR_READ_MAX_BYTES) or (b"", True)
                 found, position, long_line = (None, *live), 0, False
         if found is None:
-            found, position, long_line = files.read_newest(CURSOR_READ_MAX_BYTES), 0, False
+            newest = newest or files.read_newest(CURSOR_READ_MAX_BYTES)
+            if beside is not None and newest[0] is None and files.live_gone:
+                # None of its files is left on its host.
+                return read_rest_streamed(None)
+            found, position, long_line = newest, 0, False
             try:
                 streamed = _read_stream_since(
                     cursor["path"], _get_stream_since(cursor, mark), found[1], trigger_id=trigger.id
@@ -656,16 +938,25 @@ def _read_rotated_since(
             if name is None:
                 if files.left and ended and moved_to is not None:
                     # Read to the end of its files on the triggerer it left: on in those of the one it is on now.
-                    return lines, _get_start_cursor(trigger, moved_to), False
-                return lines, after, not ended
+                    left_at = _get_other(files.hostname, cursor["path"], (after["offset"], after["mark"]))
+                    return lines, _hand_over(trigger, cursor, moved_to, left_at), False
+                return lines, end(after) if ended else after, not ended
             if not ended or left <= 0:
                 return lines, after, True
             step = files.read_next(name, after, left)
             if isinstance(step, bool):
-                return lines, after, step
+                if files.left and moved_to is not None and not step:
+                    # Its files there end in a live file with no line, or one that can't be read: on in those of
+                    # the one it is on now, saying lines may be missing when it can't, and on there too, after the
+                    # file before that live file, as a rotation before its next line is told by that file's.
+                    if files.log_server_gone and files.read_stored_live(0, 1, [0, ""]) is None:
+                        lines.append(StructuredLogMessage(event=missing))
+                    left_at = _get_other(files.hostname, cursor["path"], (after["offset"], after["mark"]))
+                    return lines, _hand_over(trigger, cursor, moved_to, {**left_at, "part": name}), False
+                return lines, after if step else end(after), step
             name, data, ended, gone = step
             if gone:
-                lines.append(StructuredLogMessage(event=_ROTATED_LINES_NOT_FOUND))
+                lines.append(StructuredLogMessage(event=missing))
             position, long_line = 0, False
     except _RemoteReadsTimedOut:
         if found is None and isinstance(searching, int) and not isinstance(cursor.get("part"), int):
@@ -690,6 +981,10 @@ def _get_cursor_at(cursor: dict, name: int | str | None, offset: int, mark: list
 
 class _LiveFileReplaced(Exception):
     """A cursor's live file was replaced, as by a rotation: read on in the files it was rotated to."""
+
+
+class _LiveFileGone(_LiveFileReplaced):
+    """A cursor's live file is not on its triggerer any more, as once stored and removed, or rotated."""
 
 
 class _LogServerUnreadable(Exception):
@@ -724,8 +1019,11 @@ class _RotatedFiles:
     can be stored, as a triggerer stores it when it stops.
     """
 
-    def __init__(self, hostname: str, path: str, *, left: bool = False):
+    def __init__(self, hostname: str, path: str, *, left: bool = False, timeout: float | None = None):
         self.hostname, self.path, self.left = hostname, path, left
+        self.timeout = LATE_OWNER_TIMEOUT if left else timeout
+        # Its host answered that it has no live file, nor the store a copy of it, at the last read of it.
+        self.live_gone = False
         # Bytes read from the store, which reads a file from its start.
         self.streamed = 0
         self._stored: dict[int, RawLogStream] | None = None
@@ -785,6 +1083,8 @@ class _RotatedFiles:
             if name is None and self.left and not (read and len(read[0]) > marked):
                 # Stored when its triggerer stopped, which then empties or removes it.
                 read = self._read_store(None, start, marked + max_bytes, mark) or read
+            if name is None:
+                self.live_gone = read is None and not self.log_server_gone
         if read is None or not mark:
             return read
         data, ended = read
@@ -794,7 +1094,7 @@ class _RotatedFiles:
 
     def read_newest(self, max_bytes: int) -> tuple[int | str | None, bytes, bool]:
         """Return the newest rotated file from its start, or the live file when there is none."""
-        for name in itertools.islice(self.list_newest_first(None), 3):
+        for name in itertools.islice((name for name in self.list_newest_first(None) if name is not None), 3):
             if (read := self.read(name, 0, max_bytes)) is not None:
                 return name, *read
         return None, *(self.read(None, 0, max_bytes) or (b"", True))
@@ -859,7 +1159,7 @@ class _RotatedFiles:
                 get_log_server_url(self.hostname, path, LogType.TRIGGER),
                 path,
                 headers={"Range": f"bytes={start}-{start + max_bytes - 1}"},
-                **({"timeout": LATE_OWNER_TIMEOUT} if self.left else {}),
+                **({"timeout": self.timeout} if self.timeout else {}),
             )
             data = _read_body(response, max_bytes) if response.status_code == 206 else b""
         except Exception as e:
@@ -984,73 +1284,327 @@ def _get_live_path(trigger: Trigger, job_id: int, *, session: Session) -> str | 
     return None
 
 
-def _read_tail(*, tail_lines: int, **read: Any) -> list[StructuredLogMessage]:
+def _read_tail(
+    *, tail_lines: int, others: Iterable[tuple[str, tuple[int, str | None], bool]] = (), **read: Any
+) -> list[StructuredLogMessage]:
+    """Read a log's copies, then each of ``others``."""
     sources, lines, size = _read_sources(tail_lines=tail_lines, max_bytes=READ_MAX_BYTES, **read)
+    more_sources, more_lines, size = _read_others(others, tail_lines=tail_lines, size=size)
+    sources.extend(more_sources)
+    lines.extend(more_lines)
     if size > READ_MAX_BYTES:
         sources.append(_NOT_READ_PAST_CAP)
     return _build_tail(sources, lines, tail_lines=tail_lines)
 
 
+def _read_others(
+    others: Iterable[tuple[str, tuple[int, str | None], bool]], *, tail_lines: int, size: int
+) -> tuple[list[str], list[list[str]], int]:
+    """Read each of ``others``, a job's file, live from its host (briefly if late), after ``size`` bytes read."""
+    sources: list[str] = []
+    lines: list[list[str]] = []
+    for path, job, late in others:
+        if size >= READ_MAX_BYTES:
+            break
+        # A cursor reads on in the owner's file only: another host's file of the same name does not move it.
+        reset = _live_ends.set({})
+        try:
+            job_sources, job_lines, job_size = _read_sources(
+                stored=path,
+                local=[],
+                live=path,
+                owner=job,
+                remote=False,
+                live_missing_ok=True,
+                live_late=late,
+                tail_lines=tail_lines,
+                max_bytes=READ_MAX_BYTES - size,
+            )
+        finally:
+            _live_ends.reset(reset)
+        sources.extend(job_sources)
+        lines.extend(job_lines)
+        size += job_size
+    return sources, lines, size
+
+
+def _format_job_range(job_ids: Sequence[int]) -> str:
+    return f"job {job_ids[0]}" if len(job_ids) == 1 else f"jobs {min(job_ids)} to {max(job_ids)}"
+
+
+def _is_list_permission_error(error: Exception) -> bool:
+    return (
+        isinstance(error, PermissionError) or "AccessDenied" in str(error) or "not authorized" in str(error)
+    )
+
+
+def _order_job_ids(job_ids: Iterable[int], *, session: Session) -> list[int]:
+    """Order triggerer job ids newest first using DB heartbeats when available, else descending job id."""
+    ids = list(dict.fromkeys(job_ids))
+    if len(ids) <= 1:
+        return ids
+    heartbeats: dict[int, datetime.datetime] = {}
+    rows = session.execute(select(Job.id, Job.latest_heartbeat).where(Job.id.in_(ids)))
+    if isinstance(rows, IterableABC):
+        for job_id, latest_heartbeat in rows:
+            if latest_heartbeat is not None:
+                heartbeats[job_id] = (
+                    latest_heartbeat
+                    if latest_heartbeat.tzinfo is not None
+                    else latest_heartbeat.replace(tzinfo=datetime.UTC)
+                )
+    return sorted(ids, key=lambda job_id: (heartbeats.get(job_id, _EPOCH), job_id), reverse=True)
+
+
+def _task_job_id_from_source(source: str, prefix: str) -> int | None:
+    _, found, rest = source.partition(prefix)
+    if not found and ":" in prefix:
+        _, found, rest = source.partition(prefix.replace(":", "_"))
+    if not found:
+        return None
+    candidate = rest.partition(".")[0].split("/", 1)[0]
+    return int(candidate) if candidate.isascii() and candidate.isdigit() else None
+
+
+def _partition_task_remote(
+    sources: list[str], streams: list[RawLogStream], prefix: str
+) -> tuple[dict[int, tuple[list[str], list[RawLogStream]]], tuple[list[str], list[RawLogStream]]]:
+    by_job: dict[int, tuple[list[str], list[RawLogStream]]] = {}
+    unkeyed_sources: list[str] = []
+    unkeyed_streams: list[RawLogStream] = []
+    for src, stream in zip(sources, streams):
+        job_id = _task_job_id_from_source(src, prefix)
+        if job_id is not None:
+            job_srcs, job_streams = by_job.setdefault(job_id, ([], []))
+            job_srcs.append(src)
+            job_streams.append(stream)
+        else:
+            unkeyed_sources.append(src)
+            unkeyed_streams.append(stream)
+    return by_job, (unkeyed_sources, unkeyed_streams)
+
+
+def _partition_watcher_remote(
+    sources: list[str], streams: list[RawLogStream]
+) -> tuple[
+    dict[int, tuple[list[str], list[RawLogStream]]],
+    dict[str, tuple[list[str], list[RawLogStream]]],
+    tuple[list[str], list[RawLogStream]],
+]:
+    by_job: dict[int, tuple[list[str], list[RawLogStream]]] = {}
+    jobless: dict[str, tuple[list[str], list[RawLogStream]]] = {}
+    unkeyed_sources: list[str] = []
+    unkeyed_streams: list[RawLogStream] = []
+    for index, (src, stream) in enumerate(zip(sources, streams)):
+        _, key, rest = src.partition(f"{TRIGGERER_JOB_ID_KEY}=")
+        if not key:
+            unkeyed_sources.append(src)
+            unkeyed_streams.append(stream)
+            continue
+        producer = rest.split("/", 1)[0]
+        if (job_id := parse_trigger_log_dir_id(TRIGGERER_JOB_ID_KEY, f"{key}{producer}")) is not None:
+            job_srcs, job_streams = by_job.setdefault(job_id, ([], []))
+            job_srcs.append(src)
+            job_streams.append(stream)
+        else:
+            jl_srcs, jl_streams = jobless.setdefault(producer or f"/{index}", ([], []))
+            jl_srcs.append(src)
+            jl_streams.append(stream)
+    return by_job, jobless, (unkeyed_sources, unkeyed_streams)
+
+
+def _append_skipped_job_notices(
+    sources: list[str],
+    *,
+    skipped: Sequence[int],
+    more_jobs: bool,
+    fallback_jobs: Sequence[int],
+    local_only: bool = False,
+    over_cap: bool = False,
+) -> None:
+    if skipped:
+        if local_only:
+            sources.append(f"Local logs of triggerer {_format_job_range(skipped)} were not read.")
+        else:
+            sources.append(f"Older logs, of triggerer {_format_job_range(skipped)}, were not read.")
+    if more_jobs and fallback_jobs:
+        sources.append(f"Logs of triggerer jobs before {min(fallback_jobs)} were not looked for.")
+    if over_cap:
+        sources.append(_NOT_READ_PAST_CAP)
+
+
 def _read_task_trigger_streams(
+    trigger: Trigger,
     ti_id: str,
     try_log: str,
     prefix: str,
-    job_ids: list[int],
     *,
     live: str | None,
     owner: tuple[int, str | None] | None,
     live_late: bool,
+    others: Iterable[tuple[str, tuple[int, str | None], bool]],
     tail_lines: int,
     session: Session,
 ) -> list[StructuredLogMessage]:
-    """Read a task trigger's remote streams by name: a streaming handler keeps one per triggerer job."""
+    """
+    Read a task trigger's remote streams by prefix once, or by job name if listing is not permitted.
 
-    def read_job(job_id: int, read: int, unreadable: int) -> tuple[list[str], list[list[str]], int]:
+    Then the files of ``others`` live, as ``_read_tail`` does: a triggerer sends its lines to the store a little
+    after it logs them, and one late to heartbeat not at all until it is back.
+    """
+    listed_sources: list[str] = []
+    listed_streams: list[RawLogStream] = []
+    remote_notes: list[str] = []
+    fallback = False
+    remote = True
+    try:
+        listed_sources, listed_streams = _read_remote_streams(prefix, tail_lines=tail_lines)
+    except Exception as e:
+        if _is_list_permission_error(e):
+            remote_notes.append(f"{_REMOTE_LIST_FALLBACK_PREFIX}{e}")
+            fallback = True
+        else:
+            remote_notes.append(f"{_REMOTE_READ_FAILED}: {e}")
+            remote_notes.append(_REMOTE_NOT_READ_AFTER_FAILURE)
+            remote = False
+
+    remote_by_job: dict[int, tuple[list[str], list[RawLogStream]] | None] = {}
+    unkeyed: tuple[list[str], list[RawLogStream]] = ([], [])
+    more_jobs = False
+    skipped_cap_jobs: list[int] = []
+    fallback_jobs: list[int] = []
+
+    if fallback:
+        recent = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS + 1)
+        fallback_jobs, more_jobs = recent[:READ_MAX_JOBS], len(recent) > READ_MAX_JOBS
+        candidates = list(dict.fromkeys([*([owner[0]] if owner else []), *fallback_jobs]))
+        if len(candidates) > READ_MAX_JOBS:
+            candidates = candidates[:READ_MAX_JOBS]
+            more_jobs = True
+        job_ids = candidates
+        remote_by_job = {job_id: None for job_id in job_ids}
+    elif remote:
+        if len(listed_sources) != len(listed_streams):
+            unkeyed = (listed_sources, listed_streams)
+            job_ids = []
+        else:
+            partitioned, unkeyed = _partition_task_remote(listed_sources, listed_streams, prefix)
+            other_jobs = _order_job_ids(
+                partitioned.keys() - ({owner[0]} if owner else set()), session=session
+            )
+            all_jobs = [*([owner[0]] if owner and owner[0] in partitioned else []), *other_jobs]
+            job_ids, skipped_cap_jobs = all_jobs[:READ_MAX_JOBS], all_jobs[READ_MAX_JOBS:]
+            remote_by_job = {job_id: partitioned[job_id] for job_id in job_ids}
+    else:
+        job_ids = []
+
+    def read_unkeyed(read: int, unreadable_count: int) -> tuple[list[str], list[list[str]], int]:
+        u_sources, u_lines, u_size = _read_sources(
+            stored=prefix,
+            local=[],
+            tail_lines=tail_lines,
+            max_bytes=max(READ_MAX_BYTES - read, 0),
+            remote=remote,
+            remote_result=unkeyed,
+            unreadable_left=max(READ_MAX_UNREADABLE_FILES - unreadable_count, 0),
+        )
+        return u_sources, [s for s in u_lines if next(_filter_lines(s, "ti_id", ti_id), None)], u_size
+
+    def read_job(job_id: int, read: int, unreadable_count: int) -> tuple[list[str], list[list[str]], int]:
         job_sources, job_lines, job_size = _read_sources(
             stored=FileTaskHandler.add_triggerer_suffix(try_log, job_id=job_id),
             local=[],
             tail_lines=tail_lines,
-            max_bytes=READ_MAX_BYTES - read,
-            unreadable_left=READ_MAX_UNREADABLE_FILES - unreadable,
+            max_bytes=max(READ_MAX_BYTES - read, 0),
+            remote=remote,
+            remote_result=remote_by_job[job_id],
+            unreadable_left=max(READ_MAX_UNREADABLE_FILES - unreadable_count, 0),
         )
         # A job that never ran the trigger answers with a notice, not a line of the try.
         return job_sources, [s for s in job_lines if next(_filter_lines(s, "ti_id", ti_id), None)], job_size
 
+    unreadable = _count_unreadable(remote_notes)
+    unkeyed_sources: list[str] = []
+    unkeyed_lines: list[list[str]] = []
+    unkeyed_size = 0
+    if remote and (unkeyed[0] or unkeyed[1]):
+        unkeyed_sources, unkeyed_lines, unkeyed_size = read_unkeyed(0, unreadable)
+        unreadable += _count_unreadable(unkeyed_sources)
+
     # The owner's stream is read first, before its live file, as a cursor starts where the live read ends.
-    first = {owner[0]: read_job(owner[0], 0, 0)} if owner and owner[0] in job_ids else {}
-    sources, lines, size = _read_sources(
+    first = (
+        {owner[0]: read_job(owner[0], unkeyed_size, unreadable)}
+        if owner and owner[0] in remote_by_job
+        else {}
+    )
+    pre_read_size = unkeyed_size + sum(job_size for _, _, job_size in first.values())
+    sources, lines, live_size = _read_sources(
         stored=prefix,
         local=[prefix],
         live=live,
         owner=owner,
         live_late=live_late,
         tail_lines=tail_lines,
-        max_bytes=READ_MAX_BYTES - sum(job_size for _, _, job_size in first.values()),
+        max_bytes=max(READ_MAX_BYTES - pre_read_size, 0),
         remote=False,
     )
-    found = unreadable = 0
+    if remote_notes:
+        sources.extend(remote_notes)
+    if unkeyed_lines or any(map(_is_unread, unkeyed_sources)):
+        sources.extend(unkeyed_sources)
+    lines.extend(unkeyed_lines)
+    size = pre_read_size + live_size
+    found = sum(1 for _ in _merge_lines(lines))
     ends: dict[int, datetime.datetime] | None = None
-    for job_id in [*first, *(job_id for job_id in job_ids if job_id not in first)]:
-        if size >= READ_MAX_BYTES:
-            break
-        if found >= tail_lines:
-            # The trigger can be back on a triggerer that ran it before: read on while a job wrote after them.
-            if ends is None:
-                ends = _get_triggerer_job_ends(job_ids, session=session)
-            if _has_ended_before_tail(ends.get(job_id), lines, tail_lines=tail_lines):
+
+    for idx, job_id in enumerate(job_ids):
+        is_first = job_id in first
+        if not is_first:
+            if size >= READ_MAX_BYTES:
+                _append_skipped_job_notices(
+                    sources,
+                    skipped=skipped_cap_jobs,
+                    more_jobs=more_jobs,
+                    fallback_jobs=fallback_jobs,
+                    over_cap=True,
+                )
                 break
-        job_sources, job_lines, job_size = first.get(job_id) or read_job(job_id, size, unreadable)
+            if found >= tail_lines:
+                # The trigger can be back on a triggerer that ran it before: read on while a job wrote after them.
+                if ends is None:
+                    ends = _get_triggerer_job_ends(job_ids, session=session)
+                if _has_ended_before_tail(ends.get(job_id), lines, tail_lines=tail_lines):
+                    _append_skipped_job_notices(
+                        sources,
+                        skipped=[*job_ids[idx:], *skipped_cap_jobs],
+                        more_jobs=more_jobs,
+                        fallback_jobs=fallback_jobs,
+                    )
+                    break
+        job_sources, job_lines, job_size = first[job_id] if is_first else read_job(job_id, size, unreadable)
         unreadable += _count_unreadable(job_sources)
         failed = _stop_remote_reads(job_sources, unreadable)
         if job_lines or any(map(_is_unread, job_sources)):
             sources.extend(job_sources)
         lines.extend(job_lines)
         found += sum(map(len, job_lines))
-        size += job_size
+        if not is_first:
+            size += job_size
         if failed:
+            if more_jobs and fallback_jobs:
+                sources.append(f"Logs of triggerer jobs before {min(fallback_jobs)} were not looked for.")
             break
-    if size > READ_MAX_BYTES:
-        sources.append(_NOT_READ_PAST_CAP)
+    else:
+        _append_skipped_job_notices(
+            sources,
+            skipped=skipped_cap_jobs,
+            more_jobs=more_jobs,
+            fallback_jobs=fallback_jobs,
+            over_cap=size > READ_MAX_BYTES,
+        )
+    more_sources, more_lines, _ = _read_others(others, tail_lines=tail_lines, size=size)
+    sources.extend(more_sources)
+    lines.extend(more_lines)
     return _build_tail(sources, lines, tail_lines=tail_lines)
 
 
@@ -1060,103 +1614,276 @@ def _read_watcher_tail(
     """
     Read an asset watcher's files newest triggerer first, and stop once enough lines are read.
 
-    With no triggerer known, as after ``airflow db clean``, the trigger's whole directory is read. A triggerer
-    without a ``Job`` names its directory by an id no ``Job`` row has: those local files are always read, and
-    the whole directory remotely while no live ``Job`` holds the trigger.
+    Discovers jobs that actually ran the trigger by listing the trigger's own folder once and scanning local
+    directories, falling back to recent TriggererJob rows only when a streaming handler cannot list streams.
+    A triggerer without a ``Job`` names its directory by an id no ``Job`` row has: those local files are
+    always read, and its remote files while no live ``Job`` holds the trigger.
     """
     base = Path(os.path.realpath(conf.get("logging", "base_log_folder")))
     local_by_job: dict[int, list[str]] = {}
-    jobless: list[str] = []
+    jobless_local: list[str] = []
     for job_dir in sorted(base.glob(f"{get_trigger_log_dir(trigger.id)}/{TRIGGERER_JOB_ID_KEY}=*")):
         files = [
             path.relative_to(base).as_posix() for path in list_trigger_log_files(job_dir) if path.is_file()
         ]
         if (job_id := parse_trigger_log_dir_id(TRIGGERER_JOB_ID_KEY, job_dir.name)) is None:
-            jobless.extend(files)
+            jobless_local.extend(files)
         elif files:
             local_by_job.setdefault(job_id, []).extend(files)
-    recent = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS + 1)
-    newest, more_jobs = recent[:READ_MAX_JOBS], len(recent) > READ_MAX_JOBS
-    local_only = sorted(local_by_job.keys() - set(newest), reverse=True)
-    # Jobs with files here and no recent row, as on a log folder shared with the triggerers: at most as many again.
-    local_only, not_read = local_only[:READ_MAX_JOBS], local_only[READ_MAX_JOBS:]
+
     stopped_owner_id = (
         trigger.triggerer_job.id if owner is None and trigger.triggerer_job is not None else None
     )
     last_job_id = owner[0] if owner else stopped_owner_id
-    # The owner (or last stopped job) first, then the last to heartbeat: a watcher moves to an older job when a newer one stops.
-    job_ids = list(dict.fromkeys([*([last_job_id] if last_job_id is not None else []), *newest, *local_only]))
-    dead_on_live_host = _get_last_dead_jobs_on_live_hosts(newest, session=session)
-    if not job_ids:
-        # The trailing slash keeps "trigger_id=1/" from also matching "trigger_id=10/".
-        return _read_tail(stored=f"{get_trigger_log_dir(trigger.id)}/", local=jobless, tail_lines=tail_lines)
-    sources: list[str] = (
-        [f"Local logs of triggerer jobs {min(not_read)} to {max(not_read)} were not read."]
-        if not_read
-        else []
-    )
-    lines: list[list[str]] = []
-    found = read = unreadable = 0
-    remote = True
-    # Apart from the walk, which goes by job: these lines can be older or newer than any job's.
-    jobless_lines: list[list[str]] = []
-    streaming = _is_remote_handler_streaming()
     read_jobless_remote = trigger.triggerer_id is None or stopped_owner_id is not None
-    if jobless or read_jobless_remote:
-        jobless_sources, jobless_lines, _ = _read_sources(
-            stored=f"{get_trigger_log_dir(trigger.id)}/",
-            local=jobless,
+
+    # The trailing slash keeps "trigger_id=1/" from also matching "trigger_id=10/".
+    trigger_dir = f"{get_trigger_log_dir(trigger.id)}/"
+    listed_sources: list[str] = []
+    listed_streams: list[RawLogStream] = []
+    sources: list[str] = []
+    remote = True
+    fallback = False
+    eager = _remote_handler_lacks_stream()
+    streaming = _is_remote_handler_streaming()
+    if not eager:
+        try:
+            listed_sources, listed_streams = _read_remote_streams(trigger_dir, tail_lines=tail_lines)
+        except Exception as e:
+            # A streaming handler reads the jobs' streams by name, which a failed permissioned listing doesn't stop.
+            if streaming and _is_list_permission_error(e):
+                sources.append(f"{_REMOTE_LIST_FALLBACK_PREFIX}{e}")
+                fallback = True
+            else:
+                sources.append(f"{_REMOTE_READ_FAILED}: {e}")
+                sources.append(_REMOTE_NOT_READ_AFTER_FAILURE)
+                remote = False
+
+        if remote and any(src.startswith(_STORE_COULD_NOT_LIST) for src in listed_sources):
+            sources.extend(listed_sources)
+            sources.append(_REMOTE_NOT_READ_AFTER_FAILURE)
+            remote = False
+
+    remote_by_job: dict[int, tuple[list[str], list[RawLogStream]]] = {}
+    jobless_remote: dict[str, tuple[list[str], list[RawLogStream]]] = {}
+    unkeyed_remote: tuple[list[str], list[RawLogStream]] = ([], [])
+    unpaired_remote: tuple[list[str], list[RawLogStream]] | None = None
+    if not eager and remote and not fallback:
+        if len(listed_sources) != len(listed_streams):
+            # Stores that read eagerly (e.g. Azure Blob) may omit streams for failed blobs.
+            unpaired_remote = (listed_sources, listed_streams)
+            remote = False
+        else:
+            remote_by_job, jobless_remote, unkeyed_remote = _partition_watcher_remote(
+                listed_sources, listed_streams
+            )
+
+    lines: list[list[str]] = []
+    jobless_lines: list[list[str]] = []
+    found = read = 0
+    unreadable = _count_unreadable(sources)
+
+    if unpaired_remote is not None:
+        up_sources, up_lines, up_size = _read_sources(
+            stored=trigger_dir,
+            local=[],
+            tail_lines=tail_lines,
+            max_bytes=READ_MAX_BYTES,
+            remote=True,
+            remote_result=unpaired_remote,
+            trigger_id=trigger.id,
+            unreadable_left=READ_MAX_UNREADABLE_FILES - unreadable,
+            keep_per_stream=True,
+        )
+        unreadable += _count_unreadable(up_sources)
+        _stop_remote_reads(up_sources, unreadable)
+        if up_lines or any(map(_is_unread, up_sources)):
+            sources.extend(up_sources)
+        lines.extend(up_lines)
+        found += sum(1 for _ in _merge_lines(up_lines))
+        read += up_size
+
+    if unkeyed_remote[0] or unkeyed_remote[1]:
+        u_sources, u_lines, _ = _read_sources(
+            stored=trigger_dir,
+            local=[],
+            tail_lines=tail_lines,
+            max_bytes=READ_MAX_BYTES,
+            remote=True,
+            remote_result=unkeyed_remote,
+            unreadable_left=READ_MAX_UNREADABLE_FILES - unreadable,
+        )
+        unreadable += _count_unreadable(u_sources)
+        if _stop_remote_reads(u_sources, unreadable):
+            remote = False
+        if any(u_lines) or not remote or any(map(_is_unread, u_sources)):
+            sources.extend(u_sources)
+        jobless_lines.extend(u_lines)
+
+    per_job = eager or fallback
+    served = _get_served_jobs(trigger, session=session)
+    # The newest job on each host that serves files, live or late: it can have run the watcher before the owner.
+    newest_on_host: dict[str, int] = {}
+    for job_id, (hostname, _) in served.items():
+        newest_on_host[hostname] = max(job_id, newest_on_host.get(hostname, job_id))
+    running = set(newest_on_host.values())
+    since = trigger.created_date if isinstance(trigger.created_date, datetime.datetime) else None
+    more_jobs = False
+    fallback_jobs: list[int] = []
+    skipped_cap_jobs: list[int] = []
+
+    if per_job:
+        recent = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS + 1)
+        fallback_jobs, more_jobs = recent[:READ_MAX_JOBS], len(recent) > READ_MAX_JOBS
+        local_only = sorted(local_by_job.keys() - set(fallback_jobs), reverse=True)
+        local_only, local_not_read = local_only[:READ_MAX_JOBS], local_only[READ_MAX_JOBS:]
+        if local_not_read:
+            sources.append(f"Local logs of triggerer {_format_job_range(local_not_read)} were not read.")
+        dead_on_live_host = _get_last_dead_jobs_on_live_hosts(fallback_jobs, session=session)
+        job_ids = list(
+            dict.fromkeys(
+                [
+                    *([last_job_id] if last_job_id is not None else []),
+                    *fallback_jobs,
+                    *dead_on_live_host,
+                    *running,
+                    *local_only,
+                ]
+            )
+        )
+        if eager and not job_ids:
+            return _read_tail(stored=trigger_dir, local=jobless_local, tail_lines=tail_lines)
+    else:
+        dead_on_live_host = _get_last_dead_jobs_on_live_hosts(since=since, session=session)
+        discovered = set(local_by_job) | set(remote_by_job) | set(dead_on_live_host) | running
+        if last_job_id is not None:
+            discovered.discard(last_job_id)
+        ordered_other = _order_job_ids(discovered, session=session)
+        all_jobs = [*([last_job_id] if last_job_id is not None else []), *ordered_other]
+        job_ids, skipped_cap_jobs = all_jobs[:READ_MAX_JOBS], all_jobs[READ_MAX_JOBS:]
+
+    # Apart from the job walk: jobless triggerers' lines can be older or newer than any job's.
+    if eager and (jobless_local or read_jobless_remote):
+        jobless_sources, jl_lines, _ = _read_sources(
+            stored=trigger_dir,
+            local=jobless_local,
             tail_lines=tail_lines,
             max_bytes=READ_MAX_BYTES,
             remote=read_jobless_remote,
             jobless_only=True,
         )
-        unreadable = _count_unreadable(jobless_sources)
-        # A streaming handler reads the jobs' streams by name, which a failed listing doesn't stop.
-        if not streaming and _stop_remote_reads(jobless_sources, unreadable):
+        unreadable += _count_unreadable(jobless_sources)
+        if _stop_remote_reads(jobless_sources, unreadable):
             remote = False
-        if any(jobless_lines) or not remote or any(map(_is_unread, jobless_sources)):
+        if any(jl_lines) or not remote or any(map(_is_unread, jobless_sources)):
             sources.extend(jobless_sources)
+        jobless_lines.extend(jl_lines)
+    elif not eager and (jobless_local or (remote and read_jobless_remote and jobless_remote)):
+        jl_sources, jl_lines, _ = _read_sources(
+            stored=trigger_dir,
+            local=jobless_local,
+            tail_lines=tail_lines,
+            max_bytes=READ_MAX_BYTES,
+            remote=False,
+        )
+        jobless_lines.extend(jl_lines)
+        remote_jl_sources: list[str] = []
+        if remote and read_jobless_remote and jobless_remote:
+            notices: list[str] = []
+            try:
+                for p_sources, p_streams in jobless_remote.values():
+                    remote_jl_sources.extend(p_sources)
+                    # Listed by id, not time: an unreadable file stops only the older files of its triggerer.
+                    left = min(_count_unreadable(notices) + 1, max(READ_MAX_UNREADABLE_FILES - unreadable, 0))
+                    note = (
+                        _REMOTE_NOT_READ_AFTER_NOTICE
+                        if left == READ_MAX_UNREADABLE_FILES - unreadable
+                        else _TRIGGERER_NOT_READ
+                    )
+                    streams_of = [
+                        _filter_lines(_divert_notices(stream, notices, left, note), "trigger_id", trigger.id)
+                        for stream in p_streams
+                    ]
+                    kept_jl, _ = _keep_newest_files(
+                        streams_of, tail_lines=tail_lines, max_bytes=READ_MAX_BYTES
+                    )
+                    jobless_lines.append(kept_jl)
+                remote_jl_sources.extend(notices)
+            except Exception as e:
+                remote_jl_sources = [f"{_REMOTE_READ_FAILED}: {e}"]
+            unreadable += _count_unreadable(remote_jl_sources)
+            if _stop_remote_reads(remote_jl_sources, unreadable):
+                remote = False
+        combined_jl_sources = [*remote_jl_sources, *jl_sources]
+        if any(jobless_lines) or not remote or any(map(_is_unread, combined_jl_sources)):
+            sources.extend(combined_jl_sources)
+
+    live_hosts = {**{job_id: (hostname, False) for job_id, hostname in dead_on_live_host.items()}, **served}
     ends: dict[int, datetime.datetime] | None = None
-    for job_id in job_ids:
+    for idx, job_id in enumerate(job_ids):
         if read >= READ_MAX_BYTES:
-            sources.append(_NOT_READ_PAST_CAP)
+            _append_skipped_job_notices(
+                sources,
+                skipped=skipped_cap_jobs,
+                more_jobs=more_jobs,
+                fallback_jobs=fallback_jobs,
+                local_only=bool(skipped_cap_jobs)
+                and all(j not in remote_by_job and j not in dead_on_live_host for j in skipped_cap_jobs),
+                over_cap=True,
+            )
             break
         if found >= tail_lines:
             # A watcher can be back on a triggerer that ran it before: read on while a job wrote after them.
             if ends is None:
                 ends = _get_triggerer_job_ends(job_ids, session=session)
             if _has_ended_before_tail(ends.get(job_id), lines, tail_lines=tail_lines):
-                rest = job_ids[job_ids.index(job_id) :]
-                jobs = f"job {job_id}" if len(rest) == 1 else f"jobs {min(rest)} to {max(rest)}"
-                sources.append(f"Older logs, of triggerer {jobs}, were not read.")
+                _append_skipped_job_notices(
+                    sources,
+                    skipped=[*job_ids[idx:], *skipped_cap_jobs],
+                    more_jobs=more_jobs,
+                    fallback_jobs=fallback_jobs,
+                )
                 break
         is_owner = owner is not None and owner[0] == job_id
-        if is_owner:
-            live_on = owner
-        else:
-            live_on = (job_id, dead_on_live_host[job_id]) if job_id in dead_on_live_host else None
+        live_on, late = _live_on(job_id, owner, live_hosts, owner_late=not trigger.is_owner_alive())
         live = get_trigger_log_relative_path(trigger.id, job_id) if live_on else None
+        if fallback:
+            job_remote = remote
+            job_remote_result = None
+            stored = get_trigger_log_relative_path(trigger.id, job_id)
+        elif eager:
+            job_remote = remote
+            job_remote_result = None
+            stored = f"{get_trigger_log_dir(trigger.id, job_id)}/"
+        else:
+            # The listing is what the store had for the job; a read again lists it anew, as a part can be stored
+            # meanwhile, even for a job the listing had nothing of yet.
+            job_remote_result = remote_by_job.get(job_id, ([], []))
+            job_remote = remote
+            # A streaming handler keeps one stream per job, named after the live file: read again by name.
+            stored = (
+                get_trigger_log_relative_path(trigger.id, job_id)
+                if streaming
+                else f"{get_trigger_log_dir(trigger.id, job_id)}/"
+            )
         job_sources, job_lines, size = _read_sources(
-            # A streaming handler keeps one stream per job, named after the live file: read it by name.
-            stored=get_trigger_log_relative_path(trigger.id, job_id)
-            if streaming
-            else f"{get_trigger_log_dir(trigger.id, job_id)}/",
+            stored=stored,
             local=local_by_job.get(job_id, []),
             live=live,
             owner=live_on,
             live_missing_ok=not is_owner,
-            live_late=is_owner and not trigger.is_owner_alive(),
+            live_late=late,
             # Up to tail_lines from each: jobs are not read in time order.
             tail_lines=tail_lines,
-            max_bytes=READ_MAX_BYTES - read,
-            remote=remote,
+            max_bytes=max(READ_MAX_BYTES - read, 0),
+            remote=job_remote,
+            remote_result=job_remote_result,
             trigger_id=trigger.id,
-            unreadable_left=READ_MAX_UNREADABLE_FILES - unreadable,
+            unreadable_left=max(READ_MAX_UNREADABLE_FILES - unreadable, 0),
         )
         unreadable += _count_unreadable(job_sources)
         # Each attempt can take minutes: don't ask an unreachable store again for every older job.
-        if remote and _stop_remote_reads(job_sources, unreadable):
+        if job_remote and _stop_remote_reads(job_sources, unreadable):
             remote = False
         if is_owner or any(job_lines) or any(map(_is_unread, job_sources)):
             sources.extend(job_sources)
@@ -1166,12 +1893,15 @@ def _read_watcher_tail(
         found += sum(1 for _ in _merge_lines(job_lines))
         read += size
     else:
-        if read > READ_MAX_BYTES:
-            sources.append(_NOT_READ_PAST_CAP)
-        elif more_jobs:
-            sources.append(
-                f"Logs of triggerer jobs before {min(recent[:READ_MAX_JOBS])} were not looked for."
-            )
+        _append_skipped_job_notices(
+            sources,
+            skipped=skipped_cap_jobs,
+            more_jobs=more_jobs,
+            fallback_jobs=fallback_jobs,
+            local_only=bool(skipped_cap_jobs)
+            and all(j not in remote_by_job and j not in dead_on_live_host for j in skipped_cap_jobs),
+            over_cap=read > READ_MAX_BYTES,
+        )
     return _build_tail(sources, [*jobless_lines, *lines], tail_lines=tail_lines)
 
 
@@ -1193,31 +1923,91 @@ def _get_triggerer_job_ids(trigger: Trigger, *, session: Session, limit: int | N
     )
 
 
-def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -> dict[int, str]:
+def _get_last_dead_jobs_on_live_hosts(
+    job_ids: Iterable[int] | None = None,
+    *,
+    since: datetime.datetime | None = None,
+    session: Session,
+) -> dict[int, str]:
     """
-    Return the last of these triggerer jobs to stop on each host a live triggerer runs on, with that host.
+    Return the last triggerer job to stop on each host a live triggerer runs on, with that host.
 
     A triggerer restarted in place uploads the killed job's files a health check threshold after it starts;
     until then its log server serves them.
     """
-    if not job_ids:
-        return {}
     alive = Job.is_alive_clause(["TriggererJob"])
-    rows = session.execute(
-        select(Job.id, Job.hostname)
-        .where(
-            Job.id.in_(job_ids),
-            not_(alive),
-            Job.hostname.in_(select(Job.hostname).where(Job.job_type == "TriggererJob", alive)),
+    live_hosts = select(Job.hostname).where(Job.job_type == "TriggererJob", alive, Job.hostname.is_not(None))
+    where_clauses = [
+        Job.job_type == "TriggererJob",
+        not_(alive),
+        Job.hostname.is_not(None),
+        Job.hostname.in_(live_hosts),
+    ]
+    if since is not None:
+        where_clauses.append(Job.latest_heartbeat >= since)
+    if job_ids is not None:
+        ids = list(job_ids)
+        if not ids:
+            return {}
+        where_clauses.append(Job.id.in_(ids))
+    ranked = (
+        select(
+            Job.id,
+            Job.hostname,
+            func.row_number()
+            .over(partition_by=Job.hostname, order_by=(Job.latest_heartbeat.desc(), Job.id.desc()))
+            .label("rn"),
         )
-        .order_by(Job.latest_heartbeat.desc(), Job.id.desc())
+        .where(*where_clauses)
+        .subquery()
     )
-    last: dict[str, int] = {}
-    for job_id, hostname in rows:
-        if hostname is None:
-            continue
-        last.setdefault(hostname, job_id)
-    return {job_id: hostname for hostname, job_id in last.items()}
+    stmt = select(ranked.c.id, ranked.c.hostname).where(ranked.c.rn == 1)
+    return {job_id: hostname for job_id, hostname in session.execute(stmt) if hostname is not None}
+
+
+def _get_served_jobs(trigger: Trigger, *, session: Session) -> dict[int, tuple[str, bool]]:
+    """
+    Return the triggerer jobs since the trigger was created whose files a log server serves now.
+
+    A triggerer's log server serves every file on its host while it runs: its own, those it logged before another took
+    its triggers, and those of the jobs before it on that host, as after a restart in place. Each job comes with its
+    host and whether that host's triggerer is late to heartbeat (read briefly, as a late owner is).
+    """
+    threshold = conf.getfloat("triggerer", "triggerer_health_check_threshold")
+    now = timezone.utcnow()
+    hosts = (
+        select(Job.hostname, func.max(Job.latest_heartbeat).label("latest_heartbeat"))
+        .where(
+            Job.job_type == "TriggererJob",
+            Job.end_date.is_(None),
+            Job.latest_heartbeat > now - datetime.timedelta(seconds=threshold * LATE_OWNER_READ_THRESHOLDS),
+        )
+        .group_by(Job.hostname)
+        .subquery()
+    )
+    rows = session.execute(
+        select(Job.id, Job.hostname, hosts.c.latest_heartbeat)
+        .join(hosts, hosts.c.hostname == Job.hostname)
+        .where(Job.job_type == "TriggererJob", Job.latest_heartbeat >= trigger.created_date)
+    )
+    late_before = now - datetime.timedelta(seconds=threshold)
+    return {job_id: (hostname, latest <= late_before) for job_id, hostname, latest in rows}
+
+
+def _live_on(
+    job_id: int,
+    owner: tuple[int, str | None] | None,
+    served: dict[int, tuple[str, bool]],
+    *,
+    owner_late: bool,
+) -> tuple[tuple[int, str | None] | None, bool]:
+    """Return where a job's file is read live, the owner's triggerer or its own host's, and whether that is late."""
+    if owner is not None and owner[0] == job_id:
+        return owner, owner_late
+    if job_id in served:
+        hostname, late = served[job_id]
+        return (job_id, hostname), late
+    return None, False
 
 
 def _get_triggerer_job_ends(job_ids: Iterable[int], *, session: Session) -> dict[int, datetime.datetime]:
@@ -1254,10 +2044,12 @@ def _read_sources(
     tail_lines: int,
     max_bytes: int,
     remote: bool = True,
+    remote_result: tuple[list[str], list[RawLogStream]] | None = None,
     trigger_id: int | None = None,
     live_missing_ok: bool = False,
     live_late: bool = False,
     jobless_only: bool = False,
+    keep_per_stream: bool = False,
     unreadable_left: int = READ_MAX_UNREADABLE_FILES,
 ) -> tuple[list[str], list[list[str]], int]:
     """
@@ -1278,12 +2070,17 @@ def _read_sources(
         local_kept.extend(_keep_newest(stream, max_bytes, max_lines=tail_lines) for stream in found_streams)
 
     def read_remote(
-        live_end: tuple[int, list] | None = None, last: str | None = None
+        live_end: tuple[int, list] | None = None,
+        last: str | None = None,
+        listed: tuple[list[str], list[RawLogStream]] | None = None,
     ) -> tuple[list[str], list[tuple[list[str], int]]]:
         try:
-            remote_sources, remote_streams = (
-                _read_remote_streams(stored, tail_lines=tail_lines) if remote else ([], [])
-            )
+            if listed is not None:
+                remote_sources, remote_streams = listed
+            else:
+                remote_sources, remote_streams = (
+                    _read_remote_streams(stored, tail_lines=tail_lines) if remote else ([], [])
+                )
             if live_end is not None:
                 remote_streams = [_stop_at_live_line(stream, live_end[1], last) for stream in remote_streams]
                 if live is not None and not live_end[1][0] and len(remote_sources) == len(remote_streams):
@@ -1298,9 +2095,17 @@ def _read_sources(
             diverted = [_divert_notices(stream, notices, unreadable_left) for stream in remote_streams]
             # Streams can be lazy: read them inside this ``try``, or their errors fail the whole request.
             if jobless_only:
-                remote_sources, by_triggerer = _of_triggerers_without_a_job(remote_sources, remote_streams)
+                _, by_triggerer, unkeyed = _partition_watcher_remote(remote_sources, remote_streams)
+                if len(remote_sources) != len(remote_streams):
+                    groups = [[stream] for stream in remote_streams]
+                else:
+                    remote_sources = [*unkeyed[0], *(s for srcs, _ in by_triggerer.values() for s in srcs)]
+                    groups = [
+                        *([unkeyed[1]] if unkeyed[1] else []),
+                        *(strms for _, strms in by_triggerer.values()),
+                    ]
                 remote_kept = []
-                for files in by_triggerer:
+                for files in groups:
                     # Listed by id, not time: an unreadable file stops only the older files of its triggerer.
                     left = min(_count_unreadable(notices) + 1, unreadable_left)
                     note = _REMOTE_NOT_READ_AFTER_NOTICE if left == unreadable_left else _TRIGGERER_NOT_READ
@@ -1313,13 +2118,19 @@ def _read_sources(
             else:
                 # A handler can answer a job it has no stream for with a notice stamped now.
                 of_trigger = [_filter_lines(stream, "trigger_id", trigger_id) for stream in diverted]
-                remote_kept = [_keep_newest_files(of_trigger, tail_lines=tail_lines, max_bytes=max_bytes)]
+                if keep_per_stream:
+                    remote_kept = [
+                        _keep_newest(stream, max_bytes, max_lines=tail_lines) for stream in of_trigger
+                    ]
+                else:
+                    remote_kept = [_keep_newest_files(of_trigger, tail_lines=tail_lines, max_bytes=max_bytes)]
             remote_sources = [*remote_sources, *notices]
         except Exception as e:
             remote_sources, remote_kept = [f"{_REMOTE_READ_FAILED}: {e}"], []
         return remote_sources, remote_kept
 
-    remote_sources, remote_kept = read_remote()
+    # A listing already read for every job is the first answer; a read again asks the store anew.
+    remote_sources, remote_kept = read_remote(listed=remote_result)
     # A file store's part is renamed from the rotated file before it is stored: while it uploads it is on the owner.
     in_parts = trigger_id is not None and remote and stored.endswith("/")
     found = 0
@@ -1374,6 +2185,12 @@ def _read_sources(
                 joined = joined or older_path in older_paths[2:3]
         if live_end is not None and (ends := _live_ends.get()) is not None:
             ends[live] = live_end
+        if (reads := _live_reads.get()) is not None:
+            # Only a file the log server has, or might have as it did not answer, is read on in by a cursor.
+            if _has_failed_in_read(hostname):
+                reads[hostname, live] = None
+            elif live_end is not None and (lines or source):
+                reads[hostname, live] = live_end
         read_rotated_mark = functools.partial(
             read_live,
             get_trigger_log_rotated_mark_path(live),
@@ -1527,28 +2344,6 @@ def _get_line_bytes(line: str) -> bytes:
     return line.removesuffix("\n").encode() + b"\n"
 
 
-def _of_triggerers_without_a_job(
-    sources: list[str], streams: list[RawLogStream]
-) -> tuple[list[str], list[list[RawLogStream]]]:
-    """
-    Keep the files of triggerers without a ``Job`` from a watcher's listing, grouped by triggerer, as listed.
-
-    The walk reads the jobs' files: reading them here too would fetch the whole history on every request.
-    """
-    if len(sources) != len(streams):
-        return sources, [[stream] for stream in streams]
-    kept: list[str] = []
-    by_triggerer: dict[str, list[RawLogStream]] = {}
-    for index, (source, stream) in enumerate(zip(sources, streams)):
-        _, key, rest = source.partition(f"{TRIGGERER_JOB_ID_KEY}=")
-        producer = rest.split("/", 1)[0] if key else ""
-        if producer and parse_trigger_log_dir_id(TRIGGERER_JOB_ID_KEY, f"{key}{producer}") is not None:
-            continue
-        kept.append(source)
-        by_triggerer.setdefault(producer or f"/{index}", []).append(stream)
-    return kept, list(by_triggerer.values())
-
-
 def _divert_notices(
     lines: Iterable[str], notices: list[str], max_unreadable: int, note: str = _REMOTE_NOT_READ_AFTER_NOTICE
 ) -> Generator[str, None, None]:
@@ -1591,7 +2386,7 @@ def _is_unread(source: str) -> bool:
             _LAST_TRIGGERER_NO_LOGS_PREFIX,
         )
     )
-    return unread and not _is_folder(source)
+    return unread and not _is_folder(source) and not source.startswith(_REMOTE_LIST_FALLBACK_PREFIX)
 
 
 def _count_unreadable(sources: Iterable[str]) -> int:
@@ -1710,6 +2505,12 @@ def _interleave_in_time_order(
         *(keyed(index, stream) for index, stream in enumerate(streams)), key=lambda record: record[0]
     ):
         yield index, message
+
+
+def _remote_handler_lacks_stream() -> bool:
+    """Whether the configured remote log handler lacks lazy ``stream()`` and reads eagerly per call."""
+    remote_io = get_remote_task_log()
+    return remote_io is not None and not callable(getattr(remote_io, "stream", None))
 
 
 def _is_remote_handler_streaming() -> bool:
@@ -1913,17 +2714,51 @@ def _read_live_tail_lines(
 
 def _read_late_live_tail_lines(relative_path: str, hostname: str, **read: Any) -> tuple[list[str], str]:
     """Read a late triggerer's live file as ``_read_live_tail_lines`` does, unless it has enough reads waiting."""
+    url = get_log_server_url(hostname, relative_path, LogType.TRIGGER)
+    if _has_failed_in_read(hostname):
+        return [], ""
+    if (not_asked := _late_unanswered_notice(hostname, url)) is not None:
+        _note_failed_in_read(hostname)
+        return [], not_asked
     reads = _late_owner_reads.setdefault(hostname, threading.BoundedSemaphore(LATE_OWNER_MAX_READS))
     if not reads.acquire(blocking=False):
-        url = get_log_server_url(hostname, relative_path, LogType.TRIGGER)
+        _note_failed_in_read(hostname)
         return [], (
             f"Could not read {url}: its triggerer is late to heartbeat and has not answered "
             f"{LATE_OWNER_MAX_READS} other reads yet"
         )
     try:
-        return _read_live_tail_lines(relative_path, hostname, **read)
+        lines, source = _read_live_tail_lines(relative_path, hostname, **read)
     finally:
         reads.release()
+    if source.startswith("Could not read"):
+        _mark_late_unanswered(hostname)
+    return lines, source
+
+
+def _mark_late_unanswered(hostname: str) -> None:
+    _late_unanswered[hostname] = time.monotonic()
+
+
+def _has_failed_in_read(hostname: str) -> bool:
+    return hostname in (_hosts_failed.get() or ())
+
+
+def _note_failed_in_read(hostname: str) -> None:
+    if (failed := _hosts_failed.get()) is not None:
+        failed.add(hostname)
+
+
+def _late_unanswered_notice(hostname: str, url: str) -> str | None:
+    """Say why a late triggerer's log server is not asked, if it could not be read within one health check threshold."""
+    threshold = conf.getfloat("triggerer", "triggerer_health_check_threshold")
+    failed = _late_unanswered.get(hostname)
+    if failed is None or time.monotonic() - failed >= threshold:
+        return None
+    return (
+        f"Could not read {url}: its triggerer is late to heartbeat and its log server could not be read "
+        f"in the last {threshold:g} s"
+    )
 
 
 def _read_live_tail(
@@ -1931,6 +2766,9 @@ def _read_live_tail(
 ) -> tuple[list[str], str, bool]:
     """Return the lines in the last ``max_bytes`` of a live file, their source, and whether that was all."""
     url = get_log_server_url(hostname, relative_path, LogType.TRIGGER)
+    if _has_failed_in_read(hostname):
+        # Named once already, with the file it was asked for.
+        return [], "", True
     if (read := _reading.get()) is not None:
         _release_connection(read[0])
     if (ends := _live_ends.get()) is not None:
@@ -1943,6 +2781,7 @@ def _read_live_tail(
         # The body is streamed: a log server that stops mid-body fails here.
         data = _read_body(response, max_bytes) if response.status_code in (200, 206) else b""
     except Exception as e:
+        _note_failed_in_read(hostname)
         return [], f"Could not read {url}: {e}", True
     if response.status_code in (404, 416) and ends is not None:
         # No file yet, or an empty one: what it logs next starts at its beginning.
@@ -1955,6 +2794,7 @@ def _read_live_tail(
         # An empty file has no range to serve.
         return [], url, True
     if response.status_code not in (200, 206):
+        _note_failed_in_read(hostname)
         return [], f"Could not read {url}: the log server answered HTTP {response.status_code}", True
     # Not str.splitlines(): it also splits at U+2028 and other characters JSON leaves unescaped in a line.
     # The last is empty or a line still being written, which is read next time, whole.

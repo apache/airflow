@@ -976,7 +976,48 @@ class FileTaskHandler(logging.Handler):
             else:
                 sources.append(f"Could not read served logs: {e}")
                 logger.exception("Could not read served logs")
+        if getattr(ti, "triggerer_job", None) and (trigger := getattr(ti, "trigger", None)) is not None:
+            self._read_from_earlier_triggerers(ti, trigger, worker_log_rel_path, sources, log_streams)
         return sources, log_streams
+
+    def _read_from_earlier_triggerers(
+        self, ti, trigger, worker_log_rel_path: str, sources: LogSourceInfo, log_streams: list[RawLogStream]
+    ) -> None:
+        """Read the trigger's files of the triggerer jobs before this one, from hosts whose log server serves them."""
+        from airflow.utils.log.trigger_log_reader import (
+            LATE_OWNER_TIMEOUT,
+            _get_served_jobs,
+            _late_unanswered_notice,
+            _mark_late_unanswered,
+        )
+        from airflow.utils.session import create_session
+
+        with create_session() as session:
+            served = _get_served_jobs(trigger, session=session)
+        # A host whose log server could not be read is asked once, and named once.
+        failed: set[str] = set()
+        for job_id, (hostname, late) in served.items():
+            if job_id == ti.triggerer_job.id or hostname in failed:
+                continue
+            rel_path = self.add_triggerer_suffix(worker_log_rel_path, job_id=job_id)
+            url = get_log_server_url(hostname, rel_path, LogType.TRIGGER)
+            if late and (not_asked := _late_unanswered_notice(hostname, url)) is not None:
+                failed.add(hostname)
+                sources.append(not_asked)
+                continue
+            try:
+                response = fetch_logs_from_service(
+                    url, rel_path, timeout=LATE_OWNER_TIMEOUT if late else None
+                )
+            except Exception as e:
+                failed.add(hostname)
+                if late:
+                    _mark_late_unanswered(hostname)
+                sources.append(f"Could not read served logs: {e}")
+                continue
+            if response.status_code == 200 and int(response.headers.get("Content-Length", 0)) > 0:
+                sources.append(url)
+                log_streams.append(_stream_lines_by_chunk(io.TextIOWrapper(cast("IO[bytes]", response.raw))))
 
     def _read_remote_logs(self, ti, try_number, metadata=None) -> LogResponse | StreamingLogResponse:
         """
