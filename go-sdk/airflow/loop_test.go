@@ -20,6 +20,7 @@ package airflow
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -104,15 +105,15 @@ func TestLoopWithoutUntilCounts(t *testing.T) {
 	assert.NotContains(t, gate, "_arg_bindings")
 }
 
-func TestLoopNumbersAGateWhoseIDIsTaken(t *testing.T) {
+func TestLoopNumbersAGateWhoseNameIsTaken(t *testing.T) {
 	dag := Dag("collide")
 	refine := dag.TaskGroup("refine")
-	first := refine.Task(loopImprove, TaskSpec{TaskID: "check"})
-	second := refine.Task(loopEvaluate, TaskSpec{TaskID: "check__1"}, Inputs(first))
-	spec := &TaskSpec{TaskID: "check"}
+	first := refine.Task(loopImprove, TaskSpec{TaskID: "loopConverged"})
+	second := refine.Task(loopEvaluate, TaskSpec{TaskID: "loopConverged__1"}, Inputs(first))
+	spec := &TaskSpec{Retries: 2}
 	loop := refine.Loop(4, Until(loopConverged, spec, Inputs(second)))
-	assert.Equal(t, "refine.check__2", loop.gate.taskID)
-	assert.Equal(t, "check", spec.TaskID, "Loop does not change the caller's TaskSpec")
+	assert.Equal(t, "refine.loopConverged__2", loop.gate.taskID)
+	assert.Empty(t, spec.TaskID, "Loop does not change the caller's TaskSpec")
 
 	poll := dag.TaskGroup("poll")
 	poll.Task(loopStep, TaskSpec{TaskID: "__loop_gate"})
@@ -158,6 +159,43 @@ func TestLoopPanics(t *testing.T) {
 			name: "nil option",
 			loop: func(dag *DagRef) { body(dag).Loop(1, nil) },
 			want: "opts[0] is nil",
+		},
+		{
+			name: "Until TaskID that a task has",
+			loop: func(dag *DagRef) {
+				group := dag.TaskGroup("body")
+				group.Task(loopStep, TaskSpec{TaskID: "check"})
+				group.Loop(1, Until(loopConverged, TaskSpec{TaskID: "check"}))
+			},
+			want: `Dag "etl" already has a task "body.check"`,
+		},
+		{
+			name: "Until TriggerRule",
+			loop: func(dag *DagRef) {
+				body(dag).Loop(1, Until(loopConverged, TaskSpec{TriggerRule: TriggerRuleAllDone}))
+			},
+			want: "the TaskSpec of airflow.Until sets TriggerRule, which would change when the gate runs",
+		},
+		{
+			name: "Until DependsOnPast",
+			loop: func(dag *DagRef) {
+				body(dag).Loop(1, Until(loopConverged, &TaskSpec{DependsOnPast: true}))
+			},
+			want: "the TaskSpec of airflow.Until sets DependsOnPast",
+		},
+		{
+			name: "Until StartDate",
+			loop: func(dag *DagRef) {
+				body(dag).Loop(1, Until(loopConverged, TaskSpec{StartDate: time.Unix(0, 0)}))
+			},
+			want: "the TaskSpec of airflow.Until sets StartDate",
+		},
+		{
+			name: "Until EndDate",
+			loop: func(dag *DagRef) {
+				body(dag).Loop(1, Until(loopConverged, TaskSpec{EndDate: time.Unix(0, 0)}))
+			},
+			want: "the TaskSpec of airflow.Until sets EndDate",
 		},
 		{
 			name: "two Until options",

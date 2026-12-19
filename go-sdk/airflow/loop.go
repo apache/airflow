@@ -80,9 +80,11 @@ func (u untilOption) applyLoop(c *loopConfig) error {
 // [TaskSpec] sets its attributes. Wire the loop's terminal task into Inputs, and registration checks
 // the decision's parameter against what the terminal task returns.
 //
-// The gate's task_id is the name of fn under the group's prefix, or the TaskID of a TaskSpec. When a
-// task of the Dag already takes that ID, the gate gets a numbered one, as Python's
-// get_unique_task_id gives it: check, then check__1, check__2 and so on.
+// The gate's task_id is the TaskID of a TaskSpec, which Loop uses as it is, or else the name of fn
+// under the group's prefix. When a task of the Dag already takes that name, the gate gets a
+// numbered one, as Python's get_unique_task_id gives it: check, then check__1, check__2 and so on.
+// The TaskSpec cannot set TriggerRule, DependsOnPast, StartDate or EndDate, which would change when
+// the gate runs.
 //
 // An error that fn returns fails the gate like any other task, and the gate retries as its
 // retries allow. A decision to continue at the loop's last iteration fails the gate without a
@@ -142,6 +144,8 @@ type LoopRef struct {
 //   - an edge that only orders leads from a task in g, or from a group in g, to a node outside g
 //   - the function or options of Until are not valid for a task, or fn does not return
 //     (LoopDecision, error) or (bool, error)
+//   - the TaskSpec of Until sets TriggerRule, DependsOnPast, StartDate or EndDate, or a TaskID
+//     that a task of the Dag already has
 //   - the Dag is already registered
 func (g *TaskGroupRef) Loop(maxIterations int, opts ...LoopOption) *LoopRef {
 	const method = "airflow.TaskGroupRef.Loop"
@@ -176,6 +180,13 @@ func (g *TaskGroupRef) Loop(maxIterations int, opts ...LoopOption) *LoopRef {
 				"airflow.TriggerDagRun, but a gate runs a Go function that returns "+
 				"(airflow.LoopDecision, error) or (bool, error)",
 			method, g.groupID, d.dagID,
+		))
+	}
+	if field := findGateTimingField(cfg.untilOpts); field != "" {
+		panic(fmt.Sprintf(
+			"%s: task group %q of Dag %q: the TaskSpec of airflow.Until sets %s, which would "+
+				"change when the gate runs; the gate has to run after every iteration",
+			method, g.groupID, d.dagID, field,
 		))
 	}
 	loop := &LoopRef{group: g, maxIterations: maxIterations, hasUntil: cfg.hasUntil}
@@ -270,7 +281,9 @@ func (d *DagRef) prepareGate(method string, loop *LoopRef, cfg loopConfig) (any,
 	if cfg.hasUntil {
 		gateFn, gateOpts = cfg.until, slices.Clone(cfg.untilOpts)
 	}
-	if name := gateName(cfg.hasUntil, gateFn, gateOpts); name != "" {
+	// A TaskID the author gave is used as it is, so addTask panics when it clashes, as it does for
+	// any task. Only a name the gate falls back on is numbered.
+	if name, given := gateName(cfg.hasUntil, gateFn, gateOpts); name != "" && !given {
 		gateOpts = withTaskID(gateOpts, d.uniqueTaskIDLocked(g, name))
 	}
 	g.loop = loop
@@ -282,29 +295,54 @@ func (d *DagRef) prepareGate(method string, loop *LoopRef, cfg loopConfig) (any,
 func fixedCountGate(Context) error { return nil }
 
 // gateName returns the task_id the gate asks for before it is numbered: the TaskID of a TaskSpec,
-// the name of the until function, or __loop_gate. It returns "" when it finds none, and addTask
-// then reports that the function has no name.
-func gateName(hasUntil bool, fn any, opts []TaskOption) string {
+// the name of the until function, or __loop_gate. given is true for the TaskID of a TaskSpec. It
+// returns "" when it finds none, and addTask then reports that the function has no name.
+func gateName(hasUntil bool, fn any, opts []TaskOption) (name string, given bool) {
 	if !hasUntil {
-		return fixedCountGateID
+		return fixedCountGateID, false
 	}
+	if spec := findTaskSpec(opts); spec != nil && spec.TaskID != "" {
+		return spec.TaskID, true
+	}
+	if reflect.ValueOf(fn).Kind() != reflect.Func || reflect.ValueOf(fn).IsNil() {
+		return "", false
+	}
+	name, _ = taskIDFromFuncName(funcName(fn))
+	return name, false
+}
+
+// findTaskSpec returns the first TaskSpec of opts, or nil when opts holds none.
+func findTaskSpec(opts []TaskOption) *TaskSpec {
 	for _, opt := range opts {
 		switch spec := opt.(type) {
 		case TaskSpec:
-			if spec.TaskID != "" {
-				return spec.TaskID
-			}
+			return &spec
 		case *TaskSpec:
-			if spec != nil && spec.TaskID != "" {
-				return spec.TaskID
+			if spec != nil {
+				return spec
 			}
 		}
 	}
-	if reflect.ValueOf(fn).Kind() != reflect.Func || reflect.ValueOf(fn).IsNil() {
+	return nil
+}
+
+// findGateTimingField returns the name of the first TaskSpec field in opts that would change when
+// a loop's gate runs, or "" when opts sets none. Airflow's own loop gate takes none of them.
+func findGateTimingField(opts []TaskOption) string {
+	spec := findTaskSpec(opts)
+	switch {
+	case spec == nil:
 		return ""
+	case spec.TriggerRule != "":
+		return "TriggerRule"
+	case spec.DependsOnPast:
+		return "DependsOnPast"
+	case !spec.StartDate.IsZero():
+		return "StartDate"
+	case !spec.EndDate.IsZero():
+		return "EndDate"
 	}
-	name, _ := taskIDFromFuncName(funcName(fn))
-	return name
+	return ""
 }
 
 // withTaskID returns opts with the TaskID of each TaskSpec set to taskID, or with a TaskSpec that

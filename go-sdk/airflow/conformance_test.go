@@ -94,8 +94,8 @@ type conformanceDag struct {
 	OrderEdges [][]string         `yaml:"order_edges"`
 }
 
-// conformanceLoop makes a group a task loop. Until names the gate, which takes no input. Without
-// it the loop runs a fixed count.
+// conformanceLoop makes a group a task loop. Until names the gate's function, which takes no input.
+// Without it the loop runs a fixed count.
 type conformanceLoop struct {
 	Group         string `yaml:"group"`
 	MaxIterations int    `yaml:"max_iterations"`
@@ -276,8 +276,9 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 		require.True(t, ok, "%s: no group %q for a loop", dagCase.DagID, loop.Group)
 		var opts []airflow.LoopOption
 		if loop.Until != "" {
-			until := conformanceTaskFunction(nil, reflect.TypeFor[bool]())
-			opts = append(opts, airflow.Until(until, airflow.TaskSpec{TaskID: loop.Until}))
+			until, ok := conformanceUntil[loop.Until]
+			require.True(t, ok, "%s: no until function named %q", dagCase.DagID, loop.Until)
+			opts = append(opts, airflow.Until(until))
 		}
 		group.Loop(loop.MaxIterations, opts...)
 	}
@@ -346,6 +347,21 @@ func conformanceTriggerDagRun(
 // conformanceTaskFunction returns a task function that takes parameters of the given types after
 // the Context and returns a result of the given type with an error. With parameters of type any,
 // any task can pass its result to any other, and a literal of any kind fills any parameter.
+// conformanceUntil holds the until functions of the loops of test_dags.yaml by name. A gate takes
+// the name of its function, as in Python, and only that name is numbered when a task of the loop
+// already has it, so the gate cannot get it from a TaskSpec.
+var conformanceUntil = map[string]any{
+	"accurate_enough": conformanceGates{}.accurate_enough,
+	"check":           conformanceGates{}.check,
+}
+
+type conformanceGates struct{}
+
+//lint:ignore ST1003 named as the gate it stands for in test_dags.yaml
+func (conformanceGates) accurate_enough(airflow.Context) (bool, error) { return true, nil }
+
+func (conformanceGates) check(airflow.Context) (bool, error) { return true, nil }
+
 func conformanceTaskFunction(params []reflect.Type, result reflect.Type) any {
 	in := append([]reflect.Type{reflect.TypeFor[airflow.Context]()}, params...)
 	out := []reflect.Type{result, reflect.TypeFor[error]()}
