@@ -593,7 +593,7 @@ def check_dag_file_stability(file_path) -> DagVersionInflationCheckResult:
 
     try:
         parsed = ast.parse(Path(file_path).read_bytes())
-    except (SyntaxError, ValueError, TypeError, FileNotFoundError):
+    except (SyntaxError, ValueError, TypeError, OSError):
         return DagVersionInflationCheckResult(check_level=check_level)
 
     checker = AirflowRuntimeVaryingValueChecker(check_level)

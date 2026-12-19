@@ -264,14 +264,16 @@ def _parse_file(
         _parse_claimed_callbacks(msg, log, importer_registry=importer_registry)
         return None
 
+    # TODO: Set known_pool names on DagBag!
+
+    if msg.callback_requests:
+        bag = _load_dag_bag(msg, importer_registry=importer_registry)
+        _execute_callbacks(bag, msg.callback_requests, log, team_name=msg.team_name)
+        return None
+
     stability_check_result = check_dag_file_stability(os.fspath(msg.file))
 
-    # Callback runs must not be blocked by the stability check: callbacks for
-    # already-scheduled runs still have to execute, and they never produce a
-    # parsing result anyway.
-    if not msg.callback_requests and (
-        stability_check_error_dict := stability_check_result.get_error_format_dict(msg.file, msg.bundle_path)
-    ):
+    if stability_check_error_dict := stability_check_result.get_error_format_dict(msg.file, msg.bundle_path):
         # If Dag stability check level is error, we shouldn't parse the Dags and return the result early
         return DagFileParsingResult(
             fileloc=msg.file,
@@ -280,9 +282,6 @@ def _parse_file(
         )
 
     bag = _load_dag_bag(msg, importer_registry=importer_registry)
-    if msg.callback_requests:
-        _execute_callbacks(bag, msg.callback_requests, log, team_name=msg.team_name)
-        return None
 
     serialized_dags, serialization_import_errors = _serialize_dags(bag, log)
     bag.import_errors.update(serialization_import_errors)
