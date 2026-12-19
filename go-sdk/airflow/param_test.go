@@ -224,6 +224,12 @@ func TestDagRejectsParamsThatPythonOrAirflowRejects(t *testing.T) {
 				"a required param has no default, so drop one of them",
 		},
 		{
+			name: "Required with a typed nil Value",
+			spec: DagSpec{Params: []Param{{Name: "a", Required: true, Value: (*int)(nil)}}},
+			want: `airflow.DagSpec.Params[0] "a" sets Required and a typed nil Value of type *int, ` +
+				"which counts as a Value; a required param has no default, so leave Value as a plain nil",
+		},
+		{
 			name: "a Value that JSON cannot hold",
 			spec: DagSpec{Params: []Param{{Name: "a", Value: unserializable{}}}},
 			want: `airflow.DagSpec.Params[0] "a": Value is not JSON-serializable: ` +

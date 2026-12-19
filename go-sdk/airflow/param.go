@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/apache/airflow/go-sdk/internal/jsonvalue"
 )
@@ -30,6 +31,10 @@ import (
 //
 // Airflow validates the conf of a run against the params of its Dag, and builds the trigger form
 // from them.
+//
+// Go does not check a Value against its Schema when it defines the Dag. Python does, for a Dag that
+// has a Schedule, and rejects a Value that its Schema rejects. Go rejects only a Required param
+// there, so a scheduled Dag whose Value fails its Schema is accepted, and every scheduled run fails.
 //
 //	airflow.DagSpec{Params: []airflow.Param{
 //		{Name: "region", Value: "us", Schema: map[string]any{"enum": []string{"us", "eu"}}},
@@ -75,7 +80,8 @@ var paramSchemaReservedKeys = []string{"default", "description", "source"}
 // Schema is the JSON that Python's serializer would read from it. It returns an error for a Param
 // that Airflow could not load or that Python's Param rejects: one with no Name, a Name that an
 // earlier Param has, both Required and a Value, a Value or a Schema that JSON cannot hold, or a
-// Schema with a key from paramSchemaReservedKeys.
+// Schema with a key from paramSchemaReservedKeys. It does not check a Value against its Schema.
+//
 // field names params in an error, as in airflow.DagSpec.Params.
 func checkParams(field string, params []Param) ([]Param, error) {
 	if params == nil {
@@ -93,6 +99,13 @@ func checkParams(field string, params []Param) ([]Param, error) {
 			return nil, fmt.Errorf("%s has the Name of an earlier Param; a name is used once", where)
 		}
 		seen[param.Name] = true
+		if param.Required && param.Value != nil && isTypedNil(param.Value) {
+			return nil, fmt.Errorf(
+				"%s sets Required and a typed nil Value of type %T, which counts as a Value; "+
+					"a required param has no default, so leave Value as a plain nil",
+				where, param.Value,
+			)
+		}
 		if param.Required && param.Value != nil {
 			return nil, fmt.Errorf(
 				"%s sets Required and a Value; a required param has no default, so drop one of them",
@@ -126,9 +139,21 @@ func checkParams(field string, params []Param) ([]Param, error) {
 	return checked, nil
 }
 
-// checkDagParams rejects what Python rejects for the params of a Dag with a Schedule. Python
+// isTypedNil reports whether value is a nil pointer, map, slice, func or channel held in an interface.
+func isTypedNil(value any) bool {
+	rv := reflect.ValueOf(value)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return rv.IsNil()
+	}
+	return false
+}
+
+// checkDagParams rejects a Required param on a Dag with a Schedule, which Python rejects too: it
 // validates the params of such a Dag when it builds it, and a param with no default cannot pass,
-// because a scheduled run has no conf to supply it.
+// because a scheduled run has no conf to supply it. It is only part of that validation. Python also
+// rejects a default that fails its Schema, which Go does not check, because it has no JSON Schema
+// validator.
 func checkDagParams(schedule string, params []Param) error {
 	if schedule == "" {
 		return nil

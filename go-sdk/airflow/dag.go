@@ -91,6 +91,9 @@ type DagRef struct {
 //   - a Param in Params has no Name, has the Name of an earlier Param, sets both Required and a
 //     Value, or has a Value or a Schema that JSON cannot hold
 //   - a Param in Params is Required, and the Dag has a Schedule
+//
+// Dag does not check a Param's Value against its Schema. Python does for a Dag with a Schedule, so
+// a Value that its Schema rejects is accepted here, and every scheduled run of the Dag fails.
 func Dag(dagID string, spec ...DagSpec) *DagRef {
 	if len(spec) > 1 {
 		panic(fmt.Sprintf(

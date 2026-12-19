@@ -232,9 +232,10 @@ validates the ``conf`` of every run against them, so a run that breaks a param i
   reads as those of the param, so set them on the ``Param``.
 
 A task's params are the Dag's params with its own added on top, and a task param with the name of a Dag param
-replaces it for that task. ``Value`` and ``Schema`` must be JSON that Go can encode. Airflow checks a default
-against its ``Schema`` only when a run is created, so a default that its own ``Schema`` rejects fails every run
-that does not override it.
+replaces it for that task. ``Value`` and ``Schema`` must be JSON that Go can encode. Python checks every default
+against its ``Schema`` when it defines a Dag with a ``Schedule``, and rejects the Dag if one fails. Go does not
+check a default against its ``Schema`` when it defines the Dag, so such a Dag is accepted, and every run fails
+that does not override the default, which is every scheduled run.
 
 Reading the resolved params from inside a task is not supported yet.
 
