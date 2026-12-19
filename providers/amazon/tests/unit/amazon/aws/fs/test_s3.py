@@ -54,6 +54,43 @@ class TestFilesystem:
         assert "s3" in fs.protocol
         assert fs.config_kwargs["key"] == "value"
 
+    @pytest.mark.parametrize(
+        ("storage_options", "expected_additional", "expected_client", "expected_config"),
+        [
+            pytest.param(
+                {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": "key-id", "ACL": "private"},
+                {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": "key-id", "ACL": "private"},
+                {},
+                {},
+                id="request-parameters",
+            ),
+            pytest.param(
+                {"s3_additional_kwargs": {"StorageClass": "GLACIER"}, "ServerSideEncryption": "AES256"},
+                {"StorageClass": "GLACIER", "ServerSideEncryption": "AES256"},
+                {},
+                {},
+                id="explicit-mapping",
+            ),
+            pytest.param(
+                {"verify": "/certs/ca.pem", "connect_timeout": 5},
+                {},
+                {"verify": "/certs/ca.pem"},
+                {"connect_timeout": 5},
+                id="verify-and-client-config",
+            ),
+        ],
+    )
+    def test_get_s3fs_splits_storage_options(
+        self, storage_options, expected_additional, expected_client, expected_config
+    ):
+        from airflow.providers.amazon.aws.fs.s3 import get_fs
+
+        fs = cast("s3fs.S3FileSystem", get_fs(conn_id=TEST_CONN, storage_options=storage_options))
+
+        assert fs.s3_additional_kwargs == expected_additional
+        assert fs.client_kwargs == expected_client
+        assert fs.config_kwargs == expected_config
+
     @patch("s3fs.S3FileSystem", autospec=True)
     def test_get_s3fs_anonymous(self, s3fs, monkeypatch):
         from airflow.providers.amazon.aws.fs.s3 import get_fs
