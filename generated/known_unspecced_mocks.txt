@@ -499,7 +499,7 @@ providers/apache/druid/tests/unit/apache/druid/operators/test_druid.py::2
 providers/apache/flink/tests/unit/apache/flink/operators/test_flink_kubernetes.py::6
 providers/apache/flink/tests/unit/apache/flink/sensors/test_flink_kubernetes.py::29
 providers/apache/hdfs/tests/unit/apache/hdfs/hooks/test_webhdfs.py::48
-providers/apache/hdfs/tests/unit/apache/hdfs/log/test_hdfs_task_handler.py::13
+providers/apache/hdfs/tests/unit/apache/hdfs/log/test_hdfs_task_handler.py::11
 providers/apache/hdfs/tests/unit/apache/hdfs/sensors/test_web_hdfs.py::4
 providers/apache/hive/tests/integration/apache/hive/transfers/test_mssql_to_hive.py::4
 providers/apache/hive/tests/unit/apache/hive/__init__.py::19
@@ -842,7 +842,7 @@ providers/google/tests/unit/google/cloud/links/test_ray.py::3
 providers/google/tests/unit/google/cloud/links/test_translate.py::4
 providers/google/tests/unit/google/cloud/links/test_vertex_ai.py::6
 providers/google/tests/unit/google/cloud/log/test_cloud_logging_task_handler.py::87
-providers/google/tests/unit/google/cloud/log/test_gcs_task_handler.py::35
+providers/google/tests/unit/google/cloud/log/test_gcs_task_handler.py::34
 providers/google/tests/unit/google/cloud/openlineage/test_mixins.py::45
 providers/google/tests/unit/google/cloud/openlineage/test_utils.py::42
 providers/google/tests/unit/google/cloud/operators/test_alloy_db.py::249
