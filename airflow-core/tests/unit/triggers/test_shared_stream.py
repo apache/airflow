@@ -3095,14 +3095,21 @@ async def test_group_stop_abandons_unconfirmed_advance():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "confirm_batches",
+    [
+        pytest.param([["a"], ["b"]], id="one-group-per-call"),
+        pytest.param([["a", "b"]], id="both-groups-in-one-call"),
+    ],
+)
 @mock.patch.object(
     _SharedStreamGroup,
     "confirm_persisted",
     autospec=True,
     side_effect=_SharedStreamGroup.confirm_persisted,
 )
-async def test_confirm_persisted_routes_seqs_to_owning_group_only(group_confirm_persisted):
-    """A confirmation resolves the seq in the group that drew it; other live groups are untouched."""
+async def test_confirm_persisted_routes_seqs_to_owning_group_only(group_confirm_persisted, confirm_batches):
+    """A confirmation resolves each seq in the group that drew it; other live groups are untouched."""
     cls_a = _make_ack_required_trigger_class([({"n": "a"}, "pa")])
     cls_b = _make_ack_required_trigger_class([({"n": "b"}, "pb")])
     for cls in (cls_a, cls_b):
@@ -3132,23 +3139,28 @@ async def test_confirm_persisted_routes_seqs_to_owning_group_only(group_confirm_
         next_a = await _resume_past_yield(it_a)
         next_b = await _resume_past_yield(it_b)
 
-        manager.confirm_persisted([seq_a])
-        group_confirm_persisted.assert_called_once_with(group_a, [seq_a])
-        assert manager._seq_owner == {seq_b: key_b}, "a routed confirmation must evict its owner entry"
-        for _ in range(5):
-            await asyncio.sleep(0)
-        assert cls_a.advanced == ["pa"]
-        assert cls_b.advanced == [], "group B must not advance on group A's confirmation"
-
-        manager.confirm_persisted([seq_b])
-        assert group_confirm_persisted.call_args_list == [
-            mock.call(group_a, [seq_a]),
-            mock.call(group_b, [seq_b]),
-        ]
-        assert manager._seq_owner == {}
-        for _ in range(5):
-            await asyncio.sleep(0)
-        assert cls_b.advanced == ["pb"]
+        seqs = {"a": seq_a, "b": seq_b}
+        keys = {"a": key_a, "b": key_b}
+        groups = {"a": group_a, "b": group_b}
+        trigger_classes = {"a": cls_a, "b": cls_b}
+        confirmed: set[str] = set()
+        expected_calls = []
+        for batch in confirm_batches:
+            manager.confirm_persisted([seqs[name] for name in batch])
+            confirmed.update(batch)
+            expected_calls.extend(mock.call(groups[name], [seqs[name]]) for name in batch)
+            assert group_confirm_persisted.call_args_list == expected_calls, (
+                "each group gets only its own seqs"
+            )
+            assert manager._seq_owner == {seqs[name]: keys[name] for name in seqs if name not in confirmed}, (
+                "a routed confirmation must evict its owner entry"
+            )
+            for _ in range(5):
+                await asyncio.sleep(0)
+            for name, cls in trigger_classes.items():
+                assert cls.advanced == ([f"p{name}"] if name in confirmed else []), (
+                    "a group must advance only on its own confirmation"
+                )
     finally:
         await _cancel_quietly(next_a)
         await _cancel_quietly(next_b)
