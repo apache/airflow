@@ -30,11 +30,18 @@ enabling event-driven DAGs based on API responses.
 How It Works
 ------------
 
-1. Sends requests to an API every ``poll_interval`` seconds (default 60).
+1. Starts the first polling attempt without an initial polling delay.
 2. Uses the callable at ``response_check_path`` to evaluate the API response.
-3. If the callable returns ``True``, a ``TriggerEvent`` is emitted. This will trigger DAGs using this ``AssetWatcher`` for scheduling.
-4. If the request fails or the callable raises, the error is logged and the trigger polls again after ``poll_interval`` seconds.
-5. After ``max_consecutive_failures`` consecutive failed polls (default 10) the trigger stops absorbing the error and raises, so the failure and its traceback reach the trigger log. The triggerer then restarts the watcher.
+3. If the callable returns ``True``, a ``TriggerEvent`` is emitted, triggering Dags
+   scheduled using this ``AssetWatcher``.
+4. If the callable returns ``False``, the consecutive failure count is reset and
+   the trigger waits ``poll_interval`` seconds (default 60) before polling again.
+5. If a polling attempt raises an exception, the trigger increments the consecutive
+   failure count. Below ``max_consecutive_failures``, it logs the error and waits
+   ``poll_interval`` seconds before polling again.
+6. After ``max_consecutive_failures`` consecutive failed polls (default 10), the
+   trigger raises the exception without another polling delay. The failure and
+   its traceback reach the trigger log, and the triggerer restarts the watcher.
 
 .. note::
    This trigger requires **Airflow >= 3.0** due to dependencies on ``AssetWatcher`` and event-driven scheduling infrastructure.
@@ -102,7 +109,7 @@ Here's an example of using the ``HttpEventTrigger`` in an ``AssetWatcher`` to mo
         http_conn_id="http_default",  # HTTP connection with https://api.github.com/ as the Host
         headers=headers,
         response_check_path="check_airflow_releases.check_github_api_response",  # Module path the triggerer can import
-        poll_interval=600,  # Poll API every 600 seconds
+        poll_interval=600,  # Wait 600 seconds between polling attempts
     )
 
     asset = Asset(
@@ -174,7 +181,10 @@ Parameters
     Payload to be uploaded or request parameters
 
 ``extra_options``
-    Additional keyword arguments to pass when creating a request
+    Additional keyword arguments to pass when creating a request.
+    A ``timeout`` value overrides the timeout configured in the HTTP connection's
+    Extra field. The timeout applies to an individual HTTP request, not the
+    entire polling iteration.
 
 ``response_check_path``
     Path to callable that evaluates whether the API response passes the conditions set by the user to trigger DAGs.
@@ -183,14 +193,34 @@ Parameters
     is not running in an asset watcher context).
 
 ``poll_interval``
-    How often, in seconds, the trigger should send a request to the API
+    The delay in seconds before the next polling attempt when no event is emitted
+    and the consecutive failure limit has not been reached. Defaults to 60 seconds.
+    The first polling attempt starts without an initial polling delay.
 
 ``max_consecutive_failures``
     Maximum number of consecutive polling failures before the trigger raises.
-    The effective failure tolerance is approximately
-    ``max_consecutive_failures`` × ``poll_interval``.
-    Any poll that completes resets the count, including one where ``response_check`` returns ``False``.
+    The elapsed time before escalation includes the duration of polling attempts
+    and the delays between them. The final failed attempt raises without another
+    polling delay. A polling iteration that completes without an exception resets
+    the count, including one where the response check returns ``False``.
 
+Request Timeouts
+----------------
+
+To configure the HTTP request timeout, specify the ``timeout`` option in the
+HTTP connection's Extra field. For example:
+
+.. code-block:: json
+
+   {"timeout": 60}
+
+An explicitly supplied ``timeout`` in ``extra_options`` takes precedence over
+the connection's value. When neither supplies a timeout, aiohttp uses its
+default total request timeout of 300 seconds.
+
+The timeout applies to an individual HTTP request, not the entire polling
+iteration. HTTP hook retries, retry delays, and response-check processing
+can increase the overall polling duration.
 
 Important Notes
 ---------------
