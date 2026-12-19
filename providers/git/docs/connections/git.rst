@@ -156,3 +156,43 @@ Extra (optional)
             "github_installation_id": "67890",
             "private_key": "<content of your PEM-encoded private key>"
         }
+
+    **Git configuration options:**
+
+    * ``git_config``: Optional JSON object mapping git configuration keys to scalar values
+      (strings, booleans, or numbers). These entries are passed to git via
+      ``GIT_CONFIG_COUNT`` / ``GIT_CONFIG_KEY_*`` / ``GIT_CONFIG_VALUE_*`` (requires git 2.31
+      or higher) and apply to every git command run by the hook and ``GitDagBundle``.
+
+    By default, git tries anonymous HTTPS access first and only sends credentials after receiving
+    a ``401 Unauthorized`` response. Public repositories never return ``401``, which can cause
+    Dag bundle syncs to hit anonymous rate limits even when credentials are configured. On git
+    2.46 or higher, you can force proactive authentication using the connection's username and
+    access token (scoped to your host URL so credentials are not sent elsewhere):
+
+    .. code-block:: json
+
+        {
+            "git_config": {
+                "http.https://github.com/.proactiveAuth": "basic"
+            }
+        }
+
+    On older git versions (or when a custom header is required), you can configure an
+    ``http.extraHeader`` (or URL-scoped ``http.<url>.extraHeader``):
+
+    .. code-block:: json
+
+        {
+            "git_config": {
+                "http.https://github.com/.extraHeader": "Authorization: Basic <base64-credentials>"
+            }
+        }
+
+    .. warning::
+
+        ``git_config`` values may contain secrets such as ``Authorization`` headers. Always store
+        them in the Airflow Connection ``extra`` field (which is masked in the UI and encrypted at
+        rest when Fernet is configured), never in Dag code or repository files. Prefer
+        ``http.proactiveAuth`` over ``http.extraHeader`` when using git 2.46+, as it reuses the
+        connection's scoped credential helper instead of embedding a static header.

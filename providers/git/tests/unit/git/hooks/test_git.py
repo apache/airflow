@@ -28,11 +28,11 @@ import subprocess
 import tempfile
 import threading
 import warnings
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 import pytest
-from git import Repo
+from git import Git, Repo
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
@@ -70,24 +70,25 @@ CONN_APP_INVALID_INSTALLATION_ID = "git_app_invalid_installation_id"
 
 
 @contextlib.contextmanager
-def recording_git_server():
-    """Serve 401s on loopback, recording every credential git sends."""
+def recording_git_server(status: int = 401):
+    """Serve ``status`` on loopback, recording every credential git sends."""
     received: list[str] = []
 
-    class Unauthorized(http.server.BaseHTTPRequestHandler):
+    class RecordingHandler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             header = self.headers.get("Authorization")
             if header and header.startswith("Basic "):
                 received.append(base64.b64decode(header[6:]).decode())
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="git"')
+            self.send_response(status)
+            if status == 401:
+                self.send_header("WWW-Authenticate", 'Basic realm="git"')
             self.send_header("Content-Length", "0")
             self.end_headers()
 
         def log_message(self, *args):
             pass
 
-    server = socketserver.TCPServer(("127.0.0.1", 0), Unauthorized)
+    server = socketserver.TCPServer(("127.0.0.1", 0), RecordingHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield server.server_address[1], received
@@ -780,6 +781,247 @@ class TestGitHook:
         with hook.configure_hook_env():
             assert "GIT_CONFIG_COUNT" not in hook.env
             assert "AIRFLOW_GIT_TOKEN" not in hook.env
+
+    def test_git_config_extra_sets_and_cleans_up_env(self, create_connection_without_db):
+        create_connection_without_db(
+            Connection(
+                conn_id="git_extra_config",
+                host=AIRFLOW_HTTPS_URL,
+                conn_type="git",
+                extra={
+                    "git_config": {
+                        "http.proactiveAuth": "basic",
+                        "http.sslVerify": True,
+                        "http.followRedirects": False,
+                        "http.lowSpeedLimit": 1000,
+                        "http.lowSpeedTime": 1.5,
+                        "http.extraHeader": "",
+                    }
+                },
+            )
+        )
+        hook = GitHook(git_conn_id="git_extra_config")
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GIT_CONFIG_COUNT", None)
+            with hook.configure_hook_env():
+                expected = {
+                    "GIT_CONFIG_COUNT": "6",
+                    "GIT_CONFIG_KEY_0": "http.proactiveAuth",
+                    "GIT_CONFIG_VALUE_0": "basic",
+                    "GIT_CONFIG_KEY_1": "http.sslVerify",
+                    "GIT_CONFIG_VALUE_1": "true",
+                    "GIT_CONFIG_KEY_2": "http.followRedirects",
+                    "GIT_CONFIG_VALUE_2": "false",
+                    "GIT_CONFIG_KEY_3": "http.lowSpeedLimit",
+                    "GIT_CONFIG_VALUE_3": "1000",
+                    "GIT_CONFIG_KEY_4": "http.lowSpeedTime",
+                    "GIT_CONFIG_VALUE_4": "1.5",
+                    "GIT_CONFIG_KEY_5": "http.extraHeader",
+                    "GIT_CONFIG_VALUE_5": "",
+                }
+                for key, val in expected.items():
+                    assert hook.env[key] == val
+                    assert os.environ[key] == val
+
+            for key in expected:
+                assert key not in hook.env
+                assert key not in os.environ
+
+    def test_git_config_extra_merges_with_existing_and_token_credential_env(
+        self, create_connection_without_db
+    ):
+        create_connection_without_db(
+            Connection(
+                conn_id="git_extra_config_with_token",
+                host=AIRFLOW_HTTPS_URL,
+                login="token_user",
+                password=ACCESS_TOKEN,
+                conn_type="git",
+                extra={
+                    "git_config": {
+                        "http.proactiveAuth": "basic",
+                        "http.extraHeader": "X-Custom: 1",
+                    }
+                },
+            )
+        )
+        hook = GitHook(git_conn_id="git_extra_config_with_token")
+        pre_existing = {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.autocrlf",
+            "GIT_CONFIG_VALUE_0": "false",
+        }
+
+        with mock.patch.dict(os.environ, pre_existing, clear=False):
+            with hook.configure_hook_env():
+                # Pre-existing index 0 stays intact; git_config takes 1..2; token helper takes 3..4.
+                assert os.environ["GIT_CONFIG_KEY_0"] == "core.autocrlf"
+                assert os.environ["GIT_CONFIG_VALUE_0"] == "false"
+
+                assert hook.env["GIT_CONFIG_COUNT"] == "5"
+                assert os.environ["GIT_CONFIG_COUNT"] == "5"
+                assert hook.env["GIT_CONFIG_KEY_1"] == "http.proactiveAuth"
+                assert hook.env["GIT_CONFIG_VALUE_1"] == "basic"
+                assert hook.env["GIT_CONFIG_KEY_2"] == "http.extraHeader"
+                assert hook.env["GIT_CONFIG_VALUE_2"] == "X-Custom: 1"
+                assert hook.env["GIT_CONFIG_KEY_3"] == "credential.https://github.com.helper"
+                assert hook.env["GIT_CONFIG_VALUE_3"] == ""
+                assert hook.env["GIT_CONFIG_KEY_4"] == "credential.https://github.com.helper"
+                assert os.path.exists(helper_path_from(hook.env["GIT_CONFIG_VALUE_4"]))
+
+            assert os.environ["GIT_CONFIG_COUNT"] == "1"
+            assert os.environ["GIT_CONFIG_KEY_0"] == "core.autocrlf"
+            assert os.environ["GIT_CONFIG_VALUE_0"] == "false"
+            for idx in range(1, 5):
+                assert f"GIT_CONFIG_KEY_{idx}" not in os.environ
+                assert f"GIT_CONFIG_VALUE_{idx}" not in os.environ
+                assert f"GIT_CONFIG_KEY_{idx}" not in hook.env
+                assert f"GIT_CONFIG_VALUE_{idx}" not in hook.env
+            assert "GIT_CONFIG_COUNT" not in hook.env
+
+    def test_git_config_extra_ignores_invalid_existing_git_config_count(self, create_connection_without_db):
+        create_connection_without_db(
+            Connection(
+                conn_id="git_extra_config_bad_count",
+                host=AIRFLOW_HTTPS_URL,
+                conn_type="git",
+                extra={"git_config": {"http.proactiveAuth": "basic"}},
+            )
+        )
+        hook = GitHook(git_conn_id="git_extra_config_bad_count")
+
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_COUNT": "not-an-int"}, clear=False):
+            with hook.configure_hook_env():
+                assert hook.env["GIT_CONFIG_COUNT"] == "1"
+                assert os.environ["GIT_CONFIG_COUNT"] == "1"
+                assert hook.env["GIT_CONFIG_KEY_0"] == "http.proactiveAuth"
+                assert hook.env["GIT_CONFIG_VALUE_0"] == "basic"
+
+            assert os.environ["GIT_CONFIG_COUNT"] == "not-an-int"
+            assert "GIT_CONFIG_COUNT" not in hook.env
+
+    def test_git_config_extra_applies_with_github_app_auth(self, create_connection_without_db, monkeypatch):
+        create_connection_without_db(
+            Connection(
+                conn_id="git_app_with_git_config",
+                host=AIRFLOW_HTTPS_URL,
+                conn_type="git",
+                extra={
+                    "github_app_id": "12345",
+                    "github_installation_id": "67890",
+                    "private_key": "inline_pem_key",
+                    "git_config": {"http.proactiveAuth": "basic"},
+                },
+            )
+        )
+        monkeypatch.setattr(
+            "airflow.providers.git.hooks.git.GitHook._get_github_app_token",
+            lambda self: ("x-access-token", "ghs_test_token", datetime.now(UTC) + timedelta(hours=1)),
+        )
+        with pytest.warns(AirflowProviderDeprecationWarning, match="accept-new"):
+            hook = GitHook(git_conn_id="git_app_with_git_config")
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GIT_CONFIG_COUNT", None)
+            with hook.configure_hook_env():
+                assert hook.env["GIT_CONFIG_COUNT"] == "3"
+                assert hook.env["GIT_CONFIG_KEY_0"] == "http.proactiveAuth"
+                assert hook.env["GIT_CONFIG_VALUE_0"] == "basic"
+                assert hook.env["GIT_CONFIG_KEY_1"] == "credential.https://github.com.helper"
+                assert hook.env["GIT_CONFIG_VALUE_1"] == ""
+                assert hook.env["GIT_CONFIG_KEY_2"] == "credential.https://github.com.helper"
+
+            assert "GIT_CONFIG_COUNT" not in os.environ
+            assert "GIT_CONFIG_COUNT" not in hook.env
+
+    @pytest.mark.parametrize(
+        ("git_config", "error_match"),
+        [
+            pytest.param("secret_string_not_a_dict", "must be a JSON object/dict", id="string"),
+            pytest.param(["http.proactiveAuth"], "must be a JSON object/dict", id="list"),
+            pytest.param(123, "must be a JSON object/dict", id="int"),
+            pytest.param({"": "true"}, "Invalid key in 'git_config' extra", id="empty-key"),
+            pytest.param({"   ": "true"}, "Invalid key in 'git_config' extra", id="whitespace-key"),
+            pytest.param({"proactiveAuth": "true"}, "Invalid key in 'git_config' extra", id="missing-dot"),
+            pytest.param({".proactiveAuth": "true"}, "Invalid key in 'git_config' extra", id="empty-section"),
+            pytest.param({"http.": "true"}, "Invalid key in 'git_config' extra", id="empty-var"),
+            pytest.param({"http.a\nb": "true"}, "Invalid key in 'git_config' extra", id="newline-key"),
+            pytest.param({"http.a\x00b": "true"}, "Invalid key in 'git_config' extra", id="null-byte-key"),
+            pytest.param(
+                {"http.extraHeader": None},
+                "Invalid value type for 'git_config' key 'http.extraHeader'",
+                id="none-value",
+            ),
+            pytest.param(
+                {"http.extraHeader": ["secret_token_value"]},
+                "Invalid value type for 'git_config' key 'http.extraHeader'",
+                id="list-value",
+            ),
+            pytest.param(
+                {"http.extraHeader": {"nested": "secret_token_value"}},
+                "Invalid value type for 'git_config' key 'http.extraHeader'",
+                id="dict-value",
+            ),
+            pytest.param(
+                {"http.extraHeader": "secret\x00value"},
+                "Invalid null byte in 'git_config' value for key 'http.extraHeader'",
+                id="null-byte-value",
+            ),
+        ],
+    )
+    def test_git_config_extra_invalid_raises(self, git_config, error_match, create_connection_without_db):
+        create_connection_without_db(
+            Connection(
+                conn_id="git_invalid_config",
+                host=AIRFLOW_HTTPS_URL,
+                conn_type="git",
+                extra={"git_config": git_config},
+            )
+        )
+        with pytest.raises(ValueError, match=error_match) as exc_info:
+            GitHook(git_conn_id="git_invalid_config")
+        assert "secret_token_value" not in str(exc_info.value)
+        assert "secret_string_not_a_dict" not in str(exc_info.value)
+
+    @pytest.mark.skipif(Git().version_info < (2, 46), reason="http.proactiveAuth requires git 2.46 or higher")
+    @pytest.mark.parametrize(
+        ("use_proactive_auth", "expect_token"),
+        [
+            pytest.param(False, False, id="default-anonymous"),
+            pytest.param(True, True, id="proactive-auth"),
+        ],
+    )
+    def test_git_config_extra_proactive_auth_without_401(
+        self, use_proactive_auth, expect_token, create_connection_without_db
+    ):
+        with recording_git_server(status=404) as (port, received):
+            url = f"http://127.0.0.1:{port}/repo.git"
+            extra = (
+                {"git_config": {f"http.http://127.0.0.1:{port}/.proactiveAuth": "basic"}}
+                if use_proactive_auth
+                else {}
+            )
+            create_connection_without_db(
+                Connection(
+                    conn_id=f"git_proactive_auth_{use_proactive_auth}",
+                    host=url,
+                    login="token_user",
+                    password=ACCESS_TOKEN,
+                    conn_type="git",
+                    extra=extra,
+                )
+            )
+            hook = GitHook(git_conn_id=f"git_proactive_auth_{use_proactive_auth}")
+
+            with hook.configure_hook_env():
+                git_ls_remote(url, hook.env)
+
+        if expect_token:
+            assert received
+            assert set(received) == {f"token_user:{ACCESS_TOKEN}"}
+        else:
+            assert received == []
 
     def test_passphrase_askpass_script_is_executable(self, create_connection_without_db):
         """ssh must be able to exec the helper: it has to be closed before it runs (ETXTBSY on Linux)."""
