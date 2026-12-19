@@ -189,6 +189,12 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 			adder = group
 			fullID = task.Group + "." + task.TaskID
 		}
+		if task.Role != "" {
+			require.Nil(t, task.Branch, "%s: role cannot be combined with branch", label)
+			require.Zero(
+				t, task.TriggerDagRun.Kind, "%s: role cannot be combined with trigger_dag_run", label,
+			)
+		}
 		switch {
 		case task.TriggerDagRun.Kind != 0:
 			// A task that triggers a Dag takes no Inputs.

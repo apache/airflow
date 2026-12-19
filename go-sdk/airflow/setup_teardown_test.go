@@ -121,6 +121,52 @@ func TestTeardownPanicsOnATriggerRule(t *testing.T) {
 	}
 }
 
+func TestRegisterRejectsATaskDownstreamOfASetupWithAnotherTriggerRule(t *testing.T) {
+	const want = `airflow.BundleRef.Register: Dag "etl": task "runQuery" is downstream of setup ` +
+		`"createCluster" and has the trigger rule "all_done": ` +
+		`Setup tasks must be followed with trigger rule ALL_SUCCESS`
+	for name, build := range map[string]func(*DagRef){
+		"Inputs": func(d *DagRef) {
+			d.Task(runQuery, Inputs(d.Setup(createCluster)), TaskSpec{TriggerRule: TriggerRuleAllDone})
+		},
+		"After": func(d *DagRef) {
+			created := d.Setup(createCluster)
+			d.Task(finish, TaskSpec{TaskID: "runQuery", TriggerRule: TriggerRuleAllDone}).After(created)
+		},
+		"Before": func(d *DagRef) {
+			queried := d.Task(finish, TaskSpec{TaskID: "runQuery", TriggerRule: TriggerRuleAllDone})
+			d.Setup(createCluster).Before(queried)
+		},
+		"group edge": func(d *DagRef) {
+			job := d.TaskGroup("job")
+			job.Setup(createCluster)
+			queried := d.Task(finish, TaskSpec{TaskID: "runQuery", TriggerRule: TriggerRuleAllDone})
+			job.Before(queried)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dag := Dag("etl")
+			build(dag)
+			msg := panicMessage(t, func() { Bundle().Register(dag) })
+			if name == "group edge" {
+				assert.Contains(t, msg, `task "runQuery" is downstream of setup "job.createCluster"`)
+				return
+			}
+			assert.Equal(t, want, msg)
+			assert.False(t, dag.registered)
+		})
+	}
+}
+
+func TestRegisterAllowsATeardownAndAllSuccessTasksDownstreamOfASetup(t *testing.T) {
+	dag := Dag("etl")
+	created := dag.Setup(createCluster)
+	dag.Task(runQuery, Inputs(created), TaskSpec{TriggerRule: TriggerRuleAllSuccess})
+	dag.Teardown(deleteCluster, Inputs(created))
+	dag.Task(finish, TaskSpec{TriggerRule: TriggerRuleAllDone}).After(dag.Task(inspectCluster))
+	assert.NotPanics(t, func() { Bundle().Register(dag) })
+}
+
 func TestSetupAndTeardownPanicOnABadTaskLikeTaskDoes(t *testing.T) {
 	assert.Contains(t, panicMessage(t, func() { Dag("etl").Setup("not a function") }), "airflow.DagRef.Setup")
 	assert.Contains(t, panicMessage(t, func() { Dag("etl").Teardown(nil) }), "airflow.DagRef.Teardown")

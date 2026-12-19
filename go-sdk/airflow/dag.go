@@ -252,7 +252,8 @@ func (d *DagRef) Task(fn any, opts ...TaskOption) *TaskRef {
 //	queried := dag.Task(runQuery, airflow.Inputs(created))
 //
 // A task directly downstream of a setup that is not a teardown has to keep the trigger rule
-// all_success, which the Dag processor checks.
+// all_success, as Python's DAG.validate_setup_teardown requires. [BundleRef.Register] panics for
+// one that sets another. The Dag processor does not check this yet.
 func (d *DagRef) Setup(fn any, opts ...TaskOption) *TaskRef {
 	return d.addTask("airflow.DagRef.Setup", nil, fn, opts, nil, roleSetup)
 }
@@ -458,8 +459,9 @@ func (d *DagRef) addTask(
 }
 
 // markRegistered marks d as registered, which stops any further change to d. It panics instead
-// when a condition from If has no task from Then, when a switch from Switch has no case, or when
-// the edges of d close a cycle. The Dag is whole by then, so markRegistered can expand the group
+// when a condition from If has no task from Then, when a switch from Switch has no case, when
+// the edges of d close a cycle, or when a task downstream of a setup has another trigger rule than
+// all_success. The Dag is whole by then, so markRegistered can expand the group
 // edges in the order they were first declared, and a walk of the whole graph answers for every
 // edge. It walks the graph before the expansion too, so that a cycle between the edges the author
 // declared is reported as declared. A Dag that fails a check stays unregistered and holds only the
@@ -502,7 +504,35 @@ func (d *DagRef) markRegistered() {
 		d.removeEdgesLocked(expanded)
 		panic(cycleMessage(d.dagID, cycle, through))
 	}
+	if err := d.checkSetupDownstreamLocked(); err != nil {
+		d.removeEdgesLocked(expanded)
+		panic(fmt.Sprintf("airflow.BundleRef.Register: Dag %q: %v", d.dagID, err))
+	}
 	d.registered = true
+}
+
+// checkSetupDownstreamLocked ports Python's DAG.validate_setup_teardown: a task directly downstream
+// of a setup has to run with the trigger rule all_success, unless it is a teardown. An unset
+// TriggerRule is all_success. d.mu must be held.
+func (d *DagRef) checkSetupDownstreamLocked() error {
+	for _, task := range d.tasks {
+		if !task.isSetup() {
+			continue
+		}
+		for _, down := range task.downstreams {
+			if down.isTeardown() {
+				continue
+			}
+			if rule := down.spec.TriggerRule; rule != "" && rule != TriggerRuleAllSuccess {
+				return fmt.Errorf(
+					"task %q is downstream of setup %q and has the trigger rule %q: "+
+						"Setup tasks must be followed with trigger rule ALL_SUCCESS",
+					down.taskID, task.taskID, rule,
+				)
+			}
+		}
+	}
+	return nil
 }
 
 // cycleMessage reports a cycle in the task dependencies of Dag dagID. through names the group

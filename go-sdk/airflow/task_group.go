@@ -527,8 +527,10 @@ func (e *groupExpansion) tasksAt(end nodeEndpoint, first bool) []*TaskRef {
 // such a group the same way, and Python's extract >> empty >> load also runs load after extract.
 //
 // A group has no first task when it holds no task, or when each of its tasks has an upstream task
-// inside it, which only a cycle inside the group allows, and likewise for last tasks with
-// downstream tasks. Registration rejects such a cycle anyway. seen holds the groups already
+// inside it, which only a cycle inside the group allows. A group has no last task when it holds no
+// task, when each of its tasks has a downstream task inside it, which only a cycle allows, or when
+// its only tasks are a setup and its teardown, since the teardown is never a last task and the
+// setup has the teardown downstream. Registration rejects such a cycle anyway. seen holds the groups already
 // stepped over, so that a loop of group edges between such groups ends.
 func (e *groupExpansion) tasksBeyond(
 	group *TaskGroupRef, first bool, seen map[*TaskGroupRef]bool, found *[]*TaskRef,

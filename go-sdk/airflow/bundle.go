@@ -95,6 +95,8 @@ type Registerable interface{ registerable() }
 // same dag_id, if the task dependencies of a Dag contain a cycle, or if [BundleRef.Serve] has
 // already been called: registration closes when serving starts. A task handler runs a task of a
 // Python Dag, so its dag_id cannot also belong to a Dag authored in Go. Register also panics if a
+// task directly downstream of a setup from [DagRef.Setup] that is not a teardown sets a TriggerRule
+// other than all_success, as Python's DAG.validate_setup_teardown rejects, or if a
 // Dag has a condition from [DagRef.If] without a task from [IfRef.Then], or a switch from
 // [DagRef.Switch] without a case from [SwitchRef.Case].
 func (b *BundleRef) Register(items ...Registerable) {
