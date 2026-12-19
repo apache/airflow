@@ -107,8 +107,11 @@ check level for a column where it partitions just that check.
 
 A database may also be specified if not using the database from the supplied connection.
 
-The accept_none argument, true by default, will convert None values returned by the query to 0s, allowing
-empty tables to return valid integers.
+By default, ``accept_none=True`` converts a SQL ``NULL`` check result to ``0`` before comparing it
+with the configured bounds. For example, ``MIN(amount)`` over an empty partition returns ``NULL``,
+so ``{"min": {"geq_to": 0}}`` passes even though the partition has no rows. To require input rows,
+add a separate ``COUNT(*) > 0`` check with
+:class:`~airflow.providers.common.sql.operators.sql.SQLTableCheckOperator` over the same partition.
 
 The below example demonstrates how to instantiate the SQLColumnCheckOperator task.
 
