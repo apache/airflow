@@ -48,7 +48,7 @@ from airflow.sdk.definitions.deadline import (
 )
 from airflow.sdk.exceptions import RemovedInAirflow4Warning
 from airflow.serialization.definitions.deadline import SerializedReferenceModels
-from airflow.utils.state import DagRunState
+from airflow.utils.state import CallbackState, DagRunState
 
 from tests_common.test_utils import db
 from tests_common.test_utils.config import conf_vars
@@ -300,6 +300,24 @@ class TestDeadline:
         session.commit()
 
     @pytest.mark.db_test
+    def test_constructor_persists_triggerer_callback_dagrun_id(self, dagrun, session):
+        deadline = Deadline(
+            deadline_time=DEFAULT_DATE,
+            callback=AsyncCallback(TEST_CALLBACK_PATH, TEST_CALLBACK_KWARGS),
+            dagrun_id=dagrun.id,
+            dag_id=dagrun.dag_id,
+            deadline_alert_id=None,
+        )
+        session.add(deadline)
+        session.flush()
+        deadline_id = deadline.id
+        dagrun_id = dagrun.id
+        session.expunge_all()
+
+        callback = session.scalar(select(Deadline).where(Deadline.id == deadline_id)).callback
+        assert callback.dagrun_id == dagrun_id
+
+    @pytest.mark.db_test
     @pytest.mark.parametrize("multi_team", [True, False])
     def test_handle_miss_persists_executor_callback_routing_data(self, dagrun, session, multi_team):
         deadline_orm = Deadline(
@@ -318,6 +336,9 @@ class TestDeadline:
         dag_id = dagrun.dag_id
         run_id = dagrun.run_id
 
+        assert deadline_orm.callback.state == CallbackState.SCHEDULED
+        assert deadline_orm.callback.dagrun_id == dagrun_id
+
         with conf_vars({("core", "multi_team"): str(multi_team)}):
             deadline_orm.handle_miss(session)
         session.commit()
@@ -325,8 +346,10 @@ class TestDeadline:
 
         callback = session.scalar(select(Deadline).where(Deadline.id == deadline_id)).callback
         assert callback.id == callback_id
+        assert callback.dagrun_id == dagrun_id
+        assert callback.dag_run.dag_id == dag_id
+        assert "dag_run_id" not in callback.data
         assert callback.data["kwargs"] == TEST_CALLBACK_KWARGS
-        assert callback.data["dag_run_id"] == str(dagrun_id)
         assert callback.data[DEADLINE_CONTEXT_KEY]["multi_team"] is multi_team
         assert callback.data["dag_id"] == dag_id
         assert callback.data[DEADLINE_CONTEXT_KEY]["run_id"] == run_id
