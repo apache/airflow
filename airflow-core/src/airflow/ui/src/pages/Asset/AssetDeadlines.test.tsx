@@ -43,6 +43,10 @@ const translateMock = (key: string, options?: TranslateOptions): string => {
     return "Deadline";
   }
 
+  if (key === "assets:deadlines.andMoreDags") {
+    return `and ${options?.count ?? ""} more`;
+  }
+
   if (key === "assets:deadlines.variableInterval") {
     return `Variable ${options?.key ?? ""}`;
   }
@@ -250,6 +254,38 @@ describe("AssetDeadlines", () => {
     expect(screen.getByText("Interval: Variable sla_window")).toBeInTheDocument();
   });
 
+  it("caps long rule names at maxW 50% with truncation styles so short dag_ids stay intact", async () => {
+    const longRuleName = "a".repeat(95);
+
+    vi.spyOn(AssetService, "getAssetDeadlines").mockResolvedValue({
+      alerts: [
+        {
+          created_at: "2026-11-13T00:00:00Z",
+          cron: "0 9 * * *",
+          dag_id: "c_short",
+          id: "alert-long-name",
+          interval: null,
+          interval_variable_key: null,
+          is_producer: true,
+          name: longRuleName,
+        },
+      ],
+      deadlines: [],
+    });
+
+    renderAssetDeadlines();
+
+    const ruleName = await screen.findByText(`(${longRuleName})`);
+
+    expect(ruleName).toHaveAttribute("title", longRuleName);
+    expect(ruleName).toHaveStyle({
+      maxWidth: "50%",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
+    });
+  });
+
   it("sorts windows newest-first, caps initial rows at 25, and expands on Show all", async () => {
     const deadlines = Array.from({ length: 27 }, (_, index) => {
       const day = String(index + 1).padStart(2, "0");
@@ -325,5 +361,95 @@ describe("AssetDeadlines", () => {
     renderAssetDeadlines();
 
     expect(await screen.findByText("Interval: 1h 30m")).toBeInTheDocument();
+  });
+
+  it("renders primary Dag link, remaining count with title, and Consumer badge for pooled deadline windows", async () => {
+    const pooledDagIds = [
+      "verify_many_consumer_03",
+      ...Array.from(
+        { length: 11 },
+        (_, index) => `verify_many_consumer_${String(index + 4).padStart(2, "0")}`,
+      ),
+    ];
+
+    vi.spyOn(AssetService, "getAssetDeadlines").mockResolvedValue({
+      alerts: [
+        {
+          created_at: "2026-11-13T00:00:00Z",
+          cron: "0 9 * * *",
+          dag_id: "verify_many_consumer_01",
+          id: "alert-pooled",
+          interval: null,
+          interval_variable_key: null,
+          is_producer: false,
+          name: "pooled_rule",
+        },
+      ],
+      deadlines: [
+        {
+          created_at: "2026-11-13T00:00:00Z",
+          dag_ids: pooledDagIds,
+          deadline_alert_id: "alert-pooled",
+          deadline_time: "2026-11-14T09:00:00Z",
+          id: "dl-pooled",
+          is_late: false,
+          missed: false,
+          partition_key: null,
+          resolved_at: null,
+        },
+      ],
+    });
+
+    renderAssetDeadlines();
+
+    const primaryLink = await screen.findByRole("link", { name: "verify_many_consumer_03" });
+
+    expect(primaryLink).toHaveAttribute("href", "/dags/verify_many_consumer_03");
+    expect(primaryLink).toHaveAttribute("title", "verify_many_consumer_03");
+
+    const moreCount = screen.getByText("and 11 more");
+
+    expect(moreCount).toHaveAttribute("title", pooledDagIds.slice(1).join(", "));
+    expect(screen.getAllByText("assets:deadlines.consumerBadge")).toHaveLength(2);
+  });
+
+  it.each([
+    { dagIds: ["single_consumer"], label: "single-element dag_ids" },
+    { dagIds: undefined, label: "omitted dag_ids" },
+  ])("renders single-Dag window without an 'and ... more' suffix for $label", async ({ dagIds }) => {
+    vi.spyOn(AssetService, "getAssetDeadlines").mockResolvedValue({
+      alerts: [
+        {
+          created_at: "2026-11-13T00:00:00Z",
+          cron: "0 9 * * *",
+          dag_id: "single_consumer",
+          id: "alert-single",
+          interval: null,
+          interval_variable_key: null,
+          is_producer: false,
+          name: null,
+        },
+      ],
+      deadlines: [
+        {
+          created_at: "2026-11-13T00:00:00Z",
+          ...(dagIds === undefined ? {} : { dag_ids: dagIds }),
+          deadline_alert_id: "alert-single",
+          deadline_time: "2026-11-14T09:00:00Z",
+          id: "dl-single",
+          is_late: false,
+          missed: false,
+          partition_key: null,
+          resolved_at: null,
+        },
+      ],
+    });
+
+    renderAssetDeadlines();
+
+    const links = await screen.findAllByRole("link", { name: "single_consumer" });
+
+    expect(links).toHaveLength(2);
+    expect(screen.queryByText(/and \d+ more/u)).not.toBeInTheDocument();
   });
 });
