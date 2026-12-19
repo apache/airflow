@@ -194,6 +194,51 @@ Every task of the Dag runs in the Go bundle, so it needs a queue that
 :ref:`queue_to_coordinator <go-sdk/coordinator-config>` sends to the Go coordinator. Set ``Queue`` once on the
 ``DagSpec`` and each task inherits it. A task's own ``Queue`` wins over the Dag's.
 
+.. _go-sdk/dag-params:
+
+Dag params
+~~~~~~~~~~
+
+``DagSpec.Params`` and ``TaskSpec.Params`` take a slice of ``airflow.Param``, the Go form of Python's
+:doc:`Param </core-concepts/params>`. Airflow builds the trigger form from the Dag's params and
+validates the ``conf`` of every run against them, so a run that breaks a param is rejected with a ``400``:
+
+.. code-block:: go
+
+    dag := airflow.Dag("report", airflow.DagSpec{
+        Params: []airflow.Param{
+            {Name: "region", Value: "us", Schema: map[string]any{"enum": []string{"us", "eu"}}},
+            {
+                Name:        "days",
+                Value:       7,
+                Description: "Days to report",
+                Schema:      map[string]any{"type": "integer", "minimum": 1},
+            },
+            {Name: "owner", Required: true, Schema: map[string]any{"type": "string"}},
+        },
+    })
+    dag.Task(report, airflow.TaskSpec{
+        Params: []airflow.Param{{Name: "dry_run", Value: false}},
+    })
+
+* ``Name`` is the key of the param. It is required, and a slice cannot repeat it. The slice keeps the order that the
+  trigger form shows.
+* ``Value`` is the default. A nil ``Value`` is a null default, which a ``Schema`` that forbids null rejects.
+* ``Required`` marks a param with no default, so the ``conf`` of the run must supply it. It cannot be set together
+  with a ``Value``, and a Dag with a ``Schedule`` cannot have one, because a scheduled run has no ``conf``.
+* ``Description`` is the help text of the trigger form.
+* ``Schema`` holds JSON Schema keys, such as ``type``, ``enum`` and ``minimum``, as the keyword arguments of
+  Python's ``Param``. It cannot have the top-level keys ``default``, ``description`` or ``source``, which Airflow
+  reads as those of the param, so set them on the ``Param``.
+
+A task's params are the Dag's params with its own added on top, and a task param with the name of a Dag param
+replaces it for that task. ``Value`` and ``Schema`` must be JSON that Go can encode. Python checks every default
+against its ``Schema`` when it defines a Dag with a ``Schedule``, and rejects the Dag if one fails. Go does not
+check a default against its ``Schema`` when it defines the Dag, so such a Dag is accepted, and every run fails
+that does not override the default, which is every scheduled run.
+
+A task cannot read the resolved params.
+
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -856,7 +901,7 @@ read from.
 Limitations
 -----------
 
-* **A Dag declared in Go cannot express everything yet.** Assets, Dag params, custom timetables, dynamic task
+* **A Dag declared in Go cannot express everything yet.** Assets, custom timetables, dynamic task
   mapping, setup and teardown tasks, and human-in-the-loop tasks have no Go form. Declare such a Dag in Python,
   and implement its tasks in Go with :func:`@task.stub <airflow.sdk.task.stub>`.
 * **Cluster policies do not apply to Dags declared in Go.** ``dag_policy`` and ``task_policy`` do not run when the

@@ -132,7 +132,10 @@ capabilities:
     since: "3.4.0"
     sdk_version: "1.0.0"
   dag-params:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "DagSpec.Params, TaskSpec.Params"
   dag-callbacks:
     supported: false
   explicit-dependencies:

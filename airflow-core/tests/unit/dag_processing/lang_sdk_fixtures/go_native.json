@@ -289,7 +289,7 @@
             "pool": "tiny",
             "pool_slots": 2,
             "priority_weight": 5,
-            "queue": "typescript",
+            "queue": "workers",
             "retries": 2,
             "retry_delay": 600,
             "retry_exponential_backoff": 2,
@@ -1674,6 +1674,368 @@
       ],
       "timetable": {
         "__type": "airflow.timetables.simple.OnceTimetable",
+        "__var": {}
+      },
+      "timezone": "UTC"
+    }
+  },
+  "conformance_params": {
+    "__version": 3,
+    "dag": {
+      "allowed_run_types": null,
+      "dag_dependencies": [],
+      "dag_id": "conformance_params",
+      "deadline": null,
+      "edge_info": {},
+      "fileloc": "/bundles/app/etl",
+      "params": [
+        [
+          "region",
+          {
+            "__class": "airflow.sdk.definitions.param.Param",
+            "default": "us",
+            "description": null,
+            "schema": {
+              "__type": "dict",
+              "__var": {
+                "enum": [
+                  "us",
+                  "eu"
+                ],
+                "type": "string"
+              }
+            },
+            "source": null
+          }
+        ],
+        [
+          "days",
+          {
+            "__class": "airflow.sdk.definitions.param.Param",
+            "default": 7,
+            "description": "Days to report",
+            "schema": {
+              "__type": "dict",
+              "__var": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "source": null
+          }
+        ],
+        [
+          "owner",
+          {
+            "__class": "airflow.sdk.definitions.param.Param",
+            "default": {
+              "__type": "arg_not_set",
+              "__var": null
+            },
+            "description": null,
+            "schema": {
+              "__type": "dict",
+              "__var": {
+                "type": "string"
+              }
+            },
+            "source": null
+          }
+        ],
+        [
+          "note",
+          {
+            "__class": "airflow.sdk.definitions.param.Param",
+            "default": null,
+            "description": null,
+            "schema": {
+              "__type": "dict",
+              "__var": {}
+            },
+            "source": null
+          }
+        ],
+        [
+          "filters",
+          {
+            "__class": "airflow.sdk.definitions.param.Param",
+            "default": {
+              "__type": "dict",
+              "__var": {
+                "nested": {
+                  "__type": "dict",
+                  "__var": {
+                    "limit": 10,
+                    "ratio": 0.5
+                  }
+                },
+                "tags": [
+                  "a",
+                  "b"
+                ]
+              }
+            },
+            "description": null,
+            "schema": {
+              "__type": "dict",
+              "__var": {}
+            },
+            "source": null
+          }
+        ]
+      ],
+      "relative_fileloc": "etl",
+      "task_group": {
+        "_group_id": null,
+        "children": {
+          "adds": [
+            "operator",
+            "adds"
+          ],
+          "inherits": [
+            "operator",
+            "inherits"
+          ]
+        },
+        "downstream_group_ids": [],
+        "downstream_task_ids": [],
+        "group_display_name": "",
+        "prefix_group_id": true,
+        "tooltip": "",
+        "ui_color": "CornflowerBlue",
+        "ui_fgcolor": "#000",
+        "upstream_group_ids": [],
+        "upstream_task_ids": []
+      },
+      "tasks": [
+        {
+          "__type": "operator",
+          "__var": {
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "is_stub": true,
+            "language": "go",
+            "params": [
+              [
+                "region",
+                {
+                  "__class": "airflow.sdk.definitions.param.Param",
+                  "default": "us",
+                  "description": null,
+                  "schema": {
+                    "__type": "dict",
+                    "__var": {
+                      "enum": [
+                        "us",
+                        "eu"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "source": "dag"
+                }
+              ],
+              [
+                "days",
+                {
+                  "__class": "airflow.sdk.definitions.param.Param",
+                  "default": 7,
+                  "description": "Days to report",
+                  "schema": {
+                    "__type": "dict",
+                    "__var": {
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "source": "dag"
+                }
+              ],
+              [
+                "owner",
+                {
+                  "__class": "airflow.sdk.definitions.param.Param",
+                  "default": {
+                    "__type": "arg_not_set",
+                    "__var": null
+                  },
+                  "description": null,
+                  "schema": {
+                    "__type": "dict",
+                    "__var": {
+                      "type": "string"
+                    }
+                  },
+                  "source": "dag"
+                }
+              ],
+              [
+                "note",
+                {
+                  "__class": "airflow.sdk.definitions.param.Param",
+                  "default": null,
+                  "description": null,
+                  "schema": {
+                    "__type": "dict",
+                    "__var": {}
+                  },
+                  "source": "dag"
+                }
+              ],
+              [
+                "filters",
+                {
+                  "__class": "airflow.sdk.definitions.param.Param",
+                  "default": {
+                    "__type": "dict",
+                    "__var": {
+                      "nested": {
+                        "__type": "dict",
+                        "__var": {
+                          "limit": 10,
+                          "ratio": 0.5
+                        }
+                      },
+                      "tags": [
+                        "a",
+                        "b"
+                      ]
+                    }
+                  },
+                  "description": null,
+                  "schema": {
+                    "__type": "dict",
+                    "__var": {}
+                  },
+                  "source": "dag"
+                }
+              ]
+            ],
+            "task_id": "inherits",
+            "task_type": "GoOperator",
+            "template_fields": []
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "is_stub": true,
+            "language": "go",
+            "params": [
+              [
+                "region",
+                {
+                  "__class": "airflow.sdk.definitions.param.Param",
+                  "default": "eu",
+                  "description": null,
+                  "schema": {
+                    "__type": "dict",
+                    "__var": {
+                      "type": "string"
+                    }
+                  },
+                  "source": "task"
+                }
+              ],
+              [
+                "days",
+                {
+                  "__class": "airflow.sdk.definitions.param.Param",
+                  "default": 7,
+                  "description": "Days to report",
+                  "schema": {
+                    "__type": "dict",
+                    "__var": {
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "source": "dag"
+                }
+              ],
+              [
+                "owner",
+                {
+                  "__class": "airflow.sdk.definitions.param.Param",
+                  "default": {
+                    "__type": "arg_not_set",
+                    "__var": null
+                  },
+                  "description": null,
+                  "schema": {
+                    "__type": "dict",
+                    "__var": {
+                      "type": "string"
+                    }
+                  },
+                  "source": "dag"
+                }
+              ],
+              [
+                "note",
+                {
+                  "__class": "airflow.sdk.definitions.param.Param",
+                  "default": null,
+                  "description": null,
+                  "schema": {
+                    "__type": "dict",
+                    "__var": {}
+                  },
+                  "source": "dag"
+                }
+              ],
+              [
+                "filters",
+                {
+                  "__class": "airflow.sdk.definitions.param.Param",
+                  "default": {
+                    "__type": "dict",
+                    "__var": {
+                      "nested": {
+                        "__type": "dict",
+                        "__var": {
+                          "limit": 10,
+                          "ratio": 0.5
+                        }
+                      },
+                      "tags": [
+                        "a",
+                        "b"
+                      ]
+                    }
+                  },
+                  "description": null,
+                  "schema": {
+                    "__type": "dict",
+                    "__var": {}
+                  },
+                  "source": "dag"
+                }
+              ],
+              [
+                "dry_run",
+                {
+                  "__class": "airflow.sdk.definitions.param.Param",
+                  "default": false,
+                  "description": null,
+                  "schema": {
+                    "__type": "dict",
+                    "__var": {
+                      "type": "boolean"
+                    }
+                  },
+                  "source": "task"
+                }
+              ]
+            ],
+            "task_id": "adds",
+            "task_type": "GoOperator",
+            "template_fields": []
+          }
+        }
+      ],
+      "timetable": {
+        "__type": "airflow.timetables.simple.NullTimetable",
         "__var": {}
       },
       "timezone": "UTC"
