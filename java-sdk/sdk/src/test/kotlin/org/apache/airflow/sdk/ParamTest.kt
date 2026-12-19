@@ -27,6 +27,9 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import java.util.Collections
+import java.util.TreeMap
+import java.util.Map as JavaMap
 
 internal class ParamTest {
   private class NoOp : Task {
@@ -228,6 +231,58 @@ internal class ParamTest {
       "Task 't' already has a param named: a",
       assertThrows(IllegalArgumentException::class.java) { task.param("a", Param.of(2)) }.message,
     )
+  }
+
+  @Test
+  @DisplayName("Should reject an empty or blank param name")
+  fun shouldRejectBlankName() {
+    val dag = DagDef("d")
+    val task = dag.task<Any?>("t", NoOp::class.java)
+    dag.task<Any?>("u", NoOp::class.java)
+
+    listOf("", " ", "\t").forEach { name ->
+      assertThrows(IllegalArgumentException::class.java) { dag.param(name, Param.of(1)) }
+      assertThrows(IllegalArgumentException::class.java) { task.param(name, Param.of(1)) }
+      assertThrows(IllegalArgumentException::class.java) { Refs.dagParams(dag, mapOf(name to Param.of(1))) }
+      assertThrows(IllegalArgumentException::class.java) { Refs.taskParams(dag, "u", mapOf(name to Param.of(1))) }
+    }
+    val tasks = dag.tasks
+    assertTrue(dag.params.isEmpty())
+    assertTrue(tasks.getValue("t").params.isEmpty())
+    assertTrue(tasks.getValue("u").params.isEmpty())
+    assertEquals(
+      "A param of Dag 'd' needs a name, but got an empty or blank one",
+      assertThrows(IllegalArgumentException::class.java) { dag.param("", Param.of(1)) }.message,
+    )
+  }
+
+  @Test
+  @DisplayName("Should keep the order of a LinkedHashMap or SortedMap, and sort any other map by name")
+  fun shouldGiveParamMapsADeterministicOrder() {
+    val params = listOf("zeta", "alpha", "mid", "beta", "omega").associateWith { Param.of(1) }
+
+    fun declared(map: Map<String, Param?>): List<String> {
+      val dag = DagDef("d")
+      dag.task<Any?>("t", NoOp::class.java)
+      Refs.dagParams(dag, map)
+      Refs.taskParams(dag, "t", map)
+      val task = dag.tasks.getValue("t")
+      val onTask = task.params.keys.toList()
+      assertEquals(dag.params.keys.toList(), onTask)
+      return onTask
+    }
+
+    assertEquals(listOf("zeta", "alpha", "mid", "beta", "omega"), declared(LinkedHashMap(params)))
+    assertEquals(listOf("alpha", "beta", "mid", "omega", "zeta"), declared(TreeMap(params)))
+    assertEquals(
+      listOf("zeta", "omega", "mid", "beta", "alpha"),
+      declared(TreeMap<String, Param?>(Comparator.reverseOrder()).apply { putAll(params) }),
+    )
+    // Maps that iterate in a per-JVM order, such as Map.of, are sorted by name so the Dag's hash is stable.
+    val sorted = listOf("alpha", "beta", "mid", "omega", "zeta")
+    assertEquals(sorted, declared(HashMap(params)))
+    assertEquals(sorted, declared(JavaMap.copyOf(params)))
+    assertEquals(sorted, declared(Collections.unmodifiableMap(LinkedHashMap(params))))
   }
 
   @Test

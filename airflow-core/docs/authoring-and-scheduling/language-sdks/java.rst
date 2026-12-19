@@ -347,12 +347,35 @@ params instead of the Dag's:
 
     @Airflow.Params(task = "report")
     static Map<String, Param> reportParams() {
+      // One param, so there is no order to choose. Use a LinkedHashMap for more.
       return Map.of("dry_run", Param.of(false));
     }
 
-The trigger form lists the params in the order they are declared, so use a ``LinkedHashMap`` to choose it. A
-default is a string, number, boolean, list, map or ``null``, and ``Param.of`` rejects anything else. A param name
-can be declared once.
+A param name cannot be empty or blank. A default is a string, number, boolean, list, map or ``null``, and
+``Param.of`` rejects anything else. A param name can be declared once.
+
+The ``schema`` is the JSON schema that a run's ``conf`` value is validated against. It cannot have the top-level
+keys ``default``, ``description`` or ``source``, and ``schema`` rejects them. The server reads those as the
+param's own default, description and source, and a schema that carried them would be ambiguous. Set the default
+and the description with ``Param.of`` and ``description`` instead.
+
+The trigger form lists the params in the order they are declared, and the order is part of what the Dag version's
+hash is made of. A ``LinkedHashMap`` or a ``SortedMap`` that an ``@Airflow.Params`` method returns keeps its
+order, so use a ``LinkedHashMap`` to choose it. Any other map, such as ``Map.of``, ``HashMap`` or ``Map.copyOf``,
+iterates in an order that changes from one JVM run to the next, so the params of such a map are sorted by name.
+Otherwise the Dag would get a new version on every parse. A map with one param needs no order.
+
+Params follow these rules, which Python's ``DAG`` applies too:
+
+* **A Dag with a schedule cannot have a required param.** A scheduled run has no ``conf``, so a required
+  param would fail the validation of every run. The SDK rejects such a Dag when it serializes it, and the error
+  shows up in Airflow as an import error, with a message that names the params, like any other error that stops
+  a Dag from parsing. Give the param a default, or remove the schedule.
+* **The SDK does not check a default against its schema.** Python's ``DAG`` rejects a Dag with a schedule whose
+  default does not match its schema, such as ``Param.of("x").schema(Map.of("type", "integer"))``. The Java SDK has
+  no JSON Schema validator, so it rejects only a required param. Airflow checks the params when it creates a run,
+  so a scheduled Dag with a default that does not match its schema is accepted, and then every run it creates
+  fails. Check such a default by hand.
 
 A task cannot read its params yet.
 

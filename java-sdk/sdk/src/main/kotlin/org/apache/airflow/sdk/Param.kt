@@ -35,6 +35,11 @@ import java.util.Collections
  * Declare it with [DagDef.param] or [TaskRef.param], or with the
  * [Airflow.Params] annotation. Airflow builds the trigger form from the params
  * and validates the conf of a triggered run against them.
+ *
+ * The SDK does not check a default against its [schema] when the Dag is defined, because it has no JSON Schema
+ * validator. Python's `DAG` rejects a Dag with a schedule whose default does not match its schema, and the SDK
+ * rejects only a [required] param there. A default that does not match is not caught until a run is created,
+ * where Airflow validates the params and fails the run, so on a scheduled Dag every run fails.
  */
 class Param private constructor(
   internal val isRequired: Boolean,
@@ -122,3 +127,12 @@ private fun jsonMap(
   }
   return Collections.unmodifiableMap(copy)
 }
+
+/**
+ * Rejects an empty or blank param [name], which could not be a key of a run's conf. [owner] names the Dag or
+ * task that declares it, such as `Dag 'report'`.
+ */
+internal fun requireParamName(
+  owner: String,
+  name: String,
+) = require(name.isNotBlank()) { "A param of $owner needs a name, but got an empty or blank one" }

@@ -744,8 +744,16 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |   *
             |   * Annotation attributes have to be constants, so a map of params cannot be an
             |   * attribute. The generated builder calls the method instead. The trigger
-            |   * form lists the params in the map's iteration order, so use a `LinkedHashMap`
-            |   * to choose it.
+            |   * form lists the params in the map's iteration order, and the Dag version's
+            |   * hash depends on that order. A `LinkedHashMap` or a `SortedMap` keeps its
+            |   * order, so use a `LinkedHashMap` to choose it. Any other map, such as
+            |   * `Map.of`, iterates in an order that changes from one JVM run to the next, so
+            |   * its params are sorted by name instead. A param name cannot be empty or blank.
+            |   *
+            |   * A Dag with a schedule cannot have a `Param.required()` param, as in Python:
+            |   * serializing it fails, and Airflow shows an import error. The SDK does not
+            |   * check a default against its schema, which Airflow does only when a run is
+            |   * created, so a scheduled Dag with a default that does not match fails every run.
             |   *
             |   * ```java
             |   * @Airflow.Params
@@ -758,12 +766,15 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |   *
             |   * @Airflow.Params(task = "report")
             |   * static Map<String, Param> reportParams() {
+            |   *   // One param, so there is no order to choose.
             |   *   return Map.of("dry_run", Param.of(false));
             |   * }
             |   * ```
             |   *
-            |   * The method takes no parameters and is not private. A Dag class has at most one
-            |   * method for the Dag and one for each task.
+            |   * The method takes no parameters, is static and is not private, and its return type
+            |   * is assignable to `Map<String, Param>`, such as `LinkedHashMap<String, Param>`.
+            |   * A Dag class has at most one method for the Dag and one for each task. The
+            |   * compiler reports an error on the method.
             |   *
             |   * @param task ID of the task whose own params the method returns, which override
             |   *    the Dag's for that task. Empty means the Dag's params.

@@ -194,7 +194,7 @@ class AirflowProcessor : AbstractProcessor() {
           messager.printMessage(
             Diagnostic.Kind.ERROR,
             e.message ?: "Unknown error",
-            el,
+            (e as? ElementError)?.element ?: el,
           )
         }
       }
@@ -343,34 +343,54 @@ class AirflowProcessor : AbstractProcessor() {
       val ann = method.getAnnotation(Airflow.Params::class.java) ?: return@forEach
       checkParamsMethod(method)
       if (ann.task.isEmpty()) {
-        require(dag == null) { "Class ${el.simpleName} declares more than one @Airflow.Params method for the Dag" }
+        if (dag != null) {
+          throw ElementError(
+            "Class ${el.simpleName} declares more than one @Airflow.Params method for the Dag",
+            method,
+          )
+        }
         dag = method
       } else {
-        require(ann.task in taskIds) {
-          "@Airflow.Params method '${method.simpleName}' names task '${ann.task}', but Dag class " +
-            "${el.simpleName} declares no such task; the tasks are ${taskIds.joinToString { "'$it'" }}"
+        if (ann.task !in taskIds) {
+          throw ElementError(
+            "@Airflow.Params method '${method.simpleName}' names task '${ann.task}', but Dag class " +
+              "${el.simpleName} declares no such task; the tasks are ${taskIds.joinToString { "'$it'" }}",
+            method,
+          )
         }
-        require(tasks.putIfAbsent(ann.task, method) == null) {
-          "Class ${el.simpleName} declares more than one @Airflow.Params method for task '${ann.task}'"
+        if (tasks.putIfAbsent(ann.task, method) != null) {
+          throw ElementError(
+            "Class ${el.simpleName} declares more than one @Airflow.Params method for task '${ann.task}'",
+            method,
+          )
         }
       }
     }
     return ParamMethods(dag, tasks)
   }
 
-  /** Rejects an [Airflow.Params] method the generated builder cannot call to get a `Map<String, Param>`. */
+  /**
+   * Rejects an [Airflow.Params] method the generated builder cannot call to get a `Map<String, Param>`, naming
+   * the method as the culprit. A return type that is assignable to it, such as `LinkedHashMap<String, Param>`,
+   * is fine.
+   */
   private fun checkParamsMethod(method: ExecutableElement) {
     val name = method.simpleName
-    require(Modifier.STATIC in method.modifiers && Modifier.PRIVATE !in method.modifiers) {
-      "@Airflow.Params method '$name' must be static and not private, because the generated builder calls it"
+    if (Modifier.STATIC !in method.modifiers || Modifier.PRIVATE in method.modifiers) {
+      throw ElementError(
+        "@Airflow.Params method '$name' must be static and not private, because the generated builder calls it",
+        method,
+      )
     }
-    require(method.parameters.isEmpty()) { "@Airflow.Params method '$name' must take no parameters" }
+    if (method.parameters.isNotEmpty()) {
+      throw ElementError("@Airflow.Params method '$name' must take no parameters", method)
+    }
     with(processingEnv) {
       val params = elementUtils.getTypeElement(PARAM_TYPE.canonicalName()).asType()
       val string = elementUtils.getTypeElement("java.lang.String").asType()
       val expected = typeUtils.getDeclaredType(elementUtils.getTypeElement("java.util.Map"), string, params)
-      require(typeUtils.isSameType(method.returnType, expected)) {
-        "@Airflow.Params method '$name' must return Map<String, Param>, not ${method.returnType}"
+      if (!typeUtils.isAssignable(method.returnType, expected)) {
+        throw ElementError("@Airflow.Params method '$name' must return Map<String, Param>, not ${method.returnType}", method)
       }
     }
   }
@@ -1186,6 +1206,12 @@ private class Scope(
   /** Every group beneath this scope, parents before the groups nested in them. */
   fun allGroups(): List<GroupDeclaration> = groups.flatMap { listOf(it) + it.scope.allGroups() }
 }
+
+/** A processing error that the compiler reports on [element], rather than on the Dag class being processed. */
+private class ElementError(
+  message: String,
+  val element: Element,
+) : IllegalArgumentException(message)
 
 /** The [Airflow.Params] methods of a Dag class: the Dag's own, and each task's by task ID. */
 private class ParamMethods(

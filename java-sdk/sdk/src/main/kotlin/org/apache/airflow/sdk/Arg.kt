@@ -102,7 +102,7 @@ class TaskRef<T> internal constructor(
    * @param name Param name.
    * @param param Default value, description and schema of the param.
    * @return This handle, for chaining.
-   * @throws IllegalArgumentException if the task already has a param with that name.
+   * @throws IllegalArgumentException if [name] is empty or blank, or the task already has a param with that name.
    *
    * @see Param
    */
@@ -110,6 +110,7 @@ class TaskRef<T> internal constructor(
     name: String,
     param: Param,
   ): TaskRef<T> {
+    requireParamName("task '${def.id}'", name)
     require(def.params.putIfAbsent(name, param) == null) { "Task '${def.id}' already has a param named: $name" }
     return this
   }

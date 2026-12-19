@@ -39,10 +39,22 @@ serialization writes empty params today, so a Dag definition gets no trigger for
    one. Instead, `@Airflow.Params` marks a static method that returns `Map<String, Param>`, and the
    generated builder calls that method. Without `task`, the method gives the Dag's params. With
    `task = "<task id>"`, it gives that task's own params, which override the Dag's for that task.
-   The trigger form lists params in the map's iteration order.
+   The trigger form lists params in the map's iteration order, and the Dag's version hash depends on that
+   order. A `LinkedHashMap` or `SortedMap` keeps its order. The iteration order of any other map, such as
+   `Map.of`, changes from one JVM run to the next, so the builder sorts such a map by name; a Dag would
+   otherwise get a new version on every parse. Sorting, rather than rejecting the map, never fails a Dag that
+   would otherwise work. Use a `LinkedHashMap` to choose the order.
 4. A task reads `context.ti.params` as a `Map<String, Object>`, or binds it with
    `context.ti.getParams(Class<T>)`, the same way `DagRun.getConf` binds conf. Both work in a stub
-   TaskHandler too.
+   TaskHandler too. This is a follow-up: a task cannot read its params yet, and the examples below show the
+   target.
+5. A param name is not empty or blank. `DagDef.param`, `TaskRef.param` and the `@Airflow.Params` path reject one
+   with an `IllegalArgumentException`.
+6. A Dag with a schedule cannot have a required param, as in Python: a scheduled run has no conf, so every run
+   would fail validation. Serializing such a Dag fails, and the Dag shows as an import error. Python also
+   rejects, when the Dag has a schedule, a default that does not match its schema. The SDK does not, because it
+   has no JSON Schema validator. Airflow checks the default when a run is created, so a scheduled Dag with such a
+   default fails every run.
 
 ## Signature
 
@@ -80,7 +92,7 @@ public final class TaskInstance {
 Annotation style:
 
 ```java
-@Airflow.Dag(id = "report", schedule = "@daily")
+@Airflow.Dag(id = "report")
 public class Report {
   public static class ReportParams {
     public String region;
@@ -100,6 +112,7 @@ public class Report {
 
   @Airflow.Params(task = "report")
   static Map<String, Param> reportParams() {
+    // One entry, so the order is fixed. Use a LinkedHashMap for two or more.
     return Map.of("dry_run", Param.of(false));
   }
 
@@ -131,7 +144,6 @@ public class ReportInterface {
   public static DagDef build() {
     var dag =
         new DagDef("report")
-            .config("schedule", "@daily")
             .param("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))))
             .param("days", Param.of(7).description("Days to report").schema(Map.of("type", "integer", "minimum", 1)))
             .param("owner", Param.required().schema(Map.of("type", "string")));

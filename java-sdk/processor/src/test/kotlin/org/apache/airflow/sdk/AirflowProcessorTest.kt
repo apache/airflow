@@ -3710,6 +3710,74 @@ class AirflowProcessorTest {
     ).hadErrorContaining("more than one @Airflow.Params method for task 'report'")
   }
 
+  /** The text of the source line that the compiler's error with [message] points at. */
+  private fun lineOfError(
+    compilation: Compilation,
+    message: String,
+  ): String {
+    val error = compilation.errors().first { it.getMessage(null).contains(message) }
+    val lines = error.source!!.getCharContent(false).lines()
+    return lines[error.lineNumber.toInt() - 1]
+  }
+
+  @Test
+  @DisplayName("report a bad @Airflow.Params method on the method, not on the Dag class")
+  fun reportParamsErrorsOnTheMethod() {
+    mapOf(
+      "private static Map<String, Param> badModifier() { return Map.of(); }" to "must be static and not private",
+      "static Map<String, Param> badArgs(int x) { return Map.of(); }" to "must take no parameters",
+      "static Map<String, String> badReturn() { return Map.of(); }" to "must return Map<String, Param>",
+      "static Map<String, Param> badTask() { return Map.of(); }" to "names task 'nope'",
+    ).forEach { (method, message) ->
+      val task = if ("badTask" in method) "(task = \"nope\")" else ""
+      val compilation = dagWithParams("@Airflow.Params$task\n$method")
+
+      assertThat(compilation).hadErrorContaining(message)
+      Assertions.assertTrue(lineOfError(compilation, message).contains(method), "error is not on: $method")
+    }
+  }
+
+  @Test
+  @DisplayName("report a second @Airflow.Params method for the Dag on that method")
+  fun reportDuplicateParamsMethodOnTheSecondMethod() {
+    val compilation =
+      dagWithParams(
+        """
+        @Airflow.Params
+        static Map<String, Param> first() { return Map.of(); }
+        @Airflow.Params
+        static Map<String, Param> second() { return Map.of(); }
+      """,
+      )
+
+    Assertions.assertTrue(
+      lineOfError(compilation, "more than one @Airflow.Params method for the Dag").contains("second()"),
+    )
+  }
+
+  @Test
+  @DisplayName("accept an @Airflow.Params method that returns a type assignable to Map<String, Param>")
+  fun acceptAssignableParamsReturnType() {
+    val compilation =
+      dagWithParams(
+        """
+        @Airflow.Params
+        static LinkedHashMap<String, Param> params() {
+          var params = new LinkedHashMap<String, Param>();
+          params.put("b", Param.of(1));
+          params.put("a", Param.required());
+          return params;
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .contains("Refs.dagParams(dag, TestExample.params());")
+  }
+
   @Test
   @DisplayName("reject an @Airflow.Params method outside an @Airflow.Dag class")
   fun rejectParamsOutsideDagClass() {

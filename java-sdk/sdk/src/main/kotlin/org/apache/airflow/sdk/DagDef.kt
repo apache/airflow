@@ -118,10 +118,14 @@ class DagDef(
    *
    * The trigger form lists the params in the order they are declared.
    *
+   * A Dag with a schedule cannot have a [Param.required] param, as in Python, because a scheduled run has no
+   * conf: the Dag fails with an import error when it is serialized. The SDK does not check a default against its
+   * schema, which Airflow does only when a run is created. See [Param].
+   *
    * @param name Param name, which is the key of the run's conf that it validates.
    * @param param Default value, description and schema of the param.
    * @return This Dag, for chaining.
-   * @throws IllegalArgumentException if the Dag already has a param with that name.
+   * @throws IllegalArgumentException if [name] is empty or blank, or the Dag already has a param with that name.
    *
    * @see Param
    */
@@ -129,6 +133,7 @@ class DagDef(
     name: String,
     param: Param,
   ): DagDef {
+    requireParamName("Dag '$id'", name)
     require(params.putIfAbsent(name, param) == null) { "Dag '$id' already has a param named: $name" }
     return this
   }

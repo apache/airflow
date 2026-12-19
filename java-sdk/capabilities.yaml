@@ -131,8 +131,8 @@ capabilities:
   dag-params:
     supported: true
     since: "3.5.0"
-    sdk_version: "1.0.0"
-    note: "Param.of / Param.required, declared with DagDef.param, TaskRef.param or @Airflow.Params"
+    sdk_version: "1.1.0"
+    note: "Param.of / Param.required, declared with DagDef.param, TaskRef.param or @Airflow.Params; a task cannot read its params yet"
   dag-callbacks:
     supported: false
   explicit-dependencies:

@@ -169,6 +169,10 @@ private fun serializeParam(
 /**
  * Rejects a Dag with a schedule and a required param, as Python's `DAG` does: a scheduled run has no conf, so
  * every one of them would fail validation.
+ *
+ * This is less than Python's `DAG._validate_params`, which also rejects a default that does not match its schema.
+ * The SDK has no JSON Schema validator, so it does not check that: Airflow validates the params when a run is
+ * created, and on a scheduled Dag every run then fails.
  */
 private fun checkScheduledParams(dag: DagDef) {
   val required = dag.params.filterValues { it.isRequired }.keys
