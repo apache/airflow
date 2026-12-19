@@ -53,13 +53,15 @@ from airflowctl.api.operations import (
 )
 from airflowctl.ctl import cli_parser
 from airflowctl.ctl.cli_config import (
+    ARG_AUTH_ENVIRONMENT,
     ARG_AUTH_TOKEN,
     ARG_OUTPUT,
     ActionCommand,
     Arg,
     CommandFactory,
     GroupCommand,
-    add_auth_token_to_all_commands,
+    add_auth_args_to_all_commands,
+    core_commands,
     is_iso_date_type,
     is_iso_datetime_type,
     json_dict_type,
@@ -1084,8 +1086,8 @@ class TestCliConfigMethods:
         assert [command.name for command in subcommands] == ["list", "get"]
         assert subcommands[-1].help == "Custom get"
 
-    def test_add_auth_token_to_all_commands(self, no_op_method):
-        """Test the add_auth_token_to_all_commands method."""
+    def test_add_auth_args_to_all_commands(self, no_op_method):
+        """Test shared authentication arguments are added recursively without duplication."""
         ARG_1 = Arg(
             flags=("--arg1",),
         )
@@ -1103,7 +1105,7 @@ class TestCliConfigMethods:
                 name="subcommand2",
                 help="This is subcommand 2",
                 func=no_op_method,
-                args=(ARG_1,),
+                args=(ARG_1, ARG_AUTH_TOKEN, ARG_AUTH_ENVIRONMENT),
             ),
         )
         command_list = [
@@ -1121,16 +1123,17 @@ class TestCliConfigMethods:
             ),
         ]
 
-        command_list = add_auth_token_to_all_commands(command_list)
+        command_list = add_auth_args_to_all_commands(command_list)
 
         merged_command_names = [command.name for command in command_list]
         assert "command1" in merged_command_names
         assert "command2" in merged_command_names
         assert len(command_list) == 2
 
-        expected_subcommand_1_args = [ARG_AUTH_TOKEN]
-        expected_subcommand_2_args = [ARG_1, ARG_AUTH_TOKEN]
-        expected_command_2_args = [ARG_1, ARG_2, ARG_AUTH_TOKEN]
+        expected_auth_args = [ARG_AUTH_TOKEN, ARG_AUTH_ENVIRONMENT]
+        expected_subcommand_1_args = expected_auth_args
+        expected_subcommand_2_args = [ARG_1, ARG_AUTH_TOKEN, ARG_AUTH_ENVIRONMENT]
+        expected_command_2_args = [ARG_1, ARG_2, *expected_auth_args]
 
         for command in command_list:
             if command.name == "command1":
@@ -1145,6 +1148,21 @@ class TestCliConfigMethods:
                         assert sub_command.args == expected_subcommand_2_args
             if command.name == "command2":
                 assert command.args == expected_command_2_args
+
+    def test_all_commands_include_auth_environment_once(self):
+        """The assembled CLI exposes the shared environment option on every action command."""
+
+        def action_commands(commands):
+            for command in commands:
+                if isinstance(command, ActionCommand):
+                    yield command
+                elif isinstance(command, GroupCommand):
+                    yield from action_commands(command.subcommands)
+
+        commands = list(action_commands(core_commands))
+        assert commands
+        for command in commands:
+            assert sum(arg is ARG_AUTH_ENVIRONMENT for arg in command.args) == 1
 
     def test_trigger_dag_run_defaults_logical_date_to_now(self):
         """Test that trigger command defaults logical_date to now when not provided."""
