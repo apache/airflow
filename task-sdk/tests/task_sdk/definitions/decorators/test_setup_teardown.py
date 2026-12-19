@@ -736,6 +736,46 @@ class TestSetupTearDownTask:
         assert dag.task_group.children["teardowntask"].upstream_task_ids == {"mytask2"}
         assert not dag.task_group.children["teardowntask"].downstream_task_ids
 
+    def test_only_setup_with_existing_downstream_chain(self):
+        @task()
+        def mytask():
+            print("mytask")
+
+        with DAG("test_only_setup_with_existing_downstream_chain") as dag:
+            setuptask = BashOperator(task_id="setuptask", bash_command="echo 1").as_setup()
+            (
+                setuptask
+                >> BashOperator(task_id="a", bash_command="echo 1")
+                >> BashOperator(task_id="b", bash_command="echo 1")
+            )
+            with setuptask:
+                mytask()
+
+        assert dag.task_group.children["setuptask"].downstream_task_ids == {"a", "mytask"}
+        assert dag.task_group.children["mytask"].upstream_task_ids == {"setuptask"}
+        assert not dag.task_group.children["mytask"].downstream_task_ids
+        assert dag.task_group.children["a"].downstream_task_ids == {"b"}
+
+    def test_only_teardown_with_existing_upstream_chain(self):
+        @task()
+        def mytask():
+            print("mytask")
+
+        with DAG("test_only_teardown_with_existing_upstream_chain") as dag:
+            teardowntask = BashOperator(task_id="teardowntask", bash_command="echo 1").as_teardown()
+            (
+                BashOperator(task_id="a", bash_command="echo 1")
+                >> BashOperator(task_id="b", bash_command="echo 1")
+                >> teardowntask
+            )
+            with teardowntask:
+                mytask()
+
+        assert dag.task_group.children["teardowntask"].upstream_task_ids == {"b", "mytask"}
+        assert dag.task_group.children["mytask"].downstream_task_ids == {"teardowntask"}
+        assert not dag.task_group.children["mytask"].upstream_task_ids
+        assert dag.task_group.children["a"].downstream_task_ids == {"b"}
+
     def test_nested_only_setup_classic(self):
         @task()
         def mytask():
