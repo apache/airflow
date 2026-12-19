@@ -43,6 +43,7 @@ import { useConfig } from "src/queries/useConfig";
 import {
   type DurationFormat,
   getErrorStatus,
+  getRefetchIntervalUnlessClientError,
   useAutoRefresh,
   useDocumentTitle,
   useDurationFormat,
@@ -220,7 +221,7 @@ export const Triggers = () => {
     undefined,
     {
       placeholderData: (prev) => prev,
-      refetchInterval: ({ state }) => state.status !== "error" && refetchInterval,
+      refetchInterval: ({ state }) => getRefetchIntervalUnlessClientError(state, refetchInterval),
     },
   );
 
