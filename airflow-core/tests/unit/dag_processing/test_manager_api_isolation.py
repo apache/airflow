@@ -134,6 +134,25 @@ def test_stale_bundle_version_cleanup_is_scoped_to_loaded_versioned_bundles(trac
     tracking_manager.return_value.remove_stale_bundle_versions.assert_not_called()
 
 
+def test_api_bundle_cleanup_continues_after_one_bundle_fails(tracking_manager, caplog):
+    manager = create_manager(max_runs=1, api_client=_create_client())
+    manager._dag_bundles = [
+        _create_bundle("broken", supports_versioning=True),
+        _create_bundle("healthy", supports_versioning=True),
+    ]
+    tracking_manager.return_value.remove_stale_bundle_versions_for_bundle.side_effect = [
+        OSError("unavailable storage"),
+        None,
+    ]
+
+    with caplog.at_level("ERROR"):
+        manager.cleanup_stale_bundle_versions()
+
+    calls = tracking_manager.return_value.remove_stale_bundle_versions_for_bundle.call_args_list
+    assert [call.args[0] for call in calls] == ["broken", "healthy"]
+    assert "bundle_name=broken" in caplog.text
+
+
 @mock.patch.object(DagFileProcessorManager, "register_exit_signals", autospec=True)
 @mock.patch("airflow.dag_processing.manager.gc", autospec=True)
 def test_parsing_loop_publishes_through_the_api_without_database_calls(
