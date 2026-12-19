@@ -30,13 +30,18 @@ Three transport types are supported: HTTP (Streamable HTTP), SSE, and stdio.
 .. seealso::
     :ref:`howto/connection:mcp` for connection configuration and JSON examples.
 
-Role in a Dag: use ``MCPToolset``, not the hook directly
-----------------------------------------------------------
+Role in a Dag: give an agent ``MCPToolset``, not the hook
+---------------------------------------------------------
 
-Most Dags should not instantiate ``MCPHook`` directly. The recommended entry
-point is :class:`~airflow.providers.common.ai.toolsets.mcp.MCPToolset` (see
-:doc:`../toolsets`), which resolves the hook lazily from an Airflow connection
-and manages the underlying session lifecycle for you:
+A Dag that lets a model choose among a server's tools should not instantiate
+``MCPHook`` directly. The entry point for an agent is
+:class:`~airflow.providers.common.ai.toolsets.mcp.MCPToolset` (see
+:doc:`../toolsets/mcp`), which resolves the hook lazily from an Airflow connection
+and manages the underlying session lifecycle for you. To call a tool the Dag
+already knows, with no model, use
+:class:`~airflow.providers.common.ai.operators.mcp.MCPToolOperator` (see
+:doc:`../operators/mcp`) or the hook's ``call_tool`` and ``get_client`` methods
+described :ref:`below <howto/hook:mcp:direct>`.
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_mcp.py
     :language: python
@@ -69,46 +74,46 @@ name gets that prefix (e.g. ``"weather"`` yields ``weather_get_forecast``).
 The result is cached for the lifetime of the hook instance.
 
 ``test_connection()`` validates that the connection has the fields required
-for its configured transport, but does not connect to the server -- doing so
-requires the async context manager that ``MCPToolset`` drives.
+for its configured transport, but does not connect to the server. Connecting
+would start a ``stdio`` server's command on the API server whenever someone
+tests the connection.
 
-Short-lived credentials
-~~~~~~~~~~~~~~~~~~~~~~~~
+.. _howto/hook:mcp:direct:
 
-For HTTP/SSE servers that need a freshly minted bearer token (Snowflake
-managed MCP servers, OAuth/refresh tokens, Workload Identity Federation,
-GitHub App installation tokens), pass ``token_provider`` instead of storing a
-static token in the connection ``password``. For ``stdio`` servers whose
-subprocess needs a credential that lives in a different connection or is
-minted fresh per call, pass ``env_provider`` instead of a static
-``Extra.env`` value. Both are zero-argument callables invoked once, the
-first time the hook establishes a connection, and their return values are
-registered with secret masking. See :ref:`howto/connection:mcp`
-for the full explanation and an ``env_provider`` example.
+Calling a server without an agent
+---------------------------------
+
+Two methods call the server directly. Both are experimental, like
+``MCPToolOperator``: they return FastMCP's own types, so they can change in a
+minor release of this provider.
+
+- ``call_tool(tool_name, arguments, timeout=...)`` opens a session, calls one
+  tool, closes the session, and returns FastMCP's ``CallToolResult``. It raises
+  :class:`~airflow.providers.common.ai.exceptions.MCPToolCallError` when the
+  server answers with ``isError: true``, and ``TimeoutError`` when an HTTP or
+  SSE server does not open the session within ``timeout`` seconds.
+  :class:`~airflow.providers.common.ai.operators.mcp.MCPToolOperator` uses it
+  (see :doc:`../operators/mcp`).
+- ``get_client(timeout=...)`` returns a new FastMCP ``Client`` for anything
+  else, such as listing tools or several calls in one session. Each call reads
+  the connection again and runs ``token_provider`` or ``env_provider`` again. A
+  ``stdio`` server stops when the client disconnects, and ``tool_prefix`` does
+  not apply. Its ``timeout`` does not cover the wait for an SSE server to open
+  its event stream, so put ``asyncio.timeout()`` around ``async with client``
+  for an SSE server.
+
+``token_provider`` and ``env_provider`` replace a static token or a static
+``Extra.env`` value with a zero-argument callable. ``get_conn()`` invokes it
+once, the first time the hook builds its toolset, and caches the toolset for the
+hook's lifetime. ``get_client()`` and ``call_tool()`` invoke it again on every
+call. :doc:`../toolsets/mcp` explains both callables.
 
 Connection fields
 ------------------
 
-``MCPHook`` uses the ``mcp`` connection type. Its custom fields
-(``transport``, ``command``, ``args``) come from the connection's
-``extra`` JSON:
-
-- **host** -- Server URL. Required for the ``http`` and ``sse`` transports.
-- **password** -- Optional auth token, labeled "Auth Token" in the connection
-  form. Sent as a static ``Authorization: Bearer <token>`` header.
-- **Extra.transport** -- ``http`` (default), ``sse``, or ``stdio``.
-- **Extra.command** -- Command to run for the ``stdio`` transport
-  (e.g. ``uvx``, ``python``).
-- **Extra.args** -- JSON array of arguments for the ``stdio`` command
-  (e.g. ``["mcp-run-python"]``).
-- **Extra.env** -- JSON object of environment variables for the ``stdio``
-  subprocess. Ignored for ``http``/``sse``.
-- **Extra.timeout** -- Connection init timeout in seconds for ``stdio``.
-  Default ``10``.
-
-See :ref:`howto/connection:mcp` for the field-by-field walkthrough and
-transport-specific JSON examples (HTTP, SSE, stdio, stdio with a custom
-timeout, stdio with subprocess environment variables).
+``MCPHook`` uses the ``mcp`` connection type. :ref:`howto/connection:mcp` documents
+each field (``host``, ``password`` and the ``transport``, ``command``, ``args``,
+``env`` and ``timeout`` keys in ``extra``) with a JSON example per transport.
 
 Dependencies
 ------------

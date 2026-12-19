@@ -16,18 +16,32 @@
 # under the License.
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
-from unittest import mock
+
+from airflow.models import DagRun
+from airflow.providers.common.compat.sdk import timezone
+from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.compat import Context
 from tests_common.test_utils.taskinstance import create_task_instance
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
+    from airflow.sdk.types import Operator
+    from airflow.serialization.definitions.mappedoperator import Operator as SerializedOperator
 
-def mock_context(task) -> Context:
+
+def generate_run_id() -> str:
+    if AIRFLOW_V_3_0_PLUS:
+        return DagRun.generate_run_id(run_type=DagRunType.MANUAL, run_after=timezone.utcnow())
+    return DagRun.generate_run_id(run_type=DagRunType.MANUAL, execution_date=timezone.utcnow())  # type: ignore[call-arg]
+
+
+def mock_context(task: Operator | SerializedOperator, run_id: str | None = None) -> Context:
     from airflow.models import TaskInstance
     from airflow.utils.session import NEW_SESSION
 
@@ -40,6 +54,9 @@ def mock_context(task) -> Context:
             super().__init__(*args, **kwargs)
             self.values: dict[str, Any] = {}
 
+        async def axcom_pull(self, *args, **kwargs) -> Any:
+            return self.xcom_pull(*args, **kwargs)
+
         def xcom_pull(
             self,
             task_ids: str | Iterable[str] | None = None,
@@ -51,11 +68,15 @@ def mock_context(task) -> Context:
             map_indexes: int | Iterable[int] | None = None,
             default: Any = None,
             run_id: str | None = None,
+            full: bool = True,
         ) -> Any:
             key = f"{self.task_id}_{self.dag_id}_{key}"
             if map_indexes is not None and (not isinstance(map_indexes, int) or map_indexes >= 0):
                 key += f"_{map_indexes}"
             return values.get(key, default)
+
+        async def axcom_push(self, *args, **kwargs) -> None:
+            self.xcom_push(*args, **kwargs)
 
         def xcom_push(self, key: str, value: Any, session: Session = NEW_SESSION, **kwargs) -> None:
             key = f"{self.task_id}_{self.dag_id}_{key}"
@@ -63,7 +84,10 @@ def mock_context(task) -> Context:
                 key += f"_{self.map_index}"
             values[key] = value
 
-    values["ti"] = create_task_instance(task, dag_version_id=mock.MagicMock(), ti_type=MockedTaskInstance)
+    values["task"] = task
+    values["ti"] = create_task_instance(task, dag_version_id=uuid.uuid4(), ti_type=MockedTaskInstance)
+    values["task_instance"] = values["ti"]
+    values["run_id"] = generate_run_id() if run_id is None else run_id
 
     # See https://github.com/python/mypy/issues/8890 - mypy does not support passing typed dict to TypedDict
     return Context(values)  # type: ignore[misc]

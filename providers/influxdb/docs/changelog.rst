@@ -1,5 +1,3 @@
-
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -27,6 +25,60 @@
 
 Changelog
 ---------
+
+2.13.1
+......
+
+Misc
+~~~~
+
+* ``Remove unused provider dependencies (#77289)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
+2.13.0
+......
+
+Features
+~~~~~~~~
+
+* ``Add dedicated InfluxDB 3 sensor (#73522)``
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#73629)``
+
+2.12.0
+......
+
+Features
+~~~~~~~~
+
+* ``Template every connection id accepted by provider operators (#73286)``
+* ``Add deferrable mode to InfluxDB 3 Operator (#71976)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Revert "[main] Upgrade important CI environment (#73308)" (#73621)``
+   * ``[main] Upgrade important CI environment (#73308)``
 
 2.11.1
 ......

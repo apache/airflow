@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import "@testing-library/jest-dom";
+import "@testing-library/jest-dom/vitest";
 import {
   fireEvent,
   render,
@@ -37,23 +37,29 @@ import { BaseWrapper } from "src/utils/Wrapper";
 import { Backfills } from "./Backfills";
 
 const mocks = vi.hoisted(() => ({
+  cancelMutate: vi.fn(),
   getBackfill: vi.fn(),
   listBackfillDagRuns: vi.fn(),
   listBackfills: vi.fn(),
   listTeams: vi.fn(),
+  pauseMutate: vi.fn(),
+  unpauseMutate: vi.fn(),
 }));
 
 vi.mock("openapi/queries", () => ({
+  useBackfillServiceCancelBackfill: () => ({ isPending: false, mutate: mocks.cancelMutate }),
   useBackfillServiceGetBackfill: mocks.getBackfill,
   useBackfillServiceListBackfillDagRuns: mocks.listBackfillDagRuns,
   useBackfillServiceListBackfillsUi: mocks.listBackfills,
+  useBackfillServiceListBackfillsUiKey: "listBackfillsUi",
+  useBackfillServicePauseBackfill: () => ({ isPending: false, mutate: mocks.pauseMutate }),
+  useBackfillServiceUnpauseBackfill: () => ({ isPending: false, mutate: mocks.unpauseMutate }),
   useTeamsServiceListTeams: mocks.listTeams,
 }));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (key: string, options?: { id?: number }) =>
       key === "components:backfill.viewSlots"
         ? `View slots for Backfill #${options?.id}`
@@ -70,6 +76,12 @@ vi.mock("react-i18next", () => ({
             "states.success": "Success",
           }[key] ?? key),
   }),
+}));
+
+vi.mock("src/components/BackfillProgressBar", () => ({
+  BackfillProgressBar: ({ backfillId }: { readonly backfillId: number }) => (
+    <span>{`progress-${backfillId}`}</span>
+  ),
 }));
 
 vi.mock("src/components/Time", () => ({
@@ -185,11 +197,98 @@ describe("Backfills filters", () => {
     mocks.listBackfillDagRuns.mockReset();
     mocks.listBackfills.mockReset();
     mocks.listTeams.mockReset();
+    mocks.cancelMutate.mockReset();
+    mocks.pauseMutate.mockReset();
+    mocks.unpauseMutate.mockReset();
+    // Benign defaults; tests that care override them.
+    mocks.getBackfill.mockReturnValue({ data: undefined, error: undefined, isLoading: false });
+    mocks.listBackfillDagRuns.mockReturnValue({ data: undefined, error: undefined, isLoading: false });
     mocks.listTeams.mockReturnValue({
       data: { teams: [], total_entries: 0 },
       error: undefined,
       isLoading: false,
     });
+  });
+
+  it.each([
+    [false, "components:banner.pause", "pauseMutate"],
+    [true, "components:banner.unpause", "unpauseMutate"],
+  ] as const)("an in-progress backfill toggles pause (is_paused=%s)", async (isPaused, label, mutateKey) => {
+    mocks.listBackfills.mockReturnValue({
+      data: { backfills: [makeBackfill({ is_paused: isPaused })], total_entries: 1 },
+      error: undefined,
+      isFetching: false,
+      isLoading: false,
+    });
+
+    renderBackfills();
+
+    fireEvent.click(await screen.findByRole("button", { name: label }));
+
+    expect(mocks[mutateKey]).toHaveBeenCalledWith({ backfillId: 7 });
+  });
+
+  it("refreshes the list only while a displayed backfill is incomplete", () => {
+    mocks.listBackfills.mockReturnValue({ data: undefined, error: undefined, isLoading: false });
+
+    renderBackfills();
+
+    const [, , options] = mocks.listBackfills.mock.lastCall as [
+      unknown,
+      undefined,
+      {
+        refetchInterval: (query: {
+          state: { data?: { backfills: Array<BackfillResponse> } };
+        }) => number | false;
+      },
+    ];
+
+    expect(options.refetchInterval({ state: { data: { backfills: [makeBackfill()] } } })).toBe(5000);
+    expect(
+      options.refetchInterval({
+        state: { data: { backfills: [makeBackfill({ is_paused: true })] } },
+      }),
+    ).toBe(false);
+    expect(
+      options.refetchInterval({
+        state: { data: { backfills: [makeBackfill({ completed_at: "2026-07-06T00:00:00Z" })] } },
+      }),
+    ).toBe(false);
+  });
+
+  it("an in-progress backfill can be cancelled", async () => {
+    mocks.listBackfills.mockReturnValue({
+      data: { backfills: [makeBackfill()], total_entries: 1 },
+      error: undefined,
+      isFetching: false,
+      isLoading: false,
+    });
+
+    renderBackfills();
+
+    fireEvent.click(await screen.findByRole("button", { name: "components:banner.cancel" }));
+
+    expect(mocks.cancelMutate).toHaveBeenCalledWith({ backfillId: 7 });
+  });
+
+  it("reports progress in place of a completion time, and hides the actions once complete", async () => {
+    mocks.listBackfills.mockReturnValue({
+      data: {
+        backfills: [makeBackfill(), makeBackfill({ completed_at: "2026-07-06T00:00:00Z", id: 8 })],
+        total_entries: 2,
+      },
+      error: undefined,
+      isFetching: false,
+      isLoading: false,
+    });
+
+    renderBackfills();
+
+    // Exactly one row is still running, so only it gets a progress badge and actions.
+    expect(await screen.findByText("components:banner.backfillInProgress")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "components:banner.cancel" })).toHaveLength(1);
+    expect(screen.getByText("progress-7")).toBeInTheDocument();
+    expect(screen.queryByText("progress-8")).not.toBeInTheDocument();
   });
 
   it("opens a backfill's associated slots in a dialog", async () => {
@@ -250,7 +349,7 @@ describe("Backfills filters", () => {
         state: { data: makeBackfill({ completed_at: "2026-08-06T00:00:00Z" }) },
       }),
     ).toBe(false);
-    expect(mocks.listBackfills).toHaveBeenCalledWith({
+    expect(mocks.listBackfills.mock.lastCall?.[0]).toEqual({
       dagId: "example_dag",
       limit: 25,
       offset: 0,

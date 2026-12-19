@@ -23,8 +23,11 @@ from unittest.mock import patch
 
 import elasticsearch
 import pytest
+import requests
 
 from airflow.providers.elasticsearch.log.es_task_handler import ElasticsearchRemoteLogIO, _render_log_id
+
+from tests_common.test_utils.config import conf_vars
 
 # The ES service hostname as defined in scripts/ci/docker-compose/integration-elasticsearch.yml
 ES_HOST = "http://elasticsearch:9200"
@@ -39,6 +42,16 @@ class _MockTI:
     run_id: str = "integration_test_run"
     try_number: int = 1
     map_index: int = -1
+    id: uuid.UUID = dataclasses.field(default_factory=uuid.uuid4)
+
+
+@pytest.fixture(scope="module")
+def es_compat_with() -> str | None:
+    """Pin the server major only when it differs from the client's, so a same-major run keeps the default path."""
+    response = requests.get(ES_HOST, timeout=30)
+    response.raise_for_status()
+    server_major = response.json()["version"]["number"].split(".")[0]
+    return None if server_major == str(elasticsearch.__version__[0]) else server_major
 
 
 @pytest.mark.integration("elasticsearch")
@@ -51,20 +64,20 @@ class TestElasticsearchRemoteLogIOIntegration:
     """
 
     @pytest.fixture(autouse=True)
-    def setup(self, tmp_path):
+    def setup(self, tmp_path, es_compat_with):
         # Use a unique index per test to avoid cross-test data pollution
         self.target_index = f"airflow-logs-{uuid.uuid4()}"
-        self.elasticsearch_io = ElasticsearchRemoteLogIO(
-            write_to_es=True,
-            write_stdout=False,
-            delete_local_copy=False,
-            host=ES_HOST,
-            base_log_folder=tmp_path,
-        )
+        with conf_vars({("elasticsearch", "es_compat_with"): es_compat_with}):
+            self.elasticsearch_io = ElasticsearchRemoteLogIO(
+                write_to_es=True,
+                write_stdout=False,
+                delete_local_copy=False,
+                host=ES_HOST,
+                base_log_folder=tmp_path,
+            )
         self.elasticsearch_io.target_index = self.target_index
         # Point index_patterns at the unique index so reads don't scan unrelated indices
         self.elasticsearch_io.index_patterns = self.target_index
-        self.elasticsearch_io.client = elasticsearch.Elasticsearch(ES_HOST)
 
     @pytest.fixture
     def ti(self):
@@ -145,3 +158,34 @@ class TestElasticsearchRemoteLogIOIntegration:
         log_entry = json.loads(log_messages[0])
         assert "error_detail" in log_entry
         assert log_entry["error_detail"] == error_detail
+
+    @pytest.mark.parametrize(
+        ("written", "reader", "expected"),
+        [
+            pytest.param(["legacy"], "x", ["legacy"], id="pre-upgrade-logs-stay-readable"),
+            pytest.param(["x", "y"], "x", ["x"], id="post-upgrade-reader-sees-only-its-try"),
+            pytest.param(["x", "y"], "y", ["y"], id="post-upgrade-other-try"),
+            pytest.param(["legacy", "x", "y"], "x", ["legacy", "x"], id="mixed-index"),
+        ],
+    )
+    @patch(
+        "airflow.providers.elasticsearch.log.es_task_handler.TASK_LOG_FIELDS",
+        ["message"],
+    )
+    def test_read_scopes_to_try_and_keeps_pre_upgrade_logs(self, tmp_path, written, reader, expected):
+        """Tries sharing one log_id stay separate, and entries without ti_id stay readable."""
+        try_ids = {"x": uuid.uuid4(), "y": uuid.uuid4()}
+        log_id = _render_log_id(self.elasticsearch_io.log_id_template, _MockTI(), 1)
+        for name in written:
+            if name == "legacy":
+                legacy_entry = {"message": name, "log_id": log_id, "offset": 1}
+                self.elasticsearch_io.client.index(index=self.target_index, document=legacy_entry)
+                continue
+            log_file = tmp_path / f"{name}.log"
+            log_file.write_text(json.dumps({"message": name}) + "\n")
+            self.elasticsearch_io.upload(log_file, _MockTI(id=try_ids[name]))
+        self.elasticsearch_io.client.indices.refresh(index=self.target_index)
+
+        _, log_messages = self.elasticsearch_io.read("", _MockTI(id=try_ids[reader]))
+
+        assert sorted(json.loads(message)["event"] for message in log_messages) == sorted(expected)

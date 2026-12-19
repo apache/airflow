@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import builtins
 import gzip
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -33,13 +34,13 @@ from airflow.providers.common.ai.utils.file_analysis import (
     _DECOMPRESSORS,
     FileAnalysisRequest,
     _infer_partitions,
-    _read_raw_bytes,
     _render_avro,
     _render_parquet,
     _resolve_paths,
     _truncate_text,
     build_file_analysis_request,
     detect_file_format,
+    read_bytes,
 )
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, ObjectStoragePath
 
@@ -337,6 +338,26 @@ class TestBuildFileAnalysisRequest:
         assert '"a": 1' in request.user_content
         assert '"b": 2' in request.user_content
 
+    @pytest.mark.enable_redact
+    def test_json_holding_a_secret_that_json_escapes_is_masked(self, tmp_path, register_secret):
+        secret = register_secret("db-p\u00e4ss-91c3")
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps({"password": secret}), encoding="utf-8")
+
+        request = build_file_analysis_request(
+            file_path=str(path),
+            file_conn_id=None,
+            prompt="Analyze",
+            multi_modal=False,
+            max_files=1,
+            max_file_size_bytes=1024,
+            max_total_size_bytes=1024,
+            max_text_chars=500,
+            sample_rows=10,
+        )
+
+        assert '"password": "***"' in request.user_content
+
     def test_text_context_truncation_is_marked(self, tmp_path):
         path = tmp_path / "huge.log"
         path.write_text("line\n" * 400, encoding="utf-8")
@@ -375,6 +396,74 @@ class TestBuildFileAnalysisRequest:
         assert "alpha, 1" in request.user_content
         assert "beta, 2" not in request.user_content
         assert "gamma, 3" not in request.user_content
+
+    @pytest.mark.parametrize(
+        ("csv_value", "expected_row"),
+        [
+            pytest.param('"Smith, John"', '"Smith, John"', id="comma"),
+            pytest.param('"5"" pipe"', '"5"" pipe"', id="quote"),
+            pytest.param('"said hi\nthen left"', '"said hi\nthen left"', id="line-feed"),
+            pytest.param('"said hi\rthen left"', '"said hi\rthen left"', id="carriage-return"),
+            pytest.param("plain value", "plain value", id="no-special-character"),
+        ],
+    )
+    def test_csv_values_keep_their_quotes(self, tmp_path, csv_value, expected_row):
+        path = tmp_path / "people.csv"
+        path.write_bytes(f"name,note\nSmith,{csv_value}\n".encode())
+
+        request = build_file_analysis_request(
+            file_path=str(path),
+            file_conn_id=None,
+            prompt="Analyze",
+            multi_modal=False,
+            max_files=1,
+            max_file_size_bytes=1024,
+            max_total_size_bytes=1024,
+            max_text_chars=500,
+            sample_rows=10,
+        )
+
+        assert f"Header: name, note\nSample rows:\nSmith, {expected_row}" in request.user_content
+
+    @pytest.mark.parametrize(
+        ("filename", "content", "expected"),
+        [
+            pytest.param("people.csv", "name,city\nSmith,Oslo\n", "Header: name, city\n", id="csv"),
+            pytest.param("people.json", '[{"name": "Smith"}]', '[\n  {\n    "name": "Smith"', id="json"),
+            pytest.param("notes.txt", "first line", "\nfirst line", id="txt"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("byte_order_mark", "codec"),
+        [
+            pytest.param(b"\xef\xbb\xbf", "utf-8", id="utf-8"),
+            pytest.param(b"\xff\xfe", "utf-16-le", id="utf-16-le"),
+            pytest.param(b"\xfe\xff", "utf-16-be", id="utf-16-be"),
+        ],
+    )
+    def test_byte_order_mark_is_not_part_of_the_content(
+        self, tmp_path, filename, content, expected, byte_order_mark, codec
+    ):
+        # Excel's "CSV UTF-8" and Windows PowerShell's UTF-8 files start with a byte order mark.
+        # Windows PowerShell 5.1 ``>`` and ``Out-File`` write UTF-16LE with a byte order mark.
+        # The bytes are written explicitly: ``encoding="utf-16"`` would use the host's byte order.
+        path = tmp_path / filename
+        path.write_bytes(byte_order_mark + content.encode(codec))
+
+        request = build_file_analysis_request(
+            file_path=str(path),
+            file_conn_id=None,
+            prompt="Analyze",
+            multi_modal=False,
+            max_files=1,
+            max_file_size_bytes=1024,
+            max_total_size_bytes=1024,
+            max_text_chars=500,
+            sample_rows=10,
+        )
+
+        assert expected in request.user_content
+        assert "\ufeff" not in request.user_content
 
 
 class TestFileAnalysisHelpers:
@@ -456,7 +545,7 @@ class TestFileAnalysisHelpers:
         path = tmp_path / f"events.log.{suffix}"
         path.write_bytes(codec.compress(b"line one\nline two\n"))
 
-        content = _read_raw_bytes(ObjectStoragePath(str(path)), compression=compression, max_bytes=1_024)
+        content = read_bytes(ObjectStoragePath(str(path)), compression=compression, max_bytes=1_024)
 
         assert content == b"line one\nline two\n"
 
@@ -477,7 +566,7 @@ class TestFileAnalysisHelpers:
         path = tmp_path / f"events.log.{suffix}"
         path.write_bytes(codec.compress(b"first\n") + separator + codec.compress(b"second\n"))
 
-        content = _read_raw_bytes(ObjectStoragePath(str(path)), compression=compression, max_bytes=1_024)
+        content = read_bytes(ObjectStoragePath(str(path)), compression=compression, max_bytes=1_024)
 
         assert content == expected
 

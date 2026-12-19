@@ -23,11 +23,12 @@ import re
 import warnings
 from hashlib import md5
 from pathlib import Path
+from urllib.parse import urlencode
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -37,6 +38,8 @@ from airflow.exceptions import AirflowConfigException, AirflowException
 log = logging.getLogger(__name__)
 
 _AIRFLOW_PATH = Path(__file__).parents[3]
+
+_STATIC_URL_PATH = "/static"
 
 # Language codes ("en", "zh-CN") and namespaces ("common") of the UI translation files. Anchored
 # so a path parameter cannot smuggle in path separators or ``..`` and escape the locales directory.
@@ -139,10 +142,29 @@ def init_ui_translation_views(app: FastAPI, *, dev_mode: bool, dist_directory: P
             )
 
 
+def base_react_app_bundle_urls() -> list[str]:
+    """
+    Bundle URLs of the React apps that render on every page, for the server to preload.
+
+    Only plugins without a team are included: the page is rendered before the user is known, and
+    the plugins endpoint hides a team-scoped plugin from users outside its team.
+    """
+    from airflow import plugins_manager
+
+    return [
+        react_app["bundle_url"]
+        for plugin in plugins_manager.get_plugin_info(attrs_to_dump=["react_apps"])
+        if plugin["team_name"] is None
+        for react_app in plugin["react_apps"]
+        if react_app.get("destination") == "base" and isinstance(react_app.get("bundle_url"), str)
+    ]
+
+
 def init_views(app: FastAPI) -> None:
     """Init views by registering the different routers."""
     from airflow.api_fastapi.core_api.routes.public import public_router
     from airflow.api_fastapi.core_api.routes.ui import ui_router
+    from airflow.api_fastapi.core_api.security import get_optional_user
 
     app.include_router(ui_router)
     app.include_router(public_router)
@@ -156,6 +178,7 @@ def init_views(app: FastAPI) -> None:
     Path(directory).mkdir(exist_ok=True)
 
     templates = Jinja2Templates(directory=directory)
+    preload_bundle_urls = base_react_app_bundle_urls()
 
     # Ahead of the static mounts below so plugin-overridden locales take precedence.
     init_ui_translation_views(app, dev_mode=dev_mode, dist_directory=directory)
@@ -168,7 +191,7 @@ def init_views(app: FastAPI) -> None:
         )
 
     app.mount(
-        "/static",
+        _STATIC_URL_PATH,
         StaticFiles(
             directory=directory,
             html=True,
@@ -203,11 +226,26 @@ def init_views(app: FastAPI) -> None:
         return JSONResponse(status_code=404, content={"error": "API route not found"})
 
     @app.get("/{rest_of_path:path}", response_class=HTMLResponse, include_in_schema=False)
-    def webapp(request: Request, rest_of_path: str):
+    def webapp(request: Request, rest_of_path: str, user=Depends(get_optional_user)):
+        if user is None and "text/html" in request.headers.get("accept", "").lower():
+            next_url = request.url.path
+            if request.url.query:
+                next_url += f"?{request.url.query}"
+            # Not `url_for("login")`: auth manager and plugin apps are mounted first, and a `login` route of
+            # theirs would win the name lookup. Same path the UI's `getRedirectPath` builds.
+            login_path = f"{request.scope.get('root_path', '')}/api/v2/auth/login"
+            return RedirectResponse(
+                f"{login_path}?{urlencode({'next': next_url})}",
+                status_code=302,
+                headers={"Cache-Control": "no-store"},
+            )
         return templates.TemplateResponse(
             request,
             "/index.html",
-            {"backend_server_base_url": request.base_url.path},
+            {
+                "backend_server_base_url": request.base_url.path,
+                "preload_bundle_urls": preload_bundle_urls,
+            },
             media_type="text/html",
         )
 
@@ -280,16 +318,17 @@ def init_config(app: FastAPI) -> None:
 
 def init_middlewares(app: FastAPI) -> None:
     from airflow.api_fastapi.app import get_auth_manager
-    from airflow.api_fastapi.auth.middlewares.refresh_token import JWTRefreshMiddleware
 
-    app.add_middleware(JWTRefreshMiddleware)
+    auth_manager = get_auth_manager()
 
-    for middleware_cls, middleware_kwargs in get_auth_manager().get_fastapi_middlewares():
+    for middleware_cls, middleware_kwargs in (
+        *auth_manager.get_jwt_refresh_middleware(),
+        *auth_manager.get_fastapi_middlewares(),
+    ):
         app.add_middleware(middleware_cls, **middleware_kwargs)
 
-    # GZipMiddleware must be inside HttpAccessLogMiddleware so that access logs capture
-    # the full end-to-end duration including compression time. HttpAccessLogMiddleware is
-    # installed by ``init_access_logging`` in ``create_app``, which runs after this
-    # function — do not reorder those calls.
+    # GZipMiddleware must be inside HttpMetricsMiddleware and HttpAccessLogMiddleware so that both
+    # capture the full end-to-end duration including compression time. Both are installed by
+    # ``create_app`` after this function returns — do not reorder those calls.
     # See https://github.com/apache/airflow/issues/60165
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)

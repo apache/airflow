@@ -142,6 +142,7 @@ with DAG(
         location=LOCATION,
         callback=check_metric_scalar_gte(metric_name="Service-cpu_num_seconds", value=100),
         fail_on_terminal_state=False,
+        timeout=600,
     )
     # [END howto_sensor_wait_for_job_metric]
 
@@ -159,6 +160,7 @@ with DAG(
         location=LOCATION,
         callback=check_message,
         fail_on_terminal_state=False,
+        timeout=600,
     )
     # [END howto_sensor_wait_for_job_message]
 
@@ -176,6 +178,7 @@ with DAG(
         location=LOCATION,
         callback=check_autoscaling_event,
         fail_on_terminal_state=False,
+        timeout=600,
     )
     # [END howto_sensor_wait_for_job_autoscaling_event]
 

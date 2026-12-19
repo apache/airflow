@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import warnings
 from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from botocore.exceptions import ClientError, WaiterError
 
@@ -29,11 +29,9 @@ from airflow.providers.amazon.aws.hooks.ecs import EcsHook
 from airflow.providers.amazon.aws.hooks.logs import AwsLogsHook
 from airflow.providers.amazon.aws.triggers.base import AwsBaseWaiterTrigger
 from airflow.providers.amazon.aws.utils.task_log_fetcher import AwsTaskLogFetcher, _parse_log_level
+from airflow.providers.amazon.version_compat import AIRFLOW_V_3_4_PLUS
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.triggers.base import BaseTrigger, TriggerEvent
-
-if TYPE_CHECKING:
-    from airflow.providers.amazon.aws.hooks.base_aws import AwsGenericHook
 
 
 class ClusterActiveTrigger(AwsBaseWaiterTrigger):
@@ -46,7 +44,13 @@ class ClusterActiveTrigger(AwsBaseWaiterTrigger):
         Will fail after that many unsuccessful attempts.
     :param aws_conn_id: The Airflow connection used for AWS credentials.
     :param region_name: The AWS region where the cluster is located.
+    :param verify: Whether or not to verify SSL certificates.
+        See: https://boto3.amazonaws.com/v1/documentation/api/latest/reference/core/session.html
+    :param botocore_config: Configuration dictionary (key-values) for botocore client. See:
+        https://botocore.amazonaws.com/v1/documentation/api/latest/reference/config.html
     """
+
+    aws_hook_class = EcsHook
 
     def __init__(
         self,
@@ -55,6 +59,8 @@ class ClusterActiveTrigger(AwsBaseWaiterTrigger):
         waiter_max_attempts: int,
         aws_conn_id: str | None,
         region_name: str | None = None,
+        verify: bool | str | None = None,
+        botocore_config: dict | None = None,
         **kwargs,
     ):
         super().__init__(
@@ -70,11 +76,10 @@ class ClusterActiveTrigger(AwsBaseWaiterTrigger):
             waiter_max_attempts=waiter_max_attempts,
             aws_conn_id=aws_conn_id,
             region_name=region_name,
+            verify=verify,
+            botocore_config=botocore_config,
             **kwargs,
         )
-
-    def hook(self) -> AwsGenericHook:
-        return EcsHook(aws_conn_id=self.aws_conn_id, region_name=self.region_name)
 
 
 class ClusterInactiveTrigger(AwsBaseWaiterTrigger):
@@ -87,7 +92,13 @@ class ClusterInactiveTrigger(AwsBaseWaiterTrigger):
         Will fail after that many unsuccessful attempts.
     :param aws_conn_id: The Airflow connection used for AWS credentials.
     :param region_name: The AWS region where the cluster is located.
+    :param verify: Whether or not to verify SSL certificates.
+        See: https://boto3.amazonaws.com/v1/documentation/api/latest/reference/core/session.html
+    :param botocore_config: Configuration dictionary (key-values) for botocore client. See:
+        https://botocore.amazonaws.com/v1/documentation/api/latest/reference/config.html
     """
+
+    aws_hook_class = EcsHook
 
     def __init__(
         self,
@@ -96,6 +107,8 @@ class ClusterInactiveTrigger(AwsBaseWaiterTrigger):
         waiter_max_attempts: int,
         aws_conn_id: str | None,
         region_name: str | None = None,
+        verify: bool | str | None = None,
+        botocore_config: dict | None = None,
         **kwargs,
     ):
         super().__init__(
@@ -110,11 +123,10 @@ class ClusterInactiveTrigger(AwsBaseWaiterTrigger):
             waiter_max_attempts=waiter_max_attempts,
             aws_conn_id=aws_conn_id,
             region_name=region_name,
+            verify=verify,
+            botocore_config=botocore_config,
             **kwargs,
         )
-
-    def hook(self) -> AwsGenericHook:
-        return EcsHook(aws_conn_id=self.aws_conn_id, region_name=self.region_name)
 
 
 class TaskDoneTrigger(BaseTrigger):
@@ -134,6 +146,8 @@ class TaskDoneTrigger(BaseTrigger):
     :param verify: Whether or not to verify SSL certificates. Used to build the hook.
     :param botocore_config: Configuration dictionary for the botocore client. Used to build the hook.
     :param region: (deprecated) use ``region_name`` instead.
+    :param cancel_on_kill: If True, stop the ECS task when a user marks the deferred task as
+        failed or success, or clears it. Has no effect before Airflow 3.4. (default: True)
     """
 
     def __init__(
@@ -150,6 +164,7 @@ class TaskDoneTrigger(BaseTrigger):
         botocore_config: dict | None = None,
         region: str | None = None,
         log_region_name: str | None = None,
+        cancel_on_kill: bool = True,
     ):
         if region is not None:
             warnings.warn(
@@ -172,24 +187,55 @@ class TaskDoneTrigger(BaseTrigger):
         self.log_group = log_group
         self.log_stream = log_stream
         self.log_region_name = log_region_name
+        self.cancel_on_kill = cancel_on_kill
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
-        return (
-            self.__class__.__module__ + "." + self.__class__.__qualname__,
-            {
-                "cluster": self.cluster,
-                "task_arn": self.task_arn,
-                "waiter_delay": self.waiter_delay,
-                "waiter_max_attempts": self.waiter_max_attempts,
-                "aws_conn_id": self.aws_conn_id,
-                "region_name": self.region_name,
-                "log_region_name": self.log_region_name,
-                "log_group": self.log_group,
-                "log_stream": self.log_stream,
-                "verify": self.verify,
-                "botocore_config": self.botocore_config,
-            },
-        )
+        kwargs: dict[str, Any] = {
+            "cluster": self.cluster,
+            "task_arn": self.task_arn,
+            "waiter_delay": self.waiter_delay,
+            "waiter_max_attempts": self.waiter_max_attempts,
+            "aws_conn_id": self.aws_conn_id,
+            "region_name": self.region_name,
+            "log_region_name": self.log_region_name,
+            "log_group": self.log_group,
+            "log_stream": self.log_stream,
+            "verify": self.verify,
+            "botocore_config": self.botocore_config,
+        }
+        # Written only when not the default, so a triggerer still on an older provider version
+        # (rolling upgrade, rollback) can rebuild a default trigger instead of failing on an unknown kwarg.
+        if not self.cancel_on_kill:
+            kwargs["cancel_on_kill"] = False
+        return self.__class__.__module__ + "." + self.__class__.__qualname__, kwargs
+
+    async def on_kill(self) -> None:
+        """
+        Stop the ECS task when the user acts on the deferred task.
+
+        Does nothing before Airflow 3.4: older triggerers never call ``on_kill()``, and Airflow
+        3.3.x also calls it when the trigger is reassigned to another triggerer (fixed in #73454),
+        which would stop a task the new triggerer is still watching.
+        """
+        if not self.cancel_on_kill or not AIRFLOW_V_3_4_PLUS:
+            return
+        self.log.info("Stopping ECS task %s on cluster %s.", self.task_arn, self.cluster)
+        try:
+            async with await EcsHook(
+                aws_conn_id=self.aws_conn_id,
+                region_name=self.region_name,
+                verify=self.verify,
+                config=self.botocore_config,
+            ).get_async_conn() as client:
+                await client.stop_task(
+                    cluster=self.cluster, task=self.task_arn, reason="Task killed by the user"
+                )
+        except Exception:
+            self.log.exception(
+                "Failed to stop ECS task %s on cluster %s. It may still be running.",
+                self.task_arn,
+                self.cluster,
+            )
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
         # Triggers serialized before ``log_region_name`` existed deserialize without it, so an

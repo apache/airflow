@@ -17,15 +17,18 @@
 
 from __future__ import annotations
 
+import sqlite3
 from contextlib import nullcontext
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
 from unittest import mock
 
 import pendulum
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 
+from airflow import settings
 from airflow._shared.timezones import timezone
 from airflow.models import DagModel, DagRun, TaskInstance
 from airflow.models.backfill import (
@@ -41,15 +44,18 @@ from airflow.models.backfill import (
     NoBackfillRunsToCreate,
     ReprocessBehavior,
     _create_backfill,
+    _create_runs_non_partitioned,
+    _create_runs_partitioned,
     _do_dry_run,
     _get_latest_dag_run_row_query,
     _handle_clear_run,
 )
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import Asset, CronPartitionTimetable, PartitionedAssetTimetable
+from airflow.sdk import Asset, CronPartitionTimetable, Param, PartitionedAssetTimetable
+from airflow.settings import get_policy_plugin_manager
 from airflow.ti_deps.dep_context import DepContext
 from airflow.timetables.base import DagRunInfo, DataInterval
-from airflow.utils.state import DagRunState, TaskInstanceState
+from airflow.utils.state import DagRunState, DagSchedulingState, TaskInstanceState
 from airflow.utils.strings import get_random_string
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -59,9 +65,6 @@ from tests_common.test_utils.db import (
     clear_db_runs,
     clear_db_serialized_dags,
 )
-
-if TYPE_CHECKING:
-    from sqlalchemy.orm import Session
 
 pytestmark = [pytest.mark.db_test, pytest.mark.need_serialized_dag]
 
@@ -163,6 +166,126 @@ def test_create_backfill_simple(reverse, existing, dag_maker, session):
     assert backfill_dates == expected_dates
     assert all(x.state == DagRunState.QUEUED for x in dag_runs)
     assert all(x.conf == expected_run_conf for x in dag_runs)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(
+            OperationalError("statement", "params", sqlite3.OperationalError("database is locked")),
+            id="lock-error",
+        ),
+        pytest.param(RuntimeError("run creation failed"), id="other-error"),
+    ],
+)
+@pytest.mark.parametrize("partitioned", [False, True])
+@mock.patch("airflow.models.backfill._create_runs_partitioned", autospec=True)
+@mock.patch("airflow.models.backfill._create_runs_non_partitioned", autospec=True)
+def test_create_backfill_with_drain_dag_leaves_dag_paused_when_run_creation_fails(
+    mock_non_partitioned, mock_partitioned, partitioned, error, dag_maker, session
+):
+    schedule = CronPartitionTimetable("@daily", timezone="UTC") if partitioned else "@daily"
+    with dag_maker(schedule=schedule) as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+    session.execute(update(DagModel).where(DagModel.dag_id == dag.dag_id).values(is_paused=True))
+    session.commit()
+    (mock_partitioned if partitioned else mock_non_partitioned).side_effect = error
+
+    with pytest.raises(type(error)):
+        _create_backfill(
+            dag_id=dag.dag_id,
+            from_date=pendulum.parse("2021-01-01"),
+            to_date=pendulum.parse("2021-01-05"),
+            max_active_runs=2,
+            reverse=False,
+            triggering_user_name="pytest",
+            dag_run_conf=None,
+            drain_dag=True,
+        )
+
+    session.expire_all()
+    assert session.get(DagModel, dag.dag_id).scheduling_state == DagSchedulingState.PAUSED
+
+
+@pytest.mark.parametrize("partitioned", [False, True])
+@mock.patch("airflow.models.dag.DagModel.start_drain", autospec=True)
+def test_create_backfill_cleans_up_created_runs_when_drain_lock_fails(
+    mock_start_drain, partitioned, dag_maker, session
+):
+    schedule = CronPartitionTimetable("@daily", timezone="UTC") if partitioned else "@daily"
+    with dag_maker(schedule=schedule) as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+    session.execute(update(DagModel).where(DagModel.dag_id == dag.dag_id).values(is_paused=True))
+    session.commit()
+
+    def fail_drain(dag_id, *, session):
+        assert session.scalar(select(func.count()).select_from(DagRun).where(DagRun.dag_id == dag_id)) == 5
+        raise OperationalError("statement", "params", sqlite3.OperationalError("database is locked"))
+
+    mock_start_drain.side_effect = fail_drain
+    with pytest.raises(OperationalError):
+        _create_backfill(
+            dag_id=dag.dag_id,
+            from_date=pendulum.parse("2021-01-01"),
+            to_date=pendulum.parse("2021-01-05"),
+            max_active_runs=2,
+            reverse=False,
+            triggering_user_name="pytest",
+            dag_run_conf=None,
+            drain_dag=True,
+        )
+
+    session.expire_all()
+    assert session.get(DagModel, dag.dag_id).scheduling_state == DagSchedulingState.PAUSED
+    assert session.scalar(select(func.count()).select_from(DagRun).where(DagRun.dag_id == dag.dag_id)) == 0
+    assert (
+        session.scalar(select(func.count()).select_from(Backfill).where(Backfill.dag_id == dag.dag_id)) == 0
+    )
+    assert session.scalar(select(func.count()).select_from(BackfillDagRun)) == 0
+
+
+@pytest.mark.parametrize("partitioned", [False, True])
+@mock.patch("airflow.models.backfill._create_runs_partitioned", autospec=True)
+@mock.patch("airflow.models.backfill._create_runs_non_partitioned", autospec=True)
+def test_create_backfill_keeps_dag_row_available_until_runs_are_created(
+    mock_non_partitioned, mock_partitioned, partitioned, dag_maker, session
+):
+    if session.get_bind().dialect.name == "sqlite":
+        pytest.skip("SQLite does not support row locks")
+    schedule = CronPartitionTimetable("@daily", timezone="UTC") if partitioned else "@daily"
+    with dag_maker(schedule=schedule) as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+    session.execute(update(DagModel).where(DagModel.dag_id == dag.dag_id).values(is_paused=True))
+    session.commit()
+    create_runs = _create_runs_partitioned if partitioned else _create_runs_non_partitioned
+
+    def create_runs_with_concurrent_dag_access(**kwargs):
+        create_runs(**kwargs)
+        with Session(session.get_bind()) as concurrent_session:
+            assert (
+                concurrent_session.scalar(
+                    select(DagModel.dag_id).where(DagModel.dag_id == dag.dag_id).with_for_update(nowait=True)
+                )
+                == dag.dag_id
+            )
+
+    (
+        mock_partitioned if partitioned else mock_non_partitioned
+    ).side_effect = create_runs_with_concurrent_dag_access
+    backfill = _create_backfill(
+        dag_id=dag.dag_id,
+        from_date=pendulum.parse("2021-01-01"),
+        to_date=pendulum.parse("2021-01-05"),
+        max_active_runs=2,
+        reverse=False,
+        triggering_user_name="pytest",
+        dag_run_conf=None,
+        drain_dag=True,
+    )
+
+    session.expire_all()
+    assert session.get(DagModel, dag.dag_id).scheduling_state == DagSchedulingState.DRAINING
+    assert session.scalar(select(func.count()).select_from(DagRun).where(DagRun.backfill_id == backfill.id))
 
 
 @pytest.mark.parametrize("run_on_latest_version", [True, False])
@@ -384,6 +507,73 @@ def test_backfill_partitioned_does_not_duplicate_legacy_utc_keyed_run(dag_maker,
     assert len(bdr) == 1
     assert bdr[0].dag_run_id is None
     assert bdr[0].exception_reason == BackfillDagRunExceptionReason.ALREADY_EXISTS
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [
+        pytest.param(
+            [
+                ("done", DagRunState.SUCCESS, "2026-02-19T00:00:00", "2026-02-18T23:00:00"),
+                # Clearing a finished run requeues it: start_date is reset, queued_at refreshed.
+                ("requeued", DagRunState.QUEUED, None, "2026-02-19T01:00:00"),
+            ],
+            id="finished_run_and_newer_requeued_run",
+        ),
+        pytest.param(
+            [
+                ("running", DagRunState.RUNNING, "2026-02-18T23:00:00", "2026-02-18T22:30:00"),
+                ("done", DagRunState.SUCCESS, "2026-02-19T00:00:00", "2026-02-18T23:30:00"),
+            ],
+            id="older_running_run_and_newer_finished_run",
+        ),
+    ],
+)
+def test_backfill_partitioned_unfinished_run_is_in_flight(dag_maker, session, runs):
+    """Any queued or running run of the partition blocks reprocessing, whatever its timestamps."""
+    with dag_maker(schedule=CronPartitionTimetable("0 0 * * *", timezone="UTC")) as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+
+    partition_date = pendulum.datetime(2026, 2, 18, tz="UTC")
+    for run_id, state, start_date, queued_at in runs:
+        dag_maker.create_dagrun(
+            run_id=run_id,
+            logical_date=None,
+            run_type="scheduled",
+            state=state,
+            partition_key="2026-02-18T00:00:00",
+            partition_date=partition_date,
+            session=session,
+        )
+        session.execute(
+            update(DagRun)
+            .where(DagRun.run_id == run_id)
+            .values(
+                start_date=pendulum.parse(start_date, tz="UTC") if start_date else None,
+                queued_at=pendulum.parse(queued_at, tz="UTC"),
+            )
+        )
+    session.commit()
+
+    b = _create_backfill(
+        dag_id=dag.dag_id,
+        from_date=partition_date,
+        to_date=partition_date,
+        max_active_runs=1,
+        reverse=False,
+        triggering_user_name="pytest",
+        dag_run_conf={},
+        reprocess_behavior=ReprocessBehavior.COMPLETED,
+    )
+
+    runs_at_partition = session.scalars(
+        select(DagRun.run_id).where(DagRun.dag_id == dag.dag_id, DagRun.partition_date == partition_date)
+    ).all()
+    assert sorted(runs_at_partition) == sorted(run_id for run_id, *_ in runs)
+    bdr = session.scalars(select(BackfillDagRun).where(BackfillDagRun.backfill_id == b.id)).all()
+    assert [(x.dag_run_id, x.exception_reason) for x in bdr] == [
+        (None, BackfillDagRunExceptionReason.IN_FLIGHT)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -613,9 +803,58 @@ def test_backfill_empty_conf_overrides_existing_dag_run(dag_maker, session):
     assert reprocessed_dr.conf == {}
 
 
+@mock.patch.object(settings.task_instance_mutation_hook, "is_noop", False)
+@mock.patch.object(get_policy_plugin_manager().hook, "task_instance_mutation_hook", autospec=True)
+def test_reprocessed_dag_run_mutation_hook_sees_backfill(mock_hook, dag_maker, session):
+    """The mutation hook re-run when clearing a reprocessed run sees the backfill's run_type and conf."""
+    with dag_maker(schedule="@daily") as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+
+    existing_date = "2021-01-03"
+    dr = dag_maker.create_dagrun(
+        run_id=f"scheduled_{existing_date}",
+        logical_date=timezone.parse(existing_date),
+        run_type=DagRunType.SCHEDULED,
+        session=session,
+        state=DagRunState.SUCCESS,
+        conf={"route": "old"},
+    )
+    for ti in dr.get_task_instances(session=session):
+        ti.state = TaskInstanceState.SUCCESS
+    run_id = dr.run_id
+    session.commit()
+
+    seen = []
+
+    def route_backfill(task_instance, dag_run=None):
+        if dag_run is None or dag_run.run_id != run_id:
+            return
+        seen.append((dag_run.run_type, dag_run.conf))
+        if dag_run.run_type == DagRunType.BACKFILL_JOB:
+            task_instance.queue = "backfill_q"
+
+    mock_hook.side_effect = route_backfill
+    _create_backfill(
+        dag_id=dag.dag_id,
+        from_date=pendulum.parse("2021-01-01"),
+        to_date=pendulum.parse("2021-01-05"),
+        max_active_runs=10,
+        reverse=False,
+        triggering_user_name="pytest",
+        dag_run_conf={"route": "new"},
+        reprocess_behavior=ReprocessBehavior.COMPLETED,
+    )
+
+    session.expunge_all()
+    queue = session.scalar(
+        select(TaskInstance.queue).where(TaskInstance.dag_id == dag.dag_id, TaskInstance.run_id == run_id)
+    )
+    assert seen == [(DagRunType.BACKFILL_JOB, {"route": "new"})]
+    assert queue == "backfill_q"
+
+
 def test_backfill_rejects_invalid_conf(dag_maker, session):
     """Backfill with invalid conf should fail validation before creating any runs."""
-    from airflow.sdk import Param
 
     with dag_maker(
         schedule="@daily",
@@ -638,9 +877,30 @@ def test_backfill_rejects_invalid_conf(dag_maker, session):
     assert session.scalar(select(DagRun).where(DagRun.dag_id == dag.dag_id)) is None
 
 
+def test_backfill_without_conf_rejects_invalid_stored_default(dag_maker, session):
+    """A stored invalid default must fail validation even when no conf is given, before any row is written."""
+
+    with dag_maker(schedule="@daily") as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+        # Bypass the parse-time check: simulates a Dag serialized before the stricter validation.
+        dag_maker.dag.params["d"] = Param("garbage", type="string", format="date-time")
+
+    with pytest.raises(InvalidBackfillConf, match="Invalid input for param d"):
+        _create_backfill(
+            dag_id=dag.dag_id,
+            from_date=pendulum.parse("2021-01-01"),
+            to_date=pendulum.parse("2021-01-05"),
+            max_active_runs=10,
+            reverse=False,
+            triggering_user_name="pytest",
+            dag_run_conf=None,
+        )
+
+    assert session.scalar(select(Backfill).where(Backfill.dag_id == dag.dag_id)) is None
+
+
 def test_do_dry_run_rejects_invalid_conf(dag_maker, session):
     """Dry run with invalid conf should fail validation."""
-    from airflow.sdk import Param
 
     with dag_maker(
         schedule="@daily",
@@ -880,6 +1140,19 @@ def test_get_latest_dag_run_row_partitioned(session: Session):
     assert dr.start_date == timezone.parse("2026-02-23")
     # Matched despite the differing key string — deduplication is on partition_date.
     assert dr.partition_key == legacy_utc_key
+    session.add(
+        DagRun(
+            dag_id="test_dag_id",
+            run_id="test_run_id_queued",
+            start_date=None,
+            run_type="scheduled",
+            state=DagRunState.QUEUED,
+            partition_key=legacy_utc_key,
+            partition_date=partition_date,
+        )
+    )
+    session.commit()
+    assert session.scalar(stmt).run_id == "test_run_id_queued"
 
 
 @pytest.mark.parametrize(
@@ -1527,3 +1800,9 @@ def test_handle_clear_run_preserves_partition_key(dag_maker, session):
     )
     assert bdr is not None
     assert bdr.partition_key == partition_key
+
+
+@pytest.mark.parametrize("member", [*ReprocessBehavior, *BackfillDagRunExceptionReason])
+def test_enum_str_is_value(member):
+    # DB drivers may bind str-Enum members through str(); mysqlclient>=2.3.1 does.
+    assert str(member) == member.value

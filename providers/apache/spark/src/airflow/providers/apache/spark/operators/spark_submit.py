@@ -30,48 +30,16 @@ from airflow.providers.common.compat.openlineage.utils.spark import (
     inject_parent_job_information_into_spark_properties,
     inject_transport_information_into_spark_properties,
 )
-from airflow.providers.common.compat.sdk import BaseOperator, conf
+from airflow.providers.common.compat.sdk import BaseOperator, ResumableJobMixin, conf
 
 try:
     from airflow.providers.cncf.kubernetes import kube_client
 except ImportError:
     kube_client = None  # type: ignore[assignment]
 
-_DURABLE_UNSET = object()
-
-
-def _warn_and_disable_durable_pre_3_3(durable: Any) -> bool:
-    """Shared by the <3.3 compat stub: durable has no effect below 3.3, warn if it was set."""
-    if durable is not _DURABLE_UNSET:
-        warnings.warn(
-            "`durable` has no effect on Airflow versions below 3.3.",
-            UserWarning,
-            stacklevel=3,
-        )
-    return False
-
-
-try:
-    from airflow.sdk import ResumableJobMixin
-except ImportError:
-    # ResumableJobMixin only exists on Airflow 3.3+; this provider still targets older
-    # versions. Drop this fallback once the provider's minimum Airflow version is >=3.3.
-    class ResumableJobMixin:  # type: ignore[no-redef]
-        """Airflow <3.3 stub, task_state_store unavailable, always submits fresh."""
-
-        external_id_key: str = "remote_job_id"
-
-        def __init__(self, *, durable: Any = _DURABLE_UNSET, **kwargs: Any) -> None:
-            super().__init__(**kwargs)
-            self.durable = _warn_and_disable_durable_pre_3_3(durable)
-
-        def execute_resumable(self, context):
-            external_id = self.submit_job(context)
-            self.poll_until_complete(external_id, context)
-            return self.get_job_result(external_id, context)
-
 
 if TYPE_CHECKING:
+    from kubernetes.client import V1PodStatus
     from pydantic import JsonValue
     from requests.auth import AuthBase
 
@@ -110,7 +78,7 @@ class _KubernetesSparkSubmitBackend(_SparkSubmitDeploymentBackend):
     def submit_job(self, context: Context) -> str | None:
         self.hook._conf[_K8S_WAIT_APP_COMPLETION_CONF] = "false"
         self.hook.submit(self.operator.application)
-        pod_name = self.hook._kubernetes_driver_pod
+        pod_name = self.hook._kubernetes_driver_pod_name
         namespace = self.hook._connection["namespace"]
         if not pod_name:
             raise RuntimeError("spark-submit did not capture a K8s driver pod name")
@@ -130,7 +98,7 @@ class _KubernetesSparkSubmitBackend(_SparkSubmitDeploymentBackend):
         try:
             client = kube_client.get_kube_client()
             pod = client.read_namespaced_pod(pod_name, namespace)
-            return pod.status.phase or "Pending"
+            return cast("V1PodStatus", pod.status).phase or "Pending"
         except kube_client.ApiException as e:
             if e.status == 404:
                 return "NotFound"
@@ -145,7 +113,7 @@ class _KubernetesSparkSubmitBackend(_SparkSubmitDeploymentBackend):
     def poll_until_complete(self, external_id: str, context: Context) -> None:
         if external_id is not None:
             _, pod_name = self.operator._parse_k8s_external_id(external_id)
-            self.hook._kubernetes_driver_pod = pod_name
+            self.hook._kubernetes_driver_pod_name = pod_name
         terminal_phase = self.hook._poll_k8s_driver_via_api()
         # Cache only when the pod actually reached Succeeded, the 404/vanished path
         # returns None for cases like: pod deleted by on_kill or garbage collected after failure)
@@ -341,6 +309,7 @@ class SparkSubmitOperator(ResumableJobMixin, BaseOperator):
         Requires Airflow 3.3 or newer; below that, ``durable`` has no effect -- setting it
         explicitly only emits a warning.
     :param reconnect_on_retry: deprecated, use ``durable`` instead.
+    :param kubernetes_driver_container_name: Name of the Spark driver container used for identification to track status
     """
 
     # Generic key used across all Spark deployment modes (standalone driver ID,
@@ -369,6 +338,7 @@ class SparkSubmitOperator(ResumableJobMixin, BaseOperator):
         "env_vars",
         "post_submit_commands",
         "properties_file",
+        "kubernetes_driver_container_name",
     )
 
     def __init__(
@@ -416,6 +386,7 @@ class SparkSubmitOperator(ResumableJobMixin, BaseOperator):
         ),
         reconnect_on_retry: bool | None = None,
         durable: bool | None = None,
+        kubernetes_driver_container_name: str | None = None,
         **kwargs: Any,
     ) -> None:
         if reconnect_on_retry is not None:
@@ -471,6 +442,7 @@ class SparkSubmitOperator(ResumableJobMixin, BaseOperator):
         self._track_driver_via_k8s_api = track_driver_via_k8s_api
         self._openlineage_inject_parent_job_info = openlineage_inject_parent_job_info
         self._openlineage_inject_transport_info = openlineage_inject_transport_info
+        self.kubernetes_driver_container_name = kubernetes_driver_container_name
 
     def execute(self, context: Context) -> None:
         """Call the SparkSubmitHook to run the provided spark job."""
@@ -603,4 +575,5 @@ class SparkSubmitOperator(ResumableJobMixin, BaseOperator):
             track_driver_via_k8s_api=self._track_driver_via_k8s_api,
             yarn_track_via_rm_api=self._yarn_track_via_rm_api,
             yarn_rm_auth=self._yarn_rm_auth,
+            kubernetes_driver_container_name=self.kubernetes_driver_container_name,
         )

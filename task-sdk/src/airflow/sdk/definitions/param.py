@@ -20,12 +20,15 @@ import contextlib
 import copy
 import json
 import logging
+import warnings
 from collections.abc import ItemsView, Iterable, Mapping, MutableMapping, ValuesView
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
+from airflow.sdk._shared.timezones.rfc3339 import is_iso8601_datetime, is_rfc3339_datetime
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
 from airflow.sdk.definitions._internal.types import NOTSET, is_arg_set
-from airflow.sdk.exceptions import ParamValidationError
+from airflow.sdk.exceptions import ParamValidationError, RemovedInAirflow4Warning
+from airflow.sdk.log import mask_secret
 
 if TYPE_CHECKING:
     from airflow.sdk.definitions.context import Context
@@ -33,6 +36,20 @@ if TYPE_CHECKING:
     from airflow.sdk.types import Operator
 
 logger = logging.getLogger(__name__)
+
+
+def _check_date_time(value: Any) -> bool:
+    if is_rfc3339_datetime(value):
+        return True
+    if not is_iso8601_datetime(value):
+        return False
+    # stacklevel=1: a deeper level lands in a jsonschema frame, where the warning is dropped.
+    warnings.warn(
+        f"Param value {value!r} for format='date-time' is deprecated. Use RFC 3339 with a timezone offset.",
+        RemovedInAirflow4Warning,
+        stacklevel=1,
+    )
+    return True
 
 
 class Param:
@@ -105,11 +122,13 @@ class Param:
             if suppress_exception:
                 return None
             raise ParamValidationError("No value passed and Param has no default value")
+        format_checker = FormatChecker()
+        format_checker.checks("date-time")(_check_date_time)
         try:
             validate(
                 final_val,
                 self.schema,
-                format_checker=FormatChecker(),
+                format_checker=format_checker,
             )
 
         except ValidationError as err:
@@ -303,8 +322,10 @@ class DagParam(ResolveMixin):
     ideal use case of this class is to implicitly convert args passed to a
     method decorated by ``@dag``.
 
-    It can be used to parameterize a Dag. You can overwrite its value by setting
-    it on conf when you trigger your DagRun.
+    It can be used to parameterize a Dag. The value comes from the task's ``params``,
+    so a task-level param with the same name wins over it. You can overwrite it by
+    setting it on conf when you trigger your DagRun, unless
+    ``[core] dag_run_conf_overrides_params`` is ``False``.
 
     This can also be used in templates by accessing ``{{ context.params }}``.
 
@@ -329,14 +350,11 @@ class DagParam(ResolveMixin):
         return ()
 
     def resolve(self, context: Context) -> Any:
-        """Pull DagParam value from DagRun context. This method is run during ``op.execute()``."""
-        with contextlib.suppress(KeyError):
-            if context["dag_run"].conf:
-                return context["dag_run"].conf[self._name]
-        if self._default is not NOTSET:
-            return self._default
+        """Pull DagParam value from the task's params. This method is run during ``op.execute()``."""
         with contextlib.suppress(KeyError):
             return context["params"][self._name]
+        if self._default is not NOTSET:
+            return self._default
         raise RuntimeError(f"No value could be resolved for parameter {self._name}")
 
     def serialize(self) -> dict:
@@ -381,7 +399,37 @@ def process_params(
         params.update(dag.params)
     if task.params:
         params.update(task.params)
+
+    if dagrun_conf:
+        # Mask dagrun_conf's password-format values unconditionally, regardless of
+        # dag_run_conf_overrides_params: dag_run.conf remains accessible to task code and
+        # templates via context["dag_run"].conf even when this setting is False, so those values
+        # need to be registered with the masker either way, not only when merged into task params.
+        _mask_password_values(params, dagrun_conf)
+
     if conf.getboolean("core", "dag_run_conf_overrides_params") and dagrun_conf:
+        # Mask params' own current values before logging params below: dag.params/task.params
+        # may carry a password-format default that was never overridden by dagrun_conf, and that
+        # default would otherwise be logged raw here before the final masking call after validate().
+        _mask_password_values(params, params.dump())
         logger.debug("Updating task params (%s) with DagRun.conf (%s)", params, dagrun_conf)
         params.update(dagrun_conf)
-    return params.validate()
+
+    resolved_params = params.validate()
+    _mask_password_values(params, resolved_params)
+    return resolved_params
+
+
+def _mask_password_values(params: ParamsDict, values: dict[str, Any]) -> None:
+    """Register string values declared with schema format="password" as secrets."""
+    for key, value in values.items():
+        if not isinstance(value, str):
+            continue
+        try:
+            param_schema = params.get_param(key).schema
+        except KeyError:
+            continue
+        schema_type = param_schema.get("type")
+        is_string = schema_type == "string" or (isinstance(schema_type, list) and "string" in schema_type)
+        if is_string and param_schema.get("format") == "password":
+            mask_secret(value)

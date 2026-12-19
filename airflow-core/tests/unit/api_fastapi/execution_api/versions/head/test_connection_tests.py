@@ -26,8 +26,9 @@ from airflow.api_fastapi.execution_api.app import lifespan
 from airflow.api_fastapi.execution_api.security import require_auth
 from airflow.models.connection import Connection
 from airflow.models.connection_test import ConnectionTestRequest, ConnectionTestState
+from airflow.models.team import Team
 
-from tests_common.test_utils.db import clear_db_connection_tests, clear_db_connections
+from tests_common.test_utils.db import clear_db_connection_tests, clear_db_connections, clear_db_teams
 
 pytestmark = pytest.mark.db_test
 
@@ -102,6 +103,7 @@ class TestPatchConnectionTestCommitOnSuccess:
         yield
         clear_db_connections(add_default_connections_back=False)
         clear_db_connection_tests()
+        clear_db_teams()
 
     def test_success_with_commit_creates_connection(self, client, session):
         """PATCH with state=success and commit_on_success creates a new connection."""
@@ -140,6 +142,7 @@ class TestPatchConnectionTestCommitOnSuccess:
             host="new-host.example.com",
             login="new_user",
             commit_on_success=True,
+            commit_allows_update=True,
         )
         ct.state = ConnectionTestState.RUNNING
         session.add(ct)
@@ -155,6 +158,83 @@ class TestPatchConnectionTestCommitOnSuccess:
         conn = session.scalar(select(Connection).filter_by(conn_id="existing_conn"))
         assert conn.conn_type == "postgres"
         assert conn.host == "new-host.example.com"
+
+    def test_success_after_team_transfer_does_not_update_existing(self, client, session):
+        session.add_all([Team(name="team_a"), Team(name="team_b")])
+        session.flush()
+        conn = Connection(
+            conn_id="existing_conn",
+            conn_type="http",
+            host="original.example.com",
+            port=8000,
+            team_name="team_a",
+        )
+        session.add(conn)
+        session.flush()
+        ct = ConnectionTestRequest(
+            connection_id="existing_conn",
+            conn_type="http",
+            host="tested.example.com",
+            port=9000,
+            commit_on_success=True,
+            commit_allows_update=True,
+            team_name="team_a",
+        )
+        ct.state = ConnectionTestState.RUNNING
+        session.add(ct)
+        session.commit()
+
+        conn.team_name = "team_b"
+        conn.host = "destination.example.com"
+        conn.port = 8001
+        session.commit()
+
+        response = client.patch(
+            f"/execution/connection-tests/{ct.id}",
+            json={"state": "success", "result_message": "Connection OK"},
+        )
+        assert response.status_code == 204
+
+        session.expire_all()
+        stored = session.scalar(select(Connection).filter_by(conn_id="existing_conn"))
+        assert stored.team_name == "team_b"
+        assert stored.host == "destination.example.com"
+        assert stored.port == 8001
+        result = session.get(ConnectionTestRequest, ct.id)
+        assert result.state == ConnectionTestState.FAILED
+        assert "were not saved" in result.result_message
+
+    def test_success_with_create_only_commit_does_not_overwrite_existing(self, client, session):
+        """A create-only commit does not overwrite a connection created after the test was enqueued."""
+        ct = ConnectionTestRequest(
+            connection_id="raced_conn",
+            conn_type="postgres",
+            host="tested-host.example.com",
+            login="tested_user",
+            password="tested_secret",
+            commit_on_success=True,
+        )
+        ct.state = ConnectionTestState.RUNNING
+        session.add(ct)
+        session.add(Connection(conn_id="raced_conn", conn_type="http", host="other-host.example.com"))
+        session.commit()
+
+        response = client.patch(
+            f"/execution/connection-tests/{ct.id}",
+            json={"state": "success", "result_message": "Connection OK"},
+        )
+        assert response.status_code == 204
+
+        session.expire_all()
+        conn = session.scalar(select(Connection).filter_by(conn_id="raced_conn"))
+        assert conn.conn_type == "http"
+        assert conn.host == "other-host.example.com"
+        assert conn.login is None
+        assert conn.password is None
+
+        ct = session.get(ConnectionTestRequest, ct.id)
+        assert ct.state == ConnectionTestState.FAILED
+        assert "were not saved" in ct.result_message
 
     def test_success_without_commit_does_not_create(self, client, session):
         """PATCH with state=success but commit_on_success=False does not create a connection."""

@@ -123,7 +123,10 @@ TEST_PARAMS: list[dict[str, str | list[str]]] = [
             "--skip-db-tests",
         ],
     },
-    TEST_ENVIRONMENT_DB,
+    {
+        **TEST_ENVIRONMENT_DB,
+        "options": [*TEST_ENVIRONMENT_DB["options"], "--project-name"],
+    },
     TEST_PARALLELISM_OPTIONS,
     TEST_UPGRADING_PACKAGES,
 ]
@@ -232,6 +235,7 @@ TESTING_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--python",
                 "--skip-docker-compose-deletion",
                 "--airflow-ctl-version",
+                "--airflow-version",
             ],
         },
         {
@@ -251,7 +255,10 @@ TESTING_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
     "breeze testing providers-integration-tests": [
         TEST_OPTIONS_DB,
         TEST_ENVIRONMENT_DB,
-        INTEGRATION_TESTS,
+        {
+            **INTEGRATION_TESTS,
+            "options": [*INTEGRATION_TESTS["options"], "--elasticsearch-version", "--opensearch-version"],
+        },
         TEST_ADVANCED_FLAGS,
     ],
     "breeze testing system-tests": [

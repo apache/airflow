@@ -22,23 +22,34 @@ import { LuFileWarning } from "react-icons/lu";
 
 import { useImportErrorServiceGetImportErrors } from "openapi/queries/queries";
 
-import { ErrorAlert } from "src/components/ErrorAlert";
 import { StateBadge } from "src/components/StateBadge";
 import { StatsCard } from "src/components/StatsCard";
 
+import { getDagImportErrorsSummaryParams } from "src/queries/dashboardQueryParams";
+import { formatNumber } from "src/utils";
+
 import { DagImportErrorsModal } from "./DagImportErrorsModal";
 
-export const DagImportErrors = ({ iconOnly = false }: { readonly iconOnly?: boolean }) => {
+type DagImportErrorsProps = {
+  readonly bundleName?: string;
+  readonly folder?: string;
+  readonly iconOnly?: boolean;
+};
+
+export const DagImportErrors = ({ bundleName, folder, iconOnly = false }: DagImportErrorsProps) => {
   const { onClose, onOpen, open } = useDisclosure();
   const { i18n, t: translate } = useTranslation("dashboard");
 
   const isRTL = i18n.dir() === "rtl";
 
-  const { data, error, isLoading } = useImportErrorServiceGetImportErrors({ limit: 1 });
+  const { data, isLoading } = useImportErrorServiceGetImportErrors(
+    getDagImportErrorsSummaryParams({ bundleName, folder }),
+  );
   const importErrorsCount = data?.total_entries ?? 0;
 
   if (isLoading) {
-    return <Skeleton height="9" width="225px" />;
+    // The icon-only badge is refetched on every folder change, so its placeholder keeps the badge's size.
+    return iconOnly ? <Skeleton height="7" width="12" /> : <Skeleton height="9" width="225px" />;
   }
 
   if (importErrorsCount === 0) {
@@ -47,7 +58,6 @@ export const DagImportErrors = ({ iconOnly = false }: { readonly iconOnly?: bool
 
   return (
     <Box alignItems="center" display="flex">
-      <ErrorAlert error={error} />
       {iconOnly ? (
         <StateBadge
           aria-label={translate("importErrors.dagImportError", { count: importErrorsCount })}
@@ -58,7 +68,7 @@ export const DagImportErrors = ({ iconOnly = false }: { readonly iconOnly?: bool
           title={translate("importErrors.dagImportError", { count: importErrorsCount })}
         >
           <LuFileWarning size={8} />
-          {importErrorsCount}
+          {formatNumber(importErrorsCount, i18n.language)}
         </StateBadge>
       ) : (
         <StatsCard
@@ -71,7 +81,7 @@ export const DagImportErrors = ({ iconOnly = false }: { readonly iconOnly?: bool
           onClick={onOpen}
         />
       )}
-      <DagImportErrorsModal onClose={onClose} open={open} />
+      <DagImportErrorsModal bundleName={bundleName} folder={folder} onClose={onClose} open={open} />
     </Box>
   );
 };

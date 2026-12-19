@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
+from configparser import ConfigParser
 from typing import TYPE_CHECKING, Literal, overload
 
 if TYPE_CHECKING:
@@ -66,8 +68,6 @@ PROVIDER_METADATA_OVERRIDES_CFG_FALLBACK: list[tuple[str, str, str, str]] = [
 @contextlib.contextmanager
 def conf_vars(overrides):
     """Automatically detects which config modules are loaded (Core, SDK, or both) and updates them accordingly temporarily."""
-    import sys
-
     from airflow import settings
 
     configs = []
@@ -87,35 +87,65 @@ def conf_vars(overrides):
         if env in os.environ:
             original_env_vars[env] = os.environ.pop(env)
 
+        option = (section.lower(), key.lower())
         for i, conf in enumerate(configs):
-            originals[i][(section, key)] = conf.get(section, key) if conf.has_option(section, key) else None
+            # conf.get() would turn a fallback or a command's output into a literal on teardown.
+            original = ConfigParser.get(conf, *option, raw=True, fallback=None)
+            default = None
             if value is not None:
                 if not conf.has_section(section):
                     conf.add_section(section)
                 conf.set(section, key, value)
-            elif conf.has_section(section) and conf.has_option(section, key):
+            elif conf.has_section(section):
+                default = conf._default_values.get(*option, raw=True, fallback=None)
                 conf.remove_option(section, key)
+            originals[i][option] = (original, default)
 
     if "airflow.configuration" in sys.modules:
         settings.configure_vars()
+    _clear_dag_bundle_config_cache()
+    _clear_importer_registry_cache()
 
     try:
         yield
     finally:
         for i, conf in enumerate(configs):
-            for (section, key), value in originals[i].items():
+            for (section, key), (value, default) in originals[i].items():
                 if value is not None:
                     if not conf.has_section(section):
                         conf.add_section(section)
                     conf.set(section, key, value)
-                elif conf.has_section(section) and conf.has_option(section, key):
-                    conf.remove_option(section, key)
+                else:
+                    conf.remove_option(section, key, remove_default=False)
+                if default is not None:
+                    conf._default_values.set(section, key, default)
 
         for env, value in original_env_vars.items():
             os.environ[env] = value
 
         if "airflow.configuration" in sys.modules:
             settings.configure_vars()
+        _clear_dag_bundle_config_cache()
+        _clear_importer_registry_cache()
+
+
+def _clear_dag_bundle_config_cache() -> None:
+    """Drop the per-process Dag bundle configuration cache so the new config is read."""
+    import sys
+
+    manager = sys.modules.get("airflow.dag_processing.bundles.manager")
+    # compat for airflow versions without the snapshot cache
+    cache = getattr(manager, "_get_bundle_config_source", None) or getattr(
+        manager, "_load_bundle_config_snapshot", None
+    )
+    if cache is not None:
+        cache.cache_clear()
+
+
+def _clear_importer_registry_cache() -> None:
+    """Drop the cached Dag importer registries (and their importers) so they read the current config."""
+    if importers := sys.modules.get("airflow.sdk.importers.base"):
+        importers.reset_importer_registry()
 
 
 @overload

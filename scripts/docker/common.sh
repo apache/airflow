@@ -136,12 +136,12 @@ function common::get_constraints_location() {
 
 function common::show_packaging_tool_version_and_location() {
    echo "PATH=${PATH}"
-   echo "Installed pip: $(pip --version): $(which pip)"
+   echo "Installed pip: $(pip --version): $(command -v pip)"
    if [[ ${PACKAGING_TOOL} == "pip" ]]; then
        echo "${COLOR_BLUE}Using 'pip' to install Airflow${COLOR_RESET}"
    else
        echo "${COLOR_BLUE}Using 'uv' to install Airflow${COLOR_RESET}"
-       echo "Installed uv: $(uv --version 2>/dev/null || echo "Not installed yet"): $(which uv 2>/dev/null)"
+       echo "Installed uv: $(uv --version 2>/dev/null || echo "Not installed yet"): $(command -v uv 2>/dev/null)"
    fi
 }
 
@@ -153,7 +153,7 @@ function common::install_packaging_tools() {
         echo
     else
         echo
-        echo "${COLOR_BLUE}Checking packaging tools for system Python installation: $(which python)${COLOR_RESET}"
+        echo "${COLOR_BLUE}Checking packaging tools for system Python installation: $(command -v python)${COLOR_RESET}"
         echo
     fi
     if [[ ${AIRFLOW_PIP_VERSION=} == "" ]]; then
@@ -199,22 +199,35 @@ function common::install_packaging_tools() {
             pip install --root-user-action ignore --disable-pip-version-check "uv==${AIRFLOW_UV_VERSION}"
         fi
     fi
+    # make sure that the venv/user in .local exists
+    mkdir -p "${HOME}/.local/bin"
+    # Only the CI image runs the static checks. In the PROD image prek and the second uv its tool
+    # environment carries would only add tens of MB and a few thousand entries to the image's SBOM.
+    if [[ ${AIRFLOW_IMAGE_TYPE=} != "ci" ]]; then
+        return
+    fi
     if  [[ ${AIRFLOW_PREK_VERSION=} == "" ]]; then
         echo
         echo "${COLOR_BLUE}Installing latest prek, uv${COLOR_RESET}"
         echo
         uv tool install prek --with uv
-        # make sure that the venv/user in .local exists
-        mkdir -p "${HOME}/.local/bin"
     else
         echo
         echo "${COLOR_BLUE}Installing predefined versions of prek, uv:${COLOR_RESET}"
         echo "${COLOR_BLUE}prek(${AIRFLOW_PREK_VERSION}) uv(${AIRFLOW_UV_VERSION})${COLOR_RESET}"
         echo
         uv tool install "prek==${AIRFLOW_PREK_VERSION}" --with "uv==${AIRFLOW_UV_VERSION}"
-        # make sure that the venv/user in .local exists
-        mkdir -p "${HOME}/.local/bin"
     fi
+}
+
+function common::debian_codename() {
+    # shellcheck disable=SC1091
+    (. /etc/os-release; printf '%s\n' "${VERSION_CODENAME}")
+}
+
+function common::debian_release() {
+    # shellcheck disable=SC1091
+    (. /etc/os-release; printf '%s\n' "${VERSION_ID}")
 }
 
 function common::import_trusted_gpg() {

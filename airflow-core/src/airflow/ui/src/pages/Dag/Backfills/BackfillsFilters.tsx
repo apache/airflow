@@ -31,13 +31,16 @@ export const BackfillsFilters = () => {
     SearchParamsKeys.COMPLETED_AT_RANGE,
     SearchParamsKeys.MAX_ACTIVE_RUNS_GTE,
     SearchParamsKeys.MAX_ACTIVE_RUNS_LTE,
+    SearchParamsKeys.DURATION_GTE,
+    SearchParamsKeys.DURATION_LTE,
     SearchParamsKeys.REPROCESS_BEHAVIOR,
+    SearchParamsKeys.ACTIVE,
   ];
 
   const { filterConfigs, handleFiltersChange, initialValues } = useFiltersHandler(searchParamKeys);
 
   return (
-    <VStack align="start" gap={4} paddingY="4px">
+    <VStack align="start" gap={4} paddingY={1}>
       <FilterBar
         configs={filterConfigs}
         initialValues={initialValues}

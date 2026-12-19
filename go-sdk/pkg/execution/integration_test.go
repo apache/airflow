@@ -32,9 +32,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/apache/airflow/go-sdk/airflow"
-	"github.com/apache/airflow/go-sdk/bundle/bundlev1"
+	"github.com/apache/airflow/go-sdk/internal/bundle"
+	"github.com/apache/airflow/go-sdk/internal/contexttest"
+	"github.com/apache/airflow/go-sdk/pkg/binding"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
+	"github.com/apache/airflow/go-sdk/sdk"
 )
 
 // assertSucceedTask asserts RunTask produced a terminal SucceedTask body.
@@ -64,25 +66,47 @@ func assertRetryTask(t *testing.T, result any, reasonSubstr string) {
 
 // --- Test task functions ---
 
-func failingTask(airflow.Context) error {
+func failingTask(contexttest.Context) error {
 	return errors.New("task failed intentionally")
 }
 
-func panicTask(airflow.Context) error {
+func panicTask(contexttest.Context) error {
 	panic("something went wrong")
 }
 
-func simpleTask(airflow.Context) error {
+func simpleTask(contexttest.Context) error {
 	return nil
 }
 
-// buildBundle wires a bundlev1.Registry from a closure and returns it as a
-// bundlev1.Bundle (the materialised registry).
-func buildBundle(t *testing.T, register func(bundlev1.Registry)) bundlev1.Bundle {
+func init() { binding.RegisterTaskContext(contexttest.New) }
+
+type testBundle map[string]testDag
+
+type testDag map[string]bundle.Task
+
+func (b testBundle) AddDag(dagID string) testDag {
+	b[dagID] = testDag{}
+	return b[dagID]
+}
+
+func (d testDag) AddTaskWithName(taskID string, fn any) {
+	task, err := bundle.NewTaskFunction(fn)
+	if err != nil {
+		panic(err)
+	}
+	d[taskID] = task
+}
+
+func (b testBundle) LookupTask(dagID, taskID string) (bundle.Task, bool) {
+	task, ok := b[dagID][taskID]
+	return task, ok
+}
+
+func buildBundle(t *testing.T, register func(testBundle)) bundle.Bundle {
 	t.Helper()
-	reg := bundlev1.New()
-	register(reg)
-	return reg
+	b := testBundle{}
+	register(b)
+	return b
 }
 
 func newStartupDetails(
@@ -107,8 +131,8 @@ func newStartupDetails(
 }
 
 func TestTaskRunnerSuccess(t *testing.T) {
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
-		r.AddDag("test_dag").AddTask(simpleTask)
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("simpleTask", simpleTask)
 	})
 
 	details := newStartupDetails("simpleTask")
@@ -121,8 +145,8 @@ func TestTaskRunnerSuccess(t *testing.T) {
 }
 
 func TestTaskRunnerFailure(t *testing.T) {
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
-		r.AddDag("test_dag").AddTask(failingTask)
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("failingTask", failingTask)
 	})
 
 	details := newStartupDetails("failingTask")
@@ -135,8 +159,8 @@ func TestTaskRunnerFailure(t *testing.T) {
 }
 
 func TestTaskRunnerRetry(t *testing.T) {
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
-		r.AddDag("test_dag").AddTask(failingTask)
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("failingTask", failingTask)
 	})
 
 	details := newStartupDetails("failingTask")
@@ -151,22 +175,24 @@ func TestTaskRunnerRetry(t *testing.T) {
 }
 
 func TestTaskRunnerTaskNotFound(t *testing.T) {
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
-		r.AddDag("test_dag").AddTask(simpleTask)
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("simpleTask", simpleTask)
 	})
 
 	details := newStartupDetails("nonexistent")
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, logger)
+	var sent bytes.Buffer
+	comm := NewCoordinatorComm(bytes.NewReader(nil), &sent, logger)
 
 	result := RunTask(context.Background(), bundle, details, comm, logger)
 	assertTaskState(t, result, genmodels.TaskStateStateRemoved)
+	assert.Zero(t, sent.Len(), "a task that is not in the bundle must not send any request")
 }
 
 func TestTaskRunnerPanic(t *testing.T) {
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
-		r.AddDag("test_dag").AddTask(panicTask)
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("panicTask", panicTask)
 	})
 
 	details := newStartupDetails("panicTask")
@@ -179,8 +205,8 @@ func TestTaskRunnerPanic(t *testing.T) {
 }
 
 func TestTaskRunnerPanicRetry(t *testing.T) {
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
-		r.AddDag("test_dag").AddTask(panicTask)
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("panicTask", panicTask)
 	})
 
 	details := newStartupDetails("panicTask")
@@ -197,9 +223,9 @@ func TestTaskRunnerPanicRetry(t *testing.T) {
 func TestTaskRunnerBindsArgs(t *testing.T) {
 	var gotCountry string
 	var gotMeta map[string]any
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
+	bundle := buildBundle(t, func(r testBundle) {
 		r.AddDag("test_dag").AddTaskWithName("transform",
-			func(actx airflow.Context, country string, meta map[string]any) error {
+			func(actx contexttest.Context, country string, meta map[string]any) error {
 				gotCountry = country
 				gotMeta = meta
 				return nil
@@ -233,9 +259,9 @@ func TestTaskRunnerBindsArgs(t *testing.T) {
 
 func TestTaskRunnerArgBindingsArityMismatch(t *testing.T) {
 	ran := false
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
+	bundle := buildBundle(t, func(r testBundle) {
 		r.AddDag("test_dag").AddTaskWithName("transform",
-			func(actx airflow.Context, country string, meta map[string]any) error {
+			func(actx contexttest.Context, country string, meta map[string]any) error {
 				ran = true
 				return nil
 			})
@@ -265,9 +291,9 @@ type regionInput struct {
 
 func TestTaskRunnerBindsStructArgs(t *testing.T) {
 	var got regionInput
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
+	bundle := buildBundle(t, func(r testBundle) {
 		r.AddDag("test_dag").AddTaskWithName("transform",
-			func(actx airflow.Context, input regionInput) error {
+			func(actx contexttest.Context, input regionInput) error {
 				got = input
 				return nil
 			})
@@ -293,9 +319,9 @@ func TestTaskRunnerBindsStructArgs(t *testing.T) {
 
 func TestTaskRunnerStructIgnoresUnclaimedDefault(t *testing.T) {
 	var got regionInput
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
+	bundle := buildBundle(t, func(r testBundle) {
 		r.AddDag("test_dag").AddTaskWithName("transform",
-			func(actx airflow.Context, input regionInput) error {
+			func(actx contexttest.Context, input regionInput) error {
 				got = input
 				return nil
 			})
@@ -327,9 +353,9 @@ func TestTaskRunnerStructIgnoresUnclaimedDefault(t *testing.T) {
 }
 
 func TestTaskRunnerArgBindingsTypeMismatch(t *testing.T) {
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
+	bundle := buildBundle(t, func(r testBundle) {
 		r.AddDag("test_dag").AddTaskWithName("transform",
-			func(actx airflow.Context, count int) error { return nil })
+			func(actx contexttest.Context, count int) error { return nil })
 	})
 
 	details := newStartupDetails(
@@ -351,9 +377,9 @@ func TestTaskRunnerArgBindingsTypeMismatch(t *testing.T) {
 
 func TestTaskRunnerArgBindingsUnknownKind(t *testing.T) {
 	ran := false
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
+	bundle := buildBundle(t, func(r testBundle) {
 		r.AddDag("test_dag").AddTaskWithName("transform",
-			func(actx airflow.Context, country string) error {
+			func(actx contexttest.Context, country string) error {
 				ran = true
 				return nil
 			})
@@ -374,9 +400,9 @@ func TestTaskRunnerArgBindingsUnknownKind(t *testing.T) {
 
 func TestTaskRunnerArgBindingsMalformedElement(t *testing.T) {
 	ran := false
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
+	bundle := buildBundle(t, func(r testBundle) {
 		r.AddDag("test_dag").AddTaskWithName("transform",
-			func(actx airflow.Context, country string) error {
+			func(actx contexttest.Context, country string) error {
 				ran = true
 				return nil
 			})
@@ -423,9 +449,9 @@ func TestTaskRunnerArgBindingsMissingRequiredFields(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ran := false
-			bundle := buildBundle(t, func(r bundlev1.Registry) {
+			bundle := buildBundle(t, func(r testBundle) {
 				r.AddDag("test_dag").AddTaskWithName("transform",
-					func(actx airflow.Context, country string) error {
+					func(actx contexttest.Context, country string) error {
 						ran = true
 						return nil
 					})
@@ -444,9 +470,9 @@ func TestTaskRunnerArgBindingsMissingRequiredFields(t *testing.T) {
 }
 
 func TestTaskRunnerMalformedSpecHonorsShouldRetry(t *testing.T) {
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
+	bundle := buildBundle(t, func(r testBundle) {
 		r.AddDag("test_dag").AddTaskWithName("transform",
-			func(actx airflow.Context, country string) error { return nil })
+			func(actx contexttest.Context, country string) error { return nil })
 	})
 
 	details := newStartupDetails(
@@ -468,11 +494,16 @@ func TestRunTaskInjectsAirflowContext(t *testing.T) {
 	logical := time.Date(2026, 6, 9, 12, 0, 0, 0, time.UTC)
 	start := logical.Add(-time.Hour)
 	end := logical.Add(time.Hour)
+	runAfter := end.Add(30 * time.Minute)
+	conf := genmodels.Conf{
+		"export_date": "2026-06-09",
+		"output":      map[string]any{"bucket": "reports"},
+	}
 
-	var got airflow.Context
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
+	var got contexttest.Context
+	bundle := buildBundle(t, func(r testBundle) {
 		r.AddDag("test_dag").AddTaskWithName("ctxgrab",
-			func(actx airflow.Context) error {
+			func(actx contexttest.Context) error {
 				got = actx
 				return nil
 			})
@@ -488,13 +519,15 @@ func TestRunTaskInjectsAirflowContext(t *testing.T) {
 			MapIndex:  ptr(-1),
 		},
 		BundleInfo: genmodels.BundleInfo{Name: "test", Version: "1.0"},
-		// The supervisor nests scheduling timestamps under dag_run; the
-		// generated nullable date-time fields hold time.Time values directly.
+		// The supervisor nests scheduling timestamps under dag_run.
 		TIContext: genmodels.TIRunContext{
 			DagRun: genmodels.DagRun{
-				LogicalDate:       logical,
-				DataIntervalStart: start,
-				DataIntervalEnd:   end,
+				LogicalDate:       genmodels.TimePtr(logical),
+				DataIntervalStart: genmodels.TimePtr(start),
+				DataIntervalEnd:   genmodels.TimePtr(end),
+				RunAfter:          genmodels.Time(runAfter),
+				RunType:           genmodels.DagRunTypeManual,
+				Conf:              &conf,
 			},
 		},
 	}
@@ -524,11 +557,57 @@ func TestRunTaskInjectsAirflowContext(t *testing.T) {
 	assert.Equal(t, start, *dagRun.DataIntervalStart)
 	require.NotNil(t, dagRun.DataIntervalEnd)
 	assert.Equal(t, end, *dagRun.DataIntervalEnd)
+	assert.Equal(t, runAfter, dagRun.RunAfter)
+	assert.Equal(t, genmodels.DagRunTypeManual, dagRun.RunType)
+	assert.Equal(t, map[string]any(conf), dagRun.Conf)
+}
 
-	// A helper taking a plain context.Context recovers the same surface.
-	recovered, ok := airflow.FromContext(context.Context(got))
-	require.True(t, ok)
-	assert.Equal(t, ti, recovered.TaskInstance())
+// Guards against the runtime binding the task state store to an empty task instance id.
+func TestRunTaskBindsTaskStateStoreClient(t *testing.T) {
+	const tiID = "0199e0e5-1b2c-7c3d-8e4f-5a6b7c8d9e0f"
+
+	// A default-retention write needs the setting the supervisor passes.
+	t.Setenv(defaultRetentionDaysEnv, "30")
+
+	var got sdk.TaskStateStoreClient
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("statestore",
+			func(actx contexttest.Context) error {
+				got = actx.Client()
+				return actx.Client().TaskStateStore().Set(actx, "job_id", "abc123")
+			})
+	})
+
+	details := &genmodels.StartupDetails{
+		TI: genmodels.TaskInstance{
+			ID:       tiID,
+			DagID:    "test_dag",
+			TaskID:   "statestore",
+			RunID:    "run1",
+			MapIndex: ptr(-1),
+		},
+		BundleInfo: genmodels.BundleInfo{Name: "test", Version: "1.0"},
+	}
+
+	responsePayload := encodeResponseFrame(t, 0, map[string]any{"type": "OKResponse"}, nil)
+	var responseBuf bytes.Buffer
+	require.NoError(t, writeFrame(&responseBuf, responsePayload))
+
+	var requestBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	comm := NewCoordinatorComm(&responseBuf, &requestBuf, logger)
+
+	result := RunTask(context.Background(), bundle, details, comm, logger)
+	assertSucceedTask(t, result)
+
+	require.NotNil(t, got, "the task must reach a coordinator-backed task state store")
+
+	sent, err := readFrame(&requestBuf)
+	require.NoError(t, err)
+	sentMap := rawToMap(t, sent.Body)
+	assert.Equal(t, "SetTaskStateStore", sentMap["type"])
+	assert.Equal(t, tiID, sentMap["ti_id"],
+		"the runtime must bind the store to the started task instance")
 }
 
 // Serve traps SIGINT/SIGTERM into the context it hands RunTask, so a
@@ -536,9 +615,9 @@ func TestRunTaskInjectsAirflowContext(t *testing.T) {
 func TestRunTaskAirflowContextHonorsShutdown(t *testing.T) {
 	var sawDone bool
 	var sawErr error
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
+	bundle := buildBundle(t, func(r testBundle) {
 		r.AddDag("test_dag").AddTaskWithName("ctxcheck",
-			func(actx airflow.Context) error {
+			func(actx contexttest.Context) error {
 				select {
 				case <-actx.Done():
 					sawDone = true
@@ -565,10 +644,10 @@ func TestRunTaskAirflowContextHonorsShutdown(t *testing.T) {
 }
 
 func TestRunTaskRuntimeContextMappedIndex(t *testing.T) {
-	var got airflow.Context
-	bundle := buildBundle(t, func(r bundlev1.Registry) {
+	var got contexttest.Context
+	bundle := buildBundle(t, func(r testBundle) {
 		r.AddDag("test_dag").AddTaskWithName("ctxgrab",
-			func(actx airflow.Context) error {
+			func(actx contexttest.Context) error {
 				got = actx
 				return nil
 			})
@@ -588,19 +667,6 @@ func TestRunTaskRuntimeContextMappedIndex(t *testing.T) {
 }
 
 // --- End-to-end Serve test against a fake supervisor ---
-
-// fakeProvider implements bundlev1.BundleProvider; it lets a test inject the
-// registration closure.
-type fakeProvider struct {
-	register func(bundlev1.Registry) error
-}
-
-func (f *fakeProvider) RegisterDags(reg bundlev1.Registry) error {
-	if f.register == nil {
-		return nil
-	}
-	return f.register(reg)
-}
 
 func startSupervisor(
 	t *testing.T,
@@ -638,15 +704,12 @@ func TestServeStartupDetailsEndToEnd(t *testing.T) {
 	commAddr, logsAddr, commCh, logsCh, cleanup := startSupervisor(t)
 	defer cleanup()
 
-	provider := &fakeProvider{
-		register: func(r bundlev1.Registry) error {
-			r.AddDag("dag1").AddTask(simpleTask)
-			return nil
-		},
-	}
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("dag1").AddTaskWithName("simpleTask", simpleTask)
+	})
 
 	done := make(chan error, 1)
-	go func() { done <- Serve(provider, commAddr, logsAddr) }()
+	go func() { done <- Serve(bundle, commAddr, logsAddr) }()
 
 	commConn := <-commCh
 	defer commConn.Close()
@@ -687,22 +750,19 @@ func TestServeUsesSupervisorLogLevelEnvironment(t *testing.T) {
 	commAddr, logsAddr, commCh, logsCh, cleanup := startSupervisor(t)
 	defer cleanup()
 
-	provider := &fakeProvider{
-		register: func(r bundlev1.Registry) error {
-			r.AddDag("dag1").AddTaskWithName("logging", func(actx airflow.Context) error {
-				logger := actx.Logger()
-				logger.Info("global filtered")
-				logger.WithGroup("example.child").Debug("namespace debug")
-				logger.WithGroup("unrelated").Warn("unrelated filtered")
-				logger.Error("global error")
-				return nil
-			})
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("dag1").AddTaskWithName("logging", func(actx contexttest.Context) error {
+			logger := actx.Logger()
+			logger.Info("global filtered")
+			logger.WithGroup("example.child").Debug("namespace debug")
+			logger.WithGroup("unrelated").Warn("unrelated filtered")
+			logger.Error("global error")
 			return nil
-		},
-	}
+		})
+	})
 
 	done := make(chan error, 1)
-	go func() { done <- Serve(provider, commAddr, logsAddr) }()
+	go func() { done <- Serve(bundle, commAddr, logsAddr) }()
 
 	commConn := <-commCh
 	defer commConn.Close()
@@ -764,23 +824,20 @@ func TestServeClientRoundTripEndToEnd(t *testing.T) {
 	const varKey = "go_sdk_round_trip_only_key"
 
 	var gotVar string
-	provider := &fakeProvider{
-		register: func(r bundlev1.Registry) error {
-			r.AddDag("dag1").AddTaskWithName("getvar",
-				func(actx airflow.Context) (string, error) {
-					v, err := actx.Client().GetVariable(actx, varKey)
-					if err != nil {
-						return "", err
-					}
-					gotVar = v
-					return "xval", nil
-				})
-			return nil
-		},
-	}
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("dag1").AddTaskWithName("getvar",
+			func(actx contexttest.Context) (string, error) {
+				v, err := actx.Client().GetVariable(actx, varKey)
+				if err != nil {
+					return "", err
+				}
+				gotVar = v
+				return "xval", nil
+			})
+	})
 
 	done := make(chan error, 1)
-	go func() { done <- Serve(provider, commAddr, logsAddr) }()
+	go func() { done <- Serve(bundle, commAddr, logsAddr) }()
 
 	commConn := <-commCh
 	defer commConn.Close()
@@ -855,39 +912,309 @@ func TestServeClientRoundTripEndToEnd(t *testing.T) {
 	assert.Equal(t, "hello", gotVar)
 }
 
-// TestServeRegisterDagsFailureClosesComm asserts the failure-signaling
-// contract: when bundle registration fails after the sockets are connected,
-// Serve returns the error (so the caller exits non-zero) without writing a
-// terminal frame. The supervisor observes the failure as the comm socket
-// closing rather than as a TaskState message.
-func TestServeRegisterDagsFailureClosesComm(t *testing.T) {
+// TestServeSkipsDownstreamTasksEndToEnd drives a task that skips downstream tasks through the
+// real Serve. Before the terminal SucceedTask frame, the supervisor gets the return value XCom.
+// If there is a task to skip, the skipmixin_key XCom with its task_id and the SkipDownstreamTasks
+// request follow, in that order.
+func TestServeSkipsDownstreamTasksEndToEnd(t *testing.T) {
+	xcom := func(key string, value any) map[string]any {
+		return map[string]any{
+			"type":    "SetXCom",
+			"dag_id":  "dag1",
+			"run_id":  "run1",
+			"task_id": "decide",
+			"key":     key,
+			"value":   value,
+		}
+	}
+	tests := []struct {
+		name         string
+		result       bool
+		wantRequests []map[string]any
+		// wantSkipLogs holds the task_ids of each "Skipping downstream tasks" log entry.
+		wantSkipLogs []any
+	}{
+		{
+			name:   "false skips load",
+			result: false,
+			wantRequests: []map[string]any{
+				xcom("return_value", false),
+				xcom("skipmixin_key", map[string]any{"skipped": []any{"load"}}),
+				{"type": "SkipDownstreamTasks", "tasks": []any{"load"}},
+			},
+			wantSkipLogs: []any{[]any{"load"}},
+		},
+		{
+			name:   "true skips nothing",
+			result: true,
+			wantRequests: []map[string]any{
+				xcom("return_value", true),
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			commAddr, logsAddr, commCh, logsCh, cleanup := startSupervisor(t)
+			defer cleanup()
+
+			decide, err := bundle.NewPositionalBranchFunction(
+				func(contexttest.Context) (bool, error) { return tt.result, nil },
+				func(result any) (any, []string, error) {
+					if result.(bool) {
+						return result, nil, nil
+					}
+					return result, []string{"load"}, nil
+				},
+			)
+			require.NoError(t, err)
+			tasks := testBundle{"dag1": testDag{"decide": decide}}
+
+			done := make(chan error, 1)
+			go func() { done <- Serve(tasks, commAddr, logsAddr) }()
+
+			commConn := <-commCh
+			defer commConn.Close()
+			logsConn := <-logsCh
+			defer logsConn.Close()
+			require.NoError(t, commConn.SetDeadline(time.Now().Add(10*time.Second)))
+			require.NoError(t, logsConn.SetDeadline(time.Now().Add(10*time.Second)))
+
+			startup, err := encodeRequest(0, map[string]any{
+				"type": "StartupDetails",
+				"ti": map[string]any{
+					"id":         "550e8400-e29b-41d4-a716-446655440000",
+					"dag_id":     "dag1",
+					"task_id":    "decide",
+					"run_id":     "run1",
+					"try_number": 1,
+				},
+				"bundle_info": map[string]any{"name": "fake", "version": "1.0"},
+			})
+			require.NoError(t, err)
+			require.NoError(t, writeFrame(commConn, startup))
+
+			// Until the terminal frame arrives, answer each runtime request with an empty response
+			// so that the task goes on.
+			var requests []map[string]any
+			for {
+				frame, err := readFrame(commConn)
+				require.NoError(t, err)
+				require.True(t, isNilRaw(frame.Err))
+				if peekBodyType(frame.Body) == "SucceedTask" {
+					break
+				}
+				requests = append(requests, rawToMap(t, frame.Body))
+				reply, err := encodeRequest(frame.ID, map[string]any{})
+				require.NoError(t, err)
+				require.NoError(t, writeFrame(commConn, reply))
+			}
+			assert.Equal(t, tt.wantRequests, requests)
+
+			select {
+			case err := <-done:
+				require.NoError(t, err)
+			case <-time.After(2 * time.Second):
+				t.Fatal("Serve did not return after task completion")
+			}
+
+			output, err := io.ReadAll(logsConn)
+			require.NoError(t, err)
+			var skipLogs []any
+			for line := range strings.Lines(string(output)) {
+				var entry map[string]any
+				require.NoError(t, json.Unmarshal([]byte(line), &entry))
+				if entry["event"] == "Skipping downstream tasks" {
+					skipLogs = append(skipLogs, entry["task_ids"])
+				}
+			}
+			assert.Equal(t, tt.wantSkipLogs, skipLogs)
+		})
+	}
+}
+
+// serveTask runs task as the task instance taskID of dag1 through the real Serve. The
+// StartupDetails frame carries mapIndex, unless it is nil, and tiContext as ti_context. The fake
+// supervisor passes each runtime request to answer, which returns the ErrorResponse to reply with,
+// or nil to reply with an empty response. serveTask returns the requests in the order they
+// arrived, and the body of the terminal frame.
+func serveTask(
+	t *testing.T,
+	taskID string,
+	task bundle.Task,
+	mapIndex *int,
+	tiContext map[string]any,
+	answer func(request map[string]any) map[string]any,
+) (requests []map[string]any, terminal map[string]any) {
+	t.Helper()
 	commAddr, logsAddr, commCh, logsCh, cleanup := startSupervisor(t)
 	defer cleanup()
 
-	wantErr := errors.New("boom registering dags")
-	provider := &fakeProvider{
-		register: func(bundlev1.Registry) error { return wantErr },
+	done := make(chan error, 1)
+	go func() { done <- Serve(testBundle{"dag1": testDag{taskID: task}}, commAddr, logsAddr) }()
+
+	commConn := <-commCh
+	defer commConn.Close()
+	logsConn := <-logsCh
+	defer logsConn.Close()
+	go func() { _, _ = io.Copy(io.Discard, logsConn) }()
+	require.NoError(t, commConn.SetDeadline(time.Now().Add(10*time.Second)))
+
+	ti := map[string]any{
+		"id":         "550e8400-e29b-41d4-a716-446655440000",
+		"dag_id":     "dag1",
+		"task_id":    taskID,
+		"run_id":     "run1",
+		"try_number": 2,
+	}
+	if mapIndex != nil {
+		ti["map_index"] = *mapIndex
+	}
+	startup, err := encodeRequest(0, map[string]any{
+		"type":        "StartupDetails",
+		"ti":          ti,
+		"ti_context":  tiContext,
+		"bundle_info": map[string]any{"name": "fake", "version": "1.0"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, writeFrame(commConn, startup))
+
+	for {
+		frame, err := readFrame(commConn)
+		require.NoError(t, err)
+		require.True(t, isNilRaw(frame.Err))
+		body := rawToMap(t, frame.Body)
+		switch body["type"] {
+		case "SucceedTask", "TaskState", "RetryTask":
+			terminal = body
+		}
+		if terminal != nil {
+			break
+		}
+		requests = append(requests, body)
+		var reply []byte
+		if errBody := answer(body); errBody != nil {
+			reply = encodeResponseFrame(t, frame.ID, nil, errBody)
+		} else {
+			reply, err = encodeRequest(frame.ID, map[string]any{})
+			require.NoError(t, err)
+		}
+		require.NoError(t, writeFrame(commConn, reply))
 	}
 
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not return after task completion")
+	}
+	return requests, terminal
+}
+
+// answerAll replies to every runtime request with an empty response.
+func answerAll(map[string]any) map[string]any { return nil }
+
+// TestServeFailureAfterConnectClosesComm asserts the failure-signaling
+// contract: when Serve fails after the sockets are connected, it returns the
+// error (so the caller exits non-zero) without writing a terminal frame. The
+// supervisor observes the failure as the comm socket closing rather than as a
+// TaskState message.
+func TestServeFailureAfterConnectClosesComm(t *testing.T) {
+	commAddr, logsAddr, commCh, logsCh, cleanup := startSupervisor(t)
+	defer cleanup()
+
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("dag1").AddTaskWithName("simpleTask", simpleTask)
+	})
+
 	done := make(chan error, 1)
-	go func() { done <- Serve(provider, commAddr, logsAddr) }()
+	go func() { done <- Serve(bundle, commAddr, logsAddr) }()
 
 	commConn := <-commCh
 	defer commConn.Close()
 	logsConn := <-logsCh
 	defer logsConn.Close()
 
+	// Serve expects StartupDetails or DagFileParseRequest first, so it fails to decode a
+	// VariableResult.
+	payload, err := encodeRequest(
+		0,
+		map[string]any{"type": "VariableResult", "key": "k", "value": "v"},
+	)
+	require.NoError(t, err)
+	require.NoError(t, writeFrame(commConn, payload))
+
 	select {
 	case err := <-done:
-		require.Error(t, err)
-		assert.ErrorIs(t, err, wantErr)
+		require.ErrorContains(t, err, "decoding initial message")
 	case <-time.After(2 * time.Second):
-		t.Fatal("Serve did not return after RegisterDags failure")
+		t.Fatal("Serve did not return after a first frame it cannot decode")
 	}
 
 	// No terminal frame was sent: the next read on the comm socket sees the
 	// connection close instead of a decodable frame.
 	require.NoError(t, commConn.SetReadDeadline(time.Now().Add(time.Second)))
-	_, err := readFrame(commConn)
+	_, err = readFrame(commConn)
 	require.Error(t, err)
+}
+
+// parseBundle is a bundle that serializes Dags and has no task to run.
+type parseBundle struct {
+	testBundle
+	*serializedDags
+}
+
+const dagParseRequestID = 7
+
+// startDagParse runs Serve for dags and sends it a DagFileParseRequest. It returns the frame that
+// Serve answers with and the channel that gets what Serve returns.
+func startDagParse(t *testing.T, dags *serializedDags) (frame IncomingFrame, done <-chan error) {
+	t.Helper()
+	commAddr, logsAddr, commCh, logsCh, cleanup := startSupervisor(t)
+	t.Cleanup(cleanup)
+
+	served := make(chan error, 1)
+	go func() { served <- Serve(parseBundle{testBundle{}, dags}, commAddr, logsAddr) }()
+
+	commConn := <-commCh
+	t.Cleanup(func() { commConn.Close() })
+	logsConn := <-logsCh
+	t.Cleanup(func() { logsConn.Close() })
+	deadline := time.Now().Add(10 * time.Second)
+	require.NoError(t, commConn.SetDeadline(deadline))
+	require.NoError(t, logsConn.SetDeadline(deadline))
+
+	payload, err := encodeRequest(dagParseRequestID, map[string]any{
+		"type":        "DagFileParseRequest",
+		"file":        "/bundles/go/etl",
+		"bundle_path": "/bundles/go",
+		"bundle_name": "go",
+	})
+	require.NoError(t, err)
+	require.NoError(t, writeFrame(commConn, payload))
+
+	frame, err = readFrame(commConn)
+	require.NoError(t, err)
+	require.True(t, isNilRaw(frame.Err))
+	return frame, served
+}
+
+func TestServeDagFileParseRequestEndToEnd(t *testing.T) {
+	dags := &serializedDags{dags: []bundle.SerializedDag{serializedDag("etl")}}
+	frame, done := startDagParse(t, dags)
+
+	assert.EqualValues(t, dagParseRequestID, frame.ID)
+	var result genmodels.DagFileParsingResult
+	require.NoError(t, decodeBody(frame.Body, &result))
+	assert.Equal(t, "DagFileParsingResult", result.Type)
+	assert.Equal(t, "/bundles/go/etl", result.Fileloc)
+	require.Len(t, result.SerializedDags, 1)
+	assert.Equal(t, "etl", result.SerializedDags[0].Data["dag"].(map[string]any)["dag_id"])
+	assert.Equal(t, "etl", dags.relative)
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not return after it sent the Dag parsing result")
+	}
 }

@@ -18,19 +18,26 @@
  */
 import { useState } from "react";
 
-import { Box, Button, Center, CloseButton, FileUpload, HStack, Spinner } from "@chakra-ui/react";
+import { Box, Button, Center, CloseButton, FileUpload, Spinner, Stack } from "@chakra-ui/react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { FiUploadCloud } from "react-icons/fi";
 import { LuFileUp } from "react-icons/lu";
 
-import type { BulkBody_VariableBody_ } from "openapi/requests/types.gen";
+import type { BulkActionOnExistence, BulkBody_VariableBody_ } from "openapi/requests/types.gen";
 
 import { RadioCardItem, RadioCardLabel, RadioCardRoot } from "src/system-components";
 
 import { ErrorAlert } from "src/components/ErrorAlert";
 
 import { useImportVariables } from "src/queries/useImportVariables";
+import { isOneOf } from "src/utils";
+
+const isActionOnExistence = isOneOf([
+  "fail",
+  "overwrite",
+  "skip",
+] as const satisfies ReadonlyArray<BulkActionOnExistence>);
 
 type ImportVariablesFormProps = {
   readonly onClose: () => void;
@@ -60,7 +67,7 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
     onSuccessConfirm: onClose,
   });
 
-  const [actionIfExists, setActionIfExists] = useState<"fail" | "overwrite" | "skip">("fail");
+  const [actionIfExists, setActionIfExists] = useState<BulkActionOnExistence>("fail");
   const [isParsing, setIsParsing] = useState(false);
   const [fileContent, setFileContent] = useState<Record<string, unknown> | undefined>(undefined);
 
@@ -71,17 +78,23 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
     reader.addEventListener("load", (event) => {
       const text = event.target?.result as string;
 
-      try {
-        const parsedContent = JSON.parse(text) as Record<string, unknown>;
+      let parsedContent: unknown;
 
-        setFileContent(parsedContent);
+      try {
+        parsedContent = JSON.parse(text);
       } catch {
+        parsedContent = undefined;
+      }
+
+      if (parsedContent === null || typeof parsedContent !== "object" || Array.isArray(parsedContent)) {
         setError({
           body: {
             detail: translate("variables.import.errorParsingJsonFile"),
           },
         });
         setFileContent(undefined);
+      } else {
+        setFileContent(parsedContent as Record<string, unknown>);
       }
 
       setIsParsing(false);
@@ -133,7 +146,17 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
           {translate("variables.import.upload")}
         </FileUpload.Label>
         <FileUpload.Trigger asChild>
-          <Button variant="outline">
+          <Button
+            h="auto"
+            justifyContent="flex-start"
+            maxW="full"
+            minH={9}
+            overflowWrap="anywhere"
+            py={2}
+            textAlign="start"
+            variant="outline"
+            whiteSpace="normal"
+          >
             <LuFileUp /> {translate("variables.import.uploadPlaceholder")}
           </Button>
         </FileUpload.Trigger>
@@ -166,18 +189,18 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
         ) : undefined}
       </FileUpload.Root>
       <RadioCardRoot
-        defaultValue="fail"
         mb={6}
-        onChange={(event) => {
-          const target = event.target as HTMLInputElement;
-
-          setActionIfExists(target.value as "fail" | "overwrite" | "skip");
+        onValueChange={(details) => {
+          if (isActionOnExistence(details.value)) {
+            setActionIfExists(details.value);
+          }
         }}
+        value={actionIfExists}
       >
         <RadioCardLabel fontSize="md" mb={3}>
           {translate("variables.import.conflictResolution")}
         </RadioCardLabel>
-        <HStack align="stretch">
+        <Stack align="stretch" direction={{ base: "column", md: "row" }} overflowWrap="anywhere">
           {actionIfExistsOptions(translate).map((item) => (
             <RadioCardItem
               description={item.description}
@@ -186,7 +209,7 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
               value={item.value}
             />
           ))}
-        </HStack>
+        </Stack>
       </RadioCardRoot>
       <ErrorAlert error={error} />
       <Box as="footer" display="flex" justifyContent="flex-end" mt={4}>
@@ -197,7 +220,7 @@ const ImportVariablesForm = ({ onClose }: ImportVariablesFormProps) => {
             </Center>
           </Box>
         ) : undefined}
-        <Button disabled={!Boolean(fileContent) || isPending} onClick={onSubmit}>
+        <Button disabled={!fileContent || isPending} onClick={onSubmit}>
           <FiUploadCloud /> {translate("variables.import.button")}
         </Button>
       </Box>

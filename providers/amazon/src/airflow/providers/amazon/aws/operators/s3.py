@@ -563,6 +563,9 @@ class S3CreateObjectOperator(AwsBaseOperator[S3Hook]):
         It should be specified only when `data` is provided as string.
     :param compression: Type of compression to use, currently only gzip is supported.
         It can be specified only when `data` is provided as string.
+    :param extra_args: Extra arguments passed to the S3 upload, e.g. ``ContentType``,
+        ``CacheControl`` or ``Metadata``. When set, ``encrypt`` and ``acl_policy`` take
+        precedence over ``ServerSideEncryption`` and ``ACL`` set here. (templated)
     :param aws_conn_id: The Airflow connection used for AWS credentials.
         If this is ``None`` or empty then the default boto3 behaviour is used. If
         running Airflow in a distributed manner and aws_conn_id is None or
@@ -576,7 +579,7 @@ class S3CreateObjectOperator(AwsBaseOperator[S3Hook]):
 
     """
 
-    template_fields: Sequence[str] = aws_template_fields("s3_bucket", "s3_key", "data")
+    template_fields: Sequence[str] = aws_template_fields("s3_bucket", "s3_key", "data", "extra_args")
     aws_hook_class = S3Hook
 
     def __init__(
@@ -590,6 +593,7 @@ class S3CreateObjectOperator(AwsBaseOperator[S3Hook]):
         acl_policy: str | None = None,
         encoding: str | None = None,
         compression: str | None = None,
+        extra_args: dict | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -602,6 +606,11 @@ class S3CreateObjectOperator(AwsBaseOperator[S3Hook]):
         self.acl_policy = acl_policy
         self.encoding = encoding
         self.compression = compression
+        self.extra_args = extra_args
+
+    @property
+    def _hook_parameters(self):
+        return {**super()._hook_parameters, "extra_args": self.extra_args}
 
     def execute(self, context: Context):
         s3_bucket, s3_key = self.hook.get_s3_bucket_key(
@@ -819,7 +828,9 @@ class S3FileTransformOperator(AwsBaseOperator[S3Hook]):
     :param replace: Replace dest S3 key if it already exists
     """
 
-    template_fields: Sequence[str] = aws_template_fields("source_s3_key", "dest_s3_key", "script_args")
+    template_fields: Sequence[str] = aws_template_fields(
+        "source_s3_key", "dest_s3_key", "script_args", "source_aws_conn_id", "dest_aws_conn_id"
+    )
     template_ext: Sequence[str] = ()
     ui_color = "#f9c915"
     aws_hook_class = S3Hook

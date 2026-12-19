@@ -44,7 +44,10 @@ def get_provider_info():
         "sensors": [
             {
                 "integration-name": "Hypertext Transfer Protocol (HTTP)",
-                "python-modules": ["airflow.providers.http.sensors.http"],
+                "python-modules": [
+                    "airflow.providers.http.sensors.http",
+                    "airflow.providers.http.sensors.remote_external_task",
+                ],
             }
         ],
         "hooks": [
@@ -66,7 +69,13 @@ def get_provider_info():
                 "hook-name": "HTTP",
                 "connection-type": "http",
                 "ui-field-behaviour": {"hidden-fields": [], "relabeling": {}, "placeholders": {}},
-                "conn-fields": {},
+                "conn-fields": {
+                    "srv_lookup": {
+                        "label": "Use DNS SRV Lookup",
+                        "description": "Whether to treat the Host field as a DNS SRV record name and resolve the target host/port at request time.",
+                        "schema": {"type": ["boolean", "null"]},
+                    }
+                },
             }
         ],
     }

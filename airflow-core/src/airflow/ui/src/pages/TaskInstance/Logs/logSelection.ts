@@ -33,12 +33,12 @@ type RowRange = {
  */
 export const getRowIndexForNode = (node: Node | null, container: HTMLElement): number | undefined => {
   const element = node instanceof Element ? node : node?.parentElement;
-  const row = element?.closest("[data-index]");
+  const row = element?.closest<HTMLElement>("[data-index]");
 
   if (!row || !container.contains(row)) {
     return undefined;
   }
-  const index = Number(row.getAttribute("data-index"));
+  const index = Number(row.dataset.index);
 
   return Number.isInteger(index) ? index : undefined;
 };
@@ -141,11 +141,9 @@ export const getBottomDragClampTarget = ({
   const { lastRow } = boundary;
   const offset = lastRow.childNodes.length;
 
-  if (selection.focusNode === lastRow && selection.focusOffset === offset) {
-    return undefined;
-  }
-
-  return { node: lastRow, offset };
+  return selection.focusNode === lastRow && selection.focusOffset === offset
+    ? undefined
+    : { node: lastRow, offset };
 };
 
 /**
@@ -160,11 +158,9 @@ export const mergePinnedIndexes = (
 ): Array<number> => {
   const validPins = pinnedIndexes.filter((index) => index >= 0 && index < count);
 
-  if (validPins.length === 0) {
-    return defaultIndexes;
-  }
-
-  return [...new Set([...validPins, ...defaultIndexes])].sort((first, second) => first - second);
+  return validPins.length === 0
+    ? defaultIndexes
+    : [...new Set([...validPins, ...defaultIndexes])].sort((first, second) => first - second);
 };
 
 /**
@@ -231,7 +227,7 @@ export const extractSelectedLogText = ({
   }
 
   const mountedIndexes = new Set(
-    [...container.querySelectorAll("[data-index]")].map((row) => Number(row.getAttribute("data-index"))),
+    [...container.querySelectorAll<HTMLElement>("[data-index]")].map((row) => Number(row.dataset.index)),
   );
 
   let hasUnmountedRow = false;

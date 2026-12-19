@@ -17,11 +17,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
+import os
 import uuid
 import warnings
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from typing import NamedTuple
 from unittest import mock
 
@@ -32,18 +34,20 @@ import structlog
 from airflow.sdk import DAG, Label, TaskGroup, task as task_decorator
 from airflow.sdk._shared.secrets_masker import _secrets_masker, mask_secret
 from airflow.sdk.bases.operator import (
+    BaseAsyncOperator,
     BaseOperator,
     BaseOperatorMeta,
     ExecutorSafeguard,
     chain,
     chain_linear,
     cross_downstream,
+    event_loop,
 )
 from airflow.sdk.definitions.param import ParamsDict
 from airflow.sdk.definitions.template import literal
 from airflow.triggers.base import StartTriggerArgs
 
-DEFAULT_DATE = datetime(2016, 1, 1, tzinfo=timezone.utc)
+DEFAULT_DATE = datetime(2016, 1, 1, tzinfo=UTC)
 
 
 class ClassWithCustomAttributes:
@@ -1137,3 +1141,257 @@ def test_partial_default_args():
     assert op.arg2 == "b"
     assert op.arg3 == 3
     assert op.queue == "THIS"
+
+
+@pytest.fixture
+def fresh_process_loop_state():
+    """
+    Mimic a freshly started task-runner process: no loop set and ``set_event_loop()`` never called.
+
+    In that state ``asyncio.get_event_loop()`` emits ``DeprecationWarning: There is no current event
+    loop`` when it has to create a loop (Python 3.12+) or raises (Python 3.14+).
+    """
+    with warnings.catch_warnings():
+        # The policy API is deprecated on Python 3.14; it is still the only way to reset this state.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        previous = asyncio.get_event_loop_policy()
+        asyncio.set_event_loop_policy(asyncio.DefaultEventLoopPolicy())
+        try:
+            yield
+        finally:
+            asyncio.set_event_loop_policy(previous)
+
+
+def _deprecation_warnings(caught: list[warnings.WarningMessage]) -> list[str]:
+    return [str(w.message) for w in caught if issubclass(w.category, DeprecationWarning)]
+
+
+class TestBaseAsyncOperator:
+    class AsyncOperator(BaseAsyncOperator):
+        async def aexecute(self, context):
+            await asyncio.sleep(0)
+            return "done"
+
+    def test_is_async(self):
+        assert self.AsyncOperator(task_id="async_op").is_async is True
+
+    def test_execute_requires_aexecute(self):
+        with pytest.raises(NotImplementedError):
+            BaseAsyncOperator(task_id="async_op").execute({})
+
+    @pytest.mark.usefixtures("fresh_process_loop_state")
+    @pytest.mark.parametrize("execution_timeout", [None, timedelta(seconds=5)], ids=["no-timeout", "timeout"])
+    def test_execute_runs_aexecute_without_deprecation_warning(self, execution_timeout):
+        op = self.AsyncOperator(task_id="async_op", execution_timeout=execution_timeout)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            assert op.execute({}) == "done"
+
+        assert _deprecation_warnings(caught) == []
+        # The loop execute() ran on is closed and not left behind as the thread's current loop.
+        with pytest.raises(RuntimeError):
+            asyncio.get_event_loop()
+
+    def test_execute_enforces_execution_timeout(self):
+        class SlowOperator(BaseAsyncOperator):
+            async def aexecute(self, context):
+                await asyncio.sleep(60)
+
+        op = SlowOperator(task_id="slow_op", execution_timeout=timedelta(milliseconds=50))
+
+        with pytest.raises(asyncio.TimeoutError):
+            op.execute({})
+
+
+class TestEventLoop:
+    """``event_loop()`` hands synchronous code a loop it owns, through ``asyncio.Runner``."""
+
+    @pytest.mark.usefixtures("fresh_process_loop_state")
+    def test_creates_and_closes_own_loop_without_deprecation_warning(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with event_loop() as loop:
+                assert not loop.is_closed()
+                assert loop.run_until_complete(asyncio.sleep(0, result="ran")) == "ran"
+
+        assert _deprecation_warnings(caught) == []
+        assert loop.is_closed()
+        # Nothing is left behind as the thread's current loop.
+        with pytest.raises(RuntimeError):
+            asyncio.get_event_loop()
+
+    @pytest.mark.usefixtures("fresh_process_loop_state")
+    def test_second_use_after_cleanup_still_works(self):
+        with event_loop() as first:
+            pass
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with event_loop() as second:
+                assert second.run_until_complete(asyncio.sleep(0, result="ran")) == "ran"
+
+        assert _deprecation_warnings(caught) == []
+        assert first.is_closed()
+        assert second.is_closed()
+
+    def test_loop_outlives_run_until_complete_calls(self):
+        """Unlike ``asyncio.run()``, work scheduled in one run is still there for the next."""
+        with event_loop() as loop:
+            release = asyncio.Event()
+
+            async def wait_for_release():
+                await release.wait()
+                return "released"
+
+            pending = loop.create_task(wait_for_release())
+            assert loop.run_until_complete(asyncio.sleep(0, result="first run")) == "first run"
+            assert not pending.done()
+
+            release.set()
+            assert loop.run_until_complete(pending) == "released"
+
+    def test_pending_tasks_are_cancelled_on_exit(self):
+        cleaned_up = False
+
+        async def never_finishes():
+            nonlocal cleaned_up
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                cleaned_up = True
+                raise
+
+        with event_loop() as loop:
+            pending = loop.create_task(never_finishes())
+            # Let the task start so cancellation reaches its body.
+            loop.run_until_complete(asyncio.sleep(0))
+
+        assert pending.cancelled()
+        assert cleaned_up
+        assert loop.is_closed()
+
+    def test_leaves_loop_already_set_open_but_does_not_reuse_it(self):
+        existing = asyncio.new_event_loop()
+        asyncio.set_event_loop(existing)
+        try:
+            with event_loop() as loop:
+                assert loop is not existing
+                assert loop.run_until_complete(asyncio.sleep(0, result="ran")) == "ran"
+            assert loop.is_closed()
+            assert not existing.is_closed()
+        finally:
+            existing.close()
+            asyncio.set_event_loop(None)
+
+    @pytest.mark.asyncio
+    async def test_refuses_running_loop(self):
+        running = asyncio.get_running_loop()
+
+        with pytest.raises(RuntimeError, match="running event loop"):
+            with event_loop():
+                pass
+
+        assert not running.is_closed()
+
+
+class TestIterationConcurrency:
+    """
+    ``iteration_concurrency`` is read by ``.iterate()`` only and rejected when passed anywhere else.
+
+    ``default_args`` never set it: every task of the Dag that is not iterated would then reject it.
+    """
+
+    @pytest.fixture
+    def dag_default_args(self):
+        return {"iteration_concurrency": 1}
+
+    def test_direct_instantiation_rejects_it(self):
+        with DAG("test_dag"):
+            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+                MockOperator(task_id="op", iteration_concurrency=2)
+
+    def test_expand_rejects_it(self):
+        with DAG("test_dag"):
+            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+                MockOperator.partial(task_id="op", iteration_concurrency=2).expand(arg1=["a", "b"])
+
+    def test_expand_kwargs_rejects_it(self):
+        with DAG("test_dag"):
+            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+                MockOperator.partial(task_id="op", iteration_concurrency=2).expand_kwargs([{"arg1": "a"}])
+
+    def test_iterate_reads_it(self):
+        with DAG("test_dag"):
+            iterated = MockOperator.partial(task_id="op", iteration_concurrency=2).iterate(arg1=["a", "b"])
+
+        assert iterated.max_workers == 2
+
+    def test_iterate_kwargs_reads_it(self):
+        with DAG("test_dag"):
+            iterated = MockOperator.partial(task_id="op", iteration_concurrency=2).iterate_kwargs(
+                [{"arg1": "a"}, {"arg1": "b"}]
+            )
+
+        assert iterated.max_workers == 2
+
+    def test_dag_default_args_do_not_reject_an_operator(self, dag_default_args):
+        with DAG("test_dag", default_args=dag_default_args):
+            op = MockOperator(task_id="op")
+
+        assert "iteration_concurrency" not in op._BaseOperator__init_kwargs
+
+    def test_task_default_args_do_not_reject_an_operator(self, dag_default_args):
+        with DAG("test_dag"):
+            MockOperator(task_id="op", default_args=dag_default_args)
+
+    def test_dag_default_args_do_not_reject_a_task_call(self, dag_default_args):
+        with DAG("test_dag", default_args=dag_default_args):
+
+            @task_decorator
+            def add_one(x):
+                return x + 1
+
+            add_one(1)
+
+    def test_dag_default_args_do_not_reject_expand(self, dag_default_args):
+        with DAG("test_dag", default_args=dag_default_args):
+            mapped = MockOperator.partial(task_id="op").expand(arg1=["a", "b"])
+
+        assert "iteration_concurrency" not in mapped.partial_kwargs
+
+    def test_dag_default_args_do_not_set_it_for_iterate(self, dag_default_args):
+        with DAG("test_dag", default_args=dag_default_args):
+            iterated = MockOperator.partial(task_id="op").iterate(arg1=["a", "b"])
+
+        assert iterated.max_workers == (os.cpu_count() or 1)
+
+    def test_iterate_rejects_the_airflow_2_task_concurrency(self):
+        """``task_concurrency`` stays the removed Airflow 2 option, which ``.partial()`` rejects as before."""
+        with DAG("test_dag"):
+            with pytest.raises(TypeError, match="unexpected keyword argument 'task_concurrency'"):
+                MockOperator.partial(task_id="op", task_concurrency=2).iterate(arg1=["a", "b"])
+
+    def test_iterate_does_not_take_it_as_an_iterated_argument(self):
+        with DAG("test_dag"):
+            with pytest.raises(TypeError, match="unexpected keyword argument 'iteration_concurrency'"):
+                MockOperator.partial(task_id="op").iterate(arg1=["a"], iteration_concurrency=[1, 2])
+
+
+class _DeclaringOperator(BaseOperator):
+    deserialization_allowed_class_fields = ("output_type", "other_type")
+
+    def __init__(self, *, output_type=None, **kwargs):
+        super().__init__(**kwargs)
+        self.output_type = output_type
+
+
+class TestDeserializationAllowedValues:
+    def test_returns_the_values_of_the_declared_fields(self):
+        """A declared field the operator never set reads as None, as on one rebuilt without __init__."""
+        assert _DeclaringOperator(task_id="op", output_type=int).deserialization_allowed_values() == [
+            int,
+            None,
+        ]
+
+    def test_an_operator_declaring_nothing_returns_nothing(self):
+        assert BaseOperator(task_id="op").deserialization_allowed_values() == []

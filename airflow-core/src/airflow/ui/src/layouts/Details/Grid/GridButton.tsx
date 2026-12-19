@@ -27,6 +27,7 @@ import { Tooltip } from "src/system-components";
 import Time from "src/components/Time";
 
 import { useDurationFormat } from "src/utils";
+import { stripExecutionParams } from "src/utils/executionParams";
 
 type Props = {
   readonly dagId: string;
@@ -53,6 +54,7 @@ export const GridButton = ({
 }: Props) => {
   const { t: translate } = useTranslation();
   const { renderDuration } = useDurationFormat();
+  const targetSearchParams = stripExecutionParams(searchParams);
 
   return (
     <Tooltip
@@ -89,11 +91,11 @@ export const GridButton = ({
         {isGroup ? (
           <Flex
             background={`${state}.solid`}
-            borderRadius={2}
+            borderRadius="xs"
             height="10px"
             minW="14px"
-            pb="2px"
-            px="2px"
+            pb={0.5}
+            px={0.5}
             {...rest}
           >
             {children}
@@ -103,15 +105,15 @@ export const GridButton = ({
             replace
             to={{
               pathname: `/dags/${dagId}/runs/${runId}/${taskId === undefined ? "" : `tasks/${taskId}`}`,
-              search: searchParams.toString(),
+              search: targetSearchParams.toString(),
             }}
           >
             <Flex
               background={`${state}.solid`}
-              borderRadius={2}
+              borderRadius="xs"
               height="10px"
-              pb="2px"
-              px="2px"
+              pb={0.5}
+              px={0.5}
               width="14px"
               {...rest}
             >

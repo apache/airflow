@@ -237,7 +237,7 @@ def get_providers_constraints_location(
 @cache
 def get_airflow_installation_path() -> Path:
     """Get the installation path of Airflow in the container.
-    Will return somehow like `/usr/python/lib/python3.10/site-packages/airflow`.
+    Will return somehow like `/usr/python/lib/python3.11/site-packages/airflow`.
     """
     import importlib.util
 
@@ -905,7 +905,7 @@ FUTURE_CONTENT = "from __future__ import annotations"
     type=click.Choice(ALLOWED_CONSTRAINTS_MODE),
     default=ALLOWED_CONSTRAINTS_MODE[0],
     show_envvar=True,
-    envvar="AIRFLOW_CONSTRAINTS_MODE",
+    envvar="PROVIDERS_CONSTRAINTS_MODE",
     help="Providers constraints mode.",
 )
 @click.option(
@@ -923,7 +923,7 @@ FUTURE_CONTENT = "from __future__ import annotations"
 )
 @click.option(
     "--python-version",
-    default="3.10",
+    default="3.11",
     envvar="PYTHON_MAJOR_MINOR_VERSION",
     show_default=True,
     help="Python version to use",
@@ -1117,6 +1117,19 @@ def install_airflow_and_providers(
     console.print("\n[green]Done!")
 
 
+def is_airflow_setting_attribute_on_multifernet(airflow_distribution: str) -> bool:
+    """
+    Check if the pinned Airflow version sets ``is_encrypted`` on the MultiFernet it builds.
+
+    Airflow before 3.2 does, and cryptography 51 turned MultiFernet into a Rust class that rejects
+    new attributes. Airflow 3.2 wraps MultiFernet in its own class instead.
+    """
+    match = re.search(r"==(\d+)\.(\d+)\.", airflow_distribution)
+    if not match:
+        return False
+    return (int(match.group(1)), int(match.group(2))) < (3, 2)
+
+
 def _install_airflow_and_optionally_providers_together(
     installation_spec: InstallationSpec, github_actions: bool
 ):
@@ -1134,6 +1147,9 @@ def _install_airflow_and_optionally_providers_together(
             f"\n[bright_blue]Adding airflow distribution to installation: {installation_spec.airflow_distribution} "
         )
         base_install_cmd.append(installation_spec.airflow_distribution)
+        if is_airflow_setting_attribute_on_multifernet(installation_spec.airflow_distribution):
+            console.print("[bright_blue]Capping cryptography below 51 for Airflow older than 3.2")
+            base_install_cmd.append("cryptography<51")
     if installation_spec.airflow_core_distribution:
         console.print(
             f"\n[bright_blue]Adding airflow core distribution to installation: {installation_spec.airflow_core_distribution}"

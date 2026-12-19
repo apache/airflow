@@ -38,7 +38,7 @@ from google.cloud.bigquery import (
 )
 from google.cloud.bigquery.dataset import AccessEntry, Dataset, DatasetListItem
 from google.cloud.bigquery.routine import Routine
-from google.cloud.bigquery.table import _EmptyRowIterator
+from google.cloud.bigquery.table import TableListItem, _EmptyRowIterator
 from google.cloud.exceptions import NotFound
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
@@ -51,7 +51,6 @@ from airflow.providers.google.cloud.hooks.bigquery import (
     BigQueryHook,
     BigQueryTableAsyncHook,
     _api_resource_configs_duplication_check,
-    _cleanse_time_partitioning,
     _format_schema_for_description,
     _validate_src_fmt_configs,
     _validate_value,
@@ -947,6 +946,59 @@ class TestTableOperations(_BigQueryBaseTestClass):
         )
 
     @mock.patch("airflow.providers.google.cloud.hooks.bigquery.Client")
+    def test_create_table_with_table_object(self, mock_bq_client):
+        table_resource = Table.from_api_repr({"tableReference": TABLE_REFERENCE_REPR})
+        self.hook.create_table(
+            project_id=PROJECT_ID,
+            dataset_id=DATASET_ID,
+            table_id=TABLE_ID,
+            table_resource=table_resource,
+        )
+        created_table = mock_bq_client.return_value.create_table.call_args.kwargs["table"]
+        assert created_table.reference.to_api_repr() == TABLE_REFERENCE_REPR
+
+    @mock.patch("airflow.providers.google.cloud.hooks.bigquery.Client")
+    def test_create_table_with_table_reference_object(self, mock_bq_client):
+        self.hook.create_table(
+            project_id=PROJECT_ID,
+            dataset_id=DATASET_ID,
+            table_id=TABLE_ID,
+            table_resource=TABLE_REFERENCE,
+        )
+        created_table = mock_bq_client.return_value.create_table.call_args.kwargs["table"]
+        assert created_table.reference.to_api_repr() == TABLE_REFERENCE_REPR
+
+    @mock.patch("airflow.providers.google.cloud.hooks.bigquery.Client")
+    def test_create_table_with_table_list_item(self, mock_bq_client):
+        table_resource = TableListItem({"tableReference": TABLE_REFERENCE_REPR, "type": "TABLE"})
+        self.hook.create_table(
+            project_id=PROJECT_ID,
+            dataset_id=DATASET_ID,
+            table_id=TABLE_ID,
+            table_resource=table_resource,
+        )
+        created_table = mock_bq_client.return_value.create_table.call_args.kwargs["table"]
+        assert created_table.reference.to_api_repr() == TABLE_REFERENCE_REPR
+
+    @mock.patch("airflow.providers.google.cloud.hooks.bigquery.Client")
+    def test_create_table_with_table_object_and_schema_fields(self, mock_bq_client):
+        table_resource = Table.from_api_repr({"tableReference": TABLE_REFERENCE_REPR})
+        schema_fields = [
+            {"name": "id", "type": "STRING", "mode": "REQUIRED"},
+            {"name": "name", "type": "STRING", "mode": "NULLABLE"},
+        ]
+        self.hook.create_table(
+            project_id=PROJECT_ID,
+            dataset_id=DATASET_ID,
+            table_id=TABLE_ID,
+            table_resource=table_resource,
+            schema_fields=schema_fields,
+        )
+        created_table = mock_bq_client.return_value.create_table.call_args.kwargs["table"]
+        assert created_table.reference.to_api_repr() == TABLE_REFERENCE_REPR
+        assert created_table.to_api_repr()["schema"]["fields"] == schema_fields
+
+    @mock.patch("airflow.providers.google.cloud.hooks.bigquery.Client")
     def test_get_tables_list(self, mock_client):
         table_list = [
             {
@@ -1625,22 +1677,6 @@ class TestDatasetsOperations(_BigQueryBaseTestClass):
 
 
 @pytest.mark.db_test
-class TestTimePartitioningInRunJob(_BigQueryBaseTestClass):
-    def test_dollar_makes_partition(self):
-        tp_out = _cleanse_time_partitioning("test.teast$20170101", {})
-        expect = {"type": "DAY"}
-        assert tp_out == expect
-
-    def test_extra_time_partitioning_options(self):
-        tp_out = _cleanse_time_partitioning(
-            "test.teast", {"type": "DAY", "field": "test_field", "expirationMs": 1000}
-        )
-
-        expect = {"type": "DAY", "field": "test_field", "expirationMs": 1000}
-        assert tp_out == expect
-
-
-@pytest.mark.db_test
 class TestBigQueryHookLegacySql(_BigQueryBaseTestClass):
     """Ensure `use_legacy_sql` param in `BigQueryHook` propagates properly."""
 
@@ -2087,7 +2123,8 @@ class TestBigQueryAsyncHookMethods:
             "cacheHit": False,
         }
         hook = BigQueryAsyncHook(use_legacy_sql=True)
-        result = hook.get_records(query_result)
+        with pytest.deprecated_call(match="get_records.*deprecated"):
+            result = hook.get_records(query_result)
         assert isinstance(result[0][0], int)
         assert isinstance(result[0][1], float)
         assert isinstance(result[0][2], str)
@@ -2115,8 +2152,92 @@ class TestBigQueryAsyncHookMethods:
             "cacheHit": False,
         }
         hook = BigQueryAsyncHook(use_legacy_sql=True)
-        result = hook.get_records(query_result, as_dict=True)
+        with pytest.deprecated_call(match="get_records.*deprecated"):
+            result = hook.get_records(query_result, as_dict=True)
         assert result == [{"f0_": 22, "f1_": 3.14, "f2_": "PI"}]
+
+    @pytest.mark.asyncio
+    async def test_aget_records_return_type(self):
+        query_result = {
+            "kind": "bigquery#getQueryResultsResponse",
+            "etag": "test_etag",
+            "schema": {
+                "fields": [
+                    {"name": "f0_", "type": "INTEGER", "mode": "NULLABLE"},
+                    {"name": "f1_", "type": "FLOAT", "mode": "NULLABLE"},
+                    {"name": "f2_", "type": "STRING", "mode": "NULLABLE"},
+                ]
+            },
+            "jobReference": {
+                "projectId": "test_airflow-providers",
+                "jobId": "test_jobid",
+                "location": "US",
+            },
+            "totalRows": "1",
+            "rows": [{"f": [{"v": "22"}, {"v": "3.14"}, {"v": "PI"}]}],
+            "totalBytesProcessed": "0",
+            "jobComplete": True,
+            "cacheHit": False,
+        }
+        hook = BigQueryAsyncHook(use_legacy_sql=True)
+        result = await hook.aget_records(query_result)
+        assert isinstance(result[0][0], int)
+        assert isinstance(result[0][1], float)
+        assert isinstance(result[0][2], str)
+
+    @pytest.mark.asyncio
+    async def test_aget_records_as_dict(self):
+        query_result = {
+            "kind": "bigquery#getQueryResultsResponse",
+            "etag": "test_etag",
+            "schema": {
+                "fields": [
+                    {"name": "f0_", "type": "INTEGER", "mode": "NULLABLE"},
+                    {"name": "f1_", "type": "FLOAT", "mode": "NULLABLE"},
+                    {"name": "f2_", "type": "STRING", "mode": "NULLABLE"},
+                ]
+            },
+            "jobReference": {
+                "projectId": "test_airflow-providers",
+                "jobId": "test_jobid",
+                "location": "US",
+            },
+            "totalRows": "1",
+            "rows": [{"f": [{"v": "22"}, {"v": "3.14"}, {"v": "PI"}]}],
+            "totalBytesProcessed": "0",
+            "jobComplete": True,
+            "cacheHit": False,
+        }
+        hook = BigQueryAsyncHook(use_legacy_sql=True)
+        result = await hook.aget_records(query_result, as_dict=True)
+        assert result == [{"f0_": 22, "f1_": 3.14, "f2_": "PI"}]
+
+    @pytest.mark.asyncio
+    @mock.patch("asyncio.sleep", new_callable=mock.AsyncMock)
+    async def test_aget_records_yields_control(self, mock_sleep):
+        rows = [{"f": [{"v": str(i)}]} for i in range(2500)]
+        query_result = {
+            "schema": {"fields": [{"name": "col", "type": "INTEGER"}]},
+            "rows": rows,
+        }
+        hook = BigQueryAsyncHook(use_legacy_sql=True)
+        result = await hook.aget_records(query_result, yield_frequency=1000)
+        assert len(result) == 2500
+        assert mock_sleep.call_count == 2
+        mock_sleep.assert_awaited_with(0)
+
+    @pytest.mark.asyncio
+    @mock.patch("asyncio.sleep", new_callable=mock.AsyncMock)
+    async def test_aget_records_no_yield_when_disabled(self, mock_sleep):
+        rows = [{"f": [{"v": str(i)}]} for i in range(500)]
+        query_result = {
+            "schema": {"fields": [{"name": "col", "type": "INTEGER"}]},
+            "rows": rows,
+        }
+        hook = BigQueryAsyncHook(use_legacy_sql=True)
+        result = await hook.aget_records(query_result, yield_frequency=0)
+        assert len(result) == 500
+        mock_sleep.assert_not_called()
 
 
 @pytest.mark.db_test

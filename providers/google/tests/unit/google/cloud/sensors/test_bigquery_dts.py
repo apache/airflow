@@ -36,7 +36,7 @@ GCP_CONN_ID = "google_cloud_default"
 
 class TestBigQueryDataTransferServiceTransferRunSensor:
     @mock.patch(
-        "airflow.providers.google.cloud.sensors.bigquery_dts.BiqQueryDataTransferServiceHook",
+        "airflow.providers.google.cloud.sensors.bigquery_dts.BigQueryDataTransferServiceHook",
         return_value=MM(get_transfer_run=MM(return_value=MM(state=TransferState.FAILED))),
     )
     def test_poke_returns_false(self, mock_hook):
@@ -62,7 +62,7 @@ class TestBigQueryDataTransferServiceTransferRunSensor:
         )
 
     @mock.patch(
-        "airflow.providers.google.cloud.sensors.bigquery_dts.BiqQueryDataTransferServiceHook",
+        "airflow.providers.google.cloud.sensors.bigquery_dts.BigQueryDataTransferServiceHook",
         return_value=MM(get_transfer_run=MM(return_value=MM(state=TransferState.SUCCEEDED))),
     )
     def test_poke_returns_true(self, mock_hook):
@@ -89,3 +89,37 @@ class TestBigQueryDataTransferServiceTransferRunSensor:
             retry=DEFAULT,
             timeout=None,
         )
+
+    @mock.patch(
+        "airflow.providers.google.cloud.sensors.bigquery_dts.BigQueryDataTransferServiceHook",
+        return_value=MM(get_transfer_run=MM(return_value=MM(state=TransferState.SUCCEEDED))),
+    )
+    def test_templated_expected_statuses_rendered_before_poke(self, mock_hook):
+        op = BigQueryDataTransferServiceTransferRunSensor(
+            transfer_config_id=TRANSFER_CONFIG_ID,
+            run_id=RUN_ID,
+            task_id="id",
+            project_id=PROJECT_ID,
+            expected_statuses="{{ expected }}",
+        )
+        assert op.expected_statuses == "{{ expected }}"
+
+        op.render_template_fields({"expected": "succeeded"})
+
+        assert op.poke({}) is True
+
+    @mock.patch(
+        "airflow.providers.google.cloud.sensors.bigquery_dts.BigQueryDataTransferServiceHook",
+        return_value=MM(get_transfer_run=MM(return_value=MM(state=TransferState.SUCCEEDED))),
+    )
+    def test_poke_raises_value_error_for_invalid_expected_status(self, mock_hook):
+        op = BigQueryDataTransferServiceTransferRunSensor(
+            transfer_config_id=TRANSFER_CONFIG_ID,
+            run_id=RUN_ID,
+            task_id="id",
+            project_id=PROJECT_ID,
+            expected_statuses="SUCCESS",
+        )
+
+        with pytest.raises(ValueError, match="SUCCESS.*Valid statuses.*SUCCEEDED"):
+            op.poke({})

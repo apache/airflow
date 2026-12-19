@@ -16,17 +16,36 @@
 # under the License.
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import uuid
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
+
+import pytest
+import time_machine
+from sqlalchemy import delete, select
 
 from airflow.models.revoked_token import RevokedToken
 
+from tests_common.test_utils.config import conf_vars
+
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
+
 
 class TestRevokedTokenModel:
+    def test_jti_column_fits_external_issuer_identifiers(self):
+        """The ``jti`` column must hold identifiers longer than Airflow's own 32-char ``uuid4().hex``.
+
+        External identity providers (accepted via ``[api_auth] trusted_jwks_url``) mint ``jti``
+        claims such as 36-char RFC 4122 UUIDs; a 32-char column silently drops them on databases
+        that enforce length, so revocation never records them.
+        """
+        assert RevokedToken.__table__.c.jti.type.length == 255
+        assert len(str(uuid.uuid4())) <= RevokedToken.__table__.c.jti.type.length
+
     def test_revoke_inserts_row(self):
         """Test that revoke calls session.merge with a RevokedToken instance."""
         mock_session = MagicMock()
-        exp = datetime.now(tz=timezone.utc) + timedelta(hours=1)
+        exp = datetime.now(tz=UTC) + timedelta(hours=1)
         RevokedToken.revoke("test-jti-123", exp, session=mock_session)
         mock_session.merge.assert_called_once()
         arg = mock_session.merge.call_args[0][0]
@@ -90,3 +109,20 @@ class TestRevokedTokenCleanup:
             mock_session.execute.assert_not_called()
         finally:
             RevokedToken._last_cleanup_time = original_last_cleanup
+
+    @pytest.mark.db_test
+    @time_machine.travel(NOW, tick=False)
+    @conf_vars({("api_auth", "jwt_leeway"): "10"})
+    def test_cleanup_keeps_tokens_within_leeway(self, session, monkeypatch):
+        """A token is accepted until ``exp + jwt_leeway``, so its revocation must last that long."""
+        session.execute(delete(RevokedToken))
+        RevokedToken.revoke("within-leeway", NOW - timedelta(seconds=5), session=session)
+        RevokedToken.revoke("past-leeway", NOW - timedelta(seconds=15), session=session)
+        session.flush()
+        monkeypatch.setattr(RevokedToken, "_last_cleanup_time", float("-inf"))
+
+        try:
+            assert RevokedToken.is_revoked("within-leeway", session=session)
+            assert session.scalars(select(RevokedToken.jti)).all() == ["within-leeway"]
+        finally:
+            session.execute(delete(RevokedToken))

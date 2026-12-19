@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import Enum
 from typing import Annotated, Literal
@@ -29,6 +29,9 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
+    JsonValue,
+    SerializeAsAny,
+    WrapValidator,
     field_validator,
     model_serializer,
     model_validator,
@@ -71,6 +74,17 @@ class TimeDelta(BaseModel):
 TimeDeltaWithValidation = Annotated[TimeDelta, BeforeValidator(_validate_timedelta_field)]
 
 
+DecodedJsonValue = Annotated[JsonValue, WrapValidator(lambda value, _handler: value), SerializeAsAny()]
+"""
+Use this only when the caller can guarantee the value is decoded JSON, such as a parsed request
+body or a value read from a JSON store.
+
+Pydantic validates and serializes ``JsonValue`` with a Python callback for every element, which takes
+tens of milliseconds for a value of a few hundred kilobytes. This type skips JSON validation and
+serializes the value based on its runtime type, while publishing the same schema as ``JsonValue``.
+"""
+
+
 # Common validator for theme icon fields (SVG-only, http(s) or app-relative path).
 def _validate_theme_icon(value: str | None) -> str | None:
     if value is None:
@@ -109,6 +123,25 @@ class ExtraMenuItem:
 
     text: str
     href: str
+
+
+@dataclass
+class CliLoginMethods:
+    """
+    Login methods an auth manager offers to command-line clients such as airflowctl.
+
+    Field names follow the OAuth 2.0 Authorization Server Metadata (RFC 8414). An empty
+    ``grant_types_supported`` means the auth manager offers no login method to these clients.
+    Unlike RFC 8414, endpoints are absolute paths, such as ``/auth/token/cli``, that clients
+    resolve against the API server URL, because the auth manager may not know the public URL
+    clients use to reach the API server. They include the path of ``[api] base_url``, if any.
+    """
+
+    grant_types_supported: list[str] = field(default_factory=list)
+    code_challenge_methods_supported: list[str] = field(default_factory=list)
+    authorization_endpoint: str | None = None
+    device_authorization_endpoint: str | None = None
+    token_endpoint: str | None = None
 
 
 class MenuItem(Enum):

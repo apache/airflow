@@ -34,6 +34,8 @@ import { StateBadge } from "src/components/StateBadge";
 
 import { useBulkMarkAsDryRun } from "src/queries/useBulkMarkAsDryRun";
 import { useBulkTaskInstances } from "src/queries/useBulkTaskInstances";
+import { formatNumber } from "src/utils";
+import { isLoopTaskInstance } from "src/utils/loopTaskInstance";
 
 type Props = {
   readonly deselectKeys: (keys: Array<string>) => void;
@@ -41,7 +43,7 @@ type Props = {
 };
 
 const BulkMarkTaskInstancesAsButton = ({ deselectKeys, selectedTaskInstances }: Props) => {
-  const { t: translate } = useTranslation();
+  const { i18n, t: translate } = useTranslation();
   const { onClose, onOpen, open } = useDisclosure();
   const [state, setState] = useState<TaskInstanceState>("success");
   const [selectedOptions, setSelectedOptions] = useState<Array<string>>([]);
@@ -51,15 +53,16 @@ const BulkMarkTaskInstancesAsButton = ({ deselectKeys, selectedTaskInstances }: 
     onSuccessConfirm: onClose,
   });
 
-  const past = selectedOptions.includes("past");
-  const future = selectedOptions.includes("future");
+  const hasRegional = selectedTaskInstances.some(isLoopTaskInstance);
+  const past = !hasRegional && selectedOptions.includes("past");
+  const future = !hasRegional && selectedOptions.includes("future");
   const upstream = selectedOptions.includes("upstream");
   const downstream = selectedOptions.includes("downstream");
 
-  const hasLogicalDate = selectedTaskInstances.some((ti) => ti.logical_date !== null);
+  const hasLogicalDate = selectedTaskInstances.some((taskInstance) => taskInstance.logical_date !== null);
 
   const affectedCount = (targetState: TaskInstanceState) =>
-    selectedTaskInstances.filter((ti) => ti.state !== targetState).length;
+    selectedTaskInstances.filter((taskInstance) => taskInstance.state !== targetState).length;
 
   const { data: affectedTasks, isFetching } = useBulkMarkAsDryRun(open, {
     options: {
@@ -80,7 +83,7 @@ const BulkMarkTaskInstancesAsButton = ({ deselectKeys, selectedTaskInstances }: 
     onOpen();
   };
 
-  const directlyAffected = selectedTaskInstances.filter((ti) => ti.state !== state);
+  const directlyAffected = selectedTaskInstances.filter((taskInstance) => taskInstance.state !== state);
 
   return (
     <Box>
@@ -113,7 +116,7 @@ const BulkMarkTaskInstancesAsButton = ({ deselectKeys, selectedTaskInstances }: 
                 <HStack justify="space-between" width="full">
                   <StateBadge state={menuState}>{translate(`common:states.${menuState}`)}</StateBadge>
                   <Badge colorPalette="gray" variant="subtle">
-                    {count}
+                    {formatNumber(count, i18n.language)}
                   </Badge>
                 </HStack>
               </Menu.Item>
@@ -133,17 +136,20 @@ const BulkMarkTaskInstancesAsButton = ({ deselectKeys, selectedTaskInstances }: 
                   {
                     action: "update" as const,
                     action_on_non_existence: "skip",
-                    entities: directlyAffected.map((ti) => ({
-                      dag_id: ti.dag_id,
-                      dag_run_id: ti.dag_run_id,
+                    entities: directlyAffected.map((taskInstance) => ({
+                      ...(taskInstance.region_id === undefined
+                        ? {}
+                        : { region_id: taskInstance.region_id, region_index: taskInstance.region_index }),
+                      dag_id: taskInstance.dag_id,
+                      dag_run_id: taskInstance.dag_run_id,
                       include_downstream: downstream,
                       include_future: future,
                       include_past: past,
                       include_upstream: upstream,
-                      map_index: ti.map_index,
+                      map_index: taskInstance.map_index,
                       new_state: state,
                       note,
-                      task_id: ti.task_id,
+                      task_id: taskInstance.task_id,
                     })),
                     update_mask: note === null ? ["new_state"] : ["new_state", "note"],
                   },
@@ -173,12 +179,12 @@ const BulkMarkTaskInstancesAsButton = ({ deselectKeys, selectedTaskInstances }: 
             onChange={setSelectedOptions}
             options={[
               {
-                disabled: !hasLogicalDate,
+                disabled: !hasLogicalDate || hasRegional,
                 label: translate("dags:runAndTaskActions.options.past"),
                 value: "past",
               },
               {
-                disabled: !hasLogicalDate,
+                disabled: !hasLogicalDate || hasRegional,
                 label: translate("dags:runAndTaskActions.options.future"),
                 value: "future",
               },

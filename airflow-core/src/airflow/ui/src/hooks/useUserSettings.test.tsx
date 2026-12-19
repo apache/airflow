@@ -17,24 +17,33 @@
  * under the License.
  */
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("src/queries/useConfig", () => ({
+  useConfig: vi.fn(() => undefined),
+}));
 
 import {
+  CLEAR_KEEP_TASK_STATE_KEY,
   CLEAR_PREVENT_RUNNING_TASK_KEY,
   CLEAR_RUN_DEFAULT_OPTIONS_KEY,
   CLEAR_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
   DEFAULT_GRAPH_DIRECTION_KEY,
   DEFAULT_LANDING_PAGE_KEY,
+  DEFAULT_MATCH_ANYWHERE_KEY,
   DEFAULT_TASK_INSTANCE_TAB_KEY,
   MARK_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
 } from "src/constants/localStorage";
+import { useConfig } from "src/queries/useConfig";
 
 import {
+  useClearKeepTaskStateDefault,
   useClearPreventRunningTaskDefault,
   useClearRunDefaultOptions,
   useClearTaskInstanceDefaultOptions,
   useDefaultGraphDirection,
   useDefaultLandingPage,
+  useDefaultMatchAnywhere,
   useDefaultTaskInstanceTab,
   useMarkTaskInstanceDefaultOptions,
 } from "./useUserSettings";
@@ -128,6 +137,67 @@ describe("useClearPreventRunningTaskDefault", () => {
 
     expect(result.current[0]).toBe(false);
     expect(JSON.parse(localStorage.getItem(CLEAR_PREVENT_RUNNING_TASK_KEY) ?? "true")).toBe(false);
+  });
+});
+
+describe("useClearKeepTaskStateDefault", () => {
+  it("defaults to false", () => {
+    const { result } = renderHook(() => useClearKeepTaskStateDefault());
+
+    expect(result.current[0]).toBe(false);
+  });
+
+  it("persists a new value", () => {
+    const { result } = renderHook(() => useClearKeepTaskStateDefault());
+
+    act(() => {
+      result.current[1](true);
+    });
+
+    expect(result.current[0]).toBe(true);
+    expect(JSON.parse(localStorage.getItem(CLEAR_KEEP_TASK_STATE_KEY) ?? "false")).toBe(true);
+  });
+});
+
+describe("useDefaultMatchAnywhere", () => {
+  const mockUseConfig = vi.mocked(useConfig);
+
+  afterEach(() => {
+    mockUseConfig.mockReturnValue(undefined);
+  });
+
+  it("defaults to false", () => {
+    const { result } = renderHook(() => useDefaultMatchAnywhere());
+
+    expect(result.current[0]).toBe(false);
+  });
+
+  it("uses the server-side default when nothing is stored", () => {
+    mockUseConfig.mockReturnValue(true);
+    const { result } = renderHook(() => useDefaultMatchAnywhere());
+
+    expect(result.current[0]).toBe(true);
+    expect(localStorage.getItem(DEFAULT_MATCH_ANYWHERE_KEY)).toBeNull();
+  });
+
+  it("keeps a stored choice over the server-side default", () => {
+    mockUseConfig.mockReturnValue(true);
+    localStorage.setItem(DEFAULT_MATCH_ANYWHERE_KEY, JSON.stringify(false));
+
+    const { result } = renderHook(() => useDefaultMatchAnywhere());
+
+    expect(result.current[0]).toBe(false);
+  });
+
+  it("persists a new value", () => {
+    const { result } = renderHook(() => useDefaultMatchAnywhere());
+
+    act(() => {
+      result.current[1](true);
+    });
+
+    expect(result.current[0]).toBe(true);
+    expect(JSON.parse(localStorage.getItem(DEFAULT_MATCH_ANYWHERE_KEY) ?? "false")).toBe(true);
   });
 });
 

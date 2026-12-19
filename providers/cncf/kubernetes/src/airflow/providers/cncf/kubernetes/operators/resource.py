@@ -60,7 +60,7 @@ class KubernetesResourceBaseOperator(BaseOperator):
         This parameter works only when custom_resource_definition parameter is True.
     """
 
-    template_fields: Sequence[str] = ("yaml_conf", "yaml_conf_file")
+    template_fields: Sequence[str] = ("yaml_conf", "yaml_conf_file", "kubernetes_conn_id")
     template_fields_renderers = {"yaml_conf": "yaml"}
 
     def __init__(
@@ -153,7 +153,7 @@ class KubernetesCreateResourceOperator(KubernetesResourceBaseOperator):
             with open(self.yaml_conf_file) as stream:
                 self._create_objects(yaml.safe_load_all(stream))
         else:
-            raise AirflowException("File %s not found", self.yaml_conf_file)
+            raise AirflowException(f"File {self.yaml_conf_file} not found")
         self.log.info("Resource was created")
 
 
@@ -186,4 +186,4 @@ class KubernetesDeleteResourceOperator(KubernetesResourceBaseOperator):
             with open(self.yaml_conf_file) as stream:
                 self._delete_objects(yaml.safe_load_all(stream))
         else:
-            raise AirflowException("File %s not found", self.yaml_conf_file)
+            raise AirflowException(f"File {self.yaml_conf_file} not found")

@@ -60,6 +60,7 @@ class CreateExperimentOperator(GoogleCloudBaseOperator):
         "project_id",
         "impersonation_chain",
         "experiment_name",
+        "gcp_conn_id",
     )
 
     def __init__(
@@ -129,6 +130,7 @@ class DeleteExperimentOperator(GoogleCloudBaseOperator):
         "project_id",
         "impersonation_chain",
         "experiment_name",
+        "gcp_conn_id",
     )
 
     def __init__(
@@ -197,6 +199,7 @@ class CreateExperimentRunOperator(GoogleCloudBaseOperator):
         "impersonation_chain",
         "experiment_name",
         "experiment_run_name",
+        "gcp_conn_id",
     )
 
     def __init__(
@@ -266,6 +269,7 @@ class ListExperimentRunsOperator(GoogleCloudBaseOperator):
         "project_id",
         "impersonation_chain",
         "experiment_name",
+        "gcp_conn_id",
     )
 
     def __init__(
@@ -296,7 +300,7 @@ class ListExperimentRunsOperator(GoogleCloudBaseOperator):
                 project_id=self.project_id, experiment_name=self.experiment_name, location=self.location
             )
         except exceptions.NotFound:
-            raise AirflowException("Experiment %s not found", self.experiment_name)
+            raise AirflowException(f"Experiment {self.experiment_name} not found")
 
         return [er.name for er in experiment_runs]
 
@@ -328,6 +332,7 @@ class UpdateExperimentRunStateOperator(GoogleCloudBaseOperator):
         "experiment_name",
         "experiment_run_name",
         "new_state",
+        "gcp_conn_id",
     )
 
     def __init__(
@@ -395,6 +400,7 @@ class DeleteExperimentRunOperator(GoogleCloudBaseOperator):
         "impersonation_chain",
         "experiment_name",
         "experiment_run_name",
+        "gcp_conn_id",
     )
 
     def __init__(

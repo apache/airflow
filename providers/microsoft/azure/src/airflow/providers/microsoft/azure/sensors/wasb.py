@@ -42,7 +42,7 @@ class WasbBlobSensor(BaseSensorOperator):
     :param public_read: whether an anonymous public read access should be used. Default is False
     """
 
-    template_fields: Sequence[str] = ("container_name", "blob_name")
+    template_fields: Sequence[str] = ("container_name", "blob_name", "wasb_conn_id")
 
     def __init__(
         self,
@@ -67,7 +67,7 @@ class WasbBlobSensor(BaseSensorOperator):
 
     def poke(self, context: Context):
         self.log.info("Poking for blob: %s\n in wasb://%s", self.blob_name, self.container_name)
-        hook = WasbHook(wasb_conn_id=self.wasb_conn_id)
+        hook = WasbHook(wasb_conn_id=self.wasb_conn_id, public_read=self.public_read)
         return hook.check_for_blob(self.container_name, self.blob_name, **self.check_options)
 
     def execute(self, context: Context) -> None:
@@ -120,7 +120,7 @@ class WasbPrefixSensor(BaseSensorOperator):
     :param deferrable: Run operator in the deferrable mode.
     """
 
-    template_fields: Sequence[str] = ("container_name", "prefix")
+    template_fields: Sequence[str] = ("container_name", "prefix", "wasb_conn_id")
 
     def __init__(
         self,

@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import "@testing-library/jest-dom";
+import "@testing-library/jest-dom/vitest";
 import { render, screen } from "@testing-library/react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
@@ -73,6 +73,7 @@ describe("FieldObject", () => {
     render(<FieldObject name="test_param" onUpdate={vi.fn()} />, { wrapper: Wrapper });
 
     expect(screen.getByLabelText("JSON editor")).toHaveValue("{}");
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
   });
 
   it("renders the existing value for an object param that has one", () => {

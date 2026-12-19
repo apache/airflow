@@ -19,6 +19,7 @@ from __future__ import annotations
 from datetime import datetime
 from string import Formatter
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy import Boolean, String, Text, select
@@ -28,7 +29,7 @@ from airflow.models.base import Base, StringID
 from airflow.models.team import Team, dag_bundle_team_association_table
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import NEW_SESSION, provide_session
-from airflow.utils.sqlalchemy import UtcDateTime
+from airflow.utils.sqlalchemy import UtcDateTime, get_dialect_name
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -68,6 +69,8 @@ class DagBundleModel(Base, LoggingMixin):
     active: Mapped[bool | None] = mapped_column(Boolean, default=True, nullable=True)
     version: Mapped[str | None] = mapped_column(String(200), nullable=True)
     last_refreshed: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    parse_revision: Mapped[UUID | None] = mapped_column(sa.Uuid(), nullable=True)
+    inventory_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     signed_url_template: Mapped[str | None] = mapped_column(Text, nullable=True)
     template_params: Mapped[dict | None] = mapped_column(sa.JSON(), nullable=True)
     teams = relationship("Team", secondary=dag_bundle_team_association_table, back_populates="dag_bundles")
@@ -82,6 +85,21 @@ class DagBundleModel(Base, LoggingMixin):
         super().__init__()
         self.name = name
         self.version = version
+
+    @classmethod
+    def lock_for_import_error_update(cls, names: Collection[str], *, session: Session) -> set[str]:
+        """Lock bundle activity until the error write commits and return the inactive names."""
+        if get_dialect_name(session) == "sqlite":
+            # SQLite ignores FOR SHARE. Start a write transaction before checking activity,
+            # without changing any rows or requiring BEGIN IMMEDIATE inside an existing transaction.
+            session.execute(sa.update(cls).where(sa.false()).values(active=cls.active))
+        rows = session.execute(
+            select(cls.name, cls.active)
+            .where(cls.name.in_(names))
+            .order_by(cls.name)
+            .with_for_update(read=True)
+        )
+        return {name for name, active in rows if active is False}
 
     def _unsign_url(self) -> str | None:
         """

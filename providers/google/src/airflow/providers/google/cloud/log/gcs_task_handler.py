@@ -17,10 +17,10 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
 import inspect
 import logging
 import os
-import shutil
 from collections.abc import Collection
 from functools import cached_property
 from pathlib import Path
@@ -121,7 +121,10 @@ class GCSRemoteLogIO(LoggingMixin):  # noqa: D101
             log = local_loc.read_text()
             has_uploaded = self.write(log, remote_loc)
             if has_uploaded and self.delete_local_copy:
-                shutil.rmtree(os.path.dirname(local_loc))
+                local_loc.unlink(missing_ok=True)
+                if local_loc.parent != self.base_log_folder:
+                    with contextlib.suppress(OSError):
+                        local_loc.parent.rmdir()
             elif has_uploaded:
                 local_loc.write_text("")
 
@@ -174,7 +177,9 @@ class GCSRemoteLogIO(LoggingMixin):  # noqa: D101
         try:
             blob = storage.Blob.from_string(remote_log_location, self.client)
             old_log = blob.download_as_bytes().decode()
-            log = f"{old_log}\n{log}" if old_log else log
+            if old_log:
+                sep = "" if old_log.endswith("\n") else "\n"
+                log = f"{old_log}{sep}{log}"
         except Exception as e:
             if not self.no_log_found(e):
                 # Read failed for a reason other than "object does not exist" (e.g. transient
@@ -209,7 +214,7 @@ class GCSRemoteLogIO(LoggingMixin):  # noqa: D101
             exc, "resp", {}
         ).get("status") == "404"
 
-    def read(self, relative_path: str, ti: RuntimeTI) -> LogResponse:
+    def read(self, relative_path: str, ti: RuntimeTI | None) -> LogResponse:
         messages, log_streams = self.stream(relative_path, ti)
         if not log_streams:
             return messages, None
@@ -224,7 +229,7 @@ class GCSRemoteLogIO(LoggingMixin):  # noqa: D101
 
         return messages, logs
 
-    def stream(self, relative_path: str, ti: RuntimeTI) -> StreamingLogResponse:
+    def stream(self, relative_path: str, ti: RuntimeTI | None) -> StreamingLogResponse:
         messages: list[str] = []
         log_streams: list[RawLogStream] = []
         remote_loc = os.path.join(self.remote_base, relative_path)

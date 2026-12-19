@@ -35,6 +35,7 @@ class TestGetAssetByName:
             uri="s3://bucket/key",
             group="asset",
             extra={"foo": "bar"},
+            description="One row per order",
             created_at=DEFAULT_DATE,
             updated_at=DEFAULT_DATE,
         )
@@ -52,6 +53,7 @@ class TestGetAssetByName:
             "uri": "s3://bucket/key",
             "group": "asset",
             "extra": {"foo": "bar"},
+            "description": "One row per order",
         }
 
         session.delete(asset)
@@ -92,6 +94,7 @@ class TestGetAssetByUri:
             "uri": "s3://bucket/key",
             "group": "asset",
             "extra": {"foo": "bar"},
+            "description": None,
         }
 
         session.delete(asset)

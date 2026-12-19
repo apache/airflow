@@ -26,29 +26,35 @@ repos:
     hooks:
       - id: ts-compile-lint-hitl-review-ui
         name: Compile / format / lint HITL Review UI
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
         description: TS types generation / ESLint / Prettier new UI files in HITL Review
         language: node
         files: |
           (?x)
-          ^src/airflow/providers/common/ai/plugins/www/.*\.(js|ts|tsx|yaml|css|json)$
+          ^src/airflow/providers/common/ai/plugins/www/.*\.(m?js|ts|tsx|yaml|css|json)$
         exclude: |
           (?x)
           ^src/airflow/providers/common/ai/plugins/www/node-modules/.*|
           ^src/airflow/providers/common/ai/plugins/www/.pnpm-store
         entry: ../../../scripts/ci/prek/ts_compile_lint_common_ai.py
-        additional_dependencies: ['pnpm@10.25.0']
+        additional_dependencies: ['pnpm@10.34.9']
         pass_filenames: true
         require_serial: true
       - id: compile-common-ai-provider-assets
         name: Compile Common AI provider assets
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
         language: node
         stages: ['pre-commit', 'manual']
         files: ^src/airflow/providers/common/ai/plugins/www/
         entry: ../../../scripts/ci/prek/compile_provider_assets.py ai
         pass_filenames: false
-        additional_dependencies: ['pnpm@10.25.0']
+        additional_dependencies: ['pnpm@10.34.9']
       - id: check-http-exception-import-from-fastapi
         name: Check HTTPException is imported from fastapi
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
         entry: ../../../scripts/ci/prek/check_http_exception_import_from_fastapi.py
         language: python
         pass_filenames: true

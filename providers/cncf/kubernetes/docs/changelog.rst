@@ -27,6 +27,300 @@
 Changelog
 ---------
 
+12.1.0
+......
+
+.. note::
+    Deferrable Kubernetes tasks now use the in-cluster configuration when the Kubernetes connection
+    does not choose a configuration source. When none of ``in_cluster``, ``kube_config``,
+    ``kube_config_path`` and ``config_dict`` is set, ``AsyncKubernetesHook`` (used by the triggerer for
+    deferrable ``KubernetesPodOperator``, ``KubernetesJobOperator``, ``SparkKubernetesOperator`` and
+    similar tasks) now tries the pod's service account first and falls back to the default kubeconfig
+    file (``~/.kube/config`` or ``$KUBECONFIG``) only when no in-cluster configuration is available,
+    as the synchronous ``KubernetesHook`` already does. Previously it always loaded the default
+    kubeconfig file. If your triggerer runs inside a cluster and relied on a kubeconfig file in the
+    default location to reach another cluster, user or context, set ``kube_config_path`` or
+    ``kube_config`` on the connection explicitly, and make sure the triggerer's service account has
+    the permissions the deferred tasks need.
+
+Features
+~~~~~~~~
+
+* ``Support connection-test workloads in KubernetesExecutor (#78588)``
+* ``Space out Kubernetes job pod discovery retries (#77272)``
+* ``Add executor callback support to KubernetesExecutor (#77653)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix exception messages that showed unformatted '%s' placeholders instead of the values (#73827)``
+* ``Fix deferrable Kubernetes tasks not using in-cluster config (#77512)``
+* ``Fix Kueue task failing when the XCom sidecar of a preempted pod is killed (#77298)``
+* ``Fix KubernetesPodOperator failing on an upstream output inside an env_vars dict (#78897)``
+* ``Preserve template container security context with empty overrides (#78385)``
+* ``Reuse the exec token in AsyncKubernetesHook until it expires (#78356)``
+* ``Fix stray blank line and literal None in Kubernetes pod logs (#76369)``
+
+Misc
+~~~~
+
+* ``Use Python 3.11 standard library features internally (#77721)``
+* ``Declare the 'python-slugify' dependency the provider imports directly (#78925)``
+* ``Deprecate success_run_history_limit in SparkKubernetesOperator (#77719)``
+* ``Bump the default XCom sidecar image to alpine 3.25.0 (#78151)``
+
+Doc-only
+~~~~~~~~
+
+* ``Forward log_events_on_startup to GKE and EKS deferrable triggers (#75479)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Give the Kubernetes executor callback watcher tests specced mocks (#78513)``
+
+12.0.0
+......
+
+.. note::
+    When a retry reattaches to the pod of a previous try and finds it ``Succeeded``,
+    ``KubernetesPodOperator`` now treats that pod as the finished run instead of deleting it and
+    starting a new pod. This applies only with ``do_xcom_push=False``; with XCom on, the pod is still
+    deleted and recreated because its result can no longer be read. Set ``reattach_on_restart=False``
+    (or ``durable=False`` on Airflow 3.3+) to always start a new pod on retry.
+
+.. note::
+    With ``on_kill_action="keep_pod"`` and tries left, a pod whose try hits ``execution_timeout`` is
+    now left running and the retry reattaches to it, in sync mode with ``durable=True`` (or
+    ``reattach_on_restart=True`` below Airflow 3.3) and no ``retry_policy`` set. Set
+    ``on_kill_action="delete_pod"`` or ``durable=False`` (``reattach_on_restart=False`` below
+    Airflow 3.3) to delete the pod on timeout as before.
+
+.. note::
+
+    This provider now requires ``kubernetes>=37.0.0,<38.0.0``. Kubernetes models use
+    Pydantic validation and keyword-only constructors. Update positional arguments
+    such as ``V1LocalObjectReference("secret")`` to ``V1LocalObjectReference(name="secret")``.
+    Resource quantities, labels and annotations must use string values, and Boolean
+    fields in pod templates must use YAML booleans. Models no longer accept
+    ``local_vars_configuration``. See the
+    `Kubernetes client migration notes <https://github.com/kubernetes-client/python/blob/v37.0.0/CHANGELOG.md>`_
+    for other changes affecting direct client usage.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Require the 'kubernetes' client library 37 or later (below 38) and update provider code for its stricter models (#77168)``
+
+Features
+~~~~~~~~
+
+* ``Keep KubernetesPodOperator pod on timeout so durable retries reattach to it (#77197)``
+
+Misc
+~~~~
+
+* ``Remove an unreachable empty-output check when reading the XCom result from a pod (#77296)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add missing test modules for the cncf.kubernetes provider (#73153)``
+
+11.1.0
+......
+
+.. note::
+    ``AsyncKubernetesHook`` now honors its ``config_file`` argument, so a deferrable
+    ``KubernetesJobOperator`` authenticates against the kubeconfig it was given rather than the
+    connection's ``kube_config_path`` or the default kubeconfig. The triggerer must therefore be
+    able to read that file: either make it available on the triggerer at the same path, or drop
+    ``config_file`` and put the kubeconfig contents in the connection's ``kube_config`` extra.
+    The connection's ``kube_config_path`` does not help here, since the triggerer resolves that
+    path too. Because ``config_file`` now takes part in the mutual-exclusion check, combining it
+    with ``in_cluster``, ``kube_config`` or ``config_dict`` raises instead of being ignored — drop
+    whichever option you did not mean to use.
+
+.. note::
+  Job operators and triggers now read the Job object instead of the ``jobs/status`` subresource, so they
+  need ``get`` on ``jobs`` (``batch`` API group) rather than on ``jobs/status``. If the ``ServiceAccount``
+  of your triggerer or workers was granted ``get`` on ``jobs/status`` but not on ``jobs``, grant it
+  ``get`` on ``jobs``.
+
+.. note::
+
+    ``AsyncKubernetesHook`` now reuses its API client for non-exec authentication.
+    Direct hook users must call ``await hook.close()`` when finished to release the
+    connection pool and SSL context. Pod and job triggers close the hook during cleanup.
+    TLS certificate material is retained until the client is closed and recreated.
+
+Features
+~~~~~~~~
+
+* ``Reduce SSL setup overhead in async Kubernetes triggers (#73399)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Make KubernetesStartKueueJobOperator wait through Kueue preemption (#75658)``
+* ``Fix XCom corruption on non-ASCII values split across exec frames (#76497)``
+* ``Honor config_file in deferrable KubernetesJobOperator (#76712)``
+* ``Fail deferrable KubernetesPodOperator instead of silent SUCCESS when a garbage-collected pod takes its XCom with it (#73749)``
+* ``Fail fast when an init container image cannot be pulled (#76393)``
+
+Misc
+~~~~
+
+* ``Use alpine:3.24.4 as the default XCom sidecar image (#76334)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+11.0.0
+......
+
+.. note::
+  ``@task.kubernetes_cmd`` now renders only the command returned by the decorated function inside
+  ``execute()``. Its other template fields are rendered once before ``execute()`` and are no
+  longer rendered a second time.
+
+.. note::
+  In multi-team mode, a team's ``KubernetesExecutor`` now reads ``in_cluster``, ``config_file``,
+  ``cluster_context``, ``verify_ssl``, ``ssl_ca_cert`` and ``api_client_retry_configuration`` from the
+  team's ``[kubernetes_executor]`` config. Like all team config, these don't fall back to the
+  un-prefixed section. If your teams connected using the un-prefixed values, set them for each team.
+
+.. warning::
+  The deprecated ``KubernetesExecutor.cleanup_stuck_queued_tasks`` and ``LocalKubernetesExecutor.cleanup_stuck_queued_tasks`` methods have been removed. Use ``revoke_task`` instead.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Remove deprecated cleanup_stuck_queued_tasks from KubernetesExecutor and LocalKubernetesExecutor (#76129)``
+
+Features
+~~~~~~~~
+
+* ``Emit resumable_job metrics from KubernetesPodOperator (#75734)``
+* ``Let each team's KubernetesExecutor connect to its own cluster (#75251)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Render only the returned value in TaskFlow decorators that template it (#76244)``
+* ``Restore the on_operator_resuming callback in KubernetesPodOperator (#76035)``
+* ``Report Kubernetes API 403 errors from the deferrable pod trigger (#76081)``
+* ``Fix KubernetesJobOperator dry_run printing a Pod instead of a Job (#75403)``
+
+Misc
+~~~~
+
+* ``Bump the default XCom sidecar image to alpine:3.24.3 (#75270)``
+* ``Remove unused Spark pod try number helper (#75787)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Remove unused Spark application expectation helper (#75877)``
+   * ``[main] Upgrade important CI environment (#76278)``
+   * ``Parametrize Spark sensor waiting-state tests (#75879)``
+
+10.25.0
+.......
+
+.. note::
+
+    TCP keepalive settings now apply through the Kubernetes client configuration,
+    including with urllib3 2.x. This release requires ``kubernetes>=36.0.1,<37.0.0``.
+
+Features
+~~~~~~~~
+
+* ``Make KubernetesPodOperator event logging best-effort and optional (#75016)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Kubernetes TCP keepalive not being applied with urllib3 2.x (#74921)``
+* ``Fix 'KubernetesExecutor' leaving invalid-config tasks stuck in queued (#74512)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Stop loading the task runner on every Airflow process startup (#74496)``
+
+10.24.0
+.......
+
+Features
+~~~~~~~~
+
+* ``Allow a custom Kubernetes client factory for KubernetesExecutor (#73014)``
+* ``Carry task attempt UUIDs through remote executor providers (#73917)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep retried task attempts and their data under the attempt UUID (#74222)``
+* ``Look up task logs by task try UUID (#74204)``
+* ``Honor the polling interval for deferred Kubernetes jobs (#74143)``
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Apply ruff Python 3.11 fixes to providers (#74155)``
+
+10.23.0
+.......
+
+Features
+~~~~~~~~
+
+* ``Template every connection id accepted by provider operators (#73286)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix KubernetesExecutor not queuing tasks on Airflow 3.0.x (#73764)``
+* ``Prevent KubernetesExecutor from launching stale workloads (#69762)``
+* ``Fix KubernetesPodOperator discarding successful XCom when sidecar kill fails (#72068)``
+* ``Fix deferrable Kubernetes 401s with a default exec-based kubeconfig (#72300)``
+* ``Fix unformatted Kubernetes pod trigger error messages (#73034)``
+* ``Apply KubernetesPodOperator template fields only after rendering (#71174)``
+
+Misc
+~~~~
+
+* ``Bump the default XCom sidecar image to alpine 3.24.2 (#73629)``
+* ``Unify executor workload queues (#63491)``
+
+Doc-only
+~~~~~~~~
+
+* ``Remove mention of CeleryKubernetesExecutor from KubernetesExecutor doc (#73624)``
+* ``Document that clear_on_success also removes the KubernetesPodOperator pod identity (#71749)``
+* ``Remove note about airflow 2.7.0 from docs (#72913)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Correlate executor task events by attempt UUID (#73916)``
+   * ``Add dedicated tests for cncf.kubernetes secret and k8s_model modules (#73751)``
+   * ``Prepare providers release 2026-09-22 (#73506)``
+   * ``Revert "[main] Upgrade important CI environment (#73308)" (#73621)``
+   * ``[main] Upgrade important CI environment (#73308)``
+   * ``Remove real sleeps from slow provider unit tests (#73478)``
+   * ``Fix Airflow 2 session leak in mapped KubernetesPodOperator test (#73260)``
+
 10.22.0
 .......
 

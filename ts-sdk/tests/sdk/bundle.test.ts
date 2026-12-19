@@ -19,7 +19,7 @@
 
 import { describe, it, expect } from "vitest";
 import { Dag } from "../../src/sdk/dag.js";
-import { Bundle, listBundleDags, listBundleTasks } from "../../src/sdk/bundle.js";
+import { Bundle, bundleDagTaskIds, finalizeBundleDags } from "../../src/sdk/bundle.js";
 
 describe("Bundle", () => {
   it("registers a Dag and retrieves its handlers", () => {
@@ -37,10 +37,12 @@ describe("Bundle", () => {
     dagA.task("a", handler);
     const bundle = new Bundle(dagA, new Dag("dag_b"));
     expect(bundle.getTaskHandler("dag_a", "a")).toBe(handler);
-    expect(listBundleDags(bundle)).toEqual([
-      { dagId: "dag_a", tasks: ["a"] },
-      { dagId: "dag_b", tasks: [] },
-    ]);
+    expect(bundleDagTaskIds(bundle)).toEqual(
+      new Map([
+        ["dag_a", ["a"]],
+        ["dag_b", []],
+      ]),
+    );
   });
 
   it("rejects duplicate dagIds passed to the constructor", () => {
@@ -50,7 +52,8 @@ describe("Bundle", () => {
   });
 
   it("rejects constructor values that are neither a Dag nor a task handler", () => {
-    expect(() => new Bundle({ dagId: "example_dag" } as unknown as Dag)).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => new Bundle({ dagId: "example_dag" })).toThrowError(
       /only Dag and TaskHandler instances can be registered/,
     );
   });
@@ -64,9 +67,9 @@ describe("Bundle", () => {
     expect(bundle.getTaskHandler("unknown_dag", "my_task")).toBeUndefined();
   });
 
-  it("returns an empty list when no Dags are registered", () => {
+  it("returns nothing when no Dags are registered", () => {
     const bundle = new Bundle();
-    expect(listBundleTasks(bundle)).toEqual([]);
+    expect(bundleDagTaskIds(bundle)).toEqual(new Map());
   });
 
   it("lists tasks across registered Dags", () => {
@@ -76,10 +79,25 @@ describe("Bundle", () => {
     dagB.task("b", async () => undefined);
     const bundle = new Bundle();
     bundle.register(dagA, dagB);
-    const registered = listBundleTasks(bundle);
-    expect(registered).toHaveLength(2);
-    expect(registered).toContainEqual({ dagId: "dag_a", taskId: "a" });
-    expect(registered).toContainEqual({ dagId: "dag_b", taskId: "b" });
+    expect(bundleDagTaskIds(bundle)).toEqual(
+      new Map([
+        ["dag_a", ["a"]],
+        ["dag_b", ["b"]],
+      ]),
+    );
+  });
+
+  it("lists the tasks of a Dag that cannot be read, which fails again where it is used", () => {
+    const dag = new Dag("broken");
+    const group = dag.taskGroup("g");
+    group.task("a", async () => 1);
+    group.task("b", async () => 1);
+    group.loop({ maxIterations: 2 });
+    const bundle = new Bundle(dag);
+    expect(bundleDagTaskIds(bundle)).toEqual(
+      new Map([["broken", ["g.a", "g.b", "g.__loop_gate"]]]),
+    );
+    expect(() => finalizeBundleDags(bundle)).toThrow(/has to end in exactly one task/);
   });
 
   it("rejects registering the same dagId in separate calls", () => {
@@ -108,12 +126,13 @@ describe("Bundle", () => {
     dag.task("a", async () => undefined);
     expect(() => bundle.register(dag, new Dag("dag_a"))).toThrowError(/already registered/);
     expect(bundle.getTaskHandler("dag_a", "a")).toBeUndefined();
-    expect(listBundleTasks(bundle)).toEqual([]);
+    expect(bundleDagTaskIds(bundle)).toEqual(new Map());
   });
 
   it("rejects values that are neither a Dag nor a task handler", () => {
     const bundle = new Bundle();
-    expect(() => bundle.register({ dagId: "example_dag" } as unknown as Dag)).toThrowError(
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => bundle.register({ dagId: "example_dag" })).toThrowError(
       /only Dag and TaskHandler instances can be registered/,
     );
   });
@@ -122,9 +141,8 @@ describe("Bundle", () => {
     // Stands in for a Dag from a second resolved copy: same brand, other class.
     const foreign = { dagId: "foreign_dag" };
     Object.defineProperty(foreign, Symbol.for("airflow.ts-sdk.Dag"), { value: true });
-    expect(() => new Bundle(foreign as unknown as Dag)).toThrowError(
-      /different copy of apache-airflow-ts-sdk/,
-    );
+    // @ts-expect-error exercising the runtime guard against an untyped caller.
+    expect(() => new Bundle(foreign)).toThrowError(/different copy of @apache-airflow\/ts-sdk/);
   });
 
   it("lists every registered Dag with its tasks, empty Dags included", () => {
@@ -133,10 +151,12 @@ describe("Bundle", () => {
     dagA.task("a2", async () => undefined);
     const bundle = new Bundle();
     bundle.register(dagA, new Dag("empty_dag"));
-    expect(listBundleDags(bundle)).toEqual([
-      { dagId: "dag_a", tasks: ["a1", "a2"] },
-      { dagId: "empty_dag", tasks: [] },
-    ]);
+    expect(bundleDagTaskIds(bundle)).toEqual(
+      new Map([
+        ["dag_a", ["a1", "a2"]],
+        ["empty_dag", []],
+      ]),
+    );
   });
 
   it("accepts a call that registers nothing", () => {
@@ -144,7 +164,7 @@ describe("Bundle", () => {
     // guard at the call site.
     const bundle = new Bundle();
     expect(() => bundle.register()).not.toThrow();
-    expect(listBundleDags(bundle)).toEqual([]);
+    expect(bundleDagTaskIds(bundle)).toEqual(new Map());
   });
 
   it("carries the brand its own serve guard reads", () => {
@@ -153,18 +173,30 @@ describe("Bundle", () => {
     expect(Symbol.for("airflow.ts-sdk.Bundle") in new Bundle()).toBe(true);
   });
 
-  it("sees tasks added to a Dag after registration", () => {
+  it("sees tasks added to a Dag between registration and the first read", () => {
+    // Registration records Dag identity rather than a snapshot of its tasks, so
+    // a Dag assembled across several modules is still complete when it is read.
     const bundle = new Bundle();
     const dag = new Dag("example_dag");
     bundle.register(dag);
-    expect(listBundleTasks(bundle)).toEqual([]);
 
     const handler = async () => "late";
     dag.task("late_task", handler);
     expect(bundle.getTaskHandler("example_dag", "late_task")).toBe(handler);
-    expect(listBundleTasks(bundle)).toContainEqual({
-      dagId: "example_dag",
-      taskId: "late_task",
-    });
+    expect(bundleDagTaskIds(bundle).get("example_dag")).toContain("late_task");
+  });
+
+  it("rejects a task added to a Dag the bundle has already reported", () => {
+    const dag = new Dag("example_dag");
+    dag.task("extract", async () => undefined);
+    const bundle = new Bundle(dag);
+    // Reporting what the bundle provides is what finalizes a native Dag;
+    // enumerating what it can dispatch does not.
+    expect(bundleDagTaskIds(bundle)).toEqual(new Map([["example_dag", ["extract"]]]));
+    finalizeBundleDags(bundle);
+
+    expect(() => dag.task("late_task", async () => "late")).toThrowError(
+      /Task "late_task" cannot be added to Dag "example_dag" after the Dag was read/,
+    );
   });
 });

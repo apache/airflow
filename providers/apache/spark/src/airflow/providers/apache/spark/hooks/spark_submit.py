@@ -31,7 +31,7 @@ from collections import deque
 from collections.abc import Iterator
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import requests
 
@@ -48,12 +48,88 @@ with contextlib.suppress(ImportError, NameError):
     from airflow.providers.cncf.kubernetes import kube_client
 
 if TYPE_CHECKING:
+    from kubernetes.client import V1PodSpec, V1PodStatus
     from requests.auth import AuthBase
 
 DEFAULT_SPARK_BINARY = "spark-submit"
 ALLOWED_SPARK_BINARIES = [DEFAULT_SPARK_BINARY, "spark2-submit", "spark3-submit"]
 
 _K8S_WAIT_APP_COMPLETION_CONF = "spark.kubernetes.submission.waitAppCompletion"
+
+_SENSITIVE_KEYWORD_RE = re.compile(r"secret|password", re.IGNORECASE)
+_WHITESPACE_RE = re.compile(r"\s")
+_NON_WHITESPACE_RE = re.compile(r"\S")
+# Where a quoted value may stop at the latest: the quote followed by whitespace, or a newline.
+_QUOTED_VALUE_LIMIT_RE = {quote: re.compile(rf"\n|{quote}(?=\s)") for quote in ("'", '"')}
+
+
+def _mask_sensitive_values(text: str) -> str:
+    r"""
+    Mask the value of every ``key=value`` / ``key value`` pair whose key contains ``secret`` or ``password``.
+
+    Produces the same output as the single regular expression used previously::
+
+        (\S*?(?:secret|password)\S*?(?:=|\s+)(['"]?))(?:(?!\2\s).)*(\2)  ->  \1******\3
+
+    but scans the input in linear time. That pattern backtracked quadratically or worse on long tokens,
+    and it runs over arbitrary spark-submit output, so a single long log line could stall the worker.
+
+    - The key starts where scanning resumed within the current token and ends at the first ``=``
+      after the keyword, or at the whitespace ending the token.
+    - A value opening with a quote extends to the last matching quote before either that quote
+      followed by whitespace or a newline; the value is then masked between the quotes.
+    - Any other value, including an unterminated quoted one, is masked up to the next whitespace.
+    """
+    length = len(text)
+    masked: list[str] = []
+    copied = 0
+    pos = 0
+    while True:
+        token = _NON_WHITESPACE_RE.search(text, pos)
+        if token is None:
+            break
+        token_start = token.start()
+        token_end_match = _WHITESPACE_RE.search(text, token_start)
+        token_end = token_end_match.start() if token_end_match else length
+        keyword = _SENSITIVE_KEYWORD_RE.search(text, token_start, token_end)
+        if keyword is None:
+            pos = token_end
+            continue
+        equals = text.find("=", keyword.end(), token_end)
+        if equals != -1:
+            value_start = equals + 1
+        elif token_end < length:
+            next_token = _NON_WHITESPACE_RE.search(text, token_end)
+            value_start = next_token.start() if next_token else length
+        else:
+            # Last token and nothing separates the key from a value.
+            break
+
+        if value_start < length and text[value_start] in "'\"":
+            quote = text[value_start]
+            limit = _QUOTED_VALUE_LIMIT_RE[quote].search(text, value_start + 1)
+            if limit is None:
+                limit_end = length
+            elif limit.group() == quote:
+                limit_end = limit.end()
+            else:
+                limit_end = limit.start()
+            closing = text.rfind(quote, value_start + 1, limit_end)
+            if closing != -1:
+                masked.append(text[copied : value_start + 1])
+                masked.append("******")
+                copied = closing
+                pos = closing + 1
+                continue
+
+        value_end_match = _WHITESPACE_RE.search(text, value_start)
+        value_end = value_end_match.start() if value_end_match else length
+        masked.append(text[copied:value_start])
+        masked.append("******")
+        copied = pos = value_end
+    masked.append(text[copied:])
+    return "".join(masked)
+
 
 # The JVM's default uncaught-exception handler always prints this exact shape.
 _EXCEPTION_START_RE = re.compile(r'Exception in thread "[^"]*"')
@@ -64,7 +140,7 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
     Wrap the spark-submit binary to kick off a spark-submit job; requires "spark-submit" binary in the PATH.
 
     :param conf: Arbitrary Spark configuration properties
-    :param spark_conn_id: The :ref:`spark connection id <howto/connection:spark>` as configured
+    :param conn_id: The :ref:`spark connection id <howto/connection:spark>` as configured
         in Airflow administration. When an invalid connection_id is supplied, it will default
         to yarn.
     :param files: Upload additional files to the executor running the job, separated by a
@@ -143,6 +219,7 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
         ``keytab`` and ``principal`` configured use ``requests-kerberos``
         automatically. Defaults to ``None`` (no auth for non-Kerberos
         connections).
+    :param kubernetes_driver_container_name: Name of the Spark driver container used for identification to track status
     """
 
     conn_name_attr = "conn_id"
@@ -273,6 +350,7 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
         track_driver_via_k8s_api: bool = False,
         yarn_track_via_rm_api: bool = False,
         yarn_rm_auth: AuthBase | None = None,
+        kubernetes_driver_container_name: str | None = None,
     ) -> None:
         super().__init__()
         self._conf = conf or {}
@@ -302,7 +380,7 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
         self._verbose = verbose
         self._submit_sp: Any | None = None
         self._yarn_application_id: str | None = None
-        self._kubernetes_driver_pod: str | None = None
+        self._kubernetes_driver_pod_name: str | None = None
         self._kubernetes_application_id: str | None = None
         self.spark_binary = spark_binary
         self._properties_file = properties_file
@@ -334,6 +412,7 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
         # `_track_yarn_application` does not re-fetch the Spark connection
         # (and re-hit any configured Secrets Backend) on every iteration.
         self._yarn_rm_base_url: str | None = None
+        self.kubernetes_driver_container_name = kubernetes_driver_container_name
 
     def _resolve_should_track_driver_status(self) -> bool:
         """
@@ -405,6 +484,7 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
             # fallback if connection lookup fails; overridden by rest-scheme/rest-port extras below
             "rest_scheme": "http",
             "rest_port": 6066,
+            "rest_endpoint": None,
         }
 
         try:
@@ -457,6 +537,17 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
                     conn_data["keytab"] = self._create_keytab_path_from_base64_keytab(
                         base64_keytab, conn_data["principal"]
                     )
+            # Construct the Standalone Restendpoint
+            if (
+                conn.conn_type == "spark"
+                and conn_data["master"].startswith("spark://")
+                and conn_data["deploy_mode"] == "cluster"
+                and "," not in conn_data["master"]  # only consider single master, non-HA for now
+            ):
+                host = conn_data["master"].replace("spark://", "").strip()
+                conn_data["rest_endpoint"] = (
+                    f"{conn_data['rest_scheme']}://{host.rsplit(':', 1)[0]}:{conn_data['rest_port']}"
+                )
         except AirflowException:
             self.log.info(
                 "Could not load connection string %s, defaulting to %s", self._conn_id, conn_data["master"]
@@ -516,26 +607,9 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
     def _mask_cmd(self, connection_cmd: str | list[str]) -> str:
         # Mask any password related fields in application args with key value pair
         # where key contains password (case insensitive), e.g. HivePassword='abc'
-        connection_cmd_masked = re.sub(
-            r"("
-            r"\S*?"  # Match all non-whitespace characters before...
-            r"(?:secret|password)"  # ...literally a "secret" or "password"
-            # word (not capturing them).
-            r"\S*?"  # All non-whitespace characters before either...
-            r"(?:=|\s+)"  # ...an equal sign or whitespace characters
-            # (not capturing them).
-            r"(['\"]?)"  # An optional single or double quote.
-            r")"  # This is the end of the first capturing group.
-            r"(?:(?!\2\s).)*"  # All characters between optional quotes
-            # (matched above); if the value is quoted,
-            # it may contain whitespace.
-            r"(\2)",  # Optional matching quote.
-            r"\1******\3",
-            " ".join(connection_cmd),
-            flags=re.I,
-        )
-
-        return connection_cmd_masked
+        if isinstance(connection_cmd, str):
+            connection_cmd = [connection_cmd]
+        return _mask_sensitive_values(" ".join(connection_cmd))
 
     @property
     def _submit_log_tail(self) -> str:
@@ -675,16 +749,15 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
         :return: full command to be executed
         """
         curl_max_wait_time = 30
-        spark_host = self._connection["master"]
-        if spark_host.endswith(":6066"):
-            spark_host = spark_host.replace("spark://", "http://")
+        if self._connection["rest_endpoint"]:
+            spark_host = self._connection["rest_endpoint"]
             connection_cmd = [
                 "/usr/bin/curl",
                 "--max-time",
                 str(curl_max_wait_time),
                 f"{spark_host}/v1/submissions/status/{self._driver_id}",
             ]
-            self.log.info(connection_cmd)
+            self.log.debug(connection_cmd)
 
             # The driver id so we can poll for its status
             if not self._driver_id:
@@ -857,13 +930,13 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
                 # "pod name: <name>-driver" and "submission ID spark:<name>-driver"
                 match_driver_pod = re.search(r"\s*pod name: ((.+?)-([a-z0-9]+)-driver$)", line)
                 if match_driver_pod:
-                    self._kubernetes_driver_pod = match_driver_pod.group(1)
-                    self.log.info("Identified spark driver pod: %s", self._kubernetes_driver_pod)
-                if not self._kubernetes_driver_pod:
+                    self._kubernetes_driver_pod_name = match_driver_pod.group(1)
+                    self.log.info("Identified spark driver pod: %s", self._kubernetes_driver_pod_name)
+                if not self._kubernetes_driver_pod_name:
                     match_submission_id = re.search(r"submission ID spark:(.+?-driver)", line)
                     if match_submission_id:
-                        self._kubernetes_driver_pod = match_submission_id.group(1)
-                        self.log.info("Identified spark driver pod: %s", self._kubernetes_driver_pod)
+                        self._kubernetes_driver_pod_name = match_submission_id.group(1)
+                        self.log.info("Identified spark driver pod: %s", self._kubernetes_driver_pod_name)
 
                 match_application_id = re.search(r"\s*spark-app-selector -> (spark-([a-z0-9]+)), ", line)
                 if match_application_id:
@@ -1174,18 +1247,21 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
                         f"Failed to poll for the driver status {max_missed_job_status_reports} times: "
                         f"returncode = {returncode}"
                     )
+            else:
+                missed_job_status_reports = 0
 
     def _poll_k8s_driver_via_api(self) -> str | None:
         """
-        Poll the K8s driver pod phase until it reaches a terminal state.
+        Poll the K8s driver container status or pod phase until it reaches a terminal state.
 
         Returns the terminal phase string (e.g. ``"Succeeded"``) on normal completion,
         or ``None`` if the pod vanished mid-poll (404 — likely deleted by ``on_kill``).
         Raises ``RuntimeError`` on failure phases or unrecoverable API errors.
         """
-        pod_name = self._kubernetes_driver_pod
+        kubernetes_driver_pod_name = self._kubernetes_driver_pod_name
+        kubernetes_driver_container_name = (self.kubernetes_driver_container_name or "").strip()
         namespace = self._connection["namespace"]
-        app_id = self._kubernetes_application_id or pod_name
+        app_id = self._kubernetes_application_id or kubernetes_driver_pod_name
 
         client = kube_client.get_kube_client()
         poll_interval = max(self._status_poll_interval, 20)
@@ -1201,26 +1277,29 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
         consecutive_api_errors = 0
         max_consecutive_api_errors = 3
         consecutive_pending = 0
-        pending_warn_threshold = 10
+        consecutive_waiting = 0
+        waiting_or_pending_warn_threshold = 10
+        terminal_phase: str | None = None
+        driver_container_logged = False
 
         try:
-            if not pod_name:
+            if not kubernetes_driver_pod_name:
                 raise ValueError("K8s driver pod name not set; cannot poll status.")
             while True:
                 try:
-                    pod = client.read_namespaced_pod(pod_name, namespace)
+                    pod = client.read_namespaced_pod(kubernetes_driver_pod_name, namespace)
                     consecutive_api_errors = 0
                 except kube_client.ApiException as e:
                     if e.status == 404:
                         self.log.info(
                             "Driver pod %s not found (404); pod was likely deleted by on_kill. Exiting poll loop.",
-                            pod_name,
+                            kubernetes_driver_pod_name,
                         )
                         return None
                     consecutive_api_errors += 1
                     self.log.warning(
                         "ApiException polling pod %s (%d/%d): %s",
-                        pod_name,
+                        kubernetes_driver_pod_name,
                         consecutive_api_errors,
                         max_consecutive_api_errors,
                         e,
@@ -1232,12 +1311,79 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
                         ) from e
                     time.sleep(poll_interval)
                     continue
+                driver_container = None
 
-                phase = pod.status.phase or "Initializing"
+                status = cast("V1PodStatus", pod.status)
+                pod_spec = cast("V1PodSpec", pod.spec)
+                for container in pod_spec.containers:
+                    if kubernetes_driver_container_name:
+                        if kubernetes_driver_container_name.lower() == container.name.lower():
+                            driver_container = container
+                            break
+                        continue
+                    if "driver" in container.name.lower():
+                        driver_container = container
+                        break
+                    if "spark" in container.name.lower():
+                        driver_container = container
+                    if len(pod_spec.containers) == 1:
+                        driver_container = container
+                if kubernetes_driver_container_name and not driver_container:
+                    with contextlib.suppress(Exception):
+                        self._delete_driver_pod()
+                    self.log.error(
+                        "kubernetes_driver_container_name %r does not match any container in pod %s "
+                        "(containers: %s). Deleted the driver pod; check kubernetes_driver_container_name "
+                        "for a typo.",
+                        kubernetes_driver_container_name,
+                        kubernetes_driver_pod_name,
+                        [container.name for container in pod_spec.containers],
+                    )
+                    raise ValueError(
+                        f"The driver container name provided does not match any of the containers in pod "
+                        f"{kubernetes_driver_pod_name}. See the task log for details."
+                    )
+                container_completed = False
+                if driver_container:
+                    if not driver_container_logged:
+                        self.log.info("%s has been identified as the driver container", driver_container.name)
+                        driver_container_logged = True
+                    for container_status in status.container_statuses or []:
+                        if container_status.name == driver_container.name:
+                            if container_status.state and container_status.state.terminated:
+                                driver_exit_code = container_status.state.terminated.exit_code
+                                if driver_exit_code == 0:
+                                    container_completed = True
+                                    break
+                                self.log.error(
+                                    "Spark application %s failed: driver container %s exited with "
+                                    "non-zero status code %s (reason: %s).",
+                                    app_id,
+                                    driver_container.name,
+                                    driver_exit_code,
+                                    container_status.state.terminated.reason,
+                                )
+                                raise RuntimeError(
+                                    f"Spark application {app_id} failed: driver container exited with "
+                                    f"code {driver_exit_code}. See the task log for details."
+                                )
+                            if container_status.state and container_status.state.waiting:
+                                consecutive_waiting += 1
+                                if consecutive_waiting == waiting_or_pending_warn_threshold:
+                                    self.log.warning(
+                                        "Driver container %s has been waiting for %d polls (~%ds); "
+                                        "it may be unschedulable. Continuing to wait — set execution_timeout to bound wait time.",
+                                        driver_container.name,
+                                        consecutive_waiting,
+                                        consecutive_waiting * poll_interval,
+                                    )
+                            else:
+                                consecutive_waiting = 0
+                phase = status.phase or "Initializing"
                 self.log.info("Application status for %s (phase: %s)", app_id, phase)
                 if phase == "Succeeded":
-                    if pod.status.container_statuses:
-                        cs = pod.status.container_statuses[0]
+                    if status.container_statuses:
+                        cs = status.container_statuses[0]
                         if cs.state and cs.state.terminated:
                             t = cs.state.terminated
                             self.log.info(
@@ -1249,20 +1395,27 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
                             )
                     terminal_phase = phase
                     break
-                if phase == "Failed":
+                if phase == "Failed" and not container_completed:
                     container_state = ""
-                    if pod.status.container_statuses:
-                        cs = pod.status.container_statuses[0]
+                    if status.container_statuses:
+                        cs = status.container_statuses[0]
                         if cs.state and cs.state.terminated:
                             container_state = f" exit_code={cs.state.terminated.exit_code} reason={cs.state.terminated.reason}"
                     raise RuntimeError(f"Spark application {app_id} failed (phase=Failed{container_state})")
+                if phase == "Failed" and container_completed and driver_container:
+                    self.log.warning(
+                        "Driver pod %s reported phase=Failed, but driver container %s exited 0; "
+                        "treating the Spark application as succeeded.",
+                        kubernetes_driver_pod_name,
+                        driver_container.name,
+                    )
                 if phase == "Pending":
                     consecutive_pending += 1
-                    if consecutive_pending == pending_warn_threshold:
+                    if consecutive_pending == waiting_or_pending_warn_threshold:
                         self.log.warning(
                             "Driver pod %s has been Pending for %d polls (~%ds); "
                             "it may be unschedulable. Continuing to wait — set execution_timeout to bound wait time.",
-                            pod_name,
+                            kubernetes_driver_pod_name,
                             consecutive_pending,
                             consecutive_pending * poll_interval,
                         )
@@ -1280,6 +1433,11 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
                         )
                 else:
                     consecutive_unknown = 0
+                if container_completed:
+                    # Driver container exited 0 — the application succeeded even if the
+                    # pod phase still reads "Running" at this poll.
+                    terminal_phase = "Succeeded"
+                    break
                 time.sleep(poll_interval)
             # Pod deletion is best-effort cleanup. If it fails (e.g. already garbage collected or RBAC
             # denied), suppress the error so terminal_phase is still returned and the task
@@ -1296,17 +1454,30 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
 
         :return: full command to kill a driver
         """
-        # Assume that spark-submit is present in the path to the executing user
-        connection_cmd = [self._connection["spark_binary"]]
+        curl_max_wait_time = 30
+        if self._connection["rest_endpoint"]:
+            spark_host = self._connection["rest_endpoint"]
+            connection_cmd = [
+                "/usr/bin/curl",
+                "--max-time",
+                str(curl_max_wait_time),
+                "-X",
+                "POST",
+                f"{spark_host}/v1/submissions/kill/{self._driver_id}",
+            ]
+            self.log.debug(connection_cmd)
 
-        # The url to the spark master
-        connection_cmd += ["--master", self._connection["master"]]
+        else:
+            connection_cmd = self._get_spark_binary_path()
 
-        # The actual kill command
-        if self._driver_id:
-            connection_cmd += ["--kill", self._driver_id]
+            # The url to the spark master
+            connection_cmd += ["--master", self._connection["master"]]
 
-        self.log.debug("Spark-Kill cmd: %s", connection_cmd)
+            # The actual kill command
+            if self._driver_id:
+                connection_cmd += ["--kill", self._driver_id]
+
+            self.log.debug("Spark-Kill cmd: %s", connection_cmd)
 
         return connection_cmd
 
@@ -1314,19 +1485,19 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
         """Delete the Kubernetes driver pod, logging a warning on failure."""
         import kubernetes
 
-        self.log.info("Deleting driver pod %s on Kubernetes", self._kubernetes_driver_pod)
+        self.log.info("Deleting driver pod %s on Kubernetes", self._kubernetes_driver_pod_name)
         try:
             client = kube_client.get_kube_client()
             client.delete_namespaced_pod(
-                self._kubernetes_driver_pod,
+                cast("str", self._kubernetes_driver_pod_name),
                 self._connection["namespace"],
                 body=kubernetes.client.V1DeleteOptions(),
-                pretty=True,
+                pretty="true",
             )
-            self.log.info("Deleted driver pod %s", self._kubernetes_driver_pod)
+            self.log.info("Deleted driver pod %s", self._kubernetes_driver_pod_name)
         except kube_client.ApiException:
             self.log.exception(
-                "Exception when attempting to delete driver pod %s", self._kubernetes_driver_pod
+                "Exception when attempting to delete driver pod %s", self._kubernetes_driver_pod_name
             )
 
     def on_kill(self) -> None:
@@ -1342,7 +1513,7 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
                     "Spark driver %s killed with return code: %s", self._driver_id, driver_kill.wait()
                 )
 
-        if self._should_track_driver_via_k8s_api() and self._kubernetes_driver_pod:
+        if self._should_track_driver_via_k8s_api() and self._kubernetes_driver_pod_name:
             # spark-submit exits early under waitAppCompletion=false, so _submit_sp.poll() is
             # not None during the poll loop — the deletion block below is skipped on kill.
             self._delete_driver_pod()
@@ -1377,7 +1548,7 @@ class SparkSubmitHook(BaseHook, LoggingMixin):
                 ) as yarn_kill:
                     self.log.info("YARN app killed with return code: %s", yarn_kill.wait())
 
-            if self._kubernetes_driver_pod:
+            if self._kubernetes_driver_pod_name:
                 self._delete_driver_pod()
 
         # Opt-in REST kill path — uses the same RM endpoint as polling, no

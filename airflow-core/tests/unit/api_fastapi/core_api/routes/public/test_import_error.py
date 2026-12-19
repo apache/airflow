@@ -16,15 +16,15 @@
 # under the License.
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest import mock
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from airflow.api_fastapi.auth.managers.models.resource_details import AccessView, DagDetails
-from airflow.api_fastapi.core_api.routes.public.import_error import REDACTED_STACKTRACE
+from airflow.api_fastapi.core_api.security import REDACTED_FILE_CONTENT
 from airflow.models import DagModel
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.errors import ParseImportError
@@ -47,9 +47,9 @@ FILENAME3 = "Lorem_ipsum.py"
 STACKTRACE1 = "test_stacktrace1"
 STACKTRACE2 = "test_stacktrace2"
 STACKTRACE3 = "Lorem ipsum dolor sit amet, consectetur adipiscing elit."
-TIMESTAMP1 = datetime(2024, 6, 15, 1, 0, tzinfo=timezone.utc)
-TIMESTAMP2 = datetime(2024, 6, 15, 5, 0, tzinfo=timezone.utc)
-TIMESTAMP3 = datetime(2024, 6, 15, 3, 0, tzinfo=timezone.utc)
+TIMESTAMP1 = datetime(2024, 6, 15, 1, 0, tzinfo=UTC)
+TIMESTAMP2 = datetime(2024, 6, 15, 5, 0, tzinfo=UTC)
+TIMESTAMP3 = datetime(2024, 6, 15, 3, 0, tzinfo=UTC)
 IMPORT_ERROR_NON_EXISTED_ID = 9999
 IMPORT_ERROR_NON_EXISTED_KEY = "non_existed_key"
 BUNDLE_NAME = "testing"
@@ -171,6 +171,7 @@ class TestGetImportError:
                 {
                     "timestamp": from_datetime_to_zulu_without_ms(TIMESTAMP1),
                     "filename": FILENAME1,
+                    "source_reference": None,
                     "stack_trace": STACKTRACE1,
                     "bundle_name": BUNDLE_NAME,
                 },
@@ -181,6 +182,7 @@ class TestGetImportError:
                 {
                     "timestamp": from_datetime_to_zulu_without_ms(TIMESTAMP2),
                     "filename": FILENAME2,
+                    "source_reference": None,
                     "stack_trace": STACKTRACE2,
                     "bundle_name": BUNDLE_NAME,
                 },
@@ -191,6 +193,7 @@ class TestGetImportError:
                 {
                     "timestamp": from_datetime_to_zulu_without_ms(TIMESTAMP3),
                     "filename": FILENAME3,
+                    "source_reference": None,
                     "stack_trace": STACKTRACE3,
                     "bundle_name": BUNDLE_NAME,
                 },
@@ -208,6 +211,7 @@ class TestGetImportError:
         test_client,
         permitted_dag_model_all,
         import_errors,
+        url_safe_serializer,
     ):
         import_error: ParseImportError | None = (
             import_errors[prepared_import_error_idx] if prepared_import_error_idx is not None else None
@@ -219,8 +223,44 @@ class TestGetImportError:
         if expected_status_code != 200:
             return
 
-        expected_body.update({"import_error_id": import_error_id})
+        expected_body.update(
+            {
+                "import_error_id": import_error_id,
+                "file_token": url_safe_serializer.dumps(
+                    {"bundle_name": import_error.bundle_name, "relative_fileloc": import_error.filename}
+                ),
+            }
+        )
         assert response.json() == expected_body
+
+    @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager")
+    def test_get_import_error_with_source_reference(
+        self, mock_get_auth_manager, test_client, session, permitted_dag_model_all, url_safe_serializer
+    ):
+        error = ParseImportError(
+            bundle_name=BUNDLE_NAME,
+            filename=FILENAME1,
+            source_reference="archive.zip/dags/my_dag.py",
+            stacktrace=STACKTRACE1,
+            timestamp=TIMESTAMP1,
+        )
+        session.add(error)
+        session.commit()
+
+        set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, permitted_dag_model_all)
+        response = test_client.get(f"/importErrors/{error.id}")
+        assert response.status_code == 200
+        assert response.json() == {
+            "import_error_id": error.id,
+            "timestamp": from_datetime_to_zulu_without_ms(TIMESTAMP1),
+            "filename": FILENAME1,
+            "source_reference": "archive.zip/dags/my_dag.py",
+            "stack_trace": STACKTRACE1,
+            "bundle_name": BUNDLE_NAME,
+            "file_token": url_safe_serializer.dumps(
+                {"bundle_name": BUNDLE_NAME, "relative_fileloc": FILENAME1}
+            ),
+        }
 
     def test_should_raises_401_unauthenticated(self, unauthenticated_test_client, import_errors):
         import_error_id = import_errors[0].id
@@ -255,6 +295,7 @@ class TestGetImportError:
         permitted_dag_model_all,
         not_permitted_dag_model,
         import_errors,
+        url_safe_serializer,
     ):
         import_error_id = import_errors[0].id
         set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, permitted_dag_model_all)
@@ -266,8 +307,12 @@ class TestGetImportError:
             "import_error_id": import_error_id,
             "timestamp": from_datetime_to_zulu_without_ms(TIMESTAMP1),
             "filename": FILENAME1,
+            "source_reference": None,
             "stack_trace": "REDACTED - you do not have read permission on all Dags in the file",
             "bundle_name": BUNDLE_NAME,
+            "file_token": url_safe_serializer.dumps(
+                {"bundle_name": BUNDLE_NAME, "relative_fileloc": FILENAME1}
+            ),
         }
 
     @pytest.mark.parametrize(
@@ -285,6 +330,7 @@ class TestGetImportError:
         import_errors,
         can_view_all_import_errors,
         expected_status_code,
+        url_safe_serializer,
     ):
         """A file with no registered Dag has no per-Dag key to authorize on, so
         visibility is gated on the dedicated ``IMPORT_ERRORS_ALL`` view: callers
@@ -303,8 +349,12 @@ class TestGetImportError:
                 "import_error_id": import_error_id,
                 "timestamp": from_datetime_to_zulu_without_ms(TIMESTAMP1),
                 "filename": FILENAME1,
+                "source_reference": None,
                 "stack_trace": STACKTRACE1,
                 "bundle_name": BUNDLE_NAME,
+                "file_token": url_safe_serializer.dumps(
+                    {"bundle_name": BUNDLE_NAME, "relative_fileloc": FILENAME1}
+                ),
             }
         # The unregistered-file view is what gates access, scoped to the file's
         # team (None for the un-teamed "testing" bundle).
@@ -522,6 +572,128 @@ class TestGetImportErrors:
         assert response_json["total_entries"] == expected_total_entries
         assert [ie["filename"] for ie in response_json["import_errors"]] == expected_filenames
 
+    @pytest.mark.parametrize(
+        ("filename_folder", "expected_filenames"),
+        [
+            pytest.param(
+                "team_a",
+                ["team_a/dag.py", "team_a/etl/dag.py", "team_a/etl2/dag.py"],
+                id="folder-and-subfolders",
+            ),
+            pytest.param(
+                "team_a/",
+                ["team_a/dag.py", "team_a/etl/dag.py", "team_a/etl2/dag.py"],
+                id="trailing-slash",
+            ),
+            pytest.param("team_a/etl", ["team_a/etl/dag.py"], id="subfolder-only"),
+            pytest.param("team_%", [], id="like-wildcard-is-literal"),
+            pytest.param("/", [], id="root-slash-matches-nothing"),
+        ],
+    )
+    @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager", autospec=True)
+    def test_get_import_errors_filename_folder_filter(
+        self,
+        mock_get_auth_manager,
+        test_client,
+        session,
+        filename_folder,
+        expected_filenames,
+    ):
+        """The folder filter matches the folder and its subfolders, never a folder that merely
+        shares its name as a prefix (``team_alpha`` for ``team_a``, ``team_a/etl2`` for
+        ``team_a/etl``) nor files at the bundle root.
+        """
+        clear_db_import_errors()
+        filenames = [
+            "team_a/dag.py",
+            "team_a/etl/dag.py",
+            "team_a/etl2/dag.py",
+            "team_alpha/dag.py",
+            "team_a.py",
+        ]
+        session.add_all(
+            ParseImportError(
+                bundle_name=BUNDLE_NAME, filename=filename, stacktrace=STACKTRACE1, timestamp=TIMESTAMP1
+            )
+            for filename in filenames
+        )
+        session.commit()
+        set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, set())
+        set_mock_auth_manager__authorize_view(mock_get_auth_manager, True)
+
+        response = test_client.get("/importErrors", params={"filename_folder": filename_folder, "limit": 100})
+
+        assert response.status_code == 200
+        response_json = response.json()
+        returned = sorted(ie["filename"] for ie in response_json["import_errors"])
+        expected = sorted(expected_filenames)
+        assert returned == expected
+        assert response_json["total_entries"] == len(expected)
+
+    @pytest.mark.parametrize(
+        ("bundle_name", "expected_filenames"),
+        [
+            pytest.param(BUNDLE_NAME, ["team_a/dag.py", "team_a/etl/dag.py"], id="testing-bundle"),
+            pytest.param("other_bundle", ["team_a/etl/other.py"], id="other-bundle"),
+        ],
+    )
+    @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager", autospec=True)
+    def test_get_import_errors_filename_folder_scoped_by_bundle(
+        self, mock_get_auth_manager, test_client, session, bundle_name, expected_filenames
+    ):
+        """Selecting a folder in the UI sends it with its bundle: the same folder path in another
+        bundle is a different folder and must not leak into the result.
+        """
+        clear_db_import_errors()
+        session.add_all(
+            ParseImportError(
+                bundle_name=bundle, filename=filename, stacktrace=STACKTRACE1, timestamp=TIMESTAMP1
+            )
+            for bundle, filename in [
+                (BUNDLE_NAME, "team_a/dag.py"),
+                (BUNDLE_NAME, "team_a/etl/dag.py"),
+                (BUNDLE_NAME, "team_b/dag.py"),
+                ("other_bundle", "team_a/etl/other.py"),
+                ("other_bundle", "team_b/other.py"),
+            ]
+        )
+        session.commit()
+        set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, set())
+        set_mock_auth_manager__authorize_view(mock_get_auth_manager, True)
+
+        response = test_client.get(
+            "/importErrors",
+            params={"filename_folder": "team_a", "bundle_name": bundle_name, "limit": 100},
+        )
+
+        assert response.status_code == 200
+        response_json = response.json()
+        assert sorted(ie["filename"] for ie in response_json["import_errors"]) == expected_filenames
+        assert response_json["total_entries"] == len(expected_filenames)
+
+    # MySQL compares the ``filename`` column with the database's (usually case-insensitive)
+    # default collation, so there ``team_a`` and ``TEAM_A`` are the same folder.
+    @pytest.mark.backend("sqlite", "postgres")
+    @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager", autospec=True)
+    def test_get_import_errors_filename_folder_is_case_sensitive(
+        self, mock_get_auth_manager, test_client, session
+    ):
+        clear_db_import_errors()
+        session.add_all(
+            ParseImportError(
+                bundle_name=BUNDLE_NAME, filename=filename, stacktrace=STACKTRACE1, timestamp=TIMESTAMP1
+            )
+            for filename in ["team_a/dag.py", "TEAM_A/dag.py", "Team_A/etl/dag.py"]
+        )
+        session.commit()
+        set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, set())
+        set_mock_auth_manager__authorize_view(mock_get_auth_manager, True)
+
+        response = test_client.get("/importErrors", params={"filename_folder": "team_a"})
+
+        assert response.status_code == 200
+        assert [ie["filename"] for ie in response.json()["import_errors"]] == ["team_a/dag.py"]
+
     @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager")
     def test_get_import_errors_bundle_name_and_filename_filter(
         self,
@@ -626,6 +798,45 @@ class TestGetImportErrors:
         mock_view.assert_called_once_with(
             access_view=AccessView.IMPORT_ERRORS_ALL, user=mock.ANY, team_name=None
         )
+
+    @pytest.mark.parametrize(
+        ("order_by", "expected_filenames"),
+        [
+            ("source_reference", [FILENAME2, FILENAME3, FILENAME1]),
+            ("-source_reference", [FILENAME1, FILENAME3, FILENAME2]),
+        ],
+    )
+    @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager")
+    def test_get_import_errors_source_reference(
+        self,
+        mock_get_auth_manager,
+        test_client,
+        session,
+        order_by,
+        expected_filenames,
+        permitted_dag_model_all,
+    ):
+        source_references = {
+            FILENAME1: f"c.zip/{FILENAME1}",
+            FILENAME2: f"a.zip/{FILENAME2}",
+            FILENAME3: f"b.zip/{FILENAME3}",
+        }
+        for filename, source_reference in source_references.items():
+            session.execute(
+                update(ParseImportError)
+                .where(ParseImportError.filename == filename)
+                .values(source_reference=source_reference)
+            )
+        session.commit()
+        set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, permitted_dag_model_all)
+        set_mock_auth_manager__batch_is_authorized_dag(mock_get_auth_manager, True)
+
+        response = test_client.get("/importErrors", params={"order_by": order_by})
+
+        assert response.status_code == 200
+        assert [(e["filename"], e["source_reference"]) for e in response.json()["import_errors"]] == [
+            (filename, source_references[filename]) for filename in expected_filenames
+        ]
 
     def test_should_raises_401_unauthenticated(self, unauthenticated_test_client):
         response = unauthenticated_test_client.get("/importErrors")
@@ -746,6 +957,7 @@ class TestGetImportErrors:
         expected_stack_trace,
         permitted_dag_model_all,
         import_errors,
+        url_safe_serializer,
     ):
         dag_id1 = "dag_id1"
         mock_get_dag_id_to_team_name_mapping.return_value = {dag_id1: team}
@@ -768,8 +980,12 @@ class TestGetImportErrors:
                     "import_error_id": import_errors[0].id,
                     "timestamp": from_datetime_to_zulu_without_ms(TIMESTAMP1),
                     "filename": FILENAME1,
+                    "source_reference": None,
                     "stack_trace": expected_stack_trace,
                     "bundle_name": BUNDLE_NAME,
+                    "file_token": url_safe_serializer.dumps(
+                        {"bundle_name": BUNDLE_NAME, "relative_fileloc": FILENAME1}
+                    ),
                 }
             ],
         }
@@ -1061,7 +1277,7 @@ class TestImportErrorFileAuthorization:
         body = response.json()
         mixed_entries = [err for err in body["import_errors"] if err["filename"] == self.MIXED_FILE_RELATIVE]
         assert len(mixed_entries) == 1
-        assert mixed_entries[0]["stack_trace"] == REDACTED_STACKTRACE
+        assert mixed_entries[0]["stack_trace"] == REDACTED_FILE_CONTENT
 
     @pytest.mark.parametrize(
         ("can_view_all_import_errors", "expected_total_entries", "expected_stacktraces"),
