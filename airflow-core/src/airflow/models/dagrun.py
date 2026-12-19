@@ -362,6 +362,13 @@ class DagRun(Base, LoggingMixin):
     # This number is incremented only when the DagRun is re-Queued,
     # when the DagRun is cleared.
     clear_number: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default="0")
+    requested_state: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    """
+    The terminal state a user asked for while teardown tasks still had work to do.
+
+    A run marked success or failed keeps running until its teardown tasks finish, and then takes
+    this state instead of the one its task instances would give it.
+    """
     backfill_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("backfill.id"), nullable=True)
     """
     The backfill this DagRun is currently associated with.
@@ -776,6 +783,8 @@ class DagRun(Base, LoggingMixin):
         """
         if state not in State.dag_states:
             raise ValueError(f"invalid DagRun state: {state}")
+        if state != DagRunState.RUNNING:
+            self.requested_state = None
         if self._state != state:
             if state == DagRunState.QUEUED:
                 self.queued_at = timezone.utcnow()
@@ -1450,8 +1459,15 @@ class DagRun(Base, LoggingMixin):
 
         tis_for_dagrun_state = self._tis_for_dagrun_state(dag=dag, tis=tis)
 
+        # A user marked the run while teardown tasks were pending. The listeners were notified then,
+        # and a manually set state runs no Dag callbacks, so only the state is left to apply.
+        if not unfinished.tis and self.requested_state is not None:
+            self.log.info("Marking run %s %s as requested", self, self.requested_state)
+            self.set_state(DagRunState(self.requested_state))
+            if self.state == DagRunState.SUCCESS and dag.deadline:
+                Deadline.prune_deadlines(session=session, conditions={DagRun.id: self.id})
         # if all tasks finished and at least one failed, the run failed
-        if not unfinished.tis and any(x.state in State.failed_states for x in tis_for_dagrun_state):
+        elif not unfinished.tis and any(x.state in State.failed_states for x in tis_for_dagrun_state):
             self.log.info("Marking run %s failed", self)
             self.set_state(DagRunState.FAILED)
             self.notify_dagrun_state_changed(msg="task_failure")

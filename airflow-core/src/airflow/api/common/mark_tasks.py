@@ -199,6 +199,12 @@ def get_run_ids(
     return run_ids
 
 
+def _get_dag_run(dag_id: str, run_id: str, session: SASession) -> DagRun:
+    return session.execute(
+        select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id)
+    ).scalar_one()
+
+
 def _set_dag_run_state(dag_id: str, run_id: str, state: DagRunState, session: SASession):
     """
     Set dag run state in the DB.
@@ -215,9 +221,7 @@ def _set_dag_run_state(dag_id: str, run_id: str, state: DagRunState, session: SA
             refresh=True,
         )
 
-    dag_run = session.execute(
-        select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id)
-    ).scalar_one()
+    dag_run = _get_dag_run(dag_id, run_id, session)
 
     if state == DagRunState.QUEUED:
         dag_run.requeue(session=session)
@@ -241,7 +245,9 @@ def _set_dag_run_terminal_state(
 
     Running task instances are set to ``ti_state`` and non-finished ones to
     SKIPPED; finished task instances keep their state. Teardown tasks are left
-    untouched so they can complete their work.
+    untouched so they can complete their work. While any of them is unfinished the
+    run stays active with ``run_state`` recorded as its requested state, and takes
+    that state once they are done.
 
     :param dag: the Dag of which to alter state
     :param run_id: the Dag run_id to start looking from
@@ -316,8 +322,11 @@ def _set_dag_run_terminal_state(
         for ti in pending_normal_tis:
             ti.set_state(TaskInstanceState.SKIPPED, session=session)
 
-        # Set the dag run state only if there is no pending teardown (else this would not be scheduled later).
-        if not any(dag.task_dict[ti.task_id].is_teardown for ti in (running_tis + pending_tis)):
+        if any(dag.task_dict[ti.task_id].is_teardown for ti in (running_tis + pending_tis)):
+            # A finished run schedules nothing, so the run stays active until its teardown tasks
+            # are done and takes the requested state then.
+            _get_dag_run(dag.dag_id, run_id, session).requested_state = run_state
+        else:
             _set_dag_run_state(dag.dag_id, run_id, run_state, session)
 
     all_updated = pending_normal_tis + set_state(

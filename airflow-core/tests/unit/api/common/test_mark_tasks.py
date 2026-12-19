@@ -16,7 +16,8 @@
 # under the License.
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from datetime import timedelta
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 from sqlalchemy import select
@@ -27,7 +28,12 @@ from airflow.api.common.mark_tasks import (
     set_dag_run_state_to_success,
 )
 from airflow.models.dagrun import DagRun
+from airflow.models.deadline import Deadline
+from airflow.models.taskinstance import clear_task_instances
 from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import timezone
+from airflow.sdk.definitions.callback import AsyncCallback
+from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference
 from airflow.utils.state import DagRunState, State, TaskInstanceState
 
 if TYPE_CHECKING:
@@ -142,6 +148,115 @@ def test_set_dag_run_state_to_success_keeps_finished_task_states(
     assert updated_tis == []
     states = {ti.task_id: ti.state for ti in dr.get_task_instances(session=dag_maker.session)}
     assert states == {"finished": finished_state, "teardown": TaskInstanceState.SUCCESS}
+
+
+def _create_run_with_teardown(
+    dag_maker: DagMaker[SerializedDAG], states: dict[str, TaskInstanceState | None], **dag_kwargs
+):
+    with dag_maker("TEST_DAG_MARK_WITH_TEARDOWN", **dag_kwargs) as dag:
+        setup = EmptyOperator(task_id="setup").as_setup()
+        work = EmptyOperator(task_id="work")
+        teardown = EmptyOperator(task_id="teardown").as_teardown(setups=setup)
+        setup >> work >> teardown
+    dr = dag_maker.create_dagrun()
+    for ti in dr.get_task_instances(session=dag_maker.session):
+        ti.set_state(states[ti.task_id], session=dag_maker.session)
+    dag_maker.session.flush()
+    return dag, dr
+
+
+def _finish_teardown(dag: SerializedDAG, dr: DagRun, dag_maker: DagMaker[SerializedDAG]):
+    """Let the teardown succeed and have the scheduler decide the run's state."""
+    dr.get_task_instance("teardown", session=dag_maker.session).set_state(
+        TaskInstanceState.SUCCESS, session=dag_maker.session
+    )
+    dr.dag = dag
+    dr.update_state(session=dag_maker.session)
+
+
+@pytest.mark.parametrize(
+    ("work_state", "teardown_state"),
+    [
+        pytest.param(None, None, id="work-pending"),
+        pytest.param(TaskInstanceState.QUEUED, None, id="work-queued"),
+        pytest.param(TaskInstanceState.RUNNING, None, id="work-running"),
+        pytest.param(TaskInstanceState.SUCCESS, TaskInstanceState.RUNNING, id="teardown-running"),
+    ],
+)
+def test_run_marked_failed_stays_failed_once_its_teardown_finishes(
+    dag_maker: DagMaker[SerializedDAG],
+    work_state: TaskInstanceState | None,
+    teardown_state: TaskInstanceState | None,
+):
+    dag, dr = _create_run_with_teardown(
+        dag_maker, {"setup": TaskInstanceState.SUCCESS, "work": work_state, "teardown": teardown_state}
+    )
+
+    set_dag_run_state_to_failed(dag=dag, run_id=dr.run_id, commit=True, session=dag_maker.session)
+
+    assert (dr.state, dr.requested_state) == (DagRunState.RUNNING, DagRunState.FAILED)
+
+    _finish_teardown(dag, dr, dag_maker)
+
+    assert (dr.state, dr.requested_state) == (DagRunState.FAILED, None)
+
+
+def test_run_marked_success_stays_success_once_its_teardown_finishes(dag_maker: DagMaker[SerializedDAG]):
+    dag, dr = _create_run_with_teardown(
+        dag_maker, {"setup": TaskInstanceState.SUCCESS, "work": TaskInstanceState.FAILED, "teardown": None}
+    )
+
+    set_dag_run_state_to_success(dag=dag, run_id=dr.run_id, commit=True, session=dag_maker.session)
+    _finish_teardown(dag, dr, dag_maker)
+
+    assert (dr.state, dr.requested_state) == (DagRunState.SUCCESS, None)
+
+
+async def _notify_missed_deadline():
+    pass
+
+
+def test_run_marked_success_with_pending_teardown_drops_its_deadlines(dag_maker: DagMaker[SerializedDAG]):
+    dag, dr = _create_run_with_teardown(
+        dag_maker,
+        {"setup": TaskInstanceState.SUCCESS, "work": TaskInstanceState.RUNNING, "teardown": None},
+        deadline=DeadlineAlert(
+            reference=DeadlineReference.DAGRUN_QUEUED_AT,
+            interval=timedelta(hours=1),
+            callback=AsyncCallback(_notify_missed_deadline),
+        ),
+    )
+    dag_maker.session.add(
+        Deadline(
+            deadline_time=timezone.utcnow() + timedelta(hours=1),
+            callback=AsyncCallback(_notify_missed_deadline),
+            dagrun_id=dr.id,
+            deadline_alert_id=None,
+        )
+    )
+    dag_maker.session.flush()
+    deadlines = select(Deadline).where(Deadline.dagrun_id == dr.id)
+
+    set_dag_run_state_to_success(dag=dag, run_id=dr.run_id, commit=True, session=dag_maker.session)
+    _finish_teardown(dag, dr, dag_maker)
+
+    assert dag_maker.session.scalars(deadlines).all() == []
+
+
+@pytest.mark.parametrize("dag_run_state", [DagRunState.QUEUED, False])
+def test_clearing_a_task_drops_the_state_requested_for_its_run(
+    dag_maker: DagMaker[SerializedDAG], dag_run_state: DagRunState | Literal[False]
+):
+    dag, dr = _create_run_with_teardown(
+        dag_maker, {"setup": TaskInstanceState.SUCCESS, "work": TaskInstanceState.RUNNING, "teardown": None}
+    )
+    set_dag_run_state_to_failed(dag=dag, run_id=dr.run_id, commit=True, session=dag_maker.session)
+
+    work = dr.get_task_instance("work", session=dag_maker.session)
+    clear_task_instances([work], dag_maker.session, dag_run_state=dag_run_state)
+
+    dag_maker.session.refresh(dr)
+    assert dr.requested_state is None
 
 
 def test_find_task_relatives_downstream_skips_teardowns(dag_maker: DagMaker[SerializedDAG]):

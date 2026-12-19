@@ -600,6 +600,16 @@ def clear_task_instances(
         cleared.append(ti)
 
     tis = cleared
+    if tis:
+        # Whoever clears a task wants its result to count, so a state requested for the run no longer applies.
+        session.execute(
+            update(DagRun)
+            .where(
+                tuple_(DagRun.dag_id, DagRun.run_id).in_({(ti.dag_id, ti.run_id) for ti in tis}),
+                DagRun.requested_state.is_not(None),
+            )
+            .values(requested_state=None)
+        )
     reset_dag_runs = dag_run_state is not False
     if tis and (reset_dag_runs or run_on_latest_version):
         from airflow.models.dagrun import (  # Avoid circular import
