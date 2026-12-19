@@ -58,6 +58,25 @@ When making changes to the Execution API, you must:
 3. Update tests to cover both old and new versions.
 4. Ensure backward compatibility wherever possible.
 
+A version is released, and frozen, as soon as a newer version file exists. Only the newest version is
+open. Add new migrations to the newest version file, even if its date has passed.
+
+The OpenAPI schema of each released version is committed under
+``airflow-core/tests/unit/api_fastapi/execution_api/openapi_snapshots/`` and must not change.
+``test_released_versions_frozen.py`` compares those files with the schema the app serves, so a
+change to a route or to an already released migration fails in CI.
+
+The snapshot of a version is written once, in the pull request that adds the next version file. The
+``freeze-execution-api-version-snapshots`` hook writes it, deletes the snapshot of the newest version
+if one exists, and fails so that you stage the result:
+
+.. code-block:: bash
+
+    prek run freeze-execution-api-version-snapshots --all-files
+
+The hook never rewrites an existing snapshot. If the test fails for a released version, move
+the change into the newest version file instead of updating the snapshot.
+
 Example Version Migration
 -------------------------
 
