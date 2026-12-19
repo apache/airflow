@@ -38,6 +38,7 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    tuple_,
     update,
 )
 from sqlalchemy.ext.associationproxy import association_proxy
@@ -481,6 +482,9 @@ class Trigger(Base):
 
         # One Dag bag for the whole event, so a trigger that ends many tasks of a Dag loads it once.
         dag_bag = DBDagBag()
+        candidates = select(TaskInstance).where(
+            TaskInstance.trigger_id == trigger_id, TaskInstance.state == TaskInstanceState.DEFERRED
+        )
         if get_dialect_name(session) == "sqlite":
             # SQLite ignores FOR UPDATE. Reserve the writer before reading without changing any rows.
             session.execute(
@@ -489,13 +493,30 @@ class Trigger(Base):
                 .values(state=TaskInstance.state)
                 .execution_options(synchronize_session=False)
             )
+        elif isinstance(event, BaseTaskEndEvent) and event.task_instance_state == TaskInstanceState.FAILED:
+            from airflow.models.dagrun import DagRun
+
+            # A retry inserts a new attempt. Take its foreign-key lock before the task lock,
+            # in the same run order as the API, without serializing failures in the same run.
+            task_run = (TaskInstance.dag_id, TaskInstance.run_id)
+            waiting = candidates.with_only_columns(*task_run).distinct().subquery()
+            runs = (
+                select(DagRun.dag_id, DagRun.run_id)
+                # A DagRun-first scan on MySQL can also lock unrelated runs.
+                .prefix_with("STRAIGHT_JOIN", dialect="mysql")
+                .select_from(waiting)
+                .join(DagRun, and_(DagRun.dag_id == waiting.c.dag_id, DagRun.run_id == waiting.c.run_id))
+                .order_by(DagRun.dag_id, DagRun.run_id)
+                .with_for_update(of=DagRun, read=True, key_share=True)
+            )
+            run_keys = [(dag_id, run_id) for dag_id, run_id in session.execute(runs)]
+            # Recheck eligibility without picking up a newly deferred task in an unlocked run.
+            candidates = candidates.where(tuple_(*task_run).in_(run_keys))
 
         # Dispatch can enqueue callbacks before the state change. Lock even when scheduler
         # row locking is disabled, and refresh attempts already in the identity map.
         candidates = (
-            select(TaskInstance)
-            .where(TaskInstance.trigger_id == trigger_id, TaskInstance.state == TaskInstanceState.DEFERRED)
-            .order_by(TaskInstance.id)
+            candidates.order_by(TaskInstance.id)
             .with_for_update(of=TaskInstance, key_share=True)
             .execution_options(populate_existing=True)
         )
