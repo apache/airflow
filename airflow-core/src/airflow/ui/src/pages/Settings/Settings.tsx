@@ -34,6 +34,7 @@ import {
   useDefaultGraphDirection,
   useDefaultLandingPage,
   useDefaultMatchAnywhere,
+  useDefaultShowAllDependencies,
   useDefaultTaskInstanceTab,
   useDefaultTaskGroupsExpanded,
   useMarkTaskInstanceDefaultOptions,
@@ -175,6 +176,7 @@ export const Settings = () => {
 
   const [graphDirection, setGraphDirection] = useDefaultGraphDirection();
   const [taskGroupsExpanded, setTaskGroupsExpanded] = useDefaultTaskGroupsExpanded();
+  const [showAllDependencies, setShowAllDependencies] = useDefaultShowAllDependencies();
   const [clearRunOptions, setClearRunOptions] = useClearRunDefaultOptions();
   const [clearTaskOptions, setClearTaskOptions] = useClearTaskInstanceDefaultOptions();
   const [preventRunningTask, setPreventRunningTask] = useClearPreventRunningTaskDefault();
@@ -287,6 +289,18 @@ export const Settings = () => {
             options={directionOptions}
             testId="default-graph-direction"
             value={graphDirection}
+          />
+          <SettingRow
+            control={
+              <Switch
+                aria-label={translate("settings.graph.showAllDependencies.label")}
+                checked={showAllDependencies}
+                data-testid="default-show-all-dependencies"
+                onCheckedChange={(event) => setShowAllDependencies(event.checked)}
+              />
+            }
+            helper={translate("settings.graph.showAllDependencies.helper")}
+            label={translate("settings.graph.showAllDependencies.label")}
           />
         </Section>
         <Section title={translate("settings.clearing.title")}>

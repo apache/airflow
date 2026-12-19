@@ -17,10 +17,11 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { SHOW_ALL_DEPENDENCIES_KEY } from "src/constants/localStorage";
 import { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
 import { BaseWrapper } from "src/utils/Wrapper";
 
@@ -38,7 +39,10 @@ vi.mock("./TaskStreamFilter", () => ({ TaskStreamFilter: () => null }));
 vi.mock("./ToggleGroups", () => ({ ToggleGroups: () => null }));
 vi.mock("./VersionIndicatorSelect", () => ({ VersionIndicatorSelect: () => null }));
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 describe("PanelButtons", () => {
   it("leaves the saved limit alone when it exceeds what the gantt width allows", () => {
@@ -66,5 +70,35 @@ describe("PanelButtons", () => {
 
     expect(screen.getByRole("button", { name: /options/iu })).toBeInTheDocument();
     expect(setLimit).not.toHaveBeenCalled();
+  });
+
+  it("starts the dependencies switch from the default for a Dag without a choice of its own", () => {
+    localStorage.setItem(SHOW_ALL_DEPENDENCIES_KEY, "true");
+
+    render(
+      <MemoryRouter initialEntries={["/dags/my_dag"]}>
+        <Routes>
+          <Route
+            element={
+              <PanelButtons
+                containerWidth={1200}
+                dagView="graph"
+                limit={10}
+                panelGroupRef={{ current: null }}
+                setDagView={vi.fn()}
+                setLimit={vi.fn()}
+                setShowVersionIndicatorMode={vi.fn()}
+                showVersionIndicatorMode={VersionIndicatorOptions.ALL}
+              />
+            }
+            path="/dags/:dagId"
+          />
+        </Routes>
+      </MemoryRouter>,
+      { wrapper: BaseWrapper },
+    );
+    fireEvent.click(screen.getByRole("button", { name: /options/iu }));
+
+    expect(screen.getByTestId("show-all-dependencies")).toHaveAttribute("data-state", "checked");
   });
 });

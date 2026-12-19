@@ -52,6 +52,7 @@ import TriggerDAGForm from "src/components/TriggerDag/TriggerDAGForm";
 import type { DagRunTriggerParams } from "src/components/TriggerDag/types";
 
 import { isOneOf, toNullablePartitionKey } from "src/utils";
+import { getAssetNodeId } from "src/utils/assetGraph";
 
 const isAssetEventType = isOneOf(["manual", "materialize"] as const);
 
@@ -69,12 +70,12 @@ export const CreateAssetEventModal = ({ asset, onClose, open }: Props) => {
   const [partitionKey, setPartitionKey] = useState<string | undefined>(undefined);
   const queryClient = useQueryClient();
 
-  const { data } = useDependenciesServiceGetDependencies({ nodeId: `asset:${asset.id}` }, undefined, {
+  const { data } = useDependenciesServiceGetDependencies({ nodeId: getAssetNodeId(asset.id) }, undefined, {
     enabled: Boolean(asset) && Boolean(asset.id),
   });
 
   const upstreamDags: Array<EdgeResponse> = (data?.edges ?? []).filter(
-    (edge) => edge.target_id === `asset:${asset.id}` && edge.source_id.startsWith("dag:"),
+    (edge) => edge.target_id === getAssetNodeId(asset.id) && edge.source_id.startsWith("dag:"),
   );
   const hasUpstreamDag = upstreamDags.length === 1;
   const [upstreamDag] = upstreamDags;
