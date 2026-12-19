@@ -10829,6 +10829,10 @@ export type $OpenApiTs = {
                  * Validation Error
                  */
                 422: HTTPValidationError;
+                /**
+                 * Too Many Requests
+                 */
+                429: HTTPExceptionResponse;
             };
         };
     };
