@@ -11427,11 +11427,25 @@ paths:
         A response has a continuation token while the trigger''s triggerer is live.
         Passed back, it gets only the
 
-        lines that triggerer logged since, from it alone. An answer with no token
-        means they can''t be read that
+        lines logged since. A deferred task''s or callback''s token reads them from
+        the triggerer that handed it out
 
-        way any more, as when the trigger moved to another triggerer: ask again without
-        one.
+        alone. An asset watcher''s also reads on while its triggerer is late and after
+        it moves to another
+
+        triggerer: the rest of its lines on the one it left, then those on the one
+        it is on now. An answer with no
+
+        token means the lines can''t be read that way any more, as when a deferred
+        task''s or callback''s trigger
+
+        moved to another triggerer: ask again without one. ``has_more``, or the ``Airflow-Has-More``
+        header of an
+
+        NDJSON answer, says the read stopped at the most one request reads: ask again
+        with the token at once for
+
+        the rest.
 
 
         An API server reads a few trigger logs at once; past that it answers 429 at
@@ -11489,7 +11503,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TaskInstancesLogResponse'
+                $ref: '#/components/schemas/TriggerLogsResponse'
             application/x-ndjson:
               schema:
                 type: string
@@ -20727,6 +20741,33 @@ components:
       title: TriggerKind
       description: What a trigger runs for, worked out from what it is used by rather
         than stored.
+    TriggerLogsResponse:
+      properties:
+        content:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/StructuredLogMessage'
+            type: array
+          - items:
+              type: string
+            type: array
+          title: Content
+        continuation_token:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Continuation Token
+        has_more:
+          type: boolean
+          title: Has More
+          default: false
+      type: object
+      required:
+      - content
+      - continuation_token
+      title: TriggerLogsResponse
+      description: A trigger's log lines, and whether its continuation token has more
+        to read at once.
     TriggerResponse:
       properties:
         id:
