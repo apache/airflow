@@ -1265,6 +1265,7 @@ class GetPreviousTI(BaseModel):
     logical_date: AwareDatetime | None = None
     map_index: int = -1
     state: TaskInstanceState | None = None
+    run_id: str | None = None
     type: Literal["GetPreviousTI"] = "GetPreviousTI"
 
 

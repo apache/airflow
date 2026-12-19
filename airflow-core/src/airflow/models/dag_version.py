@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import zlib
@@ -367,32 +368,44 @@ def _get_serialized_diff_data(
             data = json.loads(data)
     except (ValueError, zlib.error, RecursionError):
         return None, "serialized_dag_decode_failed"
-    if not isinstance(data, dict) or not isinstance(dag_data := data.get("dag"), dict):
+    if not isinstance(data, dict) or not isinstance(data.get("dag"), dict):
         return data, None
-    deadlines = dag_data.get("deadline")
-    if not isinstance(deadlines, list) or not any(isinstance(deadline, str) for deadline in deadlines):
+    # Keep this local to avoid the dag_version -> serialized_dag import cycle.
+    from airflow.models.serialized_dag import deadline_alert_lists
+
+    if not any(
+        isinstance(holder["deadline"], list)
+        and any(isinstance(deadline, str) for deadline in holder["deadline"])
+        for holder in deadline_alert_lists(data).values()
+    ):
         return data, None
 
+    # Stored UUIDs differ between versions even when the alert definitions are identical, so they are
+    # swapped for the definitions, on a copy.
+    stored_data, data = data, copy.deepcopy(data)
     alerts = {alert.id: alert for alert in serialized_dag.deadline_alerts}
-    definitions = []
-    for deadline in deadlines:
-        if not isinstance(deadline, str):
-            definitions.append(deadline)
+    for holder in deadline_alert_lists(data).values():
+        if not isinstance(holder["deadline"], list):
             continue
-        alert_id = _parse_alert_id(deadline)
-        if alert_id is None or (alert := alerts.get(alert_id)) is None:
-            return data, "deadline_alert_missing"
-        definitions.append(
-            # description is left out because no writer populates it, so it is always null.
-            {
-                "name": alert.name,
-                "reference": alert.reference,
-                "interval": alert.interval,
-                "callback": alert.callback_def,
-            }
-        )
-    # Stored UUIDs differ between versions even when the alert definitions are identical.
-    return {**data, "dag": {**dag_data, "deadline": definitions}}, None
+        definitions = []
+        for deadline in holder["deadline"]:
+            if not isinstance(deadline, str):
+                definitions.append(deadline)
+                continue
+            alert_id = _parse_alert_id(deadline)
+            if alert_id is None or (alert := alerts.get(alert_id)) is None:
+                return stored_data, "deadline_alert_missing"
+            definitions.append(
+                # description is left out because no writer populates it, so it is always null.
+                {
+                    "name": alert.name,
+                    "reference": alert.reference,
+                    "interval": alert.interval,
+                    "callback": alert.callback_def,
+                }
+            )
+        holder["deadline"] = definitions
+    return data, None
 
 
 def _parse_alert_id(deadline: str) -> UUID | None:

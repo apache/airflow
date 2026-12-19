@@ -3232,7 +3232,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         .where(~Deadline.missed)
                         .options(selectinload(Deadline.callback), selectinload(Deadline.dagrun))
                     )
-                    for deadline in session.scalars(
+                    expired_deadlines = session.scalars(
                         with_row_locks(
                             deadline_query,
                             of=Deadline,
@@ -3240,6 +3240,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                             skip_locked=True,
                             key_share=False,
                         )
+                    ).all()
+                    for deadline in Deadline.prune_finished_task_deadlines(
+                        expired_deadlines, dag_bag=self.scheduler_dag_bag, session=session
                     ):
                         deadline.handle_miss(session)
 
@@ -4499,6 +4502,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             dag_run.start_date = timezone.utcnow()
             if dag.deadline:
                 dag._process_dagrun_deadline_alerts(
+                    dag_run,
+                    session,
+                    evaluation_timings=(DAGRUN_EXECUTION_STARTED_TIMING,),
+                )
+            # Task deadlines are set once per run: a run the scheduler has scheduled before (then
+            # restarted by a clear) does not get new ones.
+            if dag.has_task_deadlines and dag_run.scheduled_by_job_id is None:
+                dag._process_task_deadline_alerts(
                     dag_run,
                     session,
                     evaluation_timings=(DAGRUN_EXECUTION_STARTED_TIMING,),

@@ -186,6 +186,7 @@ def handle_get_previous_ti(client: Client, msg: GetPreviousTI) -> tuple[BaseMode
         logical_date=msg.logical_date,
         map_index=msg.map_index,
         state=msg.state,
+        run_id=msg.run_id,
     )
     return resp, {}
 

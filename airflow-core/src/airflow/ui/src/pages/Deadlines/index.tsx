@@ -37,6 +37,7 @@ import { TruncatedText } from "src/components/TruncatedText";
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { useConfig } from "src/queries/useConfig";
 import { useDocumentTitle, useFiltersHandler, type FilterableSearchParamsKeys } from "src/utils";
+import { getDeadlineTaskLabel, getDeadlineTaskLink } from "src/utils/deadlines";
 
 type DeadlineRow = { row: { original: DeadlineResponse } };
 
@@ -76,6 +77,22 @@ const createColumns = (
     ),
     enableSorting: false,
     header: translate("common:dagRunId"),
+  },
+  {
+    accessorKey: "task_id",
+    cell: ({ row: { original } }: DeadlineRow) => {
+      const taskLink = getDeadlineTaskLink(original);
+
+      return taskLink === undefined ? undefined : (
+        <Link asChild color="fg.info">
+          <RouterLink to={taskLink}>
+            <TruncatedText text={getDeadlineTaskLabel(original) ?? ""} />
+          </RouterLink>
+        </Link>
+      );
+    },
+    enableSorting: false,
+    header: translate("common:taskId"),
   },
   {
     accessorKey: "deadline_time",

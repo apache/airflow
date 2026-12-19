@@ -322,6 +322,21 @@
         "pool": { "type": "string", "default": "default_pool" },
         "pool_slots": { "type": "number", "default": 1 },
         "execution_timeout": { "$ref": "#/definitions/timedelta" },
+        "deadline": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": { "$ref": "#/definitions/dict" }
+            },
+            {
+              "$comment": "Once persisted, a task's deadline alerts live as rows in the deadline_alert table, like the Dag's, and the serialized task keeps only a list of UUID strings referencing them.",
+              "type": "array",
+              "items": { "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              }
+            }
+          ]
+        },
         "retry_delay": { "$ref": "#/definitions/timedelta", "default": 300.0 },
         "retry_exponential_backoff": { "type": "number", "default": 0 },
         "max_retry_delay": { "$ref": "#/definitions/timedelta" },
