@@ -950,7 +950,7 @@ class SerializedDAG:
             session=session,
         )
 
-        if not commit:
+        if not commit or state == TaskInstanceState.FAILED:
             return altered
 
         # Clear downstream tasks that are in failed/upstream_failed state to resume them.
@@ -1065,7 +1065,7 @@ class SerializedDAG:
                 session=session,
             )
 
-            if not commit:
+            if not commit or state == TaskInstanceState.FAILED:
                 return altered
 
             # Clear downstream tasks that are in failed/upstream_failed state to resume them.
