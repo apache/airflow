@@ -1654,9 +1654,7 @@ def _remote_logging_conn(client: Client):
         del client
 
 
-_START_REJECTED_AS_CLEARED_MESSAGE = (
-    "Server rejected task start because the task was cleared. Task process stopped."
-)
+_START_REJECTED_AS_CLEARED_MESSAGE = "Server rejected task start because the task was cleared."
 
 
 def _is_start_rejected_as_cleared(error: Exception) -> bool:
@@ -1763,7 +1761,7 @@ class ActivitySubprocess(WatchedSubprocess):
             self._should_retry = ti_context.should_retry
             self._last_successful_heartbeat = time.monotonic()
         except Exception as e:
-            # On any error kill that subprocess!
+            # A threaded task releases its own channels and leaves the shared host running.
             self.kill(signal.SIGKILL)
             if _is_start_rejected_as_cleared(e):
                 self.process_log.info(_START_REJECTED_AS_CLEARED_MESSAGE)
@@ -3254,6 +3252,9 @@ def _fail_task_before_runtime(
     return 1
 
 
+_coordinator_lock = threading.Lock()
+
+
 def supervise_task(
     *,
     ti: TaskInstance,
@@ -3328,7 +3329,9 @@ def supervise_task(
         raise ValueError("dag_path is required")
 
     try:
-        coordinator = get_coordinator_manager().for_queue(ti.queue or DEFAULT_QUEUE)
+        # Concurrent first deliveries must not create separate host pools with independent limits.
+        with _coordinator_lock:
+            coordinator = get_coordinator_manager().for_queue(ti.queue or DEFAULT_QUEUE)
     except:
         log.exception(
             "Failed to initialize coordinator for task",

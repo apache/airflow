@@ -176,7 +176,7 @@ from airflow.sdk.execution_time.comms import (
     _RequestFrame,
     _ResponseFrame,
 )
-from airflow.sdk.execution_time.coordinator import BaseCoordinator, TaskLaunchError
+from airflow.sdk.execution_time.coordinator import BaseCoordinator, CoordinatorManager, TaskLaunchError
 from airflow.sdk.execution_time.supervisor import (
     _IN_PROCESS_RESPONSE_SINK,
     SERVER_TERMINATED,
@@ -286,6 +286,62 @@ class TestSupervisor:
         with patch.dict(os.environ, local_dag_bundle_cfg(test_dags_dir, bundle_info.name)):
             with expectation:
                 supervise_task(**kw)
+
+    @conf_vars(
+        {
+            ("sdk", "coordinators"): json.dumps(
+                {"shared": {"classpath": "airflow.sdk.coordinators.threaded.ThreadCoordinator"}}
+            ),
+            ("sdk", "queue_to_coordinator"): '{"io":"shared"}',
+        }
+    )
+    def test_concurrent_first_deliveries_share_one_coordinator(self, mocker):
+        manager = CoordinatorManager.from_config()
+        mocker.patch.object(supervisor, "get_coordinator_manager", autospec=True, return_value=manager)
+        contended = threading.Event()
+        executing = threading.Barrier(2, timeout=10)
+        lock = supervisor._coordinator_lock
+
+        def acquire():
+            if not lock.acquire(blocking=False):
+                contended.set()
+                lock.acquire()
+
+        # Keep the first constructor open until another delivery tries to enter the same lookup.
+        gate = mocker.patch.object(supervisor, "_coordinator_lock", autospec=True)
+        gate.__enter__.side_effect = acquire
+        gate.__exit__.side_effect = lock.__exit__
+
+        def build():
+            assert contended.wait(10)
+            return mock.Mock(spec=BaseCoordinator, execute_task=execute)
+
+        def execute(**kwargs):
+            executing.wait()
+            return BaseCoordinator.ExecutionResult(exit_code=0, final_state="success")
+
+        factory = mocker.patch(
+            "airflow.sdk.coordinators.threaded.ThreadCoordinator", autospec=True, side_effect=build
+        )
+
+        def run(index):
+            ti = TaskInstance(
+                id=uuid7(),
+                task_id="extract",
+                dag_id="etl",
+                run_id=str(index),
+                try_number=1,
+                dag_version_id=uuid7(),
+                queue="io",
+            )
+            client = mock.Mock(spec=sdk_client.Client)
+            return supervise_task(
+                ti=ti, dag_rel_path="etl.py", bundle_info=FAKE_BUNDLE, token="", client=client
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert list(pool.map(run, [0, 1])) == [0, 0]
+        factory.assert_called_once_with()
 
     @conf_vars({("logging", "remote_logging"): "True"})
     @patch.object(supervisor, "_configure_logging", autospec=True)
@@ -595,7 +651,7 @@ class TestSuperviseTaskLaunchError:
         client.task_instances.finish.assert_not_called()
         client.task_instances.retry.assert_not_called()
         events = [e["event"] for e in self._read_task_log(tmp_path, "etl/extract.log")]
-        assert "Server rejected task start because the task was cleared. Task process stopped." in events
+        assert "Server rejected task start because the task was cleared." in events
 
     def test_logs_the_reason_to_the_supervisor_log(self, client, ti, captured_logs, upload_to_remote):
         self._supervise(client, ti, TaskLaunchError("no jar for 'extract'"))
@@ -1509,7 +1565,7 @@ class TestWatchedSubprocess:
         assert {
             "logger": "task",
             "level": "info",
-            "event": "Server rejected task start because the task was cleared. Task process stopped.",
+            "event": "Server rejected task start because the task was cleared.",
             "timestamp": mocker.ANY,
             "loc": mocker.ANY,
         } in captured_logs

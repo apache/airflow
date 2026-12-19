@@ -292,6 +292,29 @@ def test_before_start_can_release_the_host_without_claiming_the_task(coordinator
         client.task_instances.start.assert_called_once()
 
 
+def test_cleared_task_never_starts_and_leaves_the_host_running(coordinator, make_client):
+    cleared, next_task = make_client("cleared"), make_client("next")
+    error = ServerResponseError.from_response(
+        httpx2.Response(
+            409,
+            request=httpx2.Request("PATCH", "https://example.org/run"),
+            json={"detail": {"reason": "invalid_state", "previous_state": "restarting"}},
+        )
+    )
+    assert error is not None
+    cleared.task_instances.start.side_effect = error
+
+    with coordinator._hosts.acquire(("tests", "v1")) as host:
+        result, events = _execute(coordinator, cleared)
+        assert result.final_state == supervisor.SERVER_TERMINATED, events
+        cleared.xcoms.set.assert_not_called()
+        assert "Server rejected task start because the task was cleared." in [e["event"] for e in events]
+
+        result, events = _execute(coordinator, next_task)
+        assert result.final_state == TaskInstanceState.SUCCESS, events
+        assert next_task.xcoms.set.call_args_list[0].args[4] == host.process.pid
+
+
 def test_redelivery_preserves_the_running_task(coordinator, make_client):
     client = make_client()
     client.task_instances.start.side_effect = TaskAlreadyRunningError("already running")
