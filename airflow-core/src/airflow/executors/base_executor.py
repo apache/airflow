@@ -1070,12 +1070,14 @@ class BaseExecutor(LoggingMixin):
             )
             from airflow.sdk.execution_time.callback_supervisor import supervise_callback
 
-            # Only passed when set, so callbacks stored without it run on any Task SDK, while
-            # encoded kwargs fail on a Task SDK that cannot decode them instead of reaching
-            # the callback encoded.
-            optional_kwargs = {}
+            # Optional arguments are only passed when set, so callbacks stored without them run
+            # on any Task SDK. Encoded kwargs fail loudly on an SDK that cannot decode them, and
+            # a team callback on an SDK without team support fails loudly instead of reading globals.
+            optional_kwargs: dict[str, Any] = {}
             if kwargs_encoding := workload.callback.data.get(CALLBACK_KWARGS_ENCODING_KEY):
                 optional_kwargs["callback_kwargs_encoding"] = kwargs_encoding
+            if workload.team_name:
+                optional_kwargs["team_name"] = workload.team_name
             # Callbacks queued without it use the context stored in their kwargs.
             if deadline_context := workload.callback.data.get(DEADLINE_CONTEXT_KEY):
                 optional_kwargs["dag_id"] = workload.callback.data.get("dag_id")
