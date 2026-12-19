@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import datetime
 import re
+import warnings
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
@@ -310,6 +311,12 @@ class TestRunId:
                 run_ids.add(self.run_id(requests_mock))
 
         assert len(run_ids) == 2
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Airflow 2 reads [webserver] base_url")
+    def test_without_base_url_the_deprecated_option_is_not_read(self, requests_mock):
+        with conf_vars({("api", "base_url"): None}), warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self.run_id(requests_mock)
 
     def test_fits_the_limits_of_a_run_id(self, requests_mock):
         run_id = self.run_id(requests_mock, dag_id="d" * 250, task_id="задача/1")

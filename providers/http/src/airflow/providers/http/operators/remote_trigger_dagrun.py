@@ -45,6 +45,7 @@ from airflow.providers.http.utils.remote_airflow import (
     _retrying_adapter,
     _validate_api_version,
 )
+from airflow.providers.http.version_compat import AIRFLOW_V_3_0_PLUS
 
 if TYPE_CHECKING:
     from airflow.sdk import Context
@@ -222,8 +223,8 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
         loop = getattr(ti, "loop", None)
         identity = [
             # Two Airflow instances, such as staging and production, can run the same Dag.
-            airflow_conf.get("api", "base_url", fallback=None)
-            or airflow_conf.get("webserver", "base_url", fallback=None),
+            # ``[webserver] base_url`` is deprecated in Airflow 3: reading it there logs a warning.
+            airflow_conf.get("api" if AIRFLOW_V_3_0_PLUS else "webserver", "base_url", fallback=None),
             ti.dag_id,
             ti.run_id,
             ti.task_id,
