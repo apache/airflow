@@ -21,8 +21,8 @@ package org.apache.airflow.sdk
 
 import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.GROUP_ID
-import org.apache.airflow.sdk.internal.ON_FAILURE_FAIL_DAGRUN
 import org.apache.airflow.sdk.internal.SchemaFields
+import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
 import org.apache.airflow.sdk.internal.checkConfigValue
 import org.apache.airflow.sdk.internal.deriveJoinNodeIds
 import org.apache.airflow.sdk.internal.deriveTaskId
@@ -429,9 +429,11 @@ class DagDef(
     fun leaves(group: TaskGroupRef): List<TaskDef> {
       val members = group.nodes()
       val ids = members.mapTo(mutableSetOf()) { it.id }
-      val upstreamInGroup = members.associate { task -> task.id to upstreamIds(task).filter { it in ids } }
-      val downstreamInGroup = members.associate { task -> task.id to members.filter { task.id in upstreamInGroup.getValue(it.id) } }
       val byId = members.associateBy { it.id }
+      val upstreamInGroup = members.associate { task -> task.id to upstreamIds(task).filterTo(linkedSetOf()) { it in ids } }
+      // One pass over the edges, so the group is not scanned again for each task.
+      val downstreamInGroup = members.associate { it.id to mutableListOf<TaskDef>() }
+      members.forEach { task -> upstreamInGroup.getValue(task.id).forEach { downstreamInGroup.getValue(it) += task } }
 
       fun hasNonTeardownDownstream(
         task: TaskDef,
@@ -641,18 +643,19 @@ class TaskDef(
    * value types and a blank `"queue"` are rejected on the call, so mistakes
    * surface where the task is defined.
    *
+   * `"on_failure_fail_dagrun"` is a setting of a teardown alone, as in Python: `true` is rejected on any
+   * other task, and `false` is accepted and ignored. `"trigger_rule"` is not a setting of a teardown, which
+   * always gets `all_done_setup_success`.
+   *
    * @param key Airflow task setting name, e.g. `"retries"`.
    * @param value Value matching the key's schema type. Durations take
    *    [java.time.Duration], date-times [java.time.OffsetDateTime] or
    *    [java.time.Instant].
    * @return This task definition, for chaining.
-   *
-   * `"on_failure_fail_dagrun"` is a setting of a teardown alone, and `"trigger_rule"` is not one: a
-   * teardown always gets `all_done_setup_success`.
-   *
    * @throws IllegalArgumentException if the key is unknown, the value type
-   *    does not match, or `"queue"` is blank. Also if the key is `"on_failure_fail_dagrun"` and
-   *    this task is not a teardown, or `"trigger_rule"` and it is.
+   *    does not match, or `"queue"` is blank. Also if the key is `"on_failure_fail_dagrun"`, the value
+   *    is `true` and this task is not a teardown, or if the key is `"trigger_rule"` and this task is a
+   *    teardown.
    */
   fun config(
     key: String,
@@ -660,12 +663,13 @@ class TaskDef(
   ): TaskDef {
     when (key) {
       "on_failure_fail_dagrun" -> {
-        require(isTeardown) { "Cannot set on_failure_fail_dagrun on task '$id' because it is not a teardown task" }
-        onFailureFailDagrun =
-          checkConfigValue("task", mapOf(key to ON_FAILURE_FAIL_DAGRUN), key, value) as Boolean
+        val enabled = checkConfigValue("task", mapOf(key to SchemaFields.ON_FAILURE_FAIL_DAGRUN), key, value) as Boolean
+        // Python rejects only True on a task that is not a teardown, and keeps False.
+        require(!enabled || isTeardown) { "Cannot set task on_failure_fail_dagrun for '$id' because it is not a teardown task." }
+        if (isTeardown) onFailureFailDagrun = enabled
       }
       "trigger_rule" -> {
-        require(!isTeardown) { "Cannot set trigger_rule on teardown task '$id'; a teardown always gets all_done_setup_success" }
+        require(!isTeardown) { "Cannot set trigger_rule on teardown task '$id'; a teardown always gets $TEARDOWN_TRIGGER_RULE" }
         configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
       }
       else -> configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)

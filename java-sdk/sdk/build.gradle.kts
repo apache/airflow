@@ -510,12 +510,11 @@ abstract class GenerateDagDslTask : DefaultTask() {
         // Only a teardown has on_failure_fail_dagrun, and a teardown has no trigger_rule: it always gets
         // all_done_setup_success. So @Airflow.Teardown has the attributes of @Airflow.Task, with the
         // one swapped for the other.
-        val teardownFields =
-            taskFields.filter { it.key != "trigger_rule" } +
-                (
-                    resolveField("on_failure_fail_dagrun", operator.path("properties").path("on_failure_fail_dagrun"), null)
-                        ?: throw GradleException("on_failure_fail_dagrun is missing from the schema or is not a boolean")
-                )
+        val onFailureFailDagrun =
+            resolveField("on_failure_fail_dagrun", operator.path("properties").path("on_failure_fail_dagrun"), null)
+                ?.takeIf { it.fieldType == "BOOLEAN" }
+                ?: throw GradleException("on_failure_fail_dagrun is missing from the schema or is not a boolean")
+        val teardownFields = taskFields.filter { it.key != "trigger_rule" } + onFailureFailDagrun
         (excludedTaskKeys - excludedSeen).takeIf { it.isNotEmpty() }?.let {
             throw GradleException("Excluded task keys match no eligible schema property; remove or fix: $it")
         }
@@ -874,6 +873,24 @@ abstract class GenerateDagDslTask : DefaultTask() {
                 ).joinToString("\n")
             }
 
+        // The Field of one schema key, as a constructor call indented by [indent] spaces.
+        fun fieldLiteral(
+            f: DslField,
+            indent: Int,
+        ): String {
+            val pad = " ".repeat(indent)
+            val defaultRepr = f.defaultJson?.let { quote(it) } ?: "null"
+            return listOf(
+                "${pad}Field(",
+                "$pad  \"${f.key}\",",
+                "$pad  \"${f.attribute}\",",
+                "$pad  FieldType.${f.fieldType},",
+                "$pad  $defaultRepr,",
+                "$pad  ${f.notBlank},",
+                "$pad)",
+            ).joinToString("\n")
+        }
+
         outDir.resolve("org/apache/airflow/sdk/internal").apply { mkdirs() }.resolve("SchemaFields.kt").writeText(
             """
             |package org.apache.airflow.sdk.internal
@@ -896,6 +913,13 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |    linkedMapOf(
             |${tableLines(taskFields)}
             |    )
+            |
+            |  /**
+            |   * The `on_failure_fail_dagrun` key of a task. It is not in [TASK], because only a teardown
+            |   * takes it: `TaskDef.config` accepts it on a teardown, and `@Airflow.Teardown` has the attribute.
+            |   */
+            |  val ON_FAILURE_FAIL_DAGRUN: Field =
+            |${fieldLiteral(onFailureFailDagrun, 4)}
             |}
             |
             """.trimMargin(),

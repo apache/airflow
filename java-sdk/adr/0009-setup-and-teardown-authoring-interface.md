@@ -40,9 +40,15 @@ defines setup and teardown for every SDK. This ADR records the Java spelling, on
 3. **Only a teardown sets `on_failure_fail_dagrun`, and a teardown sets no trigger rule.** On the annotation
    surface either mistake fails to compile, because only `@Airflow.Teardown` has `onFailureFailDagrun` and it has
    no `triggerRule`. On the interface surface `TaskRef.config` throws `IllegalArgumentException` for
-   `on_failure_fail_dagrun` on a task that is not a teardown, and for `trigger_rule` on a teardown.
+   `on_failure_fail_dagrun` set to `true` on a task that is not a teardown, as Python does, and for `trigger_rule`
+   on a teardown. `on_failure_fail_dagrun` set to `false` on a task that is not a teardown is accepted and ignored.
 4. **Pairing uses the edges that already exist.** A teardown bound to a setup's result in `depends()`, or ordered
    `after` it, is paired with it.
+5. **A setup is followed by `all_success` tasks.** As in Python's `DAG.validate_setup_teardown`, `Bundle.register`
+   throws `IllegalArgumentException` when a task right after a setup, other than a teardown, has a trigger rule other
+   than `all_success`. Serialization repeats the check and reports it as an import error. The checks
+   [ADR-0023](../../airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md) puts in the Dag processor
+   remain a follow-up in core.
 
 ## Example
 
@@ -113,7 +119,8 @@ public <T> TaskRef<T> teardown(String id, Class<? extends Task> definition);
 ## Consequences
 
 - `on_failure_fail_dagrun`, `is_setup` and `is_teardown` stay in `excludedTaskKeys` in `build.gradle.kts`. The
-  generator adds `onFailureFailDagrun` to `@Airflow.Teardown` only and leaves `triggerRule` off it. The serializer
+  generator adds `onFailureFailDagrun` to `@Airflow.Teardown` only and leaves `triggerRule` off it, and writes the
+  same field as `SchemaFields.ON_FAILURE_FAIL_DAGRUN`, which `TaskDef.config` checks against. The serializer
   writes the three fields from the annotation or the builder method.
 - The processor generates `@Airflow.Setup` and `@Airflow.Teardown` next to `@Airflow.Task`, and the group leaf
   lookup skips teardowns.

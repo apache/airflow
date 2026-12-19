@@ -34,7 +34,6 @@ import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.FieldType
 import org.apache.airflow.sdk.internal.GROUP_ID
-import org.apache.airflow.sdk.internal.ON_FAILURE_FAIL_DAGRUN
 import org.apache.airflow.sdk.internal.Refs
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TaskArgs
@@ -438,7 +437,11 @@ class AirflowProcessor : AbstractProcessor() {
         }
     // A teardown also takes on_failure_fail_dagrun, which the generated task table leaves out.
     val table =
-      if (decl.kind == TaskKind.TEARDOWN) SchemaFields.TASK + (ON_FAILURE_FAIL_DAGRUN.key to ON_FAILURE_FAIL_DAGRUN) else SchemaFields.TASK
+      if (decl.kind == TaskKind.TEARDOWN) {
+        SchemaFields.TASK + (SchemaFields.ON_FAILURE_FAIL_DAGRUN.key to SchemaFields.ON_FAILURE_FAIL_DAGRUN)
+      } else {
+        SchemaFields.TASK
+      }
     explicitConfig(decl.method, decl.kind.annotation, TASK_STRUCTURAL_ATTRIBUTES, table).forEach { (key, value) ->
       taskDef.add($$".config($S, $L)", key, value)
     }

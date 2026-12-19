@@ -26,6 +26,10 @@ The ``airflow-e2e-tests/java-native-bundle`` JAR declares ``java_native_setup_te
 interface API and ``java_native_annotation_setup_teardown_e2e`` with annotations. Both hold two pairs
 of a setup and a teardown. In ``cluster``, the setup hands its result on and the teardown takes it. In
 ``scratch``, the work task always fails, so the run fails, and the teardown still runs.
+
+Two more Dags of each surface have a teardown that itself fails after the work succeeds. With
+``on_failure_fail_dagrun`` the run fails, and without it the run succeeds. Core's scheduler reads the flags
+and the trigger rule the SDK serializes; the Java runtime runs the tasks like any other.
 """
 
 from __future__ import annotations
@@ -51,6 +55,14 @@ _DOWNSTREAM: dict[str, set[str]] = {
 }
 _TEARDOWNS = {"delete_cluster", "delete_scratch"}
 
+# The Dags whose teardown fails after the work succeeded, and the state each run must end in.
+_TEARDOWN_FAILURE_DAGS = {
+    "java_native_teardown_strict_e2e": "failed",
+    "java_native_teardown_lenient_e2e": "success",
+    "java_native_annotation_teardown_strict_e2e": "failed",
+    "java_native_annotation_teardown_lenient_e2e": "success",
+}
+
 _by_dag_id = pytest.mark.parametrize("dag_id", _DAG_IDS)
 
 
@@ -61,6 +73,24 @@ def parsed_dags() -> AirflowClient:
     for dag_id in _DAG_IDS:
         client.wait_for_dag(dag_id, timeout=_JAVA_TASK_TIMEOUT)
     return client
+
+
+@pytest.fixture(scope="module")
+def teardown_failure_runs() -> dict[str, dict]:
+    """Trigger the Dags whose teardown fails at once, then wait for their runs."""
+    client = AirflowClient()
+    for dag_id in _TEARDOWN_FAILURE_DAGS:
+        client.wait_for_dag(dag_id, timeout=_JAVA_TASK_TIMEOUT)
+    run_ids = {
+        dag_id: client.trigger_dag(dag_id, json={"logical_date": datetime.now(UTC).isoformat()})["dag_run_id"]
+        for dag_id in _TEARDOWN_FAILURE_DAGS
+    }
+    runs = {}
+    for dag_id, run_id in run_ids.items():
+        state = client.wait_for_dag_run(dag_id=dag_id, run_id=run_id, timeout=_JAVA_TASK_TIMEOUT)
+        task_instances = client.get_task_instances(dag_id=dag_id, run_id=run_id)["task_instances"]
+        runs[dag_id] = {"state": state, "ti_states": {ti["task_id"]: ti["state"] for ti in task_instances}}
+    return runs
 
 
 @pytest.fixture(scope="module")
@@ -127,3 +157,18 @@ def test_the_setup_result_reaches_the_teardown(
     ).get("value")
 
     assert value == "cluster-1"
+
+
+@pytest.mark.parametrize("dag_id", list(_TEARDOWN_FAILURE_DAGS))
+def test_on_failure_fail_dagrun_decides_whether_a_failed_teardown_fails_the_run(
+    teardown_failure_runs: dict[str, dict], dag_id: str
+):
+    run = teardown_failure_runs[dag_id]
+
+    # The work succeeds and only the teardown fails, so the run state is down to on_failure_fail_dagrun.
+    assert run["ti_states"] == {
+        "create_cluster": "success",
+        "run_query": "success",
+        "delete_cluster": "failed",
+    }
+    assert run["state"] == _TEARDOWN_FAILURE_DAGS[dag_id]

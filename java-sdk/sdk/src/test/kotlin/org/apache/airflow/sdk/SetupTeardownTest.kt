@@ -19,6 +19,8 @@
 
 package org.apache.airflow.sdk
 
+import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
+import org.apache.airflow.sdk.execution.parseDags
 import org.apache.airflow.sdk.execution.serializeDag
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -105,10 +107,31 @@ internal class SetupTeardownTest {
       val error = assertThrows(IllegalArgumentException::class.java) { it.config("on_failure_fail_dagrun", true) }
 
       assertEquals(
-        "Cannot set on_failure_fail_dagrun on task '${it.def.id}' because it is not a teardown task",
+        "Cannot set task on_failure_fail_dagrun for '${it.def.id}' because it is not a teardown task.",
         error.message,
       )
     }
+  }
+
+  @Test
+  @DisplayName("Should accept on_failure_fail_dagrun false on a task that is not a teardown and ignore it")
+  fun shouldIgnoreOnFailureFailDagrunFalseOutsideTeardown() {
+    val dag = DagDef("d")
+    dag.task<Unit>("work", NoopTask::class.java).config("on_failure_fail_dagrun", false)
+    dag.setup<Unit>("create", NoopTask::class.java).config("on_failure_fail_dagrun", false)
+
+    val tasks = serialized(dag)
+
+    assertFalse("on_failure_fail_dagrun" in tasks.getValue("work"))
+    assertFalse("on_failure_fail_dagrun" in tasks.getValue("create"))
+  }
+
+  @Test
+  @DisplayName("Should still check the type of on_failure_fail_dagrun on a task that is not a teardown")
+  fun shouldCheckTypeOfOnFailureFailDagrunOutsideTeardown() {
+    val work = DagDef("d").task<Unit>("work", NoopTask::class.java)
+
+    assertThrows(IllegalArgumentException::class.java) { work.config("on_failure_fail_dagrun", "false") }
   }
 
   @Test
@@ -239,5 +262,102 @@ internal class SetupTeardownTest {
     job.before(report)
 
     assertEquals(setOf("job.last"), expansion(dag).upstreamsOf(report.def))
+  }
+
+  @Test
+  @DisplayName("Should look through a nested group's teardown for the task before it")
+  fun shouldLeaveNestedGroupFromTaskBeforeTeardown() {
+    val dag = DagDef("d")
+    val job = dag.taskGroup("job")
+    job.task<Unit>("query", NoopTask::class.java)
+    val inner = job.taskGroup("inner")
+    val work = inner.task<Unit>("work", NoopTask::class.java)
+    inner.teardown<Unit>("clean", NoopTask::class.java).after(work)
+    val report = dag.task<Unit>("report", NoopTask::class.java)
+    val innerReport = dag.task<Unit>("inner_report", NoopTask::class.java)
+    job.before(report)
+    inner.before(innerReport)
+
+    assertEquals(setOf("job.query", "job.inner.work"), expansion(dag).upstreamsOf(report.def))
+    assertEquals(setOf("job.inner.work"), expansion(dag).upstreamsOf(innerReport.def))
+  }
+
+  @Test
+  @DisplayName("Should ignore a teardown upstream in another group when a group looks for its leaves")
+  fun shouldIgnoreTeardownUpstreamInOtherGroup() {
+    val dag = DagDef("d")
+    val first = dag.taskGroup("first")
+    val firstWork = first.task<Unit>("work", NoopTask::class.java)
+    val firstClean = first.teardown<Unit>("clean", NoopTask::class.java).after(firstWork)
+    val second = dag.taskGroup("second")
+    val secondWork = second.task<Unit>("work", NoopTask::class.java)
+    second.teardown<Unit>("clean", NoopTask::class.java).after(secondWork, firstClean)
+    val afterFirst = dag.task<Unit>("after_first", NoopTask::class.java)
+    val afterSecond = dag.task<Unit>("after_second", NoopTask::class.java)
+    first.before(afterFirst)
+    second.before(afterSecond)
+
+    // Each group's leaves are read inside the group, where the teardown it holds is not a leaf.
+    assertEquals(setOf("first.work"), expansion(dag).upstreamsOf(afterFirst.def))
+    assertEquals(setOf("second.work"), expansion(dag).upstreamsOf(afterSecond.def))
+  }
+
+  @Test
+  @DisplayName("Should reject a task after a setup whose trigger rule is not all_success")
+  fun shouldRejectSetupFollowedByOtherTriggerRule() {
+    val dag = DagDef("d")
+    val create = dag.setup<Unit>("create", NoopTask::class.java)
+    dag.task<Unit>("work", NoopTask::class.java).config("trigger_rule", "all_done").after(create)
+
+    val error = assertThrows(IllegalArgumentException::class.java) { Bundle().register(dag) }
+
+    assertEquals(
+      "Setup tasks must be followed with trigger rule ALL_SUCCESS, but task 'work' after setup 'create' " +
+        "has trigger rule 'all_done', in Dag 'd'",
+      error.message,
+    )
+  }
+
+  @Test
+  @DisplayName("Should accept a teardown, or a task with the default trigger rule, after a setup")
+  fun shouldAcceptTeardownAndDefaultRuleAfterSetup() {
+    val dag = DagDef("d")
+    val create = dag.setup<Unit>("create", NoopTask::class.java)
+    dag.task<Unit>("work", NoopTask::class.java).config("trigger_rule", "all_success").after(create)
+    dag.task<Unit>("plain", NoopTask::class.java).after(create)
+    dag.teardown<Unit>("delete", NoopTask::class.java).after(create)
+    // Not after a setup, so its rule is free.
+    dag.task<Unit>("free", NoopTask::class.java).config("trigger_rule", "all_done")
+
+    Bundle().register(dag)
+  }
+
+  @Test
+  @DisplayName("Should reject a task after a setup through a group edge")
+  fun shouldRejectSetupFollowedByOtherTriggerRuleThroughGroup() {
+    val dag = DagDef("d")
+    val job = dag.taskGroup("job")
+    job.setup<Unit>("create", NoopTask::class.java)
+    dag.task<Unit>("work", NoopTask::class.java).config("trigger_rule", "one_failed").after(job)
+
+    val error = assertThrows(IllegalArgumentException::class.java) { Bundle().register(dag) }
+
+    assertTrue(error.message!!.contains("task 'work' after setup 'job.create'"), error.message)
+  }
+
+  @Test
+  @DisplayName("Should report a trigger rule changed after registration as an import error")
+  fun shouldReportRuleChangedAfterRegistration() {
+    val dag = DagDef("d")
+    val create = dag.setup<Unit>("create", NoopTask::class.java)
+    val work = dag.task<Unit>("work", NoopTask::class.java).after(create)
+    val bundle = Bundle().register(dag)
+    work.config("trigger_rule", "all_done")
+
+    val error = assertThrows(IllegalArgumentException::class.java) { serializeDag(dag, "", ".") }
+    val parsed = parseDags(bundle, DagFileParseRequest())
+
+    assertTrue(error.message!!.startsWith("Setup tasks must be followed with trigger rule ALL_SUCCESS"))
+    assertTrue(parsed.containsKey("import_errors"))
   }
 }

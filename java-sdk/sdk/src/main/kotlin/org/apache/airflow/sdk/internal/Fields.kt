@@ -81,11 +81,10 @@ class Field(
 }
 
 /**
- * The `on_failure_fail_dagrun` key of a task. It is not in [SchemaFields.TASK], because only a
- * teardown takes it: `TaskDef.config` accepts it on a teardown, and `@Airflow.Teardown` has the
- * attribute. Public so that the annotation processor can lower the attribute; not user-facing API.
+ * The trigger rule of every teardown, as Python's `as_teardown` sets it. The schema types `trigger_rule`
+ * as a free string, so this one value has no schema source to derive it from.
  */
-val ON_FAILURE_FAIL_DAGRUN = Field("on_failure_fail_dagrun", "onFailureFailDagrun", FieldType.BOOLEAN, "false")
+internal const val TEARDOWN_TRIGGER_RULE = "all_done_setup_success"
 
 /**
  * Validates one `config(key, value)` call against a schema field table and

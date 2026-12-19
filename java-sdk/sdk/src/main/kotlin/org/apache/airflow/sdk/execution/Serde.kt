@@ -31,9 +31,11 @@ import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
 import org.apache.airflow.sdk.TriggerDagRun
+import org.apache.airflow.sdk.checkSetupDownstream
 import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.SchemaFields
+import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
 import java.nio.file.InvalidPathException
 import java.nio.file.Paths
 import java.time.Duration
@@ -95,6 +97,7 @@ internal fun serializeDag(
   // Group edges mean tasks only once the Dag is complete, so they are worked
   // out here rather than carried on the groups themselves.
   val expansion = dag.expandGroupEdges()
+  checkSetupDownstream(dag, expansion)
   val downstream = linkedMapOf<String, MutableList<String>>()
   dag.tasks.forEach { (taskId, def) ->
     expansion.upstreamsOf(def).forEach { upstream ->
@@ -183,9 +186,6 @@ private fun serializeTask(
     "__var" to data,
   )
 }
-
-/** The trigger rule of every teardown, as Python's `as_teardown` sets it. */
-private const val TEARDOWN_TRIGGER_RULE = "all_done_setup_success"
 
 // Fixed operator identity for every Java task, as the Go and TypeScript SDKs write.
 // Airflow never imports _task_module; it names the coordinator that runs the task.
