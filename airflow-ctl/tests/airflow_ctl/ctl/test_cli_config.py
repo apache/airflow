@@ -1544,6 +1544,28 @@ class TestCliConfigMethods:
             {"status": False, "message": "Connection refused"}
         ]
 
+    @pytest.mark.parametrize("command", ["create", "update", "test"])
+    @mock.patch.object(AirflowConsole, "print_as", autospec=True)
+    def test_connections_commands_send_given_schema(self, mocked_print_as, command):
+        """``--schema`` reaches the connection body, which the API reads as ``schema``."""
+        args = cli_parser.get_parser().parse_args(
+            [
+                "connections",
+                command,
+                "--connection-id",
+                "pg",
+                "--conn-type",
+                "postgres",
+                "--schema",
+                "analytics",
+            ]
+        )
+
+        with mock.patch.object(ConnectionsOperations, command, autospec=True) as mocked_operation:
+            args.func(args, api_client=mock.MagicMock(spec=Client))
+
+        assert mocked_operation.call_args.kwargs["connection"].schema_ == "analytics"
+
     @mock.patch.object(AirflowConsole, "print_as", autospec=True)
     @mock.patch.object(ConnectionsOperations, "create_defaults", autospec=True)
     def test_operation_returning_none_prints_success(self, mocked_create_defaults, mocked_print_as):
