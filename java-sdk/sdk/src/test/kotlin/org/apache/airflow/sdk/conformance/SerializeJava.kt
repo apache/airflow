@@ -40,6 +40,7 @@ import org.apache.airflow.sdk.Context
 import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.Deps
 import org.apache.airflow.sdk.Label
+import org.apache.airflow.sdk.Param
 import org.apache.airflow.sdk.SwitchRef
 import org.apache.airflow.sdk.SwitchTask
 import org.apache.airflow.sdk.Task
@@ -185,7 +186,13 @@ fun main(args: Array<String>) {
 
 private fun buildDag(case: JsonNode): DagDef {
   val dag = DagDef(case.path("dag_id").asText())
-  case.path("spec").fields().forEach { (key, value) -> dag.config(key, toValue(SchemaFields.DAG, key, value)) }
+  case.path("spec").fields().forEach { (key, value) ->
+    if (key == "params") {
+      params(value).forEach { (name, param) -> dag.param(name, param) }
+    } else {
+      dag.config(key, toValue(SchemaFields.DAG, key, value))
+    }
+  }
 
   // A group ID is fully qualified, so its parent is whatever comes before the last dot.
   val groups = linkedMapOf<String, TaskGroupRef>()
@@ -228,7 +235,13 @@ private fun buildDag(case: JsonNode): DagDef {
     if (!branch.isMissingNode) {
       deciders += (if (branch.has("cases")) SwitchRef.of(ref) else asCondition(ref)) to branch
     }
-    task.path("spec").fields().forEach { (key, value) -> ref.config(key, toValue(SchemaFields.TASK, key, value)) }
+    task.path("spec").fields().forEach { (key, value) ->
+      if (key == "params") {
+        params(value).forEach { (name, param) -> ref.param(name, param) }
+      } else {
+        ref.config(key, toValue(SchemaFields.TASK, key, value))
+      }
+    }
     // A task's `upstream` handles and its `literals` are its call arguments, in that order, so the
     // Dag carries the binding spec a stub call would. Names are positional, as the Go SDK names
     // them: the interface API has no signature to read parameter names from.
@@ -261,6 +274,18 @@ private fun buildDag(case: JsonNode): DagDef {
   }
   return dag
 }
+
+/**
+ * Reads the `params` of a spec: a list of `{name, default, required, description, schema}`. A param
+ * with no `default` key and no `required` has a null default, as Python's `Param(default=None)`.
+ */
+private fun params(node: JsonNode): List<Pair<String, Param>> =
+  node.map { entry ->
+    var param = if (entry.path("required").asBoolean()) Param.required() else Param.of(entry.get("default")?.let { toJsonValue(it) })
+    entry.path("description").takeIf { it.isTextual }?.let { param = param.description(it.asText()) }
+    entry.path("schema").takeIf { it.isObject }?.let { param = param.schema(toJsonValue(it) as Map<String, Any?>) }
+    entry.path("name").asText() to param
+  }
 
 /** Reads the template fields of a TriggerDagRunOperator from a task of test_dags.yaml. */
 private fun triggerDagRun(node: JsonNode): TriggerDagRun {
