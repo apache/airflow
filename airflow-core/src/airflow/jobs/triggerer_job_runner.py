@@ -29,6 +29,7 @@ import signal
 import sys
 import threading
 import time
+import weakref
 from collections import Counter, deque
 from collections.abc import Callable, Generator, Hashable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -50,7 +51,7 @@ from typing import (
     TypedDict,
     TypeVar,
 )
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import anyio
 import attrs
@@ -74,7 +75,7 @@ from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
 from airflow.api_fastapi.execution_api.in_process import TRIGGER_TI_ID_HEADER, InProcessExecutionAPI
 from airflow.api_fastapi.execution_api.services.dag_runs import get_dag_run_for_context
 from airflow.configuration import conf
-from airflow.exceptions import TaskNotFound
+from airflow.exceptions import DagVersionNotFound, TaskNotFound
 from airflow.executors import workloads
 from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
 from airflow.executors.workloads.task import TaskInstanceDTO
@@ -82,6 +83,7 @@ from airflow.jobs.base_job_runner import BaseJobRunner
 from airflow.jobs.job import perform_heartbeat
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagrun import DagRun
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_coordinates import TaskCoordinateResolver
 from airflow.models.trigger import RecordedFailure, Trigger, TriggerKind
 from airflow.observability.metrics import stats_utils
@@ -187,8 +189,6 @@ from airflow.utils.session import create_session, provide_session
 from airflow.utils.state import CallbackState
 
 if TYPE_CHECKING:
-    from uuid import UUID
-
     import httpx2
     from opentelemetry.util._decorator import _AgnosticContextManager
     from sqlalchemy.orm import Session
@@ -198,6 +198,7 @@ if TYPE_CHECKING:
     from airflow.sdk.api.client import Client
     from airflow.sdk.definitions.context import Context
     from airflow.sdk.types import RuntimeTaskInstanceProtocol as RuntimeTI
+    from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.utils.log.task_log_address import TaskLogContext
 
 logger = logging.getLogger(__name__)
@@ -508,6 +509,16 @@ class messages:
         type: Literal["StartTriggerer"] = "StartTriggerer"
         team_name: str | None = None
 
+    class GetSerializedDag(BaseModel):
+        """Ask the supervisor for the serialized Dag of a Dag version."""
+
+        type: Literal["GetSerializedDag"] = "GetSerializedDag"
+        dag_version_id: UUID
+
+    class SerializedDagResult(BaseModel):
+        type: Literal["SerializedDagResult"] = "SerializedDagResult"
+        data: dict | None  # None when the version is gone
+
     class TriggerStateChanges(BaseModel):
         """
         Report state change about triggers back to the TriggerRunnerSupervisor.
@@ -545,6 +556,7 @@ class messages:
 ToTriggerRunner = Annotated[
     messages.StartTriggerer
     | messages.TriggerStateSync
+    | messages.SerializedDagResult
     | ConnectionResult
     | VariableResult
     | VariableKeysResult
@@ -568,6 +580,7 @@ code).
 
 ToTriggerSupervisor = Annotated[
     messages.TriggerStateChanges
+    | messages.GetSerializedDag
     | GetConnection
     | DeleteVariable
     | GetVariable
@@ -954,6 +967,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             self.failure_tracker.record_started((m.id for m in response.to_create), time.monotonic())
             resp = response
 
+        elif isinstance(msg, messages.GetSerializedDag):
+            resp = messages.SerializedDagResult(data=self.fetch_serialized_dag_data(msg.dag_version_id))
         elif isinstance(msg, GetConnection):
             resp, dump_opts = handle_get_connection(self.client, msg)
         elif isinstance(msg, DeleteVariable):
@@ -1587,7 +1602,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             else:
                 self.watched_assets.pop(trigger.id, None)
 
-            dag_run_data = dag_data = deadline_data = None
+            dag_run_data = dag_version_id = deadline_data = None
             if callback := getattr(trigger, "callback", None):
                 # Log callback triggers to a file the UI callback logs endpoint can read.
                 callback_log_path = get_callback_trigger_log_relative_path(callback)
@@ -1616,10 +1631,12 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                         "id": deadline_context.get("deadline_id"),
                         "deadline_time": deadline_context.get("deadline_time"),
                     }
-                    if serialized_dag_model := dag_bag.get_serialized_dag_model_for_run(
-                        dag_run, session=session
-                    ):
-                        dag_data = serialized_dag_model.data
+                    if version_id := dag_bag._version_from_dag_run(dag_run, session=session):
+                        dag_version_id = session.scalar(
+                            select(SerializedDagModel.dag_version_id).where(
+                                SerializedDagModel.dag_version_id == version_id
+                            )
+                        )
                 self.logger_cache[trigger.id] = TriggerLoggingFactory(
                     log_path=callback_log_path,
                     trigger_id=trigger.id,
@@ -1644,7 +1661,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 classpath=trigger.classpath,
                 encrypted_kwargs=trigger.encrypted_kwargs,
                 watched_assets=watched_assets,
-                dag_data=dag_data,
+                dag_version_id=dag_version_id,
                 dag_run_data=dag_run_data,
                 deadline_data=deadline_data,
             )
@@ -1716,7 +1733,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     encrypted_kwargs=trigger.encrypted_kwargs,
                     ti=ser_ti,
                     timeout_after=trigger.task_instance.trigger_timeout,
-                    dag_data=serialized_dag_model.data,
+                    dag_version_id=serialized_dag_model.dag_version_id,
                     dag_run_data=dag_run.dag_run_data.model_dump(exclude_unset=True),
                 )
         return workloads.RunTrigger(
@@ -1744,6 +1761,12 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """
         with create_session() as session:
             return Trigger.fetch_assignments(trigger_ids, session=session)
+
+    def fetch_serialized_dag_data(self, dag_version_id: UUID) -> dict | None:
+        """Return the serialized Dag of a Dag version, or None if the version is gone."""
+        with create_session() as session:
+            serialized_dag_model = DBDagBag().get_serialized_dag_model(dag_version_id, session=session)
+            return serialized_dag_model.data if serialized_dag_model else None
 
     def build_trigger_workloads(self, new_trigger_ids: set[int]) -> list[workloads.RunTrigger]:
         """Build workloads for new trigger IDs."""
@@ -2039,6 +2062,10 @@ class TriggerCommsDecoder(CommsDecoder[ToTriggerRunner, ToTriggerSupervisor]):
             raise
 
 
+class _DagNotRead(Exception):
+    """The supervisor could not answer a request for a Dag version; a later pass may read it."""
+
+
 class TriggerRunner:
     """
     Runtime environment for all triggers.
@@ -2076,6 +2103,10 @@ class TriggerRunner:
     # Outbound queue of failed triggers
     failed_triggers: deque[tuple[int, BaseException | None]]
 
+    # Triggers not started because their Dag could not be read. They are reported finished, so the
+    # supervisor re-creates them on its next pass.
+    not_started: deque[int]
+
     # Team associated with this triggerer instance.
     team_name: str | None
 
@@ -2088,9 +2119,14 @@ class TriggerRunner:
 
     comms_decoder: TriggerCommsDecoder
 
+    # Dags of the versions the running triggers use; each is loaded once and dropped with its last trigger
+    _dags: weakref.WeakValueDictionary[UUID, SerializedDAG]
+
     def __init__(self):
         super().__init__()
         self.triggers = {}
+        self._dags = weakref.WeakValueDictionary()
+        self._dag_load_lock = asyncio.Lock()
         self.trigger_cache = {}
         self.to_create = deque()
         self.to_cancel = deque()
@@ -2098,6 +2134,7 @@ class TriggerRunner:
         self._cancel_delivered_at = {}
         self.events = deque()
         self.failed_triggers = deque()
+        self.not_started = deque()
         self.team_name = None
         self.job_id = None
         self._stop_event = None
@@ -2222,13 +2259,36 @@ class TriggerRunner:
 
         await self.comms_decoder.start_reader()
 
+    async def get_dag(self, dag_version_id: UUID) -> SerializedDAG | None:
+        """
+        Return the Dag of a Dag version, or None if the version is gone.
+
+        The supervisor is asked only if no running trigger holds the Dag. Raises ``_DagNotRead`` if it could
+        not read it; an error loading the Dag it sent is raised as is.
+        """
+        # One load at a time, so triggers of one version that start together load it once.
+        async with self._dag_load_lock:
+            if (dag := self._dags.get(dag_version_id)) is None:
+                try:
+                    resp = await self.comms_decoder.asend(
+                        messages.GetSerializedDag(dag_version_id=dag_version_id)
+                    )
+                except Exception as err:
+                    raise _DagNotRead(str(err)) from err
+                if not isinstance(resp, messages.SerializedDagResult):
+                    raise _DagNotRead(f"Unexpected response to GetSerializedDag: {resp!r}")
+                if resp.data is None:
+                    return None
+                dag = self._dags[dag_version_id] = DagSerialization.from_dict(resp.data)
+        return dag
+
     @classmethod
     def create_runtime_ti(
-        cls, task_instance: TaskInstanceDTO, encoded_dag: dict, dag_run_data: dict
+        cls, task_instance: TaskInstanceDTO, dag: SerializedDAG, dag_run_data: dict
     ) -> RuntimeTaskInstance:
         from airflow.sdk.api.datamodels._generated import TIRunContext
 
-        task = DagSerialization.from_dict(encoded_dag).get_task(task_instance.task_id)
+        task = dag.get_task(task_instance.task_id)
 
         # I need to recreate a TaskInstance from task_runner before invoking get_template_context (airflow.executors.workloads.TaskInstance)
         return RuntimeTaskInstance.model_construct(
@@ -2242,12 +2302,19 @@ class TriggerRunner:
 
     @staticmethod
     def _build_callback_context(
-        dag_run_data: dict, encoded_dag: dict | None, deadline_data: dict | None
+        dag_run_data: dict,
+        dag: SerializedDAG | None,
+        deadline_data: dict | None,
+        dag_error: Exception | None = None,
     ) -> Context:
+        if dag_error is not None:
+            raise dag_error
+        # A version deleted after the workload was built runs the callback without a Dag, as when the
+        # supervisor finds none.
         deadline = deadline_data or {}
         return build_deadline_callback_context(
             DRDataModel(**dag_run_data),  # type: ignore[arg-type]
-            DagSerialization.from_dict(encoded_dag) if encoded_dag else None,  # type: ignore[arg-type]
+            dag,  # type: ignore[arg-type]
             deadline_id=deadline.get("id"),
             deadline_time=deadline.get("deadline_time"),
             multi_team=conf.getboolean("core", "multi_team"),
@@ -2260,6 +2327,8 @@ class TriggerRunner:
 
         if has_work:
             creation_start = time.monotonic()
+        # Versions whose Dag could not be read in this pass; their triggers wait for the next pass.
+        unreadable_versions: set[UUID] = set()
 
         while self.to_create:
             await asyncio.sleep(0)
@@ -2285,6 +2354,25 @@ class TriggerRunner:
             # Loading the trigger class could have been expensive. Lets give other things a chance to run!
             await asyncio.sleep(0)
 
+            dag: SerializedDAG | None = None
+            dag_error: Exception | None = None
+            if (version_id := workload.dag_version_id) and version_id not in unreadable_versions:
+                try:
+                    dag = await self.get_dag(version_id)
+                except _DagNotRead as err:
+                    self.log.warning(
+                        "Could not read the Dag version; its triggers are re-created on the next pass",
+                        dag_version_id=str(version_id),
+                        error=err,
+                    )
+                    unreadable_versions.add(version_id)
+                except Exception as err:
+                    # The Dag arrived but cannot be loaded; a retry would fail the same way.
+                    dag_error = err
+            if version_id in unreadable_versions:
+                self.not_started.append(trigger_id)
+                continue
+
             try:
                 from airflow.serialization.decoders import smart_decode_trigger_kwargs
 
@@ -2300,10 +2388,14 @@ class TriggerRunner:
                     trigger_name = f"{ti.dag_id}/{ti.run_id}/{ti.task_id}/{ti.map_index}/{ti.try_number} (ID {trigger_id})"
                     trigger_instance = trigger_class(**deserialised_kwargs)
 
-                    if workload.dag_data:
-                        runtime_ti = self.create_runtime_ti(ti, workload.dag_data, workload.dag_run_data)
+                    if dag_error is not None:
+                        raise dag_error
+                    if dag is not None:
+                        runtime_ti = self.create_runtime_ti(ti, dag, workload.dag_run_data)
                         context = runtime_ti.get_template_context()
                         trigger_instance.task_instance = runtime_ti
+                    elif version_id:
+                        raise DagVersionNotFound(f"Dag version {version_id} no longer exists")
                     else:
                         trigger_instance.task_instance = ti
                 else:
@@ -2313,8 +2405,9 @@ class TriggerRunner:
                         trigger_instance.context_builder = functools.partial(
                             self._build_callback_context,
                             workload.dag_run_data,
-                            workload.dag_data,
+                            dag,
                             workload.deadline_data,
+                            dag_error,
                         )
             except Exception as err:
                 # Kwargs are decoded here rather than when queued, so one trigger with undecodable
@@ -2443,6 +2536,9 @@ class TriggerRunner:
 
         while self.events:
             events_to_send.append(self.events.popleft())
+
+        while self.not_started:
+            finished_to_send.append(self.not_started.popleft())
 
         while self.failed_triggers:
             trigger_id, exc = self.failed_triggers.popleft()
