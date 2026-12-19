@@ -19,11 +19,11 @@ Apache Airflow Hugging Face Provider
 ====================================
 
 The Hugging Face provider connects Airflow tasks to Hugging Face Datasets and
-Hub repositories. It supplies a shared ``HuggingFaceHook`` and four operators
-to load a dataset, map a Python callable, stream directly to the Hub, and
-publish a durable artifact. Durable data moves between tasks as Parquet objects
-and a small JSON manifest, so tasks can run on separate workers when their
-artifact store is shared.
+Hub repositories. It supplies a shared ``HuggingFaceHook``, four dataset
+operators to load, map, stream, and publish data, and a Bucket synchronization
+operator. Durable data moves between tasks as Parquet objects and a small JSON
+manifest, so tasks can run on separate workers when their artifact store is
+shared.
 
 Supported capabilities
 ----------------------
@@ -75,7 +75,8 @@ Guides
    :maxdepth: 2
 
    Connection types <connections/index>
-   Operators <operators/datasets>
+   Dataset Operators <operators/datasets>
+   Bucket Operators <operators/buckets>
    artifacts
    Security <security>
    changelog

@@ -18,10 +18,10 @@
 Operators
 =========
 
-The initial public operator API is ``LoadDatasetOperator``,
-``MapDatasetOperator``, ``StreamDatasetOperator``, and
-``PushToHubOperator``. The operators exchange the manifest and split Parquet
-objects described in :doc:`/artifacts`.
+The public operator API includes ``LoadDatasetOperator``, ``MapDatasetOperator``, ``StreamDatasetOperator``, and
+``PushToHubOperator``. Dataset operators exchange the manifest and split Parquet
+objects described in :doc:`/artifacts`. Bucket synchronization is documented in
+:doc:`buckets`.
 
 LoadDatasetOperator
 -------------------
