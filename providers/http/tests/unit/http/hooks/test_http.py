@@ -1569,6 +1569,141 @@ class TestHttpAsyncHook:
             finally:
                 resp.release()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra_header_name", ["X-Token", "x-token", "X-TOKEN"])
+    async def test_async_extra_options_headers_override_connection_extra_and_survive_redirect(
+        self, create_connection_without_db, redirect_servers, extra_header_name
+    ):
+        async with redirect_servers(same_origin=False) as (origin_server, seen):
+            create_connection_without_db(
+                Connection(
+                    conn_id="http_redirect_extra_options_override",
+                    conn_type="http",
+                    host=origin_server.host,
+                    port=origin_server.port,
+                    schema="http",
+                    extra=json.dumps({"X-API-Key": "secret", "X-Token": "from-conn"}),
+                )
+            )
+            hook = HttpAsyncHook(method="GET", http_conn_id="http_redirect_extra_options_override")
+            resp = await hook.run(
+                endpoint="start",
+                extra_options={"headers": {extra_header_name: "from-extra-options"}},
+            )
+            try:
+                assert resp.status == 200
+                assert len(resp.history) == 1
+                assert seen["start"]["X-API-Key"] == "secret"
+                assert seen["start"].getall("X-Token") == ["from-extra-options"]
+                assert "X-API-Key" not in seen["dest"]
+                assert seen["dest"].getall("X-Token") == ["from-extra-options"]
+            finally:
+                resp.release()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "extra_options", "expected_kwargs"),
+        [
+            ("POST", {"json": {"name": "apple"}}, {"json": {"name": "apple"}, "params": None, "data": None}),
+            (
+                "POST",
+                {"params": {"dry_run": "true"}, "json": {"id": 1}},
+                {"params": {"dry_run": "true"}, "json": {"id": 1}, "data": None},
+            ),
+            ("GET", {"data": "raw-body"}, {"data": "raw-body", "params": None, "json": None}),
+            (
+                "POST",
+                {"headers": {"X-From-Extra": "1"}, "auth": mock.sentinel.extra_auth},
+                {"auth": mock.sentinel.extra_auth},
+            ),
+        ],
+    )
+    async def test_async_extra_options_forwards_request_kwargs(self, method, extra_options, expected_kwargs):
+        hook = HttpAsyncHook(method=method)
+        original_extra_options = dict(extra_options)
+        target = f"aiohttp.ClientSession.{method.lower()}"
+
+        with mock.patch(
+            target, new_callable=mock.AsyncMock, spec=getattr(aiohttp.ClientSession, method.lower())
+        ) as mocked_req:
+            mocked_req.return_value = MockAiohttpClientResponse(
+                status=200,
+                method=method,
+                url="http://test:8080/v1/test",
+            )
+            async with aiohttp.ClientSession() as session:
+                await hook.run(session=session, endpoint="v1/test", extra_options=extra_options)
+
+        call_kwargs = mocked_req.call_args.kwargs
+        for key, value in expected_kwargs.items():
+            assert call_kwargs[key] == value
+        if "headers" in extra_options:
+            assert call_kwargs["headers"]["X-From-Extra"] == "1"
+            assert call_kwargs["headers"]["bearer"] == "test"
+        assert extra_options == original_extra_options
+
+    @pytest.mark.asyncio
+    @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get)
+    @mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post)
+    async def test_async_explicit_args_override_extra_options(
+        self, mocked_post, mocked_get, create_connection_without_db
+    ):
+        create_connection_without_db(
+            Connection(
+                conn_id="http_with_auth",
+                conn_type="http",
+                host="test:8080/",
+                login="u",
+                password="p",
+                extra=json.dumps({"X-Shared": "from-conn", "X-Conn": "from-conn", "X-ConnOnly": "keep"}),
+            )
+        )
+        mocked_post.return_value = MockAiohttpClientResponse(
+            status=200,
+            method="POST",
+            url="http://test:8080/v1/test",
+        )
+        mocked_get.return_value = MockAiohttpClientResponse(
+            status=200,
+            method="GET",
+            url="http://test:8080/v1/test",
+        )
+        post_hook = HttpAsyncHook(method="POST", http_conn_id="http_with_auth")
+        get_hook = HttpAsyncHook(method="GET", http_conn_id="http_with_auth")
+        async with aiohttp.ClientSession() as session:
+            await post_hook.run(
+                session=session,
+                endpoint="v1/test",
+                data={"from_arg": "1"},
+                json={"from_arg": 2},
+                headers={"X-Shared": "caller", "X-Caller": "yes"},
+                extra_options={
+                    "data": {"from_extra": "0"},
+                    "json": {"from_extra": 0},
+                    "headers": {"x-shared": "extra", "x-conn": "from-extra", "X-Extra": "yes"},
+                    "auth": mock.sentinel.extra_auth,
+                },
+            )
+            await get_hook.run(
+                session=session,
+                endpoint="v1/test",
+                data={"q": "caller"},
+                extra_options={"params": {"q": "extra"}},
+            )
+
+        post_kwargs = mocked_post.call_args.kwargs
+        assert post_kwargs["data"] == {"from_arg": "1"}
+        assert post_kwargs["json"] == {"from_arg": 2}
+        assert post_kwargs["headers"] == {
+            "X-ConnOnly": "keep",
+            "x-conn": "from-extra",
+            "X-Extra": "yes",
+            "X-Shared": "caller",
+            "X-Caller": "yes",
+        }
+        assert post_kwargs["auth"] == aiohttp.BasicAuth("u", "p")
+        assert mocked_get.call_args.kwargs["params"] == {"q": "caller"}
+
 
 class _FakeClientRequest:
     def __init__(self, url: str, headers):
