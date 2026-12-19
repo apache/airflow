@@ -46,7 +46,7 @@ Example:
 .. code-block:: python
 
   @dags_router.get("/dags")  # permissions go in the dependencies parameter here
-  async def get_dags(
+  def get_dags(
       *,
       limit: int = 100,
       offset: int = 0,
