@@ -337,7 +337,8 @@ class RenderedTaskInstanceFields(Base):
             run_ids_to_keep, run_ids_to_clear = run_ids[:num_to_keep], run_ids[num_to_keep:]
         else:
             run_ids_to_keep = recent_run_ids.limit(num_to_keep).scalar_subquery()
-            run_ids_to_clear = recent_run_ids.offset(num_to_keep).limit(num_to_keep).scalar_subquery()
+            # Fetched up front: as an IN subquery, Postgres can re-run it once per attempt of the task.
+            run_ids_to_clear = list(session.scalars(recent_run_ids.offset(num_to_keep).limit(num_to_keep)))
 
         cls._do_delete_old_records(
             dag_id=dag_id,
@@ -369,6 +370,9 @@ class RenderedTaskInstanceFields(Base):
                 legacy.c.run_id.not_in(run_ids_to_keep),
             )
         )
+        if not run_ids_to_clear:
+            # Nothing past the retained runs yet, so skip a DELETE that can't match anything.
+            return
         # rtif_v2 only stores the attempt UUID, so matching every run outside the retained ones
         # would read the task's whole attempt history on each task run.
         attempt_ids_to_clear = select(TaskInstance.id).where(
