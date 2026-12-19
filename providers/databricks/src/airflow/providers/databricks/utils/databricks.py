@@ -85,6 +85,20 @@ def _latest_attempts(tasks: list[dict]) -> list[dict]:
     return list(latest.values())
 
 
+def sort_tasks_by_attempt(tasks: list[dict]) -> list[dict]:
+    """
+    Sort the task entries of a run so that a later attempt of a task comes after an earlier one.
+
+    ``attempt_number`` decides the order and ``start_time`` only breaks ties: an attempt that
+    Databricks has queued (``WAITING_FOR_RETRY``) reports ``start_time`` 0 until it starts, so
+    ``start_time`` alone would rank it before the attempt it replaces.
+
+    :param tasks: Task entries of a run, as returned by the Databricks API
+    :return: The same entries, earlier attempts first
+    """
+    return sorted(tasks, key=lambda task: (task.get("attempt_number") or 0, task.get("start_time") or 0))
+
+
 def extract_failed_task_errors(
     hook: DatabricksHook, run_info: dict, run_state: RunState
 ) -> list[dict[str, str | int]]:
