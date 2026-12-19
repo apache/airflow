@@ -83,6 +83,7 @@ from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.deadline import AsyncCallback, DeadlineAlert, DeadlineReference
 from airflow.sdk.definitions.operator_resources import Resources
 from airflow.sdk.definitions.param import Param, ParamsDict
+from airflow.sdk.exceptions import RemovedInAirflow4Warning
 from airflow.security import permissions
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
 from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
@@ -1384,6 +1385,155 @@ class TestStringifiedDAGs:
 
         deserialized_simple_task = deserialized_dag.task_dict["simple_task"]
         assert expected_val == deserialized_simple_task.params.dump()
+
+    @mock.patch.object(Param, "resolve", autospec=True, side_effect=Param.resolve)
+    def test_serializing_unconstrained_params_does_not_resolve_them(self, resolve):
+        dag = DAG(dag_id="simple_dag", schedule=None, params={"my_param": Param(1, description="hello")})
+        BaseOperator(
+            task_id="simple_task",
+            dag=dag,
+            start_date=datetime(2019, 8, 1),
+            params={"other_param": Param("value")},
+        )
+
+        serialized_dag = DagSerialization.to_dict(dag)
+
+        resolve.assert_not_called()
+        deserialized_dag = DagSerialization.from_dict(serialized_dag)
+        assert deserialized_dag.params.dump() == {"my_param": 1}
+        assert deserialized_dag.task_dict["simple_task"].params.dump() == {
+            "my_param": 1,
+            "other_param": "value",
+        }
+
+    @mock.patch.object(Param, "resolve", autospec=True, side_effect=Param.resolve)
+    def test_serializing_typed_params_resolves_each_distinct_param_once(self, resolve):
+        dag = DAG(dag_id="typed_params", schedule=None)
+        for task_id in ("first", "second"):
+            BaseOperator(
+                task_id=task_id,
+                dag=dag,
+                params={"count": Param(5, type="integer", minimum=0)},
+            )
+
+        serialized_dag = DagSerialization.to_dict(dag)
+
+        assert resolve.call_count == 1
+        deserialized_dag = DagSerialization.from_dict(serialized_dag)
+        assert deserialized_dag.task_dict["first"].params.dump() == {"count": 5}
+        assert deserialized_dag.task_dict["second"].params.dump() == {"count": 5}
+
+    def test_serializing_invalid_task_param_schema(self):
+        dag = DAG(dag_id="bad_schema", schedule=None)
+        BaseOperator(task_id="t", dag=dag, params={"x": Param(1, type="oops")})
+        with pytest.raises(SerializationError, match="oops"):
+            DagSerialization.to_dict(dag)
+
+    def test_serializing_task_param_date_warning(self):
+        dag = DAG(dag_id="date_warning", schedule=None)
+        for task_id in ("a", "b"):
+            BaseOperator(
+                task_id=task_id, dag=dag, params={"x": Param("2025-01-01T12:00:00", format="date-time")}
+            )
+        with pytest.warns(RemovedInAirflow4Warning, match="RFC 3339") as record:
+            DagSerialization.to_dict(dag)
+        assert len([w for w in record if issubclass(w.category, RemovedInAirflow4Warning)]) == 1
+
+    def test_serializing_params_keeps_field_position(self):
+        dag = DAG(dag_id="params_position", schedule=None)
+        op = BaseOperator(
+            task_id="t",
+            dag=dag,
+            params={"x": Param(1, type="integer", minimum=0)},
+            owner="me",
+            queue="q",
+            pool="p",
+            priority_weight=7,
+            retries=3,
+        )
+        serialized_dag = DagSerialization.to_dict(dag)
+        task = serialized_dag["dag"]["tasks"][0]["__var"]
+        fields = op.get_serialized_fields()
+        # task_type and _task_module are appended after the serialized-fields loop.
+        expected_fields = [key for key in fields if key in task and key != "task_type"]
+        assert list(task)[: len(expected_fields)] == expected_fields
+
+    def test_serializing_params_subclass_uses_generic_serialization(self):
+        class FalsyParamsDict(ParamsDict):
+            def __bool__(self):
+                return False
+
+        dag = DAG(dag_id="params_subclass", schedule=None)
+        op = BaseOperator(task_id="t", dag=dag)
+        op.params = FalsyParamsDict({"x": 1})
+        serialized_dag = DagSerialization.to_dict(dag)
+        assert serialized_dag["dag"]["tasks"][0]["__var"]["params"] == "{'x': 1}"
+
+    @pytest.mark.parametrize(
+        ("valid_param", "invalid_param"),
+        [
+            pytest.param(
+                Param(1, type=["integer", "null"]),
+                Param(1, type=("integer", "null")),
+                id="type",
+            ),
+            pytest.param(
+                Param({"a": 1}, type="object", required=["a"]),
+                Param({"a": 1}, type="object", required=("a",)),
+                id="required",
+            ),
+            pytest.param(Param(1, enum=[1, 2]), Param(1, enum=(1, 2)), id="enum"),
+        ],
+    )
+    @pytest.mark.parametrize("invalid_first", [False, True])
+    def test_serializing_tuple_and_list_param_schemas_are_distinct(
+        self, valid_param, invalid_param, invalid_first
+    ):
+        params = (
+            {"invalid": invalid_param, "valid": valid_param}
+            if invalid_first
+            else {"valid": valid_param, "invalid": invalid_param}
+        )
+        dag = DAG(dag_id="tuple_schema", schedule=None)
+        for task_id, param in params.items():
+            BaseOperator(task_id=task_id, dag=dag, params={"x": param})
+        with pytest.raises(SerializationError, match="Failed to serialize DAG 'tuple_schema'") as exc_info:
+            DagSerialization.to_dict(dag)
+        assert isinstance(exc_info.value.__cause__, jsonschema.exceptions.SchemaError)
+
+    @pytest.mark.parametrize("tuple_first", [False, True])
+    def test_serializing_tuple_and_list_date_time_values_are_distinct(self, tuple_first):
+        tuple_param = Param(("2025-01-01T12:00:00",), type="array", items={"format": "date-time"})
+        list_param = Param(["2025-01-01T12:00:00"], type="array", items={"format": "date-time"})
+        params = (
+            {"tuple": tuple_param, "list": list_param}
+            if tuple_first
+            else {"list": list_param, "tuple": tuple_param}
+        )
+        dag = DAG(dag_id="tuple_datetime", schedule=None)
+        for task_id, param in params.items():
+            BaseOperator(task_id=task_id, dag=dag, params={"x": param})
+        with pytest.warns(RemovedInAirflow4Warning, match="RFC 3339"):
+            DagSerialization.to_dict(dag)
+
+    def test_direct_serialize_to_json_keeps_params_output(self):
+        dag = DAG(dag_id="direct_params", schedule=None)
+        op = BaseOperator(task_id="t", dag=dag, params={"x": 1})
+        direct = OperatorSerialization.serialize_to_json(op, OperatorSerialization._decorated_fields)
+        assert direct["params"] == "{'x': 1}"
+        assert isinstance(OperatorSerialization.serialize_operator(op)["params"], list)
+
+    def test_serializing_param_subclass_with_custom_resolve_keeps_error(self):
+        class CustomResolveParam(Param):
+            def resolve(self, *args, **kwargs):
+                raise RuntimeError("custom error")
+
+        dag = DAG(dag_id="custom_resolve", schedule=None)
+        op = BaseOperator(task_id="t", dag=dag)
+        op.params = ParamsDict({"x": CustomResolveParam(1)})
+        with pytest.raises(SerializationError, match="custom error") as exc_info:
+            DagSerialization.to_dict(dag)
+        assert isinstance(exc_info.value.__cause__, RuntimeError)
 
     @pytest.mark.db_test
     @pytest.mark.parametrize(

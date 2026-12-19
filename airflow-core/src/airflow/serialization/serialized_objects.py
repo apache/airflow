@@ -31,6 +31,7 @@ import math
 import sys
 import weakref
 from collections.abc import Collection, Iterable, Mapping
+from contextvars import ContextVar
 from functools import cache, cached_property, lru_cache
 from inspect import Parameter, signature
 from textwrap import dedent
@@ -154,6 +155,38 @@ _OPERATOR_TIMEDELTA_FIELDS = frozenset({"retry_delay", "execution_timeout", "max
 # re-parsing the DAG source on the worker. Applies both to a mapped operator's
 # ``partial_kwargs`` and to a DAG's ``default_args``.
 _HAS_FLAG_FIELDS = _OPERATOR_CALLBACK_FIELDS | frozenset({"retry_policy"})
+
+# Memo for one serialize_dag call; ContextVar keeps concurrent calls separate without changing serialize().
+_resolved_param_memo: ContextVar[set[tuple[Any, Any]] | None] = ContextVar(
+    "resolved_param_memo", default=None
+)
+
+
+def _param_key(value: Any) -> tuple:
+    if type(value) is dict:
+        return (dict, tuple((_param_key(k), _param_key(v)) for k, v in value.items()))
+    if type(value) is list:
+        return (list, tuple(map(_param_key, value)))
+    if type(value) in (str, int, float, bool, type(None)):
+        return (type(value), value)
+    raise TypeError
+
+
+def _resolve_params_once(params: ParamsDict, resolved: set[tuple[Any, Any]] | None) -> None:
+    """Resolve each distinct Param once per set; a fresh set when None (direct serialize_to_json calls)."""
+    resolved = set() if resolved is None else resolved
+    for param in params.values():
+        if type(param) is Param and type(param.schema) is dict and not param.schema:
+            continue
+        try:
+            key = (_param_key(param.schema), _param_key(param.value))
+        except TypeError:  # non-builtin schema/value: resolve every occurrence
+            key = None
+        if key is not None:
+            if key in resolved:
+                continue
+            resolved.add(key)
+        param.resolve(suppress_exception=True)
 
 
 def _get_registered_priority_weight_strategy(
@@ -461,6 +494,8 @@ class BaseSerialization:
         # TODO (GH-52141): When can we remove scheduler constructs here?
         object_to_serialize: SdkOperator | SerializedOperator | DAG | SerializedDAG,
         decorated_fields: set,
+        *,
+        defer_params: bool = False,
     ) -> dict[str, Any]:
         """Serialize an object to JSON."""
         serialized_object: dict[str, Any] = {}
@@ -468,6 +503,18 @@ class BaseSerialization:
         for key in keys_to_serialize:
             # None is ignored in serialized form and is added back in deserialization.
             value = getattr(object_to_serialize, key, None)
+            if (
+                defer_params
+                and key == "params"
+                and isinstance(value, ParamsDict)
+                and type(value) is ParamsDict  # subclasses keep the generic path
+                and all(type(param) is Param for param in value.values())
+            ):
+                # Skip ParamsDict.__eq__/str() dumps; _serialize_node writes the spec at this position.
+                if value:
+                    _resolve_params_once(value, _resolved_param_memo.get())
+                    serialized_object[key] = []
+                continue
             if cls._is_excluded(value, key, object_to_serialize):
                 continue
 
@@ -1048,7 +1095,7 @@ class OperatorSerialization(DAGNode, BaseSerialization):
     @classmethod
     def _serialize_node(cls, op: SdkOperator) -> dict[str, Any]:
         """Serialize operator into a JSON object."""
-        serialize_op = cls.serialize_to_json(op, cls._decorated_fields)
+        serialize_op = cls.serialize_to_json(op, cls._decorated_fields, defer_params=True)
 
         if not op.email:
             # If "email" is empty, we do not need to include other email attrs
@@ -1770,7 +1817,11 @@ class DagSerialization(BaseSerialization):
         try:
             serialized_dag = cls.serialize_to_json(dag, cls._decorated_fields)
             serialized_dag["_processor_dags_folder"] = DAGS_FOLDER
-            serialized_dag["tasks"] = [cls.serialize(task) for _, task in dag.task_dict.items()]
+            token = _resolved_param_memo.set(set())
+            try:
+                serialized_dag["tasks"] = [cls.serialize(task) for _, task in dag.task_dict.items()]
+            finally:
+                _resolved_param_memo.reset(token)
 
             dag_deps = [
                 dep
