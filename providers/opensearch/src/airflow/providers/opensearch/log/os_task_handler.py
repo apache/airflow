@@ -186,6 +186,9 @@ def _ensure_ti(ti: TaskInstanceKey | TaskInstance, session) -> TaskInstance:
     raise AirflowException(f"Could not find TaskInstance for {ti}")
 
 
+OS_AUTH_CONFIG_KEYS = ("http_auth",)
+
+
 def get_os_kwargs_from_config() -> dict[str, Any]:
     open_search_config = conf.getsection("opensearch_configs")
     kwargs_dict = {key: value for key, value in open_search_config.items()} if open_search_config else {}
@@ -194,6 +197,14 @@ def get_os_kwargs_from_config() -> dict[str, Any]:
     # raise ImproperlyConfigured when both ``use_ssl`` and ``verify_certs`` are enabled.
     if not kwargs_dict.get("ca_certs"):
         kwargs_dict.pop("ca_certs", None)
+    # ``getsection`` returns the ``_cmd`` / ``_secret`` variants of the auth options under their own
+    # names, so drop those and read the auth options through ``conf.get``, which resolves them.
+    for key in OS_AUTH_CONFIG_KEYS:
+        kwargs_dict.pop(f"{key}_cmd", None)
+        kwargs_dict.pop(f"{key}_secret", None)
+        value = conf.get("opensearch_configs", key, fallback=None)
+        if value:
+            kwargs_dict[key] = value
     return kwargs_dict
 
 
