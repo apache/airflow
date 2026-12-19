@@ -1359,18 +1359,54 @@ class TestWatchedSubprocess:
         assert reports == [msg.state, SERVER_TERMINATED]
         upload_logs.assert_called_once_with(proc)
 
-    def test_a_listener_that_hangs_after_a_park_is_stopped_and_the_task_stays_parked(
-        self, test_dags_dir, mocker, monkeypatch, tmp_path, make_ti_context, captured_logs
+    @pytest.mark.parametrize(
+        ("dag_rel_path", "dag_id", "task_id", "api_method"),
+        [
+            pytest.param(
+                "awaiting_input_hanging_listener.py",
+                "awaiting_input_hanging_listener",
+                "park",
+                "await_input",
+                id="park",
+            ),
+            pytest.param(
+                "suspended_task_hanging_listener.py",
+                "suspended_task_hanging_listener",
+                "defer",
+                "defer",
+                id="deferral",
+            ),
+            pytest.param(
+                "suspended_task_hanging_listener.py",
+                "suspended_task_hanging_listener",
+                "reschedule",
+                "reschedule",
+                id="reschedule",
+            ),
+        ],
+    )
+    def test_a_listener_that_hangs_after_a_suspension_is_stopped_and_the_task_stays_suspended(
+        self,
+        test_dags_dir,
+        mocker,
+        monkeypatch,
+        tmp_path,
+        make_ti_context,
+        captured_logs,
+        dag_rel_path,
+        dag_id,
+        task_id,
+        api_method,
     ):
-        """A parked task's process gets the overtime limit; stopping it neither fails the task nor runs on_kill()."""
+        """A suspended task's process gets the overtime limit; stopping it neither fails the task nor runs on_kill()."""
         on_kill_marker = tmp_path / "on_kill_ran"
         monkeypatch.setenv("ON_KILL_MARKER", str(on_kill_marker))
         mocker.patch.object(supervisor, "MIN_HEARTBEAT_INTERVAL", 0.1)
         mocker.patch.object(supervisor, "TASK_OVERTIME_THRESHOLD", 0.3)
         ti = TaskInstance(
             id=uuid7(),
-            task_id="park",
-            dag_id="awaiting_input_hanging_listener",
+            task_id=task_id,
+            dag_id=dag_id,
             run_id="r",
             try_number=1,
             dag_version_id=uuid7(),
@@ -1383,7 +1419,7 @@ class TestWatchedSubprocess:
         with patch.dict(os.environ, local_dag_bundle_cfg(test_dags_dir, bundle_info.name)):
             exit_code = supervise_task(
                 ti=ti,
-                dag_rel_path="awaiting_input_hanging_listener.py",
+                dag_rel_path=dag_rel_path,
                 token="",
                 client=mock_client,
                 bundle_info=bundle_info,
@@ -1392,8 +1428,8 @@ class TestWatchedSubprocess:
         # The listener in the Dag file sleeps for 30 seconds; the supervisor ends the process.
         (finished,) = [entry for entry in captured_logs if entry["event"] == "Workload finished"]
         assert finished["exit_code"] == -signal.SIGKILL
-        mock_client.task_instances.await_input.assert_called_once()
-        # The park the server accepted stands: nothing reports the stopped process as a failure,
+        getattr(mock_client.task_instances, api_method).assert_called_once()
+        # The suspension the server accepted stands: nothing reports the stopped process as a failure,
         # to the server or through the exit code an executor reads.
         mock_client.task_instances.finish.assert_not_called()
         assert exit_code == 0
@@ -4407,15 +4443,42 @@ class TestHandleRequest:
                 DeferTask(next_method="execute_complete", classpath="test.Trigger", trigger_kwargs={}),
                 "defer",
                 None,
+                [signal.SIGKILL],
+                id="deferral_the_server_accepted",
+            ),
+            pytest.param(
+                DeferTask(next_method="execute_complete", classpath="test.Trigger", trigger_kwargs={}),
+                "defer",
+                _response_error(409, {"reason": "running_elsewhere"}),
                 [],
-                id="deferral",
+                id="deferral_the_server_rejected",
+            ),
+            pytest.param(
+                RescheduleTask(
+                    reschedule_date=timezone.parse("2024-10-31T12:00:00Z"),
+                    end_date=timezone.parse("2024-10-31T12:00:00Z"),
+                ),
+                "reschedule",
+                None,
+                [signal.SIGKILL],
+                id="reschedule_the_server_accepted",
+            ),
+            pytest.param(
+                RescheduleTask(
+                    reschedule_date=timezone.parse("2024-10-31T12:00:00Z"),
+                    end_date=timezone.parse("2024-10-31T12:00:00Z"),
+                ),
+                "reschedule",
+                httpx2.ConnectError("connection refused"),
+                [],
+                id="reschedule_the_server_never_got",
             ),
         ],
     )
-    def test_only_a_park_the_server_accepted_is_bounded_by_overtime(
+    def test_only_a_suspension_the_server_accepted_is_bounded_by_overtime(
         self, watched_subprocess, mocker, msg, api_method, report_error, kill_signals
     ):
-        """An accepted park is stopped with SIGKILL, which cannot run on_kill(); nothing else is stopped."""
+        """An accepted suspension is stopped with SIGKILL, which cannot run on_kill(); nothing else is stopped."""
         process, _ = watched_subprocess
         kill = mocker.patch.object(ActivitySubprocess, "kill", autospec=True)
         monotonic = mocker.patch("time.monotonic", autospec=True, return_value=1.0)
@@ -4426,7 +4489,11 @@ class TestHandleRequest:
                 spec=getattr(sdk_client.TaskInstanceOperations, api_method), side_effect=report_error
             ),
         )
-        with pytest.raises(httpx2.ConnectError) if report_error else nullcontext():
+        with (
+            pytest.raises(httpx2.ConnectError)
+            if isinstance(report_error, httpx2.ConnectError)
+            else nullcontext()
+        ):
             process._handle_request(msg, structlog.get_logger(), req_id=1)
 
         monotonic.return_value += supervisor.TASK_OVERTIME_THRESHOLD + 1
@@ -4435,8 +4502,27 @@ class TestHandleRequest:
         assert [call.args[1:] for call in kill.call_args_list] == [(sig,) for sig in kill_signals]
         assert process._overtime_killed is bool(kill_signals)
 
-    def test_the_overtime_clock_starts_once_the_server_has_accepted_the_park(
-        self, watched_subprocess, mocker
+    @pytest.mark.parametrize(
+        ("msg", "api_method"),
+        [
+            pytest.param(AwaitInputTask(next_method="execute_complete"), "await_input", id="park"),
+            pytest.param(
+                DeferTask(next_method="execute_complete", classpath="test.Trigger", trigger_kwargs={}),
+                "defer",
+                id="deferral",
+            ),
+            pytest.param(
+                RescheduleTask(
+                    reschedule_date=timezone.parse("2024-10-31T12:00:00Z"),
+                    end_date=timezone.parse("2024-10-31T12:00:00Z"),
+                ),
+                "reschedule",
+                id="reschedule",
+            ),
+        ],
+    )
+    def test_the_overtime_clock_starts_once_the_server_has_accepted_the_suspension(
+        self, watched_subprocess, mocker, msg, api_method
     ):
         process, _ = watched_subprocess
         kill = mocker.patch.object(ActivitySubprocess, "kill", autospec=True)
@@ -4445,12 +4531,14 @@ class TestHandleRequest:
         def accept_slowly(*args, **kwargs):
             monotonic.return_value += supervisor.TASK_OVERTIME_THRESHOLD + 1
 
-        process.client.task_instances.await_input = mocker.Mock(
-            spec=sdk_client.TaskInstanceOperations.await_input, side_effect=accept_slowly
+        setattr(
+            process.client.task_instances,
+            api_method,
+            mocker.Mock(
+                spec=getattr(sdk_client.TaskInstanceOperations, api_method), side_effect=accept_slowly
+            ),
         )
-        process._handle_request(
-            AwaitInputTask(next_method="execute_complete"), structlog.get_logger(), req_id=1
-        )
+        process._handle_request(msg, structlog.get_logger(), req_id=1)
 
         process._handle_process_overtime_if_needed()
 
