@@ -16,7 +16,6 @@
 # under the License.
 from __future__ import annotations
 
-from contextlib import suppress
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeAlias
 
@@ -356,13 +355,10 @@ class PartitionedAssetTimetable(AssetTriggeredTimetable):
                 log.warning("Partitioned Asset Alias is not supported.")
 
     def get_partition_mapper(self, *, name: str = "", uri: str = "") -> PartitionMapper:
-        with suppress(KeyError):
-            if name:
-                return self._name_to_partition_mapper[name]
-
-            if uri:
-                return self._uri_to_partition_mapper[uri]
-
+        if name and name in self._name_to_partition_mapper:
+            return self._name_to_partition_mapper[name]
+        if uri and uri in self._uri_to_partition_mapper:
+            return self._uri_to_partition_mapper[uri]
         return self.default_partition_mapper
 
     @property

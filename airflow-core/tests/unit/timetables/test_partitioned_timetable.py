@@ -117,6 +117,15 @@ class TestPartitionedAssetTimetable:
         assert isinstance(timetable.get_partition_mapper(name="test_1"), Key1Mapper)
         assert isinstance(timetable.get_partition_mapper(uri="test_1"), Key1Mapper)
 
+    def test_get_partition_mapper_by_name_and_uri_with_uri_ref_mapping(self):
+        asset = Asset(name="raw_orders", uri="s3://lake/raw/orders")
+        timetable = PartitionedAssetTimetable(
+            assets=ensure_serialized_asset(asset),
+            partition_mapper_config={ensure_serialized_asset(Asset.ref(uri=asset.uri)): Key1Mapper()},
+        )
+
+        assert isinstance(timetable.get_partition_mapper(name=asset.name, uri=asset.uri), Key1Mapper)
+
     def test_partition_mapper_info_default_identity_mapper(self):
         timetable = PartitionedAssetTimetable(assets=Asset("a"))
         assert timetable.partition_mapper_info == [{"name": "a", "uri": "a", "is_rollup": False}]
