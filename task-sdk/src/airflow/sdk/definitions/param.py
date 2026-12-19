@@ -382,23 +382,14 @@ class DagParam(ResolveMixin):
         return cls(current_dag=current_dag, name=data["name"], default=data["default"])
 
 
-def process_params(
-    dag: DAG,
-    task: Operator,
-    dagrun_conf: dict[str, Any] | None,
-    *,
-    suppress_exception: bool,
-) -> dict[str, Any]:
-    """Merge, validate params, and convert them into a simple dict."""
+def merge_conf_and_validate_params(params: ParamsDict, dagrun_conf: dict[str, Any] | None) -> dict[str, Any]:
+    """
+    Overlay ``dagrun_conf`` on *params* and validate them, returning the resolved values.
+
+    The conf only applies when ``[core] dag_run_conf_overrides_params`` is on for this process.
+    String values whose schema has ``format="password"`` are registered with the secrets masker.
+    """
     from airflow.sdk.configuration import conf
-
-    dagrun_conf = dagrun_conf or {}
-
-    params = ParamsDict(suppress_exception=suppress_exception)
-    with contextlib.suppress(AttributeError):
-        params.update(dag.params)
-    if task.params:
-        params.update(task.params)
 
     if dagrun_conf:
         # Mask dagrun_conf's password-format values unconditionally, regardless of
@@ -418,6 +409,22 @@ def process_params(
     resolved_params = params.validate()
     _mask_password_values(params, resolved_params)
     return resolved_params
+
+
+def process_params(
+    dag: DAG,
+    task: Operator,
+    dagrun_conf: dict[str, Any] | None,
+    *,
+    suppress_exception: bool,
+) -> dict[str, Any]:
+    """Merge, validate params, and convert them into a simple dict."""
+    params = ParamsDict(suppress_exception=suppress_exception)
+    with contextlib.suppress(AttributeError):
+        params.update(dag.params)
+    if task.params:
+        params.update(task.params)
+    return merge_conf_and_validate_params(params, dagrun_conf)
 
 
 def _mask_password_values(params: ParamsDict, values: dict[str, Any]) -> None:

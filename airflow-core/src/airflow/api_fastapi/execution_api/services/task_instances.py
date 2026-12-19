@@ -20,10 +20,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskParam, TaskParamSource
+from airflow.serialization.definitions.notset import is_arg_set
+
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from airflow.models.dagbag import DBDagBag
+    from airflow.serialization.definitions.param import SerializedParam
     from airflow.serialization.serialized_objects import SerializedOperator
 
 
@@ -77,3 +81,28 @@ def get_execution_timeout(task: SerializedOperator) -> float | None:
     if task.execution_timeout is None:
         return None
     return task.execution_timeout.total_seconds()
+
+
+def get_params(task: SerializedOperator) -> dict[str, TaskParam] | None:
+    """
+    Return the params of *task* as its serialized Dag stores them, or ``None`` if it has none.
+
+    A required param, which has no default, is sent with ``required`` set and no value. Nothing is
+    merged or validated here: the worker does that, since only it reads ``dag_run_conf_overrides_params``.
+
+    :raises pydantic.ValidationError: A default or schema is not JSON, which a Python stub can have.
+    """
+    if not task.params:
+        return None
+    return {name: _to_task_param(param) for name, param in task.params.items()}
+
+
+def _to_task_param(param: SerializedParam) -> TaskParam:
+    required = not is_arg_set(param.value)
+    return TaskParam(
+        **({} if required else {"value": param.value}),
+        required=required,
+        description=param.description,
+        json_schema=param.schema,
+        source=TaskParamSource(param.source) if param.source else None,
+    )

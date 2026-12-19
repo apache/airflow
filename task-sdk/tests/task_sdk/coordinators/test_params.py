@@ -1,0 +1,149 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+from __future__ import annotations
+
+from unittest import mock
+
+import pytest
+
+from airflow.sdk.api.datamodels._generated import TaskParam, TaskParamSource
+from airflow.sdk.coordinators._params import resolve_task_params
+from airflow.sdk.exceptions import ParamValidationError
+
+from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
+
+if not AIRFLOW_V_3_3_PLUS:
+    pytest.skip("Coordinator is only compatible with Airflow >= 3.3.0", allow_module_level=True)
+
+_OVERRIDES = ("core", "dag_run_conf_overrides_params")
+
+
+def _params() -> dict[str, TaskParam]:
+    return {
+        "region": TaskParam(
+            value="us", json_schema={"enum": ["us", "eu"]}, description="Where", source=TaskParamSource.DAG
+        ),
+        "owner": TaskParam(required=True, json_schema={"type": "string"}, source=TaskParamSource.DAG),
+        "limit": TaskParam(value=5, json_schema={"type": "integer"}, source=TaskParamSource.TASK),
+    }
+
+
+def _values(params: dict[str, TaskParam]) -> dict[str, object]:
+    return {name: param.value for name, param in params.items()}
+
+
+class TestResolveTaskParams:
+    def test_defaults_resolve_to_their_values(self):
+        resolved = resolve_task_params({"region": _params()["region"], "limit": _params()["limit"]}, None)
+
+        assert _values(resolved) == {"region": "us", "limit": 5}
+        assert all(param.required is False for param in resolved.values())
+
+    def test_keeps_the_order_and_metadata_of_each_param(self):
+        resolved = resolve_task_params(_params(), {"owner": "jason"})
+
+        assert list(resolved) == ["region", "owner", "limit"]
+        assert resolved["region"].description == "Where"
+        assert resolved["region"].json_schema == {"enum": ["us", "eu"]}
+        assert resolved["region"].source == TaskParamSource.DAG
+        assert resolved["limit"].source == TaskParamSource.TASK
+
+    @conf_vars({_OVERRIDES: "True"})
+    def test_conf_overrides_the_defaults_when_the_worker_allows_it(self):
+        resolved = resolve_task_params(_params(), {"owner": "jason", "region": "eu", "limit": 9})
+
+        assert _values(resolved) == {"region": "eu", "owner": "jason", "limit": 9}
+
+    @conf_vars({_OVERRIDES: "False"})
+    def test_conf_is_ignored_when_the_worker_does_not_allow_it(self):
+        params = {"region": _params()["region"], "limit": _params()["limit"]}
+
+        resolved = resolve_task_params(params, {"region": "eu", "extra": 1})
+
+        assert _values(resolved) == {"region": "us", "limit": 5}
+
+    @conf_vars({_OVERRIDES: "False"})
+    def test_required_param_stays_missing_when_conf_is_ignored(self):
+        with pytest.raises(ParamValidationError, match="owner"):
+            resolve_task_params(_params(), {"owner": "jason"})
+
+    @conf_vars({_OVERRIDES: "True"})
+    def test_required_param_without_a_value_raises(self):
+        with pytest.raises(ParamValidationError, match="owner"):
+            resolve_task_params(_params(), {})
+
+    @conf_vars({_OVERRIDES: "True"})
+    def test_conf_value_that_fails_the_schema_raises(self):
+        with pytest.raises(ParamValidationError, match="limit"):
+            resolve_task_params(_params(), {"owner": "jason", "limit": "many"})
+
+    @conf_vars({_OVERRIDES: "True"})
+    def test_default_that_fails_the_schema_raises(self):
+        params = {"days": TaskParam(value=0, json_schema={"type": "integer", "minimum": 1})}
+
+        with pytest.raises(ParamValidationError, match="days"):
+            resolve_task_params(params, None)
+
+    @conf_vars({_OVERRIDES: "True"})
+    def test_conf_key_without_a_declared_param_is_kept_without_a_schema(self):
+        resolved = resolve_task_params({"region": _params()["region"]}, {"extra": {"a": [1]}})
+
+        assert list(resolved) == ["region", "extra"]
+        assert resolved["extra"].value == {"a": [1]}
+        assert resolved["extra"].json_schema == {}
+        assert resolved["extra"].source is None
+
+    @conf_vars({_OVERRIDES: "True"})
+    def test_null_default_is_a_default(self):
+        params = {"note": TaskParam(value=None, json_schema={"type": ["string", "null"]})}
+
+        resolved = resolve_task_params(params, None)
+
+        assert resolved["note"].value is None
+        assert resolved["note"].required is False
+
+    @conf_vars({_OVERRIDES: "True"})
+    def test_null_conf_value_replaces_a_default(self):
+        params = {"note": TaskParam(value="x", json_schema={"type": ["string", "null"]})}
+
+        assert resolve_task_params(params, {"note": None})["note"].value is None
+
+    @conf_vars({_OVERRIDES: "True"})
+    def test_does_not_change_the_params_it_is_given(self):
+        params = _params()
+
+        resolve_task_params(params, {"owner": "jason", "region": "eu"})
+
+        assert params["owner"].required is True
+        assert params["owner"].value is None
+        assert params["region"].value == "us"
+
+    @conf_vars({_OVERRIDES: "True"})
+    @mock.patch("airflow.sdk.definitions.param.mask_secret", autospec=True)
+    def test_masks_password_values(self, mock_mask_secret):
+        params = {
+            "token": TaskParam(value="default-token", json_schema={"type": "string", "format": "password"}),
+            "region": TaskParam(value="us", json_schema={"type": "string"}),
+        }
+
+        resolve_task_params(params, {"token": "conf-token"})
+
+        assert mock.call("conf-token") in mock_mask_secret.call_args_list
+        assert mock.call("default-token") in mock_mask_secret.call_args_list
+        assert mock.call("us") not in mock_mask_secret.call_args_list

@@ -93,6 +93,7 @@ from airflow.api_fastapi.execution_api.services.task_instances import (
     client_supports_arg_bindings,
     get_arg_bindings,
     get_execution_timeout,
+    get_params,
     get_task,
 )
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
@@ -148,7 +149,7 @@ tracer = trace.get_tracer(__name__)
             (HTTP_422_UNPROCESSABLE_CONTENT, "Invalid payload for the state transition"),
             (
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
-                "The serialized TaskFlow arg spec for this stub task is not valid",
+                "The serialized TaskFlow arg spec or params of this stub task are not valid",
             ),
         ]
     ),
@@ -402,6 +403,25 @@ def ti_run(
             # A Python task enforces its own and sends that to the supervisor.
             if (execution_timeout := get_execution_timeout(serialized_task)) is not None:
                 context.execution_timeout = execution_timeout
+
+            try:
+                params = get_params(serialized_task)
+            except ValidationError:
+                log.exception(
+                    "Serialized params failed validation",
+                    dag_id=ti.dag_id,
+                    task_id=ti.task_id,
+                    dag_version_id=ti.dag_version_id,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail={
+                        "reason": "invalid_params",
+                        "message": "The serialized params of this stub task are not JSON-serializable.",
+                    },
+                )
+            if params is not None:
+                context.params = params
 
         # Only set if they are non-null
         if ti.next_method:
