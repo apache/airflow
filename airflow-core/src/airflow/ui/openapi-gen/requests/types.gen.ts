@@ -4787,6 +4787,10 @@ export type GetDagsData = {
     dagRunState?: Array<(string)>;
     excludeStale?: boolean;
     /**
+     * Exclude Dags having any of these tags.
+     */
+    excludeTags?: Array<(string)>;
+    /**
      * Filter Dags with asset-based scheduling
      */
     hasAssetSchedule?: boolean | null;
@@ -4825,6 +4829,10 @@ export type PatchDagsData = {
      */
     dagIdPrefixPattern?: string | null;
     excludeStale?: boolean;
+    /**
+     * Exclude Dags having any of these tags.
+     */
+    excludeTags?: Array<(string)>;
     limit?: number;
     offset?: number;
     owners?: Array<(string)>;
@@ -4934,6 +4942,10 @@ export type GetDagsUiData = {
      */
     dagRunStateWithinHours?: number | null;
     excludeStale?: boolean;
+    /**
+     * Exclude Dags having any of these tags.
+     */
+    excludeTags?: Array<(string)>;
     /**
      * Filter Dags with asset-based scheduling
      */

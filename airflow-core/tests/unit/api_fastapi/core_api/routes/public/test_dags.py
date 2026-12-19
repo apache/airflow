@@ -527,6 +527,20 @@ class TestGetDags(TestDagEndpoint):
             ({"limit": 1}, 2, [DAG1_ID]),
             ({"offset": 1}, 2, [DAG2_ID]),
             ({"tags": ["example"]}, 1, [DAG1_ID]),
+            ({"exclude_tags": ["example"]}, 1, [DAG2_ID]),
+            ({"exclude_tags": ["example", "nonexistent"]}, 1, [DAG2_ID]),
+            ({"tags": ["example"], "exclude_tags": ["example"]}, 0, []),
+            (
+                {"tags": ["example", "tag_2"], "tags_match_mode": "all", "exclude_tags": ["tag_1"]},
+                1,
+                [DAG1_ID],
+            ),
+            ({"tags": ["example", "tag_2"], "tags_match_mode": "all", "exclude_tags": ["tag_2"]}, 0, []),
+            (
+                {"tags": ["example", "tag_2"], "tags_match_mode": "all", "exclude_tags": ["nonexistent"]},
+                1,
+                [DAG1_ID],
+            ),
             (
                 {"exclude_stale": False},
                 3,
@@ -1221,6 +1235,38 @@ class TestPatchDags(TestDagEndpoint):
                 [DAG1_ID, DAG2_ID],
                 [DAG1_ID, DAG2_ID],
             ),
+            (
+                [(DAG1_ID, "team_a"), (DAG2_ID, "team_a"), (DAG2_ID, "deprecated")],
+                {"dag_id_pattern": "~", "exclude_tags": ["deprecated"]},
+                {"is_paused": True},
+                [DAG1_ID],
+                [DAG1_ID],
+            ),
+            (
+                [(DAG1_ID, "team_a"), (DAG2_ID, "team_a"), (DAG2_ID, "deprecated")],
+                {"dag_id_pattern": "~", "tags": ["team_a"], "exclude_tags": ["deprecated"]},
+                {"is_paused": True},
+                [DAG1_ID],
+                [DAG1_ID],
+            ),
+            (
+                [
+                    (DAG1_ID, "team_a"),
+                    (DAG1_ID, "team_b"),
+                    (DAG2_ID, "team_a"),
+                    (DAG2_ID, "team_b"),
+                    (DAG2_ID, "deprecated"),
+                ],
+                {
+                    "dag_id_pattern": "~",
+                    "tags": ["team_a", "team_b"],
+                    "tags_match_mode": "all",
+                    "exclude_tags": ["deprecated"],
+                },
+                {"is_paused": True},
+                [DAG1_ID],
+                [DAG1_ID],
+            ),
         ],
     )
     def test_patch_dags_by_tags(
@@ -1243,6 +1289,10 @@ class TestPatchDags(TestDagEndpoint):
         assert {dag["dag_id"] for dag in resp_body["dags"]} == set(expected_ids)
         paused_dag_ids = {dag["dag_id"] for dag in resp_body["dags"] if dag["is_paused"]}
         assert paused_dag_ids == set(expected_paused_ids)
+        paused_in_db = session.scalars(
+            select(DagModel.dag_id).where(DagModel.is_paused, ~DagModel.is_stale)
+        ).all()
+        assert set(paused_in_db) == set(expected_paused_ids)
 
     def test_patch_dags_updates_all_beyond_limit(self, test_client, session):
         response = test_client.patch(

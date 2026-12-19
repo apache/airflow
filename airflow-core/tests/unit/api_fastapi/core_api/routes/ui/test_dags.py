@@ -89,6 +89,12 @@ class TestGetDagRuns(TestPublicDagEndpoint):
             ({"limit": 1}, [DAG1_ID], 2),
             ({"offset": 1}, [DAG1_ID, DAG2_ID], 11),
             ({"tags": ["example"]}, [DAG1_ID], 6),
+            ({"exclude_tags": ["example"]}, [DAG2_ID], 5),
+            (
+                {"tags": ["example", "tag_2"], "tags_match_mode": "all", "exclude_tags": ["tag_1"]},
+                [DAG1_ID],
+                6,
+            ),
             ({"exclude_stale": False}, [DAG1_ID, DAG2_ID, DAG3_ID], 15),
             ({"paused": True, "exclude_stale": False}, [DAG3_ID], 4),
             ({"paused": False}, [DAG1_ID, DAG2_ID], 11),

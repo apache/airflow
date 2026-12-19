@@ -804,6 +804,16 @@ paths:
             type: string
           - type: 'null'
           title: Tags Match Mode
+      - name: exclude_tags
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            type: string
+          description: Exclude Dags having any of these tags.
+          title: Exclude Tags
+        description: Exclude Dags having any of these tags.
       - name: owners
         in: query
         required: false
