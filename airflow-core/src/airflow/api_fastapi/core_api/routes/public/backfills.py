@@ -65,7 +65,7 @@ from airflow.api_fastapi.core_api.security import (
     requires_access_backfill,
 )
 from airflow.api_fastapi.logging.decorators import action_logging
-from airflow.exceptions import DagNotFound, DagRunTypeNotAllowed
+from airflow.exceptions import DagNotFound, DagPauseLockedError, DagRunTypeNotAllowed
 from airflow.models import DagModel, DagRun
 from airflow.models.backfill import (
     AlreadyRunningBackfill,
@@ -413,6 +413,8 @@ def create_backfill(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
         )
+    except DagPauseLockedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except (
         InvalidReprocessBehavior,
         InvalidBackfillDirection,

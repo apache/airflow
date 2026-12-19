@@ -86,6 +86,7 @@ class DAGResponse(BaseModel):
     dag_display_name: str
     is_paused: bool
     scheduling_state: DagSchedulingState = DagSchedulingState.ACTIVE
+    is_pause_locked: bool
     is_stale: bool
     last_parsed_time: datetime | None
     last_parse_duration: float | None
@@ -166,15 +167,22 @@ class DAGPatchBody(StrictBaseModel):
 
     is_paused: bool | None = None
     scheduling_state: DagSchedulingState | None = None
+    is_pause_locked: bool | None = None
 
     @model_validator(mode="after")
     def validate_single_state_update(self) -> DAGPatchBody:
-        """Require exactly one scheduling-state representation."""
+        """Require exactly one of the pause state or the pause lock."""
         # Generated clients serialize the whole model, so the field they are not
         # setting arrives as an explicit null rather than being absent.
-        provided = [name for name in ("is_paused", "scheduling_state") if getattr(self, name) is not None]
+        provided = [
+            name
+            for name in ("is_paused", "scheduling_state", "is_pause_locked")
+            if getattr(self, name) is not None
+        ]
         if len(provided) != 1:
-            raise ValueError("Exactly one of `is_paused` or `scheduling_state` must be provided")
+            raise ValueError(
+                "Exactly one of `is_paused`, `scheduling_state` or `is_pause_locked` must be provided"
+            )
         return self
 
 

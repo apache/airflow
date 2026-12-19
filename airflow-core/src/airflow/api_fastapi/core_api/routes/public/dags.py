@@ -319,6 +319,7 @@ def bulk_dags(request: BulkBody[BulkDAGBody], session: SessionDep) -> BulkRespon
         [
             status.HTTP_400_BAD_REQUEST,
             status.HTTP_404_NOT_FOUND,
+            status.HTTP_409_CONFLICT,
         ]
     ),
     dependencies=[Depends(requires_access_dag(method="PUT")), Depends(action_logging())],
@@ -343,10 +344,15 @@ def patch_dag(
 
     fields_to_update = patch_body.model_fields_set
     if update_mask:
-        if len(update_mask) != 1 or update_mask[0] not in {"is_paused", "scheduling_state"}:
+        if len(update_mask) != 1 or update_mask[0] not in {
+            "is_paused",
+            "scheduling_state",
+            "is_pause_locked",
+        }:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
-                "Only one of `is_paused` or `scheduling_state` can be updated through the REST API",
+                "Only one of `is_paused`, `scheduling_state` or `is_pause_locked` can be updated "
+                "through the REST API",
             )
         fields_to_update = fields_to_update.intersection(update_mask)
         try:
@@ -359,7 +365,15 @@ def patch_dag(
         except ValidationError as e:
             raise RequestValidationError(errors=e.errors())
 
-    dag.set_scheduling_state(get_scheduling_state(patch_body))
+    if "is_pause_locked" in fields_to_update and patch_body.is_pause_locked is not None:
+        dag.is_pause_locked = patch_body.is_pause_locked
+    else:
+        if dag.is_pause_locked:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Dag {dag_id} is pause-locked; unlock it before changing its pause state",
+            )
+        dag.set_scheduling_state(get_scheduling_state(patch_body))
 
     return dag
 
@@ -394,12 +408,19 @@ def patch_dags(
     If neither `dag_id_pattern` nor `dag_id_prefix_pattern` is provided, no Dags will be
     matched regardless of other filters. To match all Dags, pass a wildcard value such as
     `~` or `%` for `dag_id_pattern`.
+
+    Pause-locked Dags are left unchanged when the request changes the pause state.
     """
     if update_mask:
-        if len(update_mask) != 1 or update_mask[0] not in {"is_paused", "scheduling_state"}:
+        if len(update_mask) != 1 or update_mask[0] not in {
+            "is_paused",
+            "scheduling_state",
+            "is_pause_locked",
+        }:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
-                "Only one of `is_paused` or `scheduling_state` can be updated through the REST API",
+                "Only one of `is_paused`, `scheduling_state` or `is_pause_locked` can be updated "
+                "through the REST API",
             )
         try:
             DAGPatchBodyPartial(**patch_body.model_dump(include=set(update_mask)))
@@ -442,16 +463,16 @@ def patch_dags(
         ],
     ).subquery()
 
-    scheduling_state = get_scheduling_state(patch_body)
-    session.execute(
-        update(DagModel)
-        .where(DagModel.dag_id.in_(select(filtered_dag_ids.c.dag_id)))
-        .values(
+    statement = update(DagModel).where(DagModel.dag_id.in_(select(filtered_dag_ids.c.dag_id)))
+    if patch_body.is_pause_locked is not None:
+        statement = statement.values(is_pause_locked=patch_body.is_pause_locked)
+    else:
+        scheduling_state = get_scheduling_state(patch_body)
+        statement = statement.where(DagModel.is_pause_locked.is_(False)).values(
             is_paused=scheduling_state == DagSchedulingState.PAUSED,
             is_draining=scheduling_state == DagSchedulingState.DRAINING,
         )
-        .execution_options(synchronize_session="fetch")
-    )
+    session.execute(statement.execution_options(synchronize_session="fetch"))
 
     return DAGCollectionResponse(
         dags=list(dags),
