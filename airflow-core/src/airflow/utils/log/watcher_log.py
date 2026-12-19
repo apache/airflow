@@ -615,9 +615,12 @@ class WatcherLogs:
 
         A rotated file whose upload and retry failed is removed by the next rotation, so rotating on time while
         the store is down would lose a file each interval. Its lines wait in the live file instead, and the
-        rotated files left unstored are sent again once an interval.
+        rotated files left unstored are looked for and sent again once an interval.
         """
         if not self.prepare_rotation(trigger_id):
+            return False
+        if time.monotonic() < self._unstored_resend_at.get(trigger_id, 0.0):
+            # Asked on each triggerer loop while the store is down, as only a rotation moves the rotation time.
             return False
         base = Path(conf.get("logging", "base_log_folder"))
         rotated_dir = (base / log_path).parent / TRIGGER_LOG_ROTATED_DIR
@@ -629,14 +632,13 @@ class WatcherLogs:
         if not unstored:
             self._unstored_resend_at.pop(trigger_id, None)
             return True
-        if (now := time.monotonic()) >= self._unstored_resend_at.get(trigger_id, 0.0):
-            self._unstored_resend_at[trigger_id] = now + interval
+        self._unstored_resend_at[trigger_id] = time.monotonic() + interval
 
-            def resend() -> None:
-                for path in unstored:  # Numbered, so oldest first, as remote handlers append in upload order.
-                    self._upload_rotated_again(trigger_id, path)
+        def resend() -> None:
+            for path in unstored:  # Numbered, so oldest first, as remote handlers append in upload order.
+                self._upload_rotated_again(trigger_id, path)
 
-            self._pending_rotated_uploads[trigger_id] = self._get_rotated_pool().submit(resend)
+        self._pending_rotated_uploads[trigger_id] = self._get_rotated_pool().submit(resend)
         return False
 
     def upload_and_close(self, trigger_id: int, factory: TriggerLoggingFactory) -> None:

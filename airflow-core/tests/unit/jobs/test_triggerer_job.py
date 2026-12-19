@@ -2064,6 +2064,32 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert store.lines() == list(range(50))
         assert attempts_while_down == 9  # one upload attempt per interval, not one per loop
 
+    def test_with_an_upload_interval_a_store_outage_scans_rotated_files_once_an_interval(
+        self, jobless_supervisor, mocker, tmp_path
+    ):
+        # The file stays due to rotate while the store is down, so each triggerer loop asks again.
+        store = self.S3RemoteLogIO(tmp_path)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        with conf_vars(
+            {
+                ("logging", "base_log_folder"): str(tmp_path),
+                ("triggerer", "watcher_log_upload_interval"): "300",
+            }
+        ):
+            self._create(jobless_supervisor, self._watcher_trigger(mocker, 42), mocker)
+            store.down = True
+            for start in range(0, 15, 5):  # until its unstored rotated file is sent again
+                self._log(jobless_supervisor, 42, range(start, start + 5))
+                self._rotate_due(jobless_supervisor)
+            glob = mocker.spy(Path, "glob")
+            for _ in range(10):
+                jobless_supervisor.watcher_logs.rotate_watcher_logs_due_for_upload()
+            scans_in_interval = glob.call_count
+            self._rotate_due(jobless_supervisor)
+
+        assert scans_in_interval == 0
+        assert glob.call_count == 1
+
     @pytest.mark.parametrize(
         ("interval", "handler"),
         [
