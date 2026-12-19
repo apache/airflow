@@ -209,8 +209,13 @@ class TestElasticsearchRemoteLogIOIntegration:
         [log] = log_messages
         return [json.loads(line)["event"] for line in log.splitlines()]
 
-    def test_asset_watcher_log_upload_and_read(self, tmp_path, ti):
+    @pytest.mark.parametrize("log_id_type", [None, "keyword"], ids=["dynamic-mapping", "log-id-keyword"])
+    def test_asset_watcher_log_upload_and_read(self, tmp_path, ti, log_id_type):
         """An asset watcher's files, with no task instance, are stored and read back by trigger id."""
+        if log_id_type:
+            self.elasticsearch_io.client.indices.create(
+                index=self.target_index, mappings={"properties": {"log_id": {"type": log_id_type}}}
+            )
         job_2 = "triggers/trigger_id=5/triggerer_job_id=2"
         job_4 = "triggers/trigger_id=5/triggerer_job_id=4"
         rotated = self._write_watcher_log(
@@ -224,8 +229,8 @@ class TestElasticsearchRemoteLogIOIntegration:
         # A triggerer without a job names its directory after its supervisor's id, which is not a number.
         no_job = "triggers/trigger_id=5/triggerer_job_id=0f8e8b5c-2d4a-4c1e-9b7a-3e6f1d2c4b5a"
         jobless = self._write_watcher_log(tmp_path, f"{no_job}/trigger.log", ("2026-11-16T12:00:00Z", "e"))
-        # Another watcher whose id starts with the same digit, and a deferred task's trigger, whose lines carry a
-        # trigger_id too but belong to the task's log.
+        # Another watcher whose id starts with the same digit, and a deferred task's trigger, whose lines can
+        # carry a trigger_id and a triggerer job id too but belong to the task's log.
         other = self._write_watcher_log(
             tmp_path,
             "triggers/trigger_id=50/triggerer_job_id=2/trigger.log",
@@ -234,7 +239,10 @@ class TestElasticsearchRemoteLogIOIntegration:
         )
         task_log = tmp_path / "task.log"
         task_log.write_text(
-            json.dumps({"timestamp": "2026-11-16T10:00:00Z", "event": "t", "trigger_id": 5}) + "\n"
+            json.dumps(
+                {"timestamp": "2026-11-16T10:00:00Z", "event": "t", "trigger_id": 5, "triggerer_job_id": 2}
+            )
+            + "\n"
         )
 
         # The job-less triggerer's file last, once the index has mapped triggerer_job_id as a number.

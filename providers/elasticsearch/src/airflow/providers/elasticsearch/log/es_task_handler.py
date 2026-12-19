@@ -309,6 +309,11 @@ def _get_triggerer_fields(triggerer_id: str) -> dict[str, Any]:
     return {_TRIGGERER_SUPERVISOR_ID_FIELD: triggerer_id}
 
 
+def _get_trigger_log_id(trigger_id: int, triggerer_id: str) -> str:
+    """Return the ``log_id`` of a watcher's lines from one triggerer, or with ``""``, the start of each one's."""
+    return f"triggers/trigger_id={trigger_id}/triggerer_job_id={triggerer_id}"
+
+
 def _timestamp_ns(value: Any) -> int | None:
     """Return a log line's ISO 8601 ``timestamp`` in nanoseconds since the epoch, or None if it has none."""
     if not isinstance(value, str):
@@ -907,7 +912,7 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
             return
         log_lines = self._parse_raw_log(
             local_loc.read_text(),
-            f"triggers/trigger_id={trigger_id}/triggerer_job_id={triggerer_id}",
+            _get_trigger_log_id(trigger_id, triggerer_id),
             {"trigger_id": trigger_id, **_get_triggerer_fields(triggerer_id)},
         )
         # Ordered by time, not by line number: a watcher's lines are spread over several files (rotated ones, one
@@ -1070,9 +1075,9 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
         Returned as one log, oldest line first, which core reads as one file in time order. Each line is returned
         as it was written, so that core sees it as the same line when it also reads it from a triggerer's disk.
         """
+        # A deferred task's trigger can log these fields too, but its lines have the task's log_id.
         filters: list[dict[str, Any]] = [{"term": {"trigger_id": trigger_id}}]
         if triggerer_id is None:
-            # A deferred task's trigger logs its trigger_id too, but under the task's log, without a triggerer.
             filters.append(
                 {
                     "bool": {
@@ -1084,10 +1089,25 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
                     }
                 }
             )
+            log_id_start = _get_trigger_log_id(trigger_id, "")
+            # Dynamic mapping makes log_id analysed text, which only a phrase matches, and an index can also map it
+            # as a keyword, which only a prefix matches.
+            filters.append(
+                {
+                    "bool": {
+                        "should": [
+                            {"prefix": {"log_id": log_id_start}},
+                            {"match_phrase": {"log_id": log_id_start}},
+                        ],
+                        "minimum_should_match": 1,
+                    }
+                }
+            )
         else:
             [(field, value)] = _get_triggerer_fields(triggerer_id).items()
             # A supervisor id is text, which an index can map as analysed text, not only as a keyword.
             filters.append({"term" if field == _TRIGGERER_JOB_ID_FIELD else "match_phrase": {field: value}})
+            filters.append({"match_phrase": {"log_id": _get_trigger_log_id(trigger_id, triggerer_id)}})
         index_patterns = self._get_index_patterns(None)
         try:
             res = self.client.search(

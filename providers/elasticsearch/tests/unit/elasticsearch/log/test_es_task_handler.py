@@ -1146,7 +1146,15 @@ class TestElasticsearchRemoteLogIOTriggerLogs:
 
         self.elasticsearch_io.client.search.assert_called_once_with(
             index="airflow-logs-*",
-            query={"bool": {"filter": [{"term": {"trigger_id": 5}}, {"term": {"triggerer_job_id": 2}}]}},
+            query={
+                "bool": {
+                    "filter": [
+                        {"term": {"trigger_id": 5}},
+                        {"term": {"triggerer_job_id": 2}},
+                        {"match_phrase": {"log_id": self.LOG_DIR}},
+                    ]
+                }
+            },
             sort=[{"offset": {"order": "desc", "unmapped_type": "long"}}],
             size=self.elasticsearch_io.MAX_LINE_PER_PAGE,
         )
@@ -1263,6 +1271,15 @@ class TestElasticsearchRemoteLogIOTriggerLogs:
                             "minimum_should_match": 1,
                         }
                     },
+                    {
+                        "bool": {
+                            "should": [
+                                {"prefix": {"log_id": "triggers/trigger_id=5/triggerer_job_id="}},
+                                {"match_phrase": {"log_id": "triggers/trigger_id=5/triggerer_job_id="}},
+                            ],
+                            "minimum_should_match": 1,
+                        }
+                    },
                 ]
             }
         }
@@ -1279,6 +1296,7 @@ class TestElasticsearchRemoteLogIOTriggerLogs:
                 "filter": [
                     {"term": {"trigger_id": 5}},
                     {"match_phrase": {"triggerer_supervisor_id": self.SUPERVISOR_ID}},
+                    {"match_phrase": {"log_id": self.SUPERVISOR_LOG_DIR}},
                 ]
             }
         }
