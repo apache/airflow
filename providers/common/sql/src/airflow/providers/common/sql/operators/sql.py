@@ -172,8 +172,18 @@ class SQLCheckResult:
     """Arbitrary key-value pairs with check-specific context, e.g. accept_none or partition_clause."""
 
 
+# StatsD only accepts these characters in a metric name, and with InfluxDB-style tags (or the legacy
+# names) the tag values become part of the name: one other character, as in ``interval_COUNT(*)``,
+# and the whole metric is dropped.
+_INVALID_METRIC_TAG_CHARACTERS = re.compile(r"[^A-Za-z0-9_./-]")
+
+
 def _check_metric_tags(dag_id: str, task_id: str, result: SQLCheckResult) -> dict[str, str]:
-    """Tags of the check metrics. Unset fields (no table, no column) are left out."""
+    """
+    Tags of the check metrics. Unset fields (no table, no column) are left out.
+
+    Characters that StatsD does not accept in a metric name become ``_``.
+    """
     tags = {
         "dag_id": dag_id,
         "task_id": task_id,
@@ -183,7 +193,11 @@ def _check_metric_tags(dag_id: str, task_id: str, result: SQLCheckResult) -> dic
         "table": result.table,
         "column": result.column,
     }
-    return {k: str(v) for k, v in tags.items() if v is not None and v != ""}
+    return {
+        k: _INVALID_METRIC_TAG_CHARACTERS.sub("_", str(v))
+        for k, v in tags.items()
+        if v is not None and v != ""
+    }
 
 
 def _check_value_as_number(result: SQLCheckResult) -> float | None:
@@ -315,11 +329,15 @@ class BaseSQLOperator(BaseOperator):
                             tags={**tags, "outcome": counted_outcome, "final_attempt": counted_final},
                         )
                 Stats.gauge("common_sql.check_status", 1 if result.success else 0, tags=tags)
-                value = _check_value_as_number(result)
+                value = self._get_check_metric_value(result)
                 if value is not None:
                     Stats.gauge("common_sql.check_value", value, tags=tags)
             except Exception:
                 self.log.warning("Failed to send the metrics of check %s", result.name, exc_info=True)
+
+    def _get_check_metric_value(self, result: SQLCheckResult) -> float | None:
+        """Return the value to send as ``common_sql.check_value`` for a check result, or None to send none."""
+        return _check_value_as_number(result)
 
     def get_openlineage_facets_on_start(self) -> OperatorLineage | None:
         """Generate OpenLineage facets on start for SQL operators."""
@@ -1505,6 +1523,7 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
         self.sql2 = f"{sqlt}'{{{{ macros.ds_add(ds, {self.days_back}) }}}}'"
         # Save all queries as `sql` attr - similar to other sql operators (to be used by listeners).
         self.sql: list[str] = [self.sql1, self.sql2]
+        self._checks_without_ratio: set[str] = set()
 
     def execute(self, context: Context):
         # Re-set with templated queries
@@ -1572,6 +1591,11 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
 
         # Save check results before raising exception, to be used by listeners
         self.check_results = self._build_check_results(all_tests_results)
+        # A metric without a ratio (a 0 or NULL current or reference value) has "0" or "NULL" as its
+        # actual value in the check results; no ratio was measured, so no check_value is sent for it.
+        self._checks_without_ratio = {
+            f"interval_{metric}" for metric, details in all_tests_results.items() if details["ratio"] is None
+        }
         self._check_metrics_pending = True
 
         failed_tests = [single for single in all_tests_results.values() if not single["success"]]
@@ -1603,6 +1627,11 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
         if details["current_metric"] is None or details["past_metric"] is None:
             return "NULL"
         return "0"
+
+    def _get_check_metric_value(self, result: SQLCheckResult) -> float | None:
+        if result.name in self._checks_without_ratio:
+            return None
+        return super()._get_check_metric_value(result)
 
     def _build_check_results(self, all_tests_results: dict[str, dict[str, Any]]) -> list[SQLCheckResult]:
         try:

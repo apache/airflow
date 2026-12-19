@@ -45,6 +45,7 @@ from airflow.providers.common.sql.operators.sql import (
     SQLTableCheckOperator,
     SQLThresholdCheckOperator,
     SQLValueCheckOperator,
+    _check_metric_tags,
     _check_value_as_number,
 )
 from airflow.providers.postgres.hooks.postgres import PostgresHook
@@ -52,6 +53,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.utils.state import State
 from airflow.utils.types import DagRunType
 
+from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.db import clear_db_dag_bundles, clear_db_dags, clear_db_runs, clear_db_xcom
 from tests_common.test_utils.markers import skip_if_force_lowest_dependencies_marker
@@ -2815,9 +2817,60 @@ class TestCheckMetrics:
 
         operator._emit_check_metrics(final_attempt=True)
 
-        assert self._counted(mock_stats) == [("interval_COUNT(*)", outcome, "true")]
-        assert self._gauges(mock_stats, "common_sql.check_status") == [("interval_COUNT(*)", status)]
-        assert self._gauges(mock_stats, "common_sql.check_value") == [("interval_COUNT(*)", ratio)]
+        assert self._counted(mock_stats) == [("interval_COUNT___", outcome, "true")]
+        assert self._gauges(mock_stats, "common_sql.check_status") == [("interval_COUNT___", status)]
+        assert self._gauges(mock_stats, "common_sql.check_value") == [("interval_COUNT___", ratio)]
+
+    @pytest.mark.parametrize(
+        "rows",
+        [pytest.param([[0], [5]], id="zero-reference"), pytest.param([[10], [0]], id="zero-current")],
+    )
+    @mock.patch.object(SQLIntervalCheckOperator, "get_db_hook", autospec=True)
+    def test_interval_check_without_ratio_sends_no_value(self, mock_get_db_hook, mock_stats, rows):
+        """With a 0 there is no ratio: check_results say "0", which was not measured."""
+        mock_get_db_hook.return_value.get_first.side_effect = rows
+        operator = SQLIntervalCheckOperator(
+            task_id="interval", table="orders", metrics_thresholds={"COUNT(*)": 1.5}
+        )
+        assert self._execute(operator, context={"ds": "2026-12-15"}) is False
+        assert operator.check_results[0].actual == "0"
+
+        operator._emit_check_metrics(final_attempt=True)
+
+        assert self._counted(mock_stats) == [("interval_COUNT___", "passed", "true")]
+        assert self._gauges(mock_stats, "common_sql.check_status") == [("interval_COUNT___", 1)]
+        assert self._gauges(mock_stats, "common_sql.check_value") == []
+
+    @mock.patch.object(SQLIntervalCheckOperator, "get_db_hook", autospec=True)
+    def test_interval_check_reaches_statsd(self, mock_get_db_hook):
+        """Through a real SafeStatsdLogger with InfluxDB-style tags, which validates the whole name."""
+        statsd = pytest.importorskip("statsd")
+        try:
+            from airflow._shared.observability.metrics.statsd_logger import SafeStatsdLogger
+        except ImportError:
+            from airflow.metrics.statsd_logger import SafeStatsdLogger
+        client = mock.create_autospec(statsd.StatsClient, instance=True)
+        logger_kwargs = {"statsd_client": client, "influxdb_tags_enabled": True}
+        # Airflow 2 reads statsd_influxdb_enabled from the config, later versions take it as an argument.
+        if "statsd_influxdb_enabled" in inspect.signature(SafeStatsdLogger).parameters:
+            logger_kwargs["statsd_influxdb_enabled"] = True
+        mock_get_db_hook.return_value.get_first.side_effect = [[10], [20]]
+        operator = SQLIntervalCheckOperator(
+            task_id="interval", table="orders", metrics_thresholds={"COUNT(*)": 1.5}
+        )
+        self._execute(operator, context={"ds": "2026-12-15"})
+
+        with (
+            conf_vars({("metrics", "statsd_influxdb_enabled"): "True"}),
+            mock.patch(
+                "airflow.providers.common.sql.operators.sql.Stats", new=SafeStatsdLogger(**logger_kwargs)
+            ),
+        ):
+            operator._emit_check_metrics(final_attempt=True)
+
+        sent = [c.args[0] for c in client.incr.call_args_list + client.gauge.call_args_list]
+        assert len(sent) == 6  # 4 counter combinations, the status and the value
+        assert all(",check_name=interval_COUNT___," in name for name in sent)
 
     def test_table_check_with_records(self, mock_stats, monkeypatch):
         operator = SQLTableCheckOperator(
@@ -2938,6 +2991,33 @@ class TestCheckMetrics:
         operator = SQLCheckOperator(task_id="rule", sql="SELECT 1")
         operator._emit_check_metrics(final_attempt=True)
         assert mock_stats.mock_calls == []
+
+    @pytest.mark.parametrize(
+        ("name", "table", "column", "expected"),
+        [
+            pytest.param("interval_COUNT(*)", None, None, {"check_name": "interval_COUNT___"}, id="interval"),
+            pytest.param(
+                "amount > 0",
+                "finance.table_1",
+                "amount",
+                {"check_name": "amount___0", "table": "finance.table_1", "column": "amount"},
+                id="spaces-kept-dots",
+            ),
+            pytest.param(
+                "row_count",
+                "my-db/table_2",
+                "Сумма",
+                {"check_name": "row_count", "table": "my-db/table_2", "column": "_____"},
+                id="dash-slash-non-ascii",
+            ),
+        ],
+    )
+    def test_tag_values_are_made_statsd_safe(self, name, table, column, expected):
+        result = SQLCheckResult(
+            name=name, check_type="accepted_range", success=True, table=table, column=column
+        )
+        tags = _check_metric_tags("dag", "task", result)
+        assert {k: v for k, v in tags.items() if k in ("check_name", "table", "column")} == expected
 
     @pytest.mark.parametrize(
         ("actual", "check_type", "expected"),

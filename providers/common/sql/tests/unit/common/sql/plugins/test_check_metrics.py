@@ -110,13 +110,13 @@ class TestCheckMetricsListener:
             previous_state=TaskInstanceState.RUNNING, task_instance=task_instance
         )
 
-    def test_error_while_sending_is_logged_and_not_raised(self, operator):
+    @mock.patch.object(check_metrics.log, "warning", autospec=True)
+    def test_error_while_sending_is_logged_and_not_raised(self, warning, operator):
         operator._emit_check_metrics.side_effect = RuntimeError("boom")
 
-        with mock.patch.object(check_metrics.log, "warning", autospec=True) as warning:
-            CheckMetricsListener().on_task_instance_success(
-                previous_state=TaskInstanceState.RUNNING, task_instance=SimpleNamespace(task=operator)
-            )
+        CheckMetricsListener().on_task_instance_success(
+            previous_state=TaskInstanceState.RUNNING, task_instance=SimpleNamespace(task=operator)
+        )
 
         warning.assert_called_once()
 
@@ -174,29 +174,33 @@ class TestCheckMetricsWithTheTaskRunner:
             pytest.param([True], 1, 1, TaskInstanceState.SUCCESS, ("passed", "true"), id="passed"),
         ],
     )
+    @mock.patch.object(SQLCheckOperator, "get_db_hook", autospec=True)
     def test_final_attempt_is_airflows_decision(
-        self, run_attempt, mock_stats, first, retries, try_number, expected_state, counted
+        self, get_db_hook, run_attempt, mock_stats, first, retries, try_number, expected_state, counted
     ):
+        get_db_hook.return_value.get_first.return_value = first
         task = SQLCheckOperator(task_id="rule", sql="SELECT ok", retries=retries)
-        with mock.patch.object(SQLCheckOperator, "get_db_hook", autospec=True) as get_db_hook:
-            get_db_hook.return_value.get_first.return_value = first
-            state = run_attempt(task, try_number=try_number)
+
+        state = run_attempt(task, try_number=try_number)
 
         assert state == expected_state
         assert self._counted(mock_stats) == [counted]
 
-    def test_retry_on_failure_off(self, run_attempt, mock_stats):
+    @mock.patch.object(SQLCheckOperator, "get_db_hook", autospec=True)
+    def test_retry_on_failure_off(self, get_db_hook, run_attempt, mock_stats):
         """retry_on_failure=False raises AirflowFailException: Airflow does not retry."""
+        get_db_hook.return_value.get_first.return_value = [False]
         task = SQLCheckOperator(task_id="rule", sql="SELECT ok", retries=2, retry_on_failure=False)
-        with mock.patch.object(SQLCheckOperator, "get_db_hook", autospec=True) as get_db_hook:
-            get_db_hook.return_value.get_first.return_value = [False]
-            state = run_attempt(task)
+
+        state = run_attempt(task)
 
         assert state == TaskInstanceState.FAILED
         assert self._counted(mock_stats) == [("failed", "true")]
 
-    def test_retry_policy_that_fails_the_task(self, run_attempt, mock_stats):
+    @mock.patch.object(SQLCheckOperator, "get_db_hook", autospec=True)
+    def test_retry_policy_that_fails_the_task(self, get_db_hook, run_attempt, mock_stats):
         """Retries are left, but the retry policy fails the task: the attempt is final."""
+        get_db_hook.return_value.get_first.return_value = [False]
         retry_policy = pytest.importorskip("airflow.sdk.definitions.retry_policy")
         task = SQLCheckOperator(
             task_id="rule",
@@ -211,9 +215,8 @@ class TestCheckMetricsWithTheTaskRunner:
                 ]
             ),
         )
-        with mock.patch.object(SQLCheckOperator, "get_db_hook", autospec=True) as get_db_hook:
-            get_db_hook.return_value.get_first.return_value = [False]
-            state = run_attempt(task)
+
+        state = run_attempt(task)
 
         assert state == TaskInstanceState.FAILED
         assert self._counted(mock_stats) == [("failed", "true")]
