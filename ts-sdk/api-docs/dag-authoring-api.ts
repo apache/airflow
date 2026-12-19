@@ -38,6 +38,8 @@ export type {
   LoopDecision,
   LoopOptions,
   LoopRef,
+  Param,
+  Params,
   Registerable,
   TaskClient,
   TaskContext,

@@ -39,6 +39,10 @@ serialization writes `params: []` today, so a Dag definition gets no trigger for
 2. A task reads the resolved values from `getContext().ti.params`. `getParams<T>()` returns the same
    object typed as `T`, the way `getLoop()` returns the loop context. Both work in a stub
    TaskHandler too.
+3. A Dag with a schedule cannot have a param with no default, as in Python, so `new Dag` throws;
+   only a Dag with no schedule can. The SDK does not check a default against its schema, since it
+   has no JSON Schema validator: Airflow rejects such a default when a run is created, so on a
+   scheduled Dag every run would fail. A param name cannot be empty, which Python allows.
 
 ## Signature
 
@@ -92,6 +96,7 @@ dag.task(
     const { region, days } = getParams<ReportParams>();
     console.log(`Reporting ${days} days for ${region}`);
   },
+  undefined,
   { params: { dryRun: { value: false } } },
 );
 ```

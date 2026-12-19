@@ -38,7 +38,13 @@ export function toPlainJson(value: unknown, label: string, path = ""): JsonValue
   if (isPlainRecord(value)) {
     const copy: Record<string, JsonValue> = {};
     for (const [key, item] of Object.entries(value)) {
-      copy[key] = toPlainJson(item, label, path ? `${path}.${key}` : key);
+      // defineProperty, not assignment: `copy["__proto__"] = x` sets the prototype and drops the key.
+      Object.defineProperty(copy, key, {
+        value: toPlainJson(item, label, path ? `${path}.${key}` : key),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return copy;
   }
