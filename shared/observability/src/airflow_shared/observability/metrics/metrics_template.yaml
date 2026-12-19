@@ -732,6 +732,14 @@ metrics:
     legacy_name: "executor.running_tasks.{executor_class_name}"
     name_variables: ["executor_class_name"]
 
+  - name: "thread_worker.host_capacity_retries"
+    description: "Number of Celery requeues for busy bundle hosts per worker since a task last
+    completed on its first delivery."
+    type: "gauge"
+    legacy_name: "-"
+    name_variables: ["worker"]
+
+
   - name: "pool.open_slots"
     description: "Number of open slots in the pool."
     type: "gauge"

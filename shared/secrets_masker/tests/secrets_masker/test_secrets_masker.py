@@ -33,6 +33,8 @@ from airflow_shared.secrets_masker.secrets_masker import (
     DEFAULT_SENSITIVE_FIELDS,
     RedactedIO,
     SecretsMasker,
+    _secrets_masker,
+    isolated_secrets_masker,
     mask_secret,
     redact,
     reset_secrets_masker,
@@ -785,6 +787,18 @@ class TestSecretsMasker:
         logger.info("State: %s", state)
         assert caplog.text == f"INFO State: {expected}\n"
         assert "TypeError" not in caplog.text
+
+    def test_isolated_secrets_masker(self, monkeypatch):
+        default = _secrets_masker()
+        monkeypatch.setattr(default, "sensitive_variables_fields", ["custom_field"])
+        with isolated_secrets_masker():
+            mask_secret("outer-value", "custom_field")
+            with isolated_secrets_masker():
+                mask_secret("inner-value", "custom_field")
+                assert redact("outer-value inner-value") == "outer-value ***"
+            assert redact("outer-value inner-value") == "*** inner-value"
+        assert _secrets_masker() is default
+        assert redact("outer-value inner-value") == "outer-value inner-value"
 
     def test_reset_secrets_masker(
         self,

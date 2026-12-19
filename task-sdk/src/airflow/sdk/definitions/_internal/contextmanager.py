@@ -38,6 +38,14 @@ __all__ = ["DagContext", "TaskGroupContext"]
 # and it is used to retrieve the current context in PythonOperator or Taskflow API via
 # the `get_current_context` function.
 _CURRENT_CONTEXT: list[Context] = []
+# A shared task host needs one stack per task, including its async context copies.
+_thread_context: ContextVar[list[Context] | None] = ContextVar("thread_context", default=None)
+
+
+def _get_context_stack() -> list[Context]:
+    stack = _thread_context.get()
+    return _CURRENT_CONTEXT if stack is None else stack
+
 
 # The contexts of the iterations of an iterated task, pushed on top of the task's own context.
 # Iterations run concurrently in one process, in worker threads and asyncio tasks, so each one's
@@ -50,11 +58,11 @@ _INDEXED_CONTEXT: ContextVar[tuple[Context, ...]] = ContextVar("_indexed_context
 def _get_current_context() -> Context:
     if indexed := _INDEXED_CONTEXT.get():
         return indexed[-1]
-    if not _CURRENT_CONTEXT:
+    if not (stack := _get_context_stack()):
         raise RuntimeError(
             "Current context was requested but no context was found! Are you running within an Airflow task?"
         )
-    return _CURRENT_CONTEXT[-1]
+    return stack[-1]
 
 
 # In order to add a `@classproperty`-like thing we need to define a property on a metaclass.

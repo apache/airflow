@@ -57,7 +57,7 @@ Understanding the task lifecycle helps Dag authors write more effective tasks an
 Supervisor & Task Runner
 ------------------------
 
-Within an Airflow worker, a Supervisor process manages the execution of task instances:
+By default, a Supervisor process in the worker manages the execution of task instances:
 
 - Spawns isolated subprocesses (Task Runners) for each task, following a parent–child model.
 - Establishes dedicated STDIN, STDOUT, and log pipes to communicate with each subprocess.
@@ -71,3 +71,61 @@ A Task Runner subprocess provides a sandboxed environment where user task code r
 - Executes the Python function or operator code in isolation.
 - Emits logs through STDOUT and communicates runtime events (heartbeats, XCom messages) via the Supervisor.
 - Performs final state transitions by sending authenticated API calls through the Supervisor.
+
+Experimental threaded Python tasks
+----------------------------------
+
+For short tasks that submit work to another service and then defer, a dedicated
+worker can reuse a Python process. The executor still assigns a slot to each
+task instance. A thread runs the operator while its supervisor in the worker
+owns the API client, task token, heartbeat and task log. Deferral releases the
+slot as usual.
+
+.. warning::
+
+    Only use this mode when all code on the worker is trusted and thread-safe.
+    Tasks from the same Dag bundle version share memory, imports and file
+    descriptors. A crash can stop every task in that process. The task logs
+    identify the lost host by its process ID. A task can also
+    interfere with another task's channels. Use separate process workers when
+    isolation matters.
+
+For example, configure a Celery worker that consumes only the ``io_tasks``
+queue. Set these environment variables on that worker and route eligible
+operators to it with ``queue="io_tasks"``.
+
+.. code-block:: bash
+
+    export AIRFLOW__CELERY__POOL=threads
+    export AIRFLOW__SDK__COORDINATORS='{"threads":{"classpath":"airflow.providers.celery.executors.threaded.CeleryThreadCoordinator","kwargs":{"max_hosts":24,"idle_seconds":60}}}'
+    export AIRFLOW__SDK__QUEUE_TO_COORDINATOR='{"io_tasks":"threads"}'
+
+All queues mapped to the same coordinator in one worker share its pool of
+hosts, even when several tasks arrive together. The coordinator uses Unix
+sockets to pass file descriptors. It keeps at most
+``max_hosts`` bundle processes and closes each after ``idle_seconds`` without
+work. A new version can replace the oldest idle process. If all hosts are busy,
+the Celery coordinator above returns the workload to its original queue after
+a short delay. It preserves the pinned version and the Airflow try number.
+The generic ``airflow.sdk.coordinators.threaded.ThreadCoordinator`` reports a
+retryable launch error in this case, which can consume a task try. If a bundle
+has no version, restart workers after changing its code. Otherwise the host
+can keep using modules it already imported.
+
+* Use ``get_current_context()`` for task details. Threads do not export
+  ``AIRFLOW_CTX_*``. Avoid changing the environment, working directory or
+  signal handlers. Threads created by operators can lose the task context.
+* Set timeouts on external calls. Cancellation closes the task's SDK channel
+  and asks the thread to stop. A blocking call can still finish and cause
+  side effects. Make retries safe even if the previous call is still running.
+* Keep Dag imports short. Python signal handlers and the signal-based
+  ``dagbag_import_timeout`` are unavailable in task threads. A blocked import
+  delays all other imports in the same host.
+* Use local logging. Python output and logs follow the task's context.
+  Native writes to file descriptors 1 and 2 go to the shared process.
+* Route mapped tasks, tasks with ``execution_timeout`` or ``run_as_user``, and
+  tasks with a team or default impersonation to process workers. The threaded
+  runner rejects them before operator execution.
+
+To revert, drain the worker, remove the queue mapping and restart with the
+usual process pool.

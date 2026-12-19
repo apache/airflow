@@ -77,6 +77,7 @@ from airflow.sdk.api.datamodels._generated import (
     TerminalStateNonSuccess,
 )
 from airflow.sdk.configuration import conf
+from airflow.sdk.coordinators.python import PythonCoordinator
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time import comms
 from airflow.sdk.execution_time.comms import (
@@ -1510,10 +1511,11 @@ class WatchedSubprocess:
                 message += " For more information, see https://airflow.apache.org/docs/apache-airflow/stable/troubleshooting.html#process-terminated-by-signal."
                 self.process_log.log(level, message, signal=int(self._exit_code), signal_name=name)
             elif self._exit_code:
-                # Run of the mill exit code (1, 42, etc).
-                # Most task errors should be caught in the task runner and _that_ exits with 0.
-                self.process_log.warning("Process exited abnormally", exit_code=self._exit_code)
+                self._log_abnormal_exit(self._exit_code)
         return self._exit_code
+
+    def _log_abnormal_exit(self, exit_code: int) -> None:
+        self.process_log.warning("Process exited abnormally", exit_code=exit_code)
 
 
 _REMOTE_LOGGING_CONN_CACHE: dict[str, Connection | None] = {}
@@ -1652,9 +1654,7 @@ def _remote_logging_conn(client: Client):
         del client
 
 
-_START_REJECTED_AS_CLEARED_MESSAGE = (
-    "Server rejected task start because the task was cleared. Task process stopped."
-)
+_START_REJECTED_AS_CLEARED_MESSAGE = "Server rejected task start because the task was cleared."
 
 
 def _is_start_rejected_as_cleared(error: Exception) -> bool:
@@ -1717,10 +1717,12 @@ class ActivitySubprocess(WatchedSubprocess):
         **kwargs,
     ) -> Self:
         """Fork and start a new subprocess to execute the given task."""
-        # fork+exec where the platform needs it (macOS) or the deployment opted in.
+        # A bare fork from a worker thread could inherit locks held by other tasks.
         # Tests override `target` with a local stub to exercise the base
         # infrastructure; keep bare fork for those.
-        use_exec = target is _subprocess_main and task_process_uses_exec()
+        use_exec = target is _subprocess_main and (
+            threading.current_thread() is not threading.main_thread() or task_process_uses_exec()
+        )
         if target is _subprocess_main and not use_exec:
             _import_task_runner_before_fork()
         proc: Self = super().start(
@@ -1759,7 +1761,7 @@ class ActivitySubprocess(WatchedSubprocess):
             self._should_retry = ti_context.should_retry
             self._last_successful_heartbeat = time.monotonic()
         except Exception as e:
-            # On any error kill that subprocess!
+            # A threaded task releases its own channels and leaves the shared host running.
             self.kill(signal.SIGKILL)
             if _is_start_rejected_as_cleared(e):
                 self.process_log.info(_START_REJECTED_AS_CLEARED_MESSAGE)
@@ -1973,14 +1975,13 @@ class ActivitySubprocess(WatchedSubprocess):
         - Sends heartbeats to ensure the process is alive and checks if the subprocess has exited.
         """
         while self._exit_code is None or self._open_sockets:
-            last_heartbeat_ago = time.monotonic() - self._last_successful_heartbeat
             # Monitor the task to see if it's done. Wait in a syscall (`select`) for as long as possible
             # so we notice the subprocess finishing as quick as we can.
             max_wait_time = max(
                 0,  # Make sure this value is never negative,
                 min(
                     # Ensure we heartbeat _at most_ 75% through the task instance heartbeat timeout time
-                    HEARTBEAT_TIMEOUT - last_heartbeat_ago * 0.75,
+                    self._get_heartbeat_timeout(),
                     MIN_HEARTBEAT_INTERVAL,
                     self._execution_timeout_due_in(),
                 ),
@@ -2012,6 +2013,9 @@ class ActivitySubprocess(WatchedSubprocess):
                 self._handle_process_overtime_if_needed()
                 self._handle_execution_timeout_if_needed()
 
+    def _get_heartbeat_timeout(self) -> float:
+        return HEARTBEAT_TIMEOUT - (time.monotonic() - self._last_successful_heartbeat) * 0.75
+
     def _handle_process_overtime_if_needed(self):
         """Handle termination of auxiliary processes if the task exceeds the configured overtime."""
         if self._task_end_time_monotonic is None:
@@ -2019,6 +2023,9 @@ class ActivitySubprocess(WatchedSubprocess):
         if (time.monotonic() - self._task_end_time_monotonic) <= TASK_OVERTIME_THRESHOLD:
             return
         self._overtime_killed = True
+        self._stop_on_overtime()
+
+    def _stop_on_overtime(self) -> None:
         if self._terminal_state == TaskInstanceState.AWAITING_INPUT:
             self.process_log.warning(
                 "Task process was still running after the task stopped to wait for input; ending it. "
@@ -2103,15 +2110,10 @@ class ActivitySubprocess(WatchedSubprocess):
                     status_code=e.response.status_code,
                     ti_id=self.id,
                 )
-                self.process_log.error(
-                    "Server indicated the task shouldn't be running anymore. Terminating process",
-                    detail=e.detail,
-                )
                 # kill() drains worker messages while waiting for the process to exit.
                 self._terminal_state = SERVER_TERMINATED
                 self._pending_terminal_state_msg = None
-                self.kill(signal.SIGTERM, force=True, escalation_delay=KILLED_TASK_CLEANUP_TIME)
-                self.process_log.error("Task killed!")
+                self._stop_after_heartbeat_failure(e)
             else:
                 # If we get any other error, we'll just log it and try again next time
                 self._handle_heartbeat_failures(e)
@@ -2130,10 +2132,21 @@ class ActivitySubprocess(WatchedSubprocess):
         )
         # If we've failed to heartbeat too many times, kill the process
         if self.failed_heartbeats >= MAX_FAILED_HEARTBEATS:
+            self._stop_after_heartbeat_failure()
+
+    def _stop_after_heartbeat_failure(self, rejection: ServerResponseError | None = None) -> None:
+        if rejection is None:
             log.error(
                 "Too many failed heartbeats; terminating process", failed_heartbeats=self.failed_heartbeats
             )
             self.kill(signal.SIGTERM, force=True)
+            return
+        self.process_log.error(
+            "Server indicated the task shouldn't be running anymore. Terminating process",
+            detail=rejection.detail,
+        )
+        self.kill(signal.SIGTERM, force=True, escalation_delay=KILLED_TASK_CLEANUP_TIME)
+        self.process_log.error("Task killed!")
 
     @property
     def final_state(self):
@@ -3239,6 +3252,9 @@ def _fail_task_before_runtime(
     return 1
 
 
+_coordinator_lock = threading.Lock()
+
+
 def supervise_task(
     *,
     ti: TaskInstance,
@@ -3274,7 +3290,7 @@ def supervise_task(
     """
     _make_process_nondumpable()
 
-    from airflow.sdk._shared.secrets_masker import reset_secrets_masker
+    from airflow.sdk._shared.secrets_masker import isolated_secrets_masker, reset_secrets_masker
     from airflow.sdk.definitions._internal.abstractoperator import DEFAULT_QUEUE
 
     if not client:
@@ -3313,7 +3329,9 @@ def supervise_task(
         raise ValueError("dag_path is required")
 
     try:
-        coordinator = get_coordinator_manager().for_queue(ti.queue or DEFAULT_QUEUE)
+        # Concurrent first deliveries must not create separate host pools with independent limits.
+        with _coordinator_lock:
+            coordinator = get_coordinator_manager().for_queue(ti.queue or DEFAULT_QUEUE)
     except:
         log.exception(
             "Failed to initialize coordinator for task",
@@ -3323,7 +3341,19 @@ def supervise_task(
         )
         raise
 
-    with _ensure_client(server, token, client=client, dry_run=dry_run) as client:
+    # Resetting the shared masker from a worker thread would clear other tasks' secrets.
+    in_worker_thread = threading.current_thread() is not threading.main_thread()
+    # Remote log setup temporarily exports connection credentials to the process environment.
+    if (
+        in_worker_thread
+        and isinstance(coordinator, PythonCoordinator)
+        and conf.getboolean("logging", "remote_logging", fallback=False)
+    ):
+        raise ValueError("Python task supervision in a worker thread requires local logging")
+    with (
+        isolated_secrets_masker() if in_worker_thread else contextlib.nullcontext(),
+        _ensure_client(server, token, client=client, dry_run=dry_run) as client,
+    ):
         start = time.monotonic()
 
         # TODO: Use logging providers to handle the chunked upload for us etc.
@@ -3340,7 +3370,8 @@ def supervise_task(
             backend_classes=[type(b).__name__ for b in backends],
         )
 
-        reset_secrets_masker()
+        if not in_worker_thread:
+            reset_secrets_masker()
 
         try:
             result = coordinator.execute_task(
