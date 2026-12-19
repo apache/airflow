@@ -39,7 +39,7 @@ class _RegisteredCustomReference(ReferenceModels.BaseDeadlineReference):
     def serialize_reference(self) -> dict:
         return {}
 
-    def _evaluate_with(self, *, session, **kwargs):
+    def _evaluate_with(self, **kwargs):
         return None
 
 
@@ -123,7 +123,7 @@ class FixedDatetimeDeadline(ReferenceModels.BaseDeadlineReference):
     def serialize_reference(self) -> dict:
         return {"reference_type": self.reference_name, "marker": "i-am-custom"}
 
-    def _evaluate_with(self, *, session, **kwargs):
+    def _evaluate_with(self, **kwargs):
         raise AssertionError("custom evaluate should not be exercised in this test")
 
 
@@ -135,7 +135,7 @@ class DagRunLogicalDateDeadline(ReferenceModels.BaseDeadlineReference):
     def serialize_reference(self) -> dict:
         return {"reference_type": self.reference_name}
 
-    def _evaluate_with(self, *, session, **kwargs):
+    def _evaluate_with(self, **kwargs):
         raise AssertionError("custom evaluate should not be exercised in this test")
 
 

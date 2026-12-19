@@ -2469,7 +2469,7 @@ class TestPartitionMapperInfoSync:
 class TeamDeadlineReference(BaseDeadlineReference):
     """A deadline reference a team-scoped plugin ships; Airflow has no example one to reuse."""
 
-    def _evaluate_with(self, *, session, **kwargs):
+    def _evaluate_with(self, **kwargs):
         raise NotImplementedError
 
 
