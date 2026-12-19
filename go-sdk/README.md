@@ -137,6 +137,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `taskflow-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `task-group` | MAY † | ✓ | 3.4.0 | 1.0.0 | DagRef.TaskGroup |
 | capability: `task-loops` | MAY † | ✗ | – | – |  |
+| capability: `setup-teardown` | MAY † | ✓ | 3.5.0 | 1.1.0 | DagRef.Setup / DagRef.Teardown |
 | capability: `if-else-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagRef.If |
 | capability: `switch-case-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagRef.Switch |
 | capability: `trigger-dag-run` | MAY † | ✓ | 3.4.0 | 1.0.0 | airflow.TriggerDagRun |

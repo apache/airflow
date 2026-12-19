@@ -117,6 +117,8 @@ type conformanceTask struct {
 	Branch        *conformanceBranch `yaml:"branch"`
 	TriggerDagRun yaml.Node          `yaml:"trigger_dag_run"`
 	Spec          yaml.Node          `yaml:"spec"`
+	// Role is "setup" or "teardown" for a task that Setup or Teardown adds.
+	Role string `yaml:"role"`
 }
 
 // conformanceBranch makes a task a condition, when it has Then, or a switch, when it has Cases.
@@ -187,6 +189,12 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 			adder = group
 			fullID = task.Group + "." + task.TaskID
 		}
+		if task.Role != "" {
+			require.Nil(t, task.Branch, "%s: role cannot be combined with branch", label)
+			require.Zero(
+				t, task.TriggerDagRun.Kind, "%s: role cannot be combined with trigger_dag_run", label,
+			)
+		}
 		switch {
 		case task.TriggerDagRun.Kind != 0:
 			// A task that triggers a Dag takes no Inputs.
@@ -204,7 +212,16 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 			})
 		default:
 			fn := conformanceTaskFunction(len(inputs), reflect.TypeFor[any]())
-			tasks[fullID] = adder.Task(fn, opts...)
+			switch task.Role {
+			case "":
+				tasks[fullID] = adder.Task(fn, opts...)
+			case "setup":
+				tasks[fullID] = adder.Setup(fn, opts...)
+			case "teardown":
+				tasks[fullID] = adder.Teardown(fn, opts...)
+			default:
+				require.Failf(t, "unknown role", "%s: %q is not setup or teardown", label, task.Role)
+			}
 		}
 	}
 
@@ -252,6 +269,8 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 // conformanceAdder is what a Dag and a task group both offer for adding a task.
 type conformanceAdder interface {
 	Task(fn any, opts ...airflow.TaskOption) *airflow.TaskRef
+	Setup(fn any, opts ...airflow.TaskOption) *airflow.TaskRef
+	Teardown(fn any, opts ...airflow.TaskOption) *airflow.TaskRef
 	If(fn any, opts ...airflow.TaskOption) *airflow.IfRef
 	Switch(fn any, opts ...airflow.TaskOption) *airflow.SwitchRef
 }

@@ -152,6 +152,8 @@ capabilities:
     sdk_version: "1.0.0"
   task-loops:
     supported: false
+  setup-teardown:
+    supported: false
   if-else-branching:
     supported: true
     since: "3.4.0"

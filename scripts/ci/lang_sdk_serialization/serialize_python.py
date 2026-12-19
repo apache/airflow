@@ -75,12 +75,24 @@ def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseO
     """Build one task of a case with the operator that stands for it."""
     task_id = task["task_id"]
     spec = task.get("spec", {})
+    role = task.get("role")
+    if role is not None and ("branch" in task or "trigger_dag_run" in task):
+        raise ValueError(f"task {task_id!r}: role cannot be combined with branch or trigger_dag_run")
+    if role not in (None, "setup", "teardown"):
+        raise ValueError(f"task {task_id!r}: role {role!r} is not setup or teardown")
     if "trigger_dag_run" in task:
         return TriggerDagRunOperator(
             task_id=task_id, dag=dag, task_group=group, **task["trigger_dag_run"], **spec
         )
     operator = NoopBranchOperator if "branch" in task else NoopOperator
-    return operator(task_id=task_id, dag=dag, task_group=group, **spec)
+    if role == "teardown":
+        # Python lets only a teardown set on_failure_fail_dagrun, and as_teardown is what makes the task one.
+        spec = dict(spec)
+        on_failure_fail_dagrun = spec.pop("on_failure_fail_dagrun", None)
+        built = operator(task_id=task_id, dag=dag, task_group=group, **spec)
+        return built.as_teardown(on_failure_fail_dagrun=on_failure_fail_dagrun)
+    built = operator(task_id=task_id, dag=dag, task_group=group, **spec)
+    return built.as_setup() if role == "setup" else built
 
 
 def build_dag(case: dict[str, Any]) -> DAG:

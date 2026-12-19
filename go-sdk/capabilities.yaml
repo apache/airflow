@@ -156,6 +156,11 @@ capabilities:
     note: "DagRef.TaskGroup"
   task-loops:
     supported: false
+  setup-teardown:
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "DagRef.Setup / DagRef.Teardown"
   if-else-branching:
     supported: true
     since: "3.4.0"
