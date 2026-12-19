@@ -5265,8 +5265,18 @@ class TestTriggerRunner:
         assert not runner.triggers
 
     @pytest.mark.asyncio
-    @patch("airflow.jobs.triggerer_job_runner._DRAIN_YIELD_INTERVAL", 3600)
-    async def test_create_cancel_and_cleanup_yield_by_time_not_per_trigger(self):
+    @pytest.mark.parametrize(
+        ("interval", "expected_yields"),
+        [
+            pytest.param(3600, (0, 0, 0), id="interval-not-reached"),
+            # Two yield points per created trigger, one per cancelled and one per finished trigger.
+            pytest.param(0, (200, 100, 100), id="every-call-yields"),
+        ],
+    )
+    async def test_create_cancel_and_cleanup_yield_by_time_not_per_trigger(
+        self, monkeypatch, interval, expected_yields
+    ):
+        monkeypatch.setattr("airflow.jobs.triggerer_job_runner._DRAIN_YIELD_INTERVAL", interval)
         runner = TriggerRunner()
         trigger_ids = list(range(1, 101))
         runner.to_create.extend(_make_sleeping_trigger_workload(trigger_id) for trigger_id in trigger_ids)
@@ -5283,7 +5293,7 @@ class TestTriggerRunner:
                 details["task"].cancel()
             await asyncio.gather(*(d["task"] for d in runner.triggers.values()), return_exceptions=True)
 
-        assert (create_yields, cancel_yields, cleanup_yields) == (0, 0, 0)
+        assert (create_yields, cancel_yields, cleanup_yields) == expected_yields
 
     @pytest.mark.asyncio
     @patch(
