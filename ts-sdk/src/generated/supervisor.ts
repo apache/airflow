@@ -39,6 +39,7 @@ export type Group = string;
 export type Extra1 = {
   [k: string]: JsonValue | null;
 } | null;
+export type Description = string | null;
 export type RunId = string;
 export type DagId = string;
 export type LogicalDate = string | null;
@@ -65,6 +66,7 @@ export type Group1 = string;
 export type Extra2 = {
   [k: string]: JsonValue | null;
 } | null;
+export type Description1 = string | null;
 export type Type2 = "AssetResult";
 export type Type3 = "AssetStateStoreResult";
 export type Assets = AssetResult[];
@@ -82,6 +84,8 @@ export type Version = string | null;
 export type VersionData = {
   [k: string]: unknown;
 } | null;
+export type JsonValue1 = {} | unknown[] | string | number | boolean | null;
+export type TeamName = string | null;
 export type Name5 = string;
 export type Type6 = "ClearAssetStateStoreByName";
 export type Uri3 = string;
@@ -182,7 +186,7 @@ export type ConsumedAssetEvents = AssetEventDagRunReference[];
 export type PartitionKey3 = string | null;
 export type PartitionDate = string | null;
 export type Note = string | null;
-export type TeamName = string | null;
+export type TeamName1 = string | null;
 export type Id2 = string;
 export type TaskId = string;
 export type DagId3 = string;
@@ -291,7 +295,7 @@ export type EmailType = "failure" | "retry";
 export type Type16 = "EmailRequest";
 export type CallbackRequests = (DagCallbackRequest | TaskCallbackRequest | EmailRequest)[];
 export type CallbacksRequireAck = boolean;
-export type TeamName1 = string | null;
+export type TeamName2 = string | null;
 export type Type17 = "DagFileParseRequest";
 export type Fileloc = string;
 export type LastLoaded = string | null;
@@ -330,7 +334,7 @@ export type ConsumedAssetEvents1 = AssetEventDagRunReference[];
 export type PartitionKey4 = string | null;
 export type PartitionDate1 = string | null;
 export type Note1 = string | null;
-export type TeamName2 = string | null;
+export type TeamName3 = string | null;
 export type Type20 = "DagRunResult";
 export type Type21 = "DagRunStateResult";
 export type State2 = "deferred";
@@ -506,6 +510,8 @@ export type RunId9 = string;
 export type TaskId5 = string;
 export type MapIndex5 = number | null;
 export type IncludePriorDates = boolean;
+export type RegionId2 = string | null;
+export type RegionIndex1 = number | null;
 export type Type52 = "GetXCom";
 export type PreviousIteration1 = boolean;
 export type Key11 = string;
@@ -574,13 +580,13 @@ export type EndDate4 = string | null;
 export type State4 = string | null;
 export type TryNumber2 = number;
 export type MapIndex6 = number | null;
-export type RegionId2 = string | null;
-export type RegionIndex1 = number | null;
+export type RegionId3 = string | null;
+export type RegionIndex2 = number | null;
 export type Duration = number | null;
 export type Type63 = "PreviousTIResult";
 export type Key14 = string;
 export type Value1 = string;
-export type Description = string | null;
+export type Description2 = string | null;
 export type Type64 = "PutVariable";
 export type State5 = "up_for_reschedule";
 export type RescheduleDate = string;
@@ -727,6 +733,7 @@ export interface AssetResponse {
   uri: Uri;
   group: Group;
   extra?: Extra1;
+  description?: Description;
 }
 /**
  * DagRun serializer for asset responses.
@@ -786,6 +793,7 @@ export interface AssetResult {
   uri: Uri2;
   group: Group1;
   extra?: Extra2;
+  description?: Description1;
   type?: Type2;
 }
 /**
@@ -832,6 +840,16 @@ export interface BundleInfo {
   name: Name4;
   version?: Version;
   version_data?: VersionData;
+}
+/**
+ * The accepted settings that the files of a Dag bundle are parsed with.
+ *
+ * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
+ * via the `definition` "BundleParseContext".
+ */
+export interface BundleParseContext {
+  importers?: JsonValue1;
+  team_name?: TeamName;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -977,7 +995,7 @@ export interface DagRun {
   partition_key: PartitionKey3;
   partition_date?: PartitionDate;
   note?: Note;
-  team_name?: TeamName;
+  team_name?: TeamName1;
 }
 /**
  * Schema for AssetEvent model used in DagRun.
@@ -1066,9 +1084,10 @@ export interface DagFileParseRequest {
   file: File;
   bundle_path: BundlePath;
   bundle_name: BundleName1;
+  bundle_config?: BundleParseContext | null;
   callback_requests?: CallbackRequests;
   callbacks_require_ack?: CallbacksRequireAck;
-  team_name?: TeamName1;
+  team_name?: TeamName2;
   type?: Type17;
 }
 /**
@@ -1275,7 +1294,7 @@ export interface DagRunResult {
   partition_key: PartitionKey4;
   partition_date?: PartitionDate1;
   note?: Note1;
-  team_name?: TeamName2;
+  team_name?: TeamName3;
   type?: Type20;
 }
 /**
@@ -1615,6 +1634,8 @@ export interface GetXCom {
   task_id: TaskId5;
   map_index?: MapIndex5;
   include_prior_dates?: IncludePriorDates;
+  region_id?: RegionId2;
+  region_index?: RegionIndex1;
   type?: Type52;
 }
 /**
@@ -1767,8 +1788,8 @@ export interface PreviousTIResponse {
   state?: State4;
   try_number: TryNumber2;
   map_index?: MapIndex6;
-  region_id?: RegionId2;
-  region_index?: RegionIndex1;
+  region_id?: RegionId3;
+  region_index?: RegionIndex2;
   duration?: Duration;
 }
 /**
@@ -1788,7 +1809,7 @@ export interface PreviousTIResult {
 export interface PutVariable {
   key: Key14;
   value: Value1;
-  description: Description;
+  description: Description2;
   type?: Type64;
 }
 /**

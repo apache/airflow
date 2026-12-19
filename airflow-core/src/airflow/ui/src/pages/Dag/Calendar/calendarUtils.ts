@@ -407,18 +407,18 @@ export const createCalendarScale = (
   }
 
   // Handle gradient case - create dynamic thresholds
-  const range = maxCount - minCount;
+  const span = maxCount - minCount + 1;
   const colorScheme = viewMode === "total" ? TOTAL_COLOR_INTENSITIES : FAILURE_COLOR_INTENSITIES;
 
   const thresholds = [
     0,
-    Math.max(1, Math.ceil(minCount + range * 0.25)),
-    Math.max(2, Math.ceil(minCount + range * 0.5)),
-    Math.max(3, Math.ceil(minCount + range * 0.75)),
-    maxCount,
+    minCount,
+    minCount + Math.floor(span * 0.25),
+    minCount + Math.floor(span * 0.5),
+    minCount + Math.floor(span * 0.75),
   ];
 
-  const uniqueThresholds = [...new Set(thresholds)].sort((first, second) => first - second);
+  const uniqueThresholds = [...new Set(thresholds)];
 
   const getColor = (
     counts: RunCounts,
@@ -475,7 +475,7 @@ export const createCalendarScale = (
     if (index === 0) {
       label = "0";
     } else if (index === thresholdsArray.length - 1) {
-      label = `${threshold}+`;
+      label = threshold === maxCount ? threshold.toString() : `${threshold}+`;
     } else if (nextThreshold !== undefined && threshold + 1 === nextThreshold) {
       label = threshold.toString();
     } else if (nextThreshold === undefined) {

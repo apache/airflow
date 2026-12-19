@@ -59,8 +59,10 @@ requires-python = ">=3.11"
 # After you modify the dependencies, and rebuild your Breeze CI image with ``breeze ci-image build``
 dependencies = [
     "apache-airflow>=3.0.0",
-    "apache-airflow-providers-common-compat>=1.12.0",  # use next version
-    "modal>=1.5.5",
+    "apache-airflow-providers-common-compat>=1.23.0",
+    # modal 1.7.0 removed client-secret OAuth, which this provider's connections use. Remove the cap
+    # after the private-key OAuth support is released; tracked at https://github.com/apache/airflow/issues/78281
+    "modal>=1.5.5,<1.7.0",
 ]
 
 [dependency-groups]

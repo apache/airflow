@@ -234,6 +234,30 @@ class TestWasbTaskHandler:
                 "log_pos": 8,
             }
 
+    @mock.patch("airflow.providers.microsoft.azure.hooks.wasb.WasbHook")
+    def test_wasb_read_of_a_directory_reads_the_blobs_in_its_folders(self, mock_hook_cls):
+        mock_hook = mock_hook_cls.return_value
+        mock_hook.blob_service_client.primary_endpoint = "https://storage-account.blob.core.windows.net/"
+        base = f"{self.wasb_task_handler.io.remote_base}/triggers/7/3"
+        # One level deep, a folder is listed as a name of its own.
+        mock_hook.get_blobs_list.return_value = [f"{base}/rotated/", f"{base}/trigger.log"]
+        mock_hook.get_blobs_list_recursive.return_value = [
+            f"{base}/rotated/trigger.000001.log",
+            f"{base}/trigger.log",
+        ]
+
+        def read_file(container_name, blob_name):
+            if blob_name.endswith("/"):
+                raise ResourceNotFoundError("The specified blob does not exist.")
+            return f"read {blob_name.rsplit('/', 1)[-1]}"
+
+        mock_hook.read_file.side_effect = read_file
+
+        messages, logs = self.wasb_task_handler.io.read("triggers/7/3/", None)
+
+        assert logs == ["read trigger.000001.log", "read trigger.log"]
+        assert not any(message.startswith("Unable to read remote blob") for message in messages)
+
     def test_log_source_url_keeps_endpoint_path_and_removes_query_string(self):
         mock_hook = mock.MagicMock()
         mock_hook.blob_service_client.primary_endpoint = "http://127.0.0.1:10000/devstoreaccount1?sastoken"
@@ -550,3 +574,52 @@ def test_upload_skips_path_outside_base_log_folder(tmp_path, caplog):
     assert secret.exists()
     assert outside.exists()
     assert "outside base_log_folder" in caplog.text
+
+
+def test_upload_delete_local_copy_preserves_sibling_attempt_logs(tmp_path):
+    """Uploading attempt=1.log with delete_local_copy=True must not delete sibling attempt=2.log."""
+    attempt_dir = tmp_path / "dag" / "run" / "task"
+    attempt_dir.mkdir(parents=True)
+    attempt1 = attempt_dir / "attempt=1.log"
+    attempt2 = attempt_dir / "attempt=2.log"
+    attempt1.write_text("try 1")
+    attempt2.write_text("try 2")
+
+    subject = WasbRemoteLogIO(
+        remote_base="remote/log/location",
+        base_log_folder=tmp_path,
+        delete_local_copy=True,
+        wasb_container="container",
+    )
+    with mock.patch.object(WasbRemoteLogIO, "write", autospec=True, return_value=True):
+        subject.upload(attempt1)
+
+    assert not attempt1.exists()
+    assert attempt2.exists()
+    assert attempt2.read_text() == "try 2"
+
+
+def test_upload_delete_local_copy_removes_empty_parent_and_keeps_base_folder(tmp_path):
+    """Empty nested attempt dirs are removed, while base_log_folder itself is never removed."""
+    attempt_dir = tmp_path / "dag" / "run" / "task"
+    attempt_dir.mkdir(parents=True)
+    nested_log = attempt_dir / "attempt=1.log"
+    nested_log.write_text("nested try 1")
+
+    root_log = tmp_path / "attempt=1.log"
+    root_log.write_text("root try 1")
+
+    subject = WasbRemoteLogIO(
+        remote_base="remote/log/location",
+        base_log_folder=tmp_path,
+        delete_local_copy=True,
+        wasb_container="container",
+    )
+    with mock.patch.object(WasbRemoteLogIO, "write", autospec=True, return_value=True):
+        subject.upload(nested_log)
+        assert not nested_log.exists()
+        assert not attempt_dir.exists()
+
+        subject.upload(root_log)
+        assert not root_log.exists()
+        assert tmp_path.exists()

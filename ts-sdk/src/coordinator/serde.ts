@@ -133,7 +133,7 @@ function serializeDagDependencies(
   return (record.operator?.getDagDependencies?.() ?? []).map((dependency) => ({
     source: dagId,
     target: dependency.target,
-    label: taskId,
+    label: record.spec.taskDisplayName || taskId,
     dependency_type: dependency.dependencyType,
     dependency_id: taskId,
   }));
@@ -354,17 +354,20 @@ function taskGroupObject(
       taskGroupObject(childId, child.taskIds, child.childGroupIds, groups, graph, loops),
     ];
   }
+  const group = groupId === null ? undefined : groups.get(groupId)!;
   const own = groupId === null ? undefined : graph.groupEdges.get(groupId);
   const loop = groupId === null ? undefined : loops.get(groupId);
   return {
     // The local segment: Python's TaskGroup stores the id it was given, and
     // rebuilds the qualified one from where the group sits in the tree.
     _group_id: groupId === null ? null : localGroupId(groupId),
-    group_display_name: "",
-    prefix_group_id: groupId === null || groups.get(groupId)!.prefixGroupId,
-    tooltip: "",
-    ui_color: "CornflowerBlue",
-    ui_fgcolor: "#000",
+    group_display_name: group?.groupDisplayName ?? "",
+    prefix_group_id: group?.prefixGroupId ?? true,
+    tooltip: group?.tooltip ?? "",
+    ui_color: group?.uiColor ?? "CornflowerBlue",
+    ui_fgcolor: group?.uiFgColor ?? "#000",
+    // Python writes doc_md only for a group that has one.
+    ...(group?.docMd !== undefined && { doc_md: group.docMd }),
     children,
     upstream_group_ids: sorted(own?.upstreamGroups),
     downstream_group_ids: sorted(own?.downstreamGroups),
@@ -430,8 +433,8 @@ function serializeTimetable(schedule: unknown, dagId: string): SerializedValue {
   if (!isCronExpression(expression)) {
     throw new Error(
       `schedule ${JSON.stringify(schedule)} for Dag "${dagId}" is not a cron expression or a ` +
-        `preset (${Object.keys(CRON_PRESETS).join(", ")}, @once, @continuous); a schedule the ` +
-        "scheduler cannot parse would leave the Dag unschedulable",
+        `preset (${[...new Set([...Object.keys(CRON_PRESETS), ...CRON_ALIASES])].join(", ")}, @once, ` +
+        "@continuous); a schedule the scheduler cannot parse would leave the Dag unschedulable",
     );
   }
   // TODO: honour [scheduler] create_cron_data_intervals, which switches Python
@@ -460,8 +463,33 @@ const CRON_PRESETS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * Aliases croniter accepts in any case, such as `@Daily`. Python passes a
+ * schedule `cron_presets` does not expand to croniter unchanged, so it stores
+ * them unexpanded and so does this.
+ */
+const CRON_ALIASES: ReadonlySet<string> = new Set([
+  "@midnight",
+  "@hourly",
+  "@daily",
+  "@weekly",
+  "@monthly",
+  "@yearly",
+  "@annually",
+]);
+
+/**
+ * One value in a cron field: a number, `*`, `?`, croniter's `L` and `W`
+ * qualifiers, its random `R` with or without a range such as `R(0-29)`, or a
+ * three-letter month or weekday name.
+ */
+const CRON_VALUE = String.raw`(?:\d+[LW]?|[LW]\d+|[*?LWR]|R\(\d+-\d+\)|[A-Z]{3})`;
+
+/** One comma-separated item of a cron field: values joined by `-`, `/` or `#`. */
+const CRON_ITEM = new RegExp(`^${CRON_VALUE}(?:[-/#]${CRON_VALUE})*$`, "i");
+
+/**
  * Whether `expression` has the shape croniter accepts: five or six
- * space-separated fields of cron characters.
+ * space-separated fields of cron characters, or an `@` alias.
  *
  * A shape check, not a parse: croniter validates the ranges, and repeating that
  * here would be a second implementation to keep in step. What it does catch is
@@ -469,11 +497,10 @@ const CRON_PRESETS: Readonly<Record<string, string>> = {
  * the scheduler then fails to build a timetable for.
  */
 function isCronExpression(expression: string): boolean {
+  if (CRON_ALIASES.has(expression.toLowerCase())) return true;
   const fields = expression.trim().split(/\s+/);
   if (fields.length !== 5 && fields.length !== 6) return false;
-  return fields.every(
-    (field) => /^[\d*,\-/?LW#]+$/i.test(field) || /^[A-Z]{3}(-[A-Z]{3})?$/i.test(field),
-  );
+  return fields.every((field) => field.split(",").every((item) => CRON_ITEM.test(item)));
 }
 
 function simpleTimetable(type: string): SerializedValue {

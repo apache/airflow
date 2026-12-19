@@ -208,6 +208,24 @@ created via this readme, with the Batch Executor can be found
 .. note::
    Configuration options must be consistent across all the hosts/environments running the Airflow components (Scheduler, Webserver, Executor managed resources, etc). See `here <https://airflow.apache.org/docs/apache-airflow/stable/configurations-ref.html>`__ for more details on setting configurations.
 
+Connection testing
+~~~~~~~~~~~~~~~~~~
+
+With Airflow 3.3 and later this executor can run
+`asynchronous connection tests <https://airflow.apache.org/docs/apache-airflow/stable/howto/connection.html#asynchronous-worker-dispatched-connection-testing>`__.
+Each test is submitted as its own Batch job, so the result is only available after the job has
+been placed on a compute resource and its image pulled. A compute environment that is scaled
+down to zero has to launch an instance first, which commonly takes several minutes.
+
+The scheduler fails a connection test that no worker has picked up within
+``[connection_test] timeout`` plus a grace period of half that value (at least 30 seconds),
+which is 90 seconds with the default configuration. A test that is still waiting for its
+container at that point is reported as failed with the message ``Connection test was queued
+but never started before timeout``, even if the connection itself is fine.
+
+If you see that message, raise ``[connection_test] timeout`` so that the window covers your
+slowest start. The same option also bounds how long the test itself may run.
+
 .. _batch_setup_guide:
 
 

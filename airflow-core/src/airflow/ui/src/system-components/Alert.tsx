@@ -35,7 +35,7 @@ export const Alert = forwardRef<HTMLDivElement, AlertProps>((props, ref) => {
   return (
     <ChakraAlert.Root ref={ref} {...rest} alignItems="center">
       {startElement ?? <ChakraAlert.Indicator>{icon}</ChakraAlert.Indicator>}
-      {Boolean(children) ? (
+      {children ? (
         <ChakraAlert.Content>
           <ChakraAlert.Title>{title}</ChakraAlert.Title>
           <ChakraAlert.Description>{children}</ChakraAlert.Description>
@@ -44,7 +44,7 @@ export const Alert = forwardRef<HTMLDivElement, AlertProps>((props, ref) => {
         <ChakraAlert.Title flex="1">{title}</ChakraAlert.Title>
       )}
       {endElement}
-      {Boolean(closable) ? (
+      {closable ? (
         <CloseButton
           alignSelf="flex-start"
           insetEnd="-2"

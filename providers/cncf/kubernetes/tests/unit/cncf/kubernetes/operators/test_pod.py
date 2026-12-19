@@ -499,6 +499,31 @@ class TestKubernetesPodOperator:
             == container_security_context
         )
 
+    def test_empty_container_security_context_preserves_pod_template(self):
+        operator = KubernetesPodOperator(
+            task_id="task",
+            namespace="default",
+            pod_template_dict={
+                "spec": {
+                    "containers": [
+                        {
+                            "name": "base",
+                            "image": "alpine",
+                            "securityContext": {"runAsUser": 1000, "allowPrivilegeEscalation": False},
+                        }
+                    ]
+                }
+            },
+            container_security_context={},
+        )
+
+        pod = operator.build_pod_request_obj(dry_run=True)
+
+        assert self.sanitize_for_serialization(pod.spec.containers[0].security_context) == {
+            "runAsUser": 1000,
+            "allowPrivilegeEscalation": False,
+        }
+
     def test_envs_from_configmaps(self):
         env_from = [k8s.V1EnvFromSource(config_map_ref=k8s.V1ConfigMapEnvSource(name="test-config-map"))]
         k = KubernetesPodOperator(
@@ -571,6 +596,28 @@ class TestKubernetesPodOperator:
         rendered = context["task"]
         assert rendered.env_vars[0].name == "bartemplated"
         assert rendered.env_vars[0].value == "footemplated"
+
+    @pytest.mark.parametrize("mapped", [False, True], ids=["plain", "mapped"])
+    def test_env_vars_dict_with_an_upstream_output(self, mapped):
+        with DAG(dag_id="dag", schedule=None, start_date=pendulum.now()):
+            upstream = KubernetesPodOperator(task_id="upstream").output
+            env_vars = {"TOKEN": upstream, "STATIC": "{{ foo }}"}
+            if mapped:
+                task = KubernetesPodOperator.partial(task_id="task", env_vars=env_vars).expand(name=["test"])
+            else:
+                task = KubernetesPodOperator(task_id="task", name="test", env_vars=env_vars)
+        context = create_context(task, map_index=0 if mapped else None)
+        context.update({"dag_run": context["ti"].dag_run, "foo": "footemplated"})
+
+        with mock.patch.object(type(upstream), "resolve", autospec=True, return_value="from-upstream"):
+            with task_instance_session():
+                task.render_template_fields(context)
+
+        rendered = context["task"] if mapped else task
+        assert ApiClient().sanitize_for_serialization(rendered.env_vars) == [
+            {"name": "TOKEN", "value": "from-upstream"},
+            {"name": "STATIC", "value": "footemplated"},
+        ]
 
     def test_container_logs_falls_back_to_rendered_base_container_name(self):
         k = KubernetesPodOperator(
@@ -1096,7 +1143,7 @@ class TestKubernetesPodOperator:
             assert result == mock_pod_request_obj
 
     def test_xcom_sidecar_container_image_custom(self):
-        image = "private.repo/alpine:3.24.4"
+        image = "private.repo/alpine:3.25.0"
         with temp_override_attr(PodDefaults.SIDECAR_CONTAINER, "image", image):
             k = KubernetesPodOperator(
                 name="test",
@@ -1113,7 +1160,7 @@ class TestKubernetesPodOperator:
             do_xcom_push=True,
         )
         pod = k.build_pod_request_obj(create_context(k))
-        assert pod.spec.containers[1].image == "alpine:3.24.4"
+        assert pod.spec.containers[1].image == "alpine:3.25.0"
 
     def test_xcom_sidecar_container_resources_default(self):
         k = KubernetesPodOperator(
@@ -3842,7 +3889,7 @@ class TestKubernetesPodOperatorAsync:
             deferrable=True,
         )
         pod = k.build_pod_request_obj(create_context(k))
-        assert pod.spec.containers[1].image == "alpine:3.24.4"
+        assert pod.spec.containers[1].image == "alpine:3.25.0"
 
     def test_async_xcom_sidecar_container_resources_default_should_execute_successfully(self):
         k = KubernetesPodOperator(

@@ -241,9 +241,8 @@ for details.
 Cleaning the environment
 ------------------------
 
-You may need to clean up your Docker environment occasionally. The images are quite big
-(1.5GB for both images needed for static code analysis and CI tests) and, if you often rebuild/update
-them, you may end up with some unused image data.
+You may need to clean up your Docker environment occasionally. The images are quite big (a CI image
+takes about 10 GB) and, if you often rebuild/update them, you may end up with some unused image data.
 
 To clean up the Docker environment:
 
@@ -251,9 +250,15 @@ To clean up the Docker environment:
 
 2. Run the ``breeze cleanup`` command.
 
-3. Run ``docker images --all`` and ``docker ps --all`` to verify that your Docker is clean.
+3. Run ``docker images --all`` and ``docker ps --all`` to see what is left.
 
-   Both commands should return an empty list of images and containers respectively.
+   ``breeze cleanup`` keeps the containers of other projects. It removes the untagged images that have the
+   ``org.apache.airflow.image`` label, which includes the old copies of images built from the official
+   Airflow image. With ``--all``, it also removes the tagged images that have this label. After
+   ``breeze ci-image build`` without ``--run-in-parallel`` or ``--prepare-buildx-cache``, after
+   ``breeze ci-image pull`` without ``--run-in-parallel``, and after the automatic CI image build of
+   commands such as ``breeze shell``, Breeze lists the other tagged CI images that no container uses when
+   the layers that no other image shares add up to more than 20 GB.
 
 If you run into disk space errors, consider pruning your Docker images with the ``docker system prune --all``
 command. You may need to restart the Docker Engine before running this command.
@@ -553,6 +558,14 @@ rather than colours.
 
 You can also switch off the separate Docker Compose project that Breeze uses for each git worktree with
 ``--no-worktree-isolation`` (see `Stopping the environment <03_developer_tasks.rst#stopping-the-environment>`_).
+The setting applies to every worktree of the checkout.
+
+Breeze stops when it detects Podman instead of Docker. You can switch on experimental Podman support
+with ``--podman``. Breeze then skips the Docker version check, but still runs all its commands through
+the ``docker`` CLI, so Podman must provide it (for example with the ``podman-docker`` package), and
+Docker Compose v2 must be available. Not every Breeze command works with Podman yet - for example
+building the images may fail, because the Dockerfiles need BuildKit. See
+`#54894 <https://github.com/apache/airflow/issues/54894>`_ for progress.
 The setting applies to every worktree of the checkout.
 
 These are all available flags of ``setup config`` command:

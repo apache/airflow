@@ -23,10 +23,11 @@ description: |
 
 state: ready
 lifecycle: production
-source-date-epoch: 1795014796
+source-date-epoch: 1796153389
 build-system: hatchling
 # note that those versions are maintained by release manager - do not update them manually
 versions:
+  - 1.3.0
   - 1.2.0
   - 1.1.0
   - 1.0.0
@@ -186,6 +187,7 @@ connection-types:
       - AWS Bedrock Mantle
       - Azure OpenAI
       - Cerebras
+      - Cloudflare Workers AI
       - Cohere
       - Crusoe
       - DeepSeek
@@ -205,10 +207,12 @@ connection-types:
       - OpenAI
       - OpenAI Decisions
       - OpenRouter
+      - Otari
       - OVHcloud
       - Pydantic AI Gateway
       - SambaNova
       - Snowflake Cortex
+      - Stav
       - System One
       - Together AI
       - TypeSafe

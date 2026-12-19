@@ -22,10 +22,10 @@ Keycloak auth manager. Keycloak only works with the Postgres backend.
 
 The ``--auth-manager KeycloakAuthManager`` option turns on the ``keycloak`` integration, so you do not need
 to pass ``--integration keycloak`` as well. The integration starts Keycloak in a separate container, with its
-admin console at ``http://localhost:48080/`` (user ``admin``, password ``admin``), and creates the ``airflow``
-realm with an ``airflow`` client, whose secret is ``airflow-client-secret``. The client has client
-authentication, authorization and the device authorization grant turned on, and accepts redirects to
-``http://localhost:28080/*`` and to the loopback callbacks used by command-line clients.
+admin console at ``http://localhost:48080/`` (Keycloak admin user ``admin``, password ``admin``), and
+creates the ``airflow`` realm with an ``airflow`` client, whose secret is ``airflow-client-secret``. The
+client has client authentication, authorization and the device authorization grant turned on, and accepts
+redirects to ``http://localhost:28080/*`` and to the loopback callbacks used by command-line clients.
 
 The auth manager option then configures Airflow to use that realm and client, with the browser and device
 code logins of command-line clients turned on (``cli_authorization_code_enabled`` and
@@ -52,14 +52,28 @@ realm or the client failed. The container restarts until the setup succeeds. Its
 ``docker logs`` for the Keycloak container (``docker ps`` lists it), contain an ``ERROR:`` line that names
 the step that failed.
 
-Breeze does not create the Airflow scopes, resources, roles and permissions, nor any user. To create them,
-run this command inside Breeze:
+Breeze does not create the Airflow scopes, resources, roles and permissions, nor any user. Two accounts are
+involved: the Keycloak admin account (``admin`` / ``admin``), which belongs to the Keycloak administration
+realm and only manages Keycloak, and the Airflow user that you create in the ``airflow`` realm and log in to
+Airflow with. To create them:
 
-.. code-block:: bash
+1. Run this command inside Breeze. It logs in with the Keycloak admin account and creates the scopes,
+   resources, roles and permissions in the ``airflow`` realm:
 
-  airflow keycloak-auth-manager create-all --username admin --password admin
+   .. code-block:: bash
 
-Then create a user in the ``airflow`` realm in the admin console, and assign them one of the client roles
-of the ``airflow`` client, such as ``Admin``. See
+     airflow keycloak-auth-manager create-all --username admin --password admin
+
+2. Open the admin console at ``http://localhost:48080/`` and log in with ``admin`` / ``admin``.
+3. Select the ``airflow`` realm in the realm selector at the top left. The console opens on the Keycloak
+   administration realm, not on the ``airflow`` realm.
+4. Open **Users** and create a user.
+5. Open the **Credentials** tab of the user, click **Set password**, and turn off **Temporary** unless you
+   want to change the password at the first login.
+6. Open the **Role mapping** tab, click **Assign role**, switch the filter to **Filter by clients**, and
+   select a role of the ``airflow`` client, such as ``Admin``.
+7. Log in to Airflow at ``http://localhost:28080`` with that user.
+
+See
 `Manage permissions <https://airflow.apache.org/docs/apache-airflow-providers-keycloak/stable/auth-manager/manage/permissions.html>`__
 for the options of ``create-all``, for example to set up multi-team Airflow.

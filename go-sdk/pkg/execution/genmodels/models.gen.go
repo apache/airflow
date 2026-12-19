@@ -135,6 +135,9 @@ type AssetReferenceAssetEventDagRun struct {
 
 // Asset schema for responses with fields that are needed for Runtime.
 type AssetResponse struct {
+	// Description corresponds to the JSON schema field "description".
+	Description interface{} `msgpack:"description,omitempty"`
+
 	// Extra corresponds to the JSON schema field "extra".
 	Extra *Extra `msgpack:"extra,omitempty"`
 
@@ -150,6 +153,9 @@ type AssetResponse struct {
 
 // Response to ReadXCom request.
 type AssetResult struct {
+	// Description corresponds to the JSON schema field "description".
+	Description interface{} `msgpack:"description,omitempty"`
+
 	// Extra corresponds to the JSON schema field "extra".
 	Extra *Extra `msgpack:"extra,omitempty"`
 
@@ -219,6 +225,15 @@ type BundleInfo struct {
 
 	// VersionData corresponds to the JSON schema field "version_data".
 	VersionData *VersionData `msgpack:"version_data,omitempty"`
+}
+
+// The accepted settings that the files of a Dag bundle are parsed with.
+type BundleParseContext struct {
+	// Importers corresponds to the JSON schema field "importers".
+	Importers JsonValue `msgpack:"importers,omitempty"`
+
+	// TeamName corresponds to the JSON schema field "team_name".
+	TeamName interface{} `msgpack:"team_name,omitempty"`
 }
 
 type ChosenOptions []string
@@ -405,6 +420,9 @@ type DagCallbacksStarted struct {
 // file and
 // any other necessary metadata.
 type DagFileParseRequest struct {
+	// BundleConfig corresponds to the JSON schema field "bundle_config".
+	BundleConfig *BundleParseContext `msgpack:"bundle_config,omitempty"`
+
 	// BundleName corresponds to the JSON schema field "bundle_name".
 	BundleName string `msgpack:"bundle_name"`
 
@@ -1189,6 +1207,12 @@ type GetXCom struct {
 
 	// PreviousIteration corresponds to the JSON schema field "previous_iteration".
 	PreviousIteration bool `msgpack:"previous_iteration,omitempty"`
+
+	// RegionID corresponds to the JSON schema field "region_id".
+	RegionID interface{} `msgpack:"region_id,omitempty"`
+
+	// RegionIndex corresponds to the JSON schema field "region_index".
+	RegionIndex interface{} `msgpack:"region_index,omitempty"`
 
 	// RunID corresponds to the JSON schema field "run_id".
 	RunID string `msgpack:"run_id"`
@@ -1981,19 +2005,6 @@ type TaskStateStoreResult struct {
 	Value interface{} `msgpack:"value"`
 }
 
-// Variable schema for responses with fields that are needed for Runtime.
-type VariableResponse struct {
-	// Key corresponds to the JSON schema field "key".
-	Key string `msgpack:"key"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value string `msgpack:"value"`
-}
-
-type TriggerKwargs map[string]interface{}
-
-type Warnings []interface{}
-
 type TaskStates map[string]interface{}
 
 type TaskStatesResult struct {
@@ -2003,8 +2014,6 @@ type TaskStatesResult struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
-
-type VersionData map[string]interface{}
 
 type TriggerDagRun struct {
 	// Conf corresponds to the JSON schema field "conf".
@@ -2034,6 +2043,21 @@ type TriggerDagRun struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
+
+// Variable schema for responses with fields that are needed for Runtime.
+type VariableResponse struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value string `msgpack:"value"`
+}
+
+type VersionData map[string]interface{}
+
+type Warnings []interface{}
+
+type TriggerKwargs map[string]interface{}
 
 type UpdateDagRunNote struct {
 	// Note corresponds to the JSON schema field "note".

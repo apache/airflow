@@ -74,7 +74,8 @@ Airflow supports two mutually exclusive signing modes:
 **Symmetric (shared secret)**
    Uses a pre-shared secret key (``[api_auth] jwt_secret``) with the **HS512** algorithm.
    All components that generate or validate tokens must share the same secret. If no secret
-   is configured, Airflow auto-generates a random 16-byte key at startup — but this key is
+   is configured, Airflow auto-generates a random 64-character key (48 random bytes,
+   base64-encoded) at startup — but this key is
    ephemeral and different across processes, which will cause authentication failures in
    multi-component deployments. Deployment Managers must explicitly configure this value.
 
@@ -353,8 +354,9 @@ The token flows through the execution stack as follows:
 
 Even if a workload token is intercepted in transit, it can only call ``/run``. That endpoint
 rejects re-runs (``409 Conflict`` unless the task instance is in ``QUEUED`` or ``RESTARTING``),
-so the attack surface for the longer-lived token is bounded to "start a task that is already
-queued". Every other endpoint rejects workload tokens.
+and every other endpoint rejects workload tokens. A workload token is still a credential: whoever
+presents it to ``/run`` while its task instance is queued receives that task instance's
+``execution`` token, so protect it like one until it expires.
 
 Token validation (Execution API)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

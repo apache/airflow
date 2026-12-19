@@ -28,6 +28,26 @@
 Changelog
 ---------
 
+4.6.5
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Pass endpoint_prefix to LivyTrigger in deferrable LivyOperator (#79009)``
+* ``Return the batch id and push app_id when a durable LivyOperator reconnects (#77584)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``Inject the raw OpenLineage API key into Spark properties (#77627)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 4.6.4
 .....
 

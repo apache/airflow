@@ -27,13 +27,16 @@ from uuid import UUID, uuid4
 import pytest
 import time_machine
 from sqlalchemy import delete, event, select
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
+from sqlalchemy.sql.dml import Delete
 
 from airflow.executors.workloads import BundleInfo, ExecuteTask
 from airflow.jobs.job import Job
 from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.models.taskinstance import TaskInstance
 from airflow.providers.common.compat.sdk import Stats, TaskInstanceKey, conf, timezone
-from airflow.providers.edge3.executors.edge_executor import EdgeExecutor
+from airflow.providers.edge3.executors.edge_executor import _LOGS_RECHECK_KEY, EdgeExecutor
 from airflow.providers.edge3.models.edge_job import EdgeJobModel
 from airflow.providers.edge3.models.edge_logs import EdgeLogsModel
 from airflow.providers.edge3.models.edge_worker import EdgeWorkerModel, EdgeWorkerState
@@ -273,6 +276,33 @@ class TestEdgeExecutor:
             "edge_executor.sync.duration",
             tags=expected_tags,
         )
+
+    @pytest.mark.parametrize(
+        ("orig_args", "orig_attrs", "survives"),
+        [
+            pytest.param((1213, "Deadlock found when trying to get lock"), {}, True, id="mysql"),
+            pytest.param(("deadlock detected",), {"pgcode": "40P01"}, True, id="postgres"),
+            pytest.param((2013, "Lost connection to MySQL server"), {}, False, id="other-error"),
+        ],
+    )
+    @patch.object(EdgeExecutor, "_purge_jobs")
+    def test_sync_survives_only_deadlocks(self, mock_purge_jobs, orig_args, orig_attrs, survives):
+        """A deadlock while purging is rolled back and left for the next heartbeat; other errors raise."""
+        executor = EdgeExecutor()
+        orig = Exception(*orig_args)
+        for name, value in orig_attrs.items():
+            setattr(orig, name, value)
+        mock_purge_jobs.side_effect = OperationalError("DELETE FROM edge_logs", {}, orig)
+        session = MagicMock(spec=Session)
+
+        if survives:
+            executor.sync(session=session)
+            session.rollback.assert_called_once()
+        else:
+            with pytest.raises(OperationalError):
+                executor.sync(session=session)
+            session.rollback.assert_not_called()
+        session.commit.assert_not_called()
 
     @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.running_state")
     @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.success")
@@ -834,6 +864,156 @@ class TestEdgeExecutorMultiTeam:
             session.flush()
             assert session.scalars(select(EdgeJobModel)).all() == []
             assert session.scalars(select(EdgeLogsModel)).all() == []
+
+    def test_deleting_job_keeps_edge_job_out_of_the_logs_delete(self):
+        """The edge_logs DELETE has no edge_job subquery: its shared locks deadlock concurrent purges."""
+        with create_session() as session:
+            session.execute(delete(EdgeLogsModel))
+            job = EdgeJobModel(
+                dag_id="dag",
+                task_id="task",
+                run_id="run",
+                map_index=-1,
+                try_number=1,
+                task_instance_id=str(UUID(int=1)),
+                state=TaskInstanceState.SUCCESS,
+                queue="default",
+                concurrency_slots=1,
+                command="mock",
+                last_update=timezone.utcnow() - timedelta(days=1),
+            )
+            session.add(job)
+            session.add(
+                EdgeLogsModel(
+                    dag_id="dag",
+                    task_id="task",
+                    run_id="run",
+                    map_index=-1,
+                    try_number=1,
+                    log_chunk_time=timezone.utcnow(),
+                    log_chunk_data="remove",
+                )
+            )
+            session.flush()
+            statements = []
+
+            def capture(execution):
+                statements.append(execution.statement)
+
+            event.listen(session, "do_orm_execute", capture)
+            try:
+                EdgeExecutor._delete_job(job, session)
+            finally:
+                event.remove(session, "do_orm_execute", capture)
+
+            logs_deletes = [
+                statement
+                for statement in statements
+                if isinstance(statement, Delete) and statement.table.name == EdgeLogsModel.__tablename__
+            ]
+            assert len(logs_deletes) == 1
+            assert EdgeJobModel.__tablename__ not in str(logs_deletes[0])
+            assert session.scalars(select(EdgeLogsModel)).all() == []
+            session.rollback()
+
+    def test_logs_of_job_with_sibling_are_deleted_after_the_sibling_is_gone(self):
+        """A sibling still visible when the job is purged defers the logs delete to a recheck."""
+        with create_session() as session:
+            session.execute(delete(EdgeLogsModel))
+            jobs = []
+            for identity in (UUID(int=1), UUID(int=2)):
+                job = EdgeJobModel(
+                    dag_id="dag",
+                    task_id="task",
+                    run_id="run",
+                    map_index=-1,
+                    try_number=1,
+                    task_instance_id=str(identity),
+                    state=TaskInstanceState.SUCCESS,
+                    queue="default",
+                    concurrency_slots=1,
+                    command="mock",
+                    last_update=timezone.utcnow() - timedelta(days=1),
+                )
+                session.add(job)
+                jobs.append(job)
+            session.add(
+                EdgeLogsModel(
+                    dag_id="dag",
+                    task_id="task",
+                    run_id="run",
+                    map_index=-1,
+                    try_number=1,
+                    log_chunk_time=timezone.utcnow(),
+                    log_chunk_data="remove",
+                )
+            )
+            session.flush()
+
+            EdgeExecutor._delete_job(jobs[0], session)
+            assert len(session.scalars(select(EdgeLogsModel)).all()) == 1
+
+            session.delete(jobs[1])
+            session.flush()
+            EdgeExecutor._delete_unreferenced_logs(session)
+            assert session.scalars(select(EdgeLogsModel)).all() == []
+
+    def test_sync_rechecks_deferred_logs_after_its_commit(self):
+        """sync() runs the recheck a purge deferred, and keeps the logs while a sibling remains."""
+        executor = EdgeExecutor()
+        with create_session() as session:
+            session.execute(delete(EdgeLogsModel))
+            for identity, state, last_update in (
+                (UUID(int=1), TaskInstanceState.SUCCESS, timezone.utcnow() - timedelta(days=1)),
+                (UUID(int=2), TaskInstanceState.QUEUED, timezone.utcnow()),
+            ):
+                session.add(
+                    EdgeJobModel(
+                        dag_id="dag",
+                        task_id="task",
+                        run_id="run",
+                        map_index=-1,
+                        try_number=1,
+                        task_instance_id=str(identity),
+                        state=state,
+                        queue="default",
+                        concurrency_slots=1,
+                        command="mock",
+                        last_update=last_update,
+                    )
+                )
+            session.add(
+                EdgeLogsModel(
+                    dag_id="dag",
+                    task_id="task",
+                    run_id="run",
+                    map_index=-1,
+                    try_number=1,
+                    log_chunk_time=timezone.utcnow(),
+                    log_chunk_data="keep",
+                )
+            )
+            session.commit()
+
+            executor.sync(session=session)
+
+            assert session.scalars(select(EdgeJobModel.task_instance_id)).all() == [str(UUID(int=2))]
+            assert session.scalars(select(EdgeLogsModel.log_chunk_data)).all() == ["keep"]
+            assert _LOGS_RECHECK_KEY not in session.info
+            session.execute(delete(EdgeLogsModel))
+
+    @patch.object(EdgeExecutor, "_delete_logs", autospec=True)
+    def test_logs_recheck_keeps_its_coordinates_until_committed(self, mock_delete_logs):
+        """A recheck that fails before its commit leaves the coordinates for the next sync to recheck."""
+        coordinates = ("dag", "run", "task", -1, 1)
+        mock_delete_logs.side_effect = OperationalError(
+            "DELETE FROM edge_logs", {}, Exception(1213, "Deadlock found when trying to get lock")
+        )
+        with create_session() as session:
+            session.info[_LOGS_RECHECK_KEY] = {coordinates}
+            with pytest.raises(OperationalError):
+                EdgeExecutor._delete_unreferenced_logs(session)
+            assert session.info.pop(_LOGS_RECHECK_KEY, None) == {coordinates}
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="ExecuteTypeBody union requires Airflow 3.3+")

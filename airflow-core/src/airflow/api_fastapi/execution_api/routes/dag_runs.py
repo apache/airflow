@@ -30,7 +30,7 @@ from fastapi import HTTPException, Query, status
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, NoResultFound
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from airflow._shared.timezones import timezone
 from airflow.api.common.trigger_dag import trigger_dag
@@ -47,6 +47,7 @@ from airflow.api_fastapi.execution_api.security import (
     ExecutionAPIRoute,
     ExecutionOrDagParseToken,
 )
+from airflow.api_fastapi.execution_api.services.dag_runs import get_dag_run_for_context
 from airflow.exceptions import DagNotPartitionedError, DagRunAlreadyExists, InvalidPartitionKeyError
 from airflow.models.dag import DagModel
 from airflow.models.dag_run_operation import DAG_RUN_OPERATION_RETENTION, DagRunOperation
@@ -102,7 +103,7 @@ def get_previous_dagrun_compat(
 )
 def get_dag_run(dag_id: str, run_id: str, session: SessionDep) -> DagRun:
     """Get detail of a Dag run."""
-    dr = session.scalar(select(DagRunModel).where(DagRunModel.dag_id == dag_id, DagRunModel.run_id == run_id))
+    dr = get_dag_run_for_context(dag_id, run_id, joinedload(DagRunModel.dag_run_note), session=session)
     if dr is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,

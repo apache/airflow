@@ -330,6 +330,22 @@ class TestDagRunOperations:
         )
         mock_get_dag.assert_called_once()
 
+    def test_clear_missing_run(self, task_sdk_client):
+        result = task_sdk_client.dag_runs.clear("target", "missing")
+
+        assert result == ErrorResponse(
+            error=ErrorType.DAGRUN_CLEAR_FAILED,
+            detail={
+                "dag_id": "target",
+                "run_id": "missing",
+                "status_code": 404,
+                "server_detail": {
+                    "reason": "not_found",
+                    "message": "Dag run with run_id: 'missing' not found",
+                },
+            },
+        )
+
 
 @pytest.mark.usefixtures("asset")
 class TestAssetOperations:
