@@ -247,6 +247,17 @@ However, you can also look at other non-performance-related scheduler configurat
   schedulers could also lead to one scheduler taking all the Dag runs
   leaving no work for the others.
 
+- :ref:`config:scheduler__max_dagruns_with_finished_tis_per_loop`
+
+  When the normal batch is full, the scheduler can lock and examine this many
+  additional Dag runs with tasks that finished since the last scheduling decision.
+  This lets downstream tasks start sooner. Set this to 0 to skip the extra query.
+
+  The query can check every running Dag run even when it finds no matches.
+  After an empty result, the scheduler skips the extra query for 100 ms.
+  It still examines the normal batch every loop. If the query finds a match,
+  it can run again on the next loop.
+
 - :ref:`config:scheduler__use_row_level_locking`
 
   Should the scheduler issue ``SELECT ... FOR UPDATE`` in relevant queries.
