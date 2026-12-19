@@ -1779,6 +1779,27 @@ class TestHttpAsyncHookSrvLookup:
             "https://backup.example.com:8443/v1/test",
         ]
 
+    @pytest.mark.asyncio
+    @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=True)
+    @mock.patch("dns.asyncresolver.resolve", autospec=True)
+    async def test_run_keeps_check_response_disabled_after_srv_failover(self, mock_resolve, mocked_get):
+        mock_resolve.return_value = [
+            self._make_srv_answer(10, 8443, "primary.example.com."),
+            self._make_srv_answer(20, 8443, "backup.example.com."),
+        ]
+        hook = HttpAsyncHook(http_conn_id="http_async_srv_conn", method="GET")
+        backup_response = MockAiohttpClientResponse(
+            status=404, method="GET", url="https://backup.example.com:8443/v1/test"
+        )
+        mocked_get.side_effect = [aiohttp.ConnectionTimeoutError("timed out"), backup_response]
+
+        async with aiohttp.ClientSession() as session:
+            response = await hook.run(
+                session=session, endpoint="v1/test", extra_options={"check_response": False}
+            )
+
+        assert response is backup_response
+
     @pytest.mark.parametrize(
         ("errors", "expected_error"),
         [

@@ -715,6 +715,8 @@ class AsyncHttpSession(LoggingMixin):
     ) -> ClientResponse:
         from tenacity import AsyncRetrying, stop_after_attempt, wait_fixed
 
+        # run() reuses this dict for every SRV target, so pop from a copy.
+        extra_options = dict(extra_options)
         check_response = extra_options.pop("check_response", True)
         unsupported_options = _AIOHTTP_UNSUPPORTED_EXTRA_OPTIONS & extra_options.keys()
         if unsupported_options:
