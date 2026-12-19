@@ -193,7 +193,8 @@ def test_render_template_fields_native_dag_renders_as_string():
     (e.g. ``{{ params.n }}``) and fail. The sandboxed environment keeps the
     string rendering triggers had before while still exposing the macros.
     """
-    dag = SerializedDAG(dag_id="test_trigger_native_macros", render_template_as_native_obj=True)
+    dag = SerializedDAG(dag_id="test_trigger_native_macros")
+    dag.render_template_as_native_obj = True
     dag.user_defined_macros = {"team": "data-eng"}
     task = SimpleNamespace(
         task_id="dummy_task",
