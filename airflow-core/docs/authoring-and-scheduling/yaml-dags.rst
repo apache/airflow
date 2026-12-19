@@ -111,6 +111,17 @@ Dag-level keys
     Dag attributes sit at the top level, such as ``dag_id``, ``schedule``,
     ``params``. An unknown key is reported as an error.
 
+    ``doc_md`` is the Dag's documentation in Markdown. A string is used as
+    written. You can use ``{$f: path}`` to load the Markdown in its own file
+    (see `Values are literal by default`_). The path is resolved against the
+    directory containing the document:
+
+    .. code-block:: yaml
+
+        doc_md: {$f: README.md}
+
+    No other marker is accepted here.
+
 ``tasks``
     A list of tasks. Each task has an ``id`` and at most one body.
 

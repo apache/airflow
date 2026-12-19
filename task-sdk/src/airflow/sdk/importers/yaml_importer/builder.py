@@ -52,6 +52,7 @@ from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer, coerce_te
 from airflow.sdk.importers.yaml_importer.models import (
     ExpandPlaceholder,
     ExpandRef,
+    FileRef,
     TimetableSchedule,
     is_marker_key,
 )
@@ -92,6 +93,10 @@ def build_dag(doc: DagDocument, *, definition: DagDefinition, bundle: BaseDagBun
     extras = coerce_temporal(doc.model_extra or {}, DAG)
     with DAG(dag_id=doc.dag_id, schedule=_build_schedule(doc.schedule), **extras) as dag:
         builder = _TaskBuilder(dag=dag, definition=definition)
+        if isinstance(doc_md := doc.doc_md, FileRef):
+            doc_md = builder.read_file(doc_md.path)
+        # DAG's converter reads a doc_md ending in .md from a file; only $f does in YAML.
+        object.__setattr__(dag, "doc_md", doc_md)
         for task in _topological_order(doc.tasks):
             builder.build(task)
 

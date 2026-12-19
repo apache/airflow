@@ -686,6 +686,35 @@ def test_import_file_ref_reads_verbatim(mock_bundle):
     assert tuple(a.template_fields) == ()  # $f is verbatim, not a template
 
 
+def test_import_dag_doc_md_string_is_literal(mock_bundle, monkeypatch):
+    (mock_bundle.path / "notes.md").write_text("from the file")
+    monkeypatch.chdir(mock_bundle.path)  # DAG's own converter would read notes.md from here
+    definition = _def(mock_bundle, "dag.yaml", _doc("- {id: a}", extra="doc_md: notes.md\n"))
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert result.success, result.errors
+    assert result.dags[0].doc_md == "notes.md"
+
+
+@pytest.mark.parametrize("marker", ["$f", "$file"])
+def test_import_dag_doc_md_file_ref_reads_next_to_document(mock_bundle, marker):
+    (mock_bundle.path / "docs").mkdir()
+    (mock_bundle.path / "docs" / "notes.md").write_text("# Notes")
+    definition = _def(
+        mock_bundle, "dag.yaml", _doc("- {id: a}", extra=f"doc_md: {{{marker}: docs/notes.md}}\n")
+    )
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert result.success, result.errors
+    assert result.dags[0].doc_md == "# Notes"
+
+
+@pytest.mark.parametrize("marker", ["{$t: x}", "{$x: a}", "{$const: x}"])
+def test_import_dag_doc_md_rejects_other_marker(mock_bundle, marker):
+    definition = _def(mock_bundle, "dag.yaml", _doc("- {id: a}", extra=f"doc_md: {marker}\n"))
+    result = YamlDagImporter().import_definition(definition, bundle=mock_bundle)
+    assert not result.dags
+    assert any("the Dag's doc_md is a string or a $f" in e.message for e in result.errors)
+
+
 @pytest.mark.parametrize("bad_path", ["../../etc/passwd", "/etc/passwd"])
 def test_import_file_ref_outside_dag_dir_is_rejected(mock_bundle, bad_path):
     definition = _def(
