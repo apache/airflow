@@ -548,7 +548,7 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
       ``all_success``, with Python's ``DAG.validate_setup_teardown`` message, "Setup tasks must be
       followed with trigger rule ALL_SUCCESS".
 
-    The Dag processor does not check these yet.
+    The SDK checks these; the Dag processor does not.
     See `ADR-0023 <https://github.com/apache/airflow/blob/main/airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md>`__.
 
 ``if-else-branching`` (SHOULD †)
