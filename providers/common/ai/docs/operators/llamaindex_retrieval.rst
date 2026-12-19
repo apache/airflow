@@ -94,17 +94,24 @@ filings for two years:
     )
 
 Each key names a metadata field. A single value must equal the field, and a list matches any of
-its values. A chunk must match every key. Filters work with ``vector_store`` and with
-``index_persist_dir``, and can name any field the chunks carry, including ``document_id``.
+its values. A chunk must match every key. Values are strings and numbers, so a field that holds
+``True``, ``False`` or ``None`` can't be filtered by that value. Filters work with
+``vector_store`` and with ``index_persist_dir``, and can name any field the chunks carry,
+including ``document_id``.
 
 - Give each value the type the metadata holds: a year stored as a number is filtered with a
   number. Jinja renders a templated value as a string, so pass numbers from a task's output, or
   set ``render_template_as_native_obj=True`` on the Dag.
-- A key must be letters, digits and underscores, and a string value can't contain a quote, a
-  backslash, or a colon that starts a word (as in ``doc :1``; ``s3://`` is fine). Filters reach
-  the store's own query language, and some stores write them into their query text as they
-  are, so the task fails without retrying on anything else. This matters when a value comes
-  from a user or a model, such as a ticker read from a question.
+- With ``vector_store``, a key must be letters, digits and underscores, and a string value
+  can't contain a single quote, a backslash, or a colon that starts a word (as in ``doc :1``;
+  ``s3://`` is fine). Filters reach the store's own query language, and some stores write them
+  into their query text as they are, so the task fails without retrying on anything else. This
+  matters when a value comes from a user or a model, such as a ticker read from a question.
+  With ``index_persist_dir``, LlamaIndex compares filters in Python, so any field name and
+  string works, such as ``McDonald's``.
+- The store must apply LlamaIndex metadata filters, as ``PGVectorStore`` does. One that ignores
+  them returns unfiltered chunks, such as another company's filings, so a chunk that doesn't
+  match the filters fails the task without retrying.
 - When no chunk matches, the output has no chunks and the task log has a warning.
 
 Bring-your-own embedding model

@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -41,9 +42,10 @@ if TYPE_CHECKING:
 
     from airflow.sdk import Context
 
-# Filter keys and values reach the vector store's own query language, and some stores write
-# them into their query text as they are. So a key must be a plain field name, and a value a
-# string or a number, with nothing in a string that such a store could misread.
+# Filter keys and values reach a vector store's own query language, and some stores write them
+# into their query text as they are. So with a store, a key must be a plain field name, with
+# nothing in a string that such a store could misread. LlamaIndex's file store, behind
+# ``index_persist_dir``, compares them in Python and takes any field name and string.
 _FILTER_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -107,10 +109,11 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         ``{"ticker": "AAPL", "fiscal_year": [2024, 2025]}``. Each key names a metadata field;
         a single value must equal the field, and a list matches any of its values. A chunk
         must match every key. Values are strings or numbers, of the type the metadata holds:
-        a year stored as a number is filtered with a number. A key must be letters, digits
-        and underscores, and a string can't contain a quote, a backslash, or a colon that
-        starts a word (as in ``doc :1``). Works with
-        ``vector_store`` and ``index_persist_dir``. Supports Jinja templating.
+        a year stored as a number is filtered with a number. With ``vector_store``, a key must
+        be letters, digits and underscores, and a string can't contain a single quote, a
+        backslash, or a colon that starts a word (as in ``doc :1``); ``index_persist_dir`` takes
+        any. The store must apply LlamaIndex metadata filters: a chunk that doesn't match them
+        fails the task. Supports Jinja templating.
     """
 
     template_fields: Sequence[str] = (
@@ -161,7 +164,7 @@ class LlamaIndexRetrievalOperator(BaseOperator):
             raise AirflowOptionalProviderFeatureException(e)
 
         # Checked before anything is opened, since a retry can't fix a bad filter.
-        metadata_filters = self._metadata_filters()
+        metadata_filters = self._build_metadata_filters()
         embed_model = self._resolve_embed_model()
         index: BaseIndex
         if self.vector_store is not None:
@@ -180,6 +183,16 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         retriever = index.as_retriever(**retriever_kwargs)
         results = retriever.retrieve(self.query)
         self.log.info("Retrieved %d chunks for query: %s", len(results), self.query[:100])
+        if metadata_filters is not None:
+            # A store that doesn't apply LlamaIndex metadata filters returns unfiltered chunks
+            # without an error, such as another company's filings.
+            for node_with_score in results:
+                if mismatch := _filter_mismatch(node_with_score.node.metadata, self.filters or {}):
+                    raise AirflowFailException(
+                        f"{type(index.storage_context.vector_store).__name__} returned a chunk with "
+                        f"{mismatch}, which the filters {self.filters} exclude. Use a vector store "
+                        "that applies LlamaIndex metadata filters."
+                    )
         if metadata_filters is not None and not results:
             self.log.warning(
                 "No chunk matches the filters %s. Check the field names, and that each value has "
@@ -202,7 +215,7 @@ class LlamaIndexRetrievalOperator(BaseOperator):
             "chunks": chunks,
         }
 
-    def _metadata_filters(self) -> MetadataFilters | None:
+    def _build_metadata_filters(self) -> MetadataFilters | None:
         """Turn ``filters`` into LlamaIndex ``MetadataFilters``: equal for a value, any of for a list."""
         if not self.filters:
             return None
@@ -213,9 +226,11 @@ class LlamaIndexRetrievalOperator(BaseOperator):
             )
         from llama_index.core.vector_stores.types import FilterOperator, MetadataFilter, MetadataFilters
 
+        # Only a vector store may write filters into its query text.
+        into_query_text = self.vector_store is not None
         conditions: list[MetadataFilter | MetadataFilters] = []
         for key, value in self.filters.items():
-            if not isinstance(key, str) or not _FILTER_KEY.fullmatch(key):
+            if not isinstance(key, str) or (into_query_text and not _FILTER_KEY.fullmatch(key)):
                 raise AirflowFailException(
                     f"Filter key {key!r} must be a field name made of letters, digits and underscores."
                 )
@@ -223,7 +238,7 @@ class LlamaIndexRetrievalOperator(BaseOperator):
             if not values:
                 raise AirflowFailException(f"Filter {key!r} has an empty list, which no chunk matches.")
             for item in values:
-                _check_filter_value(key, item)
+                _check_filter_value(key, item, into_query_text=into_query_text)
             if len({type(item) for item in values}) > 1:
                 raise AirflowFailException(f"Filter {key!r} mixes types in its list: use one type.")
             # A single string goes in as a list of one too: PGVectorStore compares an EQ value
@@ -305,13 +320,41 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         return storage_context_cls.from_defaults(persist_dir=persist_dir)
 
 
-def _check_filter_value(key: str, value: Any) -> None:
-    """Refuse a filter value that isn't a plain string or number."""
+def _check_filter_value(key: str, value: Any, *, into_query_text: bool) -> None:
+    """Refuse a filter value that isn't a plain string or number, or one a store could misread."""
     # ``bool`` is an ``int``, but stores compare it in different ways, so it is refused too.
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         raise AirflowFailException(f"Filter {key!r} takes strings and numbers, got {type(value).__name__}.")
-    if isinstance(value, str) and (problem := query_text_problem(value)):
+    # Some stores write a number into their query text as it is, where nan or inf isn't a number.
+    if isinstance(value, float) and not math.isfinite(value):
+        raise AirflowFailException(f"Filter {key!r} takes a finite number, got {value!r}.")
+    if into_query_text and isinstance(value, str) and (problem := query_text_problem(value)):
         raise AirflowFailException(
             f"Filter {key!r} has a value with {problem}, which some vector stores can't take "
             f"safely: {value!r}."
         )
+
+
+def _filter_mismatch(metadata: dict[str, Any], filters: dict[str, Any]) -> str | None:
+    """
+    Name the field of a chunk's metadata that the filters exclude, or return ``None`` if none.
+
+    A number is compared as a number and anything else as text, as ``PGVectorStore`` does, so a
+    chunk a store matched is never refused here.
+    """
+    for key, value in filters.items():
+        if key not in metadata:
+            return f"no {key}"
+        wanted = value if isinstance(value, (list, tuple)) else [value]
+        if not any(_same_value(metadata[key], item) for item in wanted):
+            return f"{key}={metadata[key]!r}"
+    return None
+
+
+def _same_value(held: Any, wanted: str | int | float) -> bool:
+    if not isinstance(wanted, str):
+        try:
+            return float(held) == wanted
+        except (TypeError, ValueError):
+            pass
+    return str(held) == str(wanted)

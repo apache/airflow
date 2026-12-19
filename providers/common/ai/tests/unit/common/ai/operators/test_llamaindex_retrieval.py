@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import dataclasses
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -23,7 +24,10 @@ from llama_index.core import MockEmbedding
 from llama_index.core.vector_stores.types import FilterOperator
 
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
-from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
+from airflow.providers.common.ai.operators.llamaindex_retrieval import (
+    LlamaIndexRetrievalOperator,
+    _filter_mismatch,
+)
 from airflow.providers.common.compat.sdk import AirflowFailException
 
 from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
@@ -331,6 +335,13 @@ _FILINGS = [
 ]
 
 
+class _FilterIgnoringStore(MemoryVectorStore):
+    """A store that ignores metadata filters and searches every chunk."""
+
+    def query(self, query, **kwargs):
+        return super().query(dataclasses.replace(query, filters=None), **kwargs)
+
+
 def _retrieve(filters, **kwargs):
     """Search the filings for revenue, keeping every match, and return the matching document IDs."""
     result = LlamaIndexRetrievalOperator(
@@ -381,7 +392,7 @@ class TestRetrievalOperatorFilters:
             filters={"ticker": "7203", "fiscal_year": 2025},
         )
 
-        conditions = {f.key: (f.operator, f.value) for f in op._metadata_filters().filters}
+        conditions = {f.key: (f.operator, f.value) for f in op._build_metadata_filters().filters}
 
         assert conditions == {
             "ticker": (FilterOperator.IN, ["7203"]),
@@ -402,9 +413,62 @@ class TestRetrievalOperatorFilters:
         ]
         assert _retrieve({"document_id": "msft-2025"}, index_persist_dir=index_persist_dir) == ["msft-2025"]
 
+    def test_a_persisted_index_takes_any_field_name_and_string(self, tmp_path):
+        # LlamaIndex's file store compares filters in Python and writes no query text.
+        mcdonalds = {
+            "text": "Revenue rose in restaurants.",
+            "metadata": {"document_id": "mcd-2025", "company": "McDonald's", "fiscal-year": 2025},
+        }
+        LlamaIndexEmbeddingOperator(
+            task_id="embed",
+            documents=[*_FILINGS, mcdonalds],
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            persist_dir=str(tmp_path / "idx"),
+        ).execute(context={})
+
+        index_persist_dir = str(tmp_path / "idx")
+        assert _retrieve({"company": "McDonald's"}, index_persist_dir=index_persist_dir) == ["mcd-2025"]
+        assert _retrieve({"fiscal-year": 2025}, index_persist_dir=index_persist_dir) == ["mcd-2025"]
+
+    def test_a_store_that_ignores_filters_fails_without_retrying(self):
+        # Its chunks would include another company's filings.
+        store = _FilterIgnoringStore()
+        LlamaIndexEmbeddingOperator(
+            task_id="embed",
+            documents=_FILINGS,
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            vector_store=lambda: store,
+        ).execute(context={})
+
+        with pytest.raises(
+            AirflowFailException,
+            match=r"_FilterIgnoringStore returned a chunk with ticker='(MSFT|UBER)', "
+            r"which the filters \{'ticker': 'AAPL'\} exclude",
+        ):
+            _retrieve({"ticker": "AAPL"}, vector_store=lambda: store)
+
+    @pytest.mark.parametrize(
+        ("metadata", "filters", "mismatch"),
+        [
+            # PGVectorStore compares a single number as a number, even with a string stored.
+            pytest.param({"fiscal_year": "2025"}, {"fiscal_year": 2025}, None, id="number-held-as-text"),
+            # It compares a string, or a list, as text.
+            pytest.param({"ticker": 7203}, {"ticker": "7203"}, None, id="text-held-as-number"),
+            pytest.param({"fiscal_year": 2024}, {"fiscal_year": [2024, 2025]}, None, id="in-list"),
+            pytest.param({"ticker": "MSFT"}, {"ticker": ["AAPL"]}, "ticker='MSFT'", id="other-value"),
+            pytest.param({"ticker": "AAPL"}, {"fiscal_year": 2025}, "no fiscal_year", id="missing-field"),
+        ],
+    )
+    def test_a_chunk_is_checked_against_the_filters_as_a_store_compares(self, metadata, filters, mismatch):
+        assert _filter_mismatch(metadata, filters) == mismatch
+
     def test_no_match_returns_no_chunks_and_logs_a_warning(self, store, caplog):
         assert _retrieve({"ticker": "NVDA"}, vector_store=lambda: store) == []
-        assert "No chunk matches the filters {'ticker': 'NVDA'}" in caplog.text
+        assert caplog.messages == [
+            "Retrieved 0 chunks for query: How did revenue change?",
+            "No chunk matches the filters {'ticker': 'NVDA'}. Check the field names, and that each value has "
+            "the type the metadata holds.",
+        ]
 
     def test_filters_are_templated(self):
         op = LlamaIndexRetrievalOperator(
@@ -423,11 +487,13 @@ class TestRetrievalOperatorFilters:
             pytest.param("ticker=AAPL", "filters must be a dict", id="not-a-dict"),
             pytest.param({"ticker' OR '1'='1": "AAPL"}, "must be a field name", id="quote-in-key"),
             pytest.param({"fiscal year": 2025}, "must be a field name", id="space-in-key"),
-            pytest.param({"ticker": "AAPL' OR '1'='1"}, "a quote or a backslash", id="quote-in-value"),
-            pytest.param({"ticker": "AAPL\\"}, "a quote or a backslash", id="backslash-in-value"),
-            pytest.param({"ticker": ["AAPL", "MSFT'"]}, "a quote or a backslash", id="quote-in-list"),
+            pytest.param({"ticker": "AAPL' OR '1'='1"}, "a single quote or a backslash", id="quote-in-value"),
+            pytest.param({"ticker": "AAPL\\"}, "a single quote or a backslash", id="backslash-in-value"),
+            pytest.param({"ticker": ["AAPL", "MSFT'"]}, "a single quote or a backslash", id="quote-in-list"),
             pytest.param({"ticker": "AAPL :x"}, "a colon that starts a word", id="colon-in-value"),
             pytest.param({"ticker": []}, "an empty list", id="empty-list"),
+            pytest.param({"fiscal_year": float("nan")}, "takes a finite number", id="nan"),
+            pytest.param({"fiscal_year": [float("inf")]}, "takes a finite number", id="inf-in-list"),
             pytest.param({"ticker": None}, "takes strings and numbers, got NoneType", id="none"),
             pytest.param({"audited": True}, "takes strings and numbers, got bool", id="bool"),
             pytest.param({"ticker": {"eq": "AAPL"}}, "takes strings and numbers, got dict", id="dict"),
