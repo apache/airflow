@@ -226,7 +226,14 @@ class S3RemoteLogIO(LoggingMixin):  # noqa: D101
     def stream(self, relative_path: str, ti: RuntimeTI | None) -> StreamingLogResponse:
         messages: list[str] = []
         bucket, prefix = self.hook.parse_s3_url(s3url=os.path.join(self.remote_base, relative_path))
-        keys = self.hook.list_keys(bucket_name=bucket, prefix=prefix)
+        try:
+            keys = self.hook.list_keys(bucket_name=bucket, prefix=prefix)
+        except Exception as error:
+            # Report the failure as a source message and return no remote streams, so that the
+            # caller still shows the local and log server lines instead of failing the whole read.
+            msg = f"Could not list logs in s3://{bucket}/{prefix} with error: {error}"
+            self.log.exception(msg)
+            return [msg], []
         if not keys:
             return messages, []
 
