@@ -264,7 +264,7 @@ def test_serve_logs_passes_factory_to_uvicorn(monkeypatch):
     every log-server start (scheduler and triggerer).
     """
     monkeypatch.setattr(sys, "platform", "darwin")  # skip setproctitle
-    with patch("airflow.utils.serve_logs.core.uvicorn.run") as mock_run:
+    with patch("airflow.utils.serve_logs.core.uvicorn.run", autospec=True) as mock_run:
         serve_logs(port=8793)
 
     mock_run.assert_called_once()
