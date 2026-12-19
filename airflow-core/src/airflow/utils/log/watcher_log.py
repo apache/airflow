@@ -637,6 +637,8 @@ class WatcherLogs:
         def resend() -> None:
             for path in unstored:  # Numbered, so oldest first, as remote handlers append in upload order.
                 self._upload_rotated_again(trigger_id, path)
+            if not any(_has_lines(base / path) for path in unstored):
+                self._unstored_resend_at.pop(trigger_id, None)  # Stored, so the next loop rotates.
 
         self._pending_rotated_uploads[trigger_id] = self._get_rotated_pool().submit(resend)
         return False

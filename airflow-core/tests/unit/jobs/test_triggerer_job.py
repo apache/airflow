@@ -2090,6 +2090,33 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert scans_in_interval == 0
         assert glob.call_count == 1
 
+    def test_with_an_upload_interval_the_first_loop_after_a_stored_resend_rotates(
+        self, jobless_supervisor, mocker, tmp_path
+    ):
+        # Else the lines waiting in the live file wait another interval once the store is back.
+        store = self.S3RemoteLogIO(tmp_path)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        with conf_vars(
+            {
+                ("logging", "base_log_folder"): str(tmp_path),
+                ("triggerer", "watcher_log_upload_interval"): "300",
+            }
+        ):
+            self._create(jobless_supervisor, self._watcher_trigger(mocker, 42), mocker)
+            store.down = True
+            for start in range(0, 15, 5):  # until its unstored rotated file is sent again
+                self._log(jobless_supervisor, 42, range(start, start + 5))
+                self._rotate_due(jobless_supervisor)
+            store.down = False
+            self._rotate_due(jobless_supervisor)  # sends the unstored rotated file again
+            stored_by_resend = store.lines()
+            jobless_supervisor.watcher_logs.rotate_watcher_logs_due_for_upload()
+            if (upload := jobless_supervisor.watcher_logs._pending_rotated_uploads.get(42)) is not None:
+                upload.result()
+
+        assert stored_by_resend == list(range(5))
+        assert store.lines() == list(range(15))
+
     @pytest.mark.parametrize(
         ("interval", "handler"),
         [
