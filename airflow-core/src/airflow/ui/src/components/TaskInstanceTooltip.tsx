@@ -119,6 +119,19 @@ const TaskInstanceTooltip = ({
                     : `/${loopMaxIterations}`}
                 </Text>
               ) : undefined}
+              {"iteration_progress" in taskInstance &&
+              taskInstance.iteration_progress !== null &&
+              taskInstance.iteration_progress !== undefined ? (
+                <Text>
+                  {translate("taskInstance.iterationProgress")}:{" "}
+                  {taskInstance.iteration_progress.succeeded +
+                    taskInstance.iteration_progress.skipped +
+                    taskInstance.iteration_progress.failed}
+                  {taskInstance.iteration_progress.total === null
+                    ? undefined
+                    : `/${taskInstance.iteration_progress.total}`}
+                </Text>
+              ) : undefined}
               {"scheduled_when" in taskInstance &&
               taskInstance.scheduled_when !== null &&
               taskInstance.scheduled_when !== "" ? (

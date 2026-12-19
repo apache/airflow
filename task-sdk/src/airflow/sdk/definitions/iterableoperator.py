@@ -408,6 +408,19 @@ class EarlierCheckpoints:
                     self._batch_numbers.pop(index, None)
             self.count += 1
 
+    def get_settled(self) -> Iterator[tuple[int, str]]:
+        """
+        Yield the index and status of every checkpoint read, without fetching a batch.
+
+        A checkpoint with values is a success: only a succeeded indexed task carries a result or
+        pushed XComs. The others are kept as stored, status included.
+        """
+        for index in self._batch_numbers:
+            yield index, TaskInstanceState.SUCCESS.value
+        for index, raw in self._entries.items():
+            if isinstance(raw, Mapping) and isinstance(status := raw.get("status"), str):
+                yield index, status
+
     async def state_of(self, index: int) -> IndexedTaskState | None:
         """
         Return the checkpoint of ``index``, or None when it has none.
@@ -450,6 +463,75 @@ class EarlierCheckpoints:
         while len(self._cached) > self.CACHED_BATCHES:
             self._cached.popitem(last=False)
         return outcomes
+
+
+class IterationProgress:
+    """
+    How far an iterated task instance got, as one small task state store key the UI reads.
+
+    The counts are those of the checkpoints written so far (see :class:`CheckpointBatches`), so they
+    move a round at a time and match what a retry would resume from: an indexed task counts once its
+    round is in the store. A retry that trusts the earlier checkpoints starts from their successes and
+    skips (:meth:`resume_from`); its failures run again, so they do not count until they finish again.
+
+    The key is written when the iteration starts (total unknown), when the input length is known and
+    after every batch written. A write that fails is logged and skipped: progress is for display, the
+    run never depends on it.
+    """
+
+    # Must match ITERATION_PROGRESS_KEY in the API server's iteration progress route, which reads it.
+    # Same namespace as CheckpointBatch.KEY_PREFIX, for the same reason.
+    KEY: ClassVar[str] = "_iterable_progress"
+
+    #: The statuses counted as done, by the name each count goes by in the stored value.
+    _COUNTED: ClassVar[dict[str, str]] = {
+        TaskInstanceState.SUCCESS.value: "succeeded",
+        TaskInstanceState.SKIPPED.value: "skipped",
+        TaskInstanceState.UP_FOR_RETRY.value: "failed",
+        TaskInstanceState.FAILED.value: "failed",
+    }
+
+    def __init__(self, store: TaskStateStoreAccessor, *, try_number: int, log: Logger) -> None:
+        self._store = store
+        self._try_number = try_number
+        self._log = log
+        #: How many indexed tasks the resolved input gives, None until it is resolved.
+        self.total: int | None = None
+        self._status_of: dict[int, str] = {}
+
+    def resume_from(self, earlier: EarlierCheckpoints) -> None:
+        """Start from the successes and skips of the checkpoints this attempt resumes from."""
+        for index, status in earlier.get_settled():
+            if status in (TaskInstanceState.SUCCESS.value, TaskInstanceState.SKIPPED.value):
+                self._status_of[index] = status
+
+    def track(self, batch: CheckpointBatch) -> None:
+        """Count the outcomes of a batch that was written, the latest outcome of an index winning."""
+        for index, raw in batch.outcomes.items():
+            if isinstance(raw, Mapping) and isinstance(status := raw.get("status"), str):
+                self._status_of[index] = status
+
+    def to_value(self) -> dict[str, Any]:
+        """Return the value to store: the total, the counts and the attempt they are of."""
+        counts = dict.fromkeys(("succeeded", "skipped", "failed"), 0)
+        for status in self._status_of.values():
+            if (name := self._COUNTED.get(status)) is not None:
+                counts[name] += 1
+        return {"total": self.total, **counts, "try_number": self._try_number}
+
+    def write(self) -> None:
+        """Store the progress with the synchronous store call, outside the event loop."""
+        try:
+            self._store.set(self.KEY, self.to_value())
+        except Exception:
+            self._log.warning("Could not write the iteration progress", exc_info=True)
+
+    async def awrite(self) -> None:
+        """:meth:`write` from inside the event loop, where the synchronous store call would block it."""
+        try:
+            await self._store.aset(self.KEY, self.to_value())
+        except Exception:
+            self._log.warning("Could not write the iteration progress", exc_info=True)
 
 
 class BatchLimit:
@@ -524,8 +606,11 @@ class CheckpointBatches:
     #: How many outcomes in a row may fail on their own at the end before the store is taken for gone.
     GIVEN_UP_AFTER: ClassVar[int] = 2
 
-    def __init__(self, store: TaskStateStoreAccessor, *, round_size: int, log: Logger) -> None:
+    def __init__(
+        self, store: TaskStateStoreAccessor, *, round_size: int, log: Logger, progress: IterationProgress
+    ) -> None:
         self._store = store
+        self._progress = progress
         self._log = log
         self._number = 0
         self._pending = PendingCheckpoints()
@@ -577,6 +662,7 @@ class CheckpointBatches:
                     self._handle_failed_write(batch)
                     return
                 self._written(batch, settled)
+                await self._progress.awrite()
 
     def _handle_failed_write(self, batch: CheckpointBatch) -> None:
         """Keep the outcomes of ``batch``, whose write failed, for smaller batches a round later."""
@@ -648,6 +734,7 @@ class CheckpointBatches:
                 continue
             failed_in_a_row = 0
             self._written(batch, settled)
+            self._progress.write()
         if self._pending:
             self._log.error(
                 "Could not write the checkpoints of %d more indexed tasks: a retry runs them again",
@@ -674,6 +761,7 @@ class CheckpointBatches:
         self._written(markers, settled)
 
     def _written(self, batch: CheckpointBatch, settled: Iterable[int] = ()) -> None:
+        self._progress.track(batch)
         self._number += 1
         self._limit.note_written()
         self._pending.remove(batch)
@@ -747,7 +835,8 @@ class Checkpoints:
         # The attempt from which checkpoints may be resumed; older ones predate a manual clear.
         self.since = 0
         self.earlier = EarlierCheckpoints()
-        self.batches = CheckpointBatches(self._store, round_size=round_size, log=log)
+        self.progress = IterationProgress(self._store, try_number=self._try_number, log=log)
+        self.batches = CheckpointBatches(self._store, round_size=round_size, log=log, progress=self.progress)
 
     def __enter__(self) -> Checkpoints:
         if self._try_number > 1 or self._reschedule_count > 0:
@@ -767,6 +856,7 @@ class Checkpoints:
                 since = marker.get("since") if isinstance(marker, Mapping) else None
                 if isinstance(since, int):
                     self.since = since
+                self.progress.resume_from(self.earlier)
         return self
 
     def __exit__(self, exc_type, exc_value, traceback) -> None:
@@ -2316,7 +2406,12 @@ class IterationRun:
         # through asend and do not hold up the indexed tasks' own SDK calls (see
         # AsyncAwareExecutor.imap_unordered). Each index is read by its own indexed task (see
         # _run_index), so what reading it raises is that index's outcome.
+        # Written once before the input is resolved, which can take a while (a mapped upstream's
+        # count, a large input), so the UI shows the task iterating from its start on.
+        await self.checkpoints.progress.awrite()
         self.resolved = await self._operator.expand_input.aresolve(self.context)
+        self.checkpoints.progress.total = self.resolved.length
+        await self.checkpoints.progress.awrite()
         for index in range(self.resolved.length):
             yield index
 

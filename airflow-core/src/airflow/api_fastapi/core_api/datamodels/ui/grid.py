@@ -29,6 +29,16 @@ from airflow.api_fastapi.core_api.base import BaseModel
 from airflow.utils.state import TaskInstanceState
 
 
+class IterationProgressResponse(BaseModel):
+    """How far the instances of a running iterated task got, added up."""
+
+    # None until every instance has resolved its input.
+    total: int | None
+    succeeded: int
+    skipped: int
+    failed: int
+
+
 class LightGridTaskInstanceSummary(BaseModel):
     """Task Instance Summary model for the Grid UI."""
 
@@ -46,6 +56,8 @@ class LightGridTaskInstanceSummary(BaseModel):
     retry_at: datetime | None = None
     # Expanded map indexes of a mapped task; 0 while it has not expanded.
     mapped_count: int | None = None
+    # Set while an iterated task runs and has written its progress.
+    iteration_progress: IterationProgressResponse | None = None
 
 
 class GridTISummaries(BaseModel):
