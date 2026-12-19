@@ -315,7 +315,7 @@ describe("Dag field selection", () => {
 describe("property resolution", () => {
   it.each([
     ["a string", { type: "string" }, "string", "string"],
-    ["an integer", { type: "integer" }, "number", "number"],
+    ["an integer", { type: "integer" }, "number", "integer"],
     ["a number", { type: "number" }, "number", "number"],
     ["a boolean", { type: "boolean" }, "boolean", "boolean"],
     ["a timedelta ref", { $ref: "#/definitions/timedelta" }, "number", "timedelta"],
@@ -381,7 +381,7 @@ describe("the field table", () => {
       for (const [name, field] of Object.entries(table)) {
         expect(field.key, name).toBeTruthy();
         expect(
-          ["string", "number", "boolean", "string[]", "datetime", "timedelta"],
+          ["string", "integer", "number", "boolean", "string[]", "datetime", "timedelta"],
           name,
         ).toContain(field.type);
       }

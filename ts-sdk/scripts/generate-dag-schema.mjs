@@ -232,7 +232,7 @@ export function resolveField(key, prop) {
       return { ...base, tsType: "string", schemaType: "string" };
     case "integer":
     case "number":
-      return { ...base, tsType: "number", schemaType: "number" };
+      return { ...base, tsType: "number", schemaType: prop.type };
     case "boolean":
       return { ...base, tsType: "boolean", schemaType: "boolean" };
     default:
@@ -465,7 +465,7 @@ export function renderModule(dagFields, taskFields) {
     `/** How a field is carried in the serialized Dag. \`datetime\` is fractional
  *  seconds since the epoch and \`timedelta\` is seconds; both are written as
  *  numbers. */
-export type SchemaFieldType = "string" | "number" | "boolean" | "string[]" | "datetime" | "timedelta";
+export type SchemaFieldType = "string" | "integer" | "number" | "boolean" | "string[]" | "datetime" | "timedelta";
 
 /** What the serializer needs to know about one authoring field. */
 export interface SchemaField {

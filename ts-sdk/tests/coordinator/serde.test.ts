@@ -1084,6 +1084,27 @@ describe("serializeDag", () => {
       expect(() => serializeWith(spec as DagSpec)).toThrowError(expected);
     });
 
+    it.each(["maxActiveTisPerDag", "maxActiveTisPerDagrun"])("rejects fractional %s", (name) => {
+      expect(() => serializeWith({}, { [name]: 1.5 })).toThrowError(
+        `${name} for task "t" of Dag "d" must be an integer, not 1.5`,
+      );
+    });
+
+    it("rejects an integer limit that JSON writes as a float", () => {
+      expect(() => serializeWith({}, { maxActiveTisPerDag: 1e21 })).toThrowError(
+        `maxActiveTisPerDag for task "t" of Dag "d" must be an integer, not 1e+21`,
+      );
+    });
+
+    it("keeps integer limits alongside fractional delays", () => {
+      const spec = { maxActiveTisPerDag: 3, maxActiveTisPerDagrun: 2, retryDelay: 0.5 };
+      expect(taskVar(serializeWith({}, spec))).toMatchObject({
+        max_active_tis_per_dag: 3,
+        max_active_tis_per_dagrun: 2,
+        retry_delay: 0.5,
+      });
+    });
+
     it("names the task a bad task field belongs to", () => {
       // @ts-expect-error exercising the runtime guard against an untyped caller.
       expect(() => serializeWith({}, { retries: "two" })).toThrowError(

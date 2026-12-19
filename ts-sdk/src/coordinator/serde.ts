@@ -540,6 +540,12 @@ function encodeField(field: SchemaField, value: unknown, label: string): Seriali
     case "boolean":
       if (typeof value !== "boolean") throw typeError(label, "a boolean", value);
       return value;
+    case "integer":
+      if (typeof value !== "number") throw typeError(label, "an integer", value);
+      if (!Number.isSafeInteger(value)) {
+        throw new Error(`${label} must be an integer, not ${String(value)}`);
+      }
+      return value;
     case "number":
       if (typeof value !== "number" || !Number.isFinite(value)) {
         throw typeError(label, "a finite number", value);
