@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 from unittest import mock
 
 import fsspec
@@ -28,9 +29,12 @@ from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.openlineage.facet import Dataset
 from airflow.providers.common.io import path_copy
 from airflow.providers.common.io.operators.file_transfer import FileTransferOperator
-from airflow.providers.common.io.path_copy import DEFAULT_CHUNK_SIZE
+from airflow.providers.common.io.path_copy import DEFAULT_CHUNK_SIZE, CopyItem
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+
+if TYPE_CHECKING:
+    from airflow.providers.common.io.transfer_stats import TransferStats
 
 if AIRFLOW_V_3_0_PLUS:
     from airflow.sdk import ObjectStoragePath
@@ -711,3 +715,124 @@ class TestKeepPreviousTransfer:
 
         with pytest.raises(ValueError, match="needs a reason and a removal release"):
             op.keep_previous_transfer(print, reason=reason, removal_release=removal_release)
+
+
+PUBLISH = "airflow.providers.common.io.operators.file_transfer.publish_transfer_stats"
+
+
+def _published(publish: mock.MagicMock) -> TransferStats:
+    publish.assert_called_once()
+    context, streams = publish.call_args.args
+    assert context == {"ti": mock.sentinel.ti}
+    (stats,) = streams
+    return stats
+
+
+class TestFileTransferOperatorTransferStats:
+    @mock.patch(PUBLISH, autospec=True)
+    def test_prefix_reports_the_copied_files_and_bytes(self, publish, memory_prefix):
+        _write(memory_prefix, {"src/a.csv": b"12", "src/n/b.csv": b"345", "src/c.csv": b"6789"})
+        _write(memory_prefix, {"dst/c.csv": b"old"})
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/src/", dst=f"{memory_prefix}/dst/")
+
+        op.execute(context={"ti": mock.sentinel.ti})
+
+        stats = _published(publish)
+        assert (stats.files_read, stats.files_written) == (2, 2)
+        assert (stats.bytes_read, stats.bytes_written) == (5, 5)
+        assert (stats.source_uri, stats.destination_uri) == (f"{memory_prefix}/src/", f"{memory_prefix}/dst/")
+        assert stats.status == "success"
+        assert stats.started_at <= stats.ended_at
+        assert stats.duration_s >= 0
+        assert stats.rows_read is None
+
+    @mock.patch(PUBLISH, autospec=True)
+    def test_prefix_bytes_are_unknown_when_a_listed_size_is(self, publish, memory_prefix):
+        items = [
+            CopyItem(source=mock.sentinel.a, destination=mock.sentinel.a, relative_key="a", size=1),
+            CopyItem(source=mock.sentinel.b, destination=mock.sentinel.b, relative_key="b", size=None),
+        ]
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/src/", dst=f"{memory_prefix}/dst/")
+        with mock.patch(
+            "airflow.providers.common.io.operators.file_transfer.copy_prefix",
+            autospec=True,
+            return_value=items,
+        ):
+            op.execute(context={"ti": mock.sentinel.ti})
+
+        stats = _published(publish)
+        assert stats.files_written == 2
+        assert stats.bytes_written is None
+
+    @pytest.mark.parametrize("dst", ["out.txt", "out/"], ids=["exact-key", "into-directory"])
+    @mock.patch(PUBLISH, autospec=True)
+    def test_single_file_reports_one_file_and_its_bytes(self, publish, memory_prefix, dst):
+        _write(memory_prefix, {"a.txt": b"hello"})
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/a.txt", dst=f"{memory_prefix}/{dst}")
+
+        op.execute(context={"ti": mock.sentinel.ti})
+
+        stats = _published(publish)
+        assert (stats.files_read, stats.files_written, stats.bytes_read, stats.bytes_written) == (1, 1, 5, 5)
+        assert stats.status == "success"
+
+    @mock.patch(PUBLISH, autospec=True)
+    def test_skipped_single_file_reports_nothing_moved(self, publish, memory_prefix):
+        _write(memory_prefix, {"a.txt": b"new", "b.txt": b"old"})
+        op = FileTransferOperator(
+            task_id="t", src=f"{memory_prefix}/a.txt", dst=f"{memory_prefix}/b.txt", if_exists="skip"
+        )
+
+        op.execute(context={"ti": mock.sentinel.ti})
+
+        stats = _published(publish)
+        assert (stats.files_written, stats.bytes_written) == (0, 0)
+        assert stats.status == "success"
+
+    @mock.patch(PUBLISH, autospec=True)
+    def test_a_size_that_cannot_be_read_leaves_bytes_unknown(self, publish, memory_prefix):
+        _write(memory_prefix, {"a.txt": b"hello"})
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/a.txt", dst=f"{memory_prefix}/b.txt")
+        with mock.patch.object(
+            fsspec.filesystem("memory"), "size", autospec=True, side_effect=OSError("HEAD refused")
+        ):
+            op.execute(context={"ti": mock.sentinel.ti})
+
+        assert ObjectStoragePath(f"{memory_prefix}/b.txt").read_bytes() == b"hello"
+        stats = _published(publish)
+        assert (stats.files_written, stats.bytes_written) == (1, None)
+
+    @mock.patch(PUBLISH, autospec=True)
+    def test_failed_copy_reports_failed_without_counts(self, publish, memory_prefix):
+        _write(memory_prefix, {"a.txt": b"new", "b.txt": b"old"})
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/a.txt", dst=f"{memory_prefix}/b.txt")
+
+        with pytest.raises(ValueError, match="already exists"):
+            op.execute(context={"ti": mock.sentinel.ti})
+
+        stats = _published(publish)
+        assert stats.status == "failed"
+        assert (stats.files_written, stats.bytes_written) == (None, None)
+        assert stats.destination_uri == f"{memory_prefix}/b.txt"
+
+    @mock.patch(PUBLISH, autospec=True)
+    def test_previous_transfer_publishes_nothing(self, publish, memory_prefix):
+        op = _WrapperWithPreviousTransfer(
+            task_id="t", legacy=True, src=f"{memory_prefix}/a", dst=f"{memory_prefix}/b"
+        )
+        with pytest.warns(AirflowProviderDeprecationWarning):
+            op.execute(context={"ti": mock.sentinel.ti})
+
+        publish.assert_not_called()
+
+    def test_openlineage_on_complete_carries_the_statistics(self, memory_prefix):
+        _write(memory_prefix, {"a.txt": b"hello"})
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/a.txt", dst=f"{memory_prefix}/b.txt")
+        op.execute(context={})
+
+        lineage = op.get_openlineage_facets_on_complete(task_instance=mock.sentinel.task_instance)
+
+        assert lineage.inputs[0].inputFacets["inputStatistics"].size == 5
+        assert lineage.inputs[0].inputFacets["inputStatistics"].fileCount == 1
+        assert lineage.outputs[0].outputFacets["outputStatistics"].size == 5
+        assert lineage.outputs[0].outputFacets["outputStatistics"].fileCount == 1

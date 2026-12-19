@@ -118,6 +118,16 @@ an existing directory), it is written inside it under its own name, as without o
         destination_storage_options={"auto_mkdir": True},
     )
 
+Transfer statistics
+~~~~~~~~~~~~~~~~~~~
+
+Each copy publishes what it moved as :doc:`transfer statistics <transfer_stats>`: the number of files
+copied and their bytes, the timing and the status. Keys skipped by ``if_exists`` count as neither. The
+bytes of a prefix copy come from the source listing, so they are unknown for a store whose listing
+gives no size, and a single file is sized with one extra metadata call once it is copied. A failed
+copy reports ``status="failed"`` and no counts. When one object is copied, the OpenLineage datasets
+on completion carry the same counts.
+
 Subclassing FileTransferOperator
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

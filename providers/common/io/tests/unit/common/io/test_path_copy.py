@@ -175,6 +175,19 @@ class TestPlanPrefixCopy:
         assert len(calls[0]) == 2
         assert [item.relative_key for item in plan] == ["keep.txt"]
 
+    def test_each_item_carries_the_listed_size(self, memory_root):
+        _write(memory_root / "src", {"a.csv": b"12", "x/b.csv": b"345"})
+        plan = plan_prefix_copy(memory_root / "src", memory_root / "dst")
+        assert [item.size for item in plan] == [2, 3]
+
+    @pytest.mark.parametrize("size", [None, "12", -1, 1.5], ids=["missing", "str", "negative", "float"])
+    def test_a_size_the_listing_does_not_give_as_bytes_is_unknown(self, memory_root, size):
+        row = {"name": "b/src/a.csv", "type": "file"}
+        if size is not None:
+            row["size"] = size
+        plan = plan_prefix_copy(ObjectStoragePath("memory://b/src"), memory_root, entries=[row])
+        assert plan[0].size is None
+
 
 class TestCopyPrefix:
     def test_memory_to_local_and_back(self, memory_root, tmp_path):

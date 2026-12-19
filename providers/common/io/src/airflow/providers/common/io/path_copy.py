@@ -86,11 +86,16 @@ _OBJECT_STORE_PROTOCOLS = _FLAT_PROTOCOLS - {"memory"}
 
 @dataclass(frozen=True)
 class CopyItem:
-    """One object to copy: its source, its destination and its key relative to the source prefix."""
+    """
+    One object to copy: its source, its destination and its key relative to the source prefix.
+
+    ``size`` is the size in bytes the source listing gave, or ``None`` when it gave none.
+    """
 
     source: ObjectStoragePath
     destination: ObjectStoragePath
     relative_key: str
+    size: int | None = None
 
 
 def _prefix_of(path: ObjectStoragePath) -> str:
@@ -355,7 +360,15 @@ def plan_prefix_copy(
                 "use keep_structure=True or a narrower match_glob"
             )
         owners[target] = rel
-        plan.append(CopyItem(source=src / rel, destination=dst / target, relative_key=target))
+        size = row.get("size")
+        plan.append(
+            CopyItem(
+                source=src / rel,
+                destination=dst / target,
+                relative_key=target,
+                size=size if type(size) is int and size >= 0 else None,
+            )
+        )
     return plan
 
 

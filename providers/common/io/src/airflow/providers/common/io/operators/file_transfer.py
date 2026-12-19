@@ -17,9 +17,11 @@
 # under the License.
 from __future__ import annotations
 
+import time
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, final
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal, final
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.io.path_copy import (
@@ -29,6 +31,7 @@ from airflow.providers.common.io.path_copy import (
     resolve_filesystems,
     validate_if_exists,
 )
+from airflow.providers.common.io.transfer_stats import TransferStats, build_lineage, publish_transfer_stats
 from airflow.providers.common.io.version_compat import AIRFLOW_V_3_0_PLUS
 
 if TYPE_CHECKING:
@@ -67,6 +70,14 @@ class FileTransferOperator(BaseOperator):
     file returns ``None``, as it always has, so existing tasks push no new XCom.
     A richer copied-keys report can be added later next to this list (for example
     as an extra XCom key) without changing what the return value is.
+
+    What was copied is also published as
+    :class:`~airflow.providers.common.io.transfer_stats.TransferStats` (the
+    ``transfer_stats`` XCom and ``transfer.*`` metrics): the number of files and
+    their bytes, with skipped keys counted as neither, and whether the copy
+    failed. The bytes of a prefix copy come from the source listing, so they are
+    unknown when the listing gives no size. A failed copy reports no counts,
+    because part of it may have been written.
 
     A single file copied to an exact key goes through
     :func:`~airflow.providers.common.io.path_copy.copy_object`, so a failed copy
@@ -157,6 +168,7 @@ class FileTransferOperator(BaseOperator):
         self.source_storage_options = source_storage_options
         self.destination_storage_options = destination_storage_options
         self._copied: list[CopyItem] | None = None
+        self._stats: TransferStats | None = None
         self._previous_transfer: tuple[Callable[[Context], Any], str] | None = None
 
     @staticmethod
@@ -224,6 +236,18 @@ class FileTransferOperator(BaseOperator):
             self.log.warning("%s", message)
             transfer(context)
             return None
+        started_at = datetime.now(UTC)
+        start = time.monotonic()
+        try:
+            result, files, size = self._transfer(context)
+        except Exception:
+            self._publish_stats(context, started_at, start, status="failed")
+            raise
+        self._publish_stats(context, started_at, start, status="success", files=files, size=size)
+        return result
+
+    def _transfer(self, context: Context) -> tuple[list[str] | None, int, int | None]:
+        """Copy, and return the return value of ``execute``, the files copied and their bytes."""
         src: ObjectStoragePath = self._get_path(self.src, self.source_conn_id)
         dst: ObjectStoragePath = self._get_path(self.dst, self.dst_conn_id)
 
@@ -239,7 +263,9 @@ class FileTransferOperator(BaseOperator):
                 destination_storage_options=self.destination_storage_options,
             )
             self.log.info("Copied %d object(s) from %s to %s", len(self._copied), src, dst)
-            return [str(item.destination) for item in self._copied]
+            sizes = [item.size for item in self._copied]
+            total = None if None in sizes else sum(sizes)  # type: ignore[arg-type]
+            return [str(item.destination) for item in self._copied], len(self._copied), total
 
         if self.match_glob is not None or not self.keep_structure:
             raise ValueError("match_glob and keep_structure only apply when src is a directory or prefix")
@@ -263,13 +289,13 @@ class FileTransferOperator(BaseOperator):
             if exists:
                 if if_exists == "skip":
                     self.log.info("Destination %s already exists; skipping", dst)
-                    return None
+                    return None, 0, 0
                 raise ValueError(f"Destination {dst} already exists")
 
         if not has_options and self._names_directory(dst, dst.fs):
             # ``ObjectStoragePath.copy`` picks the key inside the directory per backend.
             src.copy(dst)
-            return None
+            return None, 1, self._get_size(src, source_fs)
         # ``ObjectStoragePath.copy`` reported these to the hook lineage collector; keep doing so.
         from airflow.providers.common.compat.lineage.hook import get_hook_lineage_collector
 
@@ -277,7 +303,40 @@ class FileTransferOperator(BaseOperator):
         collector.add_input_asset(context=src, uri=str(src))
         collector.add_output_asset(context=dst, uri=str(dst))
         copy_object(src, dst, chunk_size=self.chunk_size, source_fs=source_fs, destination_fs=destination_fs)
-        return None
+        return None, 1, self._get_size(src, source_fs)
+
+    def _get_size(self, src: ObjectStoragePath, source_fs: Any) -> int | None:
+        """Return the size of the copied file, or ``None``: the stats never fail the copy."""
+        try:
+            size = (source_fs or src.fs).size(src.path)
+        except Exception:
+            self.log.warning("Could not read the size of %s for its transfer stats", src, exc_info=True)
+            return None
+        return size if type(size) is int and size >= 0 else None
+
+    def _publish_stats(
+        self,
+        context: Context,
+        started_at: datetime,
+        start: float,
+        *,
+        status: Literal["success", "failed"],
+        files: int | None = None,
+        size: int | None = None,
+    ) -> None:
+        self._stats = TransferStats(
+            source_uri=str(self.src),
+            destination_uri=str(self.dst),
+            files_read=files,
+            files_written=files,
+            bytes_read=size,
+            bytes_written=size,
+            started_at=started_at.isoformat(),
+            ended_at=datetime.now(UTC).isoformat(),
+            duration_s=time.monotonic() - start,
+            status=status,
+        )
+        publish_transfer_stats(context, [self._stats])
 
     @staticmethod
     def _prepare_ol_dataset(path: ObjectStoragePath) -> Dataset:
@@ -313,15 +372,23 @@ class FileTransferOperator(BaseOperator):
         )
 
     def get_openlineage_facets_on_complete(self, task_instance) -> OperatorLineage:
-        """Name every copied object for a prefix copy; a single file keeps the start facets."""
+        """
+        Name every copied object for a prefix copy; a single file keeps the start datasets.
+
+        The transfer stats are attached as statistics facets when one object was copied.
+        """
         from airflow.providers.openlineage.extractors import OperatorLineage
 
         if self._copied is None:
-            return self.get_openlineage_facets_on_start()
-        return OperatorLineage(
-            inputs=[self._prepare_ol_dataset(item.source) for item in self._copied],
-            outputs=[self._prepare_ol_dataset(item.destination) for item in self._copied],
-        )
+            lineage = self.get_openlineage_facets_on_start()
+        else:
+            lineage = OperatorLineage(
+                inputs=[self._prepare_ol_dataset(item.source) for item in self._copied],
+                outputs=[self._prepare_ol_dataset(item.destination) for item in self._copied],
+            )
+        if self._stats is None:
+            return lineage
+        return build_lineage(self._stats, lineage.inputs, lineage.outputs)
 
     def _names_directory(self, dst: ObjectStoragePath, fs: Any) -> bool:
         """Whether ``dst`` is a directory: a string ending in ``/``, a bucket root, or an existing one."""
