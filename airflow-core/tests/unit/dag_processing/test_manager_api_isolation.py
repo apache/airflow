@@ -134,6 +134,7 @@ def test_stale_bundle_version_cleanup_is_scoped_to_loaded_versioned_bundles(trac
     tracking_manager.return_value.remove_stale_bundle_versions.assert_not_called()
 
 
+@mock.patch("airflow.dag_processing.bundles.manager.BundleUsageTrackingManager", autospec=True)
 def test_api_bundle_cleanup_continues_after_one_bundle_fails(tracking_manager, caplog):
     manager = create_manager(max_runs=1, api_client=_create_client())
     manager._dag_bundles = [
