@@ -19,14 +19,17 @@
   "requiredActionState": "Stato dell'Azione richiesta",
   "response": {
     "created": "Risposta creata il ",
+    "defaultOnTimeout": "Se questa richiesta scade, verrà applicato {{options}}.",
     "error": "Errore nella Risposta",
     "optionsDescription": "Scegli le tue opzioni per questa istanza di task",
     "optionsLabel": "Opzioni",
+    "outcome": "Scelto: {{options}}",
     "received": "Risposta ricevuta il ",
     "respond": "Rispondi",
     "responded_by_user_name": "Risposto da (Nome utente)",
     "selectAtLeastOne": "Seleziona almeno un'opzione",
     "success": "Risposta di {{taskId}} riuscita",
+    "timedOut": "Nessuna risposta prima della scadenza. Applicato: {{options}}",
     "title": "Istanza di Task Umana - {{taskId}}"
   },
   "review": {

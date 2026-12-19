@@ -65,6 +65,50 @@
     },
     "title": "Scadenze"
   },
+  "triggers": {
+    "columns": {
+      "dagsAffected": "Dags interessati",
+      "failures": "Errori",
+      "kind": "Tipo",
+      "lastError": "Ultimo errore",
+      "lastEvent": "Ultimo evento",
+      "status": "Stato",
+      "triggerer": "Triggerer",
+      "usedBy": "Usato da"
+    },
+    "detail": {
+      "firstFailedAt": "In errore dal",
+      "lastFailedAt": "Ultimo errore il",
+      "noReadableScheduledDags": "Nessuno che puoi leggere",
+      "scheduledDags": "Dags programmati"
+    },
+    "filters": {
+      "triggererHostname": "Nome host del Triggerer"
+    },
+    "forbidden": {
+      "description": "I trigger sono visibili a chi può vedere ciò per cui vengono eseguiti: le istanze di task o i run di un Dag, oppure un Asset che osservano. Non puoi vedere nessuno di questi elementi.",
+      "title": "Nessun trigger da mostrare"
+    },
+    "kind": {
+      "asset_watcher": "Watcher dell'Asset",
+      "callback": "Callback",
+      "task": "Task"
+    },
+    "notFound": {
+      "backToList": "Torna ai Trigger",
+      "description": "I trigger vengono rimossi quando scattano o quando ciò per cui vengono eseguiti è terminato, quindi molto probabilmente questo è già concluso.",
+      "title": "Questo trigger non esiste più"
+    },
+    "status": {
+      "failing": "In errore",
+      "finished": "Terminato",
+      "orphaned": "Orfano"
+    },
+    "statusHint": {
+      "finished": "È fallito e nulla lo usa più. Viene conservato per un po' di tempo, poi eliminato.",
+      "orphaned": "Il suo triggerer si è fermato. È in attesa che un altro triggerer lo prenda in carico."
+    }
+  },
   "xcom": {
     "add": {
       "error": "Impossibile aggiungere l'XCom",
