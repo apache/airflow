@@ -1368,6 +1368,7 @@ class TestDBCleanup:
             "dag_owner_attributes",  # not a significant source of data; age not indicative of staleness,
             "dag_code",  # self-maintaining
             "dag_warning",  # self-maintaining
+            "dag_run_operation",  # self-maintaining; the scheduler purges expired rows
             "connection",  # leave alone
             "slot_pool",  # leave alone
             "dag_schedule_asset_reference",  # leave alone for now
