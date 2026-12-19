@@ -70,7 +70,7 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
 
     reply_type: ClassVar[Any]
     reply_adapter: ClassVar[TypeAdapter[Any]]
-    """Validates and dumps the reply of this call."""
+    """Validates the reply of this call. A reply dumps itself, so it can leave out its unset fields."""
     error_type: ClassVar[type[SidecarCallError]] = SidecarCallError
     error_code: ClassVar[ErrorType] = ErrorType.GENERIC_ERROR
 
