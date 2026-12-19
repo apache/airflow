@@ -48,6 +48,19 @@ def _make_bq_table(schema_names: list[str]):
 
 
 class TestBigQueryToMySqlOperator:
+    def test_dataset_id_and_table_id_are_rendered_once(self):
+        operator = BigQueryToMySqlOperator(
+            task_id=TASK_ID,
+            dataset_id="{{ params.dataset }}",
+            table_id="{{ params.table }}",
+            target_table_name="destination",
+        )
+
+        operator.render_template_fields({"params": {"dataset": "{{ 1 + 1 }}", "table": "{{ 2 + 2 }}"}})
+
+        assert operator.dataset_id == "{{ 1 + 1 }}"
+        assert operator.table_id == "{{ 2 + 2 }}"
+
     @mock.patch("airflow.providers.google.cloud.transfers.bigquery_to_sql.BigQueryHook")
     def test_execute_good_request_to_bq(self, mock_hook):
         destination_table = "table"

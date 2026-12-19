@@ -520,6 +520,30 @@ class TestEksCreateFargateProfileOperator:
             "Trigger is not a EksCreateFargateProfileTrigger"
         )
 
+    @mock.patch("time.sleep", return_value=None)
+    @mock.patch.object(EksHook, "create_fargate_profile")
+    def test_create_fargate_profile_retries_only_on_cluster_update_in_progress(
+        self, mock_create_fargate_profile, mock_sleep
+    ):
+        already_exists = ClientError(
+            error_response={
+                "Error": {
+                    "Code": "ResourceInUseException",
+                    "Message": "A Fargate Profile already exists with this name in this cluster.",
+                }
+            },
+            operation_name="CreateFargateProfile",
+        )
+        mock_create_fargate_profile.side_effect = [RESOURCE_IN_USE_ERROR, already_exists]
+        operator = EksCreateFargateProfileOperator(task_id=TASK_ID, **self.create_fargate_profile_params)
+
+        with pytest.raises(ClientError) as exc_info:
+            operator.execute({})
+
+        assert exc_info.value is already_exists
+        assert mock_create_fargate_profile.call_count == 2
+        mock_create_fargate_profile.assert_called_with(**convert_keys(self.create_fargate_profile_params))
+
     def test_template_fields(self):
         op = EksCreateFargateProfileOperator(task_id=TASK_ID, **self.create_fargate_profile_params)
 
@@ -1465,10 +1489,11 @@ class TestEksPodOperator:
         # Verify super()._refresh_cached_properties() was NOT called since we raised
         mock_super_refresh.assert_not_called()
 
+    @pytest.mark.parametrize("log_events_on_startup", [True, False])
     @mock.patch(
         "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.convert_config_file_to_dict"
     )
-    def test_invoke_defer_method_uses_eks_trigger(self, mock_convert_config):
+    def test_invoke_defer_method_uses_eks_trigger(self, mock_convert_config, log_events_on_startup):
         """invoke_defer_method should create an EksPodTrigger and call defer."""
         op = EksPodOperator(
             task_id="run_pod",
@@ -1479,6 +1504,7 @@ class TestEksPodOperator:
             labels={"demo": "hello_world"},
             get_logs=True,
             on_finish_action="delete_pod",
+            log_events_on_startup=log_events_on_startup,
         )
 
         # Set up pod metadata as it would be after execute creates the pod
@@ -1499,6 +1525,9 @@ class TestEksPodOperator:
         assert trigger._aws_conn_id == "aws_default"
         assert trigger.pod_name == "test-pod-abc123"
         assert trigger.pod_namespace == "default"
+        assert trigger.log_events_on_startup is log_events_on_startup
+        if not log_events_on_startup:
+            assert trigger.serialize()[1]["log_events_on_startup"] is False
 
     @mock.patch(
         "airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator.convert_config_file_to_dict"

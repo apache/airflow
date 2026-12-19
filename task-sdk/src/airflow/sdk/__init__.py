@@ -54,6 +54,7 @@ __all__ = [
     "DagRunState",
     "DayWindow",
     "DeadlineAlert",
+    "DeadlineContext",
     "DeadlineReference",
     "DeltaDataIntervalTimetable",
     "DeltaTriggerTimetable",
@@ -166,6 +167,7 @@ if TYPE_CHECKING:
         CallbackMeta as CallbackMeta,
         CallbackSource as CallbackSource,
         Context,
+        DeadlineContext as DeadlineContext,
         get_current_context,
         get_parsing_context,
     )
@@ -290,6 +292,7 @@ __lazy_imports: dict[str, tuple[str, str]] = {
     "DagRunState": (".api.datamodels._generated", "DagRunState"),
     "DayWindow": (".definitions.partition_mappers.window", "DayWindow"),
     "DeadlineAlert": (".definitions.deadline", "DeadlineAlert"),
+    "DeadlineContext": (".definitions.context", "DeadlineContext"),
     "DeadlineReference": (".definitions.deadline", "DeadlineReference"),
     "DeltaDataIntervalTimetable": (".definitions.timetables.interval", "DeltaDataIntervalTimetable"),
     "DeltaTriggerTimetable": (".definitions.timetables.trigger", "DeltaTriggerTimetable"),

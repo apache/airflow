@@ -28,6 +28,7 @@ from airflow.providers.amazon.aws.exceptions import WaiterMaxAttemptsError
 from airflow.providers.amazon.aws.hooks.athena import AthenaHook
 from airflow.providers.amazon.aws.operators.athena_spark import AthenaSparkOperator
 from airflow.providers.amazon.aws.triggers.athena import AthenaSparkTrigger
+from airflow.providers.common.compat.sdk import AirflowException
 
 from tests_common.test_utils.compat import timezone
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
@@ -311,9 +312,7 @@ class TestAthenaSparkOperator:
 
         deferred = exc.value
         assert deferred.method_name == "execute_complete"
-        assert deferred.kwargs == {
-            "calculation_execution_id": ATHENA_CALCULATION_ID,
-        }
+        assert not deferred.kwargs
         assert isinstance(deferred.trigger, AthenaSparkTrigger)
         assert deferred.trigger.serialize() == (
             "airflow.providers.amazon.aws.triggers.athena.AthenaSparkTrigger",
@@ -356,7 +355,6 @@ class TestAthenaSparkOperator:
 
         result = self.athena.execute_complete(
             context={},
-            calculation_execution_id=ATHENA_CALCULATION_ID,
             event={"status": "success", "value": ATHENA_CALCULATION_ID},
         )
 
@@ -378,6 +376,26 @@ class TestAthenaSparkOperator:
         mock_start_spark_calculation.assert_not_called()
         mock_poll_spark_calculation_status.assert_not_called()
         mock_stop_spark_calculation.assert_not_called()
+
+    @mock.patch.object(AthenaHook, "get_spark_calculation_state_change_reason", return_value=None)
+    @mock.patch.object(AthenaHook, "get_spark_calculation_info")
+    @mock.patch.object(AthenaHook, "get_conn")
+    def test_execute_complete_resumes_a_task_deferred_with_the_id_in_kwargs(
+        self,
+        mock_conn,
+        mock_get_spark_calculation_info,
+        mock_get_spark_calculation_state_change_reason,
+    ):
+        mock_get_spark_calculation_info.return_value = _calculation_info("COMPLETED")
+
+        result = self.athena.execute_complete(
+            context={},
+            event={"status": "success", "value": ATHENA_CALCULATION_ID},
+            calculation_execution_id=ATHENA_CALCULATION_ID,
+        )
+
+        assert result["calculation_execution_id"] == ATHENA_CALCULATION_ID
+        mock_get_spark_calculation_info.assert_called_with(ATHENA_CALCULATION_ID)
 
     @pytest.mark.parametrize("state", ["FAILED", "CANCELED"])
     @mock.patch.object(AthenaHook, "stop_spark_calculation")
@@ -408,7 +426,6 @@ class TestAthenaSparkOperator:
         ):
             self.athena.execute_complete(
                 context={},
-                calculation_execution_id=ATHENA_CALCULATION_ID,
                 event={"status": "success", "value": ATHENA_CALCULATION_ID},
             )
 
@@ -419,12 +436,11 @@ class TestAthenaSparkOperator:
         ("event", "expected_message"),
         [
             pytest.param(
-                {"status": "error", "message": "Waiter exhausted"},
+                {"status": "error", "message": "Waiter exhausted", "value": ATHENA_CALCULATION_ID},
                 "Waiter exhausted",
                 id="waiter-error",
             ),
-            pytest.param(None, "event is None", id="missing-event"),
-            pytest.param({}, "Unknown trigger error", id="missing-status"),
+            pytest.param({"value": ATHENA_CALCULATION_ID}, "Unknown trigger error", id="missing-status"),
         ],
     )
     @mock.patch.object(AthenaHook, "get_spark_calculation_info")
@@ -441,12 +457,19 @@ class TestAthenaSparkOperator:
         with pytest.raises(RuntimeError, match=expected_message):
             self.athena.execute_complete(
                 context={},
-                calculation_execution_id=ATHENA_CALCULATION_ID,
                 event=event,
             )
 
         mock_stop_spark_calculation.assert_called_once_with(ATHENA_CALCULATION_ID)
         mock_get_spark_calculation_info.assert_not_called()
+
+    @mock.patch.object(AthenaHook, "stop_spark_calculation")
+    @mock.patch.object(AthenaHook, "get_conn")
+    def test_execute_complete_missing_event(self, mock_conn, mock_stop_spark_calculation):
+        with pytest.raises(AirflowException, match="event is None"):
+            self.athena.execute_complete(context={}, event=None)
+
+        mock_stop_spark_calculation.assert_not_called()
 
     @pytest.mark.parametrize("state", ["RUNNING", "UNKNOWN", None])
     @mock.patch.object(AthenaHook, "get_spark_calculation_state_change_reason")
@@ -466,7 +489,6 @@ class TestAthenaSparkOperator:
         with pytest.raises(RuntimeError, match="Expected a terminal state"):
             self.athena.execute_complete(
                 context={},
-                calculation_execution_id=ATHENA_CALCULATION_ID,
                 event={"status": "success", "value": ATHENA_CALCULATION_ID},
             )
 
@@ -487,8 +509,7 @@ class TestAthenaSparkOperator:
         with pytest.raises(RuntimeError, match="Waiter exhausted"):
             self.athena.execute_complete(
                 context={},
-                calculation_execution_id=ATHENA_CALCULATION_ID,
-                event={"status": "error", "message": "Waiter exhausted"},
+                event={"status": "error", "message": "Waiter exhausted", "value": ATHENA_CALCULATION_ID},
             )
 
         mock_stop_spark_calculation.assert_called_once_with(ATHENA_CALCULATION_ID)

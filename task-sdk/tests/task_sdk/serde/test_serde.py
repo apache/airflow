@@ -26,10 +26,12 @@ from typing import ClassVar
 
 import attr
 import pytest
+from kubernetes.client import models as k8s
 from packaging import version
 from pydantic import BaseModel, create_model
 
 from airflow._shared.module_loading import import_string, iter_namespace, qualname
+from airflow.sdk.bases.xcom import XComIterable
 from airflow.sdk.definitions.asset import Asset
 from airflow.sdk.serde import (
     CLASSNAME,
@@ -335,6 +337,48 @@ class TestSerDe:
         d = deserialize(e)
         assert i.x == getattr(d, "x", None)
 
+    @pytest.mark.parametrize(
+        "instance",
+        [
+            pytest.param(
+                lambda: XComIterable(task_id="t", dag_id="d", run_id="r", map_index=0, length=3),
+                id="XComIterable",
+            ),
+        ],
+    )
+    def test_serder_xcom_iterable_round_trip(self, instance):
+        """XComIterable round-trips through serde without explicit registration."""
+        obj = instance()
+        serialized = serialize(obj)
+        assert serialized[CLASSNAME] == qualname(obj)
+        assert serialized[DATA]
+
+        restored = deserialize(serialized)
+        assert type(restored) is type(obj)
+        assert isinstance(restored, XComIterable)
+        assert restored.task_id == obj.task_id
+        assert restored.dag_id == obj.dag_id
+        assert restored.run_id == obj.run_id
+        assert restored.map_index == obj.map_index
+        assert restored.length == obj.length
+
+    def test_kubernetes_pod_with_legacy_values(self):
+        encoded = {
+            CLASSNAME: qualname(k8s.V1Pod),
+            VERSION: 1,
+            DATA: {"metadata": {"name": "foo", "labels": {"a": 1}}},
+        }
+
+        assert deserialize(encoded) == k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="foo", labels={"a": "1"}))
+
+    def test_kubernetes_resource_requirements(self):
+        expected = k8s.V1ResourceRequirements(requests={"cpu": "1"})
+
+        encoded = serialize(expected)
+        assert encoded[DATA] == {"requests": {"cpu": "1"}}
+        assert deserialize(encoded) == expected
+        assert deserialize({**encoded, DATA: {"requests": {"cpu": 1}}}) == expected
+
     @conf_vars(
         {
             ("core", "allowed_deserialization_classes"): "airflow.*",
@@ -507,14 +551,16 @@ class TestSerDe:
         assert set(iter_pydantic_models(SelfRefNode)) == {SelfRefNode}
 
     def test_incompatible_version(self):
+        classname = Y.__module__ + "." + Y.__qualname__
         data = dict(
             {
-                "__classname__": Y.__module__ + "." + Y.__qualname__,
+                "__classname__": classname,
                 "__version__": 2,
             }
         )
-        with pytest.raises(TypeError, match="newer than"):
+        with pytest.raises(TypeError) as ctx:
             deserialize(data)
+        assert str(ctx.value) == f"serialized version of {classname} is newer than module version (2 > 1)"
 
     def test_raise_undeserializable(self):
         data = dict(

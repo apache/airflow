@@ -39,7 +39,7 @@ import { SearchBar } from "src/components/SearchBar";
 import Time from "src/components/Time";
 
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
-import { useAdvancedSearch, useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
+import { isPrefixSearch, useAdvancedSearch, useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
 import { useDocumentTitle, useFiltersHandler, type FilterableSearchParamsKeys } from "src/utils";
 
 import { DependencyPopover } from "./DependencyPopover";
@@ -225,6 +225,7 @@ export const AssetsList = () => {
       isLoading={isLoading}
       modelName="common:asset"
       onStateChange={setTableURLState}
+      prefixSearch={(namePattern !== "" && !advancedSearch.enabled) || isPrefixSearch(groupArg)}
       total={totalEntries}
     />
   );

@@ -73,7 +73,7 @@ For further information look at: `Granting restricted permissions for import and
 Create instance
 ^^^^^^^^^^^^^^^
 
-Create a instance is performed with the
+Create an instance is performed with the
 :class:`~airflow.providers.google.cloud.operators.cloud_memorystore.CloudMemorystoreCreateInstanceOperator` operator.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/cloud_memorystore/example_cloud_memorystore_redis.py
@@ -99,7 +99,7 @@ to be used by other operators.
 Delete instance
 ^^^^^^^^^^^^^^^
 
-Delete a instance is performed with the
+Delete an instance is performed with the
 :class:`~airflow.providers.google.cloud.operators.cloud_memorystore.CloudMemorystoreDeleteInstanceOperator` operator.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/cloud_memorystore/example_cloud_memorystore_redis.py
@@ -117,7 +117,7 @@ parameters which allows you to dynamically determine values.
 Export instance
 ^^^^^^^^^^^^^^^
 
-Delete a instance is performed with the
+Export an instance is performed with the
 :class:`~airflow.providers.google.cloud.operators.cloud_memorystore.CloudMemorystoreExportInstanceOperator` operator.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/cloud_memorystore/example_cloud_memorystore_redis.py
@@ -135,7 +135,7 @@ parameters which allows you to dynamically determine values.
 Failover instance
 ^^^^^^^^^^^^^^^^^
 
-Delete a instance is performed with the
+Failover an instance is performed with the
 :class:`~airflow.providers.google.cloud.operators.cloud_memorystore.CloudMemorystoreFailoverInstanceOperator` operator.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/cloud_memorystore/example_cloud_memorystore_redis.py
@@ -153,7 +153,7 @@ parameters which allows you to dynamically determine values.
 Get instance
 ^^^^^^^^^^^^
 
-Delete a instance is performed with the
+Get an instance is performed with the
 :class:`~airflow.providers.google.cloud.operators.cloud_memorystore.CloudMemorystoreGetInstanceOperator` operator.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/cloud_memorystore/example_cloud_memorystore_redis.py
@@ -171,7 +171,7 @@ parameters which allows you to dynamically determine values.
 Import instance
 ^^^^^^^^^^^^^^^
 
-Delete a instance is performed with the
+Import an instance is performed with the
 :class:`~airflow.providers.google.cloud.operators.cloud_memorystore.CloudMemorystoreImportOperator` operator.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/cloud_memorystore/example_cloud_memorystore_redis.py
@@ -189,7 +189,7 @@ parameters which allows you to dynamically determine values.
 List instances
 ^^^^^^^^^^^^^^
 
-List a instances is performed with the
+List instances is performed with the
 :class:`~airflow.providers.google.cloud.operators.cloud_memorystore.CloudMemorystoreListInstancesOperator` operator.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/cloud_memorystore/example_cloud_memorystore_redis.py
@@ -214,7 +214,7 @@ to be used by other operators.
 Update instance
 ^^^^^^^^^^^^^^^
 
-Update a instance is performed with the
+Update an instance is performed with the
 :class:`~airflow.providers.google.cloud.operators.cloud_memorystore.CloudMemorystoreUpdateInstanceOperator` operator.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/cloud_memorystore/example_cloud_memorystore_redis.py
@@ -233,7 +233,7 @@ parameters which allows you to dynamically determine values.
 Scale instance
 ^^^^^^^^^^^^^^
 
-Scale a instance is performed with the
+Scale an instance is performed with the
 :class:`~airflow.providers.google.cloud.operators.cloud_memorystore.CloudMemorystoreScaleInstanceOperator` operator.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/cloud_memorystore/example_cloud_memorystore_redis.py

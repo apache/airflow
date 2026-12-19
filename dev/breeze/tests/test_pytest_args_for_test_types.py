@@ -67,6 +67,7 @@ def _find_all_integration_folders() -> list[str]:
                 "providers/apache/hive/tests/integration",
                 "providers/apache/kafka/tests/integration",
                 "providers/apache/pinot/tests/integration",
+                "providers/apache/polaris/tests/integration",
                 "providers/apache/tinkerpop/tests/integration",
                 "providers/celery/tests/integration",
                 "providers/elasticsearch/tests/integration",
@@ -208,6 +209,15 @@ def test_pytest_args_for_regular_test_types(
         )
         == pytest_args
     )
+
+
+def test_pytest_args_for_provider_outside_checkout(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    assert convert_test_type_to_pytest_args(
+        test_group=GroupOfTests.PROVIDERS,
+        test_type="Providers[standard]",
+    ) == ["providers/standard/tests"]
 
 
 def test_pytest_args_for_missing_provider():

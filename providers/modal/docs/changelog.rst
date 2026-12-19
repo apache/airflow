@@ -33,10 +33,29 @@ Changelog
 Features
 ~~~~~~~~
 
+* ``Support private-key OAuth on Modal connections alongside client secrets (#78282)``
+* ``Support Modal OAuth client credentials on the modal connection (#77829)``
 * ``Add '@task.modal' to run Python functions on Modal without Airflow in the image (#76502)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Modal sandbox creation for credentials scoped to one environment (#79223)``
+
+Misc
+~~~~
+
+* ``Cap 'modal' below 1.7.0, which removed the client-secret OAuth the connection uses (#78151)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``Prepare providers release 2026-11-18 (#77245)``
    * ``[main] Upgrade important CI environment (#76278)``
 
 0.1.0

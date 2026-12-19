@@ -94,7 +94,7 @@ Once called, the DataflowRunPipelineOperator will return the Google Cloud
 `Dataflow Job <https://cloud.google.com/dataflow/docs/reference/data-pipelines/rest/v1/Job>`__
 created by running the given pipeline.
 
-Here is an streaming example of Dataflow Pipeline by running DataflowCreatePipelineOperator:
+Here is a streaming example of Dataflow Pipeline by running DataflowCreatePipelineOperator:
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/dataflow/example_dataflow_pipeline_streaming.py
    :language: python
@@ -311,6 +311,38 @@ Also for this action you can use the operator in the deferrable mode:
     :dedent: 4
     :start-after: [START howto_operator_start_flex_template_job_deferrable]
     :end-before: [END howto_operator_start_flex_template_job_deferrable]
+
+Durable execution
+'''''''''''''''''
+
+By default, in synchronous mode ``DataflowStartFlexTemplateOperator`` is *durable*: the launched job id is
+persisted to :doc:`task state store <apache-airflow:core-concepts/task-state-store>` before polling begins.
+If the task is retried, the operator checks the prior job's state:
+
+* if it is running, pending, queued or not started yet (``JOB_STATE_STOPPED``), the operator reconnects to it
+* if it is ``JOB_STATE_DONE``, the operator returns immediately without launching again
+* in any other state (failed, cancelled or cancelling, drained or draining, updated, unknown) or if it is no
+  longer found, the operator launches a new job
+
+Set ``durable=False`` to always launch a new job on retry. Durable execution requires Airflow 3.3 or newer
+and does not apply to ``deferrable=True``.
+
+Reconnecting helps when the worker dies without a chance to clean up, such as an OOM kill or a lost
+node. On SIGTERM or ``execution_timeout``, ``on_kill`` cancels the job when ``cancel_on_kill`` is on (the
+default), so the retry launches a new one.
+
+Clearing a task can keep the stored job id. On Airflow 3.3 every clear keeps it. On 3.4 only clearing
+task instances through the UI or REST API discards it. From Airflow 3.5 every clear discards it by
+default: tick **Keep task state and resume** in the Clear dialog, send ``"keep_task_state": true``, or
+run ``airflow tasks clear --keep-task-state`` to keep it. When the id is kept and the job is already
+``JOB_STATE_DONE``, the cleared task returns without launching again. See
+:doc:`apache-airflow:core-concepts/resumable-tasks` for every way of clearing.
+
+Some jobs keep running after the task succeeds: a streaming job counts as done once it reaches
+``JOB_STATE_RUNNING``, and with ``wait_until_finished=False`` any job counts as done once it is launched. The
+operator forgets such a job's id when the task succeeds, so clearing the task launches the job again, for
+example to roll out a new template version with ``launchParameter.update``. A retry after a crash still
+reconnects, because the id is only forgotten on success.
 
 .. _howto/operator:DataflowStartYamlJobOperator:
 

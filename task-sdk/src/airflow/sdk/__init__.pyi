@@ -62,6 +62,7 @@ from airflow.sdk.definitions.context import (
     CallbackMeta as CallbackMeta,
     CallbackSource as CallbackSource,
     Context as Context,
+    DeadlineContext as DeadlineContext,
     get_current_context as get_current_context,
     get_parsing_context as get_parsing_context,
 )

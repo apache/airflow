@@ -45,6 +45,7 @@ from airflow.api_fastapi.common.parameters.search import (
     regex_param_factory,
     search_param_factory,
 )
+from airflow.api_fastapi.core_api.security import ReadableDagsFilterDep
 from airflow.models.asset import (
     AssetAliasModel,
     AssetEvent,
@@ -71,10 +72,16 @@ class _DagIdAssetReferenceFilter(BaseParam[list[str]]):
         super().__init__(skip_none=skip_none)
 
     @classmethod
-    def depends(cls, dag_ids: list[str] = Query(None)) -> _DagIdAssetReferenceFilter:
+    def depends(
+        cls, readable_dags_filter: ReadableDagsFilterDep, dag_ids: list[str] = Query(None)
+    ) -> _DagIdAssetReferenceFilter:
         # needed to handle cases where dag_ids=a1,b1
         if dag_ids and len(dag_ids) == 1 and "," in dag_ids[0]:
             dag_ids = dag_ids[0].split(",")
+        if dag_ids:
+            # Match only on Dags the caller can read: a Dag they cannot read matches like one that does not exist.
+            readable_dag_ids = readable_dags_filter.value or set()
+            dag_ids = [dag_id for dag_id in dag_ids if dag_id in readable_dag_ids]
         return cls().set_value(dag_ids)
 
     def to_orm(self, select: Select) -> Select:
