@@ -38,6 +38,7 @@ from airflow.sdk.api.client import (
     API_RETRIES,
     API_RETRY_WAIT_MAX,
     API_RETRY_WAIT_MIN,
+    API_TIMEOUT,
     Client,
     RemoteValidationError,
     ServerResponseError,
@@ -2893,10 +2894,62 @@ class TestCallbackOperations:
             )
 
         client = make_client(transport=httpx2.MockTransport(handle_request))
-        client.callbacks.run(callback_id)
+        assert client.callbacks.run(callback_id) is None
 
         assert client.auth is not None
         assert client.auth.token == "execution-token"
+
+    def test_run_exchanges_token_returns_attempt_id(self):
+        callback_id = uuid7()
+        attempt_id = uuid7()
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            assert request.method == "PATCH"
+            assert request.url.path == f"/callbacks/{callback_id}/run"
+            return httpx2.Response(
+                status_code=200,
+                json={"attempt_id": str(attempt_id)},
+                headers={"Refreshed-API-Token": "execution-token"},
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        result = client.callbacks.run(callback_id)
+
+        assert result == attempt_id
+        assert client.auth is not None
+        assert client.auth.token == "execution-token"
+
+    def test_start_reports_callback_started(self):
+        callback_id = uuid7()
+        seen: list[tuple[str, str, dict]] = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            seen.append((request.method, request.url.path, request.extensions))
+            return httpx2.Response(status_code=204)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        client.callbacks.start(callback_id)
+
+        assert len(seen) == 1
+        method, path, extensions = seen[0]
+        assert method == "PATCH"
+        assert path == f"/callbacks/{callback_id}/start"
+        assert extensions["timeout"]["read"] == API_TIMEOUT
+
+    def test_start_does_not_retry_on_server_error(self):
+        callback_id = uuid7()
+        attempts = 0
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            nonlocal attempts
+            attempts += 1
+            return httpx2.Response(status_code=503)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        with pytest.raises(httpx2.HTTPStatusError) as err:
+            client.callbacks.start(callback_id)
+        assert err.value.response.status_code == 503
+        assert attempts == 1
 
     @pytest.mark.parametrize(
         "connect_error",

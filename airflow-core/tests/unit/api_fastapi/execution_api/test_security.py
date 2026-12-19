@@ -1218,7 +1218,7 @@ class TestAttemptLiveness:
         token.claims.scope = "callback"
         try:
             response = client.patch(f"/execution/callbacks/{callback.id}/run")
-            assert response.status_code == 204
+            assert response.status_code == 200
             claims = jwt.decode(response.headers["Refreshed-API-Token"], options={"verify_signature": False})
             token.id = UUID(claims["sub"])
             token.claims = TIClaims(**claims)

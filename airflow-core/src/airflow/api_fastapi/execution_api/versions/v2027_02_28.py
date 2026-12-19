@@ -29,6 +29,7 @@ from cadwyn import (
     endpoint,
     schema,
 )
+from fastapi import status
 from pydantic import Field
 from typing_extensions import TypeAliasType
 
@@ -142,6 +143,26 @@ class AddCallbackStateEndpoint(VersionChange):
     instructions_to_migrate_to_previous_version = (
         endpoint("/callbacks/{callback_id}/state", ["PATCH"]).didnt_exist,
     )
+
+
+class AddCallbackAttemptTracking(VersionChangeWithSideEffects):
+    """Track callback attempt identity and start reporting for unstarted callback recovery."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        endpoint("/callbacks/{callback_id}/start", ["PATCH"]).didnt_exist,
+        endpoint("/callbacks/{callback_id}/run", ["PATCH"]).had(
+            status_code=status.HTTP_204_NO_CONTENT,
+            response_model=None,
+        ),
+    )
+
+    @convert_response_to_previous_version_for("/callbacks/{callback_id}/run", ["PATCH"])  # type: ignore[arg-type]
+    def convert_run_callback_to_no_content(response: ResponseInfo) -> None:
+        """Drop the response body for clients older than 2027-02-28 (status is 204 from the route)."""
+        if response.status_code < 400:
+            response.body = None
 
 
 class ResolveOmittedXComMapIndexByTaskDefinition(VersionChangeWithSideEffects):

@@ -2118,10 +2118,11 @@ def build_deadline_callback_context(
     deadline_id: str | None,
     deadline_time: str | datetime | None,
     multi_team: bool = False,
+    attempt_id: UUID | None = None,
 ) -> Context:
     """Build the context of a deadline callback: a task's context without the task keys."""
     context = build_dag_run_context(dag_run, dag, multi_team=multi_team)
-    context["callback"] = CallbackMeta(source=CallbackSource.DEADLINE)
+    context["callback"] = CallbackMeta(source=CallbackSource.DEADLINE, attempt_id=attempt_id)
     if deadline_id and deadline_time:
         if isinstance(deadline_time, str):
             deadline_time = datetime.fromisoformat(deadline_time)

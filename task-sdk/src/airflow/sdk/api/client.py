@@ -52,6 +52,7 @@ from airflow.sdk.api.datamodels._generated import (
     AssetResponse,
     AssetStateStorePutBody,
     AssetStateStoreResponse,
+    CallbackRunResponse,
     CallbackTerminalState,
     CallbackTerminalStatePayload,
     ConnectionResponse,
@@ -1316,7 +1317,7 @@ class CallbackOperations:
     def __init__(self, client: Client):
         self.client = client
 
-    def run(self, callback_id: uuid.UUID) -> None:
+    def run(self, callback_id: uuid.UUID) -> uuid.UUID | None:
         """
         Exchange the single-use callback token for an execution token.
 
@@ -1340,7 +1341,7 @@ class CallbackOperations:
             reraise=True,
         )
         try:
-            retrying(
+            resp = retrying(
                 self.client.request,
                 "PATCH",
                 f"callbacks/{callback_id}/run",
@@ -1355,6 +1356,23 @@ class CallbackOperations:
                     attempts=retrying.statistics["attempt_number"],
                 )
             raise
+        if resp.status_code == HTTPStatus.NO_CONTENT:
+            return None
+        return CallbackRunResponse.model_validate_json(resp.content).attempt_id
+
+    def start(self, callback_id: uuid.UUID) -> None:
+        """Report that the callback execution subprocess has started for this attempt."""
+        request_kwargs: dict[str, Any] = {
+            "retry": False,
+            "timeout": httpx2.Timeout(API_TIMEOUT),
+        }
+        if isinstance(self.client.auth, BearerAuth):
+            request_kwargs["auth"] = BearerAuth(self.client.auth.token)
+        self.client.request(
+            "PATCH",
+            f"callbacks/{callback_id}/start",
+            **request_kwargs,
+        )
 
     def finish(self, callback_id: uuid.UUID, state: CallbackTerminalState, output: str | None = None) -> None:
         """Report the terminal state of a callback to the API server."""

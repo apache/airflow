@@ -3899,3 +3899,19 @@ callbacks:
       type: integer
       example: "300"
       default: "0"
+    callback_start_timeout:
+      description: |
+        Number of seconds a RUNNING callback that reports start can go without reporting start
+        before the scheduler re-dispatches it.
+      version_added: 3.5.0
+      type: float
+      example: "60"
+      default: "60"
+    callback_max_attempts:
+      description: |
+        Maximum number of attempts (initial dispatch plus re-dispatches) for an unstarted
+        callback before the scheduler marks it as failed.
+      version_added: 3.5.0
+      type: integer
+      example: "3"
+      default: "3"

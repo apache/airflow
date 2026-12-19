@@ -48,6 +48,8 @@ class TIClaims(_JWTClaims):
     scope: TaskTokenScope = "execution"
     # Trusted in-process callers construct task identities without a JWT or expiry.
     exp: float | None = None
+    # Serialized as a JSON string inside JWT claims so JWTReissueMiddleware can re-encode it.
+    attempt_id: str | None = None
 
 
 DagBundleGrant = Annotated[frozenset[Annotated[str, Field(min_length=1)]], Field(min_length=1)]

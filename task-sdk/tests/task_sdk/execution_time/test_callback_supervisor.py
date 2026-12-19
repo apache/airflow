@@ -25,6 +25,7 @@ import os
 import signal
 import socket
 import sys
+import threading
 import types
 import uuid
 from dataclasses import dataclass
@@ -710,6 +711,24 @@ class TestCallbackSubprocessStart:
         assert context["deadline"] == {"id": "abc", "deadline_time": timezone.datetime(2024, 6, 15, 13)}
         assert callable(context["xcom_pull"])
 
+    @patch("airflow.sdk.execution_time.callback_supervisor._parse_callback_dag", autospec=True)
+    def test_attempt_id_is_passed_to_callback_context(self, mock_parse, base_start_kwargs):
+        mock_parse.return_value = None
+        attempt_id = uuid.uuid4()
+        self.mock_comms_decoder.__getitem__.return_value.return_value.send.return_value = DAG_RUN
+
+        CallbackSubprocess.start(
+            **base_start_kwargs,
+            dag_id="ctx_dag",
+            run_id="ctx_run",
+            attempt_id=attempt_id,
+        )
+        self.mock_super_start.call_args.kwargs["target"]()
+
+        context = self.mock_execute_callback.call_args.kwargs["callback_kwargs"]["context"]
+        assert context["callback"] == CallbackMeta(source=CallbackSource.DEADLINE, attempt_id=attempt_id)
+        assert context["callback"].attempt_id == attempt_id
+
     @pytest.mark.parametrize(
         "send",
         [
@@ -1018,6 +1037,80 @@ class TestSuperviseCallbackExchangesTokenFirst:
         )
 
         assert mock_start.call_args.kwargs["multi_team"] is multi_team
+
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True)
+    @patch.object(CallbackSubprocess, "start", autospec=True)
+    def test_start_runs_async_after_subprocess_start_without_blocking(
+        self, mock_start, _nondumpable, callback_client
+    ):
+        attempt_id = uuid.uuid4()
+        callback_client.callbacks.run.return_value = attempt_id
+        order: list[str] = []
+        start_entered = threading.Event()
+        release_start = threading.Event()
+        start_finished = threading.Event()
+
+        def fake_start_call(callback_id):
+            order.append("start_api")
+            start_entered.set()
+            release_start.wait(timeout=5.0)
+            start_finished.set()
+
+        callback_client.callbacks.start.side_effect = fake_start_call
+
+        def fake_subprocess_start(**kwargs):
+            assert kwargs["attempt_id"] == attempt_id
+            # start() must not fire until after CallbackSubprocess.start() returns (post-fork).
+            assert not start_entered.is_set()
+            order.append("fork")
+
+            def fake_wait():
+                assert start_entered.wait(timeout=5.0)
+                order.append("callback_done")
+                release_start.set()
+                return 0
+
+            return Mock(spec=CallbackSubprocess, wait=fake_wait)
+
+        mock_start.side_effect = fake_subprocess_start
+
+        assert self._supervise(callback_client) == 0
+        assert order[:3] == ["fork", "start_api", "callback_done"]
+        assert start_finished.is_set()
+        callback_client.callbacks.start.assert_called_once_with(uuid.UUID(self.CALLBACK_ID))
+        callback_client.callbacks.finish.assert_called_once_with(
+            uuid.UUID(self.CALLBACK_ID),
+            state=CallbackTerminalState.SUCCESS,
+            output=None,
+        )
+
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True)
+    @patch.object(CallbackSubprocess, "start", autospec=True)
+    def test_start_failure_does_not_fail_callback(self, mock_start, _nondumpable, callback_client):
+        attempt_id = uuid.uuid4()
+        callback_client.callbacks.run.return_value = attempt_id
+        callback_client.callbacks.start.side_effect = RuntimeError("409 Conflict")
+        mock_start.return_value.wait.return_value = 0
+
+        assert self._supervise(callback_client) == 0
+        callback_client.callbacks.start.assert_called_once_with(uuid.UUID(self.CALLBACK_ID))
+        callback_client.callbacks.finish.assert_called_once_with(
+            uuid.UUID(self.CALLBACK_ID),
+            state=CallbackTerminalState.SUCCESS,
+            output=None,
+        )
+
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True)
+    @patch.object(CallbackSubprocess, "start", autospec=True)
+    def test_legacy_204_skips_start_and_passes_none_attempt_id(
+        self, mock_start, _nondumpable, callback_client
+    ):
+        callback_client.callbacks.run.return_value = None
+        mock_start.return_value.wait.return_value = 0
+
+        assert self._supervise(callback_client) == 0
+        callback_client.callbacks.start.assert_not_called()
+        assert mock_start.call_args.kwargs["attempt_id"] is None
 
 
 class TestSuperviseCallbackReportsTerminalState:

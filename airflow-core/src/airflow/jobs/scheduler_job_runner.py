@@ -899,6 +899,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             "scheduler", "task_instance_heartbeat_timeout"
         )
         self._task_queued_timeout = conf.getfloat("scheduler", "task_queued_timeout")
+        self._callback_start_timeout = conf.getfloat("callbacks", "callback_start_timeout")
+        self._callback_max_attempts = conf.getint("callbacks", "callback_max_attempts")
         self._enable_tracemalloc = conf.getboolean("scheduler", "enable_tracemalloc")
 
         # this param is intentionally undocumented
@@ -2322,6 +2324,95 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         )
         return reset_ids
 
+    def _recover_unstarted_callbacks(self, session: Session) -> None:
+        """Recover or fail RUNNING ExecutorCallbacks that report start but never started."""
+        cutoff = timezone.utcnow() - timedelta(seconds=self._callback_start_timeout)
+        unstarted_callbacks = session.scalars(
+            select(ExecutorCallback).where(
+                ExecutorCallback.type == CallbackType.EXECUTOR,
+                ExecutorCallback.state == CallbackState.RUNNING,
+                ExecutorCallback.reports_start.is_(True),
+                ExecutorCallback.started_at.is_(None),
+                ExecutorCallback.running_at <= cutoff,
+            )
+        ).all()
+
+        if not unstarted_callbacks:
+            return
+
+        callback_to_executor: dict[UUID, BaseExecutor] = {
+            workload.id: executor
+            for executor, workloads_for_executor in self._executor_to_workloads(
+                unstarted_callbacks, session
+            ).items()
+            for workload in workloads_for_executor
+            if isinstance(workload, ExecutorCallback)
+        }
+
+        for callback in unstarted_callbacks:
+            attempt_cond = (
+                Callback.attempt_id.is_(None)
+                if callback.attempt_id is None
+                else Callback.attempt_id == callback.attempt_id
+            )
+            if callback.attempt_number < self._callback_max_attempts:
+                values: dict[str, Any] = {
+                    "state": CallbackState.PENDING,
+                    "attempt_id": None,
+                    "running_at": None,
+                    "started_at": None,
+                    "reports_start": False,
+                    "queued_at": None,
+                    "queued_by_job_id": None,
+                }
+            else:
+                values = {
+                    "state": CallbackState.FAILED,
+                    "attempt_id": None,
+                    "output": (
+                        f"Callback did not report start within {self._callback_start_timeout}s "
+                        f"after {callback.attempt_number} attempts"
+                    ),
+                }
+
+            result = cast(
+                "CursorResult",
+                session.execute(
+                    update(Callback)
+                    .where(
+                        Callback.id == callback.id,
+                        Callback.state == CallbackState.RUNNING,
+                        attempt_cond,
+                        Callback.started_at.is_(None),
+                    )
+                    .values(**values)
+                    .execution_options(synchronize_session=False)
+                ),
+            )
+            if not result.rowcount:
+                continue
+            callback_id = callback.id
+            attempt_number = callback.attempt_number
+            executor = callback_to_executor.get(callback_id)
+            if executor is not None:
+                with suppress(NotImplementedError):
+                    executor.revoke_workload(callback)
+            session.expire(callback)
+            if values["state"] == CallbackState.PENDING:
+                self.log.warning(
+                    "Recovered unstarted callback %s (attempt %s/%s); re-queueing as PENDING",
+                    callback_id,
+                    attempt_number,
+                    self._callback_max_attempts,
+                )
+            else:
+                self.log.error(
+                    "Callback %s exceeded max start attempts (%s/%s); marking FAILED",
+                    callback_id,
+                    attempt_number,
+                    self._callback_max_attempts,
+                )
+
     def _enqueue_executor_callbacks(self, session: Session) -> None:
         """
         Enqueue ExecutorCallback workloads to executors.
@@ -2537,20 +2628,47 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 )
                 continue
 
+            if (
+                state == CallbackState.FAILED
+                and callback.state == CallbackState.RUNNING
+                and callback.reports_start
+                and callback.started_at is None
+            ):
+                cls.logger().warning(
+                    "Ignoring FAILED executor event for unstarted RUNNING callback %s "
+                    "(reports_start=True, started_at=None); leaving it for start-timeout recovery",
+                    callback_id,
+                )
+                continue
+
             new_values: dict[str, Any] = {"state": state}
             if state == CallbackState.FAILED:
                 new_values["output"] = str(info) if info else "Execution failed"
 
             # The QUEUED/RUNNING check above reads an ORM snapshot, and the supervisor can report a
-            # terminal state through the API before this write lands. Repeating it here stops a
-            # terminal row moving.
+            # terminal state or exchange its token (setting RUNNING with reports_start=True) before
+            # this write lands. Repeating both guards here prevents overwriting either.
+            if state == CallbackState.FAILED:
+                state_cond = or_(
+                    Callback.state == CallbackState.QUEUED,
+                    and_(
+                        Callback.state == CallbackState.RUNNING,
+                        or_(
+                            Callback.reports_start.is_(False),
+                            Callback.started_at.is_not(None),
+                        ),
+                    ),
+                )
+            else:
+                state_cond = Callback.state.in_((CallbackState.QUEUED, CallbackState.RUNNING))
+
             updated = cast(
                 "CursorResult",
                 session.execute(
                     update(Callback)
                     .where(
                         Callback.id == callback_uuid,
-                        Callback.state.in_((CallbackState.QUEUED, CallbackState.RUNNING)),
+                        state_cond,
                     )
                     .values(**new_values)
                     .execution_options(synchronize_session=False)
@@ -3248,6 +3366,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         )
                     ):
                         deadline.handle_miss(session)
+
+                    self._recover_unstarted_callbacks(session)
 
                     # Route ExecutorCallback workloads to executors (similar to task routing)
                     self._enqueue_executor_callbacks(session)

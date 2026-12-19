@@ -325,6 +325,125 @@ class TestAssetOperations:
         assert result == ErrorResponse(error=ErrorType.ASSET_NOT_FOUND, detail=by)
 
 
+def _contract_sync_callback():
+    pass
+
+
+class TestCallbackOperations:
+    @pytest.fixture
+    def queued_callback(self, session):
+        from airflow.models.callback import CallbackFetchMethod, ExecutorCallback
+        from airflow.sdk.definitions.callback import SyncCallback
+        from airflow.utils.state import CallbackState
+
+        from tests_common.test_utils.db import clear_db_callbacks
+
+        clear_db_callbacks()
+        callback = ExecutorCallback(
+            callback_def=SyncCallback(_contract_sync_callback, kwargs={}),
+            fetch_method=CallbackFetchMethod.IMPORT_PATH,
+        )
+        callback.data["dag_id"] = "test_dag"
+        callback.state = CallbackState.QUEUED
+        session.add(callback)
+        session.commit()
+        yield callback
+        clear_db_callbacks()
+
+    def test_callback_run_start_finish_lifecycle(self, session, queued_callback):
+        from unittest import mock
+
+        import attrs
+        import jwt
+        import svcs
+
+        from airflow.api_fastapi.auth.tokens import JWTValidator
+        from airflow.api_fastapi.execution_api.app import create_task_execution_api_app, lifespan
+        from airflow.api_fastapi.execution_api.in_process import InProcessExecutionAPI
+        from airflow.sdk.api.client import Client
+        from airflow.sdk.api.datamodels._generated import CallbackTerminalState
+        from airflow.utils.state import CallbackState
+
+        validator = mock.AsyncMock(spec=JWTValidator)
+        validator.avalidated_claims.side_effect = lambda token, _required: jwt.decode(
+            token, options={"verify_signature": False}
+        )
+        registry = svcs.Registry()
+        app = create_task_execution_api_app(lifespan=attrs.evolve(lifespan, registry=registry))
+        registry.register_value(JWTValidator, validator)
+        api = InProcessExecutionAPI(app=app)
+
+        initial_token = jwt.encode(
+            {
+                "sub": str(queued_callback.id),
+                "scope": "callback",
+                "exp": 9999999999,
+                "iat": 1000000000,
+                "nbf": 1000000000,
+            },
+            "test-secret-key-at-least-32-bytes!",
+            algorithm="HS256",
+        )
+        client = Client(base_url=None, token=initial_token, dry_run=True, transport=api.transport)
+        client.base_url = "http://in-process.invalid./"
+
+        with client:
+            attempt_id = client.callbacks.run(queued_callback.id)
+            assert attempt_id is not None
+            assert client.auth is not None
+            claims = jwt.decode(client.auth.token, options={"verify_signature": False})
+            assert claims["attempt_id"] == str(attempt_id)
+
+            session.expire_all()
+            session.refresh(queued_callback)
+            assert queued_callback.state == CallbackState.RUNNING
+            assert queued_callback.attempt_id == attempt_id
+            assert queued_callback.reports_start is True
+            assert queued_callback.started_at is None
+
+            client.callbacks.start(queued_callback.id)
+            session.expire_all()
+            session.refresh(queued_callback)
+            assert queued_callback.started_at is not None
+
+            # Keep the old execution token to verify stale attempt rejection after re-dispatch.
+            stale_token = client.auth.token
+            client.callbacks.finish(
+                queued_callback.id,
+                state=CallbackTerminalState.SUCCESS,
+                output="done",
+            )
+            session.expire_all()
+            session.refresh(queued_callback)
+            assert queued_callback.state == CallbackState.SUCCESS
+            assert queued_callback.output == "done"
+
+            # Simulate re-dispatch issuing a new attempt_id; the stale token must be rejected.
+            queued_callback.state = CallbackState.RUNNING
+            queued_callback.attempt_id = uuid4()
+            queued_callback.started_at = None
+            session.commit()
+
+            client.auth = client_module.BearerAuth(stale_token)
+            with pytest.raises(ServerResponseError) as start_err:
+                client.callbacks.start(queued_callback.id)
+            assert start_err.value.response.status_code == 401
+
+            with pytest.raises(ServerResponseError) as finish_err:
+                client.callbacks.finish(
+                    queued_callback.id,
+                    state=CallbackTerminalState.FAILED,
+                    output="stale",
+                )
+            assert finish_err.value.response.status_code == 401
+
+            session.expire_all()
+            session.refresh(queued_callback)
+            assert queued_callback.state == CallbackState.RUNNING
+            assert queued_callback.started_at is None
+            assert queued_callback.output == "done"
+
+
 def _exception_names(node: ast.expr | None) -> set[str]:
     if isinstance(node, ast.Name):
         return {node.id}

@@ -17,8 +17,15 @@
 from __future__ import annotations
 
 from enum import Enum
+from uuid import UUID
 
-from airflow.api_fastapi.core_api.base import StrictBaseModel
+from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel
+
+
+class CallbackRunResponse(BaseModel):
+    """Response returned when exchanging a callback token for an execution token."""
+
+    attempt_id: UUID
 
 
 class CallbackTerminalState(str, Enum):

@@ -1585,6 +1585,321 @@ class TestSchedulerJob:
         assert stored.state == CallbackState.SUCCESS
         assert stored.output == PRIOR_OUTPUT
 
+    @conf_vars({("callbacks", "callback_start_timeout"): "60", ("callbacks", "callback_max_attempts"): "3"})
+    def test_recover_unstarted_callbacks_requeues_before_max_attempts(self, dag_maker, session):
+        def test_callback():
+            pass
+
+        with dag_maker(dag_id="test_recover_unstarted_requeue"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+
+        callback = Deadline(
+            deadline_time=timezone.utcnow(),
+            callback=SyncCallback(test_callback),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        ).callback
+        callback.state = CallbackState.RUNNING
+        callback.attempt_id = uuid4()
+        callback.attempt_number = 1
+        callback.running_at = timezone.utcnow() - timedelta(seconds=120)
+        callback.started_at = None
+        callback.reports_start = True
+        callback.queued_at = timezone.utcnow() - timedelta(seconds=180)
+        callback.queued_by_job_id = 999
+        callback.data["dag_run_id"] = dag_run.id
+        callback.data["dag_id"] = dag_run.dag_id
+        session.add(callback)
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(Job())
+        executor = self.job_runner.executors[0]
+        with mock.patch.object(executor, "revoke_workload", autospec=True) as mock_revoke:
+            self.job_runner._recover_unstarted_callbacks(session)
+        session.flush()
+        session.expire_all()
+
+        stored = session.get(ExecutorCallback, callback.id)
+        assert stored.state == CallbackState.PENDING
+        assert stored.attempt_id is None
+        assert stored.attempt_number == 1
+        assert stored.running_at is None
+        assert stored.started_at is None
+        assert stored.reports_start is False
+        assert stored.queued_at is None
+        assert stored.queued_by_job_id is None
+        mock_revoke.assert_called_once_with(callback)
+
+        self.job_runner._enqueue_executor_callbacks(session)
+        session.flush()
+        session.expire_all()
+        assert session.get(ExecutorCallback, callback.id).state == CallbackState.QUEUED
+
+    @conf_vars({("callbacks", "callback_start_timeout"): "60", ("callbacks", "callback_max_attempts"): "3"})
+    def test_recover_unstarted_callbacks_tolerates_revoke_not_implemented(self, dag_maker, session):
+        def test_callback():
+            pass
+
+        with dag_maker(dag_id="test_recover_unstarted_revoke_not_impl"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+
+        callback = Deadline(
+            deadline_time=timezone.utcnow(),
+            callback=SyncCallback(test_callback),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        ).callback
+        callback.state = CallbackState.RUNNING
+        callback.attempt_id = uuid4()
+        callback.attempt_number = 1
+        callback.running_at = timezone.utcnow() - timedelta(seconds=120)
+        callback.started_at = None
+        callback.reports_start = True
+        callback.queued_at = timezone.utcnow() - timedelta(seconds=180)
+        callback.queued_by_job_id = 999
+        callback.data["dag_run_id"] = dag_run.id
+        callback.data["dag_id"] = dag_run.dag_id
+        session.add(callback)
+        session.flush()
+
+        executor = MockExecutor(do_update=False)
+        self.job_runner = SchedulerJobRunner(Job(), executors=[executor])
+
+        with mock.patch.object(executor, "revoke_workload", autospec=True, side_effect=NotImplementedError):
+            self.job_runner._recover_unstarted_callbacks(session)
+        session.flush()
+        session.expire_all()
+
+        stored = session.get(ExecutorCallback, callback.id)
+        assert stored.state == CallbackState.PENDING
+        assert stored.queued_at is None
+        assert stored.queued_by_job_id is None
+
+    @conf_vars({("callbacks", "callback_start_timeout"): "60", ("callbacks", "callback_max_attempts"): "3"})
+    def test_process_executor_events_ignores_failed_for_unstarted_callback(self, dag_maker, session):
+        """A worker dying after /run but before /start must leave the callback for start-timeout recovery."""
+
+        def test_callback():
+            pass
+
+        with dag_maker(dag_id="test_callback_unstarted_failed_event"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+
+        callback = Deadline(
+            deadline_time=timezone.utcnow(),
+            callback=SyncCallback(test_callback),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        ).callback
+        callback.state = CallbackState.RUNNING
+        callback.attempt_id = uuid4()
+        callback.attempt_number = 1
+        callback.running_at = timezone.utcnow() - timedelta(seconds=120)
+        callback.started_at = None
+        callback.reports_start = True
+        callback.queued_at = timezone.utcnow() - timedelta(seconds=180)
+        callback.queued_by_job_id = 999
+        callback.data["dag_run_id"] = dag_run.id
+        callback.data["dag_id"] = dag_run.dag_id
+        session.add(callback)
+        session.flush()
+
+        executor = MockExecutor(do_update=False)
+        self.job_runner = SchedulerJobRunner(Job(), executors=[executor])
+        executor.event_buffer[CallbackKey(str(callback.id))] = CallbackState.FAILED, "409 on retry"
+
+        self.job_runner._process_executor_events(executor=executor, session=session)
+        session.flush()
+        session.expire_all()
+
+        stored = session.get(ExecutorCallback, callback.id)
+        assert stored.state == CallbackState.RUNNING
+        assert stored.output is None
+
+        self.job_runner._recover_unstarted_callbacks(session)
+        session.flush()
+        session.expire_all()
+        assert session.get(ExecutorCallback, callback.id).state == CallbackState.PENDING
+
+    @pytest.mark.parametrize(
+        ("db_state", "reports_start", "started"),
+        [
+            pytest.param(CallbackState.RUNNING, True, True, id="running-started"),
+            pytest.param(CallbackState.RUNNING, False, False, id="running-legacy"),
+            pytest.param(CallbackState.QUEUED, True, False, id="queued"),
+        ],
+    )
+    def test_process_executor_events_still_fails_started_or_legacy_callbacks(
+        self, dag_maker, session, db_state, reports_start, started
+    ):
+        def test_callback():
+            pass
+
+        with dag_maker(dag_id="test_callback_failed_event_still_applies"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+
+        now = timezone.utcnow()
+        callback = Deadline(
+            deadline_time=now,
+            callback=SyncCallback(test_callback),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        ).callback
+        callback.state = db_state
+        callback.attempt_id = uuid4() if db_state == CallbackState.RUNNING else None
+        callback.reports_start = reports_start
+        callback.started_at = now if started else None
+        callback.data["dag_run_id"] = dag_run.id
+        callback.data["dag_id"] = dag_run.dag_id
+        session.add(callback)
+        session.flush()
+
+        executor = MockExecutor(do_update=False)
+        self.job_runner = SchedulerJobRunner(Job(), executors=[executor])
+        executor.event_buffer[CallbackKey(str(callback.id))] = CallbackState.FAILED, "worker crashed"
+
+        self.job_runner._process_executor_events(executor=executor, session=session)
+        session.flush()
+        session.expire_all()
+
+        stored = session.get(ExecutorCallback, callback.id)
+        assert stored.state == CallbackState.FAILED
+        assert stored.output == "worker crashed"
+
+    @conf_vars({("callbacks", "callback_start_timeout"): "60", ("callbacks", "callback_max_attempts"): "3"})
+    def test_recover_unstarted_callbacks_marks_failed_at_max_attempts(self, dag_maker, session):
+        def test_callback():
+            pass
+
+        with dag_maker(dag_id="test_recover_unstarted_max_attempts"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+
+        callback = Deadline(
+            deadline_time=timezone.utcnow(),
+            callback=SyncCallback(test_callback),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        ).callback
+        callback.state = CallbackState.RUNNING
+        callback.attempt_id = uuid4()
+        callback.attempt_number = 3
+        callback.running_at = timezone.utcnow() - timedelta(seconds=120)
+        callback.started_at = None
+        callback.reports_start = True
+        callback.data["dag_run_id"] = dag_run.id
+        callback.data["dag_id"] = dag_run.dag_id
+        session.add(callback)
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(Job())
+        self.job_runner._recover_unstarted_callbacks(session)
+        session.flush()
+        session.expire_all()
+
+        stored = session.get(ExecutorCallback, callback.id)
+        assert stored.state == CallbackState.FAILED
+        assert stored.attempt_id is None
+        assert stored.output is not None
+        assert "3" in stored.output
+
+    @conf_vars({("callbacks", "callback_start_timeout"): "60", ("callbacks", "callback_max_attempts"): "3"})
+    @pytest.mark.parametrize(
+        ("reports_start", "started_at_offset", "running_at_offset"),
+        [
+            pytest.param(False, None, -120, id="legacy-does-not-report-start"),
+            pytest.param(True, -10, -120, id="already-started"),
+            pytest.param(True, None, -10, id="within-start-timeout"),
+        ],
+    )
+    def test_recover_unstarted_callbacks_ignores_ineligible_rows(
+        self, dag_maker, session, reports_start, started_at_offset, running_at_offset
+    ):
+        def test_callback():
+            pass
+
+        with dag_maker(dag_id="test_recover_unstarted_ignores"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+
+        now = timezone.utcnow()
+        attempt_id = uuid4()
+        callback = Deadline(
+            deadline_time=now,
+            callback=SyncCallback(test_callback),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        ).callback
+        callback.state = CallbackState.RUNNING
+        callback.attempt_id = attempt_id
+        callback.attempt_number = 1
+        callback.running_at = now + timedelta(seconds=running_at_offset)
+        callback.started_at = (
+            None if started_at_offset is None else now + timedelta(seconds=started_at_offset)
+        )
+        callback.reports_start = reports_start
+        callback.data["dag_run_id"] = dag_run.id
+        callback.data["dag_id"] = dag_run.dag_id
+        session.add(callback)
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(Job())
+        self.job_runner._recover_unstarted_callbacks(session)
+        session.flush()
+        session.expire_all()
+
+        stored = session.get(ExecutorCallback, callback.id)
+        assert stored.state == CallbackState.RUNNING
+        assert stored.attempt_id == attempt_id
+
+    @conf_vars({("callbacks", "callback_start_timeout"): "60", ("callbacks", "callback_max_attempts"): "3"})
+    def test_recover_unstarted_callbacks_cas_skips_concurrently_started_row(self, dag_maker, session):
+        def test_callback():
+            pass
+
+        with dag_maker(dag_id="test_recover_unstarted_cas"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+
+        now = timezone.utcnow()
+        callback = Deadline(
+            deadline_time=now,
+            callback=SyncCallback(test_callback),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        ).callback
+        callback.state = CallbackState.RUNNING
+        callback.attempt_id = uuid4()
+        callback.attempt_number = 1
+        callback.running_at = now - timedelta(seconds=120)
+        callback.started_at = None
+        callback.reports_start = True
+        callback.data["dag_run_id"] = dag_run.id
+        callback.data["dag_id"] = dag_run.dag_id
+        session.add(callback)
+        session.flush()
+
+        # Simulate /start committing started_at behind the scheduler's query snapshot.
+        session.execute(
+            update(Callback)
+            .where(Callback.id == callback.id)
+            .values(started_at=now)
+            .execution_options(synchronize_session=False)
+        )
+
+        self.job_runner = SchedulerJobRunner(Job())
+        self.job_runner._recover_unstarted_callbacks(session)
+        session.flush()
+        session.expire_all()
+
+        stored = session.get(ExecutorCallback, callback.id)
+        assert stored.state == CallbackState.RUNNING
+        assert stored.started_at is not None
+
     @mock.patch("airflow.jobs.scheduler_job_runner.TaskCallbackRequest")
     @mock.patch("airflow._shared.observability.metrics.stats._get_backend")
     def test_process_executor_events_with_callback(
