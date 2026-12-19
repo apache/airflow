@@ -315,7 +315,7 @@ class TestBundleUsageTrackingManager:
                 bundle_folders = list(b.versions_dir.iterdir())
                 assert len(bundle_folders) == expected_remaining
 
-    @patch("airflow.dag_processing.bundles.base.get_bundle_tracking_dir")
+    @patch("airflow.dag_processing.bundles.base.get_bundle_tracking_dir", autospec=True)
     def test_missing_version_directory_removes_tracking_file_and_continues(self, mock_get_dir, tmp_path):
         bundle_name = "orphaned-bundle"
         tracking_dir = tmp_path / "tracking"
@@ -339,7 +339,7 @@ class TestBundleUsageTrackingManager:
         assert list(tracking_dir.iterdir()) == []
         assert not present_version_dir.exists()
 
-    @patch("airflow.dag_processing.bundles.manager.DagBundlesManager")
+    @patch("airflow.dag_processing.bundles.manager.DagBundlesManager", autospec=True)
     def test_local_cleanup_continues_after_one_bundle_fails(self, dag_bundles_manager, caplog):
         dag_bundles_manager.return_value.get_all_dag_bundles.return_value = [
             type("Bundle", (), {"name": "broken", "supports_versioning": True})(),
@@ -351,6 +351,7 @@ class TestBundleUsageTrackingManager:
             patch.object(
                 tracking_manager,
                 "remove_stale_bundle_versions_for_bundle",
+                autospec=True,
                 side_effect=[OSError("unavailable storage"), None],
             ) as remove_bundle,
             caplog.at_level(logging.ERROR),
