@@ -39,6 +39,7 @@ vi.mock("openapi/queries", () => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
+    i18n: { dir: () => "ltr", language: "en" },
     i18n: { language: "en" },
     // The collapse toggle's accessible name is asserted below. The two keys that carry it render
     // here as wording no English literal in the component could produce, so a pass means the name
@@ -155,5 +156,21 @@ describe("Dashboard alerts collapse toggle", () => {
     expect(screen.getByText("Only alert")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /COLLAPSE|EXPAND/u })).not.toBeInTheDocument();
     expect(globalThis.localStorage.getItem(COLLAPSED_UI_ALERTS_KEY)).toBeNull();
+  });
+});
+
+describe("Time Schedule entry", () => {
+  it("renders a separate card linking to Time Schedule", () => {
+    setAlerts([]);
+
+    render(<Dashboard />, { wrapper: Wrapper });
+
+    expect(screen.getByRole("link", { name: "timeSchedule.title" })).toContainElement(
+      screen.getByText("timeSchedule.description"),
+    );
+    expect(screen.getByRole("link", { name: "timeSchedule.title" })).toHaveAttribute(
+      "href",
+      "/time-schedule",
+    );
   });
 });
