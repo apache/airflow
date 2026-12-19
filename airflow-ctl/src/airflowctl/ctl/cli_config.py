@@ -218,6 +218,24 @@ class Arg:
         return arg
 
 
+class _StoreIfPresent(argparse.Action):
+    """Keep a value supplied via the flag when argparse fills an omitted positional with None."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        if values is not None:
+            setattr(namespace, self.dest, values)
+
+
+class _RequiredBodyArg(Arg):
+    """Accept a required request field in model order or by its existing option name."""
+
+    def add_to_parser(self, parser: argparse.ArgumentParser) -> None:
+        field = self.flags[0]
+        group = parser.add_mutually_exclusive_group(required=True)
+        group.add_argument(field, nargs="?", action=_StoreIfPresent, **self.kwargs)
+        group.add_argument(f"--{CommandFactory._sanitize_arg_parameter_key(field)}", **self.kwargs)
+
+
 def positive_int(*, allow_zero):
     """Define a positive int type for an argument."""
 
@@ -865,7 +883,7 @@ class CommandFactory:
     ) -> list[Arg]:
         """Create Arg for non-primitive type Pydantic."""
         parameter_type_map = getattr(generated_datamodels, parameter_type)
-        commands = []
+        commands: list[Arg] = []
         # Rebuilt per visit: datamodels are shared across operations, so appending would duplicate fields.
         self.datamodels_extended_map[parameter_type] = []
         for field, field_type in parameter_type_map.model_fields.items():
@@ -880,6 +898,18 @@ class CommandFactory:
                 except AttributeError:
                     annotation = field_type.annotation
 
+            required = (
+                field_type.is_required()
+                and annotation is not bool
+                and not self._allows_none(field_type.annotation)
+            )
+            if required and field_type.annotation in (str, int, float):
+                commands.append(
+                    _RequiredBodyArg(
+                        flags=(field,), type=annotation, help=f"{field} for {parameter_key} operation"
+                    )
+                )
+                continue
             commands.append(
                 self._create_arg(
                     arg_flags=(f"--{self._sanitize_arg_parameter_key(field)}",),
@@ -889,11 +919,7 @@ class CommandFactory:
                     arg_default=(
                         self._get_bool_arg_default(field_type.default) if annotation is bool else None
                     ),
-                    arg_required=(
-                        field_type.is_required()  # no default?
-                        and annotation is not bool  # not a bool flag
-                        and not self._allows_none(field_type.annotation)  # None not acceptable
-                    ),
+                    arg_required=required,
                 )
             )
         return commands
