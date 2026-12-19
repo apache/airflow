@@ -30,7 +30,12 @@ class AwaitMessageTrigger(BaseTrigger):
     A trigger that waits for a message matching specific criteria to arrive in Redis.
 
     The behavior of this trigger is as follows:
-    - poll the Redis pubsub for a message, if no message returned, sleep
+    - subscribe to the channels and keep the subscription for as long as the trigger runs
+    - yield an event for every message received, reading queued messages back to back
+    - sleep ``poll_interval`` only when no message is queued
+
+    Redis pub/sub keeps no messages: a message published while nothing is subscribed, for example while
+    the triggerer restarts, is lost.
 
     :param channels: The channels that should be searched for messages
     :param redis_conn_id: The connection object to use, defaults to "redis_default"
@@ -59,18 +64,21 @@ class AwaitMessageTrigger(BaseTrigger):
         )
 
     async def run(self):
-        hook = RedisHook(redis_conn_id=self.redis_conn_id).get_conn().pubsub()
-        hook.subscribe(self.channels)
-
-        async_get_message = sync_to_async(hook.get_message)
-        while True:
-            message = await async_get_message()
-
-            if message and message["type"] == "message":
+        pubsub = RedisHook(redis_conn_id=self.redis_conn_id).get_conn().pubsub()
+        pubsub.subscribe(self.channels)
+        async_get_message = sync_to_async(pubsub.get_message)
+        try:
+            while True:
+                message = await async_get_message()
+                if message is None:
+                    await asyncio.sleep(self.poll_interval)
+                    continue
+                if message["type"] != "message":
+                    continue
                 if "channel" in message and isinstance(message["channel"], bytes):
                     message["channel"] = message["channel"].decode("utf-8")
                 if "data" in message and isinstance(message["data"], bytes):
                     message["data"] = message["data"].decode("utf-8")
                 yield TriggerEvent(message)
-                break
-            await asyncio.sleep(self.poll_interval)
+        finally:
+            pubsub.close()
