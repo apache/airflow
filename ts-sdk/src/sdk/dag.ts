@@ -253,10 +253,22 @@ export interface TaskGroupRef extends Node {
   taskGroup(groupId: string, options?: TaskGroupOptions): TaskGroupRef;
   /** Declare a condition in this group; its id is prefixed as a task's is. */
   if<TArgs extends object | void = void>(
+    taskId: string,
+    handler: (args: TArgs) => boolean | Promise<boolean>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): Condition;
+  /** Declare a condition whose id is the handler's function name, prefixed the same way. */
+  if<TArgs extends object | void = void>(
     handler: (args: TArgs) => boolean | Promise<boolean>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): Condition;
   /** Declare a switch in this group; its id is prefixed as a task's is. */
+  switch<TArgs extends object | void = void>(
+    taskId: string,
+    handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): Branch;
+  /** Declare a switch whose id is the handler's function name, prefixed the same way. */
   switch<TArgs extends object | void = void>(
     handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
     ...args: TaskArgs<NoInfer<TArgs>>
@@ -658,7 +670,7 @@ export type TaskOptions = TaskSpec;
  * A placed condition: name the task each outcome runs. `else` is optional.
  *
  * ```ts
- * dag.if(hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
+ * dag.if("has_rows", hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
  * ```
  */
 export interface Condition extends Node {
@@ -696,7 +708,7 @@ export type TaskArgs<TArgs extends object | void> = [TArgs] extends [void]
  * A placed multi-way branch: name each task the decider chooses between.
  *
  * ```ts
- * dag.switch(pickPath, { rows: extracted }).case(handleLong).case(handleShort);
+ * dag.switch("pick_path", pickPath, { rows: extracted }).case(handleLong).case(handleShort);
  * ```
  */
 export interface Branch extends Node {
@@ -938,24 +950,36 @@ export class Dag {
    * Declare a task whose boolean picks a branch; the side not taken is skipped.
    *
    * ```ts
-   * dag.if(hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
-   * dag.if(hasRows, { rows: validated }, { taskId: "has_rows", retries: 2 }).then(loadIfReady);
+   * dag.if("has_rows", hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
+   * dag.if(hasRows, { rows: validated }, { retries: 2 }).then(loadIfReady); // id "hasRows"
    * ```
+   *
+   * As with {@link Dag.task}, the id comes first, or from the handler's function name when it is
+   * left out.
    */
+  if<TArgs extends object | void = void>(
+    taskId: string,
+    handler: (args: TArgs) => boolean | Promise<boolean>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): Condition;
   if<TArgs extends object | void = void>(
     handler: (args: TArgs) => boolean | Promise<boolean>,
     ...args: TaskArgs<NoInfer<TArgs>>
+  ): Condition;
+  if(
+    taskIdOrHandler: string | ((args: never) => boolean | Promise<boolean>),
+    ...args: readonly unknown[]
   ): Condition {
-    return this.#placeCondition("dag.if", undefined, handler, args);
+    return this.#placeCondition("dag.if", undefined, taskIdOrHandler, args);
   }
 
   #placeCondition(
     method: string,
     groupId: string | undefined,
-    handler: (args: never) => boolean | Promise<boolean>,
+    taskIdOrHandler: unknown,
     args: readonly unknown[],
   ): Condition {
-    const condition = this.#addTask(groupId, handler, args) as TaskRef<boolean>;
+    const condition = this.#addTask(groupId, taskIdOrHandler, args, method) as TaskRef<boolean>;
     const taskId = condition.taskId;
     const branches: ConditionRecord = {};
     this.#conditions.set(taskId, branches);
@@ -1051,14 +1075,27 @@ export class Dag {
    * Declare a task that returns one of its cases; every other case is skipped.
    *
    * ```ts
-   * dag.switch(pickPath, { rows: extracted }).case(handleLong).case(handleShort);
+   * dag.switch("pick_path", pickPath, { rows: extracted }).case(handleLong).case(handleShort);
+   * dag.switch(pickPath, { rows: extracted }).case(handleLong); // id "pickPath"
    * ```
+   *
+   * As with {@link Dag.task}, the id comes first, or from the handler's function name when it is
+   * left out.
    */
+  switch<TArgs extends object | void = void>(
+    taskId: string,
+    handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): Branch;
   switch<TArgs extends object | void = void>(
     handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
     ...args: TaskArgs<NoInfer<TArgs>>
+  ): Branch;
+  switch(
+    taskIdOrHandler: string | ((args: never) => TaskRef | Promise<TaskRef>),
+    ...args: readonly unknown[]
   ): Branch {
-    return this.#placeBranch("dag.switch", undefined, handler, args);
+    return this.#placeBranch("dag.switch", undefined, taskIdOrHandler, args);
   }
 
   #forwardEdges<T>(ref: TaskRef, self: () => T) {
@@ -1077,10 +1114,10 @@ export class Dag {
   #placeBranch(
     method: string,
     groupId: string | undefined,
-    handler: (args: never) => TaskRef | Promise<TaskRef>,
+    taskIdOrHandler: unknown,
     args: readonly unknown[],
   ): Branch {
-    const decider = this.#addTask(groupId, handler, args) as TaskRef<TaskRef>;
+    const decider = this.#addTask(groupId, taskIdOrHandler, args, method) as TaskRef<TaskRef>;
     const taskId = decider.taskId;
     const candidates: TaskRef[] = [];
     this.#branches.set(taskId, candidates);
@@ -1141,7 +1178,13 @@ export class Dag {
     return this.#addGroup(undefined, groupId, options);
   }
 
-  #addTask(groupId: string | undefined, taskIdOrBody: unknown, rest: readonly unknown[]): TaskRef {
+  // `method` is the call the author made, so the hints below show the one they can copy.
+  #addTask(
+    groupId: string | undefined,
+    taskIdOrBody: unknown,
+    rest: readonly unknown[],
+    method = "dag.task",
+  ): TaskRef {
     const idGiven = typeof taskIdOrBody === "string";
     const body = idGiven ? rest[0] : taskIdOrBody;
     const args = idGiven ? rest.slice(1) : rest;
@@ -1177,7 +1220,7 @@ export class Dag {
     if (declared === undefined) {
       throw new Error(
         `A task of Dag "${this.dagId}" has no id: its handler has no name to take one from. ` +
-          'Pass an id — dag.task("my_task", handler) — or give the handler a name. A bundler ' +
+          `Pass an id — ${method}("my_task", handler) — or give the handler a name. A bundler ` +
           "that drops function names also lands here; airflow-ts-pack keeps them.",
       );
     }
@@ -1188,7 +1231,7 @@ export class Dag {
       throw new Error(
         `A task of Dag "${this.dagId}" would take the id "${defaulted}" from its handler's name, ` +
           "which Airflow does not accept; give it an id of letters, digits, dashes, dots and " +
-          'underscores — dag.task("my_task", handler)',
+          `underscores — ${method}("my_task", handler)`,
       );
     }
     // TypeScript already says so, but from plain JavaScript an extra argument would be dropped
@@ -1411,13 +1454,13 @@ export class Dag {
       dagId: this.dagId,
       groupId,
       task: (taskIdOrBody: unknown, ...args: readonly unknown[]) =>
-        this.#addTask(groupId, taskIdOrBody, args),
+        this.#addTask(groupId, taskIdOrBody, args, `taskGroup("${groupId}").task`),
       taskGroup: (childId: string, options?: TaskGroupOptions) =>
         this.#addGroup(groupId, childId, options),
-      if: (handler: (args: never) => boolean | Promise<boolean>, ...args: readonly unknown[]) =>
-        this.#placeCondition(`taskGroup("${groupId}").if`, groupId, handler, args),
-      switch: (handler: (args: never) => TaskRef | Promise<TaskRef>, ...args: readonly unknown[]) =>
-        this.#placeBranch(`taskGroup("${groupId}").switch`, groupId, handler, args),
+      if: (taskIdOrHandler: unknown, ...args: readonly unknown[]) =>
+        this.#placeCondition(`taskGroup("${groupId}").if`, groupId, taskIdOrHandler, args),
+      switch: (taskIdOrHandler: unknown, ...args: readonly unknown[]) =>
+        this.#placeBranch(`taskGroup("${groupId}").switch`, groupId, taskIdOrHandler, args),
       loop: (...args: readonly unknown[]) => this.#placeLoop(group, args),
       before: (...downstream) => {
         for (const other of downstream) this.#addOrderEdge(group, other, "before");
