@@ -88,9 +88,16 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
             remote_loc = os.path.join(self.remote_base, path)
 
         if local_loc.is_file():
-            self.hook.load_file(local_loc, remote_loc)
+            if self.hook.check_for_path(remote_loc):
+                if local_loc.stat().st_size > 0:
+                    with local_loc.open("rb") as local_file:
+                        self.hook.get_conn().write(remote_loc, data=local_file, append=True)
+            else:
+                self.hook.load_file(local_loc, remote_loc)
             if self.delete_local_copy:
                 shutil.rmtree(os.path.dirname(local_loc))
+            else:
+                local_loc.write_text("")
 
     @cached_property
     def hook(self):
