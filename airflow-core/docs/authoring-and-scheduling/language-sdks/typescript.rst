@@ -298,7 +298,7 @@ to label the branches of ``dag.if`` or ``dag.switch`` (see below):
 
 .. code-block:: typescript
 
-    const rowCheck = dag.if(hasRows, { total });
+    const rowCheck = dag.if("has_rows", hasRows, { total });
     rowCheck.then(loaded).else(reportedEmpty);
     rowCheck.before(Label.of("rows found").on(loaded), Label.of("no rows").on(reportedEmpty));
 
@@ -347,11 +347,12 @@ Conditional branching
       return total > 0;
     }
 
-    dag.if(hasRows, { total }).then(loaded).else(reportedEmpty);
+    dag.if("has_rows", hasRows, { total }).then(loaded).else(reportedEmpty);
 
-Its inputs come second, and an optional third argument takes task options, such as ``taskId``; the id is
-otherwise the handler's name. The compiler checks that the handler returns a boolean. ``else`` is optional:
-without it, the ``then`` task is skipped when the condition is false.
+As with ``dag.task``, the task id comes first, as in ``dag.if("has_rows", hasRows, { total })``, or is the
+handler's name when it is left out. The inputs follow the handler, and an optional last argument takes task
+options. The compiler checks that the handler returns a boolean. ``else`` is optional: without it, the
+``then`` task is skipped when the condition is false.
 
 The tasks a condition guards take no input from it. To use a value the condition computed, read it with
 ``getClient().getXCom``.
@@ -376,9 +377,10 @@ candidates:
       return cadence === "weekly" ? weekly : daily;
     }
 
-    dag.switch(pickCadence).case(daily).case(weekly);
+    dag.switch("pick_cadence", pickCadence).case(daily).case(weekly);
 
-It takes inputs and options as ``dag.if`` does. A case is a task reference, so the compiler checks it exists,
+It takes its id, inputs and options as ``dag.if`` does: the id first, or the handler's name when it is left
+out. A case is a task reference, so the compiler checks it exists,
 and renaming a handler cannot silently change which task runs. The deciding task's value is the id of the
 task it chose.
 
@@ -854,6 +856,9 @@ file, and Airflow refuses to run a bundle whose content was changed after it was
 * ``--outdir <dir>`` sets the output directory (default ``dist``).
 * ``--outfile <path>`` names the output file exactly, which helps when one directory holds several bundles.
   The name must end in ``.min.mjs``.
+* ``--print-manifest`` also prints the Dag and task ids the bundle serves, as JSON on stdout, so you can
+  check them before you deploy. The JSON also holds the supervisor schema version and each Dag's source
+  file, which can change while the ids stay the same.
 
 ``--outdir`` and ``--outfile`` cannot be used together. ``esbuild`` must be installed before you build; the
 runtime install of ``@apache-airflow/ts-sdk`` does not need it.

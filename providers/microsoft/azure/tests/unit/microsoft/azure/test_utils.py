@@ -215,6 +215,8 @@ def test_validate_blob_name(blob_name, blob_prefix):
         ("dest/prefix/data\\.\\a.txt", "dest/prefix"),
         ("dest/prefix/data/..\\a.txt", "dest/prefix"),
         ("..\\other-container\\a.txt", None),
+        ("\\data\\a.txt", ""),
+        ("\\data\\a.txt", None),
     ],
 )
 def test_validate_blob_name_outside_blob_prefix(blob_name, blob_prefix):

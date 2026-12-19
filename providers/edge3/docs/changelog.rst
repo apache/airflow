@@ -27,6 +27,31 @@
 Changelog
 ---------
 
+5.2.2
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Use the routed path when checking the edge worker token method (#78241)``
+
+Misc
+~~~~
+
+* ``Declare the 'lockfile' dependency the provider imports directly (#78925)``
+* ``Bump Edge UI dependencies (@tanstack/react-query 5.108.4, react-router-dom 7.18.7, vite 8.4.0, typescript-eslint 8.74.0, eslint 10.16.0) (#78088)``
+
+Doc-only
+~~~~~~~~
+
+* ``Fix typos and grammar errors across documentation (#78438)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Sync pnpm to 10.34.9 everywhere it is pinned (#77219)``
+   * ``Block imports of the core Variable model in provider code (#77854)``
+   * ``[main] CI: Upgrade important CI environment (#78151)``
+
 5.2.1
 .....
 

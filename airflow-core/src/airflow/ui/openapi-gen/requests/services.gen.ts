@@ -2495,7 +2495,7 @@ export class DagService {
     
     /**
      * Get Dag Folders
-     * Get the distinct folders the readable Dags live in, scoped to their bundle.
+     * Get the distinct folders the readable Dags and import errors live in, scoped to their bundle.
      *
      * A folder is the directory part of a Dag's ``relative_fileloc`` (relative to its
      * bundle root). Because ``relative_fileloc`` is relative to each bundle, the same
@@ -2510,6 +2510,9 @@ export class DagService {
      * Stale Dags are left out to match the Dag list, which hides them by default: keeping
      * them would surface folders (or whole bundles, once they stop being parsed) that
      * select down to an empty list.
+     *
+     * Folders of import errors the caller may read through ``GET /importErrors`` are included
+     * too, so a folder whose files all fail to parse can still be selected to see its errors.
      * @returns DagFolderCollectionResponse Successful Response
      * @throws ApiError
      */
@@ -5204,8 +5207,13 @@ export class TriggerService {
      * it readable.
      *
      * A response has a continuation token while the trigger's triggerer is live. Passed back, it gets only the
-     * lines that triggerer logged since, from it alone. An answer with no token means they can't be read that
-     * way any more, as when the trigger moved to another triggerer: ask again without one.
+     * lines logged since. A deferred task's or callback's token reads them from the triggerer that handed it out
+     * alone. An asset watcher's also reads on while its triggerer is late and after it moves to another
+     * triggerer: the rest of its lines on the one it left, then those on the one it is on now. An answer with no
+     * token means the lines can't be read that way any more, as when a deferred task's or callback's trigger
+     * moved to another triggerer: ask again without one. ``has_more``, or the ``Airflow-Has-More`` header of an
+     * NDJSON answer, says the read stopped at the most one request reads: ask again with the token at once for
+     * the rest.
      *
      * An API server reads a few trigger logs at once; past that it answers 429 at once: ask again shortly, with the
      * same token.
@@ -5214,7 +5222,7 @@ export class TriggerService {
      * @param data.tailLines Number of most recent log lines to return.
      * @param data.token The continuation token of an earlier response, to get only the lines logged since.
      * @param data.accept
-     * @returns TaskInstancesLogResponse Successful Response
+     * @returns TriggerLogsResponse Successful Response
      * @throws ApiError
      */
     public static getTriggerLogs(data: GetTriggerLogsData): CancelablePromise<GetTriggerLogsResponse> {
