@@ -19,7 +19,7 @@
 # requires-python = ">=3.11"
 # dependencies = [
 #   "rich>=13.6.0",
-#   "pyyaml>=6.0.4",
+#   "pyyaml>=6.0.5",
 # ]
 # ///
 from __future__ import annotations
