@@ -16,17 +16,29 @@
 # under the License.
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
 import structlog
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy.exc import IntegrityError
 
 from airflow.api_fastapi.app import get_cookie_path
+from airflow.api_fastapi.auth.cli_authorization_code import (
+    InvalidCliAuthorizationCodeError,
+    is_cli_loopback_redirect_uri,
+    validate_cli_authorization_code,
+)
 from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN
+from airflow.api_fastapi.common.db.common import SessionDep
 from airflow.api_fastapi.common.router import AirflowRouter
-from airflow.api_fastapi.core_api.datamodels.auth import CliLoginMetadataResponse
+from airflow.api_fastapi.core_api.datamodels.auth import (
+    CliLoginMetadataResponse,
+    CliTokenBody,
+    CliTokenResponse,
+)
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import (
     AuthManagerDep,
@@ -36,6 +48,7 @@ from airflow.api_fastapi.core_api.security import (
     oauth2_scheme,
 )
 from airflow.configuration import conf
+from airflow.models.revoked_token import RevokedToken
 
 log = structlog.get_logger(logger_name=__name__)
 
@@ -72,6 +85,63 @@ def get_cli_login_metadata(auth_manager: AuthManagerDep) -> CliLoginMetadataResp
         device_authorization_endpoint=methods.device_authorization_endpoint,
         token_endpoint=methods.token_endpoint,
     )
+
+
+@auth_router.post(
+    "/cli/token",
+    status_code=status.HTTP_201_CREATED,
+    responses=create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST]),
+)
+def create_cli_token(
+    body: CliTokenBody, auth_manager: AuthManagerDep, session: SessionDep
+) -> CliTokenResponse:
+    """
+    Exchange a code approved in the UI for a CLI token of the user who approved it.
+
+    This is the ``token_endpoint`` of the ``authorization_code`` grant the API server advertises in
+    ``GET /auth/cli/metadata``. Unauthenticated, like an OAuth token endpoint: the code and the PKCE
+    verifier are the credential.
+    """
+    if not is_cli_loopback_redirect_uri(body.redirect_uri):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Invalid redirect_uri")
+    try:
+        claims = validate_cli_authorization_code(
+            body.code, code_verifier=body.code_verifier, redirect_uri=body.redirect_uri
+        )
+    except InvalidCliAuthorizationCodeError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    # The code's jti goes into the table logout uses, so a replay fails on the primary key even when two
+    # API server replicas receive it at the same time. The row must outlive the code: validation accepts
+    # the code for jwt_leeway past exp, while the table's cleanup drops rows whose exp has passed.
+    try:
+        session.add(
+            RevokedToken(
+                jti=claims["jti"],
+                exp=datetime.fromtimestamp(claims["exp"], tz=UTC)
+                + timedelta(seconds=conf.getint("api_auth", "jwt_leeway")),
+            )
+        )
+        session.flush()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, detail="The authorization code has already been used"
+        )
+
+    try:
+        user = auth_manager.deserialize_user(claims["user"])
+    except ValueError:
+        # The auth manager no longer accepts the user the code names, for example one removed or whose
+        # password changed since the approval.
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, detail="The user who approved the login can no longer log in"
+        )
+    access_token = auth_manager.generate_api_jwt(
+        user, expiration_time_in_seconds=conf.getint("api_auth", "jwt_cli_expiration_time")
+    )
+    log.info("Issued a CLI token for a login approved in the browser", user=user.get_name())
+    return CliTokenResponse(access_token=access_token)
 
 
 @auth_router.get(

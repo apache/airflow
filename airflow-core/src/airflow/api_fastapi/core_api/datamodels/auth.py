@@ -16,6 +16,11 @@
 # under the License.
 from __future__ import annotations
 
+from typing import Literal
+
+from pydantic import Field
+
+from airflow.api_fastapi.auth.cli_authorization_code import CODE_VERIFIER_PATTERN
 from airflow.api_fastapi.core_api.base import BaseModel
 
 
@@ -27,3 +32,21 @@ class CliLoginMetadataResponse(BaseModel):
     authorization_endpoint: str | None
     device_authorization_endpoint: str | None
     token_endpoint: str | None
+
+
+class CliTokenBody(BaseModel):
+    """Request body of the ``authorization_code`` grant: a code approved in the UI and its PKCE verifier."""
+
+    grant_type: Literal["authorization_code"]
+    code: str = Field(description="One-time code the approval page sent to the client's loopback callback.")
+    code_verifier: str = Field(
+        pattern=CODE_VERIFIER_PATTERN,
+        description="PKCE verifier whose S256 challenge the code was issued for.",
+    )
+    redirect_uri: str = Field(description="Loopback redirect URI the code was issued for.")
+
+
+class CliTokenResponse(BaseModel):
+    """CLI token issued in exchange for a code approved in the UI."""
+
+    access_token: str

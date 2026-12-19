@@ -25,6 +25,7 @@ from tests_common.test_utils.api_fastapi import iter_api_routes
 
 # Set of paths that are allowed to be accessible without authentication
 NO_AUTH_PATHS = {
+    "/api/v2/auth/cli/token",
     "/api/v2/auth/login",
     "/api/v2/auth/logout",
     "/api/v2/auth/cli/metadata",

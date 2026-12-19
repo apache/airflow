@@ -143,6 +143,37 @@ with ``SameSite=Lax``.
 The CLI uses a separate endpoint (``/auth/token/cli``) with a different (shorter) expiration
 time.
 
+Command-line clients can also obtain the CLI token through the browser, without a password ever
+reaching the client. The API server advertises this login to clients through
+``GET /api/v2/auth/cli/metadata`` as an ``authorization_code`` grant (see
+:ref:`auth-manager-cli-login`), and ``airflowctl auth login --sso`` uses it. It is the recommended way
+to log in interactively with any auth manager, and the only one when the auth manager has no password
+to accept, for example with SSO; the password endpoint remains for non-interactive use. The flow is the
+OAuth 2.0 authorization code grant with PKCE and a loopback redirect, with Airflow acting as its own
+authorization server:
+
+1. The client listens on a loopback port and opens ``/cli/authorize`` in the UI with its
+   ``redirect_uri`` (``http://127.0.0.1:<port>/callback`` or ``http://[::1]:<port>/callback``), a
+   ``state`` value and an S256 code challenge. The page requires a session, so the UI's usual redirect
+   takes the user through the auth manager's login first.
+2. On **Approve**, the UI calls ``POST /ui/auth/cli/authorize`` (session authenticated, audit
+   logged), which returns a one-time code: a JWT signed with the same key as other tokens, valid for
+   60 seconds, carrying the identity of the user as ``serialize_user`` renders it, the challenge and
+   the redirect URI, and a dedicated ``aud`` claim (``urn:airflow.apache.org:cli-authorization-code``)
+   so it is never accepted as an API token. The browser is redirected to the ``redirect_uri`` with the
+   code. No token travels through the browser: a code that ends up in its history is useless without
+   the verifier, and after its single use.
+3. The client calls ``POST /api/v2/auth/cli/token`` (unauthenticated) with the code, the PKCE
+   verifier and the redirect URI. The server verifies the signature, audience, expiry, redirect URI
+   and verifier, records the code's ``jti`` in the ``revoked_token`` table so it works only once,
+   restores the user with ``deserialize_user`` and mints the CLI token with
+   ``auth_manager.generate_api_jwt()`` and ``[api_auth] jwt_cli_expiration_time``.
+
+The approval page is served with ``X-Frame-Options: DENY`` and ``Content-Security-Policy:
+frame-ancestors 'none'``. The flow grants nothing beyond the **Generate Token** dialog in the UI
+and cannot be disabled separately from it; an auth manager that overrides ``get_cli_login_methods``
+decides what it advertises instead.
+
 Token structure (REST API)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
