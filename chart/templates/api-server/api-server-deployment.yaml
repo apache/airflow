@@ -35,14 +35,7 @@ kind: Deployment
 metadata:
   name: {{ include "airflow.fullname" . }}-api-server
   labels:
-    tier: airflow
-    component: api-server
-    release: {{ .Release.Name }}
-    chart: "{{ .Chart.Name }}-{{ .Chart.Version }}"
-    heritage: {{ .Release.Service }}
-    {{- with .Values.labels }}
-      {{- toYaml . | nindent 4 }}
-    {{- end }}
+    {{- include "airflow.standardLabels" (dict "root" . "component" "api-server") | nindent 4 }}
   {{- if .Values.apiServer.annotations }}
   annotations: {{- toYaml .Values.apiServer.annotations | nindent 4 }}
   {{- end }}
@@ -77,12 +70,7 @@ spec:
   template:
     metadata:
       labels:
-        tier: airflow
-        component: api-server
-        release: {{ .Release.Name }}
-        {{- if or .Values.labels .Values.apiServer.labels }}
-          {{- mustMerge .Values.apiServer.labels .Values.labels | toYaml | nindent 8 }}
-        {{- end }}
+        {{- include "airflow.standardPodLabels" (dict "root" . "component" "api-server" "labels" .Values.apiServer.labels) | nindent 8 }}
       annotations:
         checksum/metadata-secret: {{ include (print $.Template.BasePath "/secrets/metadata-connection-secret.yaml") . | sha256sum }}
         checksum/pgbouncer-config-secret: {{ include (print $.Template.BasePath "/secrets/pgbouncer-config-secret.yaml") . | sha256sum }}
