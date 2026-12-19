@@ -1570,6 +1570,37 @@ class TestHttpAsyncHook:
                 resp.release()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra_header_name", ["X-Token", "x-token", "X-TOKEN"])
+    async def test_async_extra_options_headers_override_connection_extra_and_survive_redirect(
+        self, create_connection_without_db, redirect_servers, extra_header_name
+    ):
+        async with redirect_servers(same_origin=False) as (origin_server, seen):
+            create_connection_without_db(
+                Connection(
+                    conn_id="http_redirect_extra_options_override",
+                    conn_type="http",
+                    host=origin_server.host,
+                    port=origin_server.port,
+                    schema="http",
+                    extra=json.dumps({"X-API-Key": "secret", "X-Token": "from-conn"}),
+                )
+            )
+            hook = HttpAsyncHook(method="GET", http_conn_id="http_redirect_extra_options_override")
+            resp = await hook.run(
+                endpoint="start",
+                extra_options={"headers": {extra_header_name: "from-extra-options"}},
+            )
+            try:
+                assert resp.status == 200
+                assert len(resp.history) == 1
+                assert seen["start"]["X-API-Key"] == "secret"
+                assert seen["start"].getall("X-Token") == ["from-extra-options"]
+                assert "X-API-Key" not in seen["dest"]
+                assert seen["dest"].getall("X-Token") == ["from-extra-options"]
+            finally:
+                resp.release()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("method", "extra_options", "expected_kwargs"),
         [
@@ -1618,7 +1649,14 @@ class TestHttpAsyncHook:
         self, mocked_post, mocked_get, create_connection_without_db
     ):
         create_connection_without_db(
-            Connection(conn_id="http_with_auth", conn_type="http", host="test:8080/", login="u", password="p")
+            Connection(
+                conn_id="http_with_auth",
+                conn_type="http",
+                host="test:8080/",
+                login="u",
+                password="p",
+                extra=json.dumps({"X-Shared": "from-conn", "X-Conn": "from-conn", "X-ConnOnly": "keep"}),
+            )
         )
         mocked_post.return_value = MockAiohttpClientResponse(
             status=200,
@@ -1642,7 +1680,7 @@ class TestHttpAsyncHook:
                 extra_options={
                     "data": {"from_extra": "0"},
                     "json": {"from_extra": 0},
-                    "headers": {"X-Shared": "extra", "X-Extra": "yes"},
+                    "headers": {"x-shared": "extra", "x-conn": "from-extra", "X-Extra": "yes"},
                     "auth": mock.sentinel.extra_auth,
                 },
             )
@@ -1656,7 +1694,13 @@ class TestHttpAsyncHook:
         post_kwargs = mocked_post.call_args.kwargs
         assert post_kwargs["data"] == {"from_arg": "1"}
         assert post_kwargs["json"] == {"from_arg": 2}
-        assert post_kwargs["headers"] == {"X-Shared": "caller", "X-Caller": "yes", "X-Extra": "yes"}
+        assert post_kwargs["headers"] == {
+            "X-ConnOnly": "keep",
+            "x-conn": "from-extra",
+            "X-Extra": "yes",
+            "X-Shared": "caller",
+            "X-Caller": "yes",
+        }
         assert post_kwargs["auth"] == aiohttp.BasicAuth("u", "p")
         assert mocked_get.call_args.kwargs["params"] == {"q": "caller"}
 
