@@ -20,7 +20,9 @@ import { http, HttpResponse, type HttpHandler } from "msw";
 
 import type { TriggerAssetWatcherReferenceResponse, TriggerDetailResponse } from "openapi/requests/types.gen";
 
-const baseTrigger: TriggerDetailResponse = {
+import type { TriggerWithRetry } from "src/pages/Triggers/getNextAttemptAt";
+
+const baseTrigger: TriggerWithRetry = {
   asset_watchers: [],
   callback: null,
   classpath: "airflow.providers.standard.triggers.temporal.DateTimeTrigger",
@@ -33,6 +35,7 @@ const baseTrigger: TriggerDetailResponse = {
   last_error: null,
   last_event_at: null,
   last_failed_at: null,
+  next_attempt_at: null,
   queue: null,
   status: "running",
   task_instance: null,
@@ -41,7 +44,7 @@ const baseTrigger: TriggerDetailResponse = {
 };
 
 // One trigger of each kind: a deferred task's, a deadline callback's and a failing asset watcher's.
-export const triggers: Array<TriggerDetailResponse> = [
+export const triggers: Array<TriggerWithRetry> = [
   {
     ...baseTrigger,
     dag_id: "deferring_dag",
@@ -89,6 +92,7 @@ export const triggers: Array<TriggerDetailResponse> = [
     kind: "asset_watcher",
     last_error: "ConnectionError: broker.example.com:9092 is unreachable",
     last_failed_at: "2026-10-01T00:04:00Z",
+    next_attempt_at: "2026-10-01T00:09:00Z",
     status: "failing",
   },
 ];

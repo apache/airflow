@@ -76,6 +76,24 @@ describe("Trigger details", () => {
     );
   });
 
+  it("shows the scheduled retry beside the last failure", async () => {
+    renderAt("/triggers/3");
+
+    expect(await screen.findByRole("row", { name: /triggers\.detail\.nextAttemptAt/u })).toHaveTextContent(
+      "2026-10-01 00:09:00",
+    );
+  });
+
+  it("omits the next attempt when no retry is scheduled", async () => {
+    const trigger = { ...watcher, next_attempt_at: null };
+
+    serveTrigger(trigger);
+    renderAt("/triggers/3");
+
+    expect(await screen.findByTestId("trigger-last-error")).toBeInTheDocument();
+    expect(screen.queryByText("triggers.detail.nextAttemptAt")).not.toBeInTheDocument();
+  });
+
   it("leads back to the Triggers list from a breadcrumb", async () => {
     renderAt("/triggers/3/used_by");
 
@@ -102,6 +120,7 @@ describe("Trigger details", () => {
 
     expect(await screen.findByTestId("trigger-last-error")).toHaveTextContent("ConnectionError");
     expect(screen.getAllByText("states.running").length).toBeGreaterThan(0);
+    expect(screen.queryByText("triggers.detail.nextAttemptAt")).not.toBeInTheDocument();
     expect(screen.getByRole("row", { name: /triggers\.detail\.lastFailedAt/u })).toHaveTextContent(
       "2026-10-01",
     );
