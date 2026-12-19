@@ -63,7 +63,9 @@ from airflow.api_fastapi.execution_api.security import (
 )
 from airflow.jobs.job import Job, JobState
 from airflow.models import DagModel
+from airflow.models.asset import AssetActive, AssetModel
 from airflow.models.callback import Callback, CallbackFetchMethod, ExecutorCallback
+from airflow.models.connection import Connection
 from airflow.models.connection_test import ConnectionTestRequest, ConnectionTestState
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.renderedtifields import RenderedTaskInstanceFields
@@ -78,9 +80,11 @@ from airflow.sdk.execution_time import request_handlers, task_runner
 from airflow.sdk.execution_time.comms import DeleteXCom, GetXCom
 from airflow.utils.state import CallbackState, TaskInstanceState
 
+from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_callbacks,
+    clear_db_connections,
     clear_db_dag_bundles,
     clear_db_dags,
     clear_db_jobs,
@@ -1085,6 +1089,236 @@ class TestDagProcessorTokenOverHTTP:
     def _mark_heartbeat_expired(session, job_id: int) -> None:
         session.execute(update(Job).where(Job.id == job_id).values(latest_heartbeat=LONG_AGO))
         session.commit()
+
+
+@pytest.mark.db_test
+class TestExecutionSubject:
+    @pytest.fixture
+    def sign(self, exec_app):
+        exec_app.dependency_overrides.pop(require_auth)
+        config = {
+            "secret_key": "execution-subject-test-secret-key",
+            "audience": "urn:airflow.apache.org:task",
+        }
+        lifespan.registry.register_value(JWTValidator, JWTValidator(**config))
+        generator = JWTGenerator(**config, valid_for=300)
+        lifespan.registry.register_value(JWTGenerator, generator)
+        return generator.generate
+
+    @pytest.fixture
+    def shared_id(self, create_task_instance, session):
+        ti = create_task_instance(state=TaskInstanceState.RUNNING)
+        bundle = DagBundleModel(name="callback_bundle")
+        bundle.teams.append(Team(name="callback_team"))
+        callback = ExecutorCallback(
+            callback_def=SyncCallback("os.getpid", kwargs={}), fetch_method=CallbackFetchMethod.IMPORT_PATH
+        )
+        callback.id = ti.id
+        callback.bundle_name = bundle.name
+        callback.state = CallbackState.QUEUED
+        session.add_all([callback, bundle])
+        session.commit()
+        try:
+            yield ti
+        finally:
+            session.rollback()
+            clear_db_callbacks()
+            clear_db_variables()
+            clear_db_connections()
+            clear_db_teams()
+            session.delete(bundle)
+            session.commit()
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_callback_exchange_uses_callback_bundle(self, client, sign, shared_id, session, time_machine):
+        ti = shared_id
+        task_bundle = session.get(
+            DagBundleModel, session.scalar(select(DagModel.bundle_name).where(DagModel.dag_id == ti.dag_id))
+        )
+        task_bundle.teams.append(Team(name="task_team"))
+        session.commit()
+        session.add(
+            Connection(conn_id="shared", conn_type="http", host="callback", team_name="callback_team")
+        )
+        session.commit()
+        Variable.set("shared", "callback", team_name="callback_team")
+        Variable.set("fallback", "global")
+        time_machine.move_to(1743451846, tick=False)
+        token = sign({"sub": str(ti.id), "scope": "callback"})
+        response = client.patch(
+            f"/execution/callbacks/{ti.id}/run", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert response.status_code == 204, response.text
+        client.headers["Authorization"] = f"Bearer {response.headers['Refreshed-API-Token']}"
+        time_machine.move_to(1743451846 + 275, tick=False)
+        connection = client.get("/execution/connections/shared")
+        assert connection.status_code == 200, connection.text
+        assert connection.json()["host"] == "callback"
+        client.headers["Authorization"] = f"Bearer {connection.headers['Refreshed-API-Token']}"
+        path = "/execution/variables/shared"
+        assert client.get(path).json()["value"] == "callback"
+        assert client.put(path, json={"value": "changed"}).status_code == 201
+        assert Variable.get("shared", team_name="callback_team") == "changed"
+        assert client.delete(path).status_code == 204
+        assert client.get(path).status_code == 404
+        assert client.get("/execution/variables/fallback").json()["value"] == "global"
+
+    @conf_vars({("core", "multi_team"): "True"})
+    @pytest.mark.parametrize(
+        ("sub_type", "expected"), [("task_instance", 404), (None, 403), ("unknown", 403)]
+    )
+    def test_teamless_task_does_not_inherit_callback_team(self, client, sign, shared_id, sub_type, expected):
+        Variable.set("shared", "callback", team_name="callback_team")
+        claims = {"sub": str(shared_id.id)}
+        if sub_type is not None:
+            claims["sub_type"] = sub_type
+        token = sign(claims)
+        response = client.get("/execution/variables/shared", headers={"Authorization": f"Bearer {token}"})
+        assert response.status_code == expected
+
+    @pytest.mark.parametrize(
+        ("sub_type", "path"),
+        [
+            ("callback", "task-instances/{}/heartbeat"),
+            ("task_instance", "callbacks/{}/state"),
+        ],
+    )
+    def test_self_scope_checks_resource_type(self, client, sign, shared_id, sub_type, path):
+        token = sign({"sub": str(shared_id.id), "sub_type": sub_type})
+        response = client.request(
+            "PUT" if sub_type == "callback" else "PATCH",
+            "/execution/" + path.format(shared_id.id),
+            headers={"Authorization": f"Bearer {token}"},
+            json={"hostname": "test", "pid": 1} if sub_type == "callback" else {"state": "success"},
+        )
+        assert response.status_code == 403
+
+    @pytest.mark.parametrize(
+        ("sub_type", "other_table", "team"),
+        [("task_instance", "callback", None), ("callback", "task_instance", "callback_team")],
+    )
+    def test_typed_lookup_queries_only_subject_table(self, shared_id, session, sub_type, other_table, team):
+        token = TIToken(id=shared_id.id, claims=TIClaims(sub_type=sub_type))
+        with assert_queries_count(1, session=session), capture_orm_selects(other_table) as unrelated:
+            assert security.get_execution_team_name(token, session=session) == team
+        assert not unrelated
+
+    @pytest.mark.parametrize("sub_type", ["task_instance", "callback"])
+    def test_missing_subject_cannot_borrow_liveness(self, client, sign, shared_id, session, sub_type):
+        ti = shared_id
+        path = f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/result"
+        token = sign({"sub": str(ti.id), "sub_type": sub_type})
+        session.delete(ti if sub_type == "task_instance" else session.get(Callback, ti.id))
+        session.commit()
+        client.headers["Authorization"] = f"Bearer {token}"
+        assert client.post(path, json="value").status_code == 404
+        with conf_vars({("core", "multi_team"): "True"}):
+            assert client.put("/execution/variables/shared", json={"value": "value"}).status_code == 404
+
+    @pytest.mark.parametrize(
+        ("method", "path", "body"),
+        [
+            ("PUT", "task-instances/{ti.id}/heartbeat", {"hostname": "worker", "pid": 123}),
+            ("GET", "task-instances/{ti.id}/previous-successful-dagrun", None),
+            ("GET", "task-instances/previous/{ti.dag_id}/{ti.task_id}", None),
+            ("PATCH", "callbacks/{ti.id}/state", {"state": "success"}),
+            ("GET", "xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/result", None),
+            ("PUT", "store/asset/by-name/value?name=legacy_asset&key=result", {"value": "new"}),
+        ],
+    )
+    def test_ambiguous_legacy_subject_is_forbidden(
+        self, client, sign, shared_id, session, method, path, body
+    ):
+        ti = shared_id
+        ti.hostname, ti.pid = "worker", 123
+        session.get(Callback, ti.id).state = CallbackState.RUNNING
+        session.add(XComModelV2(task_instance_id=ti.id, key="result", value="original"))
+        asset = AssetModel(name="legacy_asset", uri="s3://legacy/asset", group="asset")
+        session.add(asset)
+        session.flush()
+        session.add(AssetActive.for_asset(asset))
+        session.commit()
+        token = sign({"sub": str(ti.id), "scope": "execution"})
+        try:
+            response = client.request(
+                method,
+                "/execution/" + path.format(ti=ti),
+                headers={"Authorization": f"Bearer {token}"},
+                json=body,
+            )
+            assert response.status_code == 403, response.text
+        finally:
+            session.rollback()
+            session.delete(asset)
+            session.commit()
+
+    @pytest.mark.parametrize("version", ["2026-06-30", "2027-02-28"])
+    def test_legacy_xcom_write_requires_unique_subject_on_all_versions(
+        self, client, sign, shared_id, session, version
+    ):
+        ti = shared_id
+        token = sign({"sub": str(ti.id)})
+        client.headers.update({"Authorization": f"Bearer {token}", "Airflow-API-Version": version})
+        path = f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/result"
+        with assert_queries_count(1):
+            assert client.post(path, json="new").status_code == 403
+        session.delete(session.get(Callback, ti.id))
+        session.commit()
+        assert client.post(path, json="new").status_code == 201
+
+    def test_legacy_callback_can_report_state_without_matching_task(self, client, sign, shared_id, session):
+        callback_id = shared_id.id
+        session.get(Callback, callback_id).state = CallbackState.RUNNING
+        session.delete(shared_id)
+        session.commit()
+        token = sign({"sub": str(callback_id), "scope": "execution"})
+        response = client.patch(
+            f"/execution/callbacks/{callback_id}/state",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"state": "success"},
+        )
+        assert response.status_code == 204, response.text
+
+    @pytest.mark.parametrize(("typed", "queries"), [(False, 2), (True, 1)])
+    def test_heartbeat_checks_only_legacy_subjects_once(
+        self, client, sign, create_task_instance, session, typed, queries
+    ):
+        ti = create_task_instance(state=TaskInstanceState.RUNNING, hostname="worker", pid=123)
+        session.commit()
+        claims = {"sub": str(ti.id)}
+        if typed:
+            claims["sub_type"] = "task_instance"
+        token = sign(claims)
+        url = f"/execution/task-instances/{ti.id}/heartbeat"
+        with assert_queries_count(queries):
+            response = client.put(
+                url, headers={"Authorization": f"Bearer {token}"}, json={"hostname": "worker", "pid": 123}
+            )
+        assert response.status_code == 204, response.text
+
+    def test_archived_task_still_makes_legacy_callback_ambiguous(self, client, sign, shared_id, session):
+        ti = shared_id
+        session.get(Callback, ti.id).state = CallbackState.RUNNING
+        ti.prepare_db_for_next_try(session)
+        session.commit()
+        token = sign({"sub": str(ti.id)})
+        response = client.patch(
+            f"/execution/callbacks/{ti.id}/state",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"state": "success"},
+        )
+        assert response.status_code == 403, response.text
+
+    def test_callback_does_not_inherit_archived_attempt(self, client, sign, shared_id, session):
+        ti = shared_id
+        ti.prepare_db_for_next_try(session)
+        session.commit()
+        token = sign({"sub": str(ti.id), "sub_type": "callback"})
+        client.headers["Authorization"] = f"Bearer {token}"
+        path = f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/result"
+        assert client.post(path, json="value").status_code == 201
+        assert client.get(path).json()["value"] == "value"
+        assert XComModelV2.get_for_attempt(ti.id, "result", session=session) is None
 
 
 @pytest.mark.db_test

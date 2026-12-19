@@ -85,7 +85,7 @@ def run_callback(
 
     callback.state = CallbackState.RUNNING
 
-    issue_execution_token(services, response, sub=str(callback_id))
+    issue_execution_token(services, response, sub=str(callback_id), sub_type="callback")
 
 
 @router.patch(
