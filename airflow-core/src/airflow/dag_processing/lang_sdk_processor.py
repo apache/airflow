@@ -176,6 +176,8 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
     """
 
     decoder: ClassVar[TypeAdapter[LangSDKToManager]] = TypeAdapter[LangSDKToManager](LangSDKToManager)
+    # External runtimes do not implement the large-integer MessagePack extension.
+    supports_large_ints: ClassVar[bool] = False
 
     bundle_config: BundleParseContext | None = None
     importer_registry: DagImporterRegistry | None = None
