@@ -84,8 +84,10 @@ The ``Running statement`` line comes from the database hook, not from this capab
 
 Arguments are logged at INFO. The result is not: by default a call logs the size of its
 result and nothing of its content. Airflow's secret masker runs on everything this
-capability logs, which is why the bearer token above shows as ``***``, but it only knows
-the secrets Airflow has registered, such as connection passwords. The rows of a query or
+capability logs, which is why the bearer token above shows as ``***``. It hides the
+secrets Airflow has registered, such as connection passwords, and any value under a key
+whose name marks it as a credential, such as ``api_key``, ``password`` or
+``authorization``, and nothing else. The rows of a query or
 the content of a file are not secrets to it and would reach the task log as they are.
 An argument can hold such data too, for example the literal values in an ``INSERT`` or the
 content a tool is asked to write. Arguments are logged anyway because they are what says

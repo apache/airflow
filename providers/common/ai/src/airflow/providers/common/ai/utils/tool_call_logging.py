@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.ai.utils.masking import mask_secrets
 from airflow.providers.common.ai.utils.tool_definition import serialize_for_llm
+from airflow.providers.common.compat.sdk import redact
 
 if TYPE_CHECKING:
     from airflow.sdk.types import Logger
@@ -47,7 +48,9 @@ def _keep_tail(text: str, max_chars: int) -> str:
 
 def _render(value: Any) -> str | None:
     try:
-        return serialize_for_llm(value)
+        # redact() also hides what sits under a key that names a credential, such as
+        # ``api_key`` or ``authorization``, which the model is shown but a log should not hold.
+        return serialize_for_llm(redact(value))
     except Exception:
         # Whatever a tool was given or returned, logging it must not fail the call.
         return None

@@ -414,9 +414,9 @@ class TestAirflowToolLogging:
             return ToolResult(content="ok")
 
         with caplog.at_level(logging.INFO, logger="airflow.providers.common.ai.tools"):
-            asyncio.run(_tool(function).call({"dsn": f"postgresql://app:{registered_secret}@db/app"}))
+            asyncio.run(_tool(function).call({"target": f"postgresql://app:{registered_secret}@db/app"}))
 
-        assert 'Tool args: {"dsn": "postgresql://app:***@db/app"}' in [r.message for r in caplog.records]
+        assert 'Tool args: {"target": "postgresql://app:***@db/app"}' in [r.message for r in caplog.records]
 
 
 @pytest.mark.enable_redact

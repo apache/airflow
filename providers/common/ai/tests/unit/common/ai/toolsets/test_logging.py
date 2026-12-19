@@ -357,6 +357,28 @@ class TestToolCallContent:
         assert reason.endswith(': [... 50 earlier characters omitted ...]  column "nme" does not exist')
 
     @pytest.mark.enable_redact
+    def test_values_under_credential_keys_are_hidden(self, logger, caplog):
+        def call_api(url: str, api_key: str, headers: dict[str, str]) -> dict[str, str]:
+            return {"status": "ok", "token": "tok-issued-1"}
+
+        with caplog.at_level(logging.INFO, logger="test.logging_toolset"):
+            _run_tool_call(
+                call_api,
+                {
+                    "url": "https://crm.example.com",
+                    "api_key": "sk-live-1",
+                    "headers": {"Authorization": "Bearer x"},
+                },
+                ToolLoggingCapability(logger=logger, log_results=True),
+            )
+
+        messages = _get_info_messages(caplog)
+        assert messages[1] == (
+            'Tool args: {"url": "https://crm.example.com", "api_key": "***", "headers": {"Authorization": "***"}}'
+        )
+        assert messages[2] == 'Tool result: {"status": "ok", "token": "***"}'
+
+    @pytest.mark.enable_redact
     def test_registered_secrets_are_masked_before_the_cut(self, logger, caplog, registered_secret):
         def run_command(command: str) -> str:
             return f"PGPASSWORD={registered_secret}"
