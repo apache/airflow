@@ -252,3 +252,191 @@ class TestServeLogs:
             ).status_code
             == 403
         )
+
+
+class TestServeGrowingLogs:
+    @pytest.mark.asyncio
+    async def test_growing_log_file_does_not_exceed_content_length(self, tmp_path, jwt_generator):
+        initial_content = b"log line\n" * 10_000  # > 64 KiB FileResponse.chunk_size
+        appended_content = b"new line written while streaming\n" * 100
+        log_file = tmp_path / "growing.log"
+        log_file.write_bytes(initial_content)
+
+        with conf_vars(
+            {
+                ("logging", "base_log_folder"): tmp_path.as_posix(),
+                ("api_auth", "jwt_leeyway"): "0",
+            }
+        ):
+            app = create_app()
+
+        token = jwt_generator.generate({"filename": "growing.log"})
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/log/growing.log",
+            "raw_path": b"/log/growing.log",
+            "query_string": b"",
+            "headers": [(b"authorization", token.encode())],
+            "server": ("testserver", 8793),
+        }
+
+        declared_content_length: int | None = None
+        received_chunks: list[bytes] = []
+        appended = False
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            nonlocal declared_content_length, appended
+            if message["type"] == "http.response.start":
+                assert message["status"] == 200
+                headers = {k.lower(): v for k, v in message["headers"]}
+                declared_content_length = int(headers[b"content-length"])
+            elif message["type"] == "http.response.body":
+                if not appended:
+                    with log_file.open("ab") as f:
+                        f.write(appended_content)
+                    appended = True
+                received_chunks.append(message.get("body", b""))
+
+        await app(scope, receive, send)
+
+        body = b"".join(received_chunks)
+        assert declared_content_length == len(initial_content)
+        assert len(body) == declared_content_length
+        assert body == initial_content
+
+    @pytest.mark.asyncio
+    async def test_growing_empty_log_file_does_not_exceed_content_length(self, tmp_path, jwt_generator):
+        log_file = tmp_path / "empty.log"
+        log_file.write_bytes(b"")
+
+        with conf_vars(
+            {
+                ("logging", "base_log_folder"): tmp_path.as_posix(),
+                ("api_auth", "jwt_leeyway"): "0",
+            }
+        ):
+            app = create_app()
+
+        token = jwt_generator.generate({"filename": "empty.log"})
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/log/empty.log",
+            "raw_path": b"/log/empty.log",
+            "query_string": b"",
+            "headers": [(b"authorization", token.encode())],
+            "server": ("testserver", 8793),
+        }
+
+        declared_content_length: int | None = None
+        received_chunks: list[bytes] = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            nonlocal declared_content_length
+            if message["type"] == "http.response.start":
+                assert message["status"] == 200
+                headers = {k.lower(): v for k, v in message["headers"]}
+                declared_content_length = int(headers[b"content-length"])
+                # File grows after stat() and response headers are sent, before body is read.
+                log_file.write_bytes(b"written right after stat\n")
+            elif message["type"] == "http.response.body":
+                received_chunks.append(message.get("body", b""))
+
+        await app(scope, receive, send)
+
+        body = b"".join(received_chunks)
+        assert declared_content_length == 0
+        assert body == b""
+
+    def test_range_and_head_requests_still_work(self, tmp_path, jwt_generator):
+        log_file = tmp_path / "sample.log"
+        log_file.write_text(LOG_DATA)
+
+        with conf_vars(
+            {
+                ("logging", "base_log_folder"): tmp_path.as_posix(),
+                ("api_auth", "jwt_leeyway"): "0",
+            }
+        ):
+            app = create_app()
+            client = TestClient(app)
+            token = jwt_generator.generate({"filename": "sample.log"})
+
+            head_resp = client.head("/log/sample.log", headers={"Authorization": token})
+            assert head_resp.status_code == 200
+            assert int(head_resp.headers["content-length"]) == len(LOG_DATA)
+
+            range_resp = client.get(
+                "/log/sample.log",
+                headers={"Authorization": token, "Range": "bytes=0-15"},
+            )
+            assert range_resp.status_code == 206
+            assert range_resp.text == LOG_DATA[:16]
+            assert range_resp.headers["content-range"] == f"bytes 0-15/{len(LOG_DATA)}"
+
+    @pytest.mark.asyncio
+    async def test_client_disconnect_closes_file_immediately(self, tmp_path, jwt_generator, monkeypatch):
+        import anyio
+
+        log_file = tmp_path / "disconnect.log"
+        log_file.write_bytes(b"log line\n" * 20_000)
+
+        opened_files: list = []
+        real_open_file = anyio.open_file
+
+        async def tracking_open_file(*args, **kwargs):
+            handle = await real_open_file(*args, **kwargs)
+            opened_files.append(handle)
+            return handle
+
+        monkeypatch.setattr(anyio, "open_file", tracking_open_file)
+
+        with conf_vars(
+            {
+                ("logging", "base_log_folder"): tmp_path.as_posix(),
+                ("api_auth", "jwt_leeyway"): "0",
+            }
+        ):
+            app = create_app()
+
+        token = jwt_generator.generate({"filename": "disconnect.log"})
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/log/disconnect.log",
+            "raw_path": b"/log/disconnect.log",
+            "query_string": b"",
+            "headers": [(b"authorization", token.encode())],
+            "server": ("testserver", 8793),
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        with anyio.CancelScope() as cancel_scope:
+
+            async def send(message):
+                if message["type"] == "http.response.body":
+                    cancel_scope.cancel()
+                    await anyio.lowlevel.checkpoint()
+
+            await app(scope, receive, send)
+
+        assert len(opened_files) == 1
+        assert opened_files[0].wrapped.closed is True
