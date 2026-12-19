@@ -182,6 +182,7 @@ class Deadline(Base):
         self.callback = Callback.create_from_sdk_def(
             callback_def=callback, prefix=CALLBACK_METRICS_PREFIX, dag_id=dag_id
         )
+        self.callback.dagrun_id = dagrun_id
         self.callback.bundle_name = bundle_name
         self.deadline_alert_id = deadline_alert_id
 
@@ -315,10 +316,10 @@ class Deadline(Base):
             session.flush()
 
         elif isinstance(self.callback, ExecutorCallback):
-            data["dag_run_id"] = str(self.dagrun.id)
             # The worker's config may not match the scheduler's, so it gets the scheduler's value.
             data[DEADLINE_CONTEXT_KEY]["multi_team"] = conf.getboolean("core", "multi_team")
             self.callback.data = data
+            self.callback.dagrun_id = self.dagrun.id
 
             self.callback.state = CallbackState.PENDING
             session.add(self.callback)
