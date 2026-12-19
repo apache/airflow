@@ -99,6 +99,7 @@ from airflow.models.asset import (
     AssetEvent,
     AssetModel,
     AssetPartitionDagRun,
+    AssetWatcherModel,
     DagScheduleAssetReference,
     PartitionedAssetKeyLog,
 )
@@ -12855,6 +12856,47 @@ class TestSchedulerJob:
         # Unreferenced trigger should be removed.
         self.job_runner._remove_unreferenced_triggers(session=session)
         assert session.scalars(select(Trigger.classpath)).one_or_none() == expected_classpath
+
+    @pytest.mark.parametrize("dag_removal", ["stale", "deleted"])
+    def test_asset_orphaning_removes_watchers_of_removed_dag(self, session, testing_dag_bundle, dag_removal):
+        """A watcher goes once its Dag file is gone, although no parse syncs its asset any more."""
+        self.job_runner = SchedulerJobRunner(job=Job())
+        asset = Asset(
+            name="watched",
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(filepath="/tmp/watched"))],
+        )
+        sync_dag_to_db(DAG(dag_id="consumer", start_date=DEFAULT_DATE, schedule=[asset]), session=session)
+        assert session.scalars(select(AssetWatcherModel.name)).all() == ["watcher"]
+
+        if dag_removal == "deleted":
+            delete_dag("consumer", session=session)
+        else:
+            session.execute(update(DagModel).where(DagModel.dag_id == "consumer").values(is_stale=True))
+
+        self.job_runner._update_asset_orphanage(session=session)
+        self.job_runner._remove_unreferenced_triggers(session=session)
+
+        assert session.scalars(select(AssetWatcherModel.name)).all() == []
+        assert session.scalars(select(Trigger.id)).all() == []
+
+    def test_asset_orphaning_keeps_watchers_of_remaining_dag(self, session, testing_dag_bundle):
+        """Removing one of the Dags scheduled on an asset leaves the asset's watcher to the others."""
+        self.job_runner = SchedulerJobRunner(job=Job())
+        asset = Asset(
+            name="watched",
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(filepath="/tmp/watched"))],
+        )
+        for dag_id in ("removed", "remaining"):
+            sync_dag_to_db(DAG(dag_id=dag_id, start_date=DEFAULT_DATE, schedule=[asset]), session=session)
+        trigger_ids = session.scalars(select(Trigger.id)).all()
+        assert len(trigger_ids) == 1
+
+        delete_dag("removed", session=session)
+        self.job_runner._update_asset_orphanage(session=session)
+        self.job_runner._remove_unreferenced_triggers(session=session)
+
+        assert session.scalars(select(AssetWatcherModel.name)).all() == ["watcher"]
+        assert session.scalars(select(Trigger.id)).all() == trigger_ids
 
     @pytest.mark.need_serialized_dag(False)
     def test_delete_unreferenced_triggers_with_null_trigger_id_ti(self, dag_maker, session):
