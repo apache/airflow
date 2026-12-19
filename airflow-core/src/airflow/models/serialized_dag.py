@@ -826,6 +826,13 @@ class SerializedDagModel(Base):
 
         if stale_alerts:
             session.flush()
+            referenced_stale_ids = set(
+                session.scalars(
+                    select(Deadline.deadline_alert_id)
+                    .where(Deadline.deadline_alert_id.in_(stale_alert_ids))
+                    .distinct()
+                ).all()
+            )
             unresolved_stale_ids = set(
                 session.scalars(
                     select(Deadline.deadline_alert_id)
@@ -838,12 +845,12 @@ class SerializedDagModel(Base):
                 ).all()
             )
             for alert in stale_alerts:
-                if alert.id not in unresolved_stale_ids:
+                if alert.id not in referenced_stale_ids:
                     session.delete(alert)
                     continue
 
                 replacements = created_by_target.get((alert.asset_id, alert.is_producer))
-                if replacements:
+                if alert.id in unresolved_stale_ids and replacements:
                     target_id = replacements[0].id
                     session.execute(
                         update(Deadline)
@@ -856,10 +863,19 @@ class SerializedDagModel(Base):
                     )
                     reassigned_alert_ids.add(target_id)
                     session.flush()
-                    session.delete(alert)
+                    still_referenced = (
+                        session.scalar(
+                            select(Deadline.id).where(Deadline.deadline_alert_id == alert.id).limit(1)
+                        )
+                        is not None
+                    )
+                    if still_referenced:
+                        alert.is_retired = True
+                    else:
+                        session.delete(alert)
                 else:
-                    # Keep the retired alert row alive so unresolved late deadlines retain
-                    # Dag/alert attribution and on_resolve behavior until resolved.
+                    # Keep the retired alert row alive so late and resolved deadlines retain
+                    # Dag/alert attribution (and unresolved late deadlines keep on_resolve behavior).
                     alert.is_retired = True
 
         if reassigned_alert_ids:

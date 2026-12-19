@@ -80,6 +80,22 @@ class DeadlineDagRunProtocol(Protocol):
     start_date: datetime | None
 
 
+def _is_static_mapper(mapper: Any) -> bool:
+    """Return True if a mapper produces static/repeating keys rather than preserving upstream time keys."""
+    from airflow.partition_mappers.allowed_key import AllowedKeyMapper
+    from airflow.partition_mappers.base import RollupMapper
+    from airflow.partition_mappers.chain import ChainMapper
+    from airflow.partition_mappers.fixed_key import FixedKeyMapper
+
+    if isinstance(mapper, (FixedKeyMapper, AllowedKeyMapper)):
+        return True
+    if isinstance(mapper, RollupMapper):
+        return _is_static_mapper(mapper.upstream_mapper)
+    if isinstance(mapper, ChainMapper):
+        return any(_is_static_mapper(child) for child in mapper.mappers)
+    return False
+
+
 def _extract_static_mapper_keys(mapper: Any) -> list[str]:
     """Return statically declared downstream partition keys for mappers without upstream schedules."""
     from airflow.partition_mappers.allowed_key import AllowedKeyMapper
@@ -348,13 +364,23 @@ class Deadline(Base):
     @classmethod
     def _get_asset_dag_ids(cls, *, session: Session, asset_id: int, is_producer: bool) -> list[str]:
         from airflow.models.asset import DagScheduleAssetReference, TaskOutletAssetReference
+        from airflow.models.dag import DagModel
         from airflow.models.deadline_alert import DeadlineAlert
         from airflow.models.serialized_dag import SerializedDagModel
 
         ref_model = TaskOutletAssetReference if is_producer else DagScheduleAssetReference
-        dag_ids = set(session.scalars(select(ref_model.dag_id).where(ref_model.asset_id == asset_id)).all())
-        latest_sdag_ids = SerializedDagModel._latest_by_version_select().with_only_columns(
-            SerializedDagModel.id
+        dag_ids = set(
+            session.scalars(
+                select(ref_model.dag_id)
+                .join(DagModel, DagModel.dag_id == ref_model.dag_id)
+                .where(ref_model.asset_id == asset_id, DagModel.is_stale.is_(False))
+            ).all()
+        )
+        latest_active_sdag_ids = (
+            SerializedDagModel._latest_by_version_select()
+            .join(SerializedDagModel.dag_model)
+            .where(DagModel.is_stale.is_(False))
+            .with_only_columns(SerializedDagModel.id)
         )
         dag_ids.update(
             session.scalars(
@@ -363,14 +389,14 @@ class Deadline(Base):
                 .where(
                     DeadlineAlert.asset_id == asset_id,
                     DeadlineAlert.is_producer.is_(is_producer),
-                    SerializedDagModel.id.in_(latest_sdag_ids),
+                    SerializedDagModel.id.in_(latest_active_sdag_ids),
                 )
             ).all()
         )
         return sorted(dag_ids)
 
     @classmethod
-    def _discover_asset_partition_keys(
+    def _discover_asset_partition_keys_with_kind(
         cls,
         *,
         session: Session,
@@ -378,7 +404,20 @@ class Deadline(Base):
         deadline_time: datetime | None = None,
         now: datetime | None = None,
         _visited_asset_ids: set[int] | None = None,
-    ) -> list[str | None]:
+    ) -> list[tuple[str | None, bool]]:
+        """
+        Discover expected partition keys for an asset with a ``is_time_based`` flag.
+
+        Returns ``(partition_key, is_time_based)`` pairs derived from non-stale producer
+        timetables (and static consumer mapper fallbacks). Time-based keys come from
+        ``CronPartitionTimetable`` (and non-static downstream mappers preserving them),
+        while static/repeating keys come from ``FixedKeyMapper``, ``AllowedKeyMapper``,
+        or ``RollupMapper`` over ``FixedKeyMapper``/``SegmentWindow``.
+
+        For assets with ``PartitionedAtRuntime`` producers or without any producer
+        declaring expected partition keys, falls back to ``[(None, False)]`` so a single
+        unkeyed deadline is scheduled per window and satisfied by any arriving key.
+        """
         from airflow.models.asset import AssetModel, resolve_ref_to_asset
         from airflow.models.serialized_dag import SerializedDagModel
         from airflow.partition_mappers.allowed_key import AllowedKeyMapper
@@ -396,13 +435,13 @@ class Deadline(Base):
 
         target_dt = timezone.coerce_datetime(deadline_time or now or timezone.utcnow())
 
-        keys: list[str] = []
-        seen: set[str] = set()
+        key_kinds: dict[str, bool] = {}
 
-        def _record(key: str) -> None:
-            if key not in seen:
-                seen.add(key)
-                keys.append(key)
+        def _record(key: str, is_time_based: bool) -> None:
+            if key in key_kinds:
+                key_kinds[key] = key_kinds[key] and is_time_based
+            else:
+                key_kinds[key] = is_time_based
 
         has_unpartitioned_producer = False
         for dag_id in cls._get_asset_dag_ids(session=session, asset_id=asset_id, is_producer=True):
@@ -416,7 +455,7 @@ class Deadline(Base):
             if isinstance(timetable, CronPartitionTimetable):
                 run_date = timetable._get_prev(target_dt)
                 _, part_key = timetable._get_partition_info(run_date=run_date)
-                _record(part_key)
+                _record(part_key, True)
                 continue
             if not isinstance(timetable, PartitionedAssetTimetable):
                 continue
@@ -442,8 +481,8 @@ class Deadline(Base):
                 upstream_specs.append((up_asset.id if up_asset is not None else None, mapper))
 
             for up_asset_id, mapper in upstream_specs:
-                up_keys: list[str | None] = (
-                    cls._discover_asset_partition_keys(
+                up_entries: list[tuple[str | None, bool]] = (
+                    cls._discover_asset_partition_keys_with_kind(
                         session=session,
                         asset_id=up_asset_id,
                         deadline_time=target_dt,
@@ -453,11 +492,18 @@ class Deadline(Base):
                     if up_asset_id is not None
                     else []
                 )
-                for mapped_key in _apply_partition_mapper(mapper, up_keys):
-                    _record(mapped_key)
+                concrete_entries = [(k, is_tb) for k, is_tb in up_entries if k is not None]
+                if not concrete_entries:
+                    for static_key in _extract_static_mapper_keys(mapper):
+                        _record(static_key, False)
+                else:
+                    mapper_is_static = _is_static_mapper(mapper)
+                    for up_key, up_is_tb in concrete_entries:
+                        for mapped_key in _apply_partition_mapper(mapper, [up_key]):
+                            _record(mapped_key, up_is_tb and not mapper_is_static)
 
-        if keys:
-            return list(keys)
+        if key_kinds:
+            return list(key_kinds.items())
 
         if not has_unpartitioned_producer:
             asset = session.get(AssetModel, asset_id)
@@ -469,26 +515,55 @@ class Deadline(Base):
                     mapper = sdag.dag.timetable.get_partition_mapper(name=asset.name, uri=asset.uri)
                     if isinstance(mapper, AllowedKeyMapper):
                         for allowed_key in mapper.allowed_keys:
-                            _record(allowed_key)
+                            _record(allowed_key, False)
                     elif (
                         isinstance(mapper, RollupMapper)
                         and isinstance(mapper.upstream_mapper, FixedKeyMapper)
                         and isinstance(mapper.window, SegmentWindow)
                     ):
                         for expected_key in sorted(mapper.to_upstream(mapper.upstream_mapper.downstream_key)):
-                            _record(expected_key)
+                            _record(expected_key, False)
 
-        return list(keys) if keys else [None]
+        return list(key_kinds.items()) if key_kinds else [(None, False)]
 
     @classmethod
-    def _discover_dag_partition_keys(
+    def _discover_asset_partition_keys(
+        cls,
+        *,
+        session: Session,
+        asset_id: int,
+        deadline_time: datetime | None = None,
+        now: datetime | None = None,
+        _visited_asset_ids: set[int] | None = None,
+    ) -> list[str | None]:
+        """
+        Return expected partition keys for an asset.
+
+        Falls back to ``[None]`` for unpartitioned assets, ``PartitionedAtRuntime``
+        producers, or assets without a producer declaring expected keys, so a single
+        unkeyed deadline is scheduled per window and satisfied by any arriving key.
+        """
+        return [
+            key
+            for key, _ in cls._discover_asset_partition_keys_with_kind(
+                session=session,
+                asset_id=asset_id,
+                deadline_time=deadline_time,
+                now=now,
+                _visited_asset_ids=_visited_asset_ids,
+            )
+        ]
+
+    @classmethod
+    def _discover_dag_partition_keys_with_kind(
         cls,
         *,
         session: Session,
         sdag: Any,
         deadline_time: datetime | None = None,
         now: datetime | None = None,
-    ) -> list[str | None]:
+    ) -> list[tuple[str | None, bool]]:
+        """Discover expected partition keys and ``is_time_based`` flags for a ``PartitionedAssetTimetable`` Dag."""
         from airflow.models.asset import AssetModel, resolve_ref_to_asset
         from airflow.partition_mappers.allowed_key import AllowedKeyMapper
         from airflow.partition_mappers.base import RollupMapper
@@ -499,16 +574,16 @@ class Deadline(Base):
 
         timetable = sdag.dag.timetable
         if not isinstance(timetable, PartitionedAssetTimetable):
-            return [None]
+            return [(None, False)]
 
         target_dt = timezone.coerce_datetime(deadline_time or now or timezone.utcnow())
-        keys: list[str] = []
-        seen: set[str] = set()
+        key_kinds: dict[str, bool] = {}
 
-        def _record(key: str) -> None:
-            if key not in seen:
-                seen.add(key)
-                keys.append(key)
+        def _record(key: str, is_time_based: bool) -> None:
+            if key in key_kinds:
+                key_kinds[key] = key_kinds[key] and is_time_based
+            else:
+                key_kinds[key] = is_time_based
 
         upstream_specs: list[tuple[int | None, Any]] = []
         for unique_key, _ in timetable.asset_condition.iter_assets():
@@ -531,8 +606,8 @@ class Deadline(Base):
             upstream_specs.append((up_asset.id if up_asset is not None else None, mapper))
 
         for up_asset_id, mapper in upstream_specs:
-            up_keys: list[str | None] = (
-                cls._discover_asset_partition_keys(
+            up_entries: list[tuple[str | None, bool]] = (
+                cls._discover_asset_partition_keys_with_kind(
                     session=session,
                     asset_id=up_asset_id,
                     deadline_time=target_dt,
@@ -541,23 +616,50 @@ class Deadline(Base):
                 if up_asset_id is not None
                 else []
             )
-            for mapped_key in _apply_partition_mapper(mapper, up_keys):
-                _record(mapped_key)
+            concrete_entries = [(k, is_tb) for k, is_tb in up_entries if k is not None]
+            if not concrete_entries:
+                for static_key in _extract_static_mapper_keys(mapper):
+                    _record(static_key, False)
+            else:
+                mapper_is_static = _is_static_mapper(mapper)
+                for up_key, up_is_tb in concrete_entries:
+                    for mapped_key in _apply_partition_mapper(mapper, [up_key]):
+                        _record(mapped_key, up_is_tb and not mapper_is_static)
 
-        if not keys:
+        if not key_kinds:
             for _, mapper in upstream_specs:
                 if isinstance(mapper, AllowedKeyMapper):
                     for allowed_key in mapper.allowed_keys:
-                        _record(allowed_key)
+                        _record(allowed_key, False)
                 elif (
                     isinstance(mapper, RollupMapper)
                     and isinstance(mapper.upstream_mapper, FixedKeyMapper)
                     and isinstance(mapper.window, SegmentWindow)
                 ):
                     for expected_key in sorted(mapper.to_upstream(mapper.upstream_mapper.downstream_key)):
-                        _record(expected_key)
+                        _record(expected_key, False)
 
-        return list(keys) if keys else [None]
+        return list(key_kinds.items()) if key_kinds else [(None, False)]
+
+    @classmethod
+    def _discover_dag_partition_keys(
+        cls,
+        *,
+        session: Session,
+        sdag: Any,
+        deadline_time: datetime | None = None,
+        now: datetime | None = None,
+    ) -> list[str | None]:
+        """Return expected partition keys for a Dag's ``PartitionedAssetTimetable``, or ``[None]``."""
+        return [
+            key
+            for key, _ in cls._discover_dag_partition_keys_with_kind(
+                session=session,
+                sdag=sdag,
+                deadline_time=deadline_time,
+                now=now,
+            )
+        ]
 
     @classmethod
     def _enqueue_resolution_callback(
@@ -709,11 +811,28 @@ class Deadline(Base):
         asset_id: int | None = None,
         now: datetime | None = None,
     ) -> int:
+        """
+        Schedule upcoming ``Deadline`` rows for active, non-retired asset and ``run_deadline`` alerts.
+
+        Only alerts belonging to standalone assets (``serialized_dag_id IS NULL``) or the latest
+        ``SerializedDagModel`` version of a non-stale Dag (``DagModel.is_stale IS FALSE``) are
+        evaluated; paused non-stale Dags remain eligible.
+
+        For cron deadlines, an event or DagRun satisfies the window if it arrives strictly after
+        the previous cron tick (``prev_dt``) and at or before ``deadline_time`` (for example, a
+        daily ``0 5 * * *`` cron counts an event from 06:00 the prior day). Time-based partition
+        keys skip the lower ``prev_dt`` bound so an already-landed partition does not retrigger
+        on faster cron ticks, while static/repeating partition keys keep the per-tick ``prev_dt``
+        window. For ``PartitionedAtRuntime`` producers or assets without a producer declaring
+        expected keys, a single unkeyed deadline (``partition_key=None``) is scheduled per window
+        and satisfied by any arriving key.
+        """
         import json
 
         from croniter import croniter
 
         from airflow.models.asset import AssetEvent, AssetModel
+        from airflow.models.dag import DagModel
         from airflow.models.dagrun import DagRun
         from airflow.models.deadline_alert import DeadlineAlert
         from airflow.models.serialized_dag import SerializedDagModel
@@ -721,8 +840,11 @@ class Deadline(Base):
         from airflow.serialization.definitions.deadline import SerializedVariableInterval
 
         current_time = now or timezone.utcnow()
-        latest_sdag_ids = SerializedDagModel._latest_by_version_select().with_only_columns(
-            SerializedDagModel.id
+        latest_active_sdag_ids = (
+            SerializedDagModel._latest_by_version_select()
+            .join(SerializedDagModel.dag_model)
+            .where(DagModel.is_stale.is_(False))
+            .with_only_columns(SerializedDagModel.id)
         )
         alert_query = select(DeadlineAlert).where(
             DeadlineAlert.is_retired.is_(False),
@@ -730,7 +852,7 @@ class Deadline(Base):
             | (DeadlineAlert.cron.isnot(None))
             | (DeadlineAlert.reference.isnot(None)),
             (DeadlineAlert.serialized_dag_id.is_(None))
-            | (DeadlineAlert.serialized_dag_id.in_(latest_sdag_ids)),
+            | (DeadlineAlert.serialized_dag_id.in_(latest_active_sdag_ids)),
         )
         if asset_id is not None:
             alert_query = alert_query.where(DeadlineAlert.asset_id == asset_id)
@@ -769,7 +891,7 @@ class Deadline(Base):
             latest_event = None
             latest_run = None
             sdag = None
-            partition_keys: list[str | None] = [None]
+            partition_key_entries: list[tuple[str | None, bool]] = [(None, False)]
             if alert.asset_id is not None:
                 asset = session.get(AssetModel, alert.asset_id)
                 if asset is None or not asset.active:
@@ -826,21 +948,21 @@ class Deadline(Base):
                 continue
 
             if alert.asset_id is not None:
-                partition_keys = cls._discover_asset_partition_keys(
+                partition_key_entries = cls._discover_asset_partition_keys_with_kind(
                     session=session,
                     asset_id=alert.asset_id,
                     deadline_time=deadline_time,
                     now=current_time,
                 )
             elif sdag is not None:
-                partition_keys = cls._discover_dag_partition_keys(
+                partition_key_entries = cls._discover_dag_partition_keys_with_kind(
                     session=session,
                     sdag=sdag,
                     deadline_time=deadline_time,
                     now=current_time,
                 )
 
-            for part_key in partition_keys:
+            for part_key, is_time_based in partition_key_entries:
                 existing = session.scalar(
                     select(cls).where(
                         cls.deadline_alert_id.in_(pool_alert_ids),
@@ -858,7 +980,7 @@ class Deadline(Base):
                         AssetEvent.timestamp <= deadline_time,
                     )
                     if alert.cron:
-                        if part_key is None:
+                        if part_key is None or not is_time_based:
                             prev_dt = timezone.coerce_datetime(
                                 croniter(alert.cron, deadline_time).get_prev(datetime)
                             )
@@ -880,7 +1002,7 @@ class Deadline(Base):
                         run_ts <= deadline_time,
                     )
                     if alert.cron:
-                        if part_key is None:
+                        if part_key is None or not is_time_based:
                             prev_dt = timezone.coerce_datetime(
                                 croniter(alert.cron, deadline_time).get_prev(datetime)
                             )
@@ -915,7 +1037,15 @@ class Deadline(Base):
         return created_count
 
     def _is_satisfied_by_asset_event(self, *, session: Session) -> bool:
-        """Check whether a matching AssetEvent already satisfied this pending asset deadline."""
+        """
+        Check whether a matching AssetEvent already satisfied this pending asset deadline.
+
+        For cron deadlines, matches events arriving strictly after the previous cron tick
+        (``prev_dt``) and at or before ``deadline_time`` (for example, a daily ``0 5 * * *``
+        cron counts an event from 06:00 the prior day). Time-based partition keys skip the
+        lower ``prev_dt`` bound once that partition lands, whereas static/repeating keys and
+        unkeyed fallback deadlines (e.g. ``PartitionedAtRuntime`` or no producer) enforce it.
+        """
         from croniter import croniter
 
         from airflow.models.asset import AssetEvent
@@ -931,7 +1061,17 @@ class Deadline(Base):
             AssetEvent.timestamp <= self.deadline_time,
         )
         if alert is not None and alert.cron:
-            if self.partition_key is None:
+            is_time_based = False
+            if self.partition_key is not None and self.asset_id is not None:
+                key_kinds = dict(
+                    self._discover_asset_partition_keys_with_kind(
+                        session=session,
+                        asset_id=self.asset_id,
+                        deadline_time=self.deadline_time,
+                    )
+                )
+                is_time_based = key_kinds.get(self.partition_key, False)
+            if self.partition_key is None or not is_time_based:
                 prev_dt = timezone.coerce_datetime(
                     croniter(alert.cron, self.deadline_time).get_prev(datetime)
                 )
@@ -987,7 +1127,17 @@ class Deadline(Base):
             run_ts <= self.deadline_time,
         )
         if alert.cron:
-            if self.partition_key is None:
+            is_time_based = False
+            if self.partition_key is not None:
+                key_kinds = dict(
+                    self._discover_dag_partition_keys_with_kind(
+                        session=session,
+                        sdag=sdag,
+                        deadline_time=self.deadline_time,
+                    )
+                )
+                is_time_based = key_kinds.get(self.partition_key, False)
+            if self.partition_key is None or not is_time_based:
                 prev_dt = timezone.coerce_datetime(
                     croniter(alert.cron, self.deadline_time).get_prev(datetime)
                 )

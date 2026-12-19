@@ -1046,16 +1046,29 @@ def get_asset_deadlines(
     session: SessionDep,
 ) -> AssetDeadlinesResponse:
     """Get configured deadline rules and scheduled/missed deadline instances for an asset."""
+    from airflow.models.dag import DagModel
     from airflow.models.deadline import Deadline
     from airflow.models.deadline_alert import DeadlineAlert
+    from airflow.models.serialized_dag import SerializedDagModel
 
     asset = session.scalar(select(AssetModel.id).where(AssetModel.id == asset_id))
     if asset is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"The Asset with id: `{asset_id}` was not found")
 
+    latest_active_sdag_ids = (
+        SerializedDagModel._latest_by_version_select()
+        .join(SerializedDagModel.dag_model)
+        .where(DagModel.is_stale.is_(False))
+        .with_only_columns(SerializedDagModel.id)
+    )
     alerts = session.scalars(
         select(DeadlineAlert)
-        .where(DeadlineAlert.asset_id == asset_id)
+        .where(
+            DeadlineAlert.asset_id == asset_id,
+            DeadlineAlert.is_retired.is_(False),
+            (DeadlineAlert.serialized_dag_id.is_(None))
+            | (DeadlineAlert.serialized_dag_id.in_(latest_active_sdag_ids)),
+        )
         .order_by(DeadlineAlert.is_producer.desc(), DeadlineAlert.created_at.asc())
     ).all()
     deadlines = session.scalars(
