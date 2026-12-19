@@ -1827,7 +1827,9 @@ class TestCancelBackfill(TestBackfillEndpoint):
         )
         assert test_client.put(f"/backfills/{b.id}/cancel").status_code == 200
         run_id = session.scalar(select(DagRun.run_id).where(DagRun.backfill_id == b.id).limit(1))
-        test_client.post(f"/dags/{dag.dag_id}/dagRuns/{run_id}/clear", json={"dry_run": False})
+        response = test_client.post(f"/dags/{dag.dag_id}/dagRuns/{run_id}/clear", json={"dry_run": False})
+        assert response.status_code == 200
+        assert response.json()["state"] == "queued"
 
         SchedulerJobRunner(job=Job())._start_queued_dagruns(session)
         session.flush()
@@ -2001,6 +2003,8 @@ class TestBackfillAuthorizationOffEventLoop(TestBackfillEndpoint):
         to_date = pendulum.parse("2024-01-03")
         backfill = Backfill(dag_id="TEST_DAG_1", from_date=from_date, to_date=to_date)
         session.add(backfill)
+        session.flush()
+        session.add(BackfillDagRun(backfill_id=backfill.id, sort_ordinal=1))
         session.commit()
         body = (
             {"dag_id": "TEST_DAG_1", "from_date": to_iso(from_date), "to_date": to_iso(to_date)}

@@ -949,7 +949,8 @@ class DagRun(Base, LoggingMixin):
                 # capacity for 1.  this could be improved.
                 coalesce(running_drs.c.num_running, text("0"))
                 < coalesce(Backfill.max_active_runs, DagModel.max_active_runs),
-                # don't set paused dag runs as running, unless the backfill is completed
+                # don't set paused Dag runs as running, unless the backfill is completed. A backfill can
+                # complete while paused, and it can't be unpaused after that
                 or_(
                     Backfill.completed_at.is_not(None),
                     not_(coalesce(cast("ColumnElement[bool]", Backfill.is_paused), False)),
