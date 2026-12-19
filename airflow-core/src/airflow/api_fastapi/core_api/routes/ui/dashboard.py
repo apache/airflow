@@ -33,6 +33,7 @@ from airflow.api_fastapi.core_api.datamodels.ui.dashboard import (
     HistoricalMetricDataResponse,
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
+from airflow.api_fastapi.core_api.security import in_filter
 from airflow.api_fastapi.core_api.security import ReadableDagsFilterDep, requires_access_dag
 from airflow.models.dag import DagModel
 from airflow.models.dagrun import DagRun
@@ -99,7 +100,7 @@ def historical_metrics(
     dag_run_filters = [
         DagRun.run_after >= start_date,
         DagRun.run_after <= end_bound,
-        DagRun.dag_id.in_(permitted_dag_ids),
+        in_filter(DagRun.dag_id, permitted_dag_ids),
     ]
 
     # Judged separately: dag runs often fit when task instances do not.
@@ -160,7 +161,7 @@ def dag_stats(
         )
         .select_from(DagModel)
         .where(DagModel.is_stale == false())
-        .where(DagModel.dag_id.in_(permitted_dag_ids))
+        .where(in_filter(DagModel.dag_id, permitted_dag_ids))
     )
     dag_counts = session.execute(dag_counts_query).one()
 
@@ -168,7 +169,7 @@ def dag_stats(
         select(DagRun.state, func.count(func.distinct(DagRun.dag_id)))
         .join(DagModel, DagModel.dag_id == DagRun.dag_id)
         .where(DagModel.is_stale == false())
-        .where(DagRun.dag_id.in_(permitted_dag_ids))
+        .where(in_filter(DagRun.dag_id, permitted_dag_ids))
         .where(DagRun.state.in_([DagRunState.RUNNING, DagRunState.QUEUED]))
         .group_by(DagRun.state)
     )
