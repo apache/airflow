@@ -281,7 +281,16 @@ on top of the Dag's, and a task's param replaces a Dag param of the same name fo
 
 A param is a ``value`` or ``required: true``, never both and never neither, and the ``value`` and the
 ``schema`` have to be JSON. A ``schema`` cannot have a ``default``, ``description`` or ``source`` key, which
-Airflow reads as the param's own. A task cannot read its params yet.
+Airflow reads as the param's own. A param name cannot be empty, which Python allows. A task cannot read its
+params yet.
+
+A Dag with a ``schedule`` cannot have a param with no default, as in Python: ``new Dag`` throws. That covers
+``"@once"``, ``"@continuous"`` and a cron expression. Only a Dag with no schedule can have a
+``required: true`` param, because every run of a scheduled Dag is created without a ``conf``.
+
+The SDK does not check a default against its schema when the Dag is defined, because it has no JSON Schema
+validator. Airflow rejects a default that does not match its schema when it creates a run, so on a scheduled
+Dag every run would fail. Check the defaults against their schemas yourself.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~

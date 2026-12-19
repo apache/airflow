@@ -30,6 +30,11 @@ import { toPlainJson } from "./plain-json.js";
  * Give it a `value`, its default, or `required: true` when the run's `conf` has to supply it. A
  * `value` of `null` is a default like any other, so a run that leaves the param out passes when the
  * `schema` allows null.
+ *
+ * The `value` is not checked against the `schema` when the Dag is defined, because the SDK has no
+ * JSON Schema validator. Airflow rejects a default that does not match its schema when a run is
+ * created, so on a scheduled Dag every run would fail. A Dag with a schedule cannot have a param
+ * with `required: true`; only a Dag with no schedule can.
  */
 export type Param = {
   readonly description?: string;
@@ -42,7 +47,11 @@ export type Param = {
   | { readonly required: true; readonly value?: never }
 );
 
-/** The params of a Dag or a task, by name. */
+/**
+ * The params of a Dag or a task, by name. A param name cannot be empty, which Python allows. A name
+ * of `__proto__` has to be a computed key, `["__proto__"]: ...`, as a literal one sets the
+ * prototype.
+ */
 export type Params = Readonly<Record<string, Param>>;
 
 const PARAM_KEYS: ReadonlySet<string> = new Set(["value", "description", "schema", "required"]);
@@ -65,7 +74,8 @@ export function checkParams(params: unknown, owner: string): Params {
   if (!isPlainRecord(params)) {
     throw new Error(`params in the spec for ${owner} must be an object of params by name`);
   }
-  const checked: Record<string, Param> = {};
+  // No prototype, so a param named `__proto__` is kept like any other.
+  const checked: Record<string, Param> = Object.create(null) as Record<string, Param>;
   for (const [name, param] of Object.entries(params)) {
     checked[name] = checkParam(name, param, owner);
   }

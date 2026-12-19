@@ -82,7 +82,13 @@ function deepFreeze(value: unknown, describe: () => string, seen: WeakSet<object
   }
   const copy: Record<string, unknown> = {};
   for (const [key, nested] of Object.entries(value)) {
-    copy[key] = deepFreeze(nested, describe, seen);
+    // defineProperty, not assignment: `copy["__proto__"] = x` sets the prototype and drops the key.
+    Object.defineProperty(copy, key, {
+      value: deepFreeze(nested, describe, seen),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return Object.freeze(copy);
 }
@@ -130,6 +136,12 @@ export interface DagSpec extends GeneratedDagFields {
   /**
    * The Dag's params, by name. A run's `conf` is validated against them, and the trigger form is
    * built from them. Each task of the Dag carries them too, with the task's own `params` on top.
+   *
+   * A Dag with a `schedule`, `"@once"` and `"@continuous"` included, cannot have a param with no
+   * default (`required: true`), as in Python: the `Dag` throws. Only a Dag with no schedule can. The
+   * defaults are not checked against their schemas here, as Python does for a scheduled Dag, because
+   * the SDK has no JSON Schema validator. Airflow rejects a default that does not match its schema
+   * when a run is created, so on a scheduled Dag every run would fail.
    */
   readonly params?: Params;
 }
@@ -2154,7 +2166,16 @@ function validateDagSpec(dagId: string, spec: DagSpec): void {
     }
   }
   rejectBlankQueue(value["queue"], `Dag "${dagId}"`);
-  checkParams(value["params"], `Dag "${dagId}"`);
+  const params = checkParams(value["params"], `Dag "${dagId}"`);
+  // As Python's DAG does, but only for a missing default: the defaults are not checked against
+  // their schemas here. A null schedule is the only one that never runs, so only it is exempt.
+  const scheduled = value["schedule"] !== undefined && value["schedule"] !== null;
+  if (scheduled && Object.values(params).some((param) => "required" in param)) {
+    throw new Error(
+      `Dag "${dagId}" is not allowed to define a Schedule, as there are required params without ` +
+        "default values",
+    );
+  }
 }
 
 function rejectBlankQueue(queue: unknown, owner: string): void {

@@ -20,7 +20,8 @@
 import { describe, expect, it } from "vitest";
 
 import { serializeDag } from "../../src/coordinator/serde.js";
-import { Dag, finalizeDag } from "../../src/sdk/dag.js";
+import { Dag, finalizeDag, type DagSpec } from "../../src/sdk/dag.js";
+import { triggerDagRun } from "../../src/sdk/trigger-dag-run.js";
 import type { Params } from "../../src/sdk/param.js";
 import { untyped } from "../helpers/casts.js";
 
@@ -181,6 +182,122 @@ describe("Dag params", () => {
     const param = (serialize(dag)["params"] as [string, Json][])[0]![1];
 
     expect(param["default"]).toBe("us");
+  });
+});
+
+describe("params on every kind of task", () => {
+  const param = (value: unknown, source: string) => ({
+    __class: "airflow.sdk.definitions.param.Param",
+    default: value,
+    description: null,
+    schema: EMPTY_SCHEMA,
+    source,
+  });
+
+  it("gives the Dag's params to a condition, a switch, a trigger and a grouped task", () => {
+    const dag = new Dag("report", { params: { region: { value: "us" } } });
+    const own = { params: { dryRun: { value: false } } };
+    const done = dag.task("done", () => {});
+    dag.if(async () => true, undefined, { taskId: "has_rows", ...own }).then(done);
+    const left = dag.task("left", () => {});
+    dag.switch(async () => left, undefined, { taskId: "pick", ...own }).case(left);
+    dag.task(triggerDagRun({ dagId: "downstream" }), undefined, { taskId: "trigger", ...own });
+    dag.taskGroup("stage").task("grouped", () => {}, undefined, own);
+    dag.taskGroup("bare").task("plain", () => {});
+
+    const serialized = serialize(dag);
+
+    for (const taskId of ["has_rows", "pick", "trigger", "stage.grouped"]) {
+      expect(taskParams(serialized, taskId), taskId).toEqual([
+        ["region", param("us", "dag")],
+        ["dryRun", param(false, "task")],
+      ]);
+    }
+    expect(taskParams(serialized, "bare.plain")).toEqual([["region", param("us", "dag")]]);
+  });
+});
+
+describe("a falsy default", () => {
+  it.each([
+    ["0", 0],
+    ["the empty string", ""],
+    ["false", false],
+  ])("is a default and not a required param: %s", (_label, value) => {
+    const dag = new Dag("report", { schedule: "@daily", params: { falsy: { value } } });
+    dag.task("only", () => {});
+
+    const serialized = serialize(dag);
+    const [, written] = (serialized["params"] as [string, Json][])[0]!;
+
+    expect(written["default"]).toBe(value);
+    expect(taskParams(serialized, "only")).toEqual([
+      ["falsy", expect.objectContaining({ default: value, source: "dag" })],
+    ]);
+  });
+});
+
+describe("a param named __proto__", () => {
+  it("is kept, in declaration order, like any other", () => {
+    const params = {
+      first: { value: 1 },
+      ["__proto__"]: { value: "p" },
+      last: { value: 3 },
+    } as Params;
+    expect(Object.keys(params)).toEqual(["first", "__proto__", "last"]);
+    const dag = new Dag("report", { params });
+    dag.task("only", () => {}, undefined, { params: { ["__proto__"]: { value: "t" } } as Params });
+
+    const serialized = serialize(dag);
+
+    expect((serialized["params"] as [string, Json][]).map(([name]) => name)).toEqual([
+      "first",
+      "__proto__",
+      "last",
+    ]);
+    expect((serialized["params"] as [string, Json][])[1]![1]["default"]).toBe("p");
+    expect(taskParams(serialized, "only")).toEqual([
+      ["first", expect.objectContaining({ source: "dag" })],
+      ["__proto__", expect.objectContaining({ default: "t", source: "task" })],
+      ["last", expect.objectContaining({ source: "dag" })],
+    ]);
+  });
+});
+
+describe("a required param on a Dag", () => {
+  const required: Params = { owner: { required: true } };
+  const build = (spec: Record<string, unknown>) => () =>
+    new Dag("report", untyped<DagSpec>({ ...spec, params: required }));
+
+  it.each([
+    ["a cron schedule", "0 6 * * *"],
+    ["@daily", "@daily"],
+    ["@once", "@once"],
+    ["@continuous", "@continuous"],
+  ])("is rejected with %s, as Python does", (_label, schedule) => {
+    expect(build({ schedule })).toThrow(
+      'Dag "report" is not allowed to define a Schedule, as there are required params without default values',
+    );
+  });
+
+  it("is accepted with no schedule", () => {
+    expect(build({})).not.toThrow();
+  });
+
+  it("is accepted with a null schedule", () => {
+    expect(build({ schedule: null })).not.toThrow();
+  });
+
+  it("is not a problem for a scheduled Dag whose params all have defaults", () => {
+    expect(
+      () => new Dag("report", { schedule: "@daily", params: { region: { value: "us" } } }),
+    ).not.toThrow();
+  });
+
+  it("does not stop a task from declaring a required param", () => {
+    const dag = new Dag("report", { schedule: "@daily" });
+    expect(() =>
+      dag.task("report", () => {}, undefined, { params: { owner: { required: true } } }),
+    ).not.toThrow();
   });
 });
 
