@@ -29,6 +29,10 @@ import {
 } from "openapi/queries";
 import { TaskInstanceService } from "openapi/requests";
 
+import { toaster } from "src/system-components";
+
+import { Wrapper } from "src/utils/Wrapper";
+
 import { useClearTaskInstances } from "./useClearTaskInstances";
 
 afterEach(() => vi.restoreAllMocks());
@@ -122,4 +126,25 @@ it("invalidates the run's Gantt and map index pages while a mapped task is expan
 
   expect(queryClient.getQueryState(gantt)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(mappedPage)?.isInvalidated).toBe(true);
+});
+
+it.each([
+  "Cannot clear running task instances",
+  "AirflowClearRunningTaskException: Disable 'prevent_running_task' to proceed, or wait until the task is not running, queued, or scheduled state.",
+])("shows why the API refused to clear instead of the bare status text: %s", async (detail) => {
+  vi.spyOn(TaskInstanceService, "postClearTaskInstances").mockRejectedValue({
+    body: { detail },
+    message: "Conflict",
+    status: 409,
+  });
+  const createToast = vi.spyOn(toaster, "create").mockImplementation(() => "toast-id");
+  const { result } = renderHook(() => useClearTaskInstances({ dagRunId: "run", onSuccessConfirm: vi.fn() }), {
+    wrapper: Wrapper,
+  });
+
+  act(() => result.current.mutate({ dagId: "dag", requestBody: { dag_run_id: "run" } }));
+
+  await waitFor(() =>
+    expect(createToast).toHaveBeenCalledWith(expect.objectContaining({ description: detail, type: "error" })),
+  );
 });
