@@ -20,6 +20,8 @@ import asyncio
 import gzip
 import io
 import json
+import sys
+import types
 import uuid
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -76,6 +78,36 @@ def object_store(monkeypatch):
     fs.pipe(f"{bucket}/reports/..%2Fsecret.txt", b"a key inside the root\n")
     yield ObjectStorageToolset(f"memory:/{bucket}/reports", conn_id=conn_id)
     fs.rm(bucket, recursive=True)
+
+
+class _PdfError(Exception):
+    pass
+
+
+@pytest.fixture
+def pdf_pages(monkeypatch):
+    """Stand in for pypdf: a PDF's pages are the lines of its bytes, and ``corrupt`` cannot be read."""
+
+    class Page:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def extract_text(self) -> str:
+            return self.text
+
+    class PdfReader:
+        def __init__(self, stream: io.BytesIO) -> None:
+            content = stream.read().decode()
+            if content == "corrupt":
+                raise _PdfError("EOF marker not found")
+            self.pages = [Page(text) for text in content.split("\n")]
+
+    pypdf = types.ModuleType("pypdf")
+    pypdf.PdfReader = PdfReader  # type: ignore[attr-defined]
+    errors = types.ModuleType("pypdf.errors")
+    errors.PyPdfError = _PdfError  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pypdf", pypdf)
+    monkeypatch.setitem(sys.modules, "pypdf.errors", errors)
 
 
 def _call(toolset: ObjectStorageToolset, name: str, arguments: dict[str, Any]) -> Any:
@@ -367,6 +399,38 @@ class TestReadFile:
     def test_refuses_what_it_cannot_read_as_text(self, storage, path, match):
         with pytest.raises(ToolFailed, match=match):
             _call(ObjectStorageToolset(f"file://{storage}"), "read_file", {"path": path})
+
+    def test_reads_a_pdf_as_the_text_of_its_pages(self, storage, pdf_pages):
+        (storage / "report.pdf").write_text("Revenue up 4%.\n\nSee appendix.")
+        toolset = ObjectStorageToolset(f"file://{storage}")
+
+        result = _call(toolset, "read_file", {"path": "report.pdf"})
+        window = _call(toolset, "read_file", {"path": "report.pdf", "offset": 5, "limit": 2})
+
+        assert result == "[page 1]\nRevenue up 4%.\n[page 2]\n\n[page 3]\nSee appendix."
+        assert window == "[page 3]\nSee appendix."
+
+    @pytest.mark.parametrize(
+        ("content", "match"),
+        [
+            pytest.param(" \n", "has no text layer", id="scanned"),
+            pytest.param(
+                "corrupt", "cannot be read: ValueError: not a readable PDF: EOF marker", id="corrupt"
+            ),
+        ],
+    )
+    def test_refuses_a_pdf_it_cannot_get_text_from(self, storage, pdf_pages, content, match):
+        (storage / "scan.pdf").write_text(content)
+
+        with pytest.raises(ToolFailed, match=match):
+            _call(ObjectStorageToolset(f"file://{storage}"), "read_file", {"path": "scan.pdf"})
+
+    def test_refuses_a_pdf_without_the_pdf_extra(self, storage, monkeypatch):
+        monkeypatch.setitem(sys.modules, "pypdf", None)
+        (storage / "report.pdf").write_text("text")
+
+        with pytest.raises(ToolFailed, match="cannot be read: AirflowOptionalProviderFeatureException"):
+            _call(ObjectStorageToolset(f"file://{storage}"), "read_file", {"path": "report.pdf"})
 
     def test_refuses_a_file_over_the_read_limit(self, storage):
         with pytest.raises(ToolFailed, match="larger than the 8B"):
