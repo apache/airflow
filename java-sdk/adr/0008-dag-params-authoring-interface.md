@@ -46,8 +46,8 @@ serialization writes empty params today, so a Dag definition gets no trigger for
    would otherwise work. Use a `LinkedHashMap` to choose the order.
 4. A task reads `context.ti.params` as a `Map<String, Object>`, or binds it with
    `context.ti.getParams(Class<T>)`, the same way `DagRun.getConf` binds conf. Both work in a stub
-   TaskHandler too. This is a follow-up: a task cannot read its params yet, and the examples below show the
-   target.
+   TaskHandler too. The SDK does not implement this decision: a task cannot read its params, and the
+   examples below show the API decided here.
 5. A param name is not empty or blank. `DagDef.param`, `TaskRef.param` and the `@Airflow.Params` path reject one
    with an `IllegalArgumentException`.
 6. A Dag with a schedule cannot have a required param, as in Python: a scheduled run has no conf, so every run

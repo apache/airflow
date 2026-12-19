@@ -377,7 +377,7 @@ Params follow these rules, which Python's ``DAG`` applies too:
   so a scheduled Dag with a default that does not match its schema is accepted, and then every run it creates
   fails. Check such a default by hand.
 
-A task cannot read its params yet.
+A task cannot read its params.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
