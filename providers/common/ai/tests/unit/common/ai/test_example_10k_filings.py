@@ -14,7 +14,12 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""The 10-K examples save each filing from SEC EDGAR as their spec says, load it, and check it against the spec."""
+"""
+The 10-K examples save each filing from SEC EDGAR as their spec says, load it, and check it against the spec.
+
+The LlamaIndex example then adds each filing's chunks to one pgvector table, under an ID per filing,
+and searches only a company's chunks.
+"""
 
 from __future__ import annotations
 
@@ -23,15 +28,22 @@ import importlib
 import inspect
 import io
 import logging
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from llama_index.core import MockEmbedding
 
-from airflow.providers.common.ai.example_dags import sec_edgar
+from airflow.providers.common.ai.example_dags import filings_10k, sec_edgar
 from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
+from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
+from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
 from airflow.providers.common.compat.sdk import AirflowFailException, ObjectStoragePath
+
+from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
 
 SPEC = DocumentSpec.load(Path(sec_edgar.__file__).parent / "filings_10k.spec.yaml")
 USER_AGENT = "Jane Doe jane@example.com"
@@ -128,11 +140,14 @@ def _load(example, folder, html: str, spec: DocumentSpec = SPEC, name: str = EXA
     )
 
 
-@pytest.mark.parametrize("name", EXAMPLES)
-def test_both_examples_use_the_sec_edgar_source_and_the_10k_spec(name):
+@pytest.mark.parametrize(
+    ("name", "download"),
+    [("example_llamaindex_10k", "download_recent_filings"), ("example_langchain_10k", "download_filing")],
+)
+def test_both_examples_use_the_sec_edgar_source_and_the_10k_spec(name, download):
     module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{name}")
 
-    assert module.download_filing is sec_edgar.download_filing
+    assert getattr(module, download) is getattr(sec_edgar, download)
     assert module.check_filing is sec_edgar.check_filing
     assert module.SPEC == SPEC
 
@@ -364,10 +379,92 @@ def test_download_filings_sends_the_dags_user_agent(name, example, tmp_path):
     module, dag = _index_dag(name)
     with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>") as get_bytes:
         dag.get_task("download_filings").python_callable(
-            params={"tickers": "AAPL", "filings_path": str(tmp_path)}
+            params={"tickers": "AAPL", "filings_path": str(tmp_path), "filings_per_company": 1}
         )
 
     assert get_bytes.call_args.args[1] == module.EDGAR_USER_AGENT
+
+
+# Three 10-Ks among EDGAR's recent filings, newest first.
+THREE_10KS = copy.deepcopy(SUBMISSIONS)
+for _field, _value in {
+    "form": "10-K",
+    "accessionNumber": "0000320193-23-000106",
+    "primaryDocument": "aapl-20230930.htm",
+    "filingDate": "2023-11-03",
+    "reportDate": "2023-09-30",
+}.items():
+    THREE_10KS["filings"]["recent"][_field].append(_value)
+
+
+def test_the_latest_filings_are_each_saved_under_their_own_path(example, tmp_path):
+    example._edgar_get_json.return_value = THREE_10KS
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>") as get_bytes:
+        filings = example.download_recent_filings("AAPL", str(tmp_path), SPEC, USER_AGENT, count=3)
+
+    assert [
+        (
+            Path(filing["source_path"]).relative_to(tmp_path).parts,
+            filing["metadata_fields"]["fiscal_period_end"],
+        )
+        for filing in filings
+    ] == [
+        (("320193", "000032019325000079", "aapl-20250927.htm"), "2025-09-27"),
+        (("320193", "000032019324000123", "aapl-20240928.htm"), "2024-09-28"),
+        (("320193", "000032019323000106", "aapl-20230930.htm"), "2023-09-30"),
+    ]
+    assert get_bytes.call_count == 3
+    assert all(Path(filing["source_path"]).exists() for filing in filings)
+
+
+def test_a_company_with_fewer_filings_gets_the_ones_it_has(example, tmp_path, caplog):
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>"):
+        filings = example.download_recent_filings("AAPL", str(tmp_path), SPEC, USER_AGENT, count=3)
+
+    assert [filing["metadata_fields"]["fiscal_period_end"] for filing in filings] == [
+        "2025-09-27",
+        "2024-09-28",
+    ]
+    assert "Found 2 10-K or 10-KT filings for CIK 0000320193 in EDGAR's recent filings, fewer than the 3" in (
+        caplog.text
+    )
+
+
+def test_a_count_below_one_fails_without_retrying(example, tmp_path):
+    with pytest.raises(AirflowFailException, match="count must be at least 1, got 0"):
+        example.download_recent_filings("AAPL", str(tmp_path), SPEC, USER_AGENT, count=0)
+
+
+def test_the_index_dag_fetches_the_latest_filing_by_default():
+    _, dag = _index_dag(EXAMPLES[0])
+
+    assert dag.params["filings_per_company"] == 1
+
+
+def test_each_of_a_companys_filings_is_indexed_under_its_own_id_and_year(example, tmp_path):
+    _, dag = _index_dag(EXAMPLES[0])
+    example._edgar_get_json.return_value = THREE_10KS
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=_filing_html().encode()):
+        filings = dag.get_task("download_filings").python_callable(
+            params={"tickers": "AAPL", "filings_path": str(tmp_path), "filings_per_company": 3}
+        )
+    loaded = [
+        DocumentLoaderOperator(task_id="load_filings", **_loader_settings(EXAMPLES[0]), **kwargs).execute(
+            context={}
+        )
+        for kwargs in filings
+    ]
+
+    result = dag.get_task("check_filings").python_callable(loaded=loaded, ti=MagicMock(spec=["xcom_push"]))
+
+    assert [
+        {(doc["metadata"]["document_id"], doc["metadata"]["fiscal_year"]) for doc in kwargs["documents"]}
+        for kwargs in result
+    ] == [
+        {("0000320193/10-K/2025-09-27", 2025)},
+        {("0000320193/10-K/2024-09-28", 2024)},
+        {("0000320193/10-K/2023-09-30", 2023)},
+    ]
 
 
 @pytest.mark.parametrize("name", EXAMPLES)
@@ -417,3 +514,387 @@ def test_held_back_is_pushed_empty_when_every_filing_passes(name, example, tmp_p
     dag.get_task("check_filings").python_callable(loaded=[_load(example, tmp_path, _filing_html())], ti=ti)
 
     ti.xcom_push.assert_called_once_with(key="held_back", value=[])
+
+
+def _checked_filing(example, folder) -> dict:
+    """The arguments the LlamaIndex index Dag's check_filings gives build_index for one filing."""
+    _, dag = _index_dag(EXAMPLES[0])
+    loaded = _load(example, folder, _filing_html())
+    [kwargs] = dag.get_task("check_filings").python_callable(
+        loaded=[loaded], ti=MagicMock(spec=["xcom_push"])
+    )
+    return kwargs
+
+
+def test_each_item_of_a_filing_carries_the_filings_id_and_fiscal_year(example, tmp_path):
+    kwargs = _checked_filing(example, tmp_path)
+
+    assert list(kwargs) == ["documents"]
+    assert [
+        (doc["metadata"]["document_id"], doc["metadata"]["fiscal_year"]) for doc in kwargs["documents"]
+    ] == [("0000320193/10-K/2025-09-27", 2025)] * len(SPEC.required_sections)
+
+
+def test_indexing_a_filing_again_replaces_its_chunks(example, tmp_path):
+    kwargs = _checked_filing(example, tmp_path)
+    store = MemoryVectorStore()
+
+    def build_index():
+        LlamaIndexEmbeddingOperator(
+            task_id="build_index",
+            embed_model=MockEmbedding(embed_dim=8),
+            vector_store=lambda: store,
+            **kwargs,
+        ).execute(context={})
+        return sorted(row["node_id"] for row in store.rows)
+
+    first, second = build_index(), build_index()
+
+    assert len(second) == len(first)
+    assert set(second).isdisjoint(first)
+    # Each chunk sits under the filing's ID, and keeps the item it came from.
+    assert {row["metadata"]["ref_doc_id"] for row in store.rows} == {"0000320193/10-K/2025-09-27"}
+    assert {row["metadata"]["section"] for row in store.rows} == {
+        section.heading for section in SPEC.required_sections
+    }
+
+
+def test_both_dags_use_the_filings_store():
+    module, index_dag = _index_dag(EXAMPLES[0])
+    analysis_dag = module.example_llamaindex_10k_analysis()
+
+    assert index_dag.get_task("build_index").partial_kwargs["vector_store"] is module.filings_store
+    assert analysis_dag.get_task("retrieve").partial_kwargs["vector_store"] is module.filings_store
+
+
+def _analysis_task(task_id: str):
+    module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{EXAMPLES[0]}")
+    return module.example_llamaindex_10k_analysis().get_task(task_id)
+
+
+@pytest.mark.parametrize(
+    ("sub_question", "filters"),
+    [
+        pytest.param({"ticker": " aapl"}, {"ticker": "AAPL"}, id="no-year"),
+        pytest.param({"ticker": "AAPL", "fiscal_year": None}, {"ticker": "AAPL"}, id="year-left-empty"),
+        pytest.param(
+            {"ticker": "AAPL", "fiscal_year": 2024}, {"ticker": "AAPL", "fiscal_year": 2024}, id="year"
+        ),
+    ],
+)
+def test_each_sub_question_searches_only_its_companys_chunks(sub_question, filters):
+    kwargs = _analysis_task("build_retrieval_kwargs").python_callable(
+        sub_questions=[{"sub_question": "How did revenue change?", **sub_question}]
+    )
+
+    assert kwargs == [{"query": "How did revenue change?", "filters": filters}]
+
+
+def test_retrieval_merges_vector_and_keyword_search():
+    partial_kwargs = _analysis_task("retrieve").partial_kwargs
+
+    assert (partial_kwargs["hybrid_search"], partial_kwargs["top_k"], partial_kwargs["sparse_top_k"]) == (
+        True,
+        5,
+        10,
+    )
+
+
+def test_a_sub_question_about_one_year_finds_only_that_years_filing(example, tmp_path):
+    fiscal_2025 = _checked_filing(example, tmp_path)
+    fiscal_2024 = copy.deepcopy(fiscal_2025)
+    for document in fiscal_2024["documents"]:
+        document["metadata"].update(fiscal_period_end="2024-09-28", fiscal_year=2024)
+        document["metadata"]["document_id"] = "0000320193/10-K/2024-09-28"
+    store = MemoryVectorStore()
+    for kwargs in (fiscal_2024, fiscal_2025):
+        LlamaIndexEmbeddingOperator(
+            task_id="build_index",
+            embed_model=MockEmbedding(embed_dim=8),
+            vector_store=lambda: store,
+            **kwargs,
+        ).execute(context={})
+    [retrieval_kwargs] = _analysis_task("build_retrieval_kwargs").python_callable(
+        sub_questions=[{"sub_question": "What are the risk factors?", "ticker": "AAPL", "fiscal_year": 2024}]
+    )
+
+    result = LlamaIndexRetrievalOperator(
+        task_id="retrieve",
+        embed_model=MockEmbedding(embed_dim=8),
+        vector_store=lambda: store,
+        top_k=50,
+        hybrid_search=True,
+        **retrieval_kwargs,
+    ).execute(context={})
+
+    assert result["chunks"]
+    assert {chunk["metadata"]["document_id"] for chunk in result["chunks"]} == {"0000320193/10-K/2024-09-28"}
+
+
+def _chunk(text: str, ticker: str, section: str) -> dict:
+    return {
+        "text": text,
+        "score": 0.03,
+        "metadata": {
+            "ticker": ticker,
+            "fiscal_year": 2025,
+            "form_type": "10-K",
+            "section": section,
+            "document_id": f"{ticker}/10-K/2025",
+            "cik": "0000000001",
+        },
+        "node_id": text,
+    }
+
+
+_SUB_QUESTIONS = [
+    {"sub_question": "How did Apple's revenue change?", "ticker": "AAPL"},
+    {"sub_question": "How did Microsoft's revenue change?", "ticker": "MSFT"},
+]
+_RESULTS = [
+    {
+        "query": "How did Apple's revenue change?",
+        "chunks": [
+            _chunk(
+                "iPhone net sales fell 2% to $201 billion. Demand was weaker in Greater China.",
+                "AAPL",
+                "Item 7. MD&A",
+            ),
+            _chunk("Services net sales rose 14% to $96 billion.", "AAPL", "Item 8. Financial Statements"),
+        ],
+    },
+    {
+        "query": "How did Microsoft's revenue change?",
+        "chunks": [_chunk("Cloud revenue rose 23%. Azure grew fastest.", "MSFT", "Item 7. MD&A")],
+    },
+]
+
+
+def _collected():
+    return _analysis_task("collect_results").python_callable(sub_questions=_SUB_QUESTIONS, results=_RESULTS)
+
+
+def _format_report(findings=(), risks=()):
+    """Run format_report on a report with these findings and key risks; return its text and rows."""
+    report = {
+        "executive_summary": "Microsoft grew faster.",
+        "company_findings": list(findings),
+        "key_risks": list(risks),
+        "recommendations": ["Watch cloud capacity."],
+    }
+    ti = MagicMock(spec=["xcom_push"])
+    text = _analysis_task("format_report").python_callable(report=report, collected=_collected(), ti=ti)
+    ti.xcom_push.assert_called_once()
+    assert ti.xcom_push.call_args.kwargs["key"] == "checked_findings"
+    return text, ti.xcom_push.call_args.kwargs["value"]
+
+
+def test_each_retrieved_passage_is_labeled_as_a_source():
+    collected = _collected()
+
+    assert (
+        "## AAPL -- How did Apple's revenue change?\n  [S1] iPhone net sales fell 2% to $201 billion."
+        in collected["context"]
+    )
+    assert "\n  [S2] Services net sales rose 14%" in collected["context"]
+    assert (
+        "## MSFT -- How did Microsoft's revenue change?\n  [S3] Cloud revenue rose 23%."
+        in collected["context"]
+    )
+    assert collected["sources"]["S3"] == {
+        "text": "Cloud revenue rose 23%. Azure grew fastest.",
+        "ticker": "MSFT",
+        "fiscal_year": 2025,
+        "form_type": "10-K",
+        "section": "Item 7. MD&A",
+        "document_id": "MSFT/10-K/2025",
+    }
+
+
+def _statement(ticker, finding, sources, quote=""):
+    return {"ticker": ticker, "finding": finding, "sources": sources, "quote": quote}
+
+
+def test_the_report_publishes_only_what_the_passages_it_cites_support():
+    text, rows = _format_report(
+        findings=[
+            _statement(
+                "AAPL",
+                "Services grew while iPhone shrank.",
+                ["S1", "S2"],
+                "iPhone net sales fell 2% to $201 billion.",
+            ),
+            _statement("aapl ", "Apple will grow 30% next year.", []),
+            _statement("MSFT", "Cloud rose 23%.", ["S3"], "Cloud revenue rose 23%."),
+            _statement("MSFT", "Margins doubled.", ["S9"], "Margins doubled."),
+            _statement("MSFT", "iPhone sales fell.", ["S1"], "iPhone net sales fell 2% to $201 billion."),
+            _statement("AAPL", "Services revenue tripled.", ["S2"], "Services net sales tripled."),
+            _statement("AAPL", "Services did well.", ["S2"], ""),
+        ],
+        risks=[
+            _statement("AAPL", "Demand in China is weaker.", ["S1"], "Demand was weaker in Greater China."),
+            _statement("MSFT", "Datacenter capacity is short.", ["S3"], "Capacity is constrained."),
+        ],
+    )
+
+    findings, _, rest = text.partition("# Key Risks")
+    risks, _, rest = rest.partition("# Recommendations")
+    assert (
+        "## AAPL\n- Services grew while iPhone shrank. [S1, S2]\n"
+        '  > "iPhone net sales fell 2% to $201 billion."'
+    ) in findings
+    assert '## MSFT\n- Cloud rose 23%. [S3]\n  > "Cloud revenue rose 23%."' in findings
+    assert '## AAPL\n- Demand in China is weaker. [S1]\n  > "Demand was weaker in Greater China."' in risks
+    for held_back in (
+        "30% next year",
+        "Margins doubled",
+        "iPhone sales fell",
+        "tripled",
+        "did well",
+        "capacity",
+    ):
+        assert held_back not in findings + risks
+    assert (
+        "# Sources\n\n"
+        "- S1: AAPL fiscal 2025 10-K, Item 7. MD&A\n"
+        "- S2: AAPL fiscal 2025 10-K, Item 8. Financial Statements\n"
+        "- S3: MSFT fiscal 2025 10-K, Item 7. MD&A\n"
+    ) in rest
+    assert rest.endswith(
+        "# Held Back\n\n"
+        "These findings and risks are not supported by the passages they cite:\n\n"
+        "- Finding, AAPL: Apple will grow 30% next year. (cites no passage)\n"
+        "- Finding, MSFT: Margins doubled. (cites passages that were not retrieved: S9)\n"
+        "- Finding, MSFT: iPhone sales fell. (cites passages from another company's filing: S1)\n"
+        "- Finding, AAPL: Services revenue tripled. (its quote is not in the passages it cites)\n"
+        "- Finding, AAPL: Services did well. (gives no quote from the passages it cites)\n"
+        "- Risk, MSFT: Datacenter capacity is short. (its quote is not in the passages it cites)"
+    )
+    assert [(row["kind"], row["status"]) for row in rows] == [
+        ("finding", "published"),
+        ("finding", "held_back"),
+        ("finding", "published"),
+        *[("finding", "held_back")] * 4,
+        ("risk", "published"),
+        ("risk", "held_back"),
+    ]
+    assert rows[0] == {
+        "kind": "finding",
+        "ticker": "AAPL",
+        "finding": "Services grew while iPhone shrank.",
+        "quote": "iPhone net sales fell 2% to $201 billion.",
+        "sources": [
+            {"label": "S1", "source": "AAPL fiscal 2025 10-K, Item 7. MD&A"},
+            {"label": "S2", "source": "AAPL fiscal 2025 10-K, Item 8. Financial Statements"},
+        ],
+        "status": "published",
+        "reason": None,
+    }
+    assert rows[3]["sources"] == [{"label": "S9", "source": None}]
+    assert rows[3]["reason"] == "cites passages that were not retrieved: S9"
+
+
+def test_labels_and_quotes_are_compared_the_way_the_model_may_write_them():
+    text, rows = _format_report(
+        findings=[
+            _statement(
+                "AAPL",
+                "Services grew.",
+                ["[S1]", " s2 "],
+                "\u201cservices net sales  rose 14%\nto $96 billion.\u201d",
+            )
+        ]
+    )
+
+    assert [row["status"] for row in rows] == ["published"]
+    assert "- Services grew. [S1, S2]" in text
+
+
+def test_a_statement_with_a_figure_its_passages_do_not_hold_is_held_back():
+    _, rows = _format_report(
+        findings=[
+            _statement(
+                "AAPL",
+                "Services net sales rose 18% to $96 billion.",
+                ["S2"],
+                "Services net sales rose 14% to $96 billion.",
+            ),
+            _statement(
+                "AAPL",
+                "In fiscal 2025, its 10-K says Services net sales rose 14% to $96 billion and iPhone fell 2%.",
+                ["S1", "S2"],
+                "Services net sales rose 14% to $96 billion.",
+            ),
+        ]
+    )
+
+    assert [(row["status"], row["reason"]) for row in rows] == [
+        ("held_back", "states figures that are not in the passages it cites: 18"),
+        ("published", None),
+    ]
+
+
+def test_figures_match_however_they_are_written():
+    sources = {"S1": {"ticker": "AAPL", "text": "Total net sales were $1,234.0 million. Margin was 46.2%."}}
+    statement = _statement(
+        "AAPL", "Net sales were $1234 million and margin 46.2% in 2024.", ["S1"], "Margin was 46.2%."
+    )
+
+    assert filings_10k.unsupported_reason(statement, sources) is None
+
+
+def test_the_summary_and_recommendations_are_marked_as_not_checked():
+    text, _ = _format_report()
+
+    assert text.startswith(
+        "# Executive Summary\n\n"
+        "_Written by the model from the retrieved passages; not checked against the filings._\n\n"
+        "Microsoft grew faster."
+    )
+    assert "# Recommendations\n\n_Not checked against the filings._\n\n- Watch cloud capacity." in text
+
+
+def test_the_number_of_sources_a_finding_needs_can_be_raised(monkeypatch):
+    sources = {
+        "S1": {"ticker": "AAPL", "text": "Revenue rose."},
+        "S2": {"ticker": "AAPL", "text": "Margins fell."},
+    }
+    monkeypatch.setattr(filings_10k, "MIN_SOURCES_PER_FINDING", 2)
+
+    assert (
+        filings_10k.unsupported_reason(_statement("AAPL", "f", ["S1", "S2"], "Revenue rose."), sources)
+        is None
+    )
+    assert filings_10k.unsupported_reason(_statement("AAPL", "f", ["S1"], "Revenue rose."), sources) == (
+        "cites only 1 of the 2 passages it needs"
+    )
+
+
+def test_the_filings_store_is_a_pgvector_table_with_full_text_search(monkeypatch):
+    pg_vector_store = MagicMock(spec=["from_params"])
+    # The store's package is installed by whoever runs the example, so it is stood in for here.
+    monkeypatch.setitem(
+        sys.modules, "llama_index.vector_stores.postgres", SimpleNamespace(PGVectorStore=pg_vector_store)
+    )
+    conn = SimpleNamespace(
+        host="db.example", port=5433, schema="research", login="airflow", password="secret"
+    )
+
+    with patch.object(
+        filings_10k.BaseHook, "get_connection", autospec=True, return_value=conn
+    ) as get_connection:
+        store = filings_10k.filings_store()
+
+    get_connection.assert_called_once_with("pgvector_default")
+    pg_vector_store.from_params.assert_called_once_with(
+        host="db.example",
+        port="5433",
+        database="research",
+        user="airflow",
+        password="secret",
+        table_name="filings_10k",
+        embed_dim=1536,
+        hybrid_search=True,
+        text_search_config="english",
+    )
+    assert store is pg_vector_store.from_params.return_value
