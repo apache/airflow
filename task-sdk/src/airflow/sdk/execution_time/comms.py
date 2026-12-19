@@ -1222,7 +1222,8 @@ class SetRenderedMapIndex(BaseModel):
 class SetExecutionTimeout(BaseModel):
     """Tell the supervisor the task's ``execution_timeout`` so it can enforce it from outside the task process."""
 
-    timeout_seconds: Annotated[float, Field(gt=0)]
+    # Zero clears an armed execution deadline.
+    timeout_seconds: Annotated[float, Field(ge=0)]
     type: Literal["SetExecutionTimeout"] = "SetExecutionTimeout"
 
 

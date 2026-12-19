@@ -48,7 +48,7 @@ from airflow.sdk.api.datamodels._generated import (
     VariableResponse,
 )
 from airflow.sdk.exceptions import ErrorType
-from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable
+from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable, SetExecutionTimeout
 
 
 class AddCallbackContextToDagFileParseRequest(VersionChange):
@@ -89,6 +89,17 @@ class AddExecutionTimeoutToSupervisorTIRunContext(VersionChange):
 
     instructions_to_migrate_to_previous_version = (
         schema(TIRunContext).field("execution_timeout").didnt_exist,
+    )
+
+
+class AllowClearingSupervisorExecutionTimeout(VersionChange):
+    """Allow zero to clear an armed execution timeout."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(SetExecutionTimeout).field("timeout_seconds").didnt_have("ge"),
+        schema(SetExecutionTimeout).field("timeout_seconds").had(gt=0),
     )
 
 
