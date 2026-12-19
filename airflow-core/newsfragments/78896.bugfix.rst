@@ -1,0 +1,1 @@
+Run the task's ``on_kill`` outside the SIGTERM handler and keep the supervisor's warm-shutdown handler free of logging, so a signal landing mid log write no longer deadlocks the task process or the supervisor.
