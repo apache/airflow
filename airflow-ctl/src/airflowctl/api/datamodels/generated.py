@@ -55,6 +55,7 @@ class AssetDeadlineAlertResponse(BaseModel):
     """
 
     id: Annotated[UUID, Field(title="Id")]
+    dag_id: Annotated[str | None, Field(title="Dag Id")] = None
     name: Annotated[str | None, Field(title="Name")] = None
     cron: Annotated[str | None, Field(title="Cron")] = None
     interval: Annotated[
@@ -87,6 +88,7 @@ class AssetDeadlineInstanceResponse(BaseModel):
     is_late: Annotated[bool | None, Field(title="Is Late")] = False
     partition_key: Annotated[str | None, Field(title="Partition Key")] = None
     deadline_alert_id: Annotated[UUID | None, Field(title="Deadline Alert Id")] = None
+    dag_ids: Annotated[list[str] | None, Field(title="Dag Ids")] = None
     created_at: Annotated[datetime, Field(title="Created At")]
 
 

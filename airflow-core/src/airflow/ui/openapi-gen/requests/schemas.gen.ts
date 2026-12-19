@@ -280,6 +280,13 @@ export const $AssetDeadlineInstanceResponse = {
             ],
             title: 'Deadline Alert Id'
         },
+        dag_ids: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Dag Ids'
+        },
         created_at: {
             type: 'string',
             format: 'date-time',
