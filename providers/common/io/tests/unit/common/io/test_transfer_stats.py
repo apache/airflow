@@ -184,6 +184,13 @@ def test_publish_transfer_stats_never_fails_the_transfer(mock_stats):
     mock_stats.incr.assert_called_once()
 
 
+@mock.patch(STATS_PATH, spec=STATS_METHODS)
+def test_publish_transfer_stats_without_task_instance_publishes_nothing(mock_stats):
+    publish_transfer_stats({}, [TransferStats(rows_written=5)])
+
+    mock_stats.incr.assert_not_called()
+
+
 class TestBuildLineage:
     src = Dataset(namespace="s3://in-bucket", name="orders.csv")
     dst = Dataset(namespace="postgres://db:5432", name="app.public.orders")

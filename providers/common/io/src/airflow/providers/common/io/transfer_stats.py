@@ -148,9 +148,13 @@ def publish_transfer_stats(context: Mapping[str, Any], streams: Sequence[Transfe
     """
     Publish the streams to XCom and metrics from inside ``execute``.
 
-    A failure to publish is logged and never fails the transfer.
+    A failure to publish is logged and never fails the transfer, nor does a context
+    without a task instance, such as one built by hand to call ``execute``.
     """
-    ti = context["ti"]
+    ti = context.get("ti")
+    if ti is None:
+        log.warning("No task instance in the context; transfer stats are not published")
+        return
     try:
         publish_xcom(ti, streams)
     except Exception:

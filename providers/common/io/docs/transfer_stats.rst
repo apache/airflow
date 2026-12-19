@@ -48,6 +48,14 @@ datasets with the ``inputStatistics`` and ``outputStatistics`` facets attached. 
 only when it has exactly one dataset, because one count cannot be split between several datasets. It
 needs the ``openlineage`` extra of this provider.
 
+Operators that publish them
+---------------------------
+
+:class:`~airflow.providers.common.io.operators.file_transfer.FileTransferOperator` reports the files
+it copied and their bytes, as one stream without a name; keys it skips count as neither. A failed
+copy reports ``status="failed"`` and no counts, because part of it may have been written. See
+:ref:`howto/operator:FileTransferOperator`.
+
 Example
 -------
 
