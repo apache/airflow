@@ -31,6 +31,11 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import Select
 
+    from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
+    from airflow.sdk.types import RuntimeTaskInstanceProtocol
+
+MAX_TASK_IDS_PER_REQUEST = 100
+
 TaskStatesByRun: TypeAlias = dict[str, dict[str, Any]]
 """
 What ``ti.get_task_states()`` returns: ``{run_id: {key: state}}``, the dict inside the Execution API's
@@ -197,6 +202,70 @@ def _unambiguous_task_id_groups(task_ids: Collection[str]) -> list[list[str]]:
     return groups
 
 
+def _task_ids_behind_shared_keys(run_id_task_state_map: TaskStatesByRun) -> set[str]:
+    """
+    Return the task ids the ``<task_id>_<digits>`` keys of a ``get_task_states`` response may belong to.
+
+    Such a key is either a task of that name or a map index of the task named before the digits, so both
+    names are returned. It can only be a map index if the run has a key for map index 0 too, which every
+    expanded task has; other keys, like those of tasks ``load_1`` and ``load_2`` alone, are left out.
+    """
+    candidates: set[str] = set()
+    for task_states in run_id_task_state_map.values():
+        for key in task_states:
+            task_id, _, map_index = key.rpartition("_")
+            if task_id and map_index.isdigit() and f"{task_id}_0" in task_states:
+                candidates.update((key, task_id))
+    return candidates
+
+
+def _read_task_group_states(
+    ti: RuntimeTaskInstanceProtocol | type[RuntimeTaskInstance],
+    *,
+    dag_id: str,
+    task_group_id: str,
+    **runs: Any,
+) -> TaskStatesByRun:
+    """
+    Read the states of a task group, with an entry for each of its task instances.
+
+    ``get_task_states`` keys map index 1 of a mapped task ``load`` as ``load_1``, which is also the key of a
+    task ``load_1``: with both in the group, one state overwrites the other. The number of task instances
+    tells when that happened. The tasks whose keys can be shared are then read again by task id, so that no
+    call returns two of them under one key.
+
+    A task outside the group can only be read along by that second step, if its id is the same as the key of
+    a map index in the group. This takes a group with ``prefix_group_id=False``.
+
+    :param ti: what to call ``get_task_states`` and ``get_ti_count`` on.
+    :param runs: ``logical_dates`` or ``run_ids`` of the external runs.
+    :return: like ``get_task_states``, but the keys of states read again are only unique, not meaningful.
+    """
+    task_states_by_run = ti.get_task_states(dag_id=dag_id, task_group_id=task_group_id, **runs)
+    candidates = _task_ids_behind_shared_keys(task_states_by_run)
+    if not candidates:
+        return task_states_by_run
+    ti_count = ti.get_ti_count(dag_id=dag_id, task_group_id=task_group_id, **runs)
+    if ti_count == sum(len(task_states) for task_states in task_states_by_run.values()):
+        return task_states_by_run
+
+    complete: TaskStatesByRun = {
+        run_id: {key: state for key, state in task_states.items() if key not in candidates}
+        for run_id, task_states in task_states_by_run.items()
+    }
+    for number, task_ids in enumerate(_unambiguous_task_id_groups(sorted(candidates))):
+        # The ids go into the URL of the request, and a mapped task adds one per map index.
+        for start in range(0, len(task_ids), MAX_TASK_IDS_PER_REQUEST):
+            response = ti.get_task_states(
+                dag_id=dag_id, task_ids=task_ids[start : start + MAX_TASK_IDS_PER_REQUEST], **runs
+            )
+            for run_id, task_states in response.items():
+                complete.setdefault(run_id, {}).update(
+                    {f"{number}:{key}": state for key, state in task_states.items()}
+                )
+    return complete
+
+
 def _states_by_run_and_task(
     run_id_task_state_maps: Iterable[tuple[Collection[str], TaskStatesByRun]],
 ) -> StatesByRunAndTask:
@@ -265,7 +334,7 @@ def _get_count_by_matched_states(
     """
     Count the runs whose task group task instances match ``states``.
 
-    :param run_id_task_state_map: the ``get_task_states`` response for the task group.
+    :param run_id_task_state_map: the states of the task group, as ``_read_task_group_states`` returns them.
     :param states: states to match.
     :param any_instance: count a run if any of its task instances is in ``states`` (for failed and skipped
         states); otherwise only if it has task instances and all of them are in ``states``. Map indexes
