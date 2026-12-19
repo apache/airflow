@@ -63,7 +63,7 @@ IGNORED = {
     "partial_kwargs",
     "operator_class",
     "task_id_without_group_prefix",
-    # BaseOperator inherits these from AbstractOperator; MappedOperator redeclares them as attrs fields.
+    # Declared on AbstractOperator, which this check does not read; MappedOperator redeclares them for attrs.
     "is_stub",
     "returns_dag_result",
     # Task-SDK migration ones.
