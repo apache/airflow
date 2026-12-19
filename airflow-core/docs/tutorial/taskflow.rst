@@ -90,8 +90,16 @@ previous methods. You'll define ``transform`` and ``load`` tasks using the same 
 
 Notice the use of ``@task(multiple_outputs=True)`` above — this tells Airflow that the function returns a dictionary of
 values that should be split into individual XComs. Each key in the returned dictionary becomes its own XCom entry, which
-makes it easy to reference specific values in downstream tasks. If you omit ``multiple_outputs=True``, the entire
-dictionary is stored as a single XCom instead, and must be accessed as a whole.
+makes it easy to reference specific values in downstream tasks. The full dictionary is also stored under the
+``return_value`` key.
+
+If you omit ``multiple_outputs``, TaskFlow enables multiple outputs when it can resolve the function's return type
+annotation at runtime and the annotation is a mapping type such as ``dict[str, str]``. Otherwise, the dictionary is
+stored only under ``return_value``.
+
+If the annotation refers to a type imported only under ``TYPE_CHECKING``, set ``@task(multiple_outputs=True)`` to
+push per-key XComs alongside the full dictionary. Set ``@task(multiple_outputs=False)`` to disable inference and
+store only the full dictionary even when TaskFlow can infer multiple outputs.
 
 Step 3: Build the Flow
 ----------------------
