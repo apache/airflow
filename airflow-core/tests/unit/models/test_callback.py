@@ -43,6 +43,7 @@ from airflow.models.callback import (
     ExecutorCallback,
     TriggererCallback,
 )
+from airflow.models.trigger import UnstorableTriggerEventError
 from airflow.sdk import serde
 from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference
@@ -471,6 +472,17 @@ class TestTriggererCallback:
 
         assert callback.state == CallbackState.SUCCESS
         assert callback.output == expected
+
+    def test_handle_event_refuses_a_result_json_cannot_write(self, session):
+        callback = TriggererCallback(TEST_ASYNC_CALLBACK)
+        callback.queue(session=session)
+
+        # JSON has no tuple keys, such as those to_dict() returns after a pandas groupby on two columns.
+        result = {("KR", 2025): 100}
+        with pytest.raises(UnstorableTriggerEventError, match="cannot be stored: TypeError: keys must be"):
+            callback.handle_event(
+                TriggerEvent({PAYLOAD_STATUS_KEY: CallbackState.SUCCESS, PAYLOAD_BODY_KEY: result}), session
+            )
 
     @pytest.mark.parametrize(
         ("multi_team", "team_name", "expect_tag"),

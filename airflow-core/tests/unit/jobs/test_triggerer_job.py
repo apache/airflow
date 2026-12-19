@@ -60,7 +60,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import TypeAdapter
 from sqlalchemy import create_engine, delete, event, func, select, text, update
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DataError, OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 from structlog.typing import FilteringBoundLogger
@@ -108,7 +108,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dynamic_region import DynamicRegion
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance
-from airflow.models.trigger import RecordedFailure
+from airflow.models.trigger import RecordedFailure, UnstorableTriggerEventError
 from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
@@ -160,7 +160,7 @@ from airflow.triggers.base import (
     TaskSuccessEvent,
     TriggerEvent,
 )
-from airflow.triggers.callback import CallbackTrigger
+from airflow.triggers.callback import PAYLOAD_BODY_KEY, PAYLOAD_STATUS_KEY, CallbackTrigger
 from airflow.triggers.shared_stream import SharedStreamProducer
 from airflow.triggers.testing import FailureTrigger, SuccessTrigger
 from airflow.utils.log.trigger_log import (
@@ -178,6 +178,7 @@ from airflow.utils.types import DagRunType
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_assets,
+    clear_db_callbacks,
     clear_db_connections,
     clear_db_dag_bundles,
     clear_db_dags,
@@ -238,6 +239,7 @@ def _force_bare_fork(monkeypatch):
 @pytest.fixture(autouse=True)
 def clean_database():
     """Fixture that cleans the database before and after every test."""
+    clear_db_callbacks()  # before the triggers they point to
     clear_db_connections()
     clear_db_runs()
     clear_db_dags()
@@ -246,6 +248,7 @@ def clean_database():
     clear_db_triggers()
     clear_db_jobs()
     yield  # Test runs here
+    clear_db_callbacks()
     clear_db_connections()
     clear_db_runs()
     clear_db_dags()
@@ -2407,6 +2410,8 @@ def test_trigger_logger_fd_closed_when_removed(session):
             # flaky on slow/loaded runners where the trigger has not fired yet within the window.
             for _ in range(300):
                 trigger_runner_supervisor._service_subprocess(0.1)
+                # The log stays open until the trigger's event is stored.
+                trigger_runner_supervisor.handle_events()
                 if mock_file.close.called:
                     break
         finally:
@@ -4459,6 +4464,27 @@ def test_log_upload_done_logs_unexpected_future_exception(jobless_supervisor, mo
     )
 
 
+def _nested_dict(depth: int) -> dict:
+    payload: dict = {}
+    for _ in range(depth - 1):
+        payload = {"n": payload}
+    return payload
+
+
+def _dict_that_contains_itself() -> dict:
+    payload: dict = {"seq": 1}
+    payload["self"] = payload
+    # Twice, so that following every path without remembering it would never end.
+    payload["list"] = [payload, payload]
+    return payload
+
+
+async def _encode_and_reply(msg: messages.TriggerStateChanges) -> messages.TriggerStateSync:
+    # Encodes as the real asend does before it writes.
+    _RequestFrame(id=1, body=msg.model_dump()).as_bytes()
+    return messages.TriggerStateSync(to_create=[], to_cancel=set())
+
+
 class TestTriggerRunner:
     @pytest.mark.asyncio
     @mock.patch("airflow.jobs.triggerer_job_runner.set_current_team_name", autospec=True)
@@ -5414,6 +5440,91 @@ class TestTriggerRunner:
         assert len(first_call.events) == 3
         assert len(second_call.events) == 2
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("payload", "error"),
+        [
+            pytest.param("bad \udcff", "UnicodeEncodeError", id="surrogate"),
+            pytest.param({"id": 2**64}, "OverflowError", id="integer-over-64-bits"),
+        ],
+    )
+    async def test_sync_state_to_supervisor_fails_a_trigger_whose_event_msgpack_refuses(
+        self, payload, error
+    ) -> None:
+        trigger_runner = TriggerRunner()
+        trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
+        trigger_runner.events.append(TriggerEventEntry(1, TriggerEvent("ok"), None))
+        trigger_runner.events.append(TriggerEventEntry(2, TriggerEvent(payload), None))
+        trigger_runner.failed_triggers.append((3, ValueError("boom")))
+        trigger_runner.comms_decoder.asend.side_effect = _encode_and_reply
+
+        await trigger_runner.sync_state_to_supervisor(finished_ids=[2])
+
+        sent = trigger_runner.comms_decoder.asend.call_args.args[0]
+        assert [e.trigger_id for e in sent.events] == [1]
+        assert (sent.finished, [trigger_id for trigger_id, _ in sent.failures]) == ([2, 3], [3, 2])
+        assert sent.failures[-1][1][-1].startswith(error)
+        assert not trigger_runner.failed_triggers
+
+    @pytest.mark.asyncio
+    async def test_sync_state_to_supervisor_does_not_resend_after_another_error(self) -> None:
+        trigger_runner = TriggerRunner()
+        trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
+        trigger_runner.events.append(TriggerEventEntry(1, TriggerEvent("ok"), None))
+        trigger_runner.comms_decoder.asend.side_effect = RuntimeError("the supervisor's reply is an error")
+
+        with pytest.raises(RuntimeError, match="the supervisor's reply is an error"):
+            await trigger_runner.sync_state_to_supervisor(finished_ids=[])
+
+        assert trigger_runner.comms_decoder.asend.call_count == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("payload", "refused"),
+        [
+            pytest.param(_nested_dict(190), False, id="at-the-limit"),
+            pytest.param(_nested_dict(191), True, id="over-the-limit"),
+            pytest.param([({"n": _nested_dict(188)},)], True, id="over-the-limit-in-a-list-and-a-tuple"),
+            pytest.param(_dict_that_contains_itself(), True, id="contains-itself"),
+        ],
+    )
+    async def test_run_trigger_refuses_an_event_nested_too_deeply(
+        self, payload, refused, cap_structlog
+    ) -> None:
+        class FiresThreeEvents(BaseTrigger):
+            def serialize(self):
+                return "", {}
+
+            async def run(self):
+                yield TriggerEvent("first")
+                yield TriggerEvent(payload)
+                yield TriggerEvent("last")
+
+        trigger_runner = TriggerRunner()
+        trigger = FiresThreeEvents()
+        trigger.task_instance = None
+        task = asyncio.create_task(trigger_runner.run_trigger(1, trigger))
+        trigger_runner.triggers[1] = {"task": task, "is_watcher": False, "name": "ID 1", "events": 0}
+
+        await task
+        finished_ids = await trigger_runner.cleanup_finished_triggers()
+        sent = trigger_runner.process_trigger_events(finished_ids)
+
+        reason = "The event's payload is nested more than 190 levels deep"
+        expected = ["first", "last"] if refused else ["first", payload, "last"]
+        assert [entry.event.payload for entry in sent.events or ()] == expected
+        assert sent.failures == ([(1, [f"ValueError: {reason}\n"])] if refused else None)
+        assert ({"event": "Trigger event refused", "error": reason} in cap_structlog) is refused
+
+    def test_process_trigger_events_escapes_what_msgpack_or_postgres_refuses(self) -> None:
+        trigger_runner = TriggerRunner()
+        trigger_runner.failed_triggers.append((1, ValueError("bad \udcff \x00")))
+
+        msg = trigger_runner.process_trigger_events(finished_ids=[])
+
+        _RequestFrame(id=1, body=msg.model_dump()).as_bytes()
+        assert msg.failures == [(1, ["ValueError: bad \\udcff \\x00\n"])]
+
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("testing_dag_bundle")
@@ -5608,11 +5719,15 @@ async def test_trigger_failing():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("is_asset_watcher", "expected_failure"),
-    [pytest.param(False, False, id="deferred_task"), pytest.param(True, True, id="asset_watcher")],
+    ("is_asset_watcher", "is_callback", "expected_failure"),
+    [
+        pytest.param(False, False, False, id="deferred_task"),
+        pytest.param(True, False, True, id="asset_watcher"),
+        pytest.param(False, True, True, id="callback"),
+    ],
 )
-async def test_trigger_failure_after_event(is_asset_watcher, expected_failure):
-    """A watcher failure after an event is recorded, but a deferred task failure is not."""
+async def test_trigger_failure_after_event(is_asset_watcher, is_callback, expected_failure):
+    """A watcher or callback failure after an event is recorded, but a deferred task failure is not."""
 
     async def fail_after_event():
         raise ValueError("Deliberate trigger failure")
@@ -5623,6 +5738,7 @@ async def test_trigger_failure_after_event(is_asset_watcher, expected_failure):
         "task": task,
         "is_watcher": True,
         "is_asset_watcher": is_asset_watcher,
+        "is_callback": is_callback,
         "name": "test_trigger",
         "events": 1,
     }
@@ -5723,6 +5839,123 @@ def test_failure_from_triggerer_that_lost_the_trigger_leaves_task_deferred(
     task_instance.refresh_from_db()
     assert task_instance.state == TaskInstanceState.DEFERRED
     assert task_instance.trigger_id == trigger_orm.id
+
+
+@pytest.mark.parametrize(
+    ("reassigned", "expected"),
+    [
+        pytest.param(
+            False, (CallbackState.FAILED, "ModuleNotFoundError: No module named 'fake'"), id="owner"
+        ),
+        pytest.param(True, (CallbackState.RUNNING, None), id="lost-the-trigger"),
+    ],
+)
+def test_failed_callback_trigger_fails_its_callback_unless_another_triggerer_took_it(
+    session, supervisor_builder, reassigned, expected
+):
+    trigger_orm = Trigger(classpath="fake.classpath", kwargs={})
+    callback = TriggererCallback(callback_def=AsyncCallback("classpath.callback"))
+    callback.state = CallbackState.RUNNING
+    callback.trigger = trigger_orm
+    session.add(callback)
+    session.commit()
+    supervisor = supervisor_builder()
+    supervisor.load_triggers()
+    if reassigned:
+        other_triggerer = Job()
+        session.add(other_triggerer)
+        session.flush()
+        session.execute(
+            update(Trigger).where(Trigger.id == trigger_orm.id).values(triggerer_id=other_triggerer.id)
+        )
+        session.commit()
+    supervisor.failed_triggers.append((trigger_orm.id, ["ModuleNotFoundError: No module named 'fake'\n"]))
+
+    supervisor.handle_failed_triggers()
+
+    session.expire_all()
+    callback = session.get(Callback, callback.id)
+    assert (callback.state, callback.output) == expected
+
+
+@pytest.mark.parametrize(
+    ("result", "reason"),
+    [
+        pytest.param(
+            {("KR", 2025): 100},
+            "The callback's result cannot be stored: TypeError: keys must be str, int, float, bool or None, "
+            "not tuple",
+            id="json-cannot-write",
+        ),
+        pytest.param(
+            "order-2\x00",
+            "The database refused the trigger event: DataError: PostgreSQL text fields cannot contain NUL "
+            "(0x00) bytes",
+            id="database-refuses",
+            marks=pytest.mark.backend("postgres"),
+        ),
+    ],
+)
+def test_a_callback_whose_result_cannot_be_stored_fails_with_the_reason_in_its_log(
+    session, jobless_supervisor, tmp_path, result, reason
+):
+    callback = TriggererCallback(callback_def=AsyncCallback("classpath.callback"))
+    callback.queue(session=session)
+    session.add(callback)
+    session.commit()
+    callback_id, trigger_id = callback.id, callback.trigger_id
+    event = TriggerEvent({PAYLOAD_STATUS_KEY: CallbackState.SUCCESS, PAYLOAD_BODY_KEY: result})
+
+    with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+        jobless_supervisor.logger_cache[trigger_id] = TriggerLoggingFactory(log_path="callback.log")
+        # A callback's trigger finishes right after its last event, so both arrive together.
+        jobless_supervisor._handle_request(
+            messages.TriggerStateChanges(
+                events=[TriggerEventEntry(trigger_id, event, None)], finished=[trigger_id]
+            ),
+            log=MagicMock(spec=FilteringBoundLogger),
+            req_id=0,
+        )
+        jobless_supervisor.handle_events()
+        jobless_supervisor.handle_failed_triggers()
+        jobless_supervisor._log_upload_executor.shutdown(wait=True)
+
+    session.expire_all()
+    callback = session.get(Callback, callback_id)
+    assert (callback.state, callback.output, callback.trigger) == (CallbackState.FAILED, reason, None)
+    [line] = (tmp_path / "callback.log").read_text().splitlines()
+    assert json.loads(line).items() >= {"level": "error", "reason": reason}.items()
+    assert jobless_supervisor.logger_cache == {}
+
+
+def test_a_finished_trigger_keeps_its_log_open_until_its_last_queued_event_is_handled(
+    jobless_supervisor, mocker, tmp_path
+):
+    trigger_id = 1
+    events = [TriggerEventEntry(trigger_id, TriggerEvent(i), None) for i in range(TRIGGER_BATCH_SIZE + 1)]
+    # Only the last event, which the first batch leaves for the next pass, cannot be stored.
+    mocker.patch.object(
+        TriggerRunnerSupervisor,
+        "on_trigger_event",
+        autospec=True,
+        side_effect=[None] * TRIGGER_BATCH_SIZE + [UnstorableTriggerEventError("The event cannot be stored")],
+    )
+
+    with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+        jobless_supervisor.logger_cache[trigger_id] = TriggerLoggingFactory(log_path="trigger.log")
+        jobless_supervisor._handle_request(
+            messages.TriggerStateChanges(events=events, finished=[trigger_id]),
+            log=MagicMock(spec=FilteringBoundLogger),
+            req_id=0,
+        )
+        jobless_supervisor.handle_events()
+        assert trigger_id in jobless_supervisor.logger_cache
+        jobless_supervisor.handle_events()
+        jobless_supervisor._log_upload_executor.shutdown(wait=True)
+
+    assert jobless_supervisor.logger_cache == {}
+    [line] = (tmp_path / "trigger.log").read_text().splitlines()
+    assert json.loads(line).items() >= {"level": "error", "reason": "The event cannot be stored"}.items()
 
 
 class CustomTrigger(BaseTrigger):
@@ -6923,7 +7156,7 @@ def test_handle_events_records_persist_confirmations(jobless_supervisor, event_c
 
 
 def test_handle_events_does_not_confirm_seq_when_persist_fails(jobless_supervisor):
-    """A seq whose event failed to persist is never confirmed, so the broker advance fails out."""
+    """A seq whose event failed to persist for a reason a retry may fix is never confirmed."""
     jobless_supervisor.events.append(TriggerEventEntry(1, TriggerEvent(True), 7))
 
     with mock.patch.object(
@@ -7092,6 +7325,73 @@ def asset_watcher_trigger_id(session):
 def _count_committed_asset_events() -> int:
     with create_session(scoped=False) as other_session:
         return other_session.execute(select(func.count()).select_from(AssetEvent)).scalar_one()
+
+
+@pytest.fixture
+def deferred_task_trigger_id(session):
+    _, _, trigger_orm, task_instance = create_trigger_in_db(
+        session, TimeDeltaTrigger(datetime.timedelta(days=7))
+    )
+    task_instance.state = TaskInstanceState.DEFERRED
+    session.commit()
+    return trigger_orm.id
+
+
+@pytest.mark.backend("postgres")
+def test_an_event_postgres_refuses_fails_only_its_task(
+    jobless_supervisor, session, deferred_task_trigger_id, asset_watcher_trigger_id
+):
+    jobless_supervisor.events.extend(
+        [
+            TriggerEventEntry(deferred_task_trigger_id, TriggerEvent("order-2\x00"), None),
+            TriggerEventEntry(asset_watcher_trigger_id, TriggerEvent("ok"), None),
+        ]
+    )
+
+    jobless_supervisor.handle_events()
+    jobless_supervisor.handle_failed_triggers()
+
+    session.expire_all()
+    ti = session.scalar(select(TaskInstance))
+    assert (ti.state, ti.next_method) == (TaskInstanceState.SCHEDULED, "__fail__")
+    [reason] = ti.next_kwargs["traceback"]
+    assert reason.startswith("The database refused the trigger event: ")
+    assert "CONTEXT" not in reason
+    assert session.get(Trigger, deferred_task_trigger_id).last_error == reason.strip()
+    assert _count_committed_asset_events() == 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # What to_dict() returns after a pandas groupby on two columns.
+        pytest.param({("KR", 2025): 100}, id="tuple-key"),
+        pytest.param({"at": datetime.datetime(2025, 1, 1, tzinfo=datetime.UTC)}, id="datetime-value"),
+    ],
+)
+def test_an_event_json_cannot_write_fails_its_asset_watcher_but_resumes_a_task(
+    jobless_supervisor, session, deferred_task_trigger_id, asset_watcher_trigger_id, payload
+):
+    jobless_supervisor.events.extend(
+        [
+            TriggerEventEntry(asset_watcher_trigger_id, TriggerEvent(payload), 7),
+            TriggerEventEntry(deferred_task_trigger_id, TriggerEvent(payload), None),
+        ]
+    )
+
+    jobless_supervisor.handle_events()
+    jobless_supervisor.handle_failed_triggers()
+
+    session.expire_all()
+    assert _count_committed_asset_events() == 0
+    assert session.get(Trigger, asset_watcher_trigger_id).last_error.startswith(
+        "The trigger event cannot be stored as an asset event: TypeError: "
+    )
+    assert list(jobless_supervisor.persisted_event_seqs) == [7]
+    # A deferred task's event is written by serde, which takes these.
+    ti = session.scalar(select(TaskInstance))
+    assert (ti.state, ti.next_method) == (TaskInstanceState.SCHEDULED, None)
+    assert "event" in ti.next_kwargs
 
 
 @mock.patch("airflow.assets.manager.AssetManager.notify_asset_changed", autospec=True)
@@ -7657,6 +7957,105 @@ class TestTriggerFailureRecording:
             first_failed_at,
             "ValueError: again",
         )
+
+    def test_an_event_the_database_refuses_fails_its_trigger_and_the_others_are_stored(
+        self, supervisor, mocker
+    ):
+        submit = mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        clear = mocker.patch.object(Trigger, "clear_recorded_failures", autospec=True)
+        incr = mocker.patch("airflow.jobs.triggerer_job_runner.stats.incr", autospec=True)
+        refused = DataError(
+            "UPDATE task_instance SET next_kwargs=%(next_kwargs)s",
+            {},
+            ValueError(
+                "unsupported Unicode escape sequence\nDETAIL:  \\u0000 cannot be converted to text.\n"
+                'CONTEXT:  JSON data, line 1: "order-2...'
+            ),
+        )
+        store = mocker.patch.object(
+            TriggerRunnerSupervisor, "on_trigger_event", autospec=True, side_effect=[refused, None]
+        )
+        supervisor.failure_tracker.continue_from(1, 3)
+        events = [
+            TriggerEventEntry(1, TriggerEvent("order-2\x00"), 7),
+            TriggerEventEntry(2, TriggerEvent("ok"), 8),
+        ]
+        supervisor._handle_request(
+            messages.TriggerStateChanges(events=events), log=MagicMock(spec=FilteringBoundLogger), req_id=1
+        )
+
+        # In run_once's order.
+        supervisor.handle_events()
+        supervisor.handle_recovered_triggers()
+        supervisor.handle_failed_triggers()
+
+        reason = (
+            "The database refused the trigger event: ValueError: unsupported Unicode escape sequence\n"
+            "DETAIL:  \\u0000 cannot be converted to text."
+        )
+        assert [c.kwargs["trigger_id"] for c in store.call_args_list] == [1, 2]
+        submit.assert_called_once_with(
+            trigger_id=1,
+            exc=[f"{reason}\n"],
+            triggerer_id=None,
+            failure=RecordedFailure(consecutive_failures=1, error=reason),
+        )
+        clear.assert_not_called()
+        assert supervisor.failure_tracker.consecutive(1) == 1
+        assert list(supervisor.persisted_event_seqs) == [7, 8]
+        assert [c.args[0] for c in incr.call_args_list] == ["triggers.succeeded", "triggers.failed"]
+
+    @staticmethod
+    def _refuse_event(supervisor, mocker, *, finished):
+        """Send an event of the running trigger 1 that the database refuses, and handle it as run_once does."""
+        mocker.patch.object(
+            TriggerRunnerSupervisor,
+            "on_trigger_event",
+            autospec=True,
+            side_effect=DataError("INSERT INTO asset_event", {}, ValueError("unsupported escape")),
+        )
+        supervisor._handle_request(
+            messages.TriggerStateChanges(
+                events=[TriggerEventEntry(1, TriggerEvent("order-2\x00"), None)],
+                finished=[1] if finished else None,
+            ),
+            log=MagicMock(spec=FilteringBoundLogger),
+            req_id=2,
+        )
+        supervisor.handle_events()
+        supervisor.handle_recovered_triggers()
+        supervisor.handle_failed_triggers()
+
+    def test_a_watcher_still_running_after_its_event_is_refused_recovers_once_it_stays_up(
+        self, supervisor, mocker, clock
+    ):
+        mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        clear = mocker.patch.object(Trigger, "clear_recorded_failures", autospec=True)
+        self._start(supervisor, 1)
+        refused_at = clock.return_value = 1000.0 + 30
+        self._refuse_event(supervisor, mocker, finished=False)
+        assert supervisor.failure_tracker.consecutive(1) == 1
+
+        # It is not re-created, so its uptime counts from the refusal.
+        clock.return_value = refused_at + TRIGGER_RECOVERY_UPTIME - 1
+        supervisor.handle_recovered_triggers()
+        clear.assert_not_called()
+
+        clock.return_value = refused_at + TRIGGER_RECOVERY_UPTIME
+        supervisor.handle_recovered_triggers()
+        clear.assert_called_once_with({1}, triggerer_id=None)
+
+    def test_a_trigger_that_finished_with_its_refused_event_does_not_recover(self, supervisor, mocker, clock):
+        mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        clear = mocker.patch.object(Trigger, "clear_recorded_failures", autospec=True)
+        self._start(supervisor, 1)
+        self._refuse_event(supervisor, mocker, finished=True)
+
+        clock.return_value = 1000.0 + 10 * TRIGGER_RECOVERY_UPTIME
+        supervisor.handle_recovered_triggers()
+
+        clear.assert_not_called()
+        assert supervisor.failure_tracker.consecutive(1) == 1
 
 
 class TestTriggerFailureTracker:
