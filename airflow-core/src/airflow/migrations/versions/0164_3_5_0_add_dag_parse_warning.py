@@ -19,7 +19,7 @@
 Extend dag_warning for parse-time failures (file scope, no dag FK).
 
 Revision ID: b8f2c1d04e91
-Revises: 1d032b08a6d1
+Revises: 4ab694e831b7
 Create Date: 2026-10-26 00:00:00.000000
 
 """
@@ -32,7 +32,7 @@ from alembic import op
 from airflow.models.base import StringID
 
 revision = "b8f2c1d04e91"
-down_revision = "1d032b08a6d1"
+down_revision = "4ab694e831b7"
 branch_labels = None
 depends_on = None
 airflow_version = "3.5.0"
