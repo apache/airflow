@@ -205,6 +205,12 @@ private fun buildDag(case: JsonNode): DagDef {
     val localId = task.path("task_id").asText()
     val branch = task.path("branch")
     val trigger = task.path("trigger_dag_run")
+    val role = task.path("role").takeIf { !it.isMissingNode }?.asText()
+    // As serialize_python.py does: a role stands on a plain task, and is one of the two.
+    require(role == null || (branch.isMissingNode && trigger.isMissingNode)) {
+      "task '$localId': role cannot be combined with branch or trigger_dag_run"
+    }
+    require(role in listOf(null, "setup", "teardown")) { "task '$localId': role '$role' is not setup or teardown" }
     val definition =
       when {
         branch.isMissingNode -> {
@@ -218,6 +224,10 @@ private fun buildDag(case: JsonNode): DagDef {
       }
     val ref =
       when {
+        role == "setup" ->
+          if (groupId.isEmpty()) dag.setup<Any?>(localId, definition) else groups.getValue(groupId).setup<Any?>(localId, definition)
+        role == "teardown" ->
+          if (groupId.isEmpty()) dag.teardown<Any?>(localId, definition) else groups.getValue(groupId).teardown<Any?>(localId, definition)
         !trigger.isMissingNode ->
           triggerDagRun(trigger).let {
             if (groupId.isEmpty()) dag.task(localId, it) else groups.getValue(groupId).task(localId, it)
@@ -228,7 +238,10 @@ private fun buildDag(case: JsonNode): DagDef {
     if (!branch.isMissingNode) {
       deciders += (if (branch.has("cases")) SwitchRef.of(ref) else asCondition(ref)) to branch
     }
-    task.path("spec").fields().forEach { (key, value) -> ref.config(key, toValue(SchemaFields.TASK, key, value)) }
+    // on_failure_fail_dagrun is a setting of a teardown alone, so the generated task table leaves it out.
+    task.path("spec").fields().forEach { (key, value) ->
+      ref.config(key, if (key == "on_failure_fail_dagrun") value.asBoolean() else toValue(SchemaFields.TASK, key, value))
+    }
     // A task's `upstream` handles and its `literals` are its call arguments, in that order, so the
     // Dag carries the binding spec a stub call would. Names are positional, as the Go SDK names
     // them: the interface API has no signature to read parameter names from.

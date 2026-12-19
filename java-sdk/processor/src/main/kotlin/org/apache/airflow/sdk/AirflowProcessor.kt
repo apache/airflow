@@ -102,6 +102,8 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
 @SupportedAnnotationTypes(
   "org.apache.airflow.sdk.Airflow.Dag",
   "org.apache.airflow.sdk.Airflow.Task",
+  "org.apache.airflow.sdk.Airflow.Setup",
+  "org.apache.airflow.sdk.Airflow.Teardown",
   "org.apache.airflow.sdk.Airflow.If",
   "org.apache.airflow.sdk.Airflow.Switch",
   "org.apache.airflow.sdk.Airflow.TaskGroup",
@@ -427,11 +429,20 @@ class AirflowProcessor : AbstractProcessor() {
         .apply {
           if (decl.kind == TaskKind.TRIGGER) {
             add($$"new $T($S, new $T().$L())", TASK_DEF_TYPE, decl.id, ClassName.get(decl.owner), decl.method.simpleName)
+          } else if (decl.kind == TaskKind.SETUP || decl.kind == TaskKind.TEARDOWN) {
+            add($$"$T.$L($S, $L.class)", TASK_DEF_TYPE, decl.kind.factory, decl.id, classRef)
           } else {
             add($$"new $T($S, $L.class)", TASK_DEF_TYPE, decl.id, classRef)
           }
         }
-    explicitConfig(decl.method, decl.kind.annotation, TASK_STRUCTURAL_ATTRIBUTES, SchemaFields.TASK).forEach { (key, value) ->
+    // A teardown also takes on_failure_fail_dagrun, which the generated task table leaves out.
+    val table =
+      if (decl.kind == TaskKind.TEARDOWN) {
+        SchemaFields.TASK + (SchemaFields.ON_FAILURE_FAIL_DAGRUN.key to SchemaFields.ON_FAILURE_FAIL_DAGRUN)
+      } else {
+        SchemaFields.TASK
+      }
+    explicitConfig(decl.method, decl.kind.annotation, TASK_STRUCTURAL_ATTRIBUTES, table).forEach { (key, value) ->
       taskDef.add($$".config($S, $L)", key, value)
     }
     return taskDef.build()
@@ -470,6 +481,12 @@ class AirflowProcessor : AbstractProcessor() {
       val triggers =
         declaredKind == TaskKind.TASK && with(processingEnv) { isType(inner.returnType, TRIGGER_TYPE) }
       val kind = if (triggers) TaskKind.TRIGGER else declaredKind
+      require(
+        !(kind == TaskKind.SETUP || kind == TaskKind.TEARDOWN) || !with(processingEnv) { isType(inner.returnType, TRIGGER_TYPE) },
+      ) {
+        "${kind.spelling} method '${inner.simpleName}' returns a TriggerDagRun; a setup or teardown runs a task " +
+          "body, so declare the trigger with @Airflow.Task"
+      }
       val annotated = declaredId(inner, kind)
       if (inner.isVarArgs) throw IllegalArgumentException("Cannot create task from vararg function ${inner.simpleName}")
       checkDeciderReturn(kind, inner)
@@ -780,7 +797,7 @@ class AirflowProcessor : AbstractProcessor() {
   ) {
     val returns = method.returnType
     when (kind) {
-      TaskKind.TASK, TaskKind.TRIGGER -> return
+      TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN, TaskKind.TRIGGER -> return
       TaskKind.CONDITION ->
         require(returns.kind == TypeKind.BOOLEAN || with(processingEnv) { isType(returns, BOXED_BOOLEAN_TYPE) }) {
           "@Airflow.If method '${method.simpleName}' returns $returns, but a condition returns boolean: " +
@@ -878,7 +895,7 @@ class AirflowProcessor : AbstractProcessor() {
         .addModifiers(Modifier.PUBLIC)
         .returns(
           when (decl.kind) {
-            TaskKind.TASK, TaskKind.TRIGGER -> TypeName.VOID
+            TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN, TaskKind.TRIGGER -> TypeName.VOID
             TaskKind.CONDITION -> TypeName.BOOLEAN
             TaskKind.SWITCH -> TASK_CLASS_TYPE
           },
@@ -943,7 +960,7 @@ class AirflowProcessor : AbstractProcessor() {
     val target = if (hook == null) CodeBlock.of($$"new $T()", owner) else CodeBlock.of("this.instance")
     when {
       // The SDK pushes a decider's choice itself, after it has skipped what the choice rules out.
-      decl.kind != TaskKind.TASK -> $$"return $L.$L($L)"
+      decl.kind.refType != null -> $$"return $L.$L($L)"
       inner.returnType.kind == TypeKind.VOID -> $$"$L.$L($L)"
       else -> $$"client.setXCom($L.$L($L))"
     }.also {
@@ -1189,8 +1206,12 @@ private enum class TaskKind(
   val bodyMethod: String,
   val taskInterface: ClassName,
   val refType: ClassName?,
+  /** The `TaskDef` factory that declares the task with its role, for a setup or a teardown. */
+  val factory: String? = null,
 ) {
   TASK("org.apache.airflow.sdk.Airflow.Task", "@Airflow.Task", "execute", TASK_TYPE, null),
+  SETUP("org.apache.airflow.sdk.Airflow.Setup", "@Airflow.Setup", "execute", TASK_TYPE, null, "setup"),
+  TEARDOWN("org.apache.airflow.sdk.Airflow.Teardown", "@Airflow.Teardown", "execute", TASK_TYPE, null, "teardown"),
   TRIGGER("org.apache.airflow.sdk.Airflow.Task", "@Airflow.Task", "execute", TASK_TYPE, null),
   CONDITION("org.apache.airflow.sdk.Airflow.If", "@Airflow.If", "decide", CONDITION_TASK_TYPE, CONDITION_REF_TYPE),
   SWITCH("org.apache.airflow.sdk.Airflow.Switch", "@Airflow.Switch", "choose", SWITCH_TASK_TYPE, SWITCH_REF_TYPE),
@@ -1201,7 +1222,7 @@ private enum class TaskKind(
      * The kinds an annotation declares. TRIGGER is left out: it shares
      * [TASK]'s annotation and is told apart by the method's return type.
      */
-    val declaring = listOf(TASK, CONDITION, SWITCH)
+    val declaring = listOf(TASK, SETUP, TEARDOWN, CONDITION, SWITCH)
   }
 }
 
