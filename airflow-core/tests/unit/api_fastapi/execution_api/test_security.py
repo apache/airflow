@@ -63,6 +63,7 @@ from airflow.api_fastapi.execution_api.security import (
 )
 from airflow.jobs.job import Job, JobState
 from airflow.models import DagModel
+from airflow.models.asset import AssetActive, AssetModel
 from airflow.models.callback import Callback, CallbackFetchMethod, ExecutorCallback
 from airflow.models.connection import Connection
 from airflow.models.connection_test import ConnectionTestRequest, ConnectionTestState
@@ -1213,6 +1214,100 @@ class TestExecutionSubject:
         assert client.post(path, json="value").status_code == 404
         with conf_vars({("core", "multi_team"): "True"}):
             assert client.put("/execution/variables/shared", json={"value": "value"}).status_code == 404
+
+    @pytest.mark.parametrize(
+        ("method", "path", "body"),
+        [
+            ("PUT", "task-instances/{ti.id}/heartbeat", {"hostname": "worker", "pid": 123}),
+            ("GET", "task-instances/{ti.id}/previous-successful-dagrun", None),
+            ("GET", "task-instances/previous/{ti.dag_id}/{ti.task_id}", None),
+            ("PATCH", "callbacks/{ti.id}/state", {"state": "success"}),
+            ("GET", "xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/result", None),
+            ("PUT", "store/asset/by-name/value?name=legacy_asset&key=result", {"value": "new"}),
+        ],
+    )
+    def test_ambiguous_legacy_subject_is_forbidden(
+        self, client, sign, shared_id, session, method, path, body
+    ):
+        ti = shared_id
+        ti.hostname, ti.pid = "worker", 123
+        session.get(Callback, ti.id).state = CallbackState.RUNNING
+        session.add(XComModelV2(task_instance_id=ti.id, key="result", value="original"))
+        asset = AssetModel(name="legacy_asset", uri="s3://legacy/asset", group="asset")
+        session.add(asset)
+        session.flush()
+        session.add(AssetActive.for_asset(asset))
+        session.commit()
+        token = sign({"sub": str(ti.id), "scope": "execution"})
+        try:
+            response = client.request(
+                method,
+                "/execution/" + path.format(ti=ti),
+                headers={"Authorization": f"Bearer {token}"},
+                json=body,
+            )
+            assert response.status_code == 403, response.text
+        finally:
+            session.rollback()
+            session.delete(asset)
+            session.commit()
+
+    @pytest.mark.parametrize("version", ["2026-06-30", "2027-02-28"])
+    def test_legacy_xcom_write_requires_unique_subject_on_all_versions(
+        self, client, sign, shared_id, session, version
+    ):
+        ti = shared_id
+        token = sign({"sub": str(ti.id)})
+        client.headers.update({"Authorization": f"Bearer {token}", "Airflow-API-Version": version})
+        path = f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/result"
+        with assert_queries_count(1):
+            assert client.post(path, json="new").status_code == 403
+        session.delete(session.get(Callback, ti.id))
+        session.commit()
+        assert client.post(path, json="new").status_code == 201
+
+    def test_legacy_callback_can_report_state_without_matching_task(self, client, sign, shared_id, session):
+        callback_id = shared_id.id
+        session.get(Callback, callback_id).state = CallbackState.RUNNING
+        session.delete(shared_id)
+        session.commit()
+        token = sign({"sub": str(callback_id), "scope": "execution"})
+        response = client.patch(
+            f"/execution/callbacks/{callback_id}/state",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"state": "success"},
+        )
+        assert response.status_code == 204, response.text
+
+    @pytest.mark.parametrize(("typed", "queries"), [(False, 2), (True, 1)])
+    def test_heartbeat_checks_only_legacy_subjects_once(
+        self, client, sign, create_task_instance, session, typed, queries
+    ):
+        ti = create_task_instance(state=TaskInstanceState.RUNNING, hostname="worker", pid=123)
+        session.commit()
+        claims = {"sub": str(ti.id)}
+        if typed:
+            claims["sub_type"] = "task_instance"
+        token = sign(claims)
+        url = f"/execution/task-instances/{ti.id}/heartbeat"
+        with assert_queries_count(queries):
+            response = client.put(
+                url, headers={"Authorization": f"Bearer {token}"}, json={"hostname": "worker", "pid": 123}
+            )
+        assert response.status_code == 204, response.text
+
+    def test_archived_task_still_makes_legacy_callback_ambiguous(self, client, sign, shared_id, session):
+        ti = shared_id
+        session.get(Callback, ti.id).state = CallbackState.RUNNING
+        ti.prepare_db_for_next_try(session)
+        session.commit()
+        token = sign({"sub": str(ti.id)})
+        response = client.patch(
+            f"/execution/callbacks/{ti.id}/state",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"state": "success"},
+        )
+        assert response.status_code == 403, response.text
 
     def test_callback_does_not_inherit_archived_attempt(self, client, sign, shared_id, session):
         ti = shared_id

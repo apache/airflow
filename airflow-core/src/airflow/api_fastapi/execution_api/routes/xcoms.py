@@ -48,6 +48,8 @@ from airflow.api_fastapi.execution_api.datamodels.xcom import (
 from airflow.api_fastapi.execution_api.in_process import TRIGGER_TI_ID_HEADER
 from airflow.api_fastapi.execution_api.security import (
     _IN_PROCESS_TRIGGERER_ID,
+    _REQUEST_SCOPE_SUBJECT_CHECKED,
+    CallerToken,
     CurrentExecutionToken,
     DagInGrantedBundle,
     ExecutionAPIRoute,
@@ -131,6 +133,9 @@ def has_xcom_access(
         return True
 
     requester_team = get_execution_team_name(token, session=session)
+    if not write:
+        # The legacy team lookup already checked both tables before resolving the XCom caller.
+        request.scope[_REQUEST_SCOPE_SUBJECT_CHECKED] = True
     target_team = session.scalar(_team_name_for_dag_stmt(dag_id))
 
     # Same team (including a teamless task accessing a global, teamless dag) is always allowed.
@@ -292,7 +297,7 @@ def _build_xcom_read(
 def _resolve_trigger_token(
     request: Request,
     session: SessionDep,
-    token: ExecutionToken = CurrentExecutionToken,
+    token: ExecutionToken = CallerToken,
     dependency_solver=Depends(current_dependency_solver),
 ) -> ExecutionToken:
     """

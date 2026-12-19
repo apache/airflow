@@ -78,7 +78,7 @@ from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
 from airflow.api_fastapi.execution_api.datamodels.token import ExecutionToken, TIToken
 from airflow.api_fastapi.execution_api.deps import DepContainer
 from airflow.api_fastapi.execution_api.security import (
-    CurrentExecutionToken,
+    CallerToken,
     CurrentTIToken,
     DagInGrantedBundle,
     ExecutionAPIRoute,
@@ -1634,7 +1634,7 @@ def get_previous_task_instance(
     logical_date: Annotated[UtcDateTime | None, Query()] = None,
     map_index: Annotated[int, Query()] = -1,
     state: Annotated[TaskInstanceState | None, Query()] = None,
-    token: ExecutionToken = CurrentExecutionToken,
+    token: ExecutionToken = CallerToken,
 ) -> PreviousTIResponse | None:
     """
     Get the previous task instance matching the given criteria.

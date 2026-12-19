@@ -258,8 +258,8 @@ Token structure (Execution API)
      - UUID identifying the task instance, callback, processor session, or parsing attempt, depending on the scope.
    * - ``sub_type``
      - The resource that ``sub`` identifies after exchange, either ``task_instance`` or ``callback``.
-       Older execution tokens omit this claim. In multi-team mode, team lookups for these tokens
-       check both resources and reject a UUID that matches both.
+       Older execution tokens omit this claim. When a request depends on the caller's identity,
+       the server rejects a legacy UUID matching both resources, even for archived task attempts.
    * - ``scope``
      - Token scope: ``"execution"``, ``"workload"``, ``"callback"``, ``"dag_processor_session"``,
        ``"dag_processor"``, or ``"dag_parse"``.

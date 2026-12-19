@@ -66,6 +66,8 @@ Enforcement flow:
          by ``ExecutionAPIRoute`` from ``token:*`` Security scopes).
        - ``ti:self`` scope — checks that the JWT ``sub`` matches the
          ``{task_instance_id}`` path parameter.
+       - ``ti:self``, ``cb:self`` and ``subject:unique`` reject legacy execution
+         subjects that match both a task attempt and a callback, including on reads.
        - Mutating task requests — checks that the attempt UUID still exists
          in the live TI table. Already-admitted requests may finish after archival.
     3. ``ExecutionAPIRoute`` precomputes ``allowed_token_types`` from
@@ -106,7 +108,7 @@ from fastapi.params import Security as SecurityParam
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPBearer, SecurityScopes
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import literal, select
 from sqlalchemy.orm import Session
 
 from airflow.api_fastapi.auth.tokens import JWTGenerator, JWTValidator
@@ -142,7 +144,7 @@ _TOKEN_MODELS: dict[str, type[ExecutionToken]] = {
 }
 
 _REQUEST_SCOPE_TOKEN_KEY = "ti_token"
-_REQUEST_SCOPE_LIVE_ATTEMPT_KEY = "live_attempt_checked"
+_REQUEST_SCOPE_SUBJECT_CHECKED = "execution_subject_checked"
 _REQUEST_SCOPE_JOB_KEY = "dag_processor_job_id"
 _IN_PROCESS_NON_TI_CALLER = "airflow_in_process_non_ti_caller"
 _IN_PROCESS_TRIGGERER_ID = "airflow_in_process_triggerer_id"
@@ -315,29 +317,46 @@ async def require_auth(
                 detail="Token subject does not match callback ID",
             )
 
+    if request.scope.get(_REQUEST_SCOPE_SUBJECT_CHECKED):
+        return token
+
     liveness_exemption = getattr(route, _LIVENESS_EXEMPTION, None)
-    if (
+    check_attempt = (
         request.method not in {"GET", "HEAD", "OPTIONS"}
         and token_scope in {"execution", "workload"}
         and "connection_test_id" not in request.path_params
         and not request.scope.get(_IN_PROCESS_NON_TI_CALLER)
-        and not request.scope.get(_REQUEST_SCOPE_LIVE_ATTEMPT_KEY)
         and not getattr(route, _SKIP_AUTO_TI_ATTEMPT_LIVE, False)
         and not (liveness_exemption and liveness_exemption(token))
+    )
+    # Only JWTBearer caches a signed token. Trusted in-process callers supply their own identity.
+    legacy = (
+        token_scope == "execution" and token.sub_type is None and _REQUEST_SCOPE_TOKEN_KEY in request.scope
+    )
+    if check_attempt or (
+        legacy and {"ti:self", "cb:self", "subject:unique"}.intersection(security_scopes.scopes)
     ):
         # The versions package imports routes, which depend on this module.
         from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
 
-        if IdentifyArchivedTaskStateUpdates.is_applied:
-            await _require_live_attempt(token, allow_callback="task_instance_id" not in request.path_params)
-            request.scope[_REQUEST_SCOPE_LIVE_ATTEMPT_KEY] = True
+        require_live = check_attempt and IdentifyArchivedTaskStateUpdates.is_applied
+        if legacy or require_live:
+            await _require_live_attempt(
+                token,
+                allow_callback="task_instance_id" not in request.path_params,
+                require_live=require_live,
+                legacy=legacy,
+            )
+            request.scope[_REQUEST_SCOPE_SUBJECT_CHECKED] = True
 
     return token
 
 
-async def _require_live_attempt(token: ExecutionToken, *, allow_callback: bool) -> None:
+async def _require_live_attempt(
+    token: ExecutionToken, *, allow_callback: bool, require_live: bool, legacy: bool
+) -> None:
     """
-    Reject mutations from an attempt whose UUID is no longer in the working set.
+    Reject ambiguous legacy subjects and, for mutations, archived or missing attempts.
 
     This is an admission check, not a lock: archival may race with an already
     admitted request. Use a fresh session so a prior transaction's snapshot
@@ -350,25 +369,17 @@ async def _require_live_attempt(token: ExecutionToken, *, allow_callback: bool) 
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, detail={"reason": "not_found", "message": "Callback not found"}
             )
-        attempt = (
-            await session.execute(
-                select(TaskInstance.working_set)
-                .where(TaskInstance.id == token.id)
-                .execution_options(include_all_attempts=True)
-            )
-        ).one_or_none()
-        if attempt is not None and attempt.working_set:
+        stmt = select(TaskInstance.working_set).where(TaskInstance.id == token.id)
+        # A callback contributes a row even on task-only routes, where it cannot establish liveness.
+        lookup = (
+            stmt.union_all(select(literal(allow_callback)).where(Callback.id == token.id)) if legacy else stmt
+        )
+        matches = (await session.scalars(lookup.execution_options(include_all_attempts=True))).all()
+        if len(matches) > 1:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Ambiguous execution token subject")
+        if not require_live or (matches and matches[0]):
             return
-        # Callback token exchange issues an execution token with the callback UUID.
-        if (
-            token.sub_type is None
-            and token.claims.scope == "execution"
-            and attempt is None
-            and allow_callback
-            and await session.scalar(select(Callback.id).where(Callback.id == token.id))
-        ):
-            return
-        archived = attempt is not None
+        archived = bool(matches) and matches[0] is None
     raise HTTPException(
         status_code=status.HTTP_410_GONE if archived else status.HTTP_404_NOT_FOUND,
         detail={
@@ -408,6 +419,8 @@ async def _require_open_dag_processor_job(
 
 
 CurrentExecutionToken: ExecutionToken = Depends(require_auth)
+CallerToken: ExecutionToken = Security(require_auth, scopes=["subject:unique"])
+"""Routes that use the caller as a task even on reads must disambiguate legacy subjects."""
 
 
 def require_task_token(token: ExecutionToken = CurrentExecutionToken) -> TIToken:
