@@ -315,6 +315,51 @@ class TestBundleUsageTrackingManager:
                 bundle_folders = list(b.versions_dir.iterdir())
                 assert len(bundle_folders) == expected_remaining
 
+    @patch("airflow.dag_processing.bundles.base.get_bundle_tracking_dir")
+    def test_missing_version_directory_removes_tracking_file_and_continues(self, mock_get_dir, tmp_path):
+        bundle_name = "orphaned-bundle"
+        tracking_dir = tmp_path / "tracking"
+        tracking_dir.mkdir()
+        mock_get_dir.return_value = tracking_dir
+
+        for version in ("missing", "present"):
+            (tracking_dir / version).write_text("2020-01-01T00:00:00+00:00")
+
+        present_version_dir = get_bundle_storage_root_path() / bundle_name / "versions" / "present"
+        present_version_dir.mkdir(parents=True)
+
+        with conf_vars(
+            {
+                ("dag_processor", "stale_bundle_cleanup_age_threshold"): "0",
+                ("dag_processor", "stale_bundle_cleanup_min_versions"): "0",
+            }
+        ):
+            BundleUsageTrackingManager().remove_stale_bundle_versions_for_bundle(bundle_name=bundle_name)
+
+        assert list(tracking_dir.iterdir()) == []
+        assert not present_version_dir.exists()
+
+    @patch("airflow.dag_processing.bundles.manager.DagBundlesManager")
+    def test_local_cleanup_continues_after_one_bundle_fails(self, dag_bundles_manager, caplog):
+        dag_bundles_manager.return_value.get_all_dag_bundles.return_value = [
+            type("Bundle", (), {"name": "broken", "supports_versioning": True})(),
+            type("Bundle", (), {"name": "healthy", "supports_versioning": True})(),
+        ]
+        tracking_manager = BundleUsageTrackingManager()
+
+        with (
+            patch.object(
+                tracking_manager,
+                "remove_stale_bundle_versions_for_bundle",
+                side_effect=[OSError("unavailable storage"), None],
+            ) as remove_bundle,
+            caplog.at_level(logging.ERROR),
+        ):
+            tracking_manager.remove_stale_bundle_versions()
+
+        assert [item.kwargs["bundle_name"] for item in remove_bundle.call_args_list] == ["broken", "healthy"]
+        assert "bundle_name=broken" in caplog.text
+
     @patch.object(LocalDagBundle, "supports_versioning", True)
     @patch.object(BundleUsageTrackingManager, "remove_stale_bundle_versions_for_bundle", autospec=True)
     def test_repeated_cleanup_includes_reloaded_bundles(self, mock_remove, tmp_path):
