@@ -98,8 +98,7 @@ class _TriggerTimetable(Timetable):
             start_time_candidates = [self._align_to_prev(coerce_datetime(utcnow()))]
             if last_automated_data_interval is not None:
                 start_time_candidates.append(self._get_next(last_automated_data_interval.end))
-            elif restriction.earliest is None:
-                # Run immediately has no effect if there is restriction on earliest
+            else:
                 start_time_candidates.append(self._calc_first_run())
             if restriction.earliest is not None:
                 start_time_candidates.append(self._align_to_next(restriction.earliest))
@@ -194,7 +193,7 @@ class CronTriggerTimetable(CronMixin, _TriggerTimetable):
         *,
         timezone: str | Timezone | FixedTimezone,
         interval: datetime.timedelta | relativedelta = datetime.timedelta(),
-        run_immediately: bool | datetime.timedelta = False,
+        run_immediately: bool | datetime.timedelta | None = False,
     ) -> None:
         super().__init__(cron, timezone)
         self._interval = interval
@@ -214,11 +213,12 @@ class CronTriggerTimetable(CronMixin, _TriggerTimetable):
     def serialize(self) -> dict[str, Any]:
         from airflow.serialization.encoders import encode_interval, encode_run_immediately, encode_timezone
 
+        run_imm: bool | datetime.timedelta = False if self._run_immediately is None else self._run_immediately
         return {
             "expression": self._expression,
             "timezone": encode_timezone(self._timezone),
             "interval": encode_interval(self._interval),
-            "run_immediately": encode_run_immediately(self._run_immediately),
+            "run_immediately": encode_run_immediately(run_imm),
         }
 
     def _calc_first_run(self) -> DateTime:
@@ -233,6 +233,8 @@ class CronTriggerTimetable(CronMixin, _TriggerTimetable):
         next_run_time = self._align_to_next(now)
         if self._run_immediately is True:  # Check for 'True' exactly because deltas also evaluate to true.
             return past_run_time
+        if self._run_immediately is False:
+            return self._get_next(now)
 
         gap_between_runs = next_run_time - past_run_time
         gap_to_past = now - past_run_time
@@ -261,7 +263,7 @@ class MultipleCronTriggerTimetable(Timetable):
         *crons: str,
         timezone: str | Timezone | FixedTimezone,
         interval: datetime.timedelta | relativedelta = datetime.timedelta(),
-        run_immediately: bool | datetime.timedelta = False,
+        run_immediately: bool | datetime.timedelta | None = False,
     ) -> None:
         if not crons:
             raise ValueError("cron expression required")
@@ -288,11 +290,14 @@ class MultipleCronTriggerTimetable(Timetable):
         # All timetables share the same timezone, interval, and run_immediately
         # values, so we can just use the first to represent them.
         timetable = self._timetables[0]
+        run_imm: bool | datetime.timedelta = (
+            False if timetable._run_immediately is None else timetable._run_immediately
+        )
         return {
             "expressions": [t._expression for t in self._timetables],
             "timezone": encode_timezone(timetable._timezone),
             "interval": encode_interval(timetable._interval),
-            "run_immediately": encode_run_immediately(timetable._run_immediately),
+            "run_immediately": encode_run_immediately(run_imm),
         }
 
     @property
@@ -404,7 +409,7 @@ class CronPartitionTimetable(CronTriggerTimetable):
         *,
         timezone: str | Timezone | FixedTimezone,
         run_offset: int | datetime.timedelta | relativedelta | None = None,
-        run_immediately: bool | datetime.timedelta = False,
+        run_immediately: bool | datetime.timedelta | None = False,
         key_format: str = r"%Y-%m-%dT%H:%M:%S",
     ) -> None:
         super().__init__(cron, timezone=timezone, run_immediately=run_immediately)
@@ -436,10 +441,11 @@ class CronPartitionTimetable(CronTriggerTimetable):
     def serialize(self) -> dict[str, Any]:
         from airflow.serialization.encoders import encode_run_immediately, encode_timezone
 
+        run_imm: bool | datetime.timedelta = False if self._run_immediately is None else self._run_immediately
         return {
             "expression": self._expression,
             "timezone": encode_timezone(self._timezone),
-            "run_immediately": encode_run_immediately(self._run_immediately),
+            "run_immediately": encode_run_immediately(run_imm),
             "run_offset": self._run_offset,
             "key_format": self._key_format,
         }
@@ -566,8 +572,7 @@ class CronPartitionTimetable(CronTriggerTimetable):
             if last_dagrun_info is not None:
                 next_candidate = self._get_next(last_dagrun_info.run_after)
                 start_time_candidates.append(next_candidate)
-            elif restriction.earliest is None:
-                # Run immediately has no effect if there is restriction on earliest
+            else:
                 first_run = self._calc_first_run()
                 start_time_candidates.append(first_run)
             if restriction.earliest is not None:
