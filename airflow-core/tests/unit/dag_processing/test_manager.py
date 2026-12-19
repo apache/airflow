@@ -383,6 +383,30 @@ class LateResolvingBundle(BaseDagBundle):
         pass
 
 
+class TrackingRefBundle(BaseDagBundle):
+    supports_versioning = True
+
+    def __init__(self, *, root: str, tracking_ref: str, **kwargs):
+        super().__init__(**kwargs)
+        self._root = Path(root)
+        self.tracking_ref = tracking_ref
+
+    @property
+    def path(self) -> Path:
+        return self._root / self.tracking_ref
+
+    def initialize(self) -> None:
+        if not self.path.is_dir():
+            raise RuntimeError(f"Ref {self.tracking_ref!r} not found")
+        super().initialize()
+
+    def get_current_version(self) -> BundleVersion:
+        return BundleVersion(version=self.tracking_ref)
+
+    def refresh(self) -> None:
+        pass
+
+
 def _found_files(*rel_paths: str):
     """Stand in for ``_find_files_in_bundle``, listing *rel_paths* in the bundle."""
 
@@ -1106,6 +1130,95 @@ class TestDagFileProcessorManager:
                 if remove_all:
                     assert session.get(DagBundleModel, "bundle-b").active is bool(bundle_names_to_parse)
             assert [bundle.name for bundle in processor._dag_bundles] == ([] if remove_all else ["bundle-b"])
+
+    @mock.patch.object(DagFileProcessorManager, "_create_process", autospec=True)
+    def test_reconcile_update_failed_initialize_keeps_existing_dags_active(
+        self, mock_create_process, tmp_path
+    ):
+        v1_path = tmp_path / "v1"
+        v1_path.mkdir()
+        (v1_path / "dag.py").write_text("from airflow.sdk import DAG\nDAG('existing_dag')\n")
+
+        def bundle_config(tracking_ref: str) -> list[dict[str, object]]:
+            return [
+                {
+                    "name": "bundle-a",
+                    "classpath": f"{TrackingRefBundle.__module__}.{TrackingRefBundle.__qualname__}",
+                    "kwargs": {"root": str(tmp_path), "tracking_ref": tracking_ref},
+                }
+            ]
+
+        config_file = tmp_path / "bundles.json"
+        config_file.write_text(json.dumps(bundle_config("v1")))
+
+        with conf_vars(
+            {
+                ("dag_processor", "dag_bundle_config_list"): None,
+                ("dag_processor", "dag_bundle_config_list_cmd"): f"cat {config_file}",
+                ("dag_processor", "bundle_refresh_check_interval"): "0",
+                ("dag_processor", "min_file_process_interval"): "0",
+            }
+        ):
+            processor = DagFileProcessorManager(max_runs=-1, bundle_refresh_check_interval=0)
+            processor.prepare_bundles()
+            known_files: dict[str, set[DagFileInfo]] = {}
+            processor._refresh_dag_bundles(known_files)
+
+            dag_file = DagFileInfo(bundle_name="bundle-a", bundle_path=v1_path, rel_path=Path("dag.py"))
+            assert known_files == {"bundle-a": {dag_file}}
+            processor._file_queue.clear()
+            with create_session() as session:
+                session.add(
+                    DagModel(
+                        dag_id="existing_dag",
+                        bundle_name="bundle-a",
+                        fileloc=str(v1_path / "dag.py"),
+                        relative_fileloc="dag.py",
+                        last_parsed_time=DEFAULT_DATE,
+                        is_stale=False,
+                    )
+                )
+            processor._file_stats[dag_file] = DagFileStat(run_count=1, last_finish_time=DEFAULT_DATE)
+
+            config_file.write_text(json.dumps(bundle_config("missing-tag")))
+            for _ in range(2):
+                processor._refresh_dag_bundles(known_files)
+                processor._refill_file_queue(known_files)
+                processor._start_new_processes()
+                processor._last_deactivate_stale_dags_time = float("-inf")
+                processor._scan_stale_dags()
+                cleanup_processor_metadata()
+
+            assert len(processor._dag_bundles) == 1
+            assert isinstance(processor._dag_bundles[0], TrackingRefBundle)
+            assert processor._dag_bundles[0].tracking_ref == "missing-tag"
+            assert not processor._dag_bundles[0].is_initialized
+            assert "bundle-a" in processor._bundles_needing_refresh
+            assert "bundle-a" not in processor._bundle_parse_sources
+            assert known_files == {"bundle-a": {dag_file}}
+            assert list(processor._files_awaiting_source) == [dag_file]
+            mock_create_process.assert_not_called()
+            with create_session() as session:
+                bundle = session.get(DagBundleModel, "bundle-a")
+                assert bundle.active is True
+                assert bundle.version == "v1"
+                assert session.get(DagModel, "existing_dag").is_stale is False
+
+            config_file.write_text(json.dumps(bundle_config("v1")))
+            self._configure_mock_processes(mock_create_process)
+            processor._refresh_dag_bundles(known_files)
+            processor._refill_file_queue(known_files)
+            processor._start_new_processes()
+
+            assert processor._dag_bundles[0].is_initialized
+            assert "bundle-a" not in processor._bundles_needing_refresh
+            assert processor._bundle_versions["bundle-a"] == "v1"
+            assert not processor._files_awaiting_source
+            mock_create_process.assert_called_once()
+            assert mock_create_process.call_args.args[1].bundle_path == v1_path
+            with create_session() as session:
+                assert session.get(DagBundleModel, "bundle-a").active is True
+                assert session.get(DagModel, "existing_dag").is_stale is False
 
     def test_startup_parses_only_synced_bundles(self, tmp_path):
         configs = [
