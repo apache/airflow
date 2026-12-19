@@ -287,6 +287,17 @@ export const $AssetDeadlineInstanceResponse = {
             type: 'array',
             title: 'Dag Ids'
         },
+        is_producer: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Is Producer'
+        },
         created_at: {
             type: 'string',
             format: 'date-time',

@@ -89,6 +89,7 @@ class AssetDeadlineInstanceResponse(BaseModel):
     partition_key: Annotated[str | None, Field(title="Partition Key")] = None
     deadline_alert_id: Annotated[UUID | None, Field(title="Deadline Alert Id")] = None
     dag_ids: Annotated[list[str] | None, Field(title="Dag Ids")] = None
+    is_producer: Annotated[bool | None, Field(title="Is Producer")] = None
     created_at: Annotated[datetime, Field(title="Created At")]
 
 

@@ -422,6 +422,7 @@ class AssetDeadlineInstanceResponse(BaseModel):
     partition_key: str | None = None
     deadline_alert_id: UUID | None = None
     dag_ids: list[str] = Field(default_factory=list)
+    is_producer: bool | None = None
     created_at: datetime
 
 

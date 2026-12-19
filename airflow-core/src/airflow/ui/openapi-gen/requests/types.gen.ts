@@ -78,6 +78,7 @@ export type AssetDeadlineInstanceResponse = {
     partition_key?: string | null;
     deadline_alert_id?: string | null;
     dag_ids?: Array<(string)>;
+    is_producer?: boolean | null;
     created_at: string;
 };
 

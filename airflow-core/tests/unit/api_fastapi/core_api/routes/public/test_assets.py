@@ -4175,12 +4175,16 @@ class TestGetAssetDeadlines(TestAssets):
 
         response = test_client.get(f"/assets/{asset.id}/deadlines")
         assert response.status_code == 200
-        deadlines = response.json()["deadlines"]
+        body = response.json()
+        assert [a["id"] for a in body["alerts"]] == [str(active_alert.id)]
+        deadlines = body["deadlines"]
         assert len(deadlines) == 2
         assert deadlines[0]["deadline_alert_id"] == str(retired_alert.id)
         assert deadlines[0]["dag_ids"] == ["retired_consumer"]
+        assert deadlines[0]["is_producer"] is False
         assert deadlines[1]["deadline_alert_id"] == str(active_alert.id)
         assert deadlines[1]["dag_ids"] == ["active_consumer"]
+        assert deadlines[1]["is_producer"] is False
 
     def test_should_respond_404(self, test_client):
         response = test_client.get("/assets/999999/deadlines")

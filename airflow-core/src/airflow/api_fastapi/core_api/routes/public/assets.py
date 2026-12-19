@@ -994,21 +994,10 @@ def get_asset_deadlines(
     if asset is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"The Asset with id: `{asset_id}` was not found")
 
-    latest_active_sdag_ids = (
-        SerializedDagModel._latest_by_version_select()
-        .join(SerializedDagModel.dag_model)
-        .where(DagModel.is_stale.is_(False))
-        .with_only_columns(SerializedDagModel.id)
-    )
     alert_rows = session.execute(
         select(DeadlineAlert, SerializedDagModel.dag_id)
         .outerjoin(SerializedDagModel, DeadlineAlert.serialized_dag_id == SerializedDagModel.id)
-        .where(
-            DeadlineAlert.asset_id == asset_id,
-            DeadlineAlert.is_retired.is_(False),
-            (DeadlineAlert.serialized_dag_id.is_(None))
-            | (DeadlineAlert.serialized_dag_id.in_(latest_active_sdag_ids)),
-        )
+        .where(DeadlineAlert.asset_id == asset_id)
         .order_by(DeadlineAlert.is_producer.desc(), DeadlineAlert.created_at.asc())
     ).all()
     deadlines = session.scalars(
@@ -1016,12 +1005,13 @@ def get_asset_deadlines(
     ).all()
 
     alert_dag_ids = sorted({dag_id for _, dag_id in alert_rows if dag_id is not None})
-    latest_sdag_ids: set[UUID] = (
+    latest_active_sdag_ids: set[UUID] = (
         set(
             session.scalars(
-                SerializedDagModel._latest_by_version_select(dag_ids=alert_dag_ids).with_only_columns(
-                    SerializedDagModel.id
-                )
+                SerializedDagModel._latest_by_version_select(dag_ids=alert_dag_ids)
+                .join(SerializedDagModel.dag_model)
+                .where(DagModel.is_stale.is_(False))
+                .with_only_columns(SerializedDagModel.id)
             ).all()
         )
         if alert_dag_ids
@@ -1041,7 +1031,7 @@ def get_asset_deadlines(
 
     def _is_active_alert(alert: DeadlineAlert) -> bool:
         return not alert.is_retired and (
-            alert.serialized_dag_id is None or alert.serialized_dag_id in latest_sdag_ids
+            alert.serialized_dag_id is None or alert.serialized_dag_id in latest_active_sdag_ids
         )
 
     alert_by_id: dict[UUID, tuple[DeadlineAlert, str | None]] = {}
@@ -1065,6 +1055,14 @@ def get_asset_deadlines(
             return sorted(pooled)
         return [primary_dag_id, *sorted(d_id for d_id in pooled if d_id != primary_dag_id)]
 
+    def _resolve_deadline_is_producer(deadline: Deadline) -> bool | None:
+        entry = (
+            alert_by_id.get(deadline.deadline_alert_id) if deadline.deadline_alert_id is not None else None
+        )
+        if entry is None:
+            return None
+        return entry[0].is_producer
+
     return AssetDeadlinesResponse(
         alerts=[
             AssetDeadlineAlertResponse(
@@ -1077,6 +1075,7 @@ def get_asset_deadlines(
                 created_at=a.created_at,
             )
             for a, dag_id in alert_rows
+            if _is_active_alert(a)
         ],
         deadlines=[
             AssetDeadlineInstanceResponse(
@@ -1088,6 +1087,7 @@ def get_asset_deadlines(
                 partition_key=d.partition_key,
                 deadline_alert_id=d.deadline_alert_id,
                 dag_ids=_resolve_deadline_dag_ids(d),
+                is_producer=_resolve_deadline_is_producer(d),
                 created_at=d.created_at,
             )
             for d in deadlines
