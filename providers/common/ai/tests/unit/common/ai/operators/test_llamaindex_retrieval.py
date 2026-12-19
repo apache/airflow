@@ -20,9 +20,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from llama_index.core import MockEmbedding
+from llama_index.core.schema import NodeWithScore, TextNode
+from llama_index.core.vector_stores.types import FilterOperator, VectorStoreQueryMode
 
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
-from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
+from airflow.providers.common.ai.operators.llamaindex_retrieval import (
+    LlamaIndexRetrievalOperator,
+    _fuse_by_rank,
+)
 from airflow.providers.common.compat.sdk import AirflowFailException
 
 from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
@@ -308,3 +313,285 @@ class TestRetrievalOperatorVectorStore:
 
         with pytest.raises(AirflowFailException, match="must return a LlamaIndex vector store"):
             op.execute(context={})
+
+
+_FILINGS = [
+    {
+        "text": "Revenue grew in every segment.",
+        "metadata": {"document_id": "aapl-2024", "ticker": "AAPL", "fiscal_year": 2024},
+    },
+    {
+        "text": "Revenue fell in services.",
+        "metadata": {"document_id": "aapl-2025", "ticker": "AAPL", "fiscal_year": 2025},
+    },
+    {
+        "text": "Revenue doubled in cloud.",
+        "metadata": {"document_id": "msft-2025", "ticker": "MSFT", "fiscal_year": 2025},
+    },
+    {
+        "text": "Revenue rose in rides.",
+        "metadata": {"document_id": "uber-2023", "ticker": "UBER", "fiscal_year": 2023},
+    },
+]
+
+
+def _retrieve(filters, **kwargs):
+    """Search the filings for revenue, keeping every match, and return the matching document IDs."""
+    result = LlamaIndexRetrievalOperator(
+        task_id="retrieve",
+        query="How did revenue change?",
+        embed_model=_WordCountEmbedding(embed_dim=3),
+        top_k=10,
+        filters=filters,
+        **kwargs,
+    ).execute(context={})
+    return sorted(chunk["metadata"]["document_id"] for chunk in result["chunks"])
+
+
+class TestRetrievalOperatorFilters:
+    @pytest.fixture
+    def store(self):
+        store = MemoryVectorStore()
+        LlamaIndexEmbeddingOperator(
+            task_id="embed",
+            documents=_FILINGS,
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            vector_store=lambda: store,
+        ).execute(context={})
+        return store
+
+    @pytest.mark.parametrize(
+        ("filters", "expected"),
+        [
+            pytest.param({"ticker": "AAPL"}, ["aapl-2024", "aapl-2025"], id="one-value"),
+            pytest.param({"fiscal_year": [2024, 2025]}, ["aapl-2024", "aapl-2025", "msft-2025"], id="list"),
+            pytest.param({"ticker": "AAPL", "fiscal_year": 2025}, ["aapl-2025"], id="every-key"),
+            pytest.param({"ticker": ("MSFT", "UBER")}, ["msft-2025", "uber-2023"], id="tuple"),
+            pytest.param({"document_id": "uber-2023"}, ["uber-2023"], id="document-id"),
+            pytest.param({}, ["aapl-2024", "aapl-2025", "msft-2025", "uber-2023"], id="empty"),
+        ],
+    )
+    def test_filters_limit_the_search_in_a_vector_store(self, store, filters, expected):
+        assert _retrieve(filters, vector_store=lambda: store) == expected
+
+    def test_a_string_is_compared_as_text_and_a_number_as_a_number(self):
+        # PGVectorStore compares an EQ value as a number whenever it reads as one, so a ticker
+        # such as "7203" (Toyota in Tokyo) would fail on a table that also holds "AAPL". It
+        # compares an IN list as text.
+        op = LlamaIndexRetrievalOperator(
+            task_id="retrieve",
+            query="How did revenue change?",
+            vector_store=MemoryVectorStore,
+            filters={"ticker": "7203", "fiscal_year": 2025},
+        )
+
+        conditions = {f.key: (f.operator, f.value) for f in op._metadata_filters().filters}
+
+        assert conditions == {
+            "ticker": (FilterOperator.IN, ["7203"]),
+            "fiscal_year": (FilterOperator.EQ, 2025),
+        }
+
+    def test_filters_work_on_a_persisted_index(self, tmp_path):
+        LlamaIndexEmbeddingOperator(
+            task_id="embed",
+            documents=_FILINGS,
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            persist_dir=str(tmp_path / "idx"),
+        ).execute(context={})
+
+        index_persist_dir = str(tmp_path / "idx")
+        assert _retrieve({"ticker": "AAPL", "fiscal_year": [2025]}, index_persist_dir=index_persist_dir) == [
+            "aapl-2025"
+        ]
+        assert _retrieve({"document_id": "msft-2025"}, index_persist_dir=index_persist_dir) == ["msft-2025"]
+
+    def test_no_match_returns_no_chunks_and_logs_a_warning(self, store, caplog):
+        assert _retrieve({"ticker": "NVDA"}, vector_store=lambda: store) == []
+        assert "No chunk matches the filters {'ticker': 'NVDA'}" in caplog.text
+
+    def test_filters_are_templated(self):
+        op = LlamaIndexRetrievalOperator(
+            task_id="retrieve",
+            query="q",
+            vector_store=MemoryVectorStore,
+            filters={"ticker": "{{ params.ticker }}"},
+        )
+        op.render_template_fields(context={"params": {"ticker": "AAPL"}})
+
+        assert op.filters == {"ticker": "AAPL"}
+
+    @pytest.mark.parametrize(
+        ("filters", "message"),
+        [
+            pytest.param("ticker=AAPL", "filters must be a dict", id="not-a-dict"),
+            pytest.param({"ticker' OR '1'='1": "AAPL"}, "must be a field name", id="quote-in-key"),
+            pytest.param({"fiscal year": 2025}, "must be a field name", id="space-in-key"),
+            pytest.param({"ticker": "AAPL' OR '1'='1"}, "a quote or a backslash", id="quote-in-value"),
+            pytest.param({"ticker": "AAPL\\"}, "a quote or a backslash", id="backslash-in-value"),
+            pytest.param({"ticker": ["AAPL", "MSFT'"]}, "a quote or a backslash", id="quote-in-list"),
+            pytest.param({"ticker": "AAPL :x"}, "a colon that starts a word", id="colon-in-value"),
+            pytest.param({"ticker": []}, "an empty list", id="empty-list"),
+            pytest.param({"ticker": None}, "takes strings and numbers, got NoneType", id="none"),
+            pytest.param({"audited": True}, "takes strings and numbers, got bool", id="bool"),
+            pytest.param({"ticker": {"eq": "AAPL"}}, "takes strings and numbers, got dict", id="dict"),
+            pytest.param({"fiscal_year": [2025, "2024"]}, "mixes types", id="mixed-list"),
+        ],
+    )
+    def test_a_filter_a_store_could_misread_fails_before_the_store_is_opened(self, filters, message):
+        opened = []
+
+        def vector_store():
+            opened.append(True)
+            return MemoryVectorStore()
+
+        op = LlamaIndexRetrievalOperator(
+            task_id="retrieve",
+            query="q",
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            vector_store=vector_store,
+            filters=filters,
+        )
+
+        with pytest.raises(AirflowFailException, match=message):
+            op.execute(context={})
+        assert opened == []
+
+
+# Vector search, which only knows the words "revenue", "risk" and "cloud", ranks the iPhone chunk
+# low for a question about iPhone net sales; keyword search ranks it first.
+_SALES = [
+    {"text": "Revenue grew in every segment.", "metadata": {"document_id": "aapl-1", "ticker": "AAPL"}},
+    {
+        "text": "iPhone net sales were 201 billion dollars.",
+        "metadata": {"document_id": "aapl-2", "ticker": "AAPL"},
+    },
+    {"text": "Risk factors include supply.", "metadata": {"document_id": "aapl-3", "ticker": "AAPL"}},
+    {"text": "Cloud revenue doubled.", "metadata": {"document_id": "msft-1", "ticker": "MSFT"}},
+]
+_SALES_QUESTION = "How much revenue came from iPhone net sales?"
+
+
+class _NoFullTextStore(MemoryVectorStore):
+    """Like a PGVectorStore created without hybrid_search: no full-text column to search."""
+
+    hybrid_search: bool = False
+
+
+def _sales_store(store=None):
+    store = store if store is not None else MemoryVectorStore()
+    LlamaIndexEmbeddingOperator(
+        task_id="embed",
+        documents=_SALES,
+        embed_model=_WordCountEmbedding(embed_dim=3),
+        vector_store=lambda: store,
+    ).execute(context={})
+    store.queries.clear()
+    return store
+
+
+def _search(store, **kwargs):
+    kwargs.setdefault("top_k", 2)
+    return LlamaIndexRetrievalOperator(
+        task_id="retrieve",
+        query=_SALES_QUESTION,
+        embed_model=_WordCountEmbedding(embed_dim=3),
+        vector_store=lambda: store,
+        **kwargs,
+    ).execute(context={})["chunks"]
+
+
+class TestRetrievalOperatorHybridSearch:
+    def test_finds_a_chunk_with_the_exact_words_that_vector_search_ranks_low(self, caplog):
+        store = _sales_store()
+
+        vector_only = _search(store)
+        hybrid = _search(store, hybrid_search=True)
+
+        assert [c["metadata"]["document_id"] for c in vector_only] == ["aapl-1", "msft-1"]
+        assert [c["metadata"]["document_id"] for c in hybrid] == ["aapl-1", "aapl-2"]
+        # Fusion scores: first in vector search and second in keyword search, then first in
+        # keyword search only.
+        assert [c["score"] for c in hybrid] == pytest.approx([1 / 61 + 1 / 62, 1 / 61])
+        assert "Vector search found 2 chunks and keyword search 2; 1 found by both, 1 only by keyword" in (
+            caplog.text
+        )
+
+    def test_embeds_the_query_once_and_sends_each_search_its_own_size(self):
+        store = _sales_store()
+
+        with patch.object(
+            _WordCountEmbedding,
+            "_get_query_embedding",
+            autospec=True,
+            side_effect=lambda embedding, query: embedding._vector(query),
+        ) as embed_query:
+            _search(store, top_k=3, hybrid_search=True, sparse_top_k=1)
+
+        embed_query.assert_called_once()
+        vector_query, keyword_query = store.queries
+        assert (vector_query.mode, vector_query.similarity_top_k) == (VectorStoreQueryMode.DEFAULT, 3)
+        assert (keyword_query.mode, keyword_query.sparse_top_k) == (VectorStoreQueryMode.TEXT_SEARCH, 1)
+        assert keyword_query.query_str == _SALES_QUESTION
+
+    def test_filters_apply_to_both_searches(self):
+        store = _sales_store()
+
+        chunks = _search(store, top_k=5, hybrid_search=True, filters={"ticker": "MSFT"})
+
+        assert [c["metadata"]["document_id"] for c in chunks] == ["msft-1"]
+        assert all(query.filters is not None for query in store.queries)
+
+    def test_a_store_without_keyword_search_fails_without_retrying(self):
+        store = _sales_store(MemoryVectorStore(keyword_search=False))
+
+        with pytest.raises(AirflowFailException, match="can search by keyword: Invalid query mode"):
+            _search(store, hybrid_search=True)
+
+    def test_a_pgvector_store_created_without_hybrid_search_fails_before_searching(self):
+        store = _sales_store(_NoFullTextStore())
+
+        with pytest.raises(
+            AirflowFailException, match="_NoFullTextStore was created with hybrid_search=False"
+        ):
+            _search(store, hybrid_search=True)
+        assert store.queries == []
+
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            pytest.param(
+                {"index_persist_dir": "/tmp/index", "hybrid_search": True},
+                "a persisted index can't",
+                id="persisted-index",
+            ),
+            pytest.param(
+                {"vector_store": MemoryVectorStore, "sparse_top_k": 10},
+                "only with hybrid_search",
+                id="sparse-top-k-alone",
+            ),
+        ],
+    )
+    def test_settings_hybrid_search_cannot_use_are_refused(self, kwargs, message):
+        with pytest.raises(ValueError, match=message):
+            LlamaIndexRetrievalOperator(task_id="retrieve", query="q", **kwargs)
+
+
+def _ranked(*node_ids):
+    return [NodeWithScore(node=TextNode(id_=node_id, text=node_id), score=0.0) for node_id in node_ids]
+
+
+class TestFuseByRank:
+    def test_a_chunk_both_lists_rank_well_comes_first(self):
+        fused = _fuse_by_rank([_ranked("a", "b", "c"), _ranked("c", "d")], top_k=10)
+
+        assert [result.node.node_id for result in fused] == ["c", "a", "b", "d"]
+        assert [result.score for result in fused] == pytest.approx([1 / 63 + 1 / 61, 1 / 61, 1 / 62, 1 / 62])
+
+    def test_keeps_top_k(self):
+        fused = _fuse_by_rank([_ranked("a", "b", "c"), _ranked("c", "d")], top_k=2)
+
+        assert [result.node.node_id for result in fused] == ["c", "a"]
+
+    def test_empty_lists_give_nothing(self):
+        assert _fuse_by_rank([[], []], top_k=5) == []

@@ -77,6 +77,72 @@ connection is read then, not each time the Dag file is parsed.
 Pass either ``index_persist_dir`` or ``vector_store``. Each chunk's ``metadata`` comes back as it
 went in, including its ``document_id``.
 
+Filtering by metadata
+---------------------
+
+Pass ``filters`` to search only the chunks whose metadata matches, such as one company's
+filings for two years:
+
+.. code-block:: python
+
+    retrieve = LlamaIndexRetrievalOperator(
+        task_id="retrieve",
+        query="{{ params.question }}",
+        embed_model="text-embedding-3-small",
+        vector_store=filings_store,
+        filters={"ticker": "AAPL", "fiscal_year": [2024, 2025]},
+    )
+
+Each key names a metadata field. A single value must equal the field, and a list matches any of
+its values. A chunk must match every key. Filters work with ``vector_store`` and with
+``index_persist_dir``, and can name any field the chunks carry, including ``document_id``.
+
+- Give each value the type the metadata holds: a year stored as a number is filtered with a
+  number. Jinja renders a templated value as a string, so pass numbers from a task's output, or
+  set ``render_template_as_native_obj=True`` on the Dag.
+- A key must be letters, digits and underscores, and a string value can't contain a quote, a
+  backslash, or a colon that starts a word (as in ``doc :1``; ``s3://`` is fine). Filters reach
+  the store's own query language, and some stores write them into their query text as they
+  are, so the task fails without retrying on anything else. This matters when a value comes
+  from a user or a model, such as a ticker read from a question.
+- When no chunk matches, the output has no chunks and the task log has a warning.
+
+Hybrid search
+-------------
+
+Vector search finds chunks that mean the same as the query, but can rank low a chunk that uses
+the query's exact words, such as a product name, a line item or an identifier. With
+``hybrid_search=True``, the operator also searches the chunks' text for the query's words, and
+merges the two lists by rank with reciprocal rank fusion: a chunk near the top of both lists
+comes first, and a chunk only one search found can still make the cut.
+
+.. code-block:: python
+
+    retrieve = LlamaIndexRetrievalOperator(
+        task_id="retrieve",
+        query="What were iPhone net sales?",
+        embed_model="text-embedding-3-small",
+        vector_store=filings_store,
+        filters={"ticker": "AAPL"},
+        top_k=5,
+        hybrid_search=True,
+        sparse_top_k=10,
+    )
+
+- The vector store must be able to search by keyword. For Postgres, create the
+  ``PGVectorStore`` with ``hybrid_search=True`` and a ``text_search_config`` such as
+  ``"english"``, which adds a full-text column when the table is created, so chunks can be
+  searched by keyword without being embedded again. A ``PGVectorStore`` created without it, a
+  store with no keyword search, or a persisted index fails the task without retrying.
+- Vector search returns ``top_k`` chunks and keyword search ``sparse_top_k`` (``top_k`` when
+  unset), and the merged list is cut to ``top_k``. ``filters`` apply to both searches.
+- Each chunk's ``score`` is its fusion score, ``1 / (60 + rank)`` added up over the searches that
+  found it, not a similarity, so compare it only with other fusion scores.
+- The task log says how many chunks each search found, and how many only keyword search found.
+
+``PGVectorStore``'s own hybrid mode adds the keyword results after the vector results without
+merging the two rankings, so the operator runs the two searches itself and merges them.
+
 Bring-your-own embedding model
 ------------------------------
 
@@ -128,6 +194,16 @@ Parameters
        the model, and the input. Only pass trusted values.
    * - ``top_k``
      - Number of top similarity results to return (default 5).
+   * - ``filters``
+     - Search only the chunks whose metadata matches: ``{field: value}`` for an equal value,
+       ``{field: [values]}`` for any of them. A chunk must match every key. Templated. See
+       `Filtering by metadata`_.
+   * - ``hybrid_search``
+     - Also search the chunks' text by keyword, and merge the two lists by rank. Needs a
+       ``vector_store`` that can search by keyword. Default ``False``. See `Hybrid search`_.
+   * - ``sparse_top_k``
+     - How many chunks the keyword search returns before the merge. Defaults to ``top_k``.
+       Only with ``hybrid_search``.
 
 .. seealso::
    `llama_index.embeddings.openai.OpenAIEmbedding <https://developers.llamaindex.ai/python/framework-api-reference/embeddings/openai/>`__
@@ -143,7 +219,7 @@ Returns a dict with::
         "chunks": [
             {
                 "text": str,
-                "score": float,
+                "score": float,  # a fusion score with hybrid_search
                 "metadata": dict,
                 "node_id": str,
             },
