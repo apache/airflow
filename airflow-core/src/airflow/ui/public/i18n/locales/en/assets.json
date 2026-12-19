@@ -47,6 +47,7 @@
     "title": "Create Asset Event for {{name}}"
   },
   "deadlines": {
+    "andMoreDags": "and {{count}} more",
     "consumerBadge": "Consumer",
     "contractBadge": "Contract",
     "cronLabel": "Cron: {{cron}}",
