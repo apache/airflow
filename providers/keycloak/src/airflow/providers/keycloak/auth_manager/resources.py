@@ -23,9 +23,9 @@ class KeycloakResource(Enum):
     """Enum of Keycloak resources."""
 
     # Views over records that carry no per-Dag or per-team key to authorize on (audit log rows not
-    # tied to a Dag, import errors for files with no registered Dag, ...). In multi-team mode they
-    # are checked against this resource rather than ``VIEW`` so that they are not granted along
-    # with the views every team role can read.
+    # tied to a Dag, import errors for files with no registered Dag, ...). They are checked against
+    # this resource rather than ``VIEW`` so that they are not granted along with the views every
+    # role can read.
     ADMIN_VIEW = "AdminView"
     ASSET = "Asset"
     ASSET_ALIAS = "AssetAlias"
@@ -35,6 +35,9 @@ class KeycloakResource(Enum):
     CUSTOM = "Custom"
     DAG = "Dag"
     MENU = "Menu"
+    # Views every operator may read but not every role, e.g. the Dag bundles. Only used without
+    # multi-team mode; with multi-team mode these views are checked against ``ADMIN_VIEW``.
+    OP_VIEW = "OpView"
     POOL = "Pool"
     TEAM = "Team"
     VARIABLE = "Variable"

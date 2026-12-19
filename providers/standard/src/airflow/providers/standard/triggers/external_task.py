@@ -188,9 +188,8 @@ class WorkflowTrigger(BaseTrigger):
         """
         Return how many of the external runs match ``states``.
 
-        :param any_instance: with ``external_task_ids``, count a run if any of its task instances is in
-            ``states`` (failed and skipped states) instead of only if all of them are. A task group still
-            counts a run only when all of its task instances are in ``states``.
+        :param any_instance: count a run if any of its task instances is in ``states`` (failed and skipped
+            states) instead of only if all of them are; for ``external_task_ids`` and a task group.
         :param task_states: the states ``_read_task_states_af_3`` returned for this poll, read when omitted:
             a ``StatesByRunAndTask`` with ``external_task_ids``, the raw ``TaskStatesByRun`` with
             ``external_task_group_id``.
@@ -211,6 +210,7 @@ class WorkflowTrigger(BaseTrigger):
             count = await sync_to_async(_get_count_by_matched_states)(
                 run_id_task_state_map=task_states or {},
                 states=states or [],
+                any_instance=any_instance,
             )
             return count
         count = await sync_to_async(RuntimeTaskInstance.get_dr_count)(

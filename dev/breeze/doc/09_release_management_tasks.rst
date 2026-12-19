@@ -1336,7 +1336,11 @@ Example usage:
 
      breeze release-management mirror-base-images --python 3.10
 
-Without ``--python`` every currently supported Python version is mirrored.
+Without ``--python`` every currently supported Python version is mirrored, and so is every version in
+``PREVIEW_PYTHON_MAJOR_MINOR_VERSIONS`` - a Python version Airflow is about to support. The mirror only
+runs on ``main``, so the change that adds a version to Airflow could not pin a mirrored image without it.
+A preview version is mirrored at the newest patchlevel Docker publishes and skipped until Docker
+publishes one. It has no pin to move past and no OS-dependencies images.
 
 
 Build the OS-dependencies images

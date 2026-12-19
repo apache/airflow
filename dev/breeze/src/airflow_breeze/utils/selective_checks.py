@@ -101,6 +101,7 @@ ALL_VERSIONS_LABEL = "all versions"
 CANARY_LABEL = "canary"
 DEBUG_CI_RESOURCES_LABEL = "debug ci resources"
 DEFAULT_VERSIONS_ONLY_LABEL = "default versions only"
+DIAGNOSE_TEST_STALLS_LABEL = "diagnose test stalls"
 DISABLE_IMAGE_CACHE_LABEL = "disable image cache"
 FORCE_PIP_LABEL = "force pip"
 FULL_TESTS_NEEDED_LABEL = "full tests needed"
@@ -385,13 +386,12 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             *LANG_SDK_NATIVE_DAG_PARSING_FILES,
         ],
         FileGroupForCi.LANG_SDK_XCOM_E2E_FILES: [
-            # The coordinator-side backend, the Python sidecar that runs it and the supervisor code that
-            # calls the sidecar, the base XCom class it calls, the object storage backend, and the mode's
-            # own compose override and tests. The language SDKs themselves are the business of their own
-            # e2e modes.
-            r"^task-sdk/src/airflow/sdk/coordinators/_sidecar(_comms)?\.py$",
+            # The Python sidecar package, which holds the XCom backend job and the process that runs it,
+            # the supervisor code that calls the sidecar, the base XCom class it calls, the object storage
+            # backend, and the mode's own compose override and tests. The language SDKs themselves are the
+            # business of their own e2e modes.
+            r"^task-sdk/src/airflow/sdk/coordinators/_sidecar/.*\.py$",
             r"^task-sdk/src/airflow/sdk/coordinators/_subprocess\.py$",
-            r"^task-sdk/src/airflow/sdk/coordinators/_xcom_backend\.py$",
             r"^task-sdk/src/airflow/sdk/bases/xcom\.py$",
             r"^providers/common/io/src/airflow/providers/common/io/xcom/.*",
             r"^airflow-e2e-tests/docker/lang-sdk-xcom-object-storage\.yml$",
@@ -2631,6 +2631,10 @@ class SelectiveChecks:
     @cached_property
     def debug_resources(self) -> bool:
         return DEBUG_CI_RESOURCES_LABEL in self._pr_labels
+
+    @cached_property
+    def diagnose_test_stalls(self) -> bool:
+        return DIAGNOSE_TEST_STALLS_LABEL in self._pr_labels
 
     @cached_property
     def disable_airflow_repo_cache(self) -> bool:
