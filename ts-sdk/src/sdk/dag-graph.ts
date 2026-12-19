@@ -106,14 +106,12 @@ export function buildDagGraph(dag: Dag): DagGraph {
   // edge that can sit inside a group by now: wiring, and any order-only edge
   // between two tasks. Python resolves them at `>>` time and so is equally
   // order-sensitive, which is what keeps the two in step.
-  const teardowns = new Set(
-    [...getDagTaskRecords(dag)]
-      .filter(([, record]) => record.role === "teardown")
-      .map(([id]) => id),
-  );
-  const setups = new Set(
-    [...getDagTaskRecords(dag)].filter(([, record]) => record.role === "setup").map(([id]) => id),
-  );
+  const teardowns = new Set<string>();
+  const setups = new Set<string>();
+  for (const [id, record] of getDagTaskRecords(dag)) {
+    if (record.role === "teardown") teardowns.add(id);
+    else if (record.role === "setup") setups.add(id);
+  }
   const ends = new GroupEnds(groups, loops, downstreamTaskIds, teardowns, setups);
 
   // Which group edges each endpoint has, for stepping over a group that holds

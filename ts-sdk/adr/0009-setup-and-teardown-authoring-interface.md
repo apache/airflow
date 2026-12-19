@@ -34,8 +34,10 @@ defines setup and teardown for every SDK. This ADR records the TypeScript spelli
 1. **`setup` and `teardown` take the same arguments as `task`** and return the same `TaskRef`, on `Dag` and on
    `TaskGroupRef`. `teardown` takes `TeardownOptions` in place of `TaskOptions`.
 2. **`TeardownOptions` is `TaskOptions` without `triggerRule`, plus `onFailureFailDagrun`.** Either option in the
-   wrong place is a type error. For untyped callers, `task` and `setup` throw on `onFailureFailDagrun`, and
-   `teardown` throws on a `triggerRule`.
+   wrong place is a type error. For untyped callers, `task` and `setup` throw on `onFailureFailDagrun: true`, as
+   Python's `on_failure_fail_dagrun` setter does, and accept and ignore `false` and `undefined`. `teardown`
+   throws on a `triggerRule`, as Python's `@teardown` decorator does; Python's `as_teardown` overrides it
+   without a word, which a typed caller never reaches.
 3. **Pairing uses the edges that already exist.** A teardown that reads a setup's result, or runs `after` it, is
    paired with it.
 
@@ -115,3 +117,6 @@ teardown<TArgs extends object | void = void, TReturn = unknown>(
 - `on_failure_fail_dagrun`, `is_setup` and `is_teardown` stay in `EXCLUDED_TASK_FIELDS`, with the reason
   updated. The serializer writes them from the verb and `TeardownOptions`.
 - `dag-graph.ts` skips teardowns when it finds a group's leaves.
+- Serializing a Dag throws when a task after a setup has a trigger rule other than `all_success` and is not a
+  teardown, with Python's `DAG.validate_setup_teardown` message. The checks ADR-0023 section 7 puts in the Dag
+  processor are a follow-up in core, not part of this change.

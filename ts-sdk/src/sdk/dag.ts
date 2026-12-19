@@ -1003,7 +1003,8 @@ export class Dag {
    *
    * It takes the arguments of {@link Dag.task}. Pair it with a teardown by drawing an edge from the
    * setup to the teardown, by data or with `after`; the teardown's setups are the setup tasks
-   * upstream of it.
+   * upstream of it. As in Python, a task after a setup has to keep the `all_success` trigger rule
+   * unless it is a teardown; serializing the Dag throws otherwise.
    *
    * ```ts
    * const createCluster = dag.setup("create_cluster", async (): Promise<string> => startCluster());
@@ -1436,9 +1437,10 @@ export class Dag {
   }
 
   /**
-   * Take `onFailureFailDagrun` out of a teardown's options, and reject it anywhere else, as Python's
-   * setter does for a task that is not a teardown. A teardown's `triggerRule` is rejected too, as
-   * Python rejects it: the rule of a teardown is not configurable.
+   * Take `onFailureFailDagrun` out of the options, and reject `true` on a task that is not a
+   * teardown, as Python's `on_failure_fail_dagrun` setter does. `false` and `undefined` are accepted
+   * and ignored there, as in Python. A teardown's `triggerRule` is rejected too, as Python's
+   * `@teardown` decorator rejects it: the rule of a teardown is not configurable.
    *
    * TypeScript already says so for either, but plain JavaScript and a cast reach here.
    */
@@ -1457,10 +1459,14 @@ export class Dag {
     }
     if (!Object.hasOwn(value, "onFailureFailDagrun")) return { rest: options };
     if (role !== "teardown") {
-      throw new Error(
-        `Task "${taskId}" of Dag "${this.dagId}" sets onFailureFailDagrun, which only a teardown ` +
-          "takes; declare it with teardown()",
-      );
+      const { onFailureFailDagrun: ignored, ...rest } = value;
+      if (ignored === true) {
+        throw new Error(
+          `Cannot set onFailureFailDagrun for task "${taskId}" of Dag "${this.dagId}" because it ` +
+            "is not a teardown task",
+        );
+      }
+      return { rest: rest as TaskOptions };
     }
     const { onFailureFailDagrun, ...rest } = value;
     if (onFailureFailDagrun !== undefined && typeof onFailureFailDagrun !== "boolean") {

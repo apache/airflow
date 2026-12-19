@@ -185,6 +185,7 @@ export function serializeDag(
   relativeFileloc: string,
 ): Record<string, SerializedValue> {
   const graph = buildDagGraph(dag);
+  validateSetupTeardown(dag, graph);
   const inputs = getDagTaskInputs(dag);
   const dagDependencies: SerializedValue[] = [];
   const data: Record<string, SerializedValue> = {
@@ -381,6 +382,31 @@ function taskGroupObject(
     downstream_task_ids: sorted(own?.downstreamTasks),
     ...(loop && { loop: serializeLoop(loop, graph) }),
   };
+}
+
+/**
+ * Port of Python's `DAG.validate_setup_teardown`: a task that follows a setup has to keep the
+ * `all_success` trigger rule, unless it is a teardown. The edges are read off the resolved graph, so
+ * a group at either end of an edge counts as the tasks it stands for.
+ *
+ * The Dag processor's own checks of ADR-0023 section 7 are a separate follow-up in core.
+ */
+function validateSetupTeardown(dag: Dag, graph: DagGraph): void {
+  const records = getDagTaskRecords(dag);
+  for (const [taskId, record] of records) {
+    if (record.role !== "setup") continue;
+    for (const downstreamId of graph.downstreamTaskIds.get(taskId) ?? []) {
+      const downstream = records.get(downstreamId);
+      if (downstream === undefined || downstream.role === "teardown") continue;
+      const rule = downstream.spec.triggerRule ?? "all_success";
+      if (rule !== "all_success") {
+        throw new Error(
+          `Setup task "${taskId}" of Dag "${dag.dagId}" is followed by task "${downstreamId}" with ` +
+            `trigger rule ${rule}. Setup tasks must be followed with trigger rule ALL_SUCCESS.`,
+        );
+      }
+    }
+  }
 }
 
 /**

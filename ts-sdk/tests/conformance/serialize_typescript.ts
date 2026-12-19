@@ -53,7 +53,10 @@ interface TaskCase {
   readonly group?: string;
   readonly upstream?: readonly string[];
   /** The role the task is declared with: `setup` or `teardown`. */
-  readonly role?: "setup" | "teardown";
+  readonly role?: string;
+  /** Not built by this serializer, which does not support them; named to reject `role` beside them. */
+  readonly branch?: unknown;
+  readonly trigger_dag_run?: unknown;
   readonly spec?: Readonly<Record<string, unknown>>;
 }
 
@@ -164,6 +167,13 @@ function buildDag(dagCase: DagCase): Dag {
 
   const declare = (task: TaskCase, inputs: Record<string, TaskRef>): TaskRef => {
     const label = `${dagCase.dag_id}.${qualifiedTaskId(task)}`;
+    if (
+      task.role !== undefined &&
+      (task.branch !== undefined || task.trigger_dag_run !== undefined)
+    )
+      throw new Error(`${label}: role cannot be combined with branch or trigger_dag_run`);
+    if (task.role !== undefined && task.role !== "setup" && task.role !== "teardown")
+      throw new Error(`${label}: role "${task.role}" is not setup or teardown`);
     // on_failure_fail_dagrun is no task field of the schema table: a teardown takes it as its option.
     const { on_failure_fail_dagrun: failDagrun, ...taskSpec } = task.spec ?? {};
     const spec = toAuthoringSpec(taskSpec, TASK_NAMES, label) as TaskSpec;
