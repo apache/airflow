@@ -585,6 +585,7 @@ class _BasePythonVirtualenvOperator(PythonOperator, metaclass=ABCMeta):
         )
         self.env_vars = env_vars
         self.inherit_env = inherit_env
+        self._serializable_context: Context | None = None
 
     @abstractmethod
     def _iter_serializable_context_keys(self):
@@ -596,6 +597,7 @@ class _BasePythonVirtualenvOperator(PythonOperator, metaclass=ABCMeta):
         serializable_context = cast("Context", new)
         # Store bundle_path for subprocess execution
         self._bundle_path = self._get_bundle_path_from_context(context)
+        self._serializable_context = serializable_context
         return super().execute(context=serializable_context)
 
     def _get_bundle_path_from_context(self, context: Context) -> str | None:
@@ -630,13 +632,28 @@ class _BasePythonVirtualenvOperator(PythonOperator, metaclass=ABCMeta):
             if isinstance(obj, list):
                 return [resolve_proxies(v) for v in obj]
             return obj
-
-        if self.op_args or self.op_kwargs:
+        has_airflow_context = bool(self.expect_airflow and self._serializable_context)
+        if self.op_args or self.op_kwargs or has_airflow_context:
             self.log.info("Use %r as serializer.", self.serializer)
             resolved_kwargs = resolve_proxies(self.op_kwargs)
+            payload: dict[str, Any] = {"args": self.op_args, "kwargs": resolved_kwargs}
+            if has_airflow_context:
+                resolved_context = resolve_proxies(self._serializable_context)
+                try:
+                    self.pickling_library.dumps(resolved_context)
+                    picklable_context = resolved_context
+                except Exception:
+                    picklable_context = {}
+                    for ctx_key, ctx_value in resolved_context.items():
+                        try:
+                            self.pickling_library.dumps(ctx_value)
+                            picklable_context[ctx_key] = ctx_value
+                        except Exception:
+                            self.log.debug("Skipping unpicklable context key %r", ctx_key)
+                payload["context"] = picklable_context
             try:
                 file.write_bytes(
-                    self.pickling_library.dumps({"args": self.op_args, "kwargs": resolved_kwargs})
+                    self.pickling_library.dumps(payload)
                 )
             except Exception:
                 # Identify which specific kwarg(s) failed to serialize so the
@@ -694,6 +711,7 @@ class _BasePythonVirtualenvOperator(PythonOperator, metaclass=ABCMeta):
                 "op_args": self.op_args,
                 "op_kwargs": op_kwargs,
                 "expect_airflow": self.expect_airflow,
+                "has_airflow_context": bool(self.expect_airflow and self._serializable_context),
                 "pickling_library": self.serializer,
                 "python_callable": self.python_callable.__name__,
                 "python_callable_source": self.get_python_source(),

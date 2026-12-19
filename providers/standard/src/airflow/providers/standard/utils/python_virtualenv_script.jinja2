@@ -71,7 +71,7 @@ sys.modules["{{modified_dag_module_name}}"] = {{modified_dag_module_name}}
 
 {%- endif -%}
 
-{% if op_args or op_kwargs %}
+{% if op_args or op_kwargs or has_airflow_context | default(false) %}
 with open(sys.argv[1], "rb") as file:
     arg_dict = {{ pickling_library }}.load(file)
 {% else %}
@@ -120,6 +120,8 @@ def _pendulum_to_native_datetime(obj):
 
 arg_dict["args"] = [_native_datetime_to_pendulum(a) for a in arg_dict["args"]]
 arg_dict["kwargs"] = _native_datetime_to_pendulum(arg_dict["kwargs"])
+if "context" in arg_dict:
+    arg_dict["context"] = _native_datetime_to_pendulum(arg_dict["context"])
 {% endif %}
 
 {% if string_args_global | default(true) -%}
@@ -127,13 +129,31 @@ arg_dict["kwargs"] = _native_datetime_to_pendulum(arg_dict["kwargs"])
 with open(sys.argv[3], "r") as file:
     virtualenv_string_args = list(map(lambda x: x.strip(), list(file)))
 {% endif %}
-
+{% if has_airflow_context | default(false) %}
+_pushed_context = False
+if "context" in arg_dict:
+    try:
+        from airflow.sdk.definitions._internal.contextmanager import _CURRENT_CONTEXT
+    except ImportError:
+        try:
+            from airflow.models.taskinstance import _CURRENT_CONTEXT
+        except ImportError:
+            _CURRENT_CONTEXT = None
+    if _CURRENT_CONTEXT is not None:
+        _CURRENT_CONTEXT.append(arg_dict["context"])
+        _pushed_context = True
+{% endif %}
 try:
     res = {{ python_callable }}(*arg_dict["args"], **arg_dict["kwargs"])
 except Exception as e:
     with open(sys.argv[4], "w") as file:
         file.write(str(e))
     raise
+{% if has_airflow_context | default(false) %}
+finally:
+    if _pushed_context:
+        _CURRENT_CONTEXT.pop()
+{% endif %}
 
 # Write output
 with open(sys.argv[2], "wb") as file:
