@@ -107,10 +107,9 @@ from airflow.sdk.exceptions import (
     TaskDeferred,
     TaskNotFound,
 )
-from airflow.sdk.execution_time.bundles import initialize_ti_bundle
+from airflow.sdk.execution_time.bundles import get_bundle_importer_registry, initialize_ti_bundle
 from airflow.sdk.execution_time.callback_runner import create_executable_runner
 from airflow.sdk.execution_time.comms import (
-    AssetEventDagRunReferenceResult,
     AwaitInputTask,
     CommsDecoder,
     DagResult,
@@ -159,9 +158,9 @@ from airflow.sdk.execution_time.context import (
     MacrosAccessor,
     OutletEventAccessors,
     TaskStateStoreAccessor,
-    TriggeringAssetEventsAccessor,
     VariableAccessor,
     _get_worker_state_store_backend,
+    build_dag_run_context,
     build_state_store_stats_tags,
     context_get_outlet_events,
     context_to_airflow_vars,
@@ -194,14 +193,15 @@ from airflow.sdk.timezone import coerce_datetime
 
 if TYPE_CHECKING:
     import jinja2
-    from pendulum.datetime import DateTime
     from structlog.typing import FilteringBoundLogger as Logger
 
+    from airflow.dag_processing.dagbag import BundleDagBag
     from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
     from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
     from airflow.sdk.definitions.context import Context
     from airflow.sdk.definitions.retry_policy import RetryDecision
     from airflow.sdk.exceptions import DagRunTriggerException
+    from airflow.sdk.importers import DagImporterRegistry
     from airflow.sdk.types import OutletEventAccessorsProtocol
 
 log = structlog.get_logger("task")
@@ -373,19 +373,13 @@ class RuntimeTaskInstance(TaskInstance):
 
     @detail_span("get_template_context")
     def get_template_context(self) -> Context:
-        # TODO: Move this to `airflow.sdk.execution_time.context`
-        #   once we port the entire context logic from airflow/utils/context.py ?
         from airflow.sdk.plugins_manager import integrate_macros_plugins
 
         integrate_macros_plugins()
 
         dag_run_conf: dict[str, Any] | None = None
-        macros_accessor = MacrosAccessor()
         if from_server := self._ti_context_from_server:
             dag_run_conf = from_server.dag_run.conf or dag_run_conf
-            macros_accessor = MacrosAccessor(
-                team_name=from_server.dag_run.team_name, multi_team=bool(from_server.multi_team)
-            )
 
         validated_params = process_params(self.task.dag, self.task, dag_run_conf, suppress_exception=False)
 
@@ -404,7 +398,7 @@ class RuntimeTaskInstance(TaskInstance):
                 "ti": self,
                 "outlet_events": OutletEventAccessors(),
                 "inlet_events": InletEventsAccessors(self.task.inlets),
-                "macros": macros_accessor,
+                "macros": MacrosAccessor(),
                 "params": validated_params,
                 # TODO: Make this go through Public API longer term.
                 # "test_mode": task_instance.test_mode,
@@ -423,15 +417,10 @@ class RuntimeTaskInstance(TaskInstance):
             if (loop := self.loop) is not None:
                 self._cached_template_context["loop"] = loop
             dag_run = from_server.dag_run
+            # Without the Dag, so the task's own params set above are kept.
+            dag_run_context = build_dag_run_context(dag_run, multi_team=bool(from_server.multi_team))
+            self._cached_template_context.update(dag_run_context)
             context_from_server: Context = {
-                # TODO: Assess if we need to pass these through timezone.coerce_datetime
-                "dag_run": dag_run,  # type: ignore[typeddict-item]  # Removable after #46522
-                "partition_key": dag_run.partition_key,
-                "partition_date": coerce_datetime(dag_run.partition_date),
-                "triggering_asset_events": TriggeringAssetEventsAccessor.build(
-                    AssetEventDagRunReferenceResult.from_asset_event_dag_run_reference(event)
-                    for event in dag_run.consumed_asset_events
-                ),
                 "task_instance_key_str": f"{self.task.dag_id}__{self.task.task_id}__{dag_run.run_id}",
                 "task_reschedule_count": from_server.task_reschedule_count or 0,
                 "prev_start_date_success": lazy_object_proxy.Proxy(
@@ -443,28 +432,12 @@ class RuntimeTaskInstance(TaskInstance):
             }
             self._cached_template_context.update(context_from_server)
 
-            if logical_date := coerce_datetime(dag_run.logical_date):
-                if TYPE_CHECKING:
-                    assert isinstance(logical_date, DateTime)
-                ds = logical_date.strftime("%Y-%m-%d")
-                ds_nodash = ds.replace("-", "")
-                ts = logical_date.isoformat()
-                ts_nodash = logical_date.strftime("%Y%m%dT%H%M%S")
-                ts_nodash_with_tz = ts.replace("-", "").replace(":", "")
-                # logical_date and data_interval either coexist or be None together
+            if ds_nodash := dag_run_context.get("ds_nodash"):
                 self._cached_template_context.update(
                     {
                         # keys that depend on logical_date
-                        "logical_date": logical_date,
-                        "ds": ds,
-                        "ds_nodash": ds_nodash,
                         "task_instance_key_str": f"{self.task.dag_id}__{self.task.task_id}__{ds_nodash}",
-                        "ts": ts,
-                        "ts_nodash": ts_nodash,
-                        "ts_nodash_with_tz": ts_nodash_with_tz,
                         # keys that depend on data_interval
-                        "data_interval_end": coerce_datetime(dag_run.data_interval_end),
-                        "data_interval_start": coerce_datetime(dag_run.data_interval_start),
                         "prev_data_interval_start_success": lazy_object_proxy.Proxy(
                             lambda: coerce_datetime(get_previous_dagrun_success(self.id).data_interval_start)
                         ),
@@ -1940,10 +1913,12 @@ def _register_deserialization_allowed_classes(dag, log: Logger) -> None:
                     )
 
 
-def _find_native_dag_importer(path: str, bundle_name: str) -> CoordinatorDagImporter | None:
+def _find_native_dag_importer(
+    path: str, bundle_name: str, *, registry: DagImporterRegistry | None = None
+) -> CoordinatorDagImporter | None:
     """Return the coordinator Dag importer that claims *path*, so that a Lang-SDK runtime parses it."""
     try:
-        return find_claiming_importer(path, bundle_name)
+        return find_claiming_importer(path, bundle_name, registry=registry)
     except Exception:
         # Building the Dag bag reports a broken importer configuration.
         return None
@@ -1976,28 +1951,48 @@ def check_xcom_backend_supports_loops(dag) -> None:
     raise build_loop_error(XCom, f"Dag {dag.dag_id!r}")
 
 
-@detail_span("parse")
-def parse(what: StartupDetails, log: Logger) -> RuntimeTaskInstance:
+def parse_bundle_dag_file(
+    dag_absolute_path: str,
+    bundle_path: Path,
+    bundle_name: str | None,
+    *,
+    importer_registry: DagImporterRegistry | None = None,
+) -> BundleDagBag:
+    """Parse a Dag file of a bundle, for a task or a callback to find its Dag in."""
     # TODO: Task-SDK:
     # Using BundleDagBag here is about 98% wrong, but it'll do for now
     from airflow.dag_processing.dagbag import BundleDagBag
 
+    if importer_registry is None and bundle_name is not None:
+        importer_registry = get_bundle_importer_registry(bundle_name)
+
+    return BundleDagBag(
+        dag_folder=dag_absolute_path,
+        safe_mode=False,
+        load_op_links=False,
+        bundle_path=bundle_path,
+        bundle_name=bundle_name,
+        importer_registry=importer_registry,
+    )
+
+
+@detail_span("parse")
+def parse(what: StartupDetails, log: Logger) -> RuntimeTaskInstance:
     bundle_info = what.bundle_info
     bundle_prepare_start = time.monotonic()
     bundle_instance = initialize_ti_bundle(bundle_info)
     bundle_prepare_ms = int((time.monotonic() - bundle_prepare_start) * 1000)
 
     dag_absolute_path = os.fspath(Path(bundle_instance.path, what.dag_rel_path))
-    if (importer := _find_native_dag_importer(dag_absolute_path, bundle_info.name)) is not None:
+    importer_registry = get_bundle_importer_registry(bundle_info.name)
+    if (
+        importer := _find_native_dag_importer(dag_absolute_path, bundle_info.name, registry=importer_registry)
+    ) is not None:
         _fail_lang_sdk_task(what, importer.coordinator_classpath, log)
 
     dag_file_parse_start = time.monotonic()
-    bag = BundleDagBag(
-        dag_folder=dag_absolute_path,
-        safe_mode=False,
-        load_op_links=False,
-        bundle_path=bundle_instance.path,
-        bundle_name=bundle_info.name,
+    bag = parse_bundle_dag_file(
+        dag_absolute_path, bundle_instance.path, bundle_info.name, importer_registry=importer_registry
     )
     dag_file_parse_ms = int((time.monotonic() - dag_file_parse_start) * 1000)
     if TYPE_CHECKING:

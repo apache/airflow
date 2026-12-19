@@ -39,8 +39,8 @@ class SQLiteFileHook(DbApiHook):
     conn_name_attr = "sqlite_conn_id"
     default_conn_name = "sqlite_default"
 
-    def __init__(self, path: Path) -> None:
-        super().__init__()
+    def __init__(self, path: Path, **kwargs) -> None:
+        super().__init__(**kwargs)
         self.path = path
 
     def get_conn(self) -> sqlite3.Connection:
@@ -75,7 +75,9 @@ def sqlite_connection(conn_id: str, path: Path) -> Iterator[None]:
     def get_connection(requested: str) -> SimpleNamespace:
         if requested != conn_id:
             raise AirflowNotFoundException(f"The conn_id `{requested}` isn't defined")
-        return SimpleNamespace(get_hook=lambda: SQLiteFileHook(path))
+        return SimpleNamespace(
+            get_hook=lambda *, hook_params=None: SQLiteFileHook(path, **(hook_params or {}))
+        )
 
     with patch(
         "airflow.providers.common.ai.toolsets.sql.BaseHook.get_connection",

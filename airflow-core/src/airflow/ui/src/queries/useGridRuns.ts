@@ -23,6 +23,7 @@ import type { DagRunState, DagRunType } from "openapi/requests/types.gen";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
+import { getGridRunsParams } from "src/queries/gridRunsQueryParams";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 export const useGridRuns = (
@@ -76,18 +77,17 @@ export const useGridRuns = (
   });
 
   const { data: GridRuns, ...rest } = useGridServiceGetGridRuns(
-    {
+    getGridRunsParams({
       dagId,
       limit,
       offset: offset ?? undefined,
-      orderBy: ["-run_after"],
       runAfterGte: runAfterGte ?? undefined,
       runAfterLte: runAfterLte ?? undefined,
       ...runIdPatternArg,
       runType: runType ? [runType] : undefined,
       state: dagRunState ? [dagRunState] : undefined,
       ...triggeringUserArg,
-    },
+    }),
     undefined,
     {
       enabled,

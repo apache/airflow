@@ -563,6 +563,17 @@ export const $AssetResponse = {
             ],
             title: 'Extra'
         },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
         created_at: {
             type: 'string',
             format: 'date-time',
@@ -11161,7 +11172,20 @@ export const $TriggerDetailResponse = {
         },
         status: {
             '$ref': '#/components/schemas/TriggerStatus',
-            description: `\`pending\`: not picked up by a triggerer yet. \`running\`: on a live triggerer and not failed since it last recovered. \`failing\`: on a live triggerer and failed since it last recovered, that is \`consecutive_failures\` is above 0; it recovers when it fires an event or stays up for two minutes. \`orphaned\`: its triggerer stopped sending heartbeats; another triggerer will take it.`
+            description: `\`pending\`: not picked up by a triggerer yet. \`running\`: on a live triggerer and not failed since it last recovered. \`failing\`: on a live triggerer and failed since it last recovered, that is \`consecutive_failures\` is above 0; it recovers when it fires an event or stays up for two minutes. \`orphaned\`: its triggerer stopped sending heartbeats; another triggerer will take it. \`finished\`: its owner let go, it is kept for the failure-retention window, it will never run again, and it is then deleted.`
+        },
+        finished_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Finished At',
+            description: 'When it finished; set only for `finished` triggers.'
         },
         triggerer_hostname: {
             anyOf: [
@@ -11284,6 +11308,48 @@ export const $TriggerKind = {
     description: 'What a trigger runs for, worked out from what it is used by rather than stored.'
 } as const;
 
+export const $TriggerLogsResponse = {
+    properties: {
+        content: {
+            anyOf: [
+                {
+                    items: {
+                        '$ref': '#/components/schemas/StructuredLogMessage'
+                    },
+                    type: 'array'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                }
+            ],
+            title: 'Content'
+        },
+        continuation_token: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Continuation Token'
+        },
+        has_more: {
+            type: 'boolean',
+            title: 'Has More',
+            default: false
+        }
+    },
+    type: 'object',
+    required: ['content', 'continuation_token'],
+    title: 'TriggerLogsResponse',
+    description: "A trigger's log lines, and whether its continuation token has more to read at once."
+} as const;
+
 export const $TriggerResponse = {
     properties: {
         id: {
@@ -11337,7 +11403,7 @@ export const $TriggerResponse = {
 
 export const $TriggerStatus = {
     type: 'string',
-    enum: ['pending', 'running', 'failing', 'orphaned'],
+    enum: ['pending', 'running', 'failing', 'orphaned', 'finished'],
     title: 'TriggerStatus',
     description: "How a trigger is doing, worked out the same way for every kind from its row and its triggerer's heartbeat."
 } as const;
