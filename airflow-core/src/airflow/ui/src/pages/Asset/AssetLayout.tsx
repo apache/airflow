@@ -26,6 +26,7 @@ import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panel
 import { Outlet, useParams } from "react-router-dom";
 
 import { useAssetServiceGetAsset } from "openapi/queries";
+import type { AssetResponse } from "openapi/requests/types.gen";
 
 import { ProgressBar } from "src/system-components";
 
@@ -35,12 +36,16 @@ import { BreadcrumbRow, CrumbStack, CrumbText } from "src/components/Breadcrumb"
 
 import { GroupsProvider } from "src/context/groups";
 import { usePluginTabs } from "src/hooks/usePluginTabs";
-import { useDocumentTitle } from "src/utils";
+import { useAutoRefresh, useDocumentTitle } from "src/utils";
 
 import { AssetGraph } from "./AssetGraph";
 import { AssetPanelButtons } from "./AssetPanelButtons";
 import { CreateAssetEvent } from "./CreateAssetEvent";
 import { Header } from "./Header";
+
+// A resumed watcher stays pending until a triggerer picks its trigger up, a few seconds later.
+const hasPendingWatcher = (asset?: AssetResponse) =>
+  asset?.watchers.some((watcher) => !watcher.is_paused && watcher.status === "pending") ?? false;
 
 export const AssetLayout = () => {
   const { i18n, t: translate } = useTranslation(["assets", "common"]);
@@ -48,11 +53,14 @@ export const AssetLayout = () => {
   const direction = i18n.dir();
   const [dependencyType, setDependencyType] = useState<"data" | "scheduling">("scheduling");
 
+  const refetchInterval = useAutoRefresh({});
+
   const { data: asset, isLoading } = useAssetServiceGetAsset(
     { assetId: assetId === undefined ? 0 : parseInt(assetId, 10) },
     undefined,
     {
       enabled: Boolean(assetId),
+      refetchInterval: (query) => hasPendingWatcher(query.state.data) && refetchInterval,
     },
   );
 

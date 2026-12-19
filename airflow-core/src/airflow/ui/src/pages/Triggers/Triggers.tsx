@@ -237,6 +237,8 @@ export const Triggers = () => {
             onFiltersChange={handleFiltersChange}
           />
         }
+        // A poll can add a trigger above the others: keep each row, and an open modal in it, on its own trigger.
+        getRowId={(trigger) => String(trigger.id)}
         initialState={tableURLState}
         isLoading={isLoading}
         modelName="common:trigger"
