@@ -7744,6 +7744,36 @@ class TestUsedByOfTriggersCreatedWithoutIt:
 
         assert (trigger.dag_id, trigger.used_by_ref) == ("d", {"ti_id": "x"})
 
+    def test_record_missing_used_by_uses_core_update_when_session_provided(self, mocker):
+        ti = mocker.Mock(spec=TaskInstance, dag_id="my_dag", id=uuid.uuid4())
+        trigger = mocker.Mock(spec=Trigger, id=42, used_by_ref=None, dag_id=None, task_instance=ti)
+        session = mocker.Mock(spec=Session)
+
+        TriggerRunnerSupervisor._record_missing_used_by(trigger, session=session)
+
+        session.execute.assert_called_once()
+        stmt = session.execute.call_args.args[0]
+        assert stmt.table.name == Trigger.__tablename__
+        assert stmt.get_execution_options().get("synchronize_session") is False
+        # ORM attributes must remain untouched so flush does not emit an ORM UPDATE that can raise StaleDataError.
+        assert trigger.dag_id is None
+        assert trigger.used_by_ref is None
+
+    def test_encrypt_plaintext_kwargs_uses_core_update_when_session_provided(self, mocker):
+        trigger = mocker.Mock(spec=Trigger, id=42, encrypted_kwargs='{"foo": "bar"}')
+        session = mocker.Mock(spec=Session)
+        mocker.patch.object(
+            Trigger, "_encrypt_serialized_kwargs", autospec=True, return_value="gAAAAA_encrypted"
+        )
+
+        TriggerRunnerSupervisor._encrypt_plaintext_kwargs(trigger, session=session)
+
+        session.execute.assert_called_once()
+        stmt = session.execute.call_args.args[0]
+        assert stmt.table.name == Trigger.__tablename__
+        assert stmt.get_execution_options().get("synchronize_session") is False
+        assert trigger.encrypted_kwargs == '{"foo": "bar"}'
+
 
 class TestCheckForUnhandledTriggers:
     """Tests for recovery of triggers the runner has no coroutine for."""

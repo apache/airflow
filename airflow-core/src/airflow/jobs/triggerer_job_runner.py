@@ -60,7 +60,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import joinedload
 from structlog.contextvars import bind_contextvars as bind_log_contextvars
 
@@ -1529,35 +1529,61 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             stats.gauge("triggers.failing", failing[kind.value], tags={**tags, "trigger_kind": kind.value})
 
     @staticmethod
-    def _record_missing_used_by(trigger: Trigger) -> None:
+    def _record_missing_used_by(trigger: Trigger, session: Session | None = None) -> None:
         """
         Record what a deferred task's or callback's trigger is used by when its row does not say.
 
         During a rolling upgrade, components still on the previous version keep creating these triggers after
-        ``db migrate`` filled it in for the rows that existed then. Written with the session that builds
-        the workload.
+        ``db migrate`` filled it in for the rows that existed then. Uses a Core ``UPDATE`` when ``session``
+        is provided so a trigger row concurrently deleted before commit is skipped instead of raising
+        SQLAlchemy ``StaleDataError``.
         """
         if getattr(trigger, "used_by_ref", None) is not None:
             return
         if (ti := trigger.task_instance) is not None:
-            trigger.dag_id, trigger.used_by_ref = ti.dag_id, {"ti_id": str(ti.id)}
+            dag_id: str | None = ti.dag_id
+            used_by_ref: dict[str, str] = {"ti_id": str(ti.id)}
         elif (callback := getattr(trigger, "callback", None)) is not None:
             dag_run = ((callback.data.get("kwargs") or {}).get("context") or {}).get("dag_run") or {}
-            trigger.dag_id = callback.get_dag_id() or dag_run.get("dag_id")
-            trigger.used_by_ref = {"callback_id": str(callback.id)}
+            dag_id = callback.get_dag_id() or dag_run.get("dag_id")
+            used_by_ref = {"callback_id": str(callback.id)}
+        else:
+            return
+
+        if session is not None:
+            session.execute(
+                update(Trigger)
+                .where(Trigger.id == trigger.id)
+                .values(dag_id=dag_id, used_by_ref=used_by_ref)
+                .execution_options(synchronize_session=False)
+            )
+        else:
+            trigger.dag_id, trigger.used_by_ref = dag_id, used_by_ref
 
     @staticmethod
-    def _encrypt_plaintext_kwargs(trigger: Trigger) -> None:
+    def _encrypt_plaintext_kwargs(trigger: Trigger, session: Session | None = None) -> str:
         """
-        Encrypt plaintext trigger kwargs in place when picked up by the triggerer.
+        Encrypt plaintext trigger kwargs when picked up by the triggerer.
 
-        Written with the session that builds the workload so legacy unencrypted rows are
-        persisted encrypted at rest.
+        Uses a Core ``UPDATE`` when ``session`` is provided so legacy unencrypted rows are persisted
+        encrypted at rest without risking SQLAlchemy ``StaleDataError`` if the trigger row is
+        concurrently deleted before commit. Returns the resulting encrypted kwargs string for the
+        workload without dirtying the ORM instance.
         """
         if trigger.encrypted_kwargs.startswith("{"):
             encrypted = Trigger._encrypt_serialized_kwargs(json.loads(trigger.encrypted_kwargs))
             if encrypted != trigger.encrypted_kwargs:
-                trigger.encrypted_kwargs = encrypted
+                if session is not None:
+                    session.execute(
+                        update(Trigger)
+                        .where(Trigger.id == trigger.id)
+                        .values(encrypted_kwargs=encrypted)
+                        .execution_options(synchronize_session=False)
+                    )
+                else:
+                    trigger.encrypted_kwargs = encrypted
+                return encrypted
+        return trigger.encrypted_kwargs
 
     def _create_workload(
         self,
@@ -1567,8 +1593,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         session: Session,
         log_context: TaskLogContext | None = None,
     ) -> workloads.RunTrigger | None:
-        self._record_missing_used_by(trigger)
-        self._encrypt_plaintext_kwargs(trigger)
+        self._record_missing_used_by(trigger, session=session)
+        encrypted_kwargs = self._encrypt_plaintext_kwargs(trigger, session=session)
         self.trigger_kinds[trigger.id] = (
             TriggerKind.TASK
             if trigger.task_instance is not None
@@ -1642,7 +1668,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             return workloads.RunTrigger(
                 id=trigger.id,
                 classpath=trigger.classpath,
-                encrypted_kwargs=trigger.encrypted_kwargs,
+                encrypted_kwargs=encrypted_kwargs,
                 watched_assets=watched_assets,
                 dag_data=dag_data,
                 dag_run_data=dag_run_data,
@@ -1713,7 +1739,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 return workloads.RunTrigger(
                     id=trigger.id,
                     classpath=trigger.classpath,
-                    encrypted_kwargs=trigger.encrypted_kwargs,
+                    encrypted_kwargs=encrypted_kwargs,
                     ti=ser_ti,
                     timeout_after=trigger.task_instance.trigger_timeout,
                     dag_data=serialized_dag_model.data,
@@ -1722,7 +1748,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         return workloads.RunTrigger(
             id=trigger.id,
             classpath=trigger.classpath,
-            encrypted_kwargs=trigger.encrypted_kwargs,
+            encrypted_kwargs=encrypted_kwargs,
             ti=ser_ti,
             timeout_after=trigger.task_instance.trigger_timeout,
         )
