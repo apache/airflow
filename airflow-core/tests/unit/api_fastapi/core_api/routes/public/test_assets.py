@@ -3827,6 +3827,10 @@ async def _dummy_asset_deadline_callback(**context):
     pass
 
 
+async def _dummy_other_asset_deadline_callback(**context):
+    pass
+
+
 class TestGetAssetDeadlines(TestAssets):
     @pytest.fixture(autouse=True)
     def cleanup_deadlines(self, setup):
@@ -3952,6 +3956,231 @@ class TestGetAssetDeadlines(TestAssets):
         assert body["alerts"][1]["name"] == "consumer_sla"
         assert body["alerts"][1]["dag_id"] is None
         assert body["alerts"][1]["is_producer"] is False
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_should_pool_active_consumer_dag_ids_on_deadline_instance(self, test_client, dag_maker, session):
+        from airflow.models.deadline import Deadline
+        from airflow.sdk import AssetDeadline, AsyncCallback
+        from airflow.serialization.encoders import encode_asset_deadline
+
+        (asset,) = self.create_assets(session=session, num=1)
+        dag_ids = ["consumer_a", "consumer_b", "consumer_c"]
+        sdm_by_dag: dict[str, SerializedDagModel] = {}
+        for dag_id in dag_ids:
+            with dag_maker(dag_id, serialized=True):
+                EmptyOperator(task_id=f"consume_{dag_id}")
+            sdm = session.scalar(select(SerializedDagModel).where(SerializedDagModel.dag_id == dag_id))
+            assert sdm is not None
+            sdm_by_dag[dag_id] = sdm
+
+        encoded = encode_asset_deadline(
+            AssetDeadline(
+                cron="0 9 * * *",
+                callback=AsyncCallback(_dummy_asset_deadline_callback),
+                on_resolve=AsyncCallback(_dummy_other_asset_deadline_callback),
+                name="shared_sla",
+            )
+        )
+        alerts = [
+            DeadlineAlert(
+                asset_id=asset.id,
+                serialized_dag_id=sdm_by_dag[dag_id].id,
+                is_producer=False,
+                name="shared_sla",
+                reference=encoded["reference"],
+                cron="0 9 * * *",
+                interval=encoded["interval"],
+                callback_def=encoded["callback"],
+                on_resolve_callback_def=encoded["on_resolve"],
+            )
+            for dag_id in dag_ids
+        ]
+        session.add_all(alerts)
+        session.flush()
+
+        deadline = Deadline(
+            deadline_time=timezone.datetime(2026, 1, 1, 9, 0, 0),
+            callback=AsyncCallback(_dummy_asset_deadline_callback),
+            asset_id=asset.id,
+            deadline_alert_id=alerts[1].id,
+        )
+        session.add(deadline)
+        session.commit()
+
+        response = test_client.get(f"/assets/{asset.id}/deadlines")
+        assert response.status_code == 200
+        deadlines = response.json()["deadlines"]
+        assert len(deadlines) == 1
+        assert len(deadlines[0]["dag_ids"]) == 3
+        assert deadlines[0]["dag_ids"][0] == "consumer_b"
+        assert set(deadlines[0]["dag_ids"]) == {"consumer_a", "consumer_b", "consumer_c"}
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_should_not_pool_deadlines_with_distinct_callbacks(self, test_client, dag_maker, session):
+        from airflow.models.deadline import Deadline
+        from airflow.sdk import AssetDeadline, AsyncCallback
+        from airflow.serialization.encoders import encode_asset_deadline
+
+        (asset,) = self.create_assets(session=session, num=1)
+        sdm_by_dag: dict[str, SerializedDagModel] = {}
+        for dag_id in ("consumer_cb_a", "consumer_cb_b"):
+            with dag_maker(dag_id, serialized=True):
+                EmptyOperator(task_id=f"consume_{dag_id}")
+            sdm = session.scalar(select(SerializedDagModel).where(SerializedDagModel.dag_id == dag_id))
+            assert sdm is not None
+            sdm_by_dag[dag_id] = sdm
+
+        encoded_a = encode_asset_deadline(
+            AssetDeadline(
+                cron="0 9 * * *",
+                callback=AsyncCallback(_dummy_asset_deadline_callback),
+                name="sla_cb_a",
+            )
+        )
+        encoded_b = encode_asset_deadline(
+            AssetDeadline(
+                cron="0 9 * * *",
+                callback=AsyncCallback(_dummy_other_asset_deadline_callback),
+                name="sla_cb_b",
+            )
+        )
+        alert_a = DeadlineAlert(
+            asset_id=asset.id,
+            serialized_dag_id=sdm_by_dag["consumer_cb_a"].id,
+            is_producer=False,
+            name="sla_cb_a",
+            reference=encoded_a["reference"],
+            cron="0 9 * * *",
+            interval=encoded_a["interval"],
+            callback_def=encoded_a["callback"],
+        )
+        alert_b = DeadlineAlert(
+            asset_id=asset.id,
+            serialized_dag_id=sdm_by_dag["consumer_cb_b"].id,
+            is_producer=False,
+            name="sla_cb_b",
+            reference=encoded_b["reference"],
+            cron="0 9 * * *",
+            interval=encoded_b["interval"],
+            callback_def=encoded_b["callback"],
+        )
+        session.add_all([alert_a, alert_b])
+        session.flush()
+
+        deadline_a = Deadline(
+            deadline_time=timezone.datetime(2026, 1, 1, 9, 0, 0),
+            callback=AsyncCallback(_dummy_asset_deadline_callback),
+            asset_id=asset.id,
+            deadline_alert_id=alert_a.id,
+        )
+        deadline_b = Deadline(
+            deadline_time=timezone.datetime(2026, 1, 1, 10, 0, 0),
+            callback=AsyncCallback(_dummy_other_asset_deadline_callback),
+            asset_id=asset.id,
+            deadline_alert_id=alert_b.id,
+        )
+        session.add_all([deadline_a, deadline_b])
+        session.commit()
+
+        response = test_client.get(f"/assets/{asset.id}/deadlines")
+        assert response.status_code == 200
+        deadlines = response.json()["deadlines"]
+        assert len(deadlines) == 2
+        assert deadlines[0]["dag_ids"] == ["consumer_cb_a"]
+        assert deadlines[1]["dag_ids"] == ["consumer_cb_b"]
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_should_exclude_retired_and_non_latest_alerts_from_active_pool(
+        self, test_client, dag_maker, session
+    ):
+        from airflow.models.deadline import Deadline
+        from airflow.sdk import AssetDeadline, AsyncCallback
+        from airflow.serialization.encoders import encode_asset_deadline
+
+        (asset,) = self.create_assets(session=session, num=1)
+        sdm_by_dag: dict[str, SerializedDagModel] = {}
+        for dag_id in ("active_consumer", "retired_consumer"):
+            with dag_maker(dag_id, serialized=True):
+                EmptyOperator(task_id=f"consume_{dag_id}")
+            sdm = session.scalar(select(SerializedDagModel).where(SerializedDagModel.dag_id == dag_id))
+            assert sdm is not None
+            sdm_by_dag[dag_id] = sdm
+
+        with dag_maker("versioned_consumer", serialized=True):
+            EmptyOperator(task_id="consume_v1")
+        v1_sdm = session.scalar(
+            select(SerializedDagModel).where(SerializedDagModel.dag_id == "versioned_consumer")
+        )
+        assert v1_sdm is not None
+        with dag_maker("versioned_consumer", serialized=True):
+            EmptyOperator(task_id="consume_v2")
+
+        encoded = encode_asset_deadline(
+            AssetDeadline(
+                cron="0 9 * * *",
+                callback=AsyncCallback(_dummy_asset_deadline_callback),
+                name="shared_sla",
+            )
+        )
+        active_alert = DeadlineAlert(
+            asset_id=asset.id,
+            serialized_dag_id=sdm_by_dag["active_consumer"].id,
+            is_producer=False,
+            is_retired=False,
+            name="shared_sla",
+            reference=encoded["reference"],
+            cron="0 9 * * *",
+            interval=encoded["interval"],
+            callback_def=encoded["callback"],
+        )
+        retired_alert = DeadlineAlert(
+            asset_id=asset.id,
+            serialized_dag_id=sdm_by_dag["retired_consumer"].id,
+            is_producer=False,
+            is_retired=True,
+            name="shared_sla",
+            reference=encoded["reference"],
+            cron="0 9 * * *",
+            interval=encoded["interval"],
+            callback_def=encoded["callback"],
+        )
+        stale_alert = DeadlineAlert(
+            asset_id=asset.id,
+            serialized_dag_id=v1_sdm.id,
+            is_producer=False,
+            is_retired=False,
+            name="shared_sla",
+            reference=encoded["reference"],
+            cron="0 9 * * *",
+            interval=encoded["interval"],
+            callback_def=encoded["callback"],
+        )
+        session.add_all([active_alert, retired_alert, stale_alert])
+        session.flush()
+
+        active_deadline = Deadline(
+            deadline_time=timezone.datetime(2026, 1, 2, 9, 0, 0),
+            callback=AsyncCallback(_dummy_asset_deadline_callback),
+            asset_id=asset.id,
+            deadline_alert_id=active_alert.id,
+        )
+        retired_deadline = Deadline(
+            deadline_time=timezone.datetime(2026, 1, 1, 9, 0, 0),
+            callback=AsyncCallback(_dummy_asset_deadline_callback),
+            asset_id=asset.id,
+            deadline_alert_id=retired_alert.id,
+        )
+        session.add_all([active_deadline, retired_deadline])
+        session.commit()
+
+        response = test_client.get(f"/assets/{asset.id}/deadlines")
+        assert response.status_code == 200
+        deadlines = response.json()["deadlines"]
+        assert len(deadlines) == 2
+        assert deadlines[0]["deadline_alert_id"] == str(retired_alert.id)
+        assert deadlines[0]["dag_ids"] == ["retired_consumer"]
+        assert deadlines[1]["deadline_alert_id"] == str(active_alert.id)
+        assert deadlines[1]["dag_ids"] == ["active_consumer"]
 
     def test_should_respond_404(self, test_client):
         response = test_client.get("/assets/999999/deadlines")

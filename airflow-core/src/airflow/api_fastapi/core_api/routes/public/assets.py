@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, cast
 from uuid import UUID
@@ -1014,6 +1015,56 @@ def get_asset_deadlines(
         select(Deadline).where(Deadline.asset_id == asset_id).order_by(Deadline.deadline_time.asc())
     ).all()
 
+    alert_dag_ids = sorted({dag_id for _, dag_id in alert_rows if dag_id is not None})
+    latest_sdag_ids: set[UUID] = (
+        set(
+            session.scalars(
+                SerializedDagModel._latest_by_version_select(dag_ids=alert_dag_ids).with_only_columns(
+                    SerializedDagModel.id
+                )
+            ).all()
+        )
+        if alert_dag_ids
+        else set()
+    )
+
+    # Mirror Deadline.schedule_asset_deadlines pool key so shared windows list every active Dag.
+    def _alert_pool_key(alert: DeadlineAlert) -> tuple[int | None, None, str | None, str, str, str]:
+        return (
+            alert.asset_id,
+            None,
+            alert.cron,
+            json.dumps(alert.interval, sort_keys=True, default=str),
+            json.dumps(alert.callback_def, sort_keys=True, default=str),
+            json.dumps(alert.on_resolve_callback_def, sort_keys=True, default=str),
+        )
+
+    def _is_active_alert(alert: DeadlineAlert) -> bool:
+        return not alert.is_retired and (
+            alert.serialized_dag_id is None or alert.serialized_dag_id in latest_sdag_ids
+        )
+
+    alert_by_id: dict[UUID, tuple[DeadlineAlert, str | None]] = {}
+    pool_dag_ids: dict[tuple[int | None, None, str | None, str, str, str], set[str]] = {}
+    for a, dag_id in alert_rows:
+        alert_by_id[a.id] = (a, dag_id)
+        if _is_active_alert(a) and dag_id is not None:
+            pool_dag_ids.setdefault(_alert_pool_key(a), set()).add(dag_id)
+
+    def _resolve_deadline_dag_ids(deadline: Deadline) -> list[str]:
+        entry = (
+            alert_by_id.get(deadline.deadline_alert_id) if deadline.deadline_alert_id is not None else None
+        )
+        if entry is None:
+            return []
+        alert, primary_dag_id = entry
+        if not _is_active_alert(alert):
+            return [primary_dag_id] if primary_dag_id is not None else []
+        pooled = pool_dag_ids.get(_alert_pool_key(alert), set())
+        if primary_dag_id is None:
+            return sorted(pooled)
+        return [primary_dag_id, *sorted(d_id for d_id in pooled if d_id != primary_dag_id)]
+
     return AssetDeadlinesResponse(
         alerts=[
             AssetDeadlineAlertResponse(
@@ -1027,5 +1078,18 @@ def get_asset_deadlines(
             )
             for a, dag_id in alert_rows
         ],
-        deadlines=[AssetDeadlineInstanceResponse.model_validate(d, from_attributes=True) for d in deadlines],
+        deadlines=[
+            AssetDeadlineInstanceResponse(
+                id=d.id,
+                deadline_time=d.deadline_time,
+                missed=d.missed,
+                resolved_at=d.resolved_at,
+                is_late=d.is_late,
+                partition_key=d.partition_key,
+                deadline_alert_id=d.deadline_alert_id,
+                dag_ids=_resolve_deadline_dag_ids(d),
+                created_at=d.created_at,
+            )
+            for d in deadlines
+        ],
     )
