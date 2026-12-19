@@ -155,6 +155,7 @@ export enum SearchParamsKeys {
   TRIGGERING_USER = "triggering_user",
   TRIGGERING_USER_NAME_PATTERN = "triggering_user_name_pattern",
   TRY_NUMBER = "try_number",
+  URI_PATTERN = "uri_pattern",
   USER = "user",
   VERSION_NUMBER = "version_number",
 }

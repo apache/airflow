@@ -103,3 +103,18 @@ class AssetPartitionCollectionResponse(BaseModel):
     total_entries: int
     status_counts: AssetPartitionStatusCounts
     """Counts for the keys that match ``partition_key_pattern``, whatever the ``status`` filter."""
+
+
+class AssetGroupResponse(BaseModel):
+    """Summary of a single asset group."""
+
+    group: str
+    asset_count: int
+    last_asset_event_timestamp: datetime | None = None
+
+
+class AssetGroupCollectionResponse(BaseModel):
+    """Collection of asset groups."""
+
+    asset_groups: list[AssetGroupResponse]
+    total_entries: int

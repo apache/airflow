@@ -28,6 +28,7 @@ import { StateBadge } from "src/components/StateBadge";
 
 export type HeaderCardType =
   | "asset"
+  | "assetGroup"
   | "dag"
   | "dagBundle"
   | "dagRun"

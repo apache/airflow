@@ -112,6 +112,32 @@ paths:
           title: Uri Prefix Pattern
         description: Case-sensitive, index-friendly prefix match. See "Filtering with
           pattern parameters".
+      - name: group_pattern
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
+            \ `group_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
+            \ parameters\"."
+          title: Group Pattern
+        description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
+          \ `group_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
+          \ parameters\"."
+      - name: group_prefix_pattern
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Case-sensitive, index-friendly prefix match. See "Filtering
+            with pattern parameters".
+          title: Group Prefix Pattern
+        description: Case-sensitive, index-friendly prefix match. See "Filtering with
+          pattern parameters".
       - name: dag_ids
         in: query
         required: false
@@ -146,13 +172,13 @@ paths:
             type: string
           description: 'Attributes to order by, multi criteria sort is supported.
             Prefix with `-` for descending order. Supported attributes: `id, name,
-            uri, created_at, updated_at`'
+            uri, group, created_at, updated_at`'
           default:
           - id
           title: Order By
         description: 'Attributes to order by, multi criteria sort is supported. Prefix
-          with `-` for descending order. Supported attributes: `id, name, uri, created_at,
-          updated_at`'
+          with `-` for descending order. Supported attributes: `id, name, uri, group,
+          created_at, updated_at`'
       responses:
         '200':
           description: Successful Response

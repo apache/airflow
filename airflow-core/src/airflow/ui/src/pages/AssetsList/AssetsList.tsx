@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { VStack } from "@chakra-ui/react";
+import { Text, VStack } from "@chakra-ui/react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -26,6 +26,8 @@ import { useAssetServiceGetAssetsUi } from "openapi/queries";
 import type { AssetResponse } from "openapi/requests/types.gen";
 
 import { RouterLink } from "src/system-components";
+
+import { AssetsLayout } from "src/layouts/AssetsLayout";
 
 import { CreateAssetEvent } from "src/pages/Asset/CreateAssetEvent";
 
@@ -49,6 +51,7 @@ const assetsFilterKeys: Array<FilterableSearchParamsKeys> = [
   SearchParamsKeys.GROUP_PATTERN,
   SearchParamsKeys.HAS_EVENTS,
   SearchParamsKeys.LAST_ASSET_EVENT_TIMESTAMP_RANGE,
+  SearchParamsKeys.URI_PATTERN,
 ];
 
 type AssetRow = { row: { original: AssetResponse } };
@@ -64,6 +67,11 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
     header: () => translate("name"),
   },
   {
+    accessorKey: "uri",
+    cell: ({ row: { original } }: AssetRow) => <Text overflowWrap="anywhere">{original.uri}</Text>,
+    header: () => translate("uri"),
+  },
+  {
     accessorKey: "last_asset_event_timestamp",
     cell: ({ row: { original } }: AssetRow) => {
       const assetEvent = original.last_asset_event;
@@ -75,6 +83,12 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
   },
   {
     accessorKey: "group",
+    cell: ({ row: { original } }: AssetRow) =>
+      original.group ? (
+        <RouterLink fontWeight="bold" to={`/asset_groups/${encodeURIComponent(original.group)}`}>
+          {original.group}
+        </RouterLink>
+      ) : undefined,
     header: () => translate("group"),
   },
   {
@@ -167,10 +181,17 @@ export const AssetsList = () => {
     storageKey: SearchParamsKeys.GROUP_PATTERN,
     value: searchParams.get(SearchParamsKeys.GROUP_PATTERN),
   });
+  const uriArg = useAdvancedSearchArg({
+    patternApiKey: "uriPattern",
+    prefixApiKey: "uriPrefixPattern",
+    storageKey: SearchParamsKeys.URI_PATTERN,
+    value: searchParams.get(SearchParamsKeys.URI_PATTERN),
+  });
 
   const { data, error, isLoading } = useAssetServiceGetAssetsUi(
     {
       ...groupArg,
+      ...uriArg,
       dagIds: dagId === null || dagId === "" ? undefined : [dagId],
       hasEvents,
       lastAssetEventTimestampGte: lastAssetEventTimestampGte ?? undefined,
@@ -202,31 +223,37 @@ export const AssetsList = () => {
   };
 
   return (
-    <DataTable
-      columns={columns}
-      data={data?.assets ?? []}
-      errorMessage={<ErrorAlert error={error} />}
-      filterActions={
-        <VStack alignItems="flex-start" gap={2} w="100%">
-          <SearchBar
-            advancedSearch={advancedSearch}
-            defaultValue={namePattern}
-            onChange={handleSearchChange}
-            placeholder={translate("searchPlaceholder")}
-          />
-          <FilterBar
-            configs={assetsFilterConfigs}
-            initialValues={initialValues}
-            onFiltersChange={handleFiltersChange}
-          />
-        </VStack>
-      }
-      initialState={tableURLState}
-      isLoading={isLoading}
-      modelName="common:asset"
-      onStateChange={setTableURLState}
-      prefixSearch={(namePattern !== "" && !advancedSearch.enabled) || isPrefixSearch(groupArg)}
-      total={totalEntries}
-    />
+    <AssetsLayout>
+      <DataTable
+        columns={columns}
+        data={data?.assets ?? []}
+        errorMessage={<ErrorAlert error={error} />}
+        filterActions={
+          <VStack alignItems="flex-start" gap={2} w="100%">
+            <SearchBar
+              advancedSearch={advancedSearch}
+              defaultValue={namePattern}
+              onChange={handleSearchChange}
+              placeholder={translate("searchPlaceholder")}
+            />
+            <FilterBar
+              configs={assetsFilterConfigs}
+              initialValues={initialValues}
+              onFiltersChange={handleFiltersChange}
+            />
+          </VStack>
+        }
+        initialState={tableURLState}
+        isLoading={isLoading}
+        modelName="common:asset"
+        onStateChange={setTableURLState}
+        prefixSearch={
+          (namePattern !== "" && !advancedSearch.enabled) ||
+          isPrefixSearch(groupArg) ||
+          isPrefixSearch(uriArg)
+        }
+        total={totalEntries}
+      />
+    </AssetsLayout>
   );
 };

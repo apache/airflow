@@ -12106,6 +12106,55 @@ export const $XComUpdateBody = {
     description: 'Payload serializer for updating an XCom entry.'
 } as const;
 
+export const $AssetGroupCollectionResponse = {
+    properties: {
+        asset_groups: {
+            items: {
+                '$ref': '#/components/schemas/AssetGroupResponse'
+            },
+            type: 'array',
+            title: 'Asset Groups'
+        },
+        total_entries: {
+            type: 'integer',
+            title: 'Total Entries'
+        }
+    },
+    type: 'object',
+    required: ['asset_groups', 'total_entries'],
+    title: 'AssetGroupCollectionResponse',
+    description: 'Collection of asset groups.'
+} as const;
+
+export const $AssetGroupResponse = {
+    properties: {
+        group: {
+            type: 'string',
+            title: 'Group'
+        },
+        asset_count: {
+            type: 'integer',
+            title: 'Asset Count'
+        },
+        last_asset_event_timestamp: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Asset Event Timestamp'
+        }
+    },
+    type: 'object',
+    required: ['group', 'asset_count'],
+    title: 'AssetGroupResponse',
+    description: 'Summary of a single asset group.'
+} as const;
+
 export const $AssetPartitionCollectionResponse = {
     properties: {
         partitions: {

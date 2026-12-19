@@ -180,4 +180,36 @@ describe("AssetsList filtering", () => {
     await waitFor(() => expect(requestedDagIds.at(-1)).toEqual([]));
     expect(screen.queryByTestId("dag_id-pill")).not.toBeInTheDocument();
   });
+
+  it("passes uri_prefix_pattern to the Assets API when filtering by URI", async () => {
+    const requestedUriPatterns: Array<string | null> = [];
+
+    server.use(
+      http.get("/ui/assets", ({ request }) => {
+        requestedUriPatterns.push(new URL(request.url).searchParams.get("uri_prefix_pattern"));
+
+        return HttpResponse.json({ assets: [], total_entries: 0 });
+      }),
+    );
+
+    render(<AppWrapper initialEntries={["/assets?uri_pattern=gs://"]} />);
+
+    await waitFor(() => expect(requestedUriPatterns.at(-1)).toBe("gs://"));
+    expect(screen.getByTestId("uri_pattern-pill")).toBeInTheDocument();
+  });
+
+  it("renders Asset Groups tab and links group names to the group detail page", async () => {
+    render(<AppWrapper initialEntries={["/assets"]} />);
+
+    await waitFor(() => expect(screen.getByText("asset_with_dependencies")).toBeInTheDocument());
+
+    const assetGroupsTab = screen.getByRole("link", { name: "assetGroup_other" });
+
+    expect(assetGroupsTab).toHaveAttribute("href", "/asset_groups");
+    expect(screen.getByRole("link", { name: "asset_group" })).toHaveAttribute(
+      "href",
+      "/asset_groups/asset_group",
+    );
+    expect(screen.getByText("s3://bucket/asset")).toBeInTheDocument();
+  });
 });

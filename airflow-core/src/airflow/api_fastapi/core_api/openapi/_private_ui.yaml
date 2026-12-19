@@ -175,6 +175,16 @@ paths:
           title: Uri Prefix Pattern
         description: Case-sensitive, index-friendly prefix match. See "Filtering with
           pattern parameters".
+      - name: group
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Exact-match filter on the asset group.
+          title: Group
+        description: Exact-match filter on the asset group.
       - name: group_pattern
         in: query
         required: false
@@ -285,6 +295,92 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AssetCollectionResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /ui/asset_groups:
+    get:
+      tags:
+      - Asset
+      summary: Get Asset Groups
+      description: Get asset groups aggregated with asset count and latest event timestamp.
+      operationId: get_asset_groups_ui
+      security:
+      - OAuth2PasswordBearer: []
+      - HTTPBearer: []
+      parameters:
+      - name: order_by
+        in: query
+        required: false
+        schema:
+          type: string
+          default: -last_asset_event_timestamp
+          title: Order By
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: group_pattern
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
+            \ `group_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
+            \ parameters\"."
+          title: Group Pattern
+        description: "Case-insensitive substring match (SQL `ILIKE`). Slower than\
+          \ `group_prefix_pattern` on large tables \u2014 see \"Filtering with pattern\
+          \ parameters\"."
+      - name: group_prefix_pattern
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Case-sensitive, index-friendly prefix match. See "Filtering
+            with pattern parameters".
+          title: Group Prefix Pattern
+        description: Case-sensitive, index-friendly prefix match. See "Filtering with
+          pattern parameters".
+      - name: only_active
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Only Active
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetGroupCollectionResponse'
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Bad Request
         '422':
           description: Validation Error
           content:
@@ -1301,6 +1397,16 @@ paths:
           - type: string
           - type: 'null'
           title: Node Id
+      - name: node_ids
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          title: Node Ids
       - name: dependency_type
         in: query
         required: false
@@ -3423,6 +3529,42 @@ components:
       title: AssetExpressionRef
       description: 'An unresolved asset reference leaf: ``{"asset_ref": {"name": ...}}``
         or ``{"asset_ref": {"uri": ...}}``.'
+    AssetGroupCollectionResponse:
+      properties:
+        asset_groups:
+          items:
+            $ref: '#/components/schemas/AssetGroupResponse'
+          type: array
+          title: Asset Groups
+        total_entries:
+          type: integer
+          title: Total Entries
+      type: object
+      required:
+      - asset_groups
+      - total_entries
+      title: AssetGroupCollectionResponse
+      description: Collection of asset groups.
+    AssetGroupResponse:
+      properties:
+        group:
+          type: string
+          title: Group
+        asset_count:
+          type: integer
+          title: Asset Count
+        last_asset_event_timestamp:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Asset Event Timestamp
+      type: object
+      required:
+      - group
+      - asset_count
+      title: AssetGroupResponse
+      description: Summary of a single asset group.
     AssetPartitionCollectionResponse:
       properties:
         partitions:
