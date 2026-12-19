@@ -23,6 +23,7 @@ import { useTranslation } from "react-i18next";
 
 import { Select, SegmentedControl, Switch } from "src/system-components";
 
+import { STATE_FILTER_OPTIONS } from "src/components/Clear/stateFilters";
 import type { Direction } from "src/components/Graph/DirectionDropdown";
 
 import type { DefaultTaskInstanceTab } from "src/constants/tab";
@@ -122,6 +123,7 @@ const ToggleSetting = ({
   helper,
   label,
   multiple = false,
+  mutuallyExclusive,
   onChange,
   options,
 }: {
@@ -129,6 +131,7 @@ const ToggleSetting = ({
   readonly helper?: string;
   readonly label: string;
   readonly multiple?: boolean;
+  readonly mutuallyExclusive?: Array<string>;
   readonly onChange: (values: Array<string>) => void;
   readonly options: Array<Option>;
 }) => (
@@ -142,6 +145,7 @@ const ToggleSetting = ({
     <SegmentedControl
       defaultValues={defaultValues}
       multiple={multiple}
+      mutuallyExclusive={mutuallyExclusive}
       onChange={onChange}
       options={options}
     />
@@ -210,6 +214,7 @@ export const Settings = () => {
   const clearRunToggleOptions: Array<Option> = [
     { label: translate("dags:runAndTaskActions.options.existingTasks"), value: "existingTasks" },
     { label: translate("dags:runAndTaskActions.options.onlyFailed"), value: "onlyFailed" },
+    { label: translate("dags:runAndTaskActions.options.onlySkipped"), value: "onlySkipped" },
     { label: translate("dags:runAndTaskActions.options.queueNew"), value: "newTasks" },
   ];
 
@@ -302,10 +307,12 @@ export const Settings = () => {
             helper={translate("settings.clearing.taskSelection.helper")}
             label={translate("settings.clearing.taskSelection.label")}
             multiple
+            mutuallyExclusive={STATE_FILTER_OPTIONS}
             onChange={setClearTaskOptions}
             options={[
               ...directionalToggleOptions,
               { label: translate("dags:runAndTaskActions.options.onlyFailed"), value: "onlyFailed" },
+              { label: translate("dags:runAndTaskActions.options.onlySkipped"), value: "onlySkipped" },
             ]}
           />
           <SettingRow

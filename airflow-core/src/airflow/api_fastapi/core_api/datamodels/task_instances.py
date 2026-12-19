@@ -244,6 +244,12 @@ class ClearTaskInstancesBody(StrictBaseModel):
     end_date: AwareDatetime | None = None
     only_failed: bool = True
     only_running: bool = False
+    only_skipped: bool = Field(
+        default=False,
+        description="Only clear skipped tasks. Cannot be combined with the other ``only_*`` filters. "
+        "A task is skipped again when its trigger rule or an upstream branching or short-circuit task "
+        "still says so. ``only_failed`` defaults to false when this is set.",
+    )
     reset_dag_runs: bool = True
     task_ids: list[str | tuple[str, int]] | None = Field(
         default=None,
@@ -302,6 +308,11 @@ class ClearTaskInstancesBody(StrictBaseModel):
         """Validate clear task instance form."""
         if data.get("only_failed") and data.get("only_running"):
             raise ValueError("only_failed and only_running both are set to True")
+        if data.get("only_skipped"):
+            if data.get("only_failed") or data.get("only_running"):
+                raise ValueError("only_skipped cannot be combined with only_failed or only_running")
+            # only_failed defaults to True, which would also clear the failed tasks.
+            data = {**data, "only_failed": False}
         if data.get("start_date") and data.get("end_date"):
             if data.get("start_date") > data.get("end_date"):
                 raise ValueError("end_date is sooner than start_date")

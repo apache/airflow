@@ -113,6 +113,7 @@ beforeAll(async () => {
               existingTasks: "EXISTING-OPT",
               future: "FUTURE-OPT",
               onlyFailed: "ONLY-FAILED-OPT",
+              onlySkipped: "ONLY-SKIPPED-OPT",
               past: "PAST-OPT",
               queueNew: "QUEUE-NEW-OPT",
               upstream: "UPSTREAM-OPT",

@@ -28,6 +28,7 @@ import { Checkbox, Modal, SegmentedControl } from "src/system-components";
 
 import { ActionAccordion } from "src/components/ActionAccordion";
 import { ActionErrors } from "src/components/ActionErrors";
+import { OnlySkippedInfo } from "src/components/Clear/OnlySkippedInfo";
 
 import { useClearKeepTaskStateDefault } from "src/hooks/useUserSettings";
 import { useBulkClearDagRuns } from "src/queries/useBulkClearDagRuns";
@@ -56,11 +57,13 @@ const BulkClearDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
   };
 
   const onlyFailed = selectedOptions.includes("onlyFailed");
+  const onlySkipped = selectedOptions.includes("onlySkipped");
   const onlyNew = selectedOptions.includes("newTasks");
 
   const { data: affectedTasks, isFetching } = useBulkClearDagRunsDryRun(open, selectedDagRuns, {
     onlyFailed,
     onlyNew,
+    onlySkipped,
   });
 
   return (
@@ -88,6 +91,7 @@ const BulkClearDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
                 note,
                 onlyFailed,
                 onlyNew,
+                onlySkipped,
               });
             }}
           >
@@ -124,12 +128,17 @@ const BulkClearDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
                 value: "onlyFailed",
               },
               {
+                label: translate("dags:runAndTaskActions.options.onlySkipped"),
+                value: "onlySkipped",
+              },
+              {
                 label: translate("dags:runAndTaskActions.options.queueNew"),
                 value: "newTasks",
               },
             ]}
           />
         </Flex>
+        {onlySkipped ? <OnlySkippedInfo /> : undefined}
         <ActionAccordion affectedTasks={affectedTasks} groupByRunId note={note} setNote={setNote} />
         <ActionErrors error={error} />
       </Modal>

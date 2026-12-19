@@ -28,6 +28,7 @@ import type {
 type Options = {
   onlyFailed: boolean;
   onlyNew: boolean;
+  onlySkipped: boolean;
 };
 
 const EMPTY: TaskInstanceCollectionResponse = { task_instances: [], total_entries: 0 };
@@ -52,12 +53,13 @@ export const useBulkClearDagRunsDryRun = (
           dry_run: true,
           only_failed: options.onlyFailed,
           only_new: options.onlyNew,
+          only_skipped: options.onlySkipped,
         },
       }),
     queryKey: [
       useBulkClearDagRunsDryRunKey,
       selectedDagRuns.map((dagRun) => `${dagRun.dag_id}.${dagRun.dag_run_id}`).sort(),
-      { only_failed: options.onlyFailed, only_new: options.onlyNew },
+      { only_failed: options.onlyFailed, only_new: options.onlyNew, only_skipped: options.onlySkipped },
     ],
     refetchOnMount: "always",
   });
