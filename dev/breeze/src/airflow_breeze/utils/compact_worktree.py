@@ -1,0 +1,407 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+"""Share unchanged files in a new Git worktree without linking writable inodes."""
+
+from __future__ import annotations
+
+import ctypes
+import errno
+import fcntl
+import os
+import re
+import stat
+import subprocess
+import sys
+from functools import cache
+from os import utime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from airflow_breeze.utils.run_utils import run_command
+
+_MACOS = sys.platform == "darwin"
+_CLONE_NOFOLLOW_ANY = 0x0008
+_CLONE_NOOWNERCOPY = 0x0002
+_XATTR_NOFOLLOW = 1
+_ACL_TYPE_EXTENDED = 0x100
+# FICLONE requires Python 3.12 on Linux. Darwin uses libc for extended attributes.
+_FICLONE = getattr(fcntl, "FICLONE", None)
+_LISTXATTR = getattr(os, "listxattr", None)
+_GETXATTR = getattr(os, "getxattr", None)
+_GIT_OVERRIDES = (
+    "GIT_CONFIG",
+    "GIT_INDEX_FILE",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_PREFIX",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+@cache
+def _get_libc() -> ctypes.CDLL:
+    return ctypes.CDLL(None, use_errno=True)
+
+
+def _run_git(root: Path, *args: str) -> bytes:
+    result = run_command(["git", *args], cwd=root, capture_output=True, dry_run_override=False)
+    if result.stderr:
+        sys.stderr.write(os.fsdecode(result.stderr))
+    return result.stdout
+
+
+def _list_regular_files(root: Path, commit: str) -> dict[bytes, bytes]:
+    files = {}
+    for record in _run_git(root, "ls-tree", "-rz", commit).split(b"\0")[:-1]:
+        metadata, name = record.split(b"\t", 1)
+        mode = metadata.partition(b" ")[0]
+        if mode in (b"100644", b"100755"):
+            files[name] = metadata
+    return files
+
+
+def _has_index(source: Path, common_dir: bytes) -> bool:
+    # A worktree created with --no-checkout already has a HEAD, but no index.
+    try:
+        # A locked but missing worktree can resolve to its parent repository instead.
+        top = _run_git(source, "rev-parse", "--show-toplevel").removesuffix(b"\n")
+        if not source.samefile(os.fsdecode(top)):
+            return False
+        # A stale registration can point to a directory reused by another repository.
+        if _run_git(source, "rev-parse", "--path-format=absolute", "--git-common-dir") != common_dir:
+            return False
+        index = _run_git(source, "rev-parse", "--git-path", "index").removesuffix(b"\n")
+        return (source / os.fsdecode(index)).is_file()
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+
+def _select_source(root: Path, commit: str, target: Path) -> tuple[Path | None, set[bytes]]:
+    candidates: dict[str, list[Path]] = {}
+    common_dir = _run_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    device = target.stat().st_dev
+    for record in _run_git(root, "worktree", "list", "--porcelain", "-z").split(b"\0\0"):
+        fields = dict(field.split(b" ", 1) for field in record.split(b"\0") if b" " in field)
+        if b"HEAD" not in fields or b"prunable" in fields:
+            continue
+        source = Path(os.fsdecode(fields[b"worktree"]))
+        try:
+            if not source.is_dir() or source.samefile(target) or source.stat().st_dev != device:
+                continue
+        except OSError:
+            continue
+        revision = fields[b"HEAD"].decode("ascii")
+        if revision == commit:
+            if _has_index(source, common_dir):
+                return source, set(_list_regular_files(root, commit))
+            continue
+        if revision.strip("0"):
+            candidates.setdefault(revision, []).append(source)
+
+    distances: list[tuple[int, Path, str]] = []
+    for revision, sources in candidates.items():
+        try:
+            distance = int(_run_git(root, "rev-list", "--count", f"{revision}...{commit}"))
+        except subprocess.CalledProcessError:
+            continue
+        distances.extend((distance, source, revision) for source in sources)
+    wanted = _list_regular_files(root, commit)
+    for _, source, revision in sorted(distances):
+        if not _has_index(source, common_dir):
+            continue
+        try:
+            entries = _list_regular_files(root, revision)
+        except subprocess.CalledProcessError:
+            continue
+        if common := {path for path, entry in wanted.items() if entries.get(path) == entry}:
+            return source, common
+    return None, set()
+
+
+def _open_linux_source(source: Path) -> int:
+    # O_NOFOLLOW only applies to the last component. Walk each directory by descriptor.
+    path = source.absolute()
+    # Only search permission is needed on the ancestors.
+    flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(path.anchor, flags)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        return os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
+def _clone(source: Path, temporary: Path) -> None:
+    if _MACOS:
+        if _get_libc().clonefile(bytes(source), bytes(temporary), _CLONE_NOFOLLOW_ANY | _CLONE_NOOWNERCOPY):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+    elif _FICLONE is not None:
+        with (
+            os.fdopen(_open_linux_source(source), "rb") as src,
+            temporary.open("xb") as dst,
+        ):
+            fcntl.ioctl(dst, _FICLONE, src.fileno())
+    else:
+        raise OSError(errno.ENOTSUP, "File cloning is unavailable")
+
+
+def _read_attributes(path: Path) -> bytes | None:
+    """Return a comparable label, empty bytes for no attributes or None to skip this file."""
+    if not _MACOS:
+        if _LISTXATTR is None or _GETXATTR is None:
+            return None
+        labels = _LISTXATTR(path, follow_symlinks=False)
+        if not labels:
+            return b""
+        if labels == ["security.selinux"]:
+            return _GETXATTR(path, "security.selinux", follow_symlinks=False)
+        return None
+    names = ctypes.create_string_buffer(128)
+    length = _get_libc().listxattr(bytes(path), names, len(names), _XATTR_NOFOLLOW)
+    if length == 0:
+        return b""
+    key = b"com.apple.provenance"
+    if length < 0 or names.raw[:length] != key + b"\0":
+        return None
+    value = ctypes.create_string_buffer(256)
+    size = _get_libc().getxattr(bytes(path), key, value, len(value), 0, _XATTR_NOFOLLOW)
+    return value.raw[:size] if size > 0 else None
+
+
+def _has_macos_acl(path: Path) -> bool:
+    # An inherited macOS ACL can grant access even with mode 0700.
+    libc = _get_libc()
+    libc.acl_get_file.restype = ctypes.c_void_p
+    if acl := libc.acl_get_file(bytes(path), _ACL_TYPE_EXTENDED):
+        libc.acl_free(ctypes.c_void_p(acl))
+        return True
+    return ctypes.get_errno() != errno.ENOENT
+
+
+def _share_file(source: Path, target: Path, temporary: Path) -> bool:
+    original = target.lstat()
+    donor = source.lstat()
+    if not stat.S_ISREG(original.st_mode) or original.st_nlink != 1 or not original.st_size:
+        return False
+    if (
+        donor.st_mode != original.st_mode
+        or donor.st_size != original.st_size
+        or getattr(donor, "st_flags", 0) != 0
+    ):
+        return False
+    if original.st_uid != os.getuid() or original.st_mode & 0o7000 or getattr(original, "st_flags", 0) != 0:
+        return False
+    if (attrs := _read_attributes(target)) is None:
+        return False
+    if _MACOS and _has_macos_acl(target):
+        return False
+    try:
+        _clone(source, temporary)
+        copy = temporary.lstat()
+        if (copy.st_uid, copy.st_gid) != (original.st_uid, original.st_gid) or getattr(
+            copy, "st_flags", 0
+        ) != 0:
+            return False
+        if (
+            not stat.S_ISREG(copy.st_mode)
+            or _read_attributes(temporary) != attrs
+            or (_MACOS and _has_macos_acl(temporary))
+        ):
+            return False
+        # Compare the snapshot, not the live source. Filters and line endings can differ even
+        # for the same Git blob, and a dirty source can change while the checkout runs.
+        with temporary.open("rb") as snapshot, target.open("rb") as checkout:
+            while chunk := snapshot.read(128 * 1024):
+                if chunk != checkout.read(len(chunk)):
+                    return False
+            if checkout.read(1):
+                return False
+        temporary.chmod(stat.S_IMODE(original.st_mode))
+        # Keep the checkout timestamp instead of a potentially much older donor timestamp.
+        utime(temporary, ns=(original.st_atime_ns, original.st_mtime_ns))
+        current = target.lstat()
+        if not os.path.samestat(original, current) or current.st_ctime_ns != original.st_ctime_ns:
+            return False
+        temporary.replace(target)
+        return True
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _has_post_checkout_hook(root: Path) -> bool:
+    hooks = _run_git(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks").removesuffix(b"\n")
+    if os.access(Path(os.fsdecode(hooks)) / "post-checkout", os.X_OK):
+        return True
+    # Git also supports hooks configured via hook.<name>.event. Only exit 1 means no match.
+    result = run_command(
+        ["git", "config", "--get-regexp", r"^hook\..*\.event$", "^post-checkout$"],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    return result.returncode != 1
+
+
+class WorktreeError(ValueError):
+    """A Git checkout or input validation failure."""
+
+
+def _resolve_commit(root: Path, revision: str) -> str:
+    """Return the commit ID for a revision, including annotated tags and message searches."""
+    try:
+        # Match Git worktree add when a short commit ID also names a tree or blob.
+        oid = (
+            _run_git(
+                root,
+                "-c",
+                "core.disambiguate=committish",
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                revision,
+            )
+            .strip()
+            .decode("ascii")
+        )
+        if not re.fullmatch("[0-9a-f]+", oid):
+            raise WorktreeError(f"Cannot resolve {revision} to a single object.")
+        return (
+            _run_git(root, "rev-parse", "--verify", "--end-of-options", f"{oid}^{{commit}}")
+            .strip()
+            .decode("ascii")
+        )
+    except subprocess.CalledProcessError as error:
+        raise WorktreeError(
+            f"Cannot resolve {revision} to a commit. {os.fsdecode(error.stderr).strip()}"
+        ) from error
+
+
+def _check_destination(root: Path, target: Path) -> str:
+    """Check obvious conflicts without reserving the directory during a dry run."""
+    if not os.access(target.parent, os.W_OK | os.X_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target.parent))
+    try:
+        registrations = _run_git(root, "worktree", "list", "--porcelain", "-z")
+        ignore_case = _run_git(root, "config", "--bool", "--default", "false", "core.ignoreCase").strip()
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 129:
+            # Git before 2.36 cannot unambiguously list paths containing newlines.
+            return " Could not check existing registrations with this version of Git."
+        raise WorktreeError(
+            f"Cannot check registered worktrees. {os.fsdecode(error.stderr or b'').strip()}"
+        ) from error
+    destination = bytes(target)
+    for field in registrations.split(b"\0"):
+        if not field.startswith(b"worktree "):
+            continue
+        registered = os.path.realpath(field.removeprefix(b"worktree "))
+        if registered == destination or (
+            ignore_case == b"true" and registered.lower() == destination.lower()
+        ):
+            raise WorktreeError(f"Destination is already registered as a Git worktree: {target}")
+    return ""
+
+
+def create_worktree(
+    root: Path, destination: Path, revision: str, *, dry_run: bool = False
+) -> tuple[int, str]:
+    """Return the number of cloned files and an optional message for the user."""
+    for key in _GIT_OVERRIDES:
+        if key in os.environ:
+            raise WorktreeError(f"Unset {key} before adding a worktree.")
+    commit = _resolve_commit(root, revision)
+    try:
+        parent = destination.parent.resolve(strict=True)
+    except RuntimeError as error:
+        # Before Python 3.13, Path.resolve raises RuntimeError for symlink loops.
+        raise WorktreeError(str(error)) from error
+    if not parent.is_dir():
+        raise NotADirectoryError(f"Not a directory: {parent}")
+    target = parent / destination.name
+    try:
+        target.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise FileExistsError(f"Destination already exists: {target}")
+    if dry_run:
+        warning = _check_destination(root, target)
+        return 0, f"Would create a detached worktree at {destination} from {commit}.{warning}"
+    # A one-shot hook can remove itself before Git returns.
+    try:
+        skip_reason = "A post-checkout hook is configured." if _has_post_checkout_hook(root) else ""
+    except (OSError, subprocess.CalledProcessError) as error:
+        skip_reason = f"Could not check post-checkout hooks. {error}"
+    # Reserve the name exclusively. Git itself accepts a pre-existing empty directory.
+    target.mkdir()
+    try:
+        run_command(["git", "worktree", "add", "--detach", str(target), commit], cwd=root)
+    except subprocess.CalledProcessError as error:
+        if (target / ".git").is_file():
+            raise WorktreeError(f"Git returned an error but left a worktree at {target}.") from error
+        if target.is_dir() and not any(target.iterdir()):
+            target.rmdir()
+        raise WorktreeError(f"Git failed to create a worktree at {target}.") from error
+    if skip_reason:
+        return 0, skip_reason
+    return _share_checkout(root, commit, target)
+
+
+def _share_checkout(root: Path, commit: str, target: Path) -> tuple[int, str]:
+    count = 0
+    reason = ""
+    try:
+        if not _MACOS and _FICLONE is None:
+            return 0, "This platform or Python version does not support file cloning."
+        if _has_post_checkout_hook(target):
+            return 0, "A post-checkout hook is configured."
+        if _run_git(target, "status", "--porcelain", "-uno"):
+            return 0, "The checkout has local changes."
+        source, matches = _select_source(root, commit, target)
+        if source is None:
+            return 0, "No matching worktree on this filesystem."
+        # A dirty source can contain private edits. Keep snapshots inaccessible until verified.
+        with TemporaryDirectory(dir=target, prefix=".breeze-") as directory:
+            staging = Path(directory)
+            if _MACOS and _has_macos_acl(staging):
+                return 0, "The temporary directory has extended permissions."
+            # SIGKILL bypasses cleanup. Never let git add -A pick up an unverified snapshot.
+            (staging / ".gitignore").write_text("*\n", encoding="utf-8")
+            temporary = staging / ".breeze-snapshot"
+            for name in sorted(matches):
+                path = os.fsdecode(name)
+                try:
+                    count += _share_file(source / path, target / path, temporary)
+                except (FileNotFoundError, PermissionError, NotADirectoryError):
+                    continue
+                except OSError as error:
+                    if error.errno != errno.ELOOP:
+                        reason = f"Stopped sharing files. {error}"
+                        break
+        if count:
+            _run_git(target, "update-index", "-q", "--refresh")
+    except (OSError, subprocess.CalledProcessError) as error:
+        return count, f"Could not finish sharing files. {error}"
+    if not count and not reason:
+        reason = "No eligible files matched the checkout."
+    return count, reason

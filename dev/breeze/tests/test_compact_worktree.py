@@ -1,0 +1,703 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+from __future__ import annotations
+
+import errno
+import os
+import shutil
+import subprocess
+
+import pytest
+from click.testing import CliRunner
+
+from airflow_breeze.commands import setup_commands
+from airflow_breeze.utils import compact_worktree
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    for key in tuple(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "--template=", "-q")
+    (repo / ".git/hooks").mkdir(exist_ok=True)
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@example.org")
+    git(repo, "config", "commit.gpgsign", "false")
+    git(repo, "config", "core.hooksPath", str(repo / ".git/hooks"))
+    git(repo, "config", "core.autocrlf", "false")
+    (repo / "stable").write_text("stable")
+    (repo / "script").write_text("echo ok")
+    (repo / "script").chmod(0o755)
+    (repo / "link").symlink_to("stable")
+    (repo / ".gitignore").write_text(".venv\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Initial")
+    (repo / "script").unlink()
+    git(repo, "restore", "script")
+    monkeypatch.setattr(setup_commands, "AIRFLOW_ROOT_PATH", repo)
+    return repo
+
+
+@pytest.fixture
+def nul_worktree_list(repo):
+    try:
+        git(repo, "worktree", "list", "--porcelain", "-z")
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 129:
+            raise
+        pytest.skip("NUL-delimited worktree paths require Git 2.36 or newer")
+
+
+@pytest.fixture
+def clones(monkeypatch, nul_worktree_list):
+    calls = {}
+
+    def clone(source, temporary):
+        shutil.copyfile(source, temporary)
+        calls[source] = temporary.stat().st_ino
+
+    monkeypatch.setattr(compact_worktree, "_clone", clone)
+    monkeypatch.setattr(compact_worktree, "_FICLONE", 0)
+    return calls
+
+
+def test_add_worktree(repo, tmp_path, clones):
+    target = tmp_path / "new tree"
+    head = git(repo, "rev-parse", "HEAD")
+    (repo / "stable").write_text("edited")
+    (repo / ".venv").mkdir()
+    (repo / "untracked").touch()
+    result = CliRunner().invoke(setup_commands.add_worktree, [str(target)])
+    assert result.exit_code == 0, result.output
+    assert "Shared 2 files" in result.output
+    assert (target / "script").stat().st_ino == clones[repo / "script"]
+    assert (target / "stable").stat().st_ino != clones[repo / "stable"]
+    assert git(target, "diff-files", "--name-only") == ""
+    assert git(target, "rev-parse", "HEAD") == head
+    assert git(target, "branch", "--show-current") == ""
+    assert git(target, "status", "--porcelain") == ""
+    assert (target / "stable").read_text() == "stable"
+    assert (target / "link").is_symlink()
+    assert not (target / ".venv").exists()
+    assert not (target / "untracked").exists()
+    assert os.access(target / "script", os.X_OK)
+    (target / "script").write_text("changed")
+    assert (repo / "script").read_text() == "echo ok"
+    assert (repo / "stable").read_text() == "edited"
+
+
+def test_selects_closest_revision_with_main_ahead(repo, tmp_path, clones):
+    old = tmp_path / "previous"
+    target = tmp_path / "target"
+    git(repo, "worktree", "add", "--detach", old, "HEAD")
+    (repo / "new").write_text("new content")
+    (repo / "stable").write_text("update")
+    git(repo, "add", "new", "stable")
+    git(repo, "commit", "-qm", "Add a new file")
+    revision = git(repo, "rev-parse", "HEAD")
+    for content in ("one", "two"):
+        (repo / "later").write_text(content)
+        git(repo, "add", "later")
+        git(repo, "commit", "-qm", content)
+    orphan = tmp_path / "orphan"
+    git(repo, "worktree", "add", "--detach", orphan, "HEAD")
+    git(orphan, "switch", "--orphan", "unborn")
+    compact_worktree.create_worktree(repo, target, "HEAD~2")
+    assert old / "script" in clones
+    assert old / "stable" not in clones
+    assert (target / "stable").read_text() == "update"
+    assert git(target, "rev-parse", "HEAD") == revision
+    assert (target / "new").read_text() == "new content"
+    assert not (target / "later").exists()
+
+
+def test_same_blob_with_different_checkout_bytes(repo, tmp_path, clones):
+    (repo / "line").write_bytes(b"text\n")
+    git(repo, "add", "line")
+    git(repo, "commit", "-qm", "Add line")
+    (repo / ".gitattributes").write_text("line text eol=crlf\n")
+    git(repo, "add", ".gitattributes")
+    git(repo, "commit", "-qm", "Change line endings")
+    (repo / "line").unlink()
+    git(repo, "restore", "line")
+    assert (repo / "line").read_bytes() == b"text\r\n"
+    target = tmp_path / "target"
+    compact_worktree.create_worktree(repo, target, "HEAD~1")
+    assert (target / "line").read_bytes() == b"text\n"
+    assert git(target, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("disable", ["", 'chmod -x "$0"'])
+def test_post_checkout_hook_runs_once_without_replacing_files(repo, tmp_path, clones, disable):
+    hook = repo / ".git/hooks/post-checkout"
+    hook.write_text(f"#!/bin/sh\necho ran >> hook.log\n{disable}\n")
+    hook.chmod(0o755)
+    target = tmp_path / "target"
+    assert compact_worktree.create_worktree(repo, target, "HEAD") == (
+        0,
+        "A post-checkout hook is configured.",
+    )
+    assert (target / "hook.log").read_text() == "ran\n"
+    assert not clones
+
+
+def test_clone_failure_retains_checkout(repo, tmp_path, clones, monkeypatch):
+    def unsupported(source, temporary):
+        temporary.write_text("incomplete")
+        raise OSError(errno.ENOTSUP, "unsupported")
+
+    monkeypatch.setattr(compact_worktree, "_clone", unsupported)
+    target = tmp_path / "target"
+    result = CliRunner().invoke(setup_commands.add_worktree, [str(target)])
+    assert result.exit_code == 0
+    assert "Shared 0 files" in result.output
+    assert "unsupported" in result.output
+    assert git(target, "status", "--porcelain") == ""
+    assert (target / "stable").read_text() == "stable"
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_existing_target_is_untouched(repo, tmp_path, flags):
+    target = tmp_path / "target"
+    target.mkdir()
+    result = CliRunner().invoke(setup_commands.add_worktree, [str(target), *flags])
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 1
+    assert "Destination already exists" in result.output
+    assert not list(target.iterdir())
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+@pytest.mark.parametrize(
+    ("revision", "detail"), [("missing-revision", "fatal:"), ("^HEAD", "a single object")]
+)
+def test_invalid_revision(repo, tmp_path, flags, revision, detail):
+    target = tmp_path / "target"
+    result = CliRunner().invoke(setup_commands.add_worktree, [str(target), revision, *flags])
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 1
+    assert f"Cannot resolve {revision}" in result.output
+    assert detail in result.output
+    assert not target.exists()
+
+
+def test_native_clone_preserves_independent_writes(repo, tmp_path, nul_worktree_list):
+    target = tmp_path / "target"
+    try:
+        compact_worktree._clone(repo / "stable", tmp_path / "probe")
+    except OSError as error:
+        if error.errno not in (errno.ENOTSUP, errno.ENOTTY, errno.EXDEV, errno.ENOSYS):
+            raise
+        pytest.skip(f"File cloning unavailable: {error}")
+    assert compact_worktree.create_worktree(repo, target, "HEAD") == (3, "")
+    (target / "stable").write_text("change")
+    assert (repo / "stable").read_text() == "stable"
+    assert git(target, "diff", "--name-only") == "stable"
+
+
+@pytest.mark.parametrize("name", compact_worktree._GIT_OVERRIDES)
+def test_refuses_git_path_overrides(repo, tmp_path, monkeypatch, name):
+    monkeypatch.setenv(name, str(tmp_path / "other-index"))
+    target = tmp_path / "target"
+    with pytest.raises(ValueError, match=name):
+        compact_worktree.create_worktree(repo, target, "HEAD")
+    assert not target.exists()
+
+
+def test_changed_destination_is_preserved(repo, tmp_path, clones, monkeypatch):
+    target = tmp_path / "target"
+
+    def edit(path, **kwargs):
+        os.utime(path, **kwargs)
+        if path.read_bytes() == b"stable":
+            (target / "stable").write_text("my edit")
+
+    monkeypatch.setattr(compact_worktree, "utime", edit)
+    assert compact_worktree.create_worktree(repo, target, "HEAD") == (2, "")
+    assert (target / "stable").read_text() == "my edit"
+
+
+def test_message_search_revision(repo, tmp_path, clones):
+    initial = git(repo, "rev-parse", "HEAD")
+    git(repo, "commit", "--allow-empty", "-qm", "Second")
+    target = tmp_path / "target"
+    compact_worktree.create_worktree(repo, target, ":/^Initial")
+    assert git(target, "rev-parse", "HEAD") == initial
+
+
+def test_configured_hook_prevents_replacement(repo, tmp_path, clones):
+    git(repo, "config", "hook.test.command", "true")
+    git(repo, "config", "hook.test.event", "post-checkout")
+    assert compact_worktree.create_worktree(repo, tmp_path / "target", "HEAD") == (
+        0,
+        "A post-checkout hook is configured.",
+    )
+    assert not clones
+
+
+def test_failed_hook_reports_retained_worktree(repo, tmp_path, clones):
+    hook = repo / ".git/hooks/post-checkout"
+    hook.write_text("#!/bin/sh\nexit 5\n")
+    hook.chmod(0o755)
+    target = tmp_path / "target"
+    result = CliRunner().invoke(setup_commands.add_worktree, [str(target)])
+    assert result.exit_code != 0
+    assert "left a worktree at" in result.output
+    assert git(target, "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD")
+    assert not clones
+
+
+@pytest.mark.parametrize(("same_label", "expected"), [(True, 3), (False, 0)])
+def test_linux_security_label_is_preserved(repo, tmp_path, clones, monkeypatch, same_label, expected):
+    def get_label(path, name, *, follow_symlinks):
+        return b"user" if same_label or not path.name.startswith(".breeze-") else b"admin"
+
+    monkeypatch.setattr(compact_worktree, "_MACOS", False)
+    monkeypatch.setattr(compact_worktree, "_LISTXATTR", lambda path, **kwargs: ["security.selinux"])
+    monkeypatch.setattr(compact_worktree, "_GETXATTR", get_label)
+    target = tmp_path / "target"
+    count, _ = compact_worktree.create_worktree(repo, target, "HEAD")
+    assert count == expected
+    assert git(target, "status", "--porcelain") == ""
+
+
+def test_missing_donor_file_does_not_stop_sharing(repo, tmp_path, clones):
+    (repo / "stable").unlink()
+    target = tmp_path / "target"
+    assert compact_worktree.create_worktree(repo, target, "HEAD") == (2, "")
+    assert (target / "stable").read_text() == "stable"
+    assert not (repo / "stable").exists()
+
+
+def test_failed_add_cleans_new_directory(repo, tmp_path):
+    target = tmp_path / "gone"
+    git(repo, "worktree", "add", "--detach", target, "HEAD")
+    git(repo, "worktree", "lock", target)
+    shutil.rmtree(target)
+    result = CliRunner().invoke(setup_commands.add_worktree, [str(target)])
+    assert result.exit_code == 1
+    assert "Git failed to create a worktree" in result.output
+    assert not target.exists()
+
+
+def test_private_staging_in_checkout(repo, tmp_path, clones, monkeypatch):
+    target = tmp_path / "target"
+    source = repo / "nested"
+    source.mkdir()
+    (source / "tracked").write_text("data")
+    git(repo, "add", "nested")
+    git(repo, "commit", "-qm", "Add nested file")
+
+    def clone(path, temporary):
+        assert temporary.parent.parent == target
+        assert temporary.parent.stat().st_mode & 0o077 == 0
+        shutil.copyfile(path, temporary)
+
+    monkeypatch.setattr(compact_worktree, "_clone", clone)
+    assert compact_worktree.create_worktree(repo, target, "HEAD") == (4, "")
+    assert git(target, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize(("parent", "error"), [("missing", FileNotFoundError), ("file", NotADirectoryError)])
+def test_invalid_parent(repo, tmp_path, parent, error):
+    (tmp_path / "file").touch()
+    with pytest.raises(error, match=parent):
+        compact_worktree.create_worktree(repo, tmp_path / parent / "branch", "HEAD", dry_run=True)
+
+
+def test_unsupported_platform_keeps_checkout(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(compact_worktree, "_MACOS", False)
+    monkeypatch.setattr(compact_worktree, "_FICLONE", None)
+    target = tmp_path / "target"
+    count, message = compact_worktree.create_worktree(repo, target, "HEAD")
+    assert count == 0
+    assert "does not support file cloning" in message
+    assert (target / "stable").read_text() == "stable"
+
+
+def test_no_overlap(repo, tmp_path, clones):
+    git(repo, "rm", "-q", "-r", ".")
+    git(repo, "commit", "-qm", "Empty")
+    target = tmp_path / "target"
+    count, message = compact_worktree.create_worktree(repo, target, "HEAD~1")
+    assert count == 0
+    assert "No matching worktree" in message
+    assert (target / "stable").read_text() == "stable"
+
+
+def test_ineligible_donor(repo, tmp_path, clones):
+    for name in ("stable", "script", ".gitignore"):
+        (repo / name).unlink()
+    target = tmp_path / "target"
+    count, message = compact_worktree.create_worktree(repo, target, "HEAD")
+    assert count == 0
+    assert "No eligible files" in message
+    assert git(target, "status", "--porcelain") == ""
+
+
+def test_partial_failure_keeps_completed_clones(repo, tmp_path, clones, monkeypatch):
+    clone = compact_worktree._clone
+
+    def fail_after_one(source, temporary):
+        if clones:
+            raise OSError(errno.ENOSPC, "full")
+        clone(source, temporary)
+
+    monkeypatch.setattr(compact_worktree, "_clone", fail_after_one)
+    target = tmp_path / "target"
+    count, message = compact_worktree.create_worktree(repo, target, "HEAD")
+    assert count == 1
+    assert "full" in message
+    assert git(target, "status", "--porcelain") == ""
+
+
+def test_interrupted_clone_does_not_leave_local_edits(repo, tmp_path, clones, monkeypatch):
+    target = tmp_path / "target"
+    (repo / "stable").write_text("edited")
+
+    def interrupt(source, temporary):
+        shutil.copyfile(source, temporary)
+        if source.name == "stable":
+            assert temporary.read_text() == "edited"
+            assert temporary.parent.stat().st_mode & 0o077 == 0
+            git(target, "add", "-A")
+            assert git(target, "diff", "--cached", "--name-only") == ""
+            assert git(target, "status", "--porcelain") == ""
+            raise KeyboardInterrupt("interrupted during clone")
+
+    monkeypatch.setattr(compact_worktree, "_clone", interrupt)
+    with pytest.raises(KeyboardInterrupt, match="interrupted during clone"):
+        compact_worktree.create_worktree(repo, target, "HEAD")
+    assert (target / "stable").read_text() == "stable"
+    assert not list(target.glob(".breeze-*"))
+    assert git(target, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_revision_warning_reaches_user(repo, tmp_path, flags):
+    target = tmp_path / "target"
+    git(repo, "tag", "both")
+    git(repo, "branch", "both")
+    git(repo, "config", "core.warnAmbiguousRefs", "true")
+    result = CliRunner().invoke(setup_commands.add_worktree, [str(target), "both", *flags])
+    assert result.exit_code == 0, result.output
+    assert "ambiguous" in result.output
+
+
+def test_prunable_directory_is_not_used_as_a_source(repo, tmp_path, clones):
+    stale = tmp_path / "a"
+    valid = tmp_path / "b"
+    for path in (stale, valid):
+        git(repo, "worktree", "add", "--detach", path, "HEAD")
+    git(repo, "commit", "--allow-empty", "-qm", "Next")
+    shutil.rmtree(stale)
+    stale.mkdir()
+    target = tmp_path / "target"
+    assert compact_worktree.create_worktree(repo, target, "HEAD~1") == (3, "")
+    assert valid / "stable" in clones
+    assert not list(stale.iterdir())
+
+
+@pytest.mark.skipif(not compact_worktree._MACOS, reason="macOS extended permissions")
+def test_inherited_acl_disables_sharing(repo, tmp_path, clones):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    subprocess.run(["chmod", "+a", "everyone allow list,search,directory_inherit", parent], check=True)
+    count, reason = compact_worktree.create_worktree(repo, parent / "target", "HEAD")
+    assert count == 0
+    assert "extended permissions" in reason
+    assert not clones
+
+
+def test_failed_worktree_list_keeps_checkout(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(compact_worktree, "_FICLONE", 0)
+    run = compact_worktree._run_git
+
+    def fail_list(root, *args):
+        if args == ("worktree", "list", "--porcelain", "-z"):
+            raise subprocess.CalledProcessError(129, ["git", *args])
+        return run(root, *args)
+
+    monkeypatch.setattr(compact_worktree, "_run_git", fail_list)
+    target = tmp_path / "target"
+    _, preview = compact_worktree.create_worktree(repo, target, "HEAD", dry_run=True)
+    assert "Would create" in preview
+    assert "Could not check existing registrations" in preview
+    _, preview = compact_worktree.create_worktree(repo, tmp_path / "a\nb", "HEAD", dry_run=True)
+    assert "Could not check existing registrations" in preview
+    count, message = compact_worktree.create_worktree(repo, target, "HEAD")
+    assert count == 0
+    assert "Could not finish sharing files" in message
+    assert "129" in message
+    assert (target / "stable").read_text() == "stable"
+    assert git(target, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.ENOTDIR, errno.ELOOP])
+def test_unreadable_source_does_not_stop_sharing(repo, tmp_path, clones, monkeypatch, code):
+    clone = compact_worktree._clone
+
+    def unreadable(source, temporary):
+        if source.name == "script":
+            raise OSError(code, os.strerror(code))
+        clone(source, temporary)
+
+    monkeypatch.setattr(compact_worktree, "_clone", unreadable)
+    target = tmp_path / "target"
+    assert compact_worktree.create_worktree(repo, target, "HEAD") == (2, "")
+    assert (target / "script").read_text() == "echo ok"
+    assert repo / "stable" in clones
+
+
+def test_dirty_checkout_is_untouched(repo, tmp_path, clones):
+    # Edit between Git checkout and sharing without depending on a concurrent process.
+    target = tmp_path / "target"
+    git(repo, "worktree", "add", "--detach", target, "HEAD")
+    (target / "stable").write_text("edited")
+    assert compact_worktree._share_checkout(repo, git(repo, "rev-parse", "HEAD"), target) == (
+        0,
+        "The checkout has local changes.",
+    )
+    assert not clones
+    assert (target / "stable").read_text() == "edited"
+
+
+def test_ineligible_files_are_not_cloned(repo, tmp_path, clones):
+    (repo / "script").chmod(0o644)
+    (repo / "stable").write_text("longer edit")
+    target = tmp_path / "target"
+    result = CliRunner().invoke(setup_commands.add_worktree, [str(target)])
+    assert result.exit_code == 0
+    assert "Shared 1 file using" in result.output
+    assert list(clones) == [repo / ".gitignore"]
+    assert git(target, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("revision", ["HEAD~1", "HEAD~2"])
+def test_worktree_without_checkout_does_not_hide_source(repo, tmp_path, clones, revision):
+    empty = tmp_path / "a"
+    valid = tmp_path / "b"
+    git(repo, "commit", "--allow-empty", "-qm", "Source")
+    git(repo, "worktree", "add", "--detach", "--no-checkout", empty, "HEAD")
+    git(repo, "worktree", "add", "--detach", valid, "HEAD")
+    git(repo, "commit", "--allow-empty", "-qm", "Next")
+    (empty / "untracked").write_text("unrelated")
+    target = tmp_path / "target"
+    assert compact_worktree.create_worktree(repo, target, revision) == (3, "")
+    assert valid / "stable" in clones
+    assert not (target / "untracked").exists()
+
+
+def test_dry_run_peels_annotated_tag(repo, tmp_path):
+    git(repo, "tag", "-a", "demo", "-m", "Demo")
+    target = tmp_path / "target"
+    _, message = compact_worktree.create_worktree(repo, target, "demo", dry_run=True)
+    assert git(repo, "rev-parse", "HEAD") in message
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("revision", ["HEAD:stable", "--all"])
+def test_non_commit_revision(repo, tmp_path, revision):
+    target = tmp_path / "target"
+    with pytest.raises(compact_worktree.WorktreeError, match="Cannot resolve"):
+        compact_worktree.create_worktree(repo, target, revision)
+    assert not target.exists()
+
+
+def test_checkout_timestamp_is_preserved(repo, tmp_path, clones, monkeypatch):
+    target = tmp_path / "target"
+    old = 1000000000
+    os.utime(repo / "stable", (old, old))
+    times = {}
+
+    def copy_with_time(source, temporary):
+        times[source.name] = (target / source.name).stat().st_mtime_ns
+        shutil.copy2(source, temporary)
+
+    monkeypatch.setattr(compact_worktree, "_clone", copy_with_time)
+    assert compact_worktree.create_worktree(repo, target, "HEAD") == (3, "")
+    assert (target / "stable").stat().st_mtime_ns == times["stable"]
+    assert (repo / "stable").stat().st_mtime == old
+
+
+def test_truncated_clone_never_replaces_checkout(repo, tmp_path, clones, monkeypatch):
+    def truncate(source, temporary):
+        temporary.write_bytes(source.read_bytes()[:-1])
+
+    monkeypatch.setattr(compact_worktree, "_clone", truncate)
+    target = tmp_path / "target"
+    count, _ = compact_worktree.create_worktree(repo, target, "HEAD")
+    assert count == 0
+    assert (target / "stable").read_text() == "stable"
+    assert git(target, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_symlink_loop_in_parent_is_a_cli_error(repo, tmp_path, flags):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop, target_is_directory=True)
+    result = CliRunner().invoke(setup_commands.add_worktree, [str(loop / "target"), *flags])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "loop" in result.output
+
+
+def test_linux_does_not_clone_through_a_directory_symlink(repo, tmp_path, monkeypatch, nul_worktree_list):
+    nested = repo / "nested"
+    nested.mkdir()
+    (nested / "file").write_text("public")
+    git(repo, "add", "nested")
+    git(repo, "commit", "-qm", "Add nested file")
+    outside = tmp_path / "outside"
+    nested.rename(outside)
+    (outside / "file").write_text("secret")
+    nested.symlink_to(outside, target_is_directory=True)
+    seen = []
+
+    def clone(destination, request, source):
+        data = os.read(source, 1024)
+        seen.append(data)
+        destination.write(data)
+
+    monkeypatch.setattr(compact_worktree, "_MACOS", False)
+    monkeypatch.setattr(compact_worktree, "_FICLONE", 0)
+    monkeypatch.setattr(compact_worktree, "_read_attributes", lambda path: b"")
+    monkeypatch.setattr(compact_worktree.fcntl, "ioctl", clone)
+    target = tmp_path / "target"
+    assert compact_worktree.create_worktree(repo, target, "HEAD") == (3, "")
+    assert b"secret" not in seen
+    assert b"stable" in seen
+    assert (target / "nested/file").read_text() == "public"
+    assert (outside / "file").read_text() == "secret"
+
+
+def test_unrelated_repository_at_old_path_is_not_a_source(repo, tmp_path, clones):
+    stale = tmp_path / "a"
+    valid = tmp_path / "b"
+    for path in (stale, valid):
+        git(repo, "worktree", "add", "--detach", path, "HEAD")
+    git(repo, "commit", "--allow-empty", "-qm", "Next")
+    shutil.rmtree(stale)
+    stale.mkdir()
+    git(stale, "init", "-q", "--template=")
+    (stale / "stable").write_text("stable")
+    git(stale, "add", "stable")
+    target = tmp_path / "target"
+    assert compact_worktree.create_worktree(repo, target, "HEAD~1") == (3, "")
+    assert valid / "stable" in clones
+    assert stale / "stable" not in clones
+
+
+def test_locked_nested_registration_does_not_borrow_parent_index(repo, tmp_path, clones):
+    stale = repo / "lost"
+    valid = tmp_path / "valid"
+    for path in (stale, valid):
+        git(repo, "worktree", "add", "--detach", path, "HEAD")
+    git(repo, "worktree", "lock", stale)
+    shutil.rmtree(stale)
+    stale.mkdir()
+    git(repo, "commit", "--allow-empty", "-qm", "Next")
+    assert compact_worktree.create_worktree(repo, tmp_path / "target", "HEAD~1") == (3, "")
+    assert valid / "stable" in clones
+
+
+@pytest.mark.skipif(not hasattr(os, "O_PATH") or os.getuid() == 0, reason="Requires unprivileged Linux")
+def test_linux_source_through_search_only_directory(tmp_path):
+    directory = tmp_path / "private"
+    directory.mkdir()
+    source = directory / "tracked"
+    source.write_bytes(b"ok")
+    directory.chmod(0o111)
+    try:
+        with os.fdopen(compact_worktree._open_linux_source(source), "rb") as stream:
+            assert stream.read() == b"ok"
+    finally:
+        directory.chmod(0o700)
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_invalid_destination_name(repo, tmp_path, dry_run):
+    name_limit = os.pathconf(tmp_path, "PC_NAME_MAX")
+    if name_limit == -1:
+        pytest.skip("No filename limit on this filesystem")
+    target = tmp_path / ("x" * (name_limit + 1))
+    with pytest.raises(OSError, match=os.strerror(errno.ENAMETOOLONG)) as error:
+        compact_worktree.create_worktree(repo, target, "HEAD", dry_run=dry_run)
+    assert error.value.errno == errno.ENAMETOOLONG
+
+
+@pytest.mark.parametrize("options", [[], ["--lock"]])
+@pytest.mark.parametrize("name", ["missing tree", "Missing Tree"])
+def test_dry_run_rejects_missing_registered_destination(repo, tmp_path, options, name, nul_worktree_list):
+    git(repo, "config", "core.ignoreCase", "true")
+    target = tmp_path / "missing tree"
+    git(repo, "worktree", "add", "--detach", *options, target, "HEAD")
+    shutil.rmtree(target)
+    before = git(repo, "worktree", "list", "--porcelain")
+    result = CliRunner().invoke(setup_commands.add_worktree, [str(tmp_path / name), "--dry-run"])
+    assert result.exit_code == 1
+    assert "already registered" in result.output
+    assert not target.exists()
+    assert git(repo, "worktree", "list", "--porcelain") == before
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="Root can write to read-only directories")
+def test_dry_run_rejects_unwritable_parent(repo, tmp_path):
+    parent = tmp_path / "readonly"
+    parent.mkdir(mode=0o555)
+    try:
+        with pytest.raises(PermissionError, match="readonly"):
+            compact_worktree.create_worktree(repo, parent / "target", "HEAD", dry_run=True)
+    finally:
+        parent.chmod(0o700)
+
+
+def test_dry_run_resolves_registered_parent(repo, tmp_path, nul_worktree_list):
+    old = tmp_path / "old"
+    old.mkdir()
+    git(repo, "worktree", "add", "--detach", "--lock", old / "review", "HEAD")
+    shutil.rmtree(old)
+    new = tmp_path / "new"
+    new.mkdir()
+    old.symlink_to(new, target_is_directory=True)
+    with pytest.raises(compact_worktree.WorktreeError, match="already registered"):
+        compact_worktree.create_worktree(repo, new / "review", "HEAD", dry_run=True)
+
+
+def test_explicit_root_dry_run_overrides_environment(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("DRY_RUN", "false")
+    monkeypatch.setitem(setup_commands.main.commands, "setup", setup_commands.setup_group)
+    monkeypatch.setattr(
+        "airflow_breeze.commands.main_command.generate_provider_dependencies_if_needed", lambda: None
+    )
+    target = tmp_path / "preview"
+    before = git(repo, "worktree", "list", "--porcelain")
+    result = CliRunner().invoke(setup_commands.main, ["--dry-run", "setup", "add-worktree", str(target)])
+    assert result.exit_code == 0, result.output
+    assert "Would create" in result.output
+    assert not target.exists()
+    assert git(repo, "worktree", "list", "--porcelain") == before

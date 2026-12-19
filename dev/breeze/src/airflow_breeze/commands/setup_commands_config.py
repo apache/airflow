@@ -20,6 +20,7 @@ SETUP_COMMANDS: dict[str, str | list[str]] = {
     "name": "Setup",
     "commands": [
         "autocomplete",
+        "add-worktree",
         "self-upgrade",
         "cleanup",
         "config",
@@ -47,6 +48,7 @@ SETUP_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
             ],
         }
     ],
+    "breeze setup add-worktree": [],
     "breeze setup autocomplete": [
         {
             "name": "Setup autocomplete flags",
