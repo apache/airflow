@@ -23,6 +23,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.airflow.sdk.execution.comm.LoopContext
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.TIRunContext
+import org.apache.airflow.sdk.execution.comm.XComResult
 import org.apache.airflow.sdk.execution.comm.XComSequenceIndexResult
 import org.apache.airflow.sdk.execution.serializeDag
 import org.apache.airflow.sdk.internal.Loops
@@ -32,6 +33,7 @@ import org.apache.airflow.sdk.internal.TypeRef
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import java.time.Instant
 import org.apache.airflow.sdk.execution.Client as Transport
 import org.apache.airflow.sdk.execution.comm.TaskInstance as CommTaskInstance
 
@@ -48,11 +50,27 @@ class LoopUntil : UntilTask {
 
 /** Serves the loop reads from canned values and records each request. */
 internal class LoopTransport(
-  xcoms: Map<String, Any?> = emptyMap(),
+  private val xcoms: Map<String, Any?> = emptyMap(),
   private val previous: Map<String, Any?> = emptyMap(),
   private val sequence: List<Any?> = emptyList(),
 ) : Transport by FakeXComTransport(xcoms) {
   val requests = mutableListOf<String>()
+  val xcomReads = mutableListOf<String>()
+
+  override fun getXCom(
+    key: String,
+    dagId: String,
+    taskId: String,
+    runId: String,
+    mapIndex: Int?,
+    includePriorDates: Boolean,
+  ): XComResult {
+    xcomReads += "$key $dagId/$runId/$taskId map=$mapIndex prior=$includePriorDates"
+    return XComResult().also {
+      it.key = key
+      it.value = xcoms[taskId]
+    }
+  }
 
   override fun getXComCount(
     dagId: String,
@@ -193,6 +211,29 @@ class LoopTest {
     check.before(refine.task<Void>("check__1", NoopTask::class.java))
 
     Assertions.assertEquals("refine.check__2", refine.until("check", LoopUntil::class.java).def.id)
+  }
+
+  @Test
+  fun `registration refuses a gate setting that would change when the gate runs`() {
+    val settings =
+      mapOf<String, Any>(
+        "trigger_rule" to "all_done",
+        "depends_on_past" to true,
+        "start_date" to Instant.EPOCH,
+        "end_date" to Instant.EPOCH,
+      )
+    for ((key, value) in settings) {
+      val dag = DagDef("etl")
+      val body = dag.loop("body", 2)
+      body.task<Void>("a", NoopTask::class.java)
+      body.until("check", LoopUntil::class.java).config(key, value)
+      Assertions.assertEquals(
+        "The gate 'body.check' of loop 'body' of Dag 'etl' sets '$key', which would change when the gate runs; " +
+          "the gate has to run after every iteration",
+        assertThrows<IllegalArgumentException> { Bundle().register(dag) }.message,
+      )
+      Assertions.assertEquals(emptySet<TaskDef>(), dag.tasks.getValue("body.check").upstreams, key)
+    }
   }
 
   @Test
@@ -381,6 +422,23 @@ class LoopTest {
   }
 
   @Test
+  fun `a mapped terminal's result read as a type that cannot hold a sequence fails at the read`() {
+    val transport = LoopTransport(sequence = listOf(mapOf("estimate" to 1.25)))
+    val context = loopOf(details(loopAt(2, mapped = true)), transport)
+    val message =
+      "The loop's terminal task is mapped, so its result is an XComSequence of every mapped task's value, which " +
+        "cannot be read as org.apache.airflow.sdk.LoopMetrics; declare XComSequence<E> instead"
+    Assertions.assertEquals(
+      message,
+      assertThrows<IllegalStateException> { Loops.of(context, object : TypeRef<LoopMetrics>() {}) }.message,
+    )
+    val loop = context.loop()
+    Assertions.assertEquals(message, assertThrows<IllegalStateException> { loop.getPrevious(LoopMetrics::class.java) }.message)
+    Assertions.assertInstanceOf(XComSequence::class.java, loop.getPrevious(XComSequence::class.java))
+    Assertions.assertInstanceOf(XComSequence::class.java, loop.getPrevious(Any::class.java))
+  }
+
+  @Test
   fun `loop fails outside a loop`() {
     val context = loopOf(details(null), LoopTransport())
     Assertions.assertEquals(
@@ -393,7 +451,7 @@ class LoopTest {
   fun `a sequence reads its values when asked and decodes each`() {
     val transport = LoopTransport(sequence = listOf(mapOf("estimate" to 1.5), mapOf("estimate" to 1.4)))
     val details = details(null)
-    val sequence = Client(details, transport).getXComSequence(LoopMetrics::class.java, "refine.evaluate")
+    val sequence = Client(details, transport).getXComSequence(LoopMetrics::class.java, taskId = "refine.evaluate")
     Assertions.assertEquals(emptyList<String>(), transport.requests)
 
     Assertions.assertEquals(2, sequence.length())
@@ -416,14 +474,26 @@ class LoopTest {
   @Test
   fun `a pushed sequence is stored as its values`() {
     val transport = LoopTransport(sequence = listOf(1, "two"))
-    val sequence = Client(details(null), transport).getXComSequence(Any::class.java, "refine.evaluate")
+    val sequence = Client(details(null), transport).getXComSequence(Any::class.java, taskId = "refine.evaluate")
     Assertions.assertEquals("""{"history":[1,"two"]}""", ObjectMapper().writeValueAsString(mapOf("history" to sequence)))
   }
 
   @Test
   fun `getXCom decodes the value into the type it is given`() {
     val transport = LoopTransport(xcoms = mapOf("evaluate" to mapOf("estimate" to 3.0)))
-    Assertions.assertEquals(3.0, Client(details(null), transport).getXCom(LoopMetrics::class.java, "evaluate")!!.estimate)
+    Assertions.assertEquals(3.0, Client(details(null), transport).getXCom(LoopMetrics::class.java, taskId = "evaluate")!!.estimate)
+  }
+
+  @Test
+  fun `the typed reads take the rest of getXCom's parameters`() {
+    val transport = LoopTransport(xcoms = mapOf("evaluate" to mapOf("estimate" to 3.0)), sequence = listOf(1))
+    val client = Client(details(null), transport)
+    val read = client.getXCom(LoopMetrics::class.java, "metrics", "other_dag", "evaluate", "run2", 1, true)
+    Assertions.assertEquals(3.0, read!!.estimate)
+    Assertions.assertEquals(listOf("metrics other_dag/run2/evaluate map=1 prior=true"), transport.xcomReads)
+
+    client.getXComSequence(Int::class.javaObjectType, "metrics", "other_dag", "evaluate", "run2").length()
+    Assertions.assertEquals(listOf("count other_dag/run2/evaluate/metrics previous=false"), transport.requests)
   }
 
   @Test

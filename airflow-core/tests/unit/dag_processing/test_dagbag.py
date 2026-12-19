@@ -1840,7 +1840,7 @@ class TestCoordinatorParsedFiles:
             dagbag = _native_bag(tmp_path)
 
         assert dagbag.import_errors == {}
-        assert sorted(dagbag.dag_ids) == ["java_native", "java_once"]
+        assert sorted(dagbag.dag_ids) == ["java_loop", "java_native", "java_once"]
         assert all(isinstance(dag, SerializedDAG) for dag in dagbag.dags.values())
 
     @pytest.mark.parametrize("data", _recorded_payloads())

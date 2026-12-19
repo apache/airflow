@@ -25,7 +25,7 @@ import org.apache.airflow.sdk.*;
 // the retry it is given, and the task after the loop never runs. It fails on purpose.
 @Airflow.Dag(
     id = "java_native_loop_capped_example",
-    description = "A task loop that reaches its bound",
+    description = "A task loop that reaches its bound and fails on purpose",
     queue = "java",
     tags = {"example", "java-sdk"})
 public class CappedLoopExample {

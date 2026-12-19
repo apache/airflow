@@ -26,6 +26,7 @@ import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.internal.ArgValues
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Type
+import java.lang.reflect.WildcardType
 
 /**
  * The iteration of a task loop that a task runs in.
@@ -52,6 +53,8 @@ class Loop<T> internal constructor(
    * [previous] decoded into [type], as a task argument is.
    *
    * @return The value, or `null` at iteration 1.
+   * @throws IllegalStateException if the terminal task is mapped and [type]
+   *    cannot hold the [XComSequence] of its results.
    */
   fun <R> getPrevious(type: Class<R>): R? = decode(previous, type)
 
@@ -59,6 +62,8 @@ class Loop<T> internal constructor(
    * [result] decoded into [type], as a task argument is.
    *
    * @return The value, or `null` in a body task.
+   * @throws IllegalStateException if the terminal task is mapped and [type]
+   *    cannot hold the [XComSequence] of its results.
    */
   fun <R> getResult(type: Class<R>): R? = decode(result, type)
 
@@ -70,7 +75,9 @@ class Loop<T> internal constructor(
   private companion object {
     /**
      * A mapped terminal's result is a sequence, read as it is used, so a declared
-     * `XComSequence<E>` decodes each element into `E` as it is read.
+     * `XComSequence<E>` decodes each element into `E` as it is read. Any other
+     * type that cannot hold a sequence fails here, rather than as a
+     * `ClassCastException` wherever the value is first used.
      */
     @Suppress("UNCHECKED_CAST")
     fun <R> decode(
@@ -80,8 +87,23 @@ class Loop<T> internal constructor(
       when {
         value is LazyXComSequence<*> && type is ParameterizedType && type.rawType == XComSequence::class.java ->
           value.withElementType<Any?>(type.actualTypeArguments.single()) as R
-        value is XComSequence<*> -> value as R
+        value is XComSequence<*> -> {
+          val declared = findRawClass(type)
+          check(declared == null || declared.isAssignableFrom(XComSequence::class.java)) {
+            "The loop's terminal task is mapped, so its result is an XComSequence of every mapped task's " +
+              "value, which cannot be read as ${type.typeName}; declare XComSequence<E> instead"
+          }
+          value as R
+        }
         else -> ArgValues.decode(value, type) as R?
+      }
+
+    private fun findRawClass(type: Type): Class<*>? =
+      when (type) {
+        is Class<*> -> type
+        is ParameterizedType -> type.rawType as? Class<*>
+        is WildcardType -> type.upperBounds.firstOrNull()?.let(::findRawClass)
+        else -> null
       }
   }
 }

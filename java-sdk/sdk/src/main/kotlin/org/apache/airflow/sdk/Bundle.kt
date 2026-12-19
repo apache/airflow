@@ -113,7 +113,7 @@ class Bundle(
       require(dags.putIfAbsent(dag.id, dag) == null) {
         "Dags in bundle have duplicate ID: ${dag.id}"
       }
-    } catch (e: IllegalArgumentException) {
+    } catch (e: Throwable) {
       undoLoops()
       throw e
     }

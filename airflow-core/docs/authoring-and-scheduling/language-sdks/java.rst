@@ -550,6 +550,10 @@ iteration's result, and a gate's ``getResult(Metrics.class)`` this iteration's. 
 iteration with ``client.getXComSequence(Metrics.class, "refine.evaluate")``. See :ref:`loops-and-mapped-tasks` for
 when to use a loop.
 
+The gate is a task like any other, except that registration refuses a gate that sets ``trigger_rule``,
+``depends_on_past``, ``start_date`` or ``end_date``: each would change when the gate runs, and it has to run after
+every iteration.
+
 
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~

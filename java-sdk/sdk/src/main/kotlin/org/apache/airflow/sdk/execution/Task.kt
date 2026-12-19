@@ -103,9 +103,9 @@ private fun decide(
  * next iteration in the transaction that accepts the decision.
  *
  * An exception from [UntilTask.check] reaches the caller, and fails the gate like
- * any other task. A gate that Airflow runs with no loop context, a reason that
- * the supervisor cannot decode, and a decision to continue at the last iteration
- * fail it without a retry, as Python's `LoopMaxIterationsExceeded` does. The
+ * any other task. A gate that Airflow runs with no loop context, a `null`
+ * decision, a reason that the supervisor cannot decode, and a decision to
+ * continue at the last iteration fail it without a retry, as Python's `LoopMaxIterationsExceeded` does. The
  * supervisor masks the reason, in the task log and in the decision alike.
  */
 private fun runLoopGate(
@@ -123,8 +123,16 @@ private fun runLoopGate(
     )
     return TaskResult.of(TaskState.State.FAILED)
   }
-  val decision = if (gate is FixedCountGate) LoopDecision(loop.index >= loop.maxIterations) else gate.check(context, client)
-  decision.reason?.let { reason ->
+  // A gate written in Java can return null although check() declares a LoopDecision.
+  val decision: LoopDecision? =
+    if (gate is FixedCountGate) LoopDecision(loop.index >= loop.maxIterations) else gate.check(context, client)
+  if (decision == null) {
+    TaskRunner.logger.error("The gate of a task loop returned no LoopDecision", mapOf("ti" to request.ti))
+    return TaskResult.of(TaskState.State.FAILED)
+  }
+  // An empty reason is no reason, as Python's `result.reason or None` makes it.
+  val reason = decision.reason?.takeIf { it.isNotEmpty() }
+  reason?.let { reason ->
     // A NUL is refused by core, and a lone surrogate has no UTF-8 encoding for the supervisor to decode.
     if ('\u0000' in reason || reason.hasLoneSurrogate()) {
       TaskRunner.logger.error(
@@ -137,9 +145,9 @@ private fun runLoopGate(
   val payload =
     LoopDecisionPayload().also {
       it.stop = decision.stop
-      it.reason = decision.reason
+      it.reason = reason
     }
-  val suffix = decision.reason?.let { ": $it" } ?: ""
+  val suffix = reason?.let { ": $it" } ?: ""
   if (!decision.stop && loop.index >= loop.maxIterations) {
     TaskRunner.logger.error(
       "Loop condition remained false at max_iterations=${loop.maxIterations}$suffix",

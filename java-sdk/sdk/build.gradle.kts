@@ -849,7 +849,9 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |   * takes the loop's terminal result as a data parameter, bound in
             |   * `depends()` like any other task's.
             |   *
-            |   * Configuration attributes are [Task]'s, and apply to the gate task.
+            |   * Configuration attributes are [Task]'s, and apply to the gate task,
+            |   * except that registration refuses `triggerRule`, `dependsOnPast`,
+            |   * `startDate` and `endDate`, which would change when the gate runs.
             |   */
             |  @Target(AnnotationTarget.FUNCTION)
             |  @MustBeDocumented

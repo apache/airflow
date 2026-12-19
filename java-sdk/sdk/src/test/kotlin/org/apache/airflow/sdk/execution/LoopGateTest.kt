@@ -75,6 +75,24 @@ class LoneSurrogateReason : UntilTask {
   ) = LoopDecision(true, "a\uD800b")
 }
 
+class EmptyReason : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ) = LoopDecision(true, "")
+}
+
+/** A gate written in Java can return null although [UntilTask.check] declares a LoopDecision. */
+class NullDecision : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ): LoopDecision = nothing()
+
+  @Suppress("UNCHECKED_CAST")
+  private fun <T> nothing(): T = null as T
+}
+
 class LoopGateTest {
   /** A loop whose gate is [gate], or a counting one when [gate] is null, and the gate's task ID. */
   private fun bundle(gate: Class<out UntilTask>?): Pair<Bundle, String> {
@@ -147,11 +165,19 @@ class LoopGateTest {
   }
 
   @Test
+  fun `a gate sends an empty reason as no reason`() {
+    val result = run(EmptyReason::class.java, 1)
+    Assertions.assertInstanceOf(SucceedTask::class.java, result)
+    Assertions.assertEquals(decision(true), (result as SucceedTask).loopDecision)
+  }
+
+  @Test
   fun `a gate fails without a retry when it can decide nothing valid`() {
     val cases =
       listOf(
         Triple(ContinueWithReason::class.java, 3, decision(false, "error 0.5")),
         Triple(StopWithReason::class.java, null, null),
+        Triple(NullDecision::class.java, 1, null),
         Triple(NulReason::class.java, 1, null),
         Triple(LoneSurrogateReason::class.java, 1, null),
       )

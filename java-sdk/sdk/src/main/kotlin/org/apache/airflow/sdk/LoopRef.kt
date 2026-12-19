@@ -69,6 +69,10 @@ class LoopRef internal constructor(
    * numbered form of it, such as `check__1`, when a task already has that ID, as
    * Python numbers it.
    *
+   * The gate is a task like any other, except that it cannot set
+   * `trigger_rule`, `depends_on_past`, `start_date` or `end_date`, which would
+   * change when it runs: registration refuses them.
+   *
    * @param taskId Task ID of the gate within the loop.
    * @param gate Class that implements [UntilTask]. Must have a public no-arg
    *    constructor.
@@ -122,6 +126,9 @@ class LoopRef internal constructor(
 
 /** The task_id of the gate of a loop with no [LoopRef.until], as Python names it. */
 internal const val FIXED_COUNT_GATE_ID = "__loop_gate"
+
+/** The task settings that would change when a loop's gate runs. Airflow's own gate takes none of them. */
+private val GATE_TIMING_KEYS = listOf("trigger_rule", "depends_on_past", "start_date", "end_date")
 
 /**
  * [fullId], or a numbered form of it when a task already has it, as Python's
@@ -185,7 +192,7 @@ internal fun settleLoops(dag: DagDef): () -> Unit {
   }
   try {
     settle(dag, loops, gateless)
-  } catch (e: IllegalArgumentException) {
+  } catch (e: Throwable) {
     undo()
     throw e
   }
@@ -203,6 +210,12 @@ private fun settle(
   val expansion = dag.expandGroupEdges()
   for (loop in loops) {
     val gate = loop.gate!!
+    GATE_TIMING_KEYS.firstOrNull { it in gate.configValues }?.let { key ->
+      throw IllegalArgumentException(
+        "The gate '${gate.id}' of loop '${loop.id}' of Dag '${dag.id}' sets '$key', which would change when " +
+          "the gate runs; the gate has to run after every iteration",
+      )
+    }
     val members = loop.nodes().toSet()
     val body = members - gate
     require(body.isNotEmpty()) { "Loop '${loop.id}' of Dag '${dag.id}' holds no task besides its gate" }
