@@ -461,6 +461,19 @@ def test_invalid_dag_stales_the_dags_defined_beside_it(client, session, job, bod
     assert error.filename == "a.py"
 
 
+@pytest.mark.backend("postgres")
+def test_dag_with_nul_is_an_import_error_on_postgres(client, session, job, body):
+    body["serialized_dags"][0]["dag"]["description"] = "a\x00b"
+
+    response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
+
+    assert response.status_code == 200, response.json()
+    assert session.get(DagModel, "published") is None
+    (error,) = session.scalars(select(ParseImportError)).all()
+    assert error.filename == "a.py"
+    assert r"'description': 'a\x00b'" in error.stacktrace
+
+
 @pytest.mark.parametrize("relative_fileloc", ["bundle.zip/a.py", "bundle.zip/b.py"], ids=["same", "moved"])
 def test_invalid_dag_with_a_stored_row_goes_stale(client, session, job, body, relative_fileloc):
     body["relative_fileloc"] = "bundle.zip"
