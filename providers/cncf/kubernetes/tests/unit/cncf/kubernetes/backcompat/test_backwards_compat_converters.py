@@ -208,8 +208,20 @@ def test_convert_env_vars_or_raise_error_list_value():
     assert result == env_vars_list
 
 
-def test_convert_env_vars_or_raise_error_invalid_type():
-    invalid_input = 123
+def test_convert_env_vars_or_raise_error_dict_string():
+    env_vars_str = "{'ENV1': 'value1', 'ENV2': 'value2'}"
+    result = convert_env_vars_or_raise_error(env_vars_str)
+
+    assert isinstance(result, list)
+    assert len(result) == 2
+    assert result[0].name == "ENV1"
+    assert result[0].value == "value1"
+    assert result[1].name == "ENV2"
+    assert result[1].value == "value2"
+
+
+@pytest.mark.parametrize("invalid_input", [123, "not a dict", "['ENV1', 'ENV2']"])
+def test_convert_env_vars_or_raise_error_invalid_type(invalid_input):
     with pytest.raises(AirflowException) as exc_info:
         convert_env_vars_or_raise_error(invalid_input)
 
