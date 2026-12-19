@@ -19,13 +19,13 @@
 Listener Plugin of Airflow
 ==========================
 
-Airflow has feature that allows to add listener for monitoring and tracking
+Airflow has a feature that allows you to add a listener for monitoring and tracking
 the task state using Plugins.
 
 This is a simple example listener plugin of Airflow that helps to track the task
 state and collect useful metadata information about the task, Dag run and dag.
 
-This is an example plugin for Airflow that allows to create listener plugin of Airflow.
+This is an example plugin for Airflow that allows you to create an Airflow listener plugin.
 This plugin works by using SQLAlchemy's event mechanism. It watches
 the task instance state change in the table level and triggers event.
 This will be notified for all the tasks across all the Dags.

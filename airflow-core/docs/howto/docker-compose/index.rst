@@ -64,7 +64,7 @@ Older versions of ``docker-compose`` do not support all the features required by
 
     There is no solution yet from the containerd team, but seems that installing
     `Docker Desktop on Linux <https://docs.docker.com/desktop/install/linux-install/>`_ solves the problem as
-    stated in `This comment <https://github.com/moby/moby/issues/43361#issuecomment-1227617516>`_ and allows to
+    stated in `This comment <https://github.com/moby/moby/issues/43361#issuecomment-1227617516>`_ and allows you to
     run Breeze with no problems.
 
 
@@ -458,7 +458,7 @@ Environment variables supported by Docker Compose
 Do not confuse the variable names here with the build arguments set when image is built. The
 ``AIRFLOW_UID`` build arg defaults to ``50000`` when the image is built, so it is
 "baked" into the image. On the other hand, the environment variables below can be set when the container
-is running, using - for example - result of ``id -u`` command, which allows to use the dynamic host
+is running, using - for example - result of ``id -u`` command, which allows you to use the dynamic host
 runtime user id which is unknown at the time of building the image.
 
 +--------------------------------+-----------------------------------------------------+--------------------------+
