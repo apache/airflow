@@ -235,7 +235,14 @@ class GCSRemoteLogIO(LoggingMixin):  # noqa: D101
         remote_loc = os.path.join(self.remote_base, relative_path)
         uris: list[str] = []
         bucket, prefix = _parse_gcs_url(remote_loc)
-        blobs = list(self.client.list_blobs(bucket_or_name=bucket, prefix=prefix))
+        try:
+            blobs = list(self.client.list_blobs(bucket_or_name=bucket, prefix=prefix))
+        except Exception as error:
+            # Report the failure as a source message and return no remote streams, so that the
+            # caller still shows the local and log server lines instead of failing the whole read.
+            msg = f"Could not list logs in gs://{bucket}/{prefix} with error: {error}"
+            self.log.exception(msg)
+            return [msg], []
 
         if blobs:
             uris = [f"gs://{bucket}/{b.name}" for b in blobs]
@@ -250,21 +257,31 @@ class GCSRemoteLogIO(LoggingMixin):  # noqa: D101
             for key in sorted(uris):
                 blob = storage.Blob.from_string(key, self.client)
                 stream = blob.open("r")
-                log_streams.append(self._get_log_stream(stream))
+                log_streams.append(self._get_log_stream(stream, key))
         except Exception as e:
             if not AIRFLOW_V_3_0_PLUS:
                 messages.append(f"Unable to read remote log {e}")
         return messages, log_streams
 
-    def _get_log_stream(self, stream: TextIOWrapper) -> RawLogStream:
+    def _get_log_stream(self, stream: TextIOWrapper, remote_log_location: str) -> RawLogStream:
         """
         Yield lines from the given stream.
 
+        ``Blob.open`` is lazy: the object is only requested on the first read, so a refused or
+        missing object fails here, while the streams are consumed, rather than when it is opened.
+
         :param stream: The opened stream to read from.
+        :param remote_log_location: The log's location in remote storage, used in the error line.
         :yield: Lines of the log file.
         """
         try:
             yield from stream
+        except Exception as error:
+            # Surface the failure as a log line instead of raising, so that a single unreadable
+            # object does not hide the logs of the other objects of the same task instance.
+            msg = f"Could not read logs from {remote_log_location} with error: {error}"
+            self.log.exception(msg)
+            yield msg
         finally:
             stream.close()
 
