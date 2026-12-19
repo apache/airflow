@@ -195,7 +195,17 @@ def get_connections(
         SortParam,
         Depends(
             SortParam(
-                ["conn_id", "conn_type", "description", "host", "port", "id", "team_name"],
+                [
+                    "conn_id",
+                    "conn_type",
+                    "description",
+                    "host",
+                    "port",
+                    "id",
+                    "team_name",
+                    "updated_at",
+                    "used_at",
+                ],
                 Connection,
                 {"connection_id": "conn_id"},
             ).dynamic_depends()
@@ -239,6 +249,7 @@ def post_connection(
     """Create connection entry."""
     connection = Connection(**post_body.model_dump(by_alias=True))
     session.add(connection)
+    session.flush()  # fills updated_at, which the response is serialized from before the commit
     return connection
 
 
@@ -291,6 +302,7 @@ def patch_connection(
             raise RequestValidationError(errors=e.errors())
 
     update_orm_from_pydantic(connection, patch_body, update_mask)
+    session.flush()  # fires updated_at's onupdate, which the response is serialized from before the commit
     return connection
 
 

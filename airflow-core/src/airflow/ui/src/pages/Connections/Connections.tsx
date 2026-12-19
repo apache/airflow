@@ -41,6 +41,7 @@ import { useTableURLState } from "src/components/DataTable/useTableUrlState";
 import { ErrorAlert } from "src/components/ErrorAlert";
 import { SearchBar } from "src/components/SearchBar";
 import { TeamName } from "src/components/TeamName";
+import Time from "src/components/Time";
 
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
 import { useAdvancedSearch } from "src/hooks/useAdvancedSearch";
@@ -107,6 +108,16 @@ const getColumns = ({
     {
       accessorKey: "port",
       header: translate("connections.columns.port"),
+    },
+    {
+      accessorKey: "updated_at",
+      cell: ({ row: { original } }) => <Time datetime={original.updated_at} />,
+      header: translate("columns.updatedAt"),
+    },
+    {
+      accessorKey: "used_at",
+      cell: ({ row: { original } }) => <Time datetime={original.used_at} />,
+      header: translate("columns.usedAt"),
     },
     ...(multiTeam
       ? [

@@ -17,8 +17,13 @@
 # under the License.
 from __future__ import annotations
 
+import datetime
+from unittest import mock
+
 import pytest
+import time_machine
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from airflow import settings
 from airflow.models.connection import Connection
@@ -139,3 +144,99 @@ class TestMetastoreBackendSessionSafety:
 
         with create_session() as session:
             assert session.scalar(select(Connection).where(Connection.conn_id == "pending_conn")) is None
+
+
+T0 = datetime.datetime(2026, 12, 1, 9, 0, tzinfo=datetime.UTC)
+
+
+class TestMetastoreBackendUsedAt:
+    """Reading a Connection or Variable stamps ``used_at`` without counting as a modification."""
+
+    def setup_method(self) -> None:
+        clear_db_connections()
+        clear_db_variables()
+
+    def teardown_method(self) -> None:
+        clear_db_connections()
+        clear_db_variables()
+
+    @staticmethod
+    def _create(kind: str):
+        if kind == "connection":
+            with create_session() as session:
+                session.add(Connection(conn_id="target", conn_type="http"))
+            return Connection, MetastoreBackend().get_connection
+        Variable.set(key="target", value="value")
+        return Variable, MetastoreBackend().get_variable
+
+    @staticmethod
+    def _row(model):
+        key = model.conn_id if model is Connection else model.key
+        with create_session() as session:
+            row = session.scalar(select(model).where(key == "target"))
+            session.expunge(row)
+            return row
+
+    @pytest.mark.parametrize("kind", ["connection", "variable"])
+    def test_read_stamps_used_at_but_not_updated_at(self, kind):
+        with time_machine.travel(T0, tick=False):
+            model, lookup = self._create(kind)
+        assert self._row(model).used_at is None
+
+        with time_machine.travel(T0 + datetime.timedelta(hours=2), tick=False):
+            lookup("target")
+
+        row = self._row(model)
+        assert row.used_at == T0 + datetime.timedelta(hours=2)
+        assert row.updated_at == T0
+
+    @pytest.mark.parametrize("kind", ["connection", "variable"])
+    def test_read_within_interval_does_not_stamp_again(self, kind):
+        with time_machine.travel(T0, tick=False):
+            model, lookup = self._create(kind)
+            lookup("target")
+        with time_machine.travel(T0 + datetime.timedelta(hours=23), tick=False):
+            lookup("target")
+
+        assert self._row(model).used_at == T0
+
+    @pytest.mark.parametrize("kind", ["connection", "variable"])
+    def test_read_after_interval_stamps_again(self, kind):
+        with time_machine.travel(T0, tick=False):
+            model, lookup = self._create(kind)
+            lookup("target")
+        with time_machine.travel(T0 + datetime.timedelta(days=2), tick=False):
+            lookup("target")
+
+        assert self._row(model).used_at == T0 + datetime.timedelta(days=2)
+
+    @pytest.mark.parametrize("kind", ["connection", "variable"])
+    @mock.patch("airflow.secrets.metastore.update", autospec=True, side_effect=SQLAlchemyError("boom"))
+    def test_failed_stamp_does_not_fail_the_read(self, mock_update, kind):
+        model, lookup = self._create(kind)
+
+        assert lookup("target") is not None
+        assert self._row(model).used_at is None
+
+    def test_variable_set_keeps_used_at_and_bumps_updated_at(self):
+        with time_machine.travel(T0, tick=False):
+            Variable.set(key="target", value="one")
+        with time_machine.travel(T0 + datetime.timedelta(hours=1), tick=False):
+            MetastoreBackend().get_variable("target")
+        with time_machine.travel(T0 + datetime.timedelta(hours=2), tick=False):
+            Variable.set(key="target", value="two")
+
+        row = self._row(Variable)
+        assert row.used_at == T0 + datetime.timedelta(hours=1)
+        assert row.updated_at == T0 + datetime.timedelta(hours=2)
+
+    def test_modifying_a_connection_bumps_updated_at(self):
+        with time_machine.travel(T0, tick=False):
+            self._create("connection")
+        with time_machine.travel(T0 + datetime.timedelta(hours=1), tick=False):
+            with create_session() as session:
+                session.scalar(
+                    select(Connection).where(Connection.conn_id == "target")
+                ).description = "changed"
+
+        assert self._row(Connection).updated_at == T0 + datetime.timedelta(hours=1)

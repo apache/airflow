@@ -993,6 +993,8 @@ class TestConnectionsOperations:
         extra=extra,
         description=None,
         team_name=None,
+        updated_at=None,
+        used_at=None,
     )  # type: ignore[call-arg]
 
     connections_response = ConnectionCollectionResponse(
@@ -2895,7 +2897,13 @@ class TestVariablesOperations:
         }
     )
     variable_response = VariableResponse(
-        key=key, value=value, description=description, is_encrypted=False, team_name=None
+        key=key,
+        value=value,
+        description=description,
+        is_encrypted=False,
+        team_name=None,
+        updated_at=None,
+        used_at=None,
     )
     variable_collection_response = VariableCollectionResponse(
         variables=[variable_response],

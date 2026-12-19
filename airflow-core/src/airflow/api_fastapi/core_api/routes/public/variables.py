@@ -104,7 +104,7 @@ def get_variables(
         SortParam,
         Depends(
             SortParam(
-                ["key", "id", "_val", "description", "is_encrypted", "team_name"],
+                ["key", "id", "_val", "description", "is_encrypted", "team_name", "updated_at", "used_at"],
                 Variable,
             ).dynamic_depends()
         ),
@@ -159,6 +159,7 @@ def patch_variable(
             status.HTTP_404_NOT_FOUND, f"The Variable with key: `{variable_key}` was not found"
         )
     variable = update_orm_from_pydantic(old_variable, patch_body, update_mask)
+    session.flush()  # fires updated_at's onupdate, which the response is serialized from before the commit
     return variable
 
 

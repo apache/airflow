@@ -19,17 +19,52 @@
 
 from __future__ import annotations
 
+import datetime
+import logging
 from typing import TYPE_CHECKING
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 
+from airflow._shared.timezones import timezone
 from airflow.secrets import BaseSecretsBackend
 from airflow.utils.session import create_session
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
-    from airflow.models import Connection
+    from airflow.models import Connection, Variable
+
+log = logging.getLogger(__name__)
+
+# ``used_at`` is only refreshed when older than this, so a hot Connection or Variable costs one write a day.
+USED_AT_REFRESH_INTERVAL = datetime.timedelta(days=1)
+
+
+def _touch_used_at(
+    session: Session, model: type[Connection] | type[Variable], row: Connection | Variable
+) -> None:
+    """Stamp ``used_at`` on a Connection or Variable row that was just read; never fails the read."""
+    now = timezone.utcnow()
+    threshold = now - USED_AT_REFRESH_INTERVAL
+    if row.used_at is not None and row.used_at >= threshold:
+        return
+    table = model.__table__
+    try:
+        # A Core savepoint: Session.begin_nested() would flush the caller's pending objects.
+        connection = session.connection()
+        with connection.begin_nested():
+            connection.execute(
+                update(table)
+                .where(table.c.id == row.id, or_(table.c.used_at.is_(None), table.c.used_at < threshold))
+                # Naming updated_at keeps its ``onupdate`` from firing: a read is not a modification.
+                .values(used_at=now, updated_at=table.c.updated_at)
+            )
+    except SQLAlchemyError:
+        # A MySQL deadlock rolls back the caller's whole transaction; hiding that would break its next statement.
+        if not session.is_active:
+            raise
+        log.warning("Could not record used_at for %s id=%s", model.__name__, row.id, exc_info=True)
 
 
 class MetastoreBackend(BaseSecretsBackend):
@@ -61,6 +96,7 @@ class MetastoreBackend(BaseSecretsBackend):
             .limit(1)
         )
         if conn:
+            _touch_used_at(session, Connection, conn)
             session.expunge(conn)
         return conn
 
@@ -87,6 +123,7 @@ class MetastoreBackend(BaseSecretsBackend):
             .limit(1)
         )
         if var_value:
+            _touch_used_at(session, Variable, var_value)
             session.expunge(var_value)
             return var_value.val
         return None
