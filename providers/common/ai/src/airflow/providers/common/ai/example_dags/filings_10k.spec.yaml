@@ -54,7 +54,8 @@ required_sections:
 # Intel's "| Item 7. | Management's Discussion and Analysis ... | Pages 18-29 |", or one sentence,
 # such as NVIDIA's Item 8, "The information required by this Item is set forth in our Consolidated
 # Financial Statements ...". Those run to a few hundred characters; the items of a large
-# company's 10-K run to well over 10,000.
+# company's 10-K run to well over 10,000. An item that is short even when written out, such as
+# Item 7A, on market risk (Lyft's is 1,823 characters), sets its own min_chars.
 min_section_chars: 2000
 
 # How chunks are labeled for embedding, so similar filings from different years stay apart.

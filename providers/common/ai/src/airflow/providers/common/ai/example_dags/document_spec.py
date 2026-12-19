@@ -63,6 +63,9 @@ class Section(BaseModel, extra="forbid"):
     # Other titles filers give the item, such as "Consolidated Financial Statements and
     # Supplementary Data" for Item 8. Reasons and labels still name the item by ``title``.
     other_titles: list[str] = []
+    # The fewest characters this item's text may have, for an item that is short even when written
+    # out, such as Item 7A, on market risk. Without it, the spec's ``min_section_chars`` applies.
+    min_chars: int | None = None
 
     @property
     def heading(self) -> str:
@@ -129,6 +132,7 @@ class DocumentSpec(BaseModel, extra="forbid"):
     vocabularies: dict[str, list[str]] = {}
     required_sections: list[Section] = []
     # An item counts only when its text is at least this long, so a table of contents line does not.
+    # An item's own ``min_chars`` takes its place.
     min_section_chars: int = 1
     chunk_label: str | None = None
     source: Source | None = None
@@ -171,12 +175,11 @@ class DocumentSpec(BaseModel, extra="forbid"):
             text = "\n".join(doc["text"] for doc in docs)
             sections = [(section, section.extract(text)) for section in self.required_sections]
             for section, body in sections:
+                minimum = self.min_section_chars if section.min_chars is None else section.min_chars
                 if not body:
                     found.append(f"missing {section.heading}")
-                elif len(body) < self.min_section_chars:
-                    found.append(
-                        f"{section.heading} has {len(body)} characters, fewer than {self.min_section_chars}"
-                    )
+                elif len(body) < minimum:
+                    found.append(f"{section.heading} has {len(body)} characters, fewer than {minimum}")
             if found:
                 problems[file_name] = found
             elif by_section:

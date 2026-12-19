@@ -158,7 +158,19 @@ Adapting it
   held back. An item that only points elsewhere is under ``min_section_chars``, so it holds the
   filing back too: some filers state Item 7A, on market risk, in one line that points into
   MD&A; NVIDIA's Item 8 is one sentence that points to statements printed under Item 15; and
-  Intel names its items only in a cross-reference index.
+  Intel names its items only in a cross-reference index. Some items are short even when written
+  out: Lyft's Item 7A runs to 1,823 characters and Broadcom's to 1,460. Give such an item a
+  minimum of its own with ``min_chars``. AMD and ServiceNow word Item 7A's title differently,
+  so list their wording in ``other_titles``:
+
+  .. code-block:: yaml
+
+      - item: "7A"
+        title: Quantitative and Qualitative Disclosures About Market Risk
+        other_titles:
+          - Quantitative and Qualitative Disclosure About Market Risk
+          - Qualitative and Quantitative Disclosures About Market Risk
+        min_chars: 1000
 * To fetch other EDGAR forms, give them a spec of their own with a ``source`` section that
   names the forms and how EDGAR's fields fill its metadata; ``sec_edgar.py`` fetches whatever
   the spec names.

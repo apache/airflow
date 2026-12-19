@@ -260,6 +260,39 @@ def test_an_item_that_only_points_elsewhere_does_not_count(item, pointer):
     }
 
 
+MARKET_RISK = "Item 7A. Quantitative and Qualitative Disclosures About Market Risk"
+
+
+@pytest.mark.parametrize(
+    ("text", "held_back"),
+    [
+        pytest.param(
+            # Written out in full and still under 2,000 characters, as Lyft's Item 7A is.
+            "We are exposed to market risks in the ordinary course of our business, which primarily "
+            "relate to fluctuations in interest rates and foreign currency exchange. " * 10,
+            {},
+            id="written-out",
+        ),
+        pytest.param(
+            "See Market Risk in Item 7 of this report.",
+            {"a.htm": [f"{MARKET_RISK} has 109 characters, fewer than 1000"]},
+            id="a-pointer",
+        ),
+    ],
+)
+def test_an_item_may_set_its_own_minimum(text, held_back):
+    market_risk = Section(
+        item="7A", title="Quantitative and Qualitative Disclosures About Market Risk", min_chars=1000
+    )
+    spec = SPEC.model_copy(update={"required_sections": [*SPEC.required_sections, market_risk]})
+    filing = _FILING.replace("Item 8. ", f"{MARKET_RISK}\n{text}\nItem 8. ")
+    documents = [
+        {"text": filing, "metadata": {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "a.htm"}}
+    ]
+
+    assert spec.check(documents).held_back == held_back
+
+
 def test_items_are_found_across_a_filings_pages():
     # The loader gives one document per PDF page, and each item starts on a different page.
     pages = [

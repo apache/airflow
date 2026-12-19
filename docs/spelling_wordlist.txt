@@ -220,6 +220,7 @@ Boto
 boto
 botocore
 bq
+Broadcom
 bteq
 bugfix
 bugfixes
@@ -1094,6 +1095,7 @@ lowercased
 lshift
 lte
 lxml
+Lyft
 m-NCUs
 machineTypes
 macOS
