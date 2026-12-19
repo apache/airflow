@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import inspect
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -44,12 +45,15 @@ from airflow.providers.common.sql.operators.sql import (
     SQLTableCheckOperator,
     SQLThresholdCheckOperator,
     SQLValueCheckOperator,
+    _check_metric_tags,
+    _check_value_as_number,
 )
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.utils.state import State
 from airflow.utils.types import DagRunType
 
+from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.db import clear_db_dag_bundles, clear_db_dags, clear_db_runs, clear_db_xcom
 from tests_common.test_utils.markers import skip_if_force_lowest_dependencies_marker
@@ -2551,6 +2555,487 @@ class TestBranchSQLOperatorBuildCheckResults:
             "follow_branch": ["branch_true"],
         }
         mock_skip.assert_called_once()
+
+
+class TestCheckMetrics:
+    """
+    Metrics the check operators send for their check results.
+
+    The operators only fill ``check_results`` and mark them as ready during ``execute``; the
+    check metrics listener calls ``_emit_check_metrics`` once Airflow has decided the task state
+    (tested in ``tests/unit/common/sql/plugins/test_check_metrics.py``).
+    """
+
+    @pytest.fixture
+    def mock_stats(self):
+        # Stats is replaced by an explicit mock: on some Airflow versions its methods are resolved
+        # dynamically (``__getattr__``), so ``autospec`` would not see ``incr`` and ``gauge``.
+        with mock.patch(
+            "airflow.providers.common.sql.operators.sql.Stats", new=mock.Mock(spec_set=["incr", "gauge"])
+        ) as stats:
+            yield stats
+
+    @staticmethod
+    def _sent(mock_stats) -> list[tuple[str, str, object, dict]]:
+        """Return (method, metric, value, tags) for every Stats call."""
+        sent = []
+        for name, args, kwargs in mock_stats.mock_calls:
+            if name == "incr":
+                sent.append((name, args[0], kwargs["count"], kwargs["tags"]))
+            elif name == "gauge":
+                sent.append((name, args[0], args[1], kwargs["tags"]))
+        return sent
+
+    @classmethod
+    def _counted(cls, mock_stats) -> list[tuple[str, str, str]]:
+        """Return (check_name, outcome, final_attempt) of every result counted with 1."""
+        return [
+            (tags["check_name"], tags["outcome"], tags["final_attempt"])
+            for method, metric, value, tags in cls._sent(mock_stats)
+            if method == "incr" and value == 1
+        ]
+
+    @classmethod
+    def _gauges(cls, mock_stats, metric) -> list[tuple[str, object]]:
+        """Return (check_name, value) of every gauge sent for ``metric``."""
+        return [
+            (tags["check_name"], value)
+            for method, sent_metric, value, tags in cls._sent(mock_stats)
+            if method == "gauge" and sent_metric == metric
+        ]
+
+    @staticmethod
+    def _execute(operator, context=None, marked=True) -> bool:
+        """
+        Run the checks of ``operator``; return True when they made the task fail.
+
+        Also check that the operator marked its results as ready for the listener (``marked``).
+        """
+        try:
+            operator.execute(context=context if context is not None else {})
+            failed = False
+        except AirflowException:
+            failed = True
+        assert operator._check_metrics_pending is marked
+        return failed
+
+    @staticmethod
+    def _column_check_operator(monkeypatch, records, **kwargs):
+        operator = SQLColumnCheckOperator(
+            task_id="check_columns",
+            table="orders",
+            column_mapping={
+                "id": {"null_check": {"equal_to": 0}},
+                "amount": {"max": {"leq_to": 100}},
+            },
+            **kwargs,
+        )
+        monkeypatch.setattr(operator, "get_db_hook", _get_mock_db_hook)
+        monkeypatch.setattr(MockHook, "get_records", lambda *args: records)
+        return operator
+
+    def test_execute_only_marks_the_results_as_ready(self, mock_stats, monkeypatch):
+        """Nothing is sent from execute: the listener sends once Airflow has decided the state."""
+        operator = self._column_check_operator(monkeypatch, [("id", "null_check", 0), ("amount", "max", 150)])
+        assert operator._check_metrics_pending is False
+
+        assert self._execute(operator) is True
+
+        assert operator._check_metrics_pending is True
+        assert len(operator.check_results) == 2
+        assert mock_stats.mock_calls == []
+
+    def test_column_check_sends_results_status_and_values(self, mock_stats, monkeypatch):
+        operator = self._column_check_operator(monkeypatch, [("id", "null_check", 0), ("amount", "max", 150)])
+        self._execute(operator)
+
+        operator._emit_check_metrics(final_attempt=True)
+
+        amount_tags = {
+            "dag_id": operator.dag_id,
+            "task_id": "check_columns",
+            "check_name": "amount.max",
+            "check_type": "accepted_range",
+            "severity": "error",
+            "table": "orders",
+            "column": "amount",
+        }
+        id_tags = {**amount_tags, "check_name": "id.null_check", "check_type": "not_null", "column": "id"}
+        assert self._sent(mock_stats) == [
+            (
+                "incr",
+                "common_sql.check_results",
+                1,
+                {**id_tags, "outcome": "passed", "final_attempt": "true"},
+            ),
+            (
+                "incr",
+                "common_sql.check_results",
+                0,
+                {**id_tags, "outcome": "passed", "final_attempt": "false"},
+            ),
+            (
+                "incr",
+                "common_sql.check_results",
+                0,
+                {**id_tags, "outcome": "failed", "final_attempt": "true"},
+            ),
+            (
+                "incr",
+                "common_sql.check_results",
+                0,
+                {**id_tags, "outcome": "failed", "final_attempt": "false"},
+            ),
+            ("gauge", "common_sql.check_status", 1, id_tags),
+            ("gauge", "common_sql.check_value", 0.0, id_tags),
+            (
+                "incr",
+                "common_sql.check_results",
+                0,
+                {**amount_tags, "outcome": "passed", "final_attempt": "true"},
+            ),
+            (
+                "incr",
+                "common_sql.check_results",
+                0,
+                {**amount_tags, "outcome": "passed", "final_attempt": "false"},
+            ),
+            (
+                "incr",
+                "common_sql.check_results",
+                1,
+                {**amount_tags, "outcome": "failed", "final_attempt": "true"},
+            ),
+            (
+                "incr",
+                "common_sql.check_results",
+                0,
+                {**amount_tags, "outcome": "failed", "final_attempt": "false"},
+            ),
+            ("gauge", "common_sql.check_status", 0, amount_tags),
+            ("gauge", "common_sql.check_value", 150.0, amount_tags),
+        ]
+
+    def test_attempt_that_will_be_retried(self, mock_stats, monkeypatch):
+        """A passed and a failed check on an attempt that Airflow retries: both counted as not final."""
+        operator = self._column_check_operator(monkeypatch, [("id", "null_check", 0), ("amount", "max", 150)])
+        self._execute(operator)
+
+        operator._emit_check_metrics(final_attempt=False)
+
+        assert self._counted(mock_stats) == [
+            ("id.null_check", "passed", "false"),
+            ("amount.max", "failed", "false"),
+        ]
+        # The gauges carry no final_attempt: they always hold the last result.
+        assert self._gauges(mock_stats, "common_sql.check_status") == [
+            ("id.null_check", 1),
+            ("amount.max", 0),
+        ]
+
+    @pytest.mark.parametrize(
+        ("first", "outcome", "status"),
+        [pytest.param([True], "passed", 1, id="passed"), pytest.param([False], "failed", 0, id="failed")],
+    )
+    @mock.patch.object(SQLCheckOperator, "get_db_hook", autospec=True)
+    def test_boolean_check(self, mock_get_db_hook, mock_stats, first, outcome, status):
+        mock_get_db_hook.return_value.get_first.return_value = first
+        operator = SQLCheckOperator(task_id="rule", sql="SELECT share <= 0.3 FROM t")
+        assert self._execute(operator) is (outcome == "failed")
+
+        operator._emit_check_metrics(final_attempt=True)
+
+        assert self._counted(mock_stats) == [("rule", outcome, "true")]
+        assert self._gauges(mock_stats, "common_sql.check_status") == [("rule", status)]
+        # A boolean expression has no measured value.
+        assert self._gauges(mock_stats, "common_sql.check_value") == []
+        # No table and no column on this check: the tags are left out, not sent empty.
+        assert self._sent(mock_stats)[-1][3] == {
+            "dag_id": operator.dag_id,
+            "task_id": "rule",
+            "check_name": "rule",
+            "check_type": "expression_is_true",
+            "severity": "error",
+        }
+
+    @pytest.mark.parametrize(
+        ("value", "outcome", "status"),
+        [
+            pytest.param(0.1, "passed", 1, id="min-bound"),
+            pytest.param(0.25, "passed", 1, id="inside"),
+            pytest.param(0.3, "passed", 1, id="max-bound"),
+            pytest.param(0.31, "failed", 0, id="above-max"),
+            pytest.param(0.09, "failed", 0, id="below-min"),
+        ],
+    )
+    @mock.patch.object(SQLThresholdCheckOperator, "get_db_hook", autospec=True)
+    def test_threshold_check(self, mock_get_db_hook, mock_stats, value, outcome, status):
+        mock_get_db_hook.return_value.get_first.return_value = (value,)
+        operator = SQLThresholdCheckOperator(
+            task_id="max_client_share", sql="SELECT share", min_threshold=0.1, max_threshold=0.3
+        )
+        assert self._execute(operator) is (outcome == "failed")
+
+        operator._emit_check_metrics(final_attempt=True)
+
+        assert self._counted(mock_stats) == [("max_client_share", outcome, "true")]
+        assert self._gauges(mock_stats, "common_sql.check_status") == [("max_client_share", status)]
+        assert self._gauges(mock_stats, "common_sql.check_value") == [("max_client_share", value)]
+
+    @pytest.mark.parametrize(
+        ("row", "outcome", "status"),
+        [pytest.param([10], "passed", 1, id="passed"), pytest.param([12], "failed", 0, id="failed")],
+    )
+    @mock.patch.object(SQLValueCheckOperator, "get_db_hook", autospec=True)
+    def test_value_check(self, mock_get_db_hook, mock_stats, row, outcome, status):
+        mock_get_db_hook.return_value.get_first.return_value = row
+        operator = SQLValueCheckOperator(task_id="orders_count", sql="SELECT COUNT(*) FROM t", pass_value=10)
+        assert self._execute(operator) is (outcome == "failed")
+
+        operator._emit_check_metrics(final_attempt=True)
+
+        assert self._counted(mock_stats) == [("orders_count", outcome, "true")]
+        assert self._gauges(mock_stats, "common_sql.check_status") == [("orders_count", status)]
+        # actual is the whole row, not a number: no value gauge yet.
+        assert self._gauges(mock_stats, "common_sql.check_value") == []
+
+    @pytest.mark.parametrize(
+        ("current", "outcome", "status", "ratio"),
+        [
+            pytest.param(11, "passed", 1, 1.1, id="passed"),
+            pytest.param(20, "failed", 0, 2.0, id="failed"),
+        ],
+    )
+    @mock.patch.object(SQLIntervalCheckOperator, "get_db_hook", autospec=True)
+    def test_interval_check(self, mock_get_db_hook, mock_stats, current, outcome, status, ratio):
+        # The reference row (days_back ago) is read first, then the current one.
+        mock_get_db_hook.return_value.get_first.side_effect = [[10], [current]]
+        operator = SQLIntervalCheckOperator(
+            task_id="interval", table="orders", metrics_thresholds={"COUNT(*)": 1.5}
+        )
+        assert self._execute(operator, context={"ds": "2026-12-15"}) is (outcome == "failed")
+
+        operator._emit_check_metrics(final_attempt=True)
+
+        assert self._counted(mock_stats) == [("interval_COUNT___", outcome, "true")]
+        assert self._gauges(mock_stats, "common_sql.check_status") == [("interval_COUNT___", status)]
+        assert self._gauges(mock_stats, "common_sql.check_value") == [("interval_COUNT___", ratio)]
+
+    @pytest.mark.parametrize(
+        "rows",
+        [pytest.param([[0], [5]], id="zero-reference"), pytest.param([[10], [0]], id="zero-current")],
+    )
+    @mock.patch.object(SQLIntervalCheckOperator, "get_db_hook", autospec=True)
+    def test_interval_check_without_ratio_sends_no_value(self, mock_get_db_hook, mock_stats, rows):
+        """With a 0 there is no ratio: check_results say "0", which was not measured."""
+        mock_get_db_hook.return_value.get_first.side_effect = rows
+        operator = SQLIntervalCheckOperator(
+            task_id="interval", table="orders", metrics_thresholds={"COUNT(*)": 1.5}
+        )
+        assert self._execute(operator, context={"ds": "2026-12-15"}) is False
+        assert operator.check_results[0].actual == "0"
+
+        operator._emit_check_metrics(final_attempt=True)
+
+        assert self._counted(mock_stats) == [("interval_COUNT___", "passed", "true")]
+        assert self._gauges(mock_stats, "common_sql.check_status") == [("interval_COUNT___", 1)]
+        assert self._gauges(mock_stats, "common_sql.check_value") == []
+
+    @mock.patch.object(SQLIntervalCheckOperator, "get_db_hook", autospec=True)
+    def test_interval_check_reaches_statsd(self, mock_get_db_hook):
+        """Through a real SafeStatsdLogger with InfluxDB-style tags, which validates the whole name."""
+        statsd = pytest.importorskip("statsd")
+        try:
+            from airflow._shared.observability.metrics.statsd_logger import SafeStatsdLogger
+        except ImportError:
+            from airflow.metrics.statsd_logger import SafeStatsdLogger
+        client = mock.create_autospec(statsd.StatsClient, instance=True)
+        logger_kwargs = {"statsd_client": client, "influxdb_tags_enabled": True}
+        # Airflow 2 reads statsd_influxdb_enabled from the config, later versions take it as an argument.
+        if "statsd_influxdb_enabled" in inspect.signature(SafeStatsdLogger).parameters:
+            logger_kwargs["statsd_influxdb_enabled"] = True
+        mock_get_db_hook.return_value.get_first.side_effect = [[10], [20]]
+        operator = SQLIntervalCheckOperator(
+            task_id="interval", table="orders", metrics_thresholds={"COUNT(*)": 1.5}
+        )
+        self._execute(operator, context={"ds": "2026-12-15"})
+
+        with (
+            conf_vars({("metrics", "statsd_influxdb_enabled"): "True"}),
+            mock.patch(
+                "airflow.providers.common.sql.operators.sql.Stats", new=SafeStatsdLogger(**logger_kwargs)
+            ),
+        ):
+            operator._emit_check_metrics(final_attempt=True)
+
+        sent = [c.args[0] for c in client.incr.call_args_list + client.gauge.call_args_list]
+        assert len(sent) == 6  # 4 counter combinations, the status and the value
+        assert all(",check_name=interval_COUNT___," in name for name in sent)
+
+    def test_table_check_with_records(self, mock_stats, monkeypatch):
+        operator = SQLTableCheckOperator(
+            task_id="table_checks",
+            table="orders",
+            checks={
+                "row_count_check": {"check_statement": "COUNT(*) > 0"},
+                "amount_check": {"check_statement": "MAX(amount) <= 100"},
+            },
+        )
+        monkeypatch.setattr(operator, "get_db_hook", _get_mock_db_hook)
+        monkeypatch.setattr(
+            MockHook, "get_records", lambda *args: [("row_count_check", 1), ("amount_check", 0)]
+        )
+        assert self._execute(operator) is True
+
+        operator._emit_check_metrics(final_attempt=True)
+
+        assert self._counted(mock_stats) == [
+            ("row_count_check", "passed", "true"),
+            ("amount_check", "failed", "true"),
+        ]
+        assert self._gauges(mock_stats, "common_sql.check_status") == [
+            ("row_count_check", 1),
+            ("amount_check", 0),
+        ]
+        assert self._gauges(mock_stats, "common_sql.check_value") == []
+
+    def test_table_check_with_no_rows_and_accept_none_is_not_marked(self, monkeypatch):
+        """No rows with accept_none=True: nothing was checked and the task passes."""
+        operator = SQLTableCheckOperator(
+            task_id="row_count",
+            table="orders",
+            checks={"row_count_check": {"check_statement": "COUNT(*) > 0"}},
+            accept_none=True,
+        )
+        monkeypatch.setattr(operator, "get_db_hook", _get_mock_db_hook)
+        monkeypatch.setattr(MockHook, "get_records", lambda *args: [])
+
+        assert self._execute(operator, marked=False) is False
+
+    def test_table_check_with_no_rows_fails_without_accept_none(self, mock_stats, monkeypatch):
+        operator = SQLTableCheckOperator(
+            task_id="row_count",
+            table="orders",
+            checks={"row_count_check": {"check_statement": "COUNT(*) > 0"}},
+        )
+        monkeypatch.setattr(operator, "get_db_hook", _get_mock_db_hook)
+        monkeypatch.setattr(MockHook, "get_records", lambda *args: [])
+        with pytest.raises(AirflowException, match="returned zero rows"):
+            operator.execute(context={})
+        assert operator._check_metrics_pending is True
+
+        operator._emit_check_metrics(final_attempt=True)
+
+        assert self._gauges(mock_stats, "common_sql.check_status") == [("row_count_check", 0)]
+
+    @mock.patch.object(BranchSQLOperator, "get_db_hook", autospec=True)
+    def test_branch_operator_is_not_marked(self, mock_get_db_hook):
+        """Choosing the false branch is normal, not a failed data quality check."""
+        mock_get_db_hook.return_value.get_first.return_value = (False,)
+        operator = BranchSQLOperator(
+            task_id="branch",
+            sql="SELECT 0",
+            follow_task_ids_if_true=["branch_true"],
+            follow_task_ids_if_false=["branch_false"],
+        )
+
+        # Patched on the operator, not the class: skip_all_except is a staticmethod on Airflow 2
+        # and a regular method on Airflow 3, and autospec on the class would break one of them.
+        with mock.patch.object(operator, "skip_all_except", autospec=True):
+            operator.execute({"ti": SimpleNamespace()})
+
+        assert operator.check_results  # still filled for OpenLineage
+        assert operator._check_metrics_pending is False
+
+    @pytest.mark.parametrize("method", ["incr", "gauge"])
+    def test_metrics_error_on_one_check_does_not_stop_the_others(self, mock_stats, monkeypatch, method):
+        def fail_for_id_check(*args, tags, **kwargs):
+            if tags["check_name"] == "id.null_check":
+                raise OSError("statsd is down")
+
+        getattr(mock_stats, method).side_effect = fail_for_id_check
+        operator = self._column_check_operator(monkeypatch, [("id", "null_check", 0), ("amount", "max", 150)])
+        self._execute(operator)
+
+        operator._emit_check_metrics(final_attempt=True)
+
+        # The second check is sent in full, whichever call failed for the first one.
+        amount = [
+            (call_method, metric, value)
+            for call_method, metric, value, tags in self._sent(mock_stats)
+            if tags["check_name"] == "amount.max"
+        ]
+        assert amount == [
+            ("incr", "common_sql.check_results", 0),
+            ("incr", "common_sql.check_results", 0),
+            ("incr", "common_sql.check_results", 1),
+            ("incr", "common_sql.check_results", 0),
+            ("gauge", "common_sql.check_status", 0),
+            ("gauge", "common_sql.check_value", 150.0),
+        ]
+
+    def test_metrics_error_is_logged(self, mock_stats, monkeypatch):
+        mock_stats.gauge.side_effect = OSError("statsd is down")
+        operator = self._column_check_operator(monkeypatch, [("id", "null_check", 0), ("amount", "max", 1)])
+        self._execute(operator)
+
+        with mock.patch.object(operator.log, "warning", autospec=True) as warning:
+            operator._emit_check_metrics(final_attempt=True)
+
+        assert warning.call_args_list == [
+            mock.call("Failed to send the metrics of check %s", "id.null_check", exc_info=True),
+            mock.call("Failed to send the metrics of check %s", "amount.max", exc_info=True),
+        ]
+
+    def test_no_check_results_no_metrics(self, mock_stats):
+        operator = SQLCheckOperator(task_id="rule", sql="SELECT 1")
+        operator._emit_check_metrics(final_attempt=True)
+        assert mock_stats.mock_calls == []
+
+    @pytest.mark.parametrize(
+        ("name", "table", "column", "expected"),
+        [
+            pytest.param("interval_COUNT(*)", None, None, {"check_name": "interval_COUNT___"}, id="interval"),
+            pytest.param(
+                "amount > 0",
+                "finance.table_1",
+                "amount",
+                {"check_name": "amount___0", "table": "finance.table_1", "column": "amount"},
+                id="spaces-kept-dots",
+            ),
+            pytest.param(
+                "row_count",
+                "my-db/table_2",
+                "Сумма",
+                {"check_name": "row_count", "table": "my-db/table_2", "column": "_____"},
+                id="dash-slash-non-ascii",
+            ),
+        ],
+    )
+    def test_tag_values_are_made_statsd_safe(self, name, table, column, expected):
+        result = SQLCheckResult(
+            name=name, check_type="accepted_range", success=True, table=table, column=column
+        )
+        tags = _check_metric_tags("dag", "task", result)
+        assert {k: v for k, v in tags.items() if k in ("check_name", "table", "column")} == expected
+
+    @pytest.mark.parametrize(
+        ("actual", "check_type", "expected"),
+        [
+            ("0", "not_null", 0.0),
+            ("0.25", "accepted_range", 0.25),
+            ("-3", "accepted_range", -3.0),
+            ("True", "expression_is_true", None),
+            ("1", "expression_is_true", None),
+            ("[(1, 2)]", "accepted_values", None),
+            ("nan", "accepted_range", None),
+            ("inf", "accepted_range", None),
+            (None, "accepted_range", None),
+        ],
+    )
+    def test_check_value_as_number(self, actual, check_type, expected):
+        result = SQLCheckResult(name="c", check_type=check_type, success=True, actual=actual)
+        assert _check_value_as_number(result) == expected
 
 
 class TestSqlBaseOperatorAttachCheckFacets:

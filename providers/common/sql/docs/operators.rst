@@ -208,6 +208,79 @@ The below example demonstrates how to instantiate the SQLThresholdCheckOperator 
 
 If the value returned by the query, is within the thresholds, the task passes. Otherwise, it fails.
 
+.. _howto/operator:check-metrics:
+
+Data quality check metrics
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The data quality check operators (``SQLColumnCheckOperator``, ``SQLTableCheckOperator``, ``SQLCheckOperator``,
+``SQLValueCheckOperator``, ``SQLIntervalCheckOperator`` and ``SQLThresholdCheckOperator``) send metrics for every
+check they run through Airflow's metrics, so check results can be charted and alerted on next to Airflow's own
+metrics. ``BranchSQLOperator`` does not send them: choosing a branch is not a check result. Nothing is sent unless metrics are turned on
+(``[metrics] statsd_on`` or ``[metrics] otel_on``). To stop only these metrics, add ``common_sql`` to
+``[metrics] metrics_block_list``.
+
+The operators only keep their check results; a listener that the provider registers as a plugin sends them once
+the task attempt has ended and Airflow has decided whether the task is retried. Nothing has to be set up for it.
+On Airflow 2, ``airflow tasks test`` does not call the listeners for a task that succeeds, so passing checks
+are not sent there.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 15 55
+
+   * - Metric
+     - Type
+     - Description
+   * - ``common_sql.check_results``
+     - Counter
+     - Results of the checks, one per check per task attempt, with the ``outcome`` tag set to ``passed`` or
+       ``failed``, and the ``final_attempt`` tag. On every run all four combinations of ``outcome`` and
+       ``final_attempt`` are sent, all but the actual one with a count of 0, so that after the first run of a
+       check all of its series exist and a later first failure is counted by ``increase()`` in Prometheus.
+       A failure on the very first run of a check starts its series, which ``increase()`` does not count.
+   * - ``common_sql.check_status``
+     - Gauge
+     - Last result of the check: 1 when it passed, 0 when it failed.
+   * - ``common_sql.check_value``
+     - Gauge
+     - Last measured value of the check, such as a null count, a ratio or the value a threshold check
+       compares. Sent only when the value is a number; checks of a boolean expression
+       (``SQLTableCheckOperator``, ``SQLCheckOperator``) do not send it, nor does an interval check
+       without a ratio (a current or reference value of 0).
+
+All three carry the tags ``dag_id``, ``task_id``, ``check_name``, ``check_type`` and ``severity``, plus
+``table`` and ``column`` when the check has them. StatsD only accepts letters, digits and ``_ . / -`` in a
+metric name, and tag values become part of it, so any other character in a tag value is replaced with ``_``:
+the check of ``COUNT(*)`` in ``SQLIntervalCheckOperator`` is sent as ``interval_COUNT___``.
+
+The number of series is bounded by the checks defined in the Dags, as for the ``dag_id`` and ``task_id`` tags
+of Airflow's own metrics: no tag depends on the data. A templated ``table`` is the exception: a table name
+that changes on every run, such as ``orders_{{ ds_nodash }}``, starts a new set of series on every run. To
+check one partition of a table, keep ``table`` fixed and pass the partition in ``partition_clause``.
+
+``SQLTableCheckOperator`` with ``accept_none=True`` sends nothing when the query returns no rows: nothing was
+checked and the task passes. Without ``accept_none`` the checks are sent as failed, as the task fails.
+
+The metrics do not carry ``map_index``, so the map indexes of a mapped check task share their series. The
+counter adds up their results, but the two gauges hold the result of whichever map index finished last.
+
+``common_sql.check_results`` also carries ``final_attempt``: ``false`` when Airflow retries the task after this
+attempt, ``true`` otherwise. It is Airflow's own decision, read from the state of the task instance, so it follows
+the ``retries`` left as well as a ``retry_policy`` of the task. A check that fails on every attempt of a task with
+``retries=2`` is counted three times; filter on ``final_attempt="true"`` to count it once, for example to alert only
+when the retries did not help: ``increase(airflow_common_sql_check_results{outcome="failed",final_attempt="true"}[5m]) > 0``.
+A check that fails and then passes on a retry is counted as ``failed`` with ``final_attempt="false"``, then as
+``passed`` with ``final_attempt="true"``.
+
+With plain StatsD, which drops tags, the metrics are also sent under names that carry the main tags, as
+for Airflow's own metrics: ``common_sql.check_results.<dag_id>.<task_id>.<check_name>.<outcome>``,
+``common_sql.check_status.<dag_id>.<task_id>.<check_name>`` and
+``common_sql.check_value.<dag_id>.<task_id>.<check_name>``. Dots inside a value become ``__``. These names do not
+carry ``final_attempt``, so with plain StatsD every attempt of a retried task is counted. They come from the
+metrics registry of Airflow core, so they are sent only with a core release that has these metrics in its
+registry, and only while ``[metrics] legacy_names_on`` is true, its default.
+
 .. _howto/operator:SQLInsertRowsOperator:
 
 Insert rows into Table
