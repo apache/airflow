@@ -27,6 +27,7 @@
     "partitionsAffected_zero": "Nenhuma partição receberá backfill.",
     "partitionsNone": "Nenhuma partição corresponde ao intervalo selecionado.",
     "permissionDenied": "Execução de teste falhou: o utilizador não tem permissão para criar backfills.",
+    "progressSummary": "{{success, number}} com sucesso, {{failed, number}} com falha, {{remaining, number}} restantes",
     "reprocessBehavior": "Comportamento de Reprocessamento",
     "run": "Executar Backfill",
     "running": "Executando",
@@ -65,13 +66,16 @@
   "dagWarnings": {
     "error_one": "1 Erro",
     "errorAndWarning": "1 Erro e {{warningText}}",
+    "failingWatcher": "O watcher {{watcherName}} em {{assetName}} está falhando",
     "types": {
       "asset conflict": "Conflito de Asset",
+      "asset partition pending": "Execuções particionadas do Dag pendentes",
       "duplicate dag id": "Dag ID duplicado",
       "non-existent pool": "Pool inexistente",
       "runtime varying value": "Valor variável em tempo de execução",
       "task group cycle": "Ciclo no grupo de tarefas"
     },
+    "viewTrigger": "Ver trigger",
     "warning_many": "{{count, number}} de Avisos",
     "warning_one": "1 Aviso",
     "warning_other": "{{count, number}} Avisos",
@@ -107,6 +111,7 @@
   },
   "flexibleForm": {
     "durationPlaceholder": "Informe a duração no formato ISO 8601",
+    "objectInputFormat": "Formato de entrada para {{name}}",
     "placeholder": "Selecionar Valor",
     "placeholderArray": "Digite cada string em uma nova linha",
     "placeholderExamples": "Comece a digitar para ver opções",
@@ -116,7 +121,9 @@
     "validationErrorArrayNotNumbers": "Todos os elementos do array devem ser números.",
     "validationErrorArrayNotObject": "Todos os elementos do array devem ser objetos.",
     "validationErrorDuration": "Formato de duração ISO 8601 inválido",
-    "validationErrorRequired": "Este campo é obrigatório"
+    "validationErrorRequired": "Este campo é obrigatório",
+    "validationErrorYamlNumber": "Use números finitos na configuração da execução.",
+    "validationErrorYamlObject": "Insira um mapeamento YAML para este parâmetro de objeto."
   },
   "graph": {
     "directionDown": "Superior para Inferior",
@@ -126,6 +133,10 @@
     "downloadImage": "Baixar imagem do grafo",
     "downloadImageError": "Falha ao baixar a imagem do grafo.",
     "downloadImageErrorTitle": "Download Falhou",
+    "mappedCount_many": "{{count, number}} Mapeados",
+    "mappedCount_one": "{{count, number}} Mapeado",
+    "mappedCount_other": "{{count, number}} Mapeados",
+    "mappedCount_zero": "Nenhum mapeado",
     "otherDagRuns": "+Outras Execuções do Dag",
     "taskCount_many": "{{count, number}} de Tarefas",
     "taskCount_one": "{{count, number}} Tarefa",
@@ -241,6 +252,7 @@
     "bundleName": "Nome do Bundle",
     "bundleVersion": "Versão do Bundle",
     "createdAt": "Criado em",
+    "dagVersionIndicator": "Indicador da versão {{version}}",
     "versionId": "ID da Versão"
   },
   "versionSelect": {
