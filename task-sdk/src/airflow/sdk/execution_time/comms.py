@@ -81,6 +81,7 @@ from airflow.sdk.api.datamodels._generated import (
     HITLDetailRequest,
     HITLDetailResponse,
     InactiveAssetsResponse,
+    LiteralArgBinding,
     LoopDecisionPayload,
     PreviousTIResponse,
     PrevSuccessfulDagRunResponse,
@@ -100,6 +101,7 @@ from airflow.sdk.api.datamodels._generated import (
     UpdateHITLDetailPayload,
     VariableResponse,
     XComResponse,
+    XComSequenceArgBinding,
     XComSequenceIndexResponse,
     XComSequenceSliceResponse,
 )
@@ -645,6 +647,75 @@ class XComResult(XComResponse):
         return cls(**xcom_response.model_dump(exclude_defaults=True), type="XComResult")
 
 
+class UnsetSafeMessage(BaseModel):
+    """
+    A message that keeps its ``type`` when dumped with ``exclude_unset=True``.
+
+    A message whose fields mean something by their presence is dumped that way, which drops a ``type``
+    that was left at its default and leaves the receiver unable to tell which message it got.
+    """
+
+    def model_post_init(self, context: Any, /) -> None:
+        self.model_fields_set.add("type")
+
+
+class ResolvedLiteralArgBinding(LiteralArgBinding):
+    """A task argument at one map index, with what the runtime still has to do to it."""
+
+    apply_map: bool = False
+    """Run this argument's ``map()`` callables on the value, which are the Dag definition's own."""
+
+    kwarg: str | None = None
+    """
+    ``expand_kwargs()`` only: take this key of the value, after any ``map()`` callables.
+
+    Set for a parameter ``partial()`` does not set, and with ``strict=False`` for one it does too.
+    """
+
+    fallback: JsonValue | None = None
+    """
+    The value when the dict has no ``kwarg`` key.
+
+    The signature default, or with ``strict=False`` the ``partial()`` value. Present exactly when
+    there is one, so ``null`` is a fallback of ``None``. Dump with ``exclude_unset=True`` to keep that.
+    """
+
+    spread: bool = False
+    """
+    ``expand_kwargs()`` on a Dag definition's own task only: spread the value into the arguments.
+
+    The value, after any ``map()`` callables, is a dict the runtime spreads into the handler's
+    arguments. ``name`` is then ``**``.
+    """
+
+
+class ArgBindingsResult(UnsetSafeMessage):
+    """A mapped task's arguments at this map index, as the Python sidecar resolved them."""
+
+    type: Literal["ArgBindingsResult"] = "ArgBindingsResult"
+    bindings: list[Annotated[ResolvedLiteralArgBinding | XComSequenceArgBinding, Field(discriminator="kind")]]
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:  # type: ignore[override]
+        # A binding's ``fallback`` means something by its presence alone, so no hop may fill in unset fields.
+        # Not ``super()``: Cadwyn rebuilds this class for an older version and the zero-argument form breaks there.
+        return BaseModel.model_dump(self, **{"exclude_unset": True, **kwargs})
+
+
+class ArgBindingsFailed(UnsetSafeMessage):
+    """The Python sidecar could not resolve a mapped task's arguments, and what to do about it."""
+
+    type: Literal["ArgBindingsFailed"] = "ArgBindingsFailed"
+    outcome: Literal["skip", "fail", "fail_without_retry"]
+    """
+    How to end the task.
+
+    ``skip`` when a ``map()`` callable skipped the instance, ``fail_without_retry`` when the task's
+    parameters disagree with its stored bindings, and ``fail`` for any other error.
+    """
+
+    error: str
+
+
 class XComCountResponse(BaseModel):
     len: int
     type: Literal["XComCountResponse"] = "XComCountResponse"
@@ -930,7 +1001,9 @@ class DagResult(DagResponse):
 
 
 ToTask = Annotated[
-    AssetResult
+    ArgBindingsFailed
+    | ArgBindingsResult
+    | AssetResult
     | AssetsByAliasResult
     | AssetEventsResult
     | AssetStateStoreResult
@@ -1034,6 +1107,15 @@ class GetXCom(BaseModel):
     region_id: UUID | None = None
     region_index: int | None = None
     type: Literal["GetXCom"] = "GetXCom"
+
+
+class ResolveArgBindings(BaseModel):
+    """Have the Python sidecar resolve a Dag definition's task arguments at this map index."""
+
+    type: Literal["ResolveArgBindings"] = "ResolveArgBindings"
+
+    dag: dict[str, JsonValue]
+    """The serialized Dag, as the runtime writes it for the Dag processor."""
 
 
 class GetXComCount(BaseModel):
@@ -1391,6 +1473,7 @@ class GetDag(BaseModel):
 
 ToSupervisor = Annotated[
     AwaitInputTask
+    | ResolveArgBindings
     | ClearAssetStateStoreByName
     | ClearAssetStateStoreByUri
     | ClearTaskStateStore
