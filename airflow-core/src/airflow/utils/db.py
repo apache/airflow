@@ -1642,20 +1642,37 @@ def _create_global_lock_postgresql(
         conn = bind
         owns_connection = False
 
+    # A bare number is read as milliseconds by PostgreSQL; lock_timeout is in seconds.
+    timeout = f"{lock_timeout}s"
     try:
         if _USE_PSYCOPG3:
             conn.execute(
                 text("SELECT set_config('lock_timeout', :timeout, false)"),
-                {"timeout": str(lock_timeout)},
+                {"timeout": timeout},
             )
         else:
-            conn.execute(text("SET LOCK_TIMEOUT to :timeout"), {"timeout": lock_timeout})
+            conn.execute(text("SET LOCK_TIMEOUT to :timeout"), {"timeout": timeout})
         # The last statement run on this connection before the yield must have no bound parameter:
         # under psycopg3 a parameterized statement keeps its snapshot while the connection sits idle
         # in transaction, and CREATE INDEX CONCURRENTLY run by a migration in this process would
         # wait on it forever.
         conn.execute(text(f"SELECT pg_advisory_lock({int(lock.value)})"))
+    except Exception as e:
+        # The transaction is aborted, so no reset or unlock can run on it. Its rollback, when the
+        # connection is closed here or by the owner of a borrowed connection, reverts lock_timeout.
+        if owns_connection:
+            conn.close()
+        orig = getattr(e, "orig", None)
+        # psycopg3 names the SQLSTATE `sqlstate`, psycopg2 `pgcode`; 55P03 is lock_not_available.
+        sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+        if sqlstate == "55P03":
+            raise RuntimeError(
+                f"Could not acquire PostgreSQL advisory lock '{lock}' within {lock_timeout}s. "
+                "Another process may be holding the lock."
+            ) from e
+        raise
 
+    try:
         yield
     finally:
         if _USE_PSYCOPG3:

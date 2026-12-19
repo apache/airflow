@@ -30,8 +30,8 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.runtime.environment import EnvironmentContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Column, Integer, MetaData, String, Table, delete, select, text
-from sqlalchemy.orm import declarative_base
+from sqlalchemy import Column, Integer, MetaData, String, Table, delete, exc, select, text
+from sqlalchemy.orm import Session, declarative_base
 
 from airflow import settings
 from airflow.models import Base as airflow_base
@@ -519,6 +519,33 @@ def test_postgres_migration_lock_does_not_block_create_index_concurrently():
         finally:
             ddl.execute(text("RESET statement_timeout"))
             ddl.execute(text(f"DROP TABLE IF EXISTS {table}"))
+
+
+@pytest.mark.backend("postgres")
+def test_postgres_global_lock_timeout_is_in_seconds():
+    with settings.get_engine().connect() as conn:
+        session = Session(bind=conn)
+        with create_global_lock(session=session, lock=DBLocks.MIGRATIONS, lock_timeout=1800):
+            assert conn.execute(text("SHOW lock_timeout")).scalar() == "30min"
+
+
+@pytest.mark.backend("postgres")
+def test_postgres_global_lock_timeout_raises_could_not_acquire():
+    lock_id = int(DBLocks.MIGRATIONS.value)
+    with settings.get_engine().connect().execution_options(isolation_level="AUTOCOMMIT") as holder:
+        holder.execute(text(f"SELECT pg_advisory_lock({lock_id})"))
+        try:
+            with create_session() as session:
+                with pytest.raises(
+                    RuntimeError,
+                    match="Could not acquire PostgreSQL advisory lock 'airflow_MIGRATIONS' within 1s",
+                ) as ctx:
+                    with create_global_lock(session=session, lock=DBLocks.MIGRATIONS, lock_timeout=1):
+                        pass
+            assert isinstance(ctx.value.__cause__, exc.OperationalError)
+            assert "lock timeout" in str(ctx.value.__cause__)
+        finally:
+            holder.execute(text(f"SELECT pg_advisory_unlock({lock_id})"))
 
 
 class TestAutocommitEngineForMySQL:
