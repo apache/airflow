@@ -141,6 +141,7 @@ export const Gantt = ({
     dagId,
     flatNodes,
     runs: runId ? [{ run_id: runId, state: selectedRun?.state }] : [],
+    structure: dagStructure,
   });
 
   // Expanded mapped tasks come with every try of the map indexes listed, like an unmapped task.

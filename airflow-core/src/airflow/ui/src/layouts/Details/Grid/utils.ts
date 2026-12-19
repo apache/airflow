@@ -26,12 +26,40 @@ export type GridTask = {
   /** An expanded mapped task: its map index rows follow it. */
   isMappedOpen?: boolean;
   isOpen?: boolean;
+  /**
+   * On the row of a map index of an expanded mapped task group, and on the rows of the task groups
+   * inside it: the tasks whose instances at that map index the row sums up.
+   */
+  mapGroupLeafIds?: Array<string>;
   /** On a map index row: the index, and the mapped task it belongs to. */
   mapIndex?: number;
   mapPage?: number;
   mapPageCount?: number;
   mapParent?: string;
+  /** On a row listed under a map index of a mapped task group: the id of the node it repeats. */
+  mapSourceId?: string;
 } & GridNodeResponse;
+
+/** The task ids inside each task group, at any depth, in structure order. */
+export const collectGroupLeafIds = (nodes: Array<GridNodeResponse> | undefined) => {
+  const leafIds = new Map<string, Array<string>>();
+
+  const visit = (node: GridNodeResponse): Array<string> => {
+    if (!node.children) {
+      return [node.id];
+    }
+
+    const ids = node.children.flatMap(visit);
+
+    leafIds.set(node.id, ids);
+
+    return ids;
+  };
+
+  nodes?.forEach(visit);
+
+  return leafIds;
+};
 
 /** The expanded mapped task hands its selection to the row of the selected map index while that row is listed. */
 export const isMapRowListedFor = (node: GridTask, mapIndex: string | undefined) =>
