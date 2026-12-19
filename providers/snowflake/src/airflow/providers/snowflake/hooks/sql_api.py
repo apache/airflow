@@ -21,6 +21,7 @@ import time
 import uuid
 import warnings
 from datetime import timedelta
+from io import StringIO
 from typing import Any
 from urllib.parse import quote
 
@@ -28,6 +29,7 @@ import aiohttp
 import requests
 from aiohttp import ClientConnectionError, ClientResponseError
 from requests.exceptions import ConnectionError, HTTPError, Timeout
+from snowflake.connector import util_text
 from tenacity import (
     AsyncRetrying,
     Retrying,
@@ -107,6 +109,7 @@ class SnowflakeSqlApiHook(SnowflakeHook):
 
     LIFETIME = timedelta(minutes=59)  # The tokens will have a 59 minute lifetime
     RENEWAL_DELTA = timedelta(minutes=54)  # Tokens will be renewed after 54 minutes
+    ERROR_SQL_MAX_LENGTH = 500
     HTTP_REQUEST_KWARGS_GUARD_KEYS: set[str] = {"method", "url", "headers", "params", "json"}
     AIOHTTP_SESSION_KWARGS_GUARD_KEYS: set[str] = {"headers"}
     AIOHTTP_REQUEST_KWARGS_GUARD_KEYS: set[str] = {"method", "url", "params", "headers"}
@@ -212,7 +215,10 @@ class SnowflakeSqlApiHook(SnowflakeHook):
         elif "statementHandle" in json_response:
             self.query_ids.append(json_response["statementHandle"])
         else:
-            raise RuntimeError("No statementHandle/statementHandles present in response")
+            error_message = json_response.get(
+                "message", "No statementHandle/statementHandles present in response"
+            )
+            raise RuntimeError(f"{error_message}{self._format_response_error_details(json_response)}")
 
         # Send Hook Level Lineage
         len_query_ids = len(self.query_ids)
@@ -310,26 +316,66 @@ class SnowflakeSqlApiHook(SnowflakeHook):
             )
             self.log.info("Snowflake SQL API result for query %s: %s", query_id, response_json)
 
+    @staticmethod
+    def _format_response_error_details(resp: dict[str, Any]) -> str:
+        details = []
+        if code := resp.get("code"):
+            details.append(f"Code: {code}")
+        if sql_state := resp.get("sqlState"):
+            details.append(f"SQL State: {sql_state}")
+        if statement_handle := resp.get("statementHandle"):
+            details.append(f"Statement Handle: {statement_handle}")
+        return f" ({', '.join(details)})" if details else ""
+
+    @staticmethod
+    def _get_failed_statement_sql(sql: str, query_id: str | None, statement_handles: list[str] | None) -> str:
+        if not query_id or not statement_handles or query_id not in statement_handles:
+            return sql
+        try:
+            statements = [
+                statement for statement, _ in util_text.split_statements(StringIO(sql)) if statement.strip()
+            ]
+        except Exception:
+            return sql
+        # Only attribute a statement when the split agrees with Snowflake's handles; an unmatched
+        # split (e.g. a bare BEGIN...END block or empty ";;") must not point at the wrong statement.
+        if len(statements) != len(statement_handles):
+            return sql
+        return statements[statement_handles.index(query_id)].strip()
+
+    @staticmethod
+    def format_statement_error(
+        message: str,
+        *,
+        query_id: str | None = None,
+        sql: str | None = None,
+        statement_handles: list[str] | None = None,
+    ) -> str:
+        """Add the Snowflake statement handle, failed statement position, and a SQL preview."""
+        description = "Snowflake statement"
+        if query_id:
+            description += f" {query_id}"
+            if statement_handles and query_id in statement_handles and len(statement_handles) > 1:
+                position = statement_handles.index(query_id) + 1
+                description += f" (statement {position} of {len(statement_handles)})"
+        error_message = f"{description} failed: {message}"
+        if sql:
+            statement_sql = SnowflakeSqlApiHook._get_failed_statement_sql(sql, query_id, statement_handles)
+            if len(statement_sql) > SnowflakeSqlApiHook.ERROR_SQL_MAX_LENGTH:
+                statement_sql = statement_sql[: SnowflakeSqlApiHook.ERROR_SQL_MAX_LENGTH] + "..."
+            error_message += f"\nSQL: {statement_sql}"
+        return error_message
+
     def _process_response(self, status_code, resp):
         self.log.info("Snowflake SQL GET statements status API response: %s", resp)
         if status_code == 202:
             return {"status": "running", "message": "Query statements are still running"}
         if status_code == 422:
             error_message = resp.get("message", "Unknown error occurred")
-            error_details = []
-            if code := resp.get("code"):
-                error_details.append(f"Code: {code}")
-            if sql_state := resp.get("sqlState"):
-                error_details.append(f"SQL State: {sql_state}")
-            if statement_handle := resp.get("statementHandle"):
-                error_details.append(f"Statement Handle: {statement_handle}")
-
-            if error_details:
-                enhanced_message = f"{error_message} ({', '.join(error_details)})"
-            else:
-                enhanced_message = error_message
-
-            return {"status": "error", "message": enhanced_message}
+            return {
+                "status": "error",
+                "message": f"{error_message}{self._format_response_error_details(resp)}",
+            }
         if status_code == 200:
             if resp_statement_handles := resp.get("statementHandles"):
                 statement_handles = resp_statement_handles
@@ -339,10 +385,14 @@ class SnowflakeSqlApiHook(SnowflakeHook):
                 statement_handles = []
             return {
                 "status": "success",
-                "message": resp["message"],
+                "message": resp.get("message", ""),
                 "statement_handles": statement_handles,
             }
-        return {"status": "error", "message": resp["message"]}
+        error_message = resp.get("message", "Unknown error occurred")
+        return {
+            "status": "error",
+            "message": f"{error_message}{self._format_response_error_details(resp)}",
+        }
 
     def get_sql_api_query_status(self, query_id: str) -> dict[str, str | list[str]]:
         """
@@ -387,7 +437,11 @@ class SnowflakeSqlApiHook(SnowflakeHook):
             time.sleep(poll_interval)
 
         if response["status"] == "error" and raise_error:
-            raise RuntimeError(response["message"])
+            raise RuntimeError(
+                self.format_statement_error(
+                    str(response.get("message", "Unknown error occurred")), query_id=query_id
+                )
+            )
 
         return response
 
@@ -403,8 +457,11 @@ class SnowflakeSqlApiHook(SnowflakeHook):
         header, params, url = self.get_request_url_header_params(query_id)
         status_code, response = self._make_api_call_with_retries("GET", url, header, params)
 
-        if (query_status := self._process_response(status_code, response)["status"]) != "success":
-            msg = f"Query must have status `success` to retrieve data; got `{query_status}`."
+        processed_response = self._process_response(status_code, response)
+        if (query_status := processed_response["status"]) != "success":
+            msg = f"Query `{query_id}` must have status `success` to retrieve data; got `{query_status}`."
+            if error_message := processed_response.get("message"):
+                msg = f"{msg} {error_message}"
             raise RuntimeError(msg)
 
         # Below fields should always be present in response, but added some safety checks
