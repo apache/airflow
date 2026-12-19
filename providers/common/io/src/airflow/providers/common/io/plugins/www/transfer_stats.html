@@ -106,7 +106,10 @@ function bytes(v) {
   while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
   return `${i ? v.toFixed(1) : v} ${units[i]}`;
 }
-const seconds = v => v == null ? "–" : v < 60 ? `${v.toFixed(2)} s` : `${Math.floor(v / 60)} min ${Math.round(v % 60)} s`;
+const seconds = v => v == null ? "–"
+  : v < 0.01 ? `${(v * 1000).toFixed(2)} ms`
+  : v < 60 ? `${v.toFixed(2)} s`
+  : `${Math.floor(v / 60)} min ${Math.round(v % 60)} s`;
 const time = v => new Date(v).toLocaleString();
 
 const METRICS = [
