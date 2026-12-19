@@ -52,9 +52,19 @@ from airflow.sdk.execution_time.comms import (
     ConnectionResult,
     ErrorResponse,
     GetConnection,
+    GetTICount,
     GetVariable,
+    GetXCom,
+    GetXComCount,
+    GetXComSequenceItem,
+    GetXComSequenceSlice,
     MaskSecret,
+    TICount,
     VariableResult,
+    XComCountResponse,
+    XComResult,
+    XComSequenceIndexResult,
+    XComSequenceSliceResult,
 )
 from airflow.sdk.execution_time.supervisor import (
     ResponseSent,
@@ -83,14 +93,47 @@ EXIT_TIMEOUT = 10.0
 STOPPED_ERROR = "The Python sidecar was stopped"
 EXITED_ERROR = "The Python sidecar exited before it answered"
 
-SIDECAR_REQUESTS: tuple[type[BaseModel], ...] = (GetConnection, GetVariable, MaskSecret)
-"""The requests that the sidecar sends the supervisor while it runs a call, such as secrets lookups."""
+SIDECAR_REQUESTS: tuple[type[BaseModel], ...] = (
+    GetConnection,
+    GetTICount,
+    GetVariable,
+    GetXCom,
+    GetXComCount,
+    GetXComSequenceItem,
+    GetXComSequenceSlice,
+    MaskSecret,
+)
+"""
+The requests that the sidecar sends the supervisor while it runs a call, such as secrets lookups.
 
-_SIDECAR_REQUEST_ANSWERS: tuple[type[BaseModel], ...] = (ConnectionResult, VariableResult, ErrorResponse)
+The XCom requests answer with the stored row, which the sidecar reads through its own XCom backend, so
+the supervisor never calls back into a sidecar that is busy.
+"""
+
+_SIDECAR_REQUEST_ANSWERS: tuple[type[BaseModel], ...] = (
+    ConnectionResult,
+    ErrorResponse,
+    TICount,
+    VariableResult,
+    XComCountResponse,
+    XComResult,
+    XComSequenceIndexResult,
+    XComSequenceSliceResult,
+)
 """What the supervisor answers ``SIDECAR_REQUESTS`` with. ``MaskSecret`` is not answered."""
 
 _FromSidecar = Annotated[
-    AwaitSidecarCall | SidecarCallDone | SidecarCallFailed | GetConnection | GetVariable | MaskSecret,
+    AwaitSidecarCall
+    | SidecarCallDone
+    | SidecarCallFailed
+    | GetConnection
+    | GetTICount
+    | GetVariable
+    | GetXCom
+    | GetXComCount
+    | GetXComSequenceItem
+    | GetXComSequenceSlice
+    | MaskSecret,
     Field(discriminator="type"),
 ]
 
@@ -128,6 +171,26 @@ def read_reply(call: SidecarCall[ReplyT], done: SidecarCallDone) -> ReplyT | Sid
         return SidecarCallFailed(
             error=f"The Python sidecar answered {type(call).__name__} with an invalid reply: {errors}"
         )
+
+
+def close_inherited_sockets(
+    selector: selectors.BaseSelector, target: Callable[[], None]
+) -> Callable[[], None]:
+    """
+    Return a ``target`` that first closes the sockets that a forked process inherits from ``selector``.
+
+    They are the supervisor's ends of the task's channels. A copy kept in the sidecar stops the kernel from
+    closing one when the supervisor does, so the runtime would never see the end of its stream. Only the
+    copies are closed: unregistering them would change the epoll set that the supervisor shares.
+    """
+
+    def run() -> None:
+        for key in list((selector.get_map() or {}).values()):
+            with contextlib.suppress(Exception):
+                cast("socket", key.fileobj).close()
+        target()
+
+    return run
 
 
 @attrs.frozen
@@ -181,14 +244,16 @@ class PythonSidecar(WatchedSubprocess):
         on_ready: Callable[[PythonSidecar], None],
         on_exit: Callable[[PythonSidecar], None],
     ) -> Self:
+        use_exec = task_process_uses_exec()
         return super().start(
             id=id,
             client=client,
             # The selector of the task this process serves, so that the task's request loop services both.
             selector=selector,
             logger=logger,
-            target=target,
-            use_exec=task_process_uses_exec(),
+            # A fresh interpreter inherits no socket, but a forked process does.
+            target=target if use_exec else close_inherited_sockets(selector, target),
+            use_exec=use_exec,
             on_ready=on_ready,
             on_exit=on_exit,
         )
@@ -418,7 +483,7 @@ def answer_call(
         else:
             with _CallTimeout(limit, f"{type(call).__name__} timed out"):
                 reply = handle(call, ctx)
-        return SidecarCallDone(reply=call.reply_adapter.dump_python(reply, mode="json"))
+        return SidecarCallDone(reply=reply.model_dump(mode="json"))
     except (AirflowTaskTimeout, Exception) as e:
         # Any other AirflowTaskTimeout was raised by the job, so it is the call's error.
         if isinstance(e, _CallTimedOut):

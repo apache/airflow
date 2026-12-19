@@ -1248,9 +1248,181 @@ class TestTIRunState:
         assert response.status_code == 500
         assert response.json()["detail"]["reason"] == "invalid_arg_bindings"
 
-    def test_ti_run_returns_no_arg_bindings_for_mapped_stub(self, client, dag_maker):
-        """Mapped stubs keep the legacy ignored-args behavior until per-map-index delivery lands."""
-        with dag_maker("test_mapped_stub_ignored_args", serialized=True):
+    def test_ti_run_returns_the_param_bindings_of_a_mapped_stub(self, client, dag_maker):
+        """The stored spec goes out as it is, and the runtime gets this index's values elsewhere."""
+        with dag_maker("test_mapped_stub_param_bindings", serialized=True):
+
+            @task.stub
+            def transform(country: str, limit: int | None = None): ...
+
+            transform.expand(country=["uk", "fr"])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {"name": "country", "kind": "param", "value_schema": {"type": "string"}},
+            {
+                "name": "limit",
+                "kind": "param",
+                "value_schema": {"anyOf": [{"type": "integer", "format": "int64"}, {"type": "null"}]},
+                "default": None,
+            },
+        ]
+
+    def test_ti_run_returns_the_param_binding_of_a_group_argument(self, client, dag_maker):
+        with dag_maker("test_group_arg_stub_bindings", serialized=True):
+
+            @task.stub
+            def transform(country: str): ...
+
+            @task_group
+            def group(country):
+                transform(country)
+
+            group.expand(country=["uk", "fr"])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "group.transform" and t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {
+                "name": "country",
+                "kind": "param",
+                "group_arg": {"group_id": "group", "key": "country"},
+                "value_schema": {"type": "string"},
+            }
+        ]
+
+    def test_ti_run_returns_the_sequence_binding_of_a_mapped_upstream(self, client, dag_maker):
+        with dag_maker("test_sequence_stub_bindings", serialized=True):
+
+            @task.stub
+            def produce(n: int): ...
+
+            @task.stub
+            def consume(values: list): ...
+
+            consume(produce.expand(n=[1, 2]))
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "consume")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {"name": "values", "kind": "sequence", "task_id": "produce", "value_schema": mock.ANY}
+        ]
+
+    def test_ti_run_sends_no_arg_bindings_for_a_mapped_stub_without_a_spec(self, client, dag_maker):
+        with dag_maker("test_mapped_stub_without_spec", serialized=True):
+
+            @task.stub
+            def transform(): ...
+
+            transform.expand_kwargs([{}, {}])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert "arg_bindings" not in response.json()
+
+    @pytest.mark.parametrize(
+        ("has_mapped_dependant", "expected"),
+        [
+            pytest.param(True, True, id="mapped-dependant"),
+            pytest.param(False, False, id="no-mapped-dependant"),
+        ],
+    )
+    def test_ti_run_tells_a_stub_whether_its_return_value_is_mapped_over(
+        self, client, dag_maker, has_mapped_dependant, expected
+    ):
+        with dag_maker("test_needs_mapped_length", serialized=True):
+
+            @task.stub
+            def produce(): ...
+
+            @task.stub
+            def consume(item: str): ...
+
+            if has_mapped_dependant:
+                consume.expand(item=produce())
+            else:
+                consume(produce())
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "produce")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["needs_mapped_length"] is expected
+
+    def test_ti_run_does_not_tell_a_mapped_stub_to_measure_its_return_value(self, client, dag_maker):
+        with dag_maker("test_mapped_needs_mapped_length", serialized=True):
+
+            @task.stub
+            def produce(n: int): ...
+
+            @task.stub
+            def consume(item: str): ...
+
+            consume.expand(item=produce.expand(n=[1, 2]))
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "produce" and t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["needs_mapped_length"] is False
+
+    def test_ti_run_does_not_tell_a_python_task_to_measure_its_return_value(self, client, dag_maker):
+        with dag_maker("test_python_needs_mapped_length", serialized=True):
+
+            @task
+            def produce():
+                return [1, 2]
+
+            @task
+            def consume(item: int): ...
+
+            consume.expand(item=produce())
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "produce")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert "needs_mapped_length" not in response.json()
+
+    def test_ti_run_keeps_the_bindings_of_a_running_stub_on_a_duplicate_start(self, client, dag_maker):
+        with dag_maker("test_duplicate_mapped_stub_start", serialized=True):
 
             @task.stub
             def transform(country: str): ...
@@ -1262,9 +1434,13 @@ class TestTIRunState:
         ti.set_state(State.QUEUED)
         dag_maker.session.flush()
 
-        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
-        assert response.status_code == 200
-        assert "arg_bindings" not in response.json()
+        first = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+        second = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert first.status_code == second.status_code == 200
+        assert first.json()["arg_bindings"] == second.json()["arg_bindings"]
+        dag_maker.session.expire_all()
+        assert dag_maker.session.get(TaskInstance, ti.id).state == State.RUNNING
 
     @pytest.mark.parametrize(
         ("decorator", "expected"),
@@ -1323,6 +1499,42 @@ class TestTIRunState:
             get_arg_bindings_adapter().validate_python(
                 [{"name": "country", "kind": "template", "value": "x"}]
             )
+
+    def test_arg_bindings_adapter_accepts_every_mapped_kind(self):
+        from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import (
+            KwargsArgBinding,
+            ParamArgBinding,
+            XComSequenceArgBinding,
+            get_arg_bindings_adapter,
+        )
+
+        bindings = get_arg_bindings_adapter().validate_python(
+            [
+                {"name": "totals", "kind": "sequence", "task_id": "transform"},
+                {"name": "row", "kind": "param", "group_arg": {"group_id": "g", "key": "k"}},
+                {"kind": "kwargs"},
+            ]
+        )
+
+        assert [type(b) for b in bindings] == [XComSequenceArgBinding, ParamArgBinding, KwargsArgBinding]
+        assert (bindings[1].group_arg.group_id, bindings[1].group_arg.key) == ("g", "k")
+
+    @pytest.mark.parametrize(
+        ("entry", "is_set"),
+        [
+            pytest.param({"name": "row", "kind": "param"}, False, id="no_default"),
+            pytest.param({"name": "row", "kind": "param", "default": None}, True, id="null_default"),
+            pytest.param({"name": "row", "kind": "param", "default": 0}, True, id="falsy_default"),
+        ],
+    )
+    def test_param_binding_default_is_set_only_when_the_spec_has_one(self, entry, is_set):
+        """A ``null`` default is a default of ``None``, which ``exclude_unset`` must not drop."""
+        from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import get_arg_bindings_adapter
+
+        (binding,) = get_arg_bindings_adapter().validate_python([entry])
+
+        assert ("default" in binding.model_fields_set) is is_set
+        assert binding.model_dump(exclude_unset=True) == entry
 
     def test_arg_bindings_adapter_carries_value_schema_fragments_verbatim(self):
         """The fragment is free-form JSON schema: every keyword the provider generated must
@@ -3939,6 +4151,7 @@ class TestTIUpdateState:
                             unixname=None,
                             pid=None,
                             next_kwargs=None,
+                            is_stub=False,
                             logical_date=timezone.utcnow(),
                             owners="test_owner",
                         )

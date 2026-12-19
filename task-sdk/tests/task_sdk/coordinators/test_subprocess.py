@@ -46,7 +46,13 @@ from uuid6 import uuid7
 from airflow.dag_processing.bundles.base import BaseDagBundle, BundleVersion
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.sdk.api.client import Client, TaskInstanceOperations
-from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, TaskInstanceState, TIRunContext
+from airflow.sdk.api.datamodels._generated import (
+    BundleInfo,
+    TaskArgBinding,
+    TaskInstance,
+    TaskInstanceState,
+    TIRunContext,
+)
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
@@ -57,6 +63,7 @@ from airflow.sdk.coordinators._sidecar.comms import (
     SidecarCallFailed,
 )
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
+from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs
 from airflow.sdk.coordinators._sidecar.jobs.xcom import LoadXCom, PurgeXCom, XComBackendError
 from airflow.sdk.coordinators._sidecar.process import answer_call, read_reply
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
@@ -75,12 +82,17 @@ from airflow.sdk.coordinators._subprocess import (
 )
 from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.comms import (
+    ArgBindingsFailed,
+    ArgBindingsResult,
     DeleteXCom,
     GetXCom,
     GetXComSequenceItem,
     GetXComSequenceSlice,
+    ResolveArgBindings,
+    RetryTask,
     SetTaskStateStore,
     SetXCom,
+    SucceedTask,
     TaskState,
 )
 from airflow.sdk.execution_time.coordinator import BaseCoordinator, TaskLaunchError
@@ -1110,11 +1122,29 @@ class TestPopenActivitySubprocessClearXComs:
         ],
     )
     @pytest.mark.log_level(logging.DEBUG)
+    @patch.object(
+        SidecarClient,
+        "call",
+        autospec=True,
+        side_effect=lambda client, call, finish: finish(
+            ArgBindingsResult.model_validate(
+                {"bindings": [{"name": "country", "kind": "literal", "value": "uk"}]}
+            )
+        ),
+    )
     @patch.object(ActivitySubprocess, "_register_pipe_readers", autospec=True)
     @patch("airflow.sdk.coordinators._subprocess._accept_connections", autospec=True)
     @patch("airflow.sdk.coordinators._subprocess.subprocess.Popen", autospec=True)
     def test_deletes_listed_xcoms_before_the_runtime_gets_the_task(
-        self, mock_popen, mock_accept, mock_register, make_ti_context_dict, captured_logs, map_index, query
+        self,
+        mock_popen,
+        mock_accept,
+        mock_register,
+        mock_sidecar_call,
+        make_ti_context_dict,
+        captured_logs,
+        map_index,
+        query,
     ):
         ti = _make_ti(map_index=map_index)
         ti_context = {
@@ -1579,11 +1609,13 @@ class _FakeApi:
 
     responses: dict[tuple[str, str], tuple[int, Any]] = attrs.field(factory=dict)
     requests: list[tuple[str, str, Any]] = attrs.field(factory=list)
+    queries: list[str] = attrs.field(factory=list)
     api_version: str | None = None
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content) if request.content else None
         self.requests.append((request.method, request.url.path, body))
+        self.queries.append(request.url.query.decode())
         status, content = self.responses.get((request.method, request.url.path), (200, {}))
         # json=None would send an empty body, but a null XCom item is the body "null".
         headers = {"content-type": "application/json"}
@@ -1705,6 +1737,26 @@ class TestPopenActivitySubprocessXComBackend:
 
         assert api.requests == [("POST", f"/xcoms/tutorial_dag/run_1/task_1/{key}", value)]
         assert proc._sidecar_client.calls == []
+
+    def test_set_xcom_sends_the_null_a_mapped_instance_returns(self, make_proc):
+        api = _FakeApi()
+        proc = make_proc(BaseXCom, api, ti=_make_ti(map_index=1))
+
+        proc._handle_request(
+            SetXCom(
+                key="return_value",
+                value=None,
+                dag_id="tutorial_dag",
+                run_id="run_1",
+                task_id="task_1",
+                map_index=1,
+            ),
+            log,
+            1,
+        )
+
+        assert api.requests == [("POST", "/xcoms/tutorial_dag/run_1/task_1/return_value", None)]
+        assert api.queries == ["map_index=1"]
 
     def test_set_xcom_fails_when_the_backend_cannot_be_given_the_value(self, make_proc):
         """Sending it to the API server instead would put the payload in the database."""
@@ -1865,6 +1917,63 @@ class TestPopenActivitySubprocessXComBackend:
 
         assert _sent_body(proc)["root"] == expected
         assert proc._sidecar_client.calls == [LoadXCom(key="summary", row=item)]
+
+    @pytest.mark.parametrize("xcom", [_RefXCom, BaseXCom], ids=["backend", "default-backend"])
+    def test_get_xcom_of_a_stored_null_sends_null_and_loads_nothing(self, make_proc, xcom):
+        proc = make_proc(xcom, _FakeApi({("GET", _XCOM_PATH): (200, {"key": "summary", "value": None})}))
+
+        proc._handle_request(
+            GetXCom(key="summary", dag_id="tutorial_dag", run_id="run_1", task_id="task_1"), log, 1
+        )
+
+        assert _sent_body(proc) == {"key": "summary", "value": None, "type": "XComResult"}
+        assert proc._sidecar_client.calls == []
+
+    @pytest.mark.parametrize("xcom", [_RefXCom, BaseXCom], ids=["backend", "default-backend"])
+    def test_get_xcom_sequence_item_tells_a_stored_null_from_a_missing_row(self, make_proc, xcom):
+        api = _FakeApi(
+            {
+                ("GET", f"{_XCOM_PATH}/item/0"): (200, None),
+                ("GET", f"{_XCOM_PATH}/item/1"): (404, {"detail": {"reason": "not_found"}}),
+            }
+        )
+        proc = make_proc(xcom, api)
+        request = {"key": "summary", "dag_id": "tutorial_dag", "run_id": "run_1", "task_id": "task_1"}
+
+        proc._handle_request(GetXComSequenceItem(**request, offset=0), log, 1)
+        stored_null = _sent_body(proc)
+        proc._handle_request(GetXComSequenceItem(**request, offset=1), log, 2)
+        missing = _sent_body(proc)
+
+        assert stored_null == {"root": None, "type": "XComSequenceIndexResult"}
+        assert (missing["type"], missing["error"]) == ("ErrorResponse", ErrorType.XCOM_NOT_FOUND.value)
+
+    @pytest.mark.parametrize(
+        ("xcom", "expected"),
+        [
+            pytest.param(_RefXCom, [serialize((12, 3402.0)), None, 5], id="backend"),
+            pytest.param(BaseXCom, ["ref://task_1/None/summary", None, 5], id="default-backend"),
+        ],
+    )
+    def test_a_stored_null_stays_an_element_of_a_mapped_task_values(self, make_proc, xcom, expected):
+        _RefXCom.stored["ref://task_1/None/summary"] = (12, 3402.0)
+        rows = ["ref://task_1/None/summary", None, 5]
+        api = _FakeApi(
+            {
+                ("GET", _XCOM_PATH): (404, {"detail": "not found"}),
+                ("GET", f"{_XCOM_PATH}/slice"): (200, rows),
+            },
+            api_version=_MAP_INDEX_UNRESOLVED_API_VERSION,
+        )
+        proc = make_proc(xcom, api)
+        request = {"key": "summary", "dag_id": "tutorial_dag", "run_id": "run_1", "task_id": "task_1"}
+
+        proc._handle_request(GetXComSequenceSlice(**request, start=None, stop=None, step=None), log, 1)
+        sliced = _sent_body(proc)["root"]
+        proc._handle_request(GetXCom(**request), log, 2)
+
+        assert sliced == expected
+        assert _sent_body(proc)["value"] == expected
 
     def test_requests_that_overlap_each_get_their_own_response(self, make_proc):
         """A runtime can send several XCom requests at once, so a request may start while another runs."""
@@ -2333,6 +2442,600 @@ class TestPopenActivitySubprocessXComBackend:
 
         # The sidecar was told to exit, not killed.
         assert sidecar._exit_code == 0
+
+
+class TestPopenActivitySubprocessMappedLength:
+    """The supervisor measures what a mapped task expands over, so the runtimes need not."""
+
+    @pytest.fixture
+    def make_proc(self, monkeypatch, make_ti_context):
+        procs: list[_PopenActivitySubprocess] = []
+
+        def make(
+            *, needs_mapped_length: bool | None = True, xcom: type[BaseXCom] = BaseXCom, should_retry=False
+        ) -> tuple[_PopenActivitySubprocess, _FakeApi]:
+            monkeypatch.setattr("airflow.sdk.execution_time.xcom.XCom", xcom)
+            api = _FakeApi()
+            ti = _make_ti()
+            process = MagicMock(spec=ProcessTracker)
+            process.pid = 12345
+            proc = _PopenActivitySubprocess(
+                id=ti.id,
+                pid=12345,
+                process=process,
+                process_log=structlog.get_logger(logger_name="task"),
+                stdin=MagicMock(spec=socket.socket),
+                client=make_client(transport=httpx2.MockTransport(api)),
+                comm_server=MagicMock(spec=socket.socket),
+                logs_server=MagicMock(spec=socket.socket),
+            )
+            proc.ti = ti  # type: ignore[assignment]
+            proc._open_sockets[proc.stdin] = "requests"
+            proc._sidecar_client = _InProcessXComBackend(xcom)  # type: ignore[assignment]
+            proc._should_retry = should_retry
+            ti_context = make_ti_context(should_retry=should_retry).model_copy(
+                update={"needs_mapped_length": needs_mapped_length}
+            )
+            assert proc._prepare_ti_context(ti, ti_context) is not None
+            procs.append(proc)
+            return proc, api
+
+        yield make
+        for proc in procs:
+            proc.selector.close()
+
+    @staticmethod
+    def _set(value, *, key="return_value", task_id="task_1", map_index=None):
+        return SetXCom(
+            key=key, value=value, dag_id="tutorial_dag", run_id="run_1", task_id=task_id, map_index=map_index
+        )
+
+    @staticmethod
+    def _succeed():
+        return SucceedTask(end_date=datetime.now(tz=UTC))
+
+    def test_clears_the_flag_from_the_context_the_runtime_gets(self, make_ti_context):
+        proc = _PopenActivitySubprocess(
+            process_log=structlog.get_logger(logger_name="task"),
+            id=uuid7(),
+            pid=12345,
+            stdin=MagicMock(spec=socket.socket),
+            process=MagicMock(spec=ProcessTracker),
+            client=MagicMock(spec=Client),
+            comm_server=MagicMock(spec=socket.socket),
+            logs_server=MagicMock(spec=socket.socket),
+        )
+        ti_context = make_ti_context().model_copy(update={"needs_mapped_length": True})
+
+        try:
+            prepared = proc._prepare_ti_context(_make_ti(), ti_context)
+        finally:
+            proc.selector.close()
+
+        assert prepared is not None
+        assert prepared.needs_mapped_length is None
+        assert "needs_mapped_length" not in prepared.model_fields_set
+        assert "needs_mapped_length" not in prepared.model_dump(exclude_unset=True)
+        assert ti_context.needs_mapped_length is True
+
+    @patch.object(ActivitySubprocess, "_register_pipe_readers", autospec=True)
+    @patch("airflow.sdk.coordinators._subprocess._accept_connections", autospec=True)
+    @patch("airflow.sdk.coordinators._subprocess.subprocess.Popen", autospec=True)
+    def test_startup_details_do_not_carry_the_flag(
+        self, mock_popen, mock_accept, mock_register, make_ti_context_dict
+    ):
+        sent: list[dict] = []
+        comm_sock = MagicMock(spec=socket.socket)
+        comm_sock.sendall.side_effect = lambda frame: sent.append(msgspec.msgpack.decode(frame[4:])[1])
+        mock_popen.return_value.pid = 12345
+        mock_accept.side_effect = lambda servers, drains, proc, **kw: (
+            {servers["comm"]: comm_sock, servers["logs"]: MagicMock(spec=socket.socket)},
+            {soc: b"" for soc in drains.values()},
+        )
+        ti_context = {**make_ti_context_dict(), "needs_mapped_length": True}
+
+        proc = _PopenActivitySubprocess.start(
+            what=_make_ti(),
+            dag_rel_path="bundle",
+            bundle_info=FAKE_BUNDLE,
+            client=make_client(
+                transport=httpx2.MockTransport(lambda request: httpx2.Response(200, json=ti_context))
+            ),
+            command=["/bin/true"],
+            subprocess_logs_to_stdout=False,
+        )
+
+        [startup] = [body for body in sent if body["type"] == "StartupDetails"]
+        assert not startup["ti_context"].get("needs_mapped_length")
+        assert proc._needs_mapped_length is True
+
+    @pytest.mark.parametrize(
+        ("value", "length"),
+        [
+            pytest.param([1, 2, 3], 3, id="list"),
+            pytest.param([], 0, id="empty-list"),
+            pytest.param([None, "a"], 2, id="null-element"),
+            pytest.param({"a": 1, "b": 2}, 2, id="dict"),
+        ],
+    )
+    def test_forwards_the_length_of_the_return_value(self, make_proc, value, length):
+        proc, api = make_proc()
+
+        proc._handle_request(self._set(value), log, 1)
+
+        assert api.requests == [("POST", "/xcoms/tutorial_dag/run_1/task_1/return_value", value)]
+        assert api.queries == [f"mapped_length={length}"]
+
+    def test_measures_the_value_before_the_xcom_backend_stores_it(self, make_proc):
+        proc, api = make_proc(xcom=_RefXCom)
+        _RefXCom.stored.clear()
+
+        proc._handle_request(self._set([1, 2]), log, 1)
+
+        # The row holds a string reference, so only the value the runtime sent has a length of 2.
+        assert [type(call).__name__ for call in proc._sidecar_client.calls] == ["StoreXCom"]
+        assert api.requests[0][2].startswith("ref://")
+        assert api.queries == ["mapped_length=2"]
+        _RefXCom.stored.clear()
+
+    @pytest.mark.parametrize(
+        ("value", "message"),
+        [
+            pytest.param("abc", "unmappable return type 'str'", id="string"),
+            pytest.param(7, "unmappable return type 'int'", id="number"),
+            pytest.param(None, "did not push XCom for task mapping", id="null"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("should_retry", "report"),
+        [
+            pytest.param(True, RetryTask, id="retry"),
+            pytest.param(False, TaskState, id="failed"),
+        ],
+    )
+    def test_fails_a_return_value_that_cannot_be_mapped_over(
+        self, make_proc, value, message, should_retry, report
+    ):
+        proc, api = make_proc(should_retry=should_retry)
+
+        proc._handle_request(self._set(value), log, 1)
+
+        assert api.requests == []
+        error = _sent_error(proc)
+        assert error["error"] == ErrorType.GENERIC_ERROR.value
+        assert error["detail"]["message"] == message
+
+        # A runtime that ignores the error and reports success still fails the try.
+        proc._handle_request(self._succeed(), log, 2)
+
+        assert api.requests == []
+        assert isinstance(proc._pending_terminal_state_msg, report)
+        assert proc._pending_terminal_state_msg.retry_reason == f"Cannot map over the return value: {message}"
+        if report is TaskState:
+            assert proc._pending_terminal_state_msg.state == TaskInstanceState.FAILED
+
+    @pytest.mark.parametrize(
+        ("should_retry", "report"),
+        [
+            pytest.param(True, RetryTask, id="retry"),
+            pytest.param(False, TaskState, id="failed"),
+        ],
+    )
+    def test_fails_a_task_that_pushes_no_return_value(self, make_proc, should_retry, report):
+        proc, api = make_proc(should_retry=should_retry)
+
+        proc._handle_request(self._succeed(), log, 1)
+
+        assert api.requests == []
+        assert isinstance(proc._pending_terminal_state_msg, report)
+        assert proc._pending_terminal_state_msg.retry_reason == (
+            "Cannot map over the return value: did not push XCom for task mapping"
+        )
+
+    def test_keeps_the_rendered_map_index_of_the_outcome_it_replaces(self, make_proc):
+        proc, _ = make_proc()
+
+        proc._handle_request(SucceedTask(end_date=datetime.now(tz=UTC), rendered_map_index="label"), log, 1)
+
+        assert proc._rendered_map_index == "label"
+
+    def test_reports_success_once_the_return_value_is_pushed(self, make_proc):
+        proc, api = make_proc()
+
+        proc._handle_request(self._set([1, 2]), log, 1)
+        proc._handle_request(self._succeed(), log, 2)
+
+        assert ("PATCH", f"/task-instances/{proc.id}/state") in [(m, path) for m, path, _ in api.requests]
+        assert proc._pending_terminal_state_msg is None
+        assert proc._terminal_state == TaskInstanceState.SUCCESS
+
+    def test_the_last_return_value_pushed_decides(self, make_proc):
+        proc, api = make_proc()
+
+        proc._handle_request(self._set("abc"), log, 1)
+        proc._handle_request(self._set([1]), log, 2)
+        proc._handle_request(self._succeed(), log, 3)
+
+        assert api.queries[0] == "mapped_length=1"
+        assert proc._terminal_state == TaskInstanceState.SUCCESS
+
+    @pytest.mark.parametrize("needs_mapped_length", [False, None])
+    def test_leaves_a_task_that_nothing_expands_over_alone(self, make_proc, needs_mapped_length):
+        proc, api = make_proc(needs_mapped_length=needs_mapped_length)
+
+        proc._handle_request(self._set("abc"), log, 1)
+        proc._handle_request(self._succeed(), log, 2)
+
+        assert api.requests[0] == ("POST", "/xcoms/tutorial_dag/run_1/task_1/return_value", "abc")
+        assert api.queries[0] == ""
+        assert proc._terminal_state == TaskInstanceState.SUCCESS
+
+    @pytest.mark.parametrize(
+        "msg",
+        [
+            pytest.param(_set("abc", key="summary"), id="other-key"),
+            pytest.param(_set("abc", task_id="other"), id="other-task"),
+            pytest.param(_set("abc", map_index=0), id="other-map-index"),
+        ],
+    )
+    def test_leaves_an_xcom_that_is_not_the_return_value_of_the_task_alone(self, make_proc, msg):
+        proc, api = make_proc()
+
+        proc._handle_request(msg, log, 1)
+
+        assert api.requests == [("POST", f"/xcoms/tutorial_dag/run_1/{msg.task_id}/{msg.key}", "abc")]
+        assert api.queries == [f"map_index={msg.map_index}" if msg.map_index is not None else ""]
+
+
+@attrs.define
+class _ScriptedSidecar:
+    """Answers every call with ``reply``, and records the calls."""
+
+    reply: Any
+    calls: list[SidecarCall[Any]] = attrs.field(factory=list)
+
+    def call(self, call, finish):
+        self.calls.append(call)
+        finish(self.reply)
+
+    def check_deadlines(self):
+        pass
+
+    def cancel(self, call, error):
+        pass
+
+    def close(self):
+        pass
+
+    def service(self, max_wait_time):
+        pass
+
+
+_PATH_PARAM = {"name": "path", "kind": "param"}
+_TOTALS_PARAM = {"name": "totals", "kind": "param"}
+_MAPPED_BUNDLE = BundleInfo(name="dags", version="v1")
+
+
+def _bindings(*entries: dict[str, Any]) -> list[TaskArgBinding]:
+    return [TaskArgBinding.model_validate(entry) for entry in entries]
+
+
+def _dump_bindings(bindings: list[TaskArgBinding] | None) -> list[dict[str, Any]]:
+    return [binding.model_dump(mode="json", exclude_unset=True) for binding in bindings or ()]
+
+
+class TestPopenActivitySubprocessMappedArguments:
+    """The supervisor has the Python sidecar resolve a mapped stub task's arguments, in both modes."""
+
+    @pytest.fixture
+    def make_proc(self):
+        procs: list[_PopenActivitySubprocess] = []
+
+        def make(
+            reply: Any = None,
+            *,
+            is_dag_definition: bool = False,
+            map_index: int = 1,
+            schema_version: str | None = None,
+        ) -> tuple[_PopenActivitySubprocess, _ScriptedSidecar]:
+            ti = _make_ti(map_index=map_index)
+            process = MagicMock(spec=ProcessTracker)
+            process.pid = 12345
+            proc = _PopenActivitySubprocess(
+                id=ti.id,
+                pid=12345,
+                process=process,
+                process_log=structlog.get_logger(logger_name="task"),
+                stdin=MagicMock(spec=socket.socket),
+                client=MagicMock(spec=Client),
+                comm_server=MagicMock(spec=socket.socket),
+                logs_server=MagicMock(spec=socket.socket),
+                is_dag_definition=is_dag_definition,
+                subprocess_schema_version=schema_version,
+            )
+            proc.ti = ti  # type: ignore[assignment]
+            proc._open_sockets[proc.stdin] = "requests"
+            proc._bundle_info = _MAPPED_BUNDLE
+            proc._dag_rel_path = "dag.py"
+            sidecar = _ScriptedSidecar(reply)
+            proc._sidecar_client = sidecar  # type: ignore[assignment]
+            procs.append(proc)
+            return proc, sidecar
+
+        yield make
+        for proc in procs:
+            proc.selector.close()
+
+    @staticmethod
+    def _context(make_ti_context, *entries: dict[str, Any], should_retry: bool = False) -> TIRunContext:
+        return make_ti_context(should_retry=should_retry).model_copy(
+            update={"arg_bindings": _bindings(*entries), "expanded_ti_count": 2}
+        )
+
+    def test_gives_the_runtime_the_arguments_the_sidecar_resolved(self, make_proc, make_ti_context):
+        resolved = {
+            "bindings": [
+                {"name": "path", "kind": "literal", "value": "b.csv"},
+                {"name": "totals", "kind": "sequence", "task_id": "rows"},
+            ]
+        }
+        proc, sidecar = make_proc(ArgBindingsResult.model_validate(resolved))
+        ti_context = self._context(make_ti_context, _PATH_PARAM, _TOTALS_PARAM)
+
+        prepared = proc._prepare_ti_context(proc.ti, ti_context)
+
+        assert prepared is not None
+        assert _dump_bindings(prepared.arg_bindings) == resolved["bindings"]
+        assert _dump_bindings(ti_context.arg_bindings) == [_PATH_PARAM, _TOTALS_PARAM]
+        [call] = sidecar.calls
+        assert isinstance(call, ResolveTaskArgs)
+        assert (call.bundle_info, call.dag_rel_path, call.dag) == (_MAPPED_BUNDLE, "dag.py", None)
+        assert call.ti_context is ti_context
+
+    def test_the_runtime_starts_with_the_resolved_arguments_of_the_dag_file_it_runs(
+        self, make_proc, make_ti_context
+    ):
+        resolved = [{"name": "path", "kind": "literal", "value": "b.csv"}]
+        proc, sidecar = make_proc(ArgBindingsResult.model_validate({"bindings": resolved}))
+        proc._bundle_info = proc._dag_rel_path = None  # type: ignore[assignment]
+        cast("MagicMock", proc.client).task_instances.start.return_value = self._context(
+            make_ti_context, _PATH_PARAM
+        )
+
+        proc._on_child_started(
+            ti=proc.ti, dag_rel_path="dags/etl.py", bundle_info=_MAPPED_BUNDLE, sentry_integration=""
+        )
+
+        [call] = sidecar.calls
+        assert (call.bundle_info, call.dag_rel_path) == (_MAPPED_BUNDLE, "dags/etl.py")
+        [sent] = _sent_body(proc)["ti_context"]["arg_bindings"]
+        assert {key: sent[key] for key in resolved[0]} == resolved[0]
+
+    @pytest.mark.parametrize(
+        ("map_index", "entries"),
+        [
+            pytest.param(-1, [_PATH_PARAM], id="not-mapped"),
+            pytest.param(1, [], id="no-bindings"),
+        ],
+    )
+    def test_starts_no_sidecar_for_an_instance_with_nothing_to_resolve(
+        self, make_proc, make_ti_context, map_index, entries
+    ):
+        proc, sidecar = make_proc(map_index=map_index)
+        ti_context = self._context(make_ti_context, *entries)
+
+        prepared = proc._prepare_ti_context(proc.ti, ti_context)
+
+        assert prepared is not None
+        assert _dump_bindings(prepared.arg_bindings) == entries
+        assert sidecar.calls == []
+
+    def test_a_dag_definition_resolves_nothing_before_its_runtime_asks(self, make_proc, make_ti_context):
+        proc, sidecar = make_proc(is_dag_definition=True)
+        ti_context = self._context(make_ti_context, _PATH_PARAM)
+
+        prepared = proc._prepare_ti_context(proc.ti, ti_context)
+
+        assert prepared is not None
+        assert _dump_bindings(prepared.arg_bindings) == [_PATH_PARAM]
+        assert sidecar.calls == []
+        assert proc._stored_ti_context is ti_context
+
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_a_skipping_map_callable_skips_the_task_without_starting_it(
+        self, mock_kill, make_proc, make_ti_context
+    ):
+        proc, _ = make_proc(ArgBindingsFailed(outcome="skip", error="not today"))
+
+        prepared = proc._prepare_ti_context(proc.ti, self._context(make_ti_context, _PATH_PARAM))
+
+        assert prepared is None
+        assert isinstance(proc._pending_terminal_state_msg, TaskState)
+        assert proc._pending_terminal_state_msg.state == TaskInstanceState.SKIPPED
+        mock_kill.assert_called_once_with(proc, signal.SIGKILL)
+
+    @pytest.mark.parametrize(
+        ("outcome", "should_retry", "report"),
+        [
+            pytest.param("fail", True, RetryTask, id="retry"),
+            pytest.param("fail", False, TaskState, id="no-retries-left"),
+            pytest.param("fail_without_retry", True, TaskState, id="mismatch-never-retries"),
+        ],
+    )
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_a_failed_resolution_fails_the_try_as_the_sidecar_says(
+        self, mock_kill, make_proc, make_ti_context, outcome, should_retry, report
+    ):
+        proc, _ = make_proc(ArgBindingsFailed(outcome=outcome, error="boom"))
+        ti_context = self._context(make_ti_context, _PATH_PARAM, should_retry=should_retry)
+
+        prepared = proc._prepare_ti_context(proc.ti, ti_context)
+
+        assert prepared is None
+        assert isinstance(proc._pending_terminal_state_msg, report)
+        assert proc._pending_terminal_state_msg.retry_reason == "Failed to resolve the task's arguments: boom"
+        if report is TaskState:
+            assert proc._pending_terminal_state_msg.state == TaskInstanceState.FAILED
+        mock_kill.assert_called_once_with(proc, signal.SIGKILL)
+
+    @pytest.mark.parametrize(
+        ("should_retry", "report"),
+        [pytest.param(True, RetryTask, id="retry"), pytest.param(False, TaskState, id="failed")],
+    )
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_a_sidecar_call_that_fails_fails_the_try(
+        self, mock_kill, make_proc, make_ti_context, should_retry, report
+    ):
+        proc, _ = make_proc(SidecarCallFailed(error="The Python sidecar exited"))
+        ti_context = self._context(make_ti_context, _PATH_PARAM, should_retry=should_retry)
+
+        assert proc._prepare_ti_context(proc.ti, ti_context) is None
+
+        assert isinstance(proc._pending_terminal_state_msg, report)
+        assert proc._pending_terminal_state_msg.retry_reason == (
+            "Failed to resolve the task's arguments: The Python sidecar exited"
+        )
+
+    @pytest.mark.parametrize("stop", [{"_exit_code": 1}, _SERVER_STOP], ids=["exited", "server-stopped"])
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_a_task_that_stops_while_resolving_is_left_to_the_server(
+        self, mock_kill, make_proc, make_ti_context, stop
+    ):
+        proc, _ = make_proc(ArgBindingsResult(bindings=[]))
+        for name, value in stop.items():
+            setattr(proc, name, value)
+
+        prepared = proc._prepare_ti_context(proc.ti, self._context(make_ti_context, _PATH_PARAM))
+
+        assert prepared is None
+        assert proc._pending_terminal_state_msg is None
+        mock_kill.assert_called_once_with(proc, signal.SIGKILL)
+
+    @pytest.mark.parametrize(
+        ("schema_version", "fails"),
+        [
+            pytest.param("2026-10-30", True, id="before"),
+            pytest.param("2027-02-28", False, id="from"),
+            pytest.param(None, False, id="no-migration"),
+        ],
+    )
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_a_runtime_before_the_new_binding_kinds_fails_the_try_without_a_retry(
+        self, mock_kill, make_proc, make_ti_context, schema_version, fails
+    ):
+        proc, _ = make_proc(is_dag_definition=True, schema_version=schema_version)
+        ti_context = self._context(make_ti_context, _PATH_PARAM, should_retry=True)
+
+        prepared = proc._prepare_ti_context(proc.ti, ti_context)
+
+        assert (prepared is None) is fails
+        if fails:
+            assert isinstance(proc._pending_terminal_state_msg, TaskState)
+            assert proc._pending_terminal_state_msg.state == TaskInstanceState.FAILED
+            assert (
+                "supervisor schema version 2027-02-28 or later"
+                in proc._pending_terminal_state_msg.retry_reason
+            )
+            mock_kill.assert_called_once_with(proc, signal.SIGKILL)
+
+    def test_a_runtime_before_the_new_binding_kinds_still_gets_the_old_ones(self, make_proc, make_ti_context):
+        proc, _ = make_proc(is_dag_definition=True, schema_version="2026-10-30")
+        entries = [{"name": "path", "kind": "literal", "value": "a.csv"}]
+
+        prepared = proc._prepare_ti_context(proc.ti, self._context(make_ti_context, *entries))
+
+        assert prepared is not None
+        assert _dump_bindings(prepared.arg_bindings) == entries
+
+    def test_answers_a_dag_definitions_request_from_the_dag_it_sent(self, make_proc, make_ti_context):
+        reply = ArgBindingsResult.model_validate(
+            {
+                "bindings": [
+                    {
+                        "name": "path",
+                        "kind": "literal",
+                        "value": {"p": 1},
+                        "apply_map": True,
+                        "kwarg": "path",
+                    },
+                    {
+                        "name": "minimum",
+                        "kind": "literal",
+                        "value": {"p": 1},
+                        "kwarg": "minimum",
+                        "fallback": None,
+                    },
+                ]
+            }
+        )
+        proc, sidecar = make_proc(reply, is_dag_definition=True)
+        ti_context = self._context(
+            make_ti_context, _PATH_PARAM, {"name": "minimum", "kind": "param", "default": None}
+        )
+        proc._prepare_ti_context(proc.ti, ti_context)
+        dag = {"tasks": [], "task_group": {"_group_id": None, "children": {}}}
+
+        proc._handle_request(ResolveArgBindings(dag=dag), log, 7)
+
+        [call] = sidecar.calls
+        assert isinstance(call, ResolveTaskArgs)
+        assert call.dag == dag
+        assert (call.bundle_info, call.dag_rel_path) == (None, None)
+        assert call.ti_context is ti_context
+        body = _sent_body(proc)
+        assert body["type"] == "ArgBindingsResult"
+        assert body["bindings"][1] == {
+            "name": "minimum",
+            "kind": "literal",
+            "value": {"p": 1},
+            "kwarg": "minimum",
+            "fallback": None,
+        }
+        assert "fallback" not in body["bindings"][0]
+
+    def test_forwards_a_stored_null_a_dag_definition_resolved_as_a_null_value(
+        self, make_proc, make_ti_context
+    ):
+        reply = ArgBindingsResult.model_validate(
+            {"bindings": [{"name": "path", "kind": "literal", "value": None}]}
+        )
+        proc, _ = make_proc(reply, is_dag_definition=True)
+        proc._prepare_ti_context(proc.ti, self._context(make_ti_context, _PATH_PARAM))
+
+        proc._handle_request(ResolveArgBindings(dag={}), log, 7)
+
+        assert _sent_body(proc)["bindings"] == [{"name": "path", "kind": "literal", "value": None}]
+
+    def test_forwards_what_the_sidecar_says_about_a_failed_resolution(self, make_proc, make_ti_context):
+        proc, _ = make_proc(ArgBindingsFailed(outcome="skip", error="not today"), is_dag_definition=True)
+        proc._prepare_ti_context(proc.ti, self._context(make_ti_context, _PATH_PARAM))
+
+        proc._handle_request(ResolveArgBindings(dag={}), log, 7)
+
+        assert _sent_body(proc) == {"type": "ArgBindingsFailed", "outcome": "skip", "error": "not today"}
+
+    @pytest.mark.parametrize(
+        ("is_dag_definition", "map_index", "entries"),
+        [
+            pytest.param(False, 1, [_PATH_PARAM], id="python-dag"),
+            pytest.param(True, -1, [_PATH_PARAM], id="not-mapped"),
+            pytest.param(True, 1, [], id="no-bindings"),
+        ],
+    )
+    def test_refuses_the_request_of_a_task_with_nothing_to_resolve(
+        self, make_proc, make_ti_context, is_dag_definition, map_index, entries
+    ):
+        proc, sidecar = make_proc(
+            ArgBindingsResult(bindings=[]), is_dag_definition=is_dag_definition, map_index=map_index
+        )
+        proc._prepare_ti_context(proc.ti, self._context(make_ti_context, *entries))
+        sidecar.calls.clear()
+
+        proc._handle_request(ResolveArgBindings(dag={}), log, 7)
+
+        assert sidecar.calls == []
+        body = _sent_body(proc)
+        assert (body["type"], body["outcome"]) == ("ArgBindingsFailed", "fail_without_retry")
 
 
 class TestResolveArtifactBundle:
@@ -2868,6 +3571,7 @@ class TestExecuteTaskNativeDagFile:
         mock_lock.return_value.__exit__.assert_called_once()
         assert mock_start.call_args.kwargs["command"] == ["/runtime", os.fspath(dag_file)]
         assert mock_start.call_args.kwargs["subprocess_schema_version"] == "2026-06-16"
+        assert mock_start.call_args.kwargs["is_dag_definition"] is True
         assert result.exit_code == 0
 
     @pytest.mark.usefixtures("mock_start", "mock_lock")
@@ -3106,6 +3810,7 @@ class TestExecuteTaskNativeDagFile:
         assert coordinator.scans == 1
         assert coordinator.recorded_dag_files == []
         assert mock_start.call_args.kwargs["command"] == ["/runtime"]
+        assert mock_start.call_args.kwargs["is_dag_definition"] is False
 
 
 class TestIsFileInBundle:
