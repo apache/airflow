@@ -102,7 +102,7 @@ class S3RemoteLogIO(LoggingMixin):  # noqa: D101
             self.log.warning("Skipping upload: path %s is outside base_log_folder %s", local_loc, base)
             return
 
-        remote_loc = os.path.join(self.remote_base, rel_path)
+        remote_loc = os.path.join(self.remote_base, rel_path if path.is_absolute() else path)
 
         if local_loc.is_file():
             # read log and remove old logs to get just the latest additions
