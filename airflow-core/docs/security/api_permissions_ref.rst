@@ -78,6 +78,14 @@ source code so it stays up to date as endpoints are added or changed.
      - ``/api/v2/assets/{asset_id}``
      - ``AssetAlias``
      - ``GET``
+   * - ``GET``
+     - ``/api/v2/assets/{asset_id}/deadlines``
+     - ``Asset``
+     - ``GET``
+   * - ``GET``
+     - ``/api/v2/assets/{asset_id}/deadlines``
+     - ``AssetAlias``
+     - ``GET``
    * - ``POST``
      - ``/api/v2/assets/{asset_id}/materialize``
      - ``Asset``
