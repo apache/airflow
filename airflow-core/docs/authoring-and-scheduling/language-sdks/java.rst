@@ -424,7 +424,7 @@ As in Python, every task right after a setup, a teardown aside, must keep the ``
 Dag that breaks this fails when it is registered, and when it is serialized it becomes an import error. A group
 holds setups and teardowns, and is never one. An edge out of a group leaves from its last tasks that are not
 teardowns, so the group's teardown runs beside the tasks that follow the group. Mapped setup and teardown tasks
-are not supported, and the Dag processor does not check the pairing of setups and teardowns yet.
+are not supported. The SDK checks these rules; the Dag processor does not.
 
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~
