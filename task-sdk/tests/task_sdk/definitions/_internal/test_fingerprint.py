@@ -34,6 +34,7 @@ from airflow.sdk import BaseOperator
 from airflow.sdk.bases.xcom import XComIterable
 from airflow.sdk.definitions._internal.fingerprint import InputFingerprint, to_canonical_json
 from airflow.sdk.definitions.xcom_arg import PlainXComArg, _ConcatResult, _MapResult, _ZipResult
+from airflow.sdk.exceptions import XComNotFound
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 from airflow.sdk.serde import serialize
@@ -48,6 +49,7 @@ def build_fingerprint(partial_kwargs: dict[str, Any] | None = None, **kwargs) ->
     """The input fingerprint of one run: by default of an operator whose ``arg2`` comes from an upstream."""
     kwargs.setdefault("stop_requested", lambda: False)
     kwargs.setdefault("log", Mock(spec=logging.Logger))
+    kwargs.setdefault("context", {})
     return InputFingerprint(
         {"arg2": make_xcom_arg(None)} if partial_kwargs is None else partial_kwargs, **kwargs
     )
@@ -67,7 +69,7 @@ class TestInputFingerprint:
         """
         script = (
             "from airflow.sdk.definitions._internal.fingerprint import InputFingerprint\n"
-            "fingerprint = InputFingerprint({}, stop_requested=lambda: False, log=None)\n"
+            "fingerprint = InputFingerprint({}, stop_requested=lambda: False, log=None, context={})\n"
             "print(fingerprint.compute({'tags': {'alpha', 'beta', 'gamma', 'delta'}, "
             "'nested': [frozenset({'x', 'y', 'z'})]}, None))\n"
         )
@@ -189,6 +191,84 @@ class TestUpstreamInputs:
             "op_args[0]": "rendered-0",
             "op_args[2][0]": "rendered-2-0",
         }
+
+    @pytest.mark.parametrize(
+        ("declare", "rendered", "path"),
+        [
+            pytest.param(lambda x: {"TOKEN": x}, ["TOKEN=upstream"], "arg2.TOKEN", id="mapping-to-list"),
+            pytest.param(lambda x: {"TOKEN": x}, {"token": "upstream"}, "arg2.TOKEN", id="renamed-key"),
+            pytest.param(lambda x: ["literal", x], ["upstream"], "arg2[1]", id="shorter-list"),
+            pytest.param(lambda x: [x], "upstream", "arg2[0]", id="list-to-str"),
+            pytest.param(lambda x: {"a": [x]}, None, "arg2.a[0]", id="nested-to-none"),
+        ],
+    )
+    def test_an_upstream_value_of_a_reshaped_partial_kwarg_is_resolved(self, declare, rendered, path):
+        upstream = make_xcom_arg(None)
+        upstream.resolve = Mock(spec=upstream.resolve, return_value="upstream")
+        context = {"ti": Mock(spec=RuntimeTaskInstance)}
+        fingerprint = build_fingerprint({"arg2": declare(upstream)}, context=context)
+
+        inputs = fingerprint.upstream_inputs.collect(SimpleNamespace(arg2=rendered))
+
+        assert inputs == {path: "upstream"}
+        upstream.resolve.assert_called_once_with(context)
+
+    def test_an_upstream_value_the_operator_keeps_under_another_name_is_resolved(self):
+        upstream = make_xcom_arg(None)
+        upstream.resolve = Mock(spec=upstream.resolve, return_value="upstream")
+
+        inputs = build_fingerprint({"arg2": upstream}).upstream_inputs.collect(SimpleNamespace())
+
+        assert inputs == {"arg2": "upstream"}
+
+    @pytest.mark.parametrize(
+        ("declare", "rendered", "path"),
+        [
+            pytest.param(lambda x: x, None, "arg2", id="top-level"),
+            pytest.param(lambda x: {"a": x}, {"a": None}, "arg2.a", id="in-a-mapping"),
+            pytest.param(lambda x: [x], [None], "arg2[0]", id="in-a-list"),
+        ],
+    )
+    def test_an_upstream_value_that_is_none_is_not_resolved_again(self, declare, rendered, path):
+        upstream = make_xcom_arg(None)
+        upstream.resolve = Mock(spec=upstream.resolve, return_value="upstream")
+
+        inputs = build_fingerprint({"arg2": declare(upstream)}).upstream_inputs.collect(
+            SimpleNamespace(arg2=rendered)
+        )
+
+        assert inputs == {path: None}
+        upstream.resolve.assert_not_called()
+
+    @pytest.mark.parametrize(("rendered", "resolves"), [(["TOKEN=upstream"], 1), ({"TOKEN": "upstream"}, 0)])
+    def test_upstream_values_are_resolved_once_for_all_the_indexes_of_a_run(self, rendered, resolves):
+        upstream = make_xcom_arg(None)
+        upstream.resolve = Mock(spec=upstream.resolve, return_value="upstream")
+        fingerprint = build_fingerprint({"arg2": {"TOKEN": upstream}})
+
+        fingerprints = {
+            fingerprint.compute({"arg1": index}, SimpleNamespace(arg2=rendered)) for index in range(5)
+        }
+
+        assert len(fingerprints) == 5
+        assert upstream.resolve.call_count == resolves
+
+    def test_an_upstream_value_that_cannot_be_resolved_again_leaves_the_input_without_a_fingerprint(self):
+        upstream = make_xcom_arg(None)
+        upstream.resolve = Mock(
+            spec=upstream.resolve,
+            side_effect=XComNotFound(dag_id="dag", task_id="upstream", key="return_value"),
+        )
+        log = Mock(spec=logging.Logger)
+        fingerprint = build_fingerprint({"arg2": {"TOKEN": upstream}}, log=log)
+
+        fingerprints = [
+            fingerprint.compute({"arg1": index}, SimpleNamespace(arg2=["TOKEN=x"])) for index in range(3)
+        ]
+
+        assert fingerprints == [None, None, None]
+        assert upstream.resolve.call_count == 1
+        log.warning.assert_called_once()
 
     @pytest.mark.parametrize(
         "lazy",

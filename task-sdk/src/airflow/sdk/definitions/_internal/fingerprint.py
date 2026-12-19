@@ -281,6 +281,10 @@ def _text_or_error(items: Sequence[Any], position: int) -> str | Exception:
         return e
 
 
+class _UpstreamUnresolvable(Exception):
+    """An upstream value the rendered operator no longer holds could not be resolved again."""
+
+
 class _UpstreamInputs:
     """
     The ``.partial()`` kwargs an upstream task provides, as one run's indexed tasks render them.
@@ -288,7 +292,8 @@ class _UpstreamInputs:
     Clearing the upstream together with the task can change them while an index's iterated input
     stays the same, so they belong in the fingerprint. Only XComArg values count, read back from the
     rendered operator wherever they sit, at the top level or at any depth of the mappings, lists and
-    tuples a partial kwarg holds, such as a ``@task``'s ``op_kwargs`` and ``op_args``. Other
+    tuples a partial kwarg holds, such as a ``@task``'s ``op_kwargs`` and ``op_args``, and resolved
+    again where the operator reshaped what holds them, so they can no longer be read back. Other
     templated values are left out on purpose: one like ``{{ ti.try_number }}`` changes with every
     attempt and would make every checkpoint look stale.
 
@@ -298,15 +303,26 @@ class _UpstreamInputs:
 
     :param partial_kwargs: the iterated operator's ``.partial()`` kwargs, as written in the DAG.
     :param lazy_digests: the run's digests of lazy upstream values, which stand for those values.
+    :param context: the iterated task's context, to resolve an upstream value the rendered operator
+        no longer holds where it was declared.
+    :param log: the iterated task's logger, for an upstream value that cannot be resolved again.
     """
 
-    __slots__ = ("_declared", "_digest", "_lazy_digests", "_lock")
+    __slots__ = ("_context", "_declared", "_digest", "_lazy_digests", "_lock", "_log")
 
-    def __init__(self, partial_kwargs: Mapping[str, Any], lazy_digests: _LazyDigests) -> None:
+    def __init__(
+        self,
+        partial_kwargs: Mapping[str, Any],
+        lazy_digests: _LazyDigests,
+        context: Mapping[str, Any],
+        log: Logger,
+    ) -> None:
         self._declared = {
             key: value for key, value in partial_kwargs.items() if any(XComArg.iter_xcom_references(value))
         }
         self._lazy_digests = lazy_digests
+        self._context = context
+        self._log = log
         self._digest: hashlib._Hash | None | ArgNotSet = NOTSET
         self._lock = threading.Lock()
 
@@ -314,7 +330,8 @@ class _UpstreamInputs:
         """
         Return a digest that has taken them in, for one index to go on with.
 
-        None when serde cannot serialize one of them.
+        None when serde cannot serialize one of them, or when one the operator reshaped cannot be
+        resolved again: the input then has no fingerprint and runs again, it does not fail.
 
         Their canonical JSON is taken once per run from ``unmapped_task`` once rendered, and hashed
         once; each call gets a copy of that state, which is what ``hash.copy()`` is for. Without a
@@ -327,6 +344,9 @@ class _UpstreamInputs:
                 try:
                     text = to_canonical_json(self.collect(unmapped_task))
                     self._digest = hashlib.sha256(text.encode() + b"\n")
+                except _UpstreamUnresolvable as e:
+                    self._log.warning("Cannot fingerprint the upstream input %s: %s", e.args[0], e.__cause__)
+                    self._digest = None
                 except (TypeError, ValueError, AttributeError, RecursionError):
                     self._digest = None
             digest = self._digest
@@ -336,7 +356,7 @@ class _UpstreamInputs:
         """Collect the rendered value of every XComArg in the partial kwargs, by its path."""
         inputs: dict[str, Any] = {}
         for key, value in self._declared.items():
-            self._collect(key, value, getattr(unmapped_task, key, None), inputs)
+            self._collect(key, value, getattr(unmapped_task, key, NOTSET), inputs)
         return inputs
 
     def _collect(self, path: str, declared: Any, rendered: Any, inputs: dict[str, Any]) -> None:
@@ -345,11 +365,17 @@ class _UpstreamInputs:
 
         ``declared`` is a partial kwarg as written in the Dag and ``rendered`` the same value once
         rendered, walked side by side: a mapping by key (``op_kwargs.cfg.x``), a list or tuple by
-        position (``op_args[0]``). A part rendered into another shape than it was declared in is
-        recorded as None. A lazy sequence, any but :data:`EAGER_SEQUENCES`, is recorded as the digest
-        of its items.
+        position (``op_args[0]``). Where a part was rendered into another shape than it was declared
+        in, ``rendered`` is NOTSET from there down and each XComArg is resolved instead, as an
+        operator may reshape a templated field while rendering it (a dict into a list of objects). A
+        lazy sequence, any but :data:`EAGER_SEQUENCES`, is recorded as the digest of its items.
         """
         if isinstance(declared, XComArg):
+            if rendered is NOTSET:
+                try:
+                    rendered = declared.resolve(self._context)
+                except Exception as e:
+                    raise _UpstreamUnresolvable(path) from e
             inputs[path] = (
                 self._lazy_digests.get_digest(path, rendered)
                 if isinstance(rendered, Sequence) and not isinstance(rendered, EAGER_SEQUENCES)
@@ -357,14 +383,14 @@ class _UpstreamInputs:
             )
         elif isinstance(declared, Mapping):
             for name, nested in declared.items():
-                value = rendered.get(name) if isinstance(rendered, Mapping) else None
+                value = rendered.get(name, NOTSET) if isinstance(rendered, Mapping) else NOTSET
                 self._collect(f"{path}.{name}", nested, value, inputs)
         elif isinstance(declared, (list, tuple)):
             for position, nested in enumerate(declared):
                 value = (
                     rendered[position]
                     if isinstance(rendered, (list, tuple)) and position < len(rendered)
-                    else None
+                    else NOTSET
                 )
                 self._collect(f"{path}[{position}]", nested, value, inputs)
 
@@ -383,15 +409,21 @@ class InputFingerprint:
     :param stop_requested: whether the run was asked to stop; a kill ends the read of a large lazy
         upstream before its next request.
     :param log: the iterated task's logger, for a lazy upstream item that cannot be read.
+    :param context: the iterated task's context (see :class:`_UpstreamInputs`).
     """
 
     __slots__ = ("upstream_inputs",)
 
     def __init__(
-        self, partial_kwargs: Mapping[str, Any], *, stop_requested: Callable[[], bool], log: Logger
+        self,
+        partial_kwargs: Mapping[str, Any],
+        *,
+        stop_requested: Callable[[], bool],
+        log: Logger,
+        context: Mapping[str, Any],
     ) -> None:
         self.upstream_inputs = _UpstreamInputs(
-            partial_kwargs, _LazyDigests(stop_requested=stop_requested, log=log)
+            partial_kwargs, _LazyDigests(stop_requested=stop_requested, log=log), context, log
         )
 
     def compute(self, mapped_kwargs: Mapping[str, Any], unmapped_task: BaseOperator) -> str | None:
