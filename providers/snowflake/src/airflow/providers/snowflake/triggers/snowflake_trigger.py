@@ -93,7 +93,13 @@ class SnowflakeSqlApiTrigger(BaseTrigger):
                     elif status == "success":
                         break
                     elif status == "error":
-                        yield TriggerEvent(statement_status)
+                        yield TriggerEvent(
+                            {
+                                **statement_status,
+                                "query_id": query_id,
+                                "statement_query_ids": self.query_ids,
+                            }
+                        )
                         return
                     else:
                         raise RuntimeError(
