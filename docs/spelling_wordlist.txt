@@ -256,6 +256,7 @@ chakra
 Changelog
 changelog
 charset
+ChartDB
 chatbot
 chatbots
 CheckOperator
@@ -463,6 +464,7 @@ datetime
 Datetimes
 datetimes
 dbapi
+dbdiagram
 DBs
 dbs
 dbt
