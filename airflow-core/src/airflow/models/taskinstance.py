@@ -534,17 +534,16 @@ def clear_task_instances(
         ti = original if original in session else session.get(TaskInstance, original.id)
         if ti is None or ti.working_set is not True:
             raise ValueError("An archived task instance cannot be cleared")
+        if prevent_running_task and ti.state in (TaskInstanceState.QUEUED, TaskInstanceState.SCHEDULED):
+            raise AirflowClearRunningTaskException(
+                "AirflowClearRunningTaskException: Disable 'prevent_running_task' to proceed, or wait until the task is not running, queued, or scheduled state."
+            )
         if ti.state in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING):
             if prevent_running_task:
                 raise AirflowClearRunningTaskException(
                     "AirflowClearRunningTaskException: Disable 'prevent_running_task' to proceed, or wait until the task is not running, queued, or scheduled state."
                 )
-                # Prevents the task from re-running and clearing when prevent_running_task from the frontend and the tas is running is True.
-
             ti.state = TaskInstanceState.RESTARTING
-        # If a task is cleared when running and the prevent_running_task is false,
-        # set its state to RESTARTING so that
-        # the task is terminated and becomes eligible for retry.
         elif ti.id in superseded_ti_ids or (
             ti.region_id == SENTINEL_REGION_ID and (ti.dag_id, ti.run_id, ti.task_id) in legacy_keys
         ):
@@ -1025,7 +1024,14 @@ def apply_loop_clear_scope(
         raise ValueError("Clear selection must belong to one DagRun")
     dag_id, run_id = run_keys.pop()
     if prevent_running_task and any(
-        ti.state in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING) for ti in tis
+        ti.state
+        in (
+            TaskInstanceState.RUNNING,
+            TaskInstanceState.RESTARTING,
+            TaskInstanceState.QUEUED,
+            TaskInstanceState.SCHEDULED,
+        )
+        for ti in tis
     ):
         raise AirflowClearRunningTaskException("Cannot clear running task instances")
     if later_loop_iterations:
