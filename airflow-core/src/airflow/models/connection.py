@@ -93,6 +93,14 @@ def sanitize_conn_id(conn_id: str | None, max_length=CONN_ID_MAX_LEN) -> str | N
     return res.group(0)
 
 
+def _is_json(value: str) -> bool:
+    try:
+        json.loads(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _parse_netloc_to_hostname(uri_parts):
     """
     Parse a URI string to get the correct Hostname.
@@ -373,11 +381,8 @@ class Connection(Base, FernetFieldsMixin, LoggingMixin):
 
         if self.extra:
             extra_dict = self.extra_dejson
-            can_flatten = True
-            for value in extra_dict.values():
-                if not isinstance(value, str):
-                    can_flatten = False
-                    break
+            # _parse_from_uri JSON-decodes query values, so a string such as "123" must go in __extra__.
+            can_flatten = all(isinstance(value, str) and not _is_json(value) for value in extra_dict.values())
 
             try:
                 query: str | None = urlencode(extra_dict)
