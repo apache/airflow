@@ -1,0 +1,238 @@
+<!doctype html>
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ingestion</title>
+<style>
+  :root { color-scheme: light; --page: #f9f9f9; --surface: #fff; --text: #191919; --muted: #666;
+    --line: #e7e7e7; --series: #257de0; --critical: #dc3c3d; --good: #0aac23; }
+  :root[data-theme="dark"] { color-scheme: dark; --page: #0b0b0b; --surface: #191919; --text: #efefef;
+    --muted: #9c9c9c; --line: #303030; --series: #338ced; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px; background: var(--page); color: var(--text);
+    font: 14px/1.45 system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0 auto 0 0; }
+  input, select, button { font: inherit; color: inherit; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  section { background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+    padding: 16px; margin-bottom: 16px; }
+  .top { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; }
+  h2 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
+  .muted { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .table { overflow-x: auto; margin-top: 12px; }
+  table { border-collapse: collapse; width: 100%; white-space: nowrap; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-top: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; border-top: 0; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .mark::before { content: ""; display: inline-block; margin-right: 6px; font-weight: 700; }
+  .success::before { content: "✓"; color: var(--good); }
+  .failed::before { content: "✕"; color: var(--critical); }
+  svg { display: block; overflow: visible; }
+  .hit { fill: transparent; }
+  .hit:hover, .hit:focus { fill: var(--text); fill-opacity: .08; outline: none; }
+  #tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 10px; font-size: 12px; white-space: pre-line; max-width: 320px;
+    box-shadow: 0 2px 8px #0003; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Ingestion</h1>
+  <input id="filter" type="search" placeholder="Filter by Dag, task or stream" size="28" aria-label="Filter">
+  <select id="runs" aria-label="Dag runs to load">
+    <option value="20">Last 20 Dag runs</option>
+    <option value="50" selected>Last 50 Dag runs</option>
+    <option value="200">Last 200 Dag runs</option>
+  </select>
+  <button id="refresh">Refresh</button>
+</header>
+<main id="main" aria-live="polite"></main>
+<div id="tip" role="tooltip" hidden></div>
+<script>
+const $ = id => document.getElementById(id);
+const dagId = new URLSearchParams(location.search).get("dag_id");
+const SHOWN_RUNS = 10, TREND_RUNS = 30;
+let streams = [], notes = [];
+const expanded = new Set();
+
+function applyTheme() {
+  let dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  try {
+    const root = parent !== window && parent.document.documentElement;
+    if (root) dark = root.classList.contains("dark") || root.dataset.theme === "dark";
+  } catch { /* not embedded in Airflow */ }
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+}
+applyTheme();
+try {
+  new MutationObserver(applyTheme).observe(parent.document.documentElement, { attributes: true });
+} catch { /* not embedded in Airflow */ }
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+function svg(tag, attributes) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  return node;
+}
+const number = v => v == null ? "–" : v.toLocaleString("en-US");
+function bytes(v) {
+  if (v == null) return "–";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${i ? v.toFixed(1) : v} ${units[i]}`;
+}
+const seconds = v => v == null ? "–" : v < 60 ? `${v.toFixed(2)} s` : `${Math.floor(v / 60)} min ${Math.round(v % 60)} s`;
+const time = v => new Date(v).toLocaleString();
+
+const METRICS = [
+  ["rows_written", "Rows out", number], ["rows_read", "Rows in", number],
+  ["bytes_written", "Bytes out", bytes], ["bytes_read", "Bytes in", bytes],
+  ["duration_s", "Duration", seconds],
+];
+const COLUMNS = [
+  ["Run", r => time(r.run_after), ""],
+  ["Status", r => r.status ?? "unknown", "status"],
+  ["Rows in", r => number(r.rows_read), "num", "rows_read", true],
+  ["Rows out", r => number(r.rows_written), "num", "rows_written", true],
+  ["Bytes in", r => bytes(r.bytes_read), "num", "bytes_read", true],
+  ["Bytes out", r => bytes(r.bytes_written), "num", "bytes_written", true],
+  ["Files in", r => number(r.files_read), "num", "files_read", true],
+  ["Files out", r => number(r.files_written), "num", "files_written", true],
+  ["Duration", r => seconds(r.duration_s), "num"],
+  ["Parts", r => number(r.parts), "num"],
+  ["Cursor", r => r.cursor_value ?? "–", "", "cursor_value", true],
+];
+
+function trend(runs) {
+  const metric = METRICS.find(([field]) => runs.some(r => r[field] != null));
+  if (!metric) return el("div");
+  const [field, label, format] = metric;
+  const shown = runs.slice(0, TREND_RUNS).reverse();
+  const slot = 10, height = 44, width = shown.length * slot;
+  const max = Math.max(...shown.map(r => r[field] ?? 0), 0);
+  const chart = svg("svg", { width, height: height + 12, role: "img", "aria-label": `${label} per run, oldest to newest` });
+  chart.append(svg("line", { x1: 0, x2: width, y1: height + .5, y2: height + .5, stroke: "var(--line)" }));
+  shown.forEach((run, i) => {
+    const value = run[field], x = i * slot + 1, w = slot - 2;
+    const failed = run.status === "failed";
+    if (value) {
+      const h = Math.max(value / max * (height - 4), 2), r = Math.min(3, h), y = height - h;
+      chart.append(svg("path", {
+        d: `M${x},${height}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${height}Z`,
+        fill: failed ? "var(--critical)" : "var(--series)",
+      }));
+    }
+    if (failed) chart.append(svg("path", {
+      d: `M${x + 1},${height + 4}l6,6m0,-6l-6,6`, stroke: "var(--critical)", "stroke-width": 2,
+    }));
+    const hit = svg("rect", { class: "hit", x: i * slot, y: 0, width: slot, height: height + 12, tabindex: 0,
+      "aria-label": `${time(run.run_after)}: ${format(value)}, ${run.status ?? "unknown"}` });
+    const show = () => {
+      const tip = $("tip"), box = hit.getBoundingClientRect();
+      tip.textContent = `${label}: ${format(value)}\n${run.status ?? "unknown"}, ${time(run.run_after)}\n${run.run_id}`;
+      tip.hidden = false;
+      tip.style.left = `${Math.max(8, Math.min(box.left, innerWidth - tip.offsetWidth - 8))}px`;
+      tip.style.top = `${box.top > tip.offsetHeight + 12 ? box.top - tip.offsetHeight - 6 : box.bottom + 6}px`;
+    };
+    const hide = () => { $("tip").hidden = true; };
+    for (const name of ["mouseenter", "focus"]) hit.addEventListener(name, show);
+    for (const name of ["mouseleave", "blur"]) hit.addEventListener(name, hide);
+    chart.append(hit);
+  });
+  return el("div", {}, el("div", { className: "muted", textContent: `${label} per run, peak ${format(max)}` }), chart);
+}
+
+function table(stream, key) {
+  const runs = expanded.has(key) ? stream.runs : stream.runs.slice(0, SHOWN_RUNS);
+  // A count no run of the stream reports gets no column: a file copy has no rows, a table copy no files.
+  const columns = COLUMNS.filter(([, , , field, optional]) => !optional || stream.runs.some(r => r[field] != null));
+  const cursorField = stream.runs.find(r => r.cursor_field)?.cursor_field;
+  const header = name => name === "Cursor" && cursorField ? `Cursor (${cursorField})` : name;
+  const head = el("tr", {}, ...columns.map(([name, , kind]) => el("th", { textContent: header(name), className: kind })));
+  const body = runs.map(run => el("tr", { title: run.run_id }, ...columns.map(([, text, kind, field]) => {
+    if (kind === "status") return el("td", {}, el("span", { className: `mark ${run.status ?? ""}`, textContent: text(run) }));
+    const wasRequeried = run.requeried_fields.includes(field);
+    return el("td", { className: kind, textContent: text(run) + (wasRequeried ? " (re-queried)" : "") });
+  })));
+  return el("div", { className: "table" }, el("table", {}, el("thead", {}, head), el("tbody", {}, ...body)));
+}
+
+function card(stream) {
+  const key = JSON.stringify([stream.dag_id, stream.task_id, stream.stream]);
+  const last = stream.runs[0];
+  const route = [last.source_uri, last.destination_uri].filter(Boolean).join(" → ");
+  const node = el("section", {},
+    el("div", { className: "top" },
+      el("div", {},
+        el("h2", { textContent: stream.stream ?? stream.task_id }),
+        el("div", { className: "muted", textContent: stream.stream == null ? stream.dag_id : `${stream.dag_id} / ${stream.task_id}` }),
+        el("div", { className: "muted", textContent: route })),
+      trend(stream.runs)),
+    table(stream, key));
+  if (stream.runs.length > SHOWN_RUNS) {
+    const open = expanded.has(key);
+    node.append(el("button", {
+      textContent: open ? "Show fewer" : `Show all ${stream.runs.length} runs`,
+      onclick: () => { open ? expanded.delete(key) : expanded.add(key); render(); },
+    }));
+  }
+  return node;
+}
+
+function render() {
+  const text = $("filter").value.trim().toLowerCase();
+  const shown = streams.filter(s => `${s.dag_id} ${s.task_id} ${s.stream ?? ""}`.toLowerCase().includes(text));
+  const empty = streams.length ? "No stream matches the filter." : "No task has published transfer stats yet.";
+  $("main").replaceChildren(
+    ...notes.map(textContent => el("p", { className: "muted", textContent })),
+    ...(shown.length ? shown.map(card) : [el("p", { textContent: empty })]));
+}
+
+async function load() {
+  const query = new URLSearchParams({ max_runs: $("runs").value });
+  if (dagId) query.set("dag_id", dagId);
+  try {
+    const response = await fetch(`api/streams?${query}`);
+    if (!response.ok) throw new Error(`the server answered ${response.status}`);
+    const data = await response.json();
+    streams = data.streams;
+    notes = [];
+    if (data.truncated) notes.push("Older runs exist. Load more Dag runs to see them.");
+    if (data.unreadable) notes.push(`${data.unreadable} entries could not be read.`);
+    render();
+  } catch (error) {
+    $("main").replaceChildren(el("p", { textContent: `Could not load the stats: ${error.message}.` }));
+  }
+}
+$("filter").addEventListener("input", render);
+$("runs").addEventListener("change", load);
+$("refresh").addEventListener("click", load);
+load();
+</script>
+</body>
+</html>

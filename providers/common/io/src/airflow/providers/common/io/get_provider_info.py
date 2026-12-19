@@ -44,6 +44,12 @@ def get_provider_info():
                 "python-modules": ["airflow.providers.common.io.operators.file_transfer"],
             }
         ],
+        "plugins": [
+            {
+                "name": "common_io_transfer_stats",
+                "plugin-class": "airflow.providers.common.io.plugins.transfer_stats.TransferStatsPlugin",
+            }
+        ],
         "asset-uris": [
             {
                 "schemes": ["file"],

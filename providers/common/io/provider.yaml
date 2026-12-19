@@ -79,6 +79,10 @@ operators:
 xcom:
   - airflow.providers.common.io.xcom.backend
 
+plugins:
+  - name: common_io_transfer_stats
+    plugin-class: airflow.providers.common.io.plugins.transfer_stats.TransferStatsPlugin
+
 asset-uris:
   - schemes: [file]
     handler: airflow.providers.common.io.assets.file.sanitize_uri

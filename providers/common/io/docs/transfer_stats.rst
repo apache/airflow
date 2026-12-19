@@ -56,6 +56,18 @@ it copied and their bytes, as one stream without a name; keys it skips count as 
 copy reports ``status="failed"`` and no counts, because part of it may have been written. See
 :ref:`howto/operator:FileTransferOperator`.
 
+Ingestion view
+--------------
+
+On Airflow 3.4 and later, this provider adds an **Ingestion** view to the *Browse* menu and to each
+Dag's page. It reads only the ``transfer_stats`` XComs, so it shows any transfer that publishes them,
+whatever its operator. For each Dag, task and stream it lists the newest Dag runs with their counts,
+duration and status, and charts the trend. The parts of one Dag run, such as mapped task instances,
+are summed; one part with an unknown count makes the sum unknown.
+
+A user sees only the Dags whose XComs they may read. XComs kept outside the database by a custom
+XCom backend cannot be shown and are counted as unreadable.
+
 Example
 -------
 
