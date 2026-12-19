@@ -196,6 +196,7 @@ export const Header = ({
           </>
         )
       }
+      description={dag?.description?.trim()}
       error={error}
       errorClosable
       icon={<DagIcon />}
