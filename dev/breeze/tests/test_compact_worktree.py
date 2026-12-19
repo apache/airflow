@@ -20,6 +20,7 @@ import errno
 import os
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -163,6 +164,51 @@ def test_post_checkout_hook_runs_once_without_replacing_files(repo, tmp_path, cl
     )
     assert (target / "hook.log").read_text() == "ran\n"
     assert not clones
+
+
+def test_hook_only_in_target_revision_prevents_replacement(repo, tmp_path, clones):
+    git(repo, "config", "core.hooksPath", ".githooks")
+    hook = repo / ".githooks/post-checkout"
+    hook.parent.mkdir()
+    hook.write_text("#!/bin/sh\necho ran > hook.log\n")
+    hook.chmod(0o755)
+    git(repo, "add", "--chmod=+x", ".githooks/post-checkout")
+    git(repo, "commit", "-qm", "Add a versioned hook")
+    revision = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "--detach", "HEAD~1")
+    assert not hook.exists()
+    target = tmp_path / "target"
+    assert compact_worktree.create_worktree(repo, target, revision) == (
+        0,
+        "A post-checkout hook is configured.",
+    )
+    assert not clones
+
+
+@pytest.mark.skipif(
+    not compact_worktree._MACOS or compact_worktree._O_NOFOLLOW_ANY is None,
+    reason="Requires macOS O_NOFOLLOW_ANY",
+)
+@pytest.mark.parametrize("redirect", ["source", "destination"])
+def test_macos_clone_rejects_symlinked_parent(tmp_path, redirect):
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    source.mkdir()
+    destination.mkdir()
+    (source / "file").write_bytes(b"data")
+    outside = tmp_path / "outside"
+    (tmp_path / redirect).rename(outside)
+    (tmp_path / redirect).symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError, check=lambda error: error.errno == errno.ELOOP):
+        compact_worktree._clone(source / "file", destination / "copy")
+    assert not (destination / "copy").exists()
+
+
+def test_macos_clone_without_nofollow_any_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr(compact_worktree, "_MACOS", True)
+    monkeypatch.setattr(compact_worktree, "_O_NOFOLLOW_ANY", None)
+    with pytest.raises(OSError, check=lambda error: error.errno == errno.ENOTSUP):
+        compact_worktree._clone(tmp_path / "source", tmp_path / "copy")
 
 
 def test_clone_failure_retains_checkout(repo, tmp_path, clones, monkeypatch):
@@ -586,7 +632,7 @@ def test_linux_does_not_clone_through_a_directory_symlink(repo, tmp_path, monkey
     monkeypatch.setattr(compact_worktree, "_MACOS", False)
     monkeypatch.setattr(compact_worktree, "_FICLONE", 0)
     monkeypatch.setattr(compact_worktree, "_read_attributes", lambda path: b"")
-    monkeypatch.setattr(compact_worktree.fcntl, "ioctl", clone)
+    monkeypatch.setattr(compact_worktree, "fcntl", SimpleNamespace(ioctl=clone))
     target = tmp_path / "target"
     assert compact_worktree.create_worktree(repo, target, "HEAD") == (3, "")
     assert b"secret" not in seen

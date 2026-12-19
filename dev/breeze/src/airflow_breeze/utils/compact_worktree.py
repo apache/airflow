@@ -34,7 +34,7 @@ from tempfile import TemporaryDirectory
 from airflow_breeze.utils.run_utils import run_command
 
 _MACOS = sys.platform == "darwin"
-_CLONE_NOFOLLOW_ANY = 0x0008
+_O_NOFOLLOW_ANY = getattr(os, "O_NOFOLLOW_ANY", None)
 _CLONE_NOOWNERCOPY = 0x0002
 _XATTR_NOFOLLOW = 1
 _ACL_TYPE_EXTENDED = 0x100
@@ -56,7 +56,10 @@ _GIT_OVERRIDES = (
 
 @cache
 def _get_libc() -> ctypes.CDLL:
-    return ctypes.CDLL(None, use_errno=True)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if _MACOS:
+        libc.fclonefileat.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
+    return libc
 
 
 def _run_git(root: Path, *args: str) -> bytes:
@@ -152,9 +155,20 @@ def _open_linux_source(source: Path) -> int:
 
 def _clone(source: Path, temporary: Path) -> None:
     if _MACOS:
-        if _get_libc().clonefile(bytes(source), bytes(temporary), _CLONE_NOFOLLOW_ANY | _CLONE_NOOWNERCOPY):
-            code = ctypes.get_errno()
-            raise OSError(code, os.strerror(code))
+        # macOS 14 supports O_NOFOLLOW_ANY on open but rejects CLONE_NOFOLLOW_ANY on clonefile.
+        if _O_NOFOLLOW_ANY is None:
+            raise OSError(errno.ENOTSUP, "Cannot open clone paths without following symlinks")
+        flags = os.O_RDONLY | _O_NOFOLLOW_ANY
+        with os.fdopen(os.open(source, flags | os.O_NONBLOCK), "rb") as src:
+            directory = os.open(temporary.parent, flags | os.O_DIRECTORY)
+            try:
+                if _get_libc().fclonefileat(
+                    src.fileno(), directory, os.fsencode(temporary.name), _CLONE_NOOWNERCOPY
+                ):
+                    code = ctypes.get_errno()
+                    raise OSError(code, os.strerror(code))
+            finally:
+                os.close(directory)
     elif _FICLONE is not None:
         with (
             os.fdopen(_open_linux_source(source), "rb") as src,
