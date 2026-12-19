@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime
 import ftplib  # nosec: B402
 import logging
+import posixpath
 from collections.abc import Callable
 from contextlib import suppress
 from typing import Any, cast
@@ -121,14 +122,45 @@ class FTPHook(BaseHook):
         conn = self.get_conn()
         return conn.nlst(path)
 
-    def create_directory(self, path: str) -> None:
+    def create_directory(self, path: str, *, parents: bool = False, exist_ok: bool = False) -> None:
         """
         Create a directory on the remote system.
 
         :param path: full path to the remote directory to create
+        :param parents: also create any missing parent directories of ``path``
+        :param exist_ok: do not fail when ``path`` is already a directory
         """
         conn = self.get_conn()
-        conn.mkd(path)
+        self._make_directory(conn, path, parents=parents, exist_ok=exist_ok)
+
+    def _make_directory(self, conn: ftplib.FTP, path: str, *, parents: bool, exist_ok: bool) -> None:
+        parent = posixpath.dirname(path.rstrip("/"))
+        try:
+            conn.mkd(path)
+            return
+        except ftplib.error_perm:
+            if not (parents or exist_ok):
+                raise
+            # MKD answers 550 for a directory that already exists as for one it cannot create,
+            # so only CWD tells them apart.
+            if self._is_directory(conn, path):
+                if exist_ok:
+                    return
+                raise
+            if not parents or not parent or parent == path:
+                raise
+        self._make_directory(conn, parent, parents=True, exist_ok=True)
+        self._make_directory(conn, path, parents=False, exist_ok=exist_ok)
+
+    @staticmethod
+    def _is_directory(conn: ftplib.FTP, path: str) -> bool:
+        working_directory = conn.pwd()
+        try:
+            conn.cwd(path)
+        except ftplib.error_perm:
+            return False
+        conn.cwd(working_directory)
+        return True
 
     def delete_directory(self, path: str) -> None:
         """
