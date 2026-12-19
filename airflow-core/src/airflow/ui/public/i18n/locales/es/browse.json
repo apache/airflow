@@ -63,6 +63,50 @@
     },
     "title": "Plazos"
   },
+  "triggers": {
+    "columns": {
+      "dagsAffected": "Dags Afectados",
+      "failures": "Fallos",
+      "kind": "Tipo",
+      "lastError": "Último Error",
+      "lastEvent": "Último Evento",
+      "status": "Estado",
+      "triggerer": "Triggerer",
+      "usedBy": "Usado Por"
+    },
+    "detail": {
+      "firstFailedAt": "Fallando Desde",
+      "lastFailedAt": "Último Fallo",
+      "noReadableScheduledDags": "Ninguno que puedas leer",
+      "scheduledDags": "Dags Programados"
+    },
+    "filters": {
+      "triggererHostname": "Nombre de Host del Triggerer"
+    },
+    "forbidden": {
+      "description": "Los triggers se muestran a quien puede ver aquello para lo que se ejecutan: las instancias de tarea o las ejecuciones de un Dag, o un Asset que vigilan. No puedes ver ninguno de ellos.",
+      "title": "No hay triggers para mostrar"
+    },
+    "kind": {
+      "asset_watcher": "Watcher de Asset",
+      "callback": "Callback",
+      "task": "Tarea"
+    },
+    "notFound": {
+      "backToList": "Volver a Triggers",
+      "description": "Los triggers se eliminan cuando se disparan o cuando termina aquello para lo que se ejecutan, así que lo más probable es que este haya finalizado.",
+      "title": "Este trigger ya no existe"
+    },
+    "status": {
+      "failing": "Fallando",
+      "finished": "Finalizado",
+      "orphaned": "Huérfano"
+    },
+    "statusHint": {
+      "finished": "Falló y ya nada lo usa. Se conserva durante un tiempo y luego se elimina.",
+      "orphaned": "Su triggerer se detuvo. Está esperando a que otro triggerer se haga cargo de él."
+    }
+  },
   "xcom": {
     "add": {
       "error": "Error al agregar XCom",
