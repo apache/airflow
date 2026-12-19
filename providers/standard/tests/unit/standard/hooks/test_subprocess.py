@@ -17,10 +17,12 @@
 # under the License.
 from __future__ import annotations
 
+import os
 import signal
+import socket
 from io import BufferedReader
 from pathlib import Path
-from subprocess import PIPE, STDOUT, Popen
+from subprocess import DEVNULL, PIPE, STDOUT, Popen
 from tempfile import TemporaryDirectory
 from unittest import mock
 from unittest.mock import MagicMock
@@ -105,8 +107,29 @@ class TestSubprocessHook:
             restore_signals=True,
             start_new_session=True,
             stderr=STDOUT,
+            stdin=DEVNULL,
             stdout=PIPE,
         )
+
+    def test_run_command_does_not_inherit_stdin(self):
+        """
+        In a task process stdin is the socket to the supervisor. The command must not inherit it,
+        otherwise bash treats it as a remote shell and reads ``~/.bashrc``.
+        """
+        hook = SubprocessHook()
+        parent, child = socket.socketpair()
+        saved_stdin = os.dup(0)
+        try:
+            os.dup2(child.fileno(), 0)
+            result = hook.run_command(
+                command=["bash", "-c", '[ -S /dev/stdin ] && echo "socket" || echo "not a socket"']
+            )
+        finally:
+            os.dup2(saved_stdin, 0)
+            os.close(saved_stdin)
+            parent.close()
+            child.close()
+        assert result.output == "not a socket"
 
     def test_run_command_closes_stdout_pipe(self):
         hook = SubprocessHook()
