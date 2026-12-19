@@ -1638,7 +1638,7 @@ class IndexedTaskUnmapper:
         self._partial_object_copies = PartialObjectCopies(operator, mapped_operator)
         # One per run, as it keeps what is the same for every index of the run.
         self._input_fingerprint = InputFingerprint(
-            operator.partial_kwargs, stop_requested=stop_requested, log=operator.log
+            operator.partial_kwargs, stop_requested=stop_requested, log=operator.log, context=context
         )
         #: The outlets the indexed operators have that the iterated task does not declare, added in
         #: their ``__init__`` or while they ran, in the order they were noted; appended to from worker
