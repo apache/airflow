@@ -170,8 +170,12 @@ class BundleUsageTrackingManager:
             log_info("removing stale bundle.")
             with open(info.lock_file_path, "a") as f:
                 flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)  # exclusive lock, do not wait
-                # remove the actual bundle copy
-                shutil.rmtree(bundle_version_path)
+                # A missing version directory means the bundle copy is already gone.
+                # Remove its tracking file, but let other filesystem errors surface.
+                try:
+                    shutil.rmtree(bundle_version_path)
+                except FileNotFoundError:
+                    log_info("bundle version directory already missing; removing tracking file.")
                 # remove the lock file
                 os.remove(info.lock_file_path)
         except BlockingIOError:
@@ -231,7 +235,10 @@ class BundleUsageTrackingManager:
         for bundle in bundles:
             if not bundle.supports_versioning:
                 continue
-            self.remove_stale_bundle_versions_for_bundle(bundle_name=bundle.name)
+            try:
+                self.remove_stale_bundle_versions_for_bundle(bundle_name=bundle.name)
+            except Exception:
+                log.exception("Error removing stale bundle versions. bundle_name=%s", bundle.name)
 
 
 @dataclass(frozen=True)
