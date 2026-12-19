@@ -39,9 +39,9 @@ from airflow.utils.log import trigger_log_reader
 from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.trigger_log import get_trigger_log_dir, get_trigger_log_rotated_mark_path
 from airflow.utils.log.trigger_log_reader import (
-    _get_last_dead_jobs_on_live_hosts,
     _get_triggerer_job_ends,
     _get_triggerer_job_ids,
+    _get_watcher_log_hosts,
     read_trigger_logs,
     read_trigger_logs_since,
     read_trigger_logs_with_cursor,
@@ -147,9 +147,9 @@ def triggerer_job_ends():
 
 
 @pytest.fixture(autouse=True)
-def dead_jobs_on_live_hosts():
+def watcher_log_hosts():
     with mock.patch.object(
-        trigger_log_reader, "_get_last_dead_jobs_on_live_hosts", autospec=True, return_value={}
+        trigger_log_reader, "_get_watcher_log_hosts", autospec=True, return_value={}
     ) as jobs:
         yield jobs
 
@@ -595,6 +595,27 @@ def test_a_watcher_moved_to_an_older_triggerer_is_read_there_first(fetch, no_rem
     assert messages[0].sources[-1] == "Older logs, of triggerer job 5, were not read."
 
 
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_watchers_logs_are_read_from_its_previous_triggerer_after_it_recovers(
+    fetch, triggerer_jobs, watcher_log_hosts
+):
+    # Job 3 missed heartbeats and job 5 took over. Both jobs are now healthy, but job 5 still owns the watcher.
+    triggerer_jobs.return_value = [3, 5]
+    watcher_log_hosts.return_value = {3: "trig-a", 5: "trig-b"}
+    served = {
+        _url(f"{_dir(3)}/trigger.log"): _line(1, "before handoff"),
+        f"http://trig-b:8794/log/{_dir(5)}/trigger.log": _line(5, "after handoff"),
+    }
+
+    def serve(url, relative_path, **kwargs):
+        return _live(served[url]) if url in served else _response(404, "")
+
+    fetch.side_effect = serve
+    watcher = _trigger(7, (5, "trig-b"), triggerer_id=5)
+
+    assert _events(_read(trigger=watcher)) == ["before handoff", "after handoff"]
+
+
 @pytest.mark.parametrize(
     ("job_5", "live", "expected"),
     [
@@ -648,12 +669,12 @@ def test_a_job_that_ended_before_the_oldest_line_kept_is_not_read(
 @pytest.mark.usefixtures("base_log_folder")
 @pytest.mark.parametrize("uploaded", [False, True])
 def test_a_killed_triggerers_files_are_read_through_the_triggerer_restarted_on_its_host(
-    fetch, no_remote, triggerer_jobs, dead_jobs_on_live_hosts, uploaded
+    fetch, no_remote, triggerer_jobs, watcher_log_hosts, uploaded
 ):
     # Job 3 was killed on trig-a and restarted there as job 4, which has not uploaded job 3's files yet unless
     # ``uploaded``; the watcher moved to job 5 on trig-b.
     triggerer_jobs.return_value = [5, 4, 3]
-    dead_jobs_on_live_hosts.return_value = {3: "trig-a"}
+    watcher_log_hosts.return_value = {3: "trig-a"}
     no_remote.side_effect = _remote({f"{_dir(3)}/trigger.log": [_line(1, "job 3, a")]})
     served = {
         f"http://trig-b:8794/log/{_dir(5)}/trigger.log": [_line(5, "job 5")],
@@ -901,7 +922,7 @@ def test_a_triggerer_job_ended_at_its_end_else_its_last_heartbeat_and_the_health
 
 
 @pytest.mark.db_test
-def test_the_last_job_to_stop_on_each_host_a_live_triggerer_runs_on_is_found(session):
+def test_watcher_log_hosts_include_live_jobs_and_the_last_stopped_job_on_each_live_host(session):
     now = timezone.utcnow()
 
     def add_job(hostname, seconds_ago, state=JobState.RUNNING):
@@ -917,11 +938,11 @@ def test_the_last_job_to_stop_on_each_host_a_live_triggerer_runs_on_is_found(ses
     alive_elsewhere = add_job("trig-b", 0)
     killed_alone = add_job("trig-c", 60)
 
-    found = _get_last_dead_jobs_on_live_hosts(
+    found = _get_watcher_log_hosts(
         [job.id for job in (restarted, killed, killed_before, alive_elsewhere, killed_alone)], session=session
     )
 
-    assert found == {killed.id: "trig-a"}
+    assert found == {restarted.id: "trig-a", killed.id: "trig-a", alive_elsewhere.id: "trig-b"}
     session.rollback()
 
 
