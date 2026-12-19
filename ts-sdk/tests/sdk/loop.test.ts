@@ -454,7 +454,7 @@ describe("TaskGroupRef.loop", () => {
     const then = dag.task("then", async () => undefined);
 
     // @ts-expect-error exercising the runtime guard against an untyped caller.
-    expect(() => dag.if(decide).then(loop)).toThrow(/has to be a task, not a task group/);
+    expect(() => dag.if(decide).whenTrue(loop)).toThrow(/has to be a task, not a task group/);
     expect(loop.before(then)).toBe(loop);
   });
 
@@ -709,9 +709,9 @@ describe("TaskGroupRef.loop", () => {
     it.each([
       ["Label.of(...).on()", (_dag: Dag, every: TaskRef) => Label.of("x").on(every)],
       [
-        "then() or else()",
+        "whenTrue() or whenFalse()",
         (dag: Dag, every: TaskRef) =>
-          dag.if(async () => true, undefined, { taskId: "decide" }).then(every),
+          dag.if(async () => true, undefined, { taskId: "decide" }).whenTrue(every),
       ],
       [
         "case()",
