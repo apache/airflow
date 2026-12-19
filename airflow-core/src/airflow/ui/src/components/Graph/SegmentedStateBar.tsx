@@ -33,12 +33,12 @@ export const SegmentedStateBar = ({ childStates, fallbackState, height = "6px" }
 
   if (entries.length === 0) {
     return fallbackState ? (
-      <Box bg={`${fallbackState}.solid`} borderRadius="2px" height={height} mt="auto" />
+      <Box bg={`${fallbackState}.solid`} borderRadius="xs" height={height} mt="auto" />
     ) : undefined;
   }
 
   return (
-    <Flex borderRadius="2px" height={height} mt="auto" overflow="hidden">
+    <Flex borderRadius="xs" height={height} mt="auto" overflow="hidden">
       {entries.map(([state, count]) => (
         <Box bg={`${state}.solid`} flex={count} key={state} minWidth="2px" />
       ))}
