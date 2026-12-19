@@ -351,6 +351,10 @@ its lines are stored by trigger instead, in the same ``target_index``, with thes
 ``trigger_id``
     The id of the watcher's trigger. Every watcher line carries it.
 
+``watcher_trigger_id``
+    The id of the watcher's trigger too, but only on a watcher's own lines, as a deferred task's trigger can log
+    a ``trigger_id`` as well. A watcher's lines from all of its triggerers are read by it.
+
 ``triggerer_job_id``
     The id of the triggerer job that ran the watcher. A watcher that moves to another triggerer has lines
     under each.

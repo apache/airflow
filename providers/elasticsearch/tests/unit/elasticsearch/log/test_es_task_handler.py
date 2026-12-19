@@ -993,6 +993,7 @@ class TestElasticsearchRemoteLogIOTriggerLogs:
         assert [action["_source"]["event"] for action in actions] == ["polling", "got event"]
         for action in actions:
             assert action["_source"]["trigger_id"] == 5
+            assert action["_source"]["watcher_trigger_id"] == 5
             assert action["_source"]["triggerer_job_id"] == 2
             assert "triggerer_supervisor_id" not in action["_source"]
             assert action["_source"]["log_id"] == self.LOG_DIR
@@ -1258,30 +1259,9 @@ class TestElasticsearchRemoteLogIOTriggerLogs:
 
         self.elasticsearch_io.read("triggers/trigger_id=5/", None)
 
+        # By a field only upload adds, as a task line can carry a trigger_id and a triggerer job id too.
         assert self.elasticsearch_io.client.search.call_args.kwargs["query"] == {
-            "bool": {
-                "filter": [
-                    {"term": {"trigger_id": 5}},
-                    {
-                        "bool": {
-                            "should": [
-                                {"exists": {"field": "triggerer_job_id"}},
-                                {"exists": {"field": "triggerer_supervisor_id"}},
-                            ],
-                            "minimum_should_match": 1,
-                        }
-                    },
-                    {
-                        "bool": {
-                            "should": [
-                                {"prefix": {"log_id": "triggers/trigger_id=5/triggerer_job_id="}},
-                                {"match_phrase": {"log_id": "triggers/trigger_id=5/triggerer_job_id="}},
-                            ],
-                            "minimum_should_match": 1,
-                        }
-                    },
-                ]
-            }
+            "bool": {"filter": [{"term": {"watcher_trigger_id": 5}}]}
         }
 
     def test_read_one_triggerer_without_job(self):

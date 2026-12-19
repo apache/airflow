@@ -209,9 +209,22 @@ class TestElasticsearchRemoteLogIOIntegration:
         [log] = log_messages
         return [json.loads(line)["event"] for line in log.splitlines()]
 
+    @pytest.fixture
+    def no_expensive_queries(self):
+        """Turn off ``search.allow_expensive_queries``, which refuses prefix, wildcard and regexp queries."""
+        cluster = self.elasticsearch_io.client.cluster
+        cluster.put_settings(transient={"search.allow_expensive_queries": False})
+        yield
+        cluster.put_settings(transient={"search.allow_expensive_queries": None})
+
+    @pytest.mark.parametrize(
+        "expensive_queries", [True, False], ids=["expensive-queries", "no-expensive-queries"]
+    )
     @pytest.mark.parametrize("log_id_type", [None, "keyword"], ids=["dynamic-mapping", "log-id-keyword"])
-    def test_asset_watcher_log_upload_and_read(self, tmp_path, ti, log_id_type):
+    def test_asset_watcher_log_upload_and_read(self, request, tmp_path, ti, log_id_type, expensive_queries):
         """An asset watcher's files, with no task instance, are stored and read back by trigger id."""
+        if not expensive_queries:
+            request.getfixturevalue("no_expensive_queries")
         if log_id_type:
             self.elasticsearch_io.client.indices.create(
                 index=self.target_index, mappings={"properties": {"log_id": {"type": log_id_type}}}
