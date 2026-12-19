@@ -452,10 +452,10 @@ def validate_sql(
         (``DESCRIBE``/``SHOW``) on top of the default read-only allow-list. Ignored
         when ``allowed_types`` is supplied. Note ``SHOW`` only parses to a metadata
         statement when a ``dialect`` that supports it is given. Default ``False``.
-    :param dialect_readings: Tokenizers to read the SQL with for the comment and
-        Unicode-escape checks when no ``dialect`` is given; ``None`` stands for sqlglot's
-        default. Ignored when ``dialect`` is set. Defaults to the default, MySQL and
-        PostgreSQL readings; pass :data:`DATAFUSION_DIALECT_READINGS` for DataFusion.
+    :param dialect_readings: Dialects to use when checking for comments and Unicode
+        escapes if no ``dialect`` is given. By default, these checks use sqlglot's
+        default dialect (``None``), MySQL, and PostgreSQL.
+        Pass :data:`DATAFUSION_DIALECT_READINGS` for DataFusion.
     :return: List of parsed sqlglot Expression objects.
     :raises SQLSafetyError: If the SQL is empty, contains disallowed statement types,
         contains a comment or a Unicode escape, or has multiple statements when not
@@ -550,7 +550,7 @@ def _reject_comments_and_unicode_escapes(
 
     :param sql: SQL string to check. It must tokenize (run :func:`parse_sql` first).
     :param dialect: SQL dialect used to parse the statement (``postgres``, ``mysql``, etc.).
-    :param dialect_readings: Tokenizers to read the SQL with when ``dialect`` is ``None``.
+    :param dialect_readings: Dialects to check when ``dialect`` is ``None``.
     :raises SQLSafetyError: If the SQL contains a comment or a Unicode escape.
     """
     if dialect is not None:

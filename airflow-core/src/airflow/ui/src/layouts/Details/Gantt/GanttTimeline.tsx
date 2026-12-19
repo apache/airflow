@@ -360,7 +360,7 @@ export const GanttTimeline = ({
                     });
                     const { state, tryNumber, x } = segment;
                     const tooltipInstance = toTooltipSummary(segment, node, gridSummary);
-                    const barRadius = 4;
+                    const barRadius = "sm";
 
                     // Task groups don't have a try number
                     const touchesNext =

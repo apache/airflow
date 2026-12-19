@@ -119,9 +119,9 @@ It then listed the tables, found ``orders``, and answered from it. ``SQLToolset`
 ``HookToolset`` and ``ObjectStorageToolset`` allow one correction unless you pass the
 toolset ``max_retries``: a tool that fails in two model turns in a row ends the run with
 ``ToolCallError: query kept failing after 1 correction(s): ...``. Each turn counts once,
-however many of its calls failed. ``SQLToolset`` treats every database error as
-correctable, so a query rejected because the connection's credentials are wrong ends the
-run on its second failure.
+however many of its calls failed. ``SQLToolset`` does not hand a failure to connect to
+the database, such as rejected credentials or an unreachable host, to the model: it ends
+the run on the first call.
 
 Any other failure, such as a hook raising, ends the run. ``tools.run`` raises
 :class:`~airflow.providers.common.ai.tools.ToolCallError` before the next model
