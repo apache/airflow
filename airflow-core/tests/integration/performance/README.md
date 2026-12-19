@@ -177,19 +177,54 @@ would add full page images to its WAL.
 
 `perf_dag` in phase 2 takes `PERF_TEST__DAG_RUN_COUNT` and `PERF_TEST__MAPPED_TASK_COUNT`, as above.
 
+## Chain load
+
+`test_chain_load`, in `test_chains_perf.py`, measures how soon a task runs after the task it depends on
+finished. Use it for a change to the path between a task's success and its downstream task running: the
+executor events, the Dag-run examination that makes the downstream task ready, and its hand-off to the
+critical section.
+
+It runs Dag runs of `perf_chains_dag`, chains of no-op Python tasks that each depend on the one before, next to
+running Dag runs of `perf_idle_dag` that have nothing to do: their one task is in a pool with no slots, like the
+runs of a busy deployment that wait on a sensor or a pool. The scheduler examines a fixed number of running
+Dag runs per loop (`[scheduler] max_dagruns_per_loop_to_schedule`, 20 by default), so the idle runs make
+each chain run wait its turn, as a deployment with hundreds of running Dag runs does. Run it with:
+
+```bash
+pytest airflow-core/tests/integration/performance/test_chains_perf.py -s
+```
+
+The test case ends with a `RESULT {...}` line: the elapsed time until every chain run succeeded, and the
+p50, p95 and maximum, in seconds, from the end of a task to its downstream task being scheduled
+(`to_scheduled_*`) and running (`to_running_*`). Keep the chains' parallel tasks, runs times chains, under
+the worker slots (`worker_count * worker_concurrency` of the profile): with more, a ready task waits for a slot
+whatever the scheduler does, and the run measures the workers.
+
+| Setting           | Default | Override                     | Effect                                                   |
+|-------------------|---------|------------------------------|----------------------------------------------------------|
+| `chain_run_count` | `8`     | `PERF_TEST__CHAIN_RUN_COUNT` | Runs of `perf_chains_dag`, created up front.             |
+| `idle_run_count`  | `400`   | `PERF_TEST__IDLE_RUN_COUNT`  | Running runs of `perf_idle_dag` next to them.            |
+
+The idle runs only make the examination wait when they are all running: use the `dynamic` profile, or a
+`max_active_runs_per_dag` of at least `idle_run_count`. The shape of a chain run is `CHAIN_COUNT` chains of
+`CHAIN_LENGTH` tasks, at the top of `dags/perf_chains_dag.py`: the workers parse that file too, so it cannot
+come from the run's `conf`.
+
 ## Adjusting the harness
 
 - The load: edit the numbers at the top of the test function, or override them in the shell.
 - The Dags, the runs or their `conf`: add a scenario in its own `test_*.py`, as a class that subclasses
   `PerformanceHarness` from `harness.py`. Its test functions take the `code_under_test` fixture, create
   their runs with `create_runs` and start the processes with `start_deployment`. `test_perf.py` is the
-  smallest example, `test_running_tasks_perf.py` a larger one.
+  smallest example, `test_running_tasks_perf.py` a larger one and `test_chains_perf.py` one with two Dags.
 - Database work that must match a side's schema: a script run with `run_with_code`, like `harness_db.py`.
 - The shape: add a Dag file in `dags/` that reads its sizes from `params`. `create_runs` serializes
   every Dag in the folder. Keep task bodies empty, or the run turns into a worker throughput test.
 - A new kind of load or measurement: keep it in its own module, so the next scenario can reuse it, like
-  `running_tasks.py` (seeded running tasks, the heartbeat senders) and `db_stats.py` (Postgres counters
-  of any table: HOT updates, dead rows, index growth, WAL).
+  `running_tasks.py` (seeded running tasks, the heartbeat senders), `db_stats.py` (Postgres counters
+  of any table: HOT updates, dead rows, index growth, WAL), `dependency_latency.py` (upstream finished ->
+  scheduled and -> running, for the unmapped tasks of any Dag) and `dags/perf_idle_dag.py` (running Dag
+  runs that wait).
 
 ## Profiles
 

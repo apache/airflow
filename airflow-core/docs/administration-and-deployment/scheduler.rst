@@ -92,6 +92,9 @@ outline of the scheduling loop is:
 - Examine a batch of DagRuns for schedulable TaskInstances or complete DagRuns
 - Select schedulable TaskInstances, and whilst respecting Pool limits and other concurrency limits, enqueue
   them for execution
+- Process the events of the executors, and move the direct downstream TaskInstances of the tasks that just
+  succeeded to scheduled when those successes are all they wait for; the next examination of their DagRun
+  decides all the others. :ref:`config:scheduler__schedule_downstream_on_success` turns this step off
 
 This does, however, place some requirements on the Database.
 
@@ -246,6 +249,13 @@ However, you can also look at other non-performance-related scheduler configurat
   tasks for example) Dags. Setting this too high when using multiple
   schedulers could also lead to one scheduler taking all the Dag runs
   leaving no work for the others.
+
+- :ref:`config:scheduler__schedule_downstream_on_success`
+
+  Whether the scheduler moves the direct downstream TaskInstances of the tasks that just succeeded to
+  scheduled in the same loop, instead of waiting for the next examination of their DagRun. Set it to
+  False to leave every TaskInstance to the examination, for example if you suspect this step schedules a
+  TaskInstance that should wait.
 
 - :ref:`config:scheduler__use_row_level_locking`
 

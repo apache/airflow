@@ -3007,6 +3007,18 @@ scheduler:
       type: integer
       default: "20"
       see_also: ":ref:`scheduler:ha:tunables`"
+    schedule_downstream_on_success:
+      description: |
+        Whether the scheduler moves the downstream tasks of a task that just succeeded to ``scheduled`` in
+        the same loop, instead of waiting for its next check of the Dag run. Only tasks whose readiness
+        depends on nothing but the success of their direct upstream tasks are scheduled this way; the
+        regular check of the Dag run schedules all the others. Set to ``False`` to leave every task to the
+        regular check.
+      version_added: 3.5.0
+      type: boolean
+      example: ~
+      default: "True"
+      see_also: ":ref:`scheduler:ha:tunables`"
     partition_mapper_max_downstream_keys:
       description: |
         Maximum number of downstream partition keys produced by a single

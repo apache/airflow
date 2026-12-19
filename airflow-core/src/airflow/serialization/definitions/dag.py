@@ -303,6 +303,10 @@ class SerializedDAG:
         return ", ".join({t.owner for t in self.tasks})
 
     @functools.cached_property
+    def has_setup_tasks(self) -> bool:
+        return any(task.is_setup for task in self.tasks)
+
+    @functools.cached_property
     def has_dynamic_nodes(self) -> bool:
         from airflow.serialization.definitions.taskgroup import SerializedLoopTaskGroup
 

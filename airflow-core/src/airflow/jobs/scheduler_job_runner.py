@@ -117,22 +117,29 @@ from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion, _resolve_ti_callback_bundle_info
 from airflow.models.dagbag import CachedDBDagBag, DBDagBag
 from airflow.models.dagbundle import DagBundleModel
-from airflow.models.dagrun import DagRun
+from airflow.models.dagrun import DagRun, build_scheduled_ti_values
 from airflow.models.dagwarning import DagWarning, DagWarningType
 from airflow.models.deadline import DAGRUN_EXECUTION_STARTED_TIMING
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, regional_expression
 from airflow.models.log import resolve_team_name
 from airflow.models.pool import normalize_pool_name_for_stats
 from airflow.models.serialized_dag import SerializedDagModel
-from airflow.models.task_coordinates import LOOP_GATE_OPERATOR, TaskCoordinateResolver
+from airflow.models.task_coordinates import LOOP_GATE_OPERATOR, TaskCoordinateResolver, enclosing_loop
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import JobTeam, Team
 from airflow.models.trigger import TRIGGER_FAIL_REPR, Trigger, TriggerFailureReason, handle_event_submit
 from airflow.observability.metrics import stats_utils
 from airflow.partition_mappers.base import is_rollup
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
+from airflow.serialization.definitions.mappedoperator import is_mapped
 from airflow.serialization.definitions.notset import NOTSET
+from airflow.task.trigger_rule import TriggerRule
 from airflow.ti_deps.dependencies_states import ACTIVE_STATES, EXECUTION_STATES
+from airflow.ti_deps.deps.mapped_task_upstream_dep import MappedTaskUpstreamDep
+from airflow.ti_deps.deps.not_in_retry_period_dep import NotInRetryPeriodDep
+from airflow.ti_deps.deps.not_previously_skipped_dep import NotPreviouslySkippedDep
+from airflow.ti_deps.deps.prev_dagrun_dep import PrevDagrunDep
+from airflow.ti_deps.deps.trigger_rule_dep import TriggerRuleDep
 from airflow.timetables.base import Timetable, compute_rollup_fingerprint
 from airflow.triggers.base import TriggerEvent
 from airflow.utils.event_scheduler import EventScheduler
@@ -169,6 +176,7 @@ if TYPE_CHECKING:
     from airflow.models.pool import PoolStats
     from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.serialization.definitions.mappedoperator import Operator
+    from airflow.ti_deps.deps.base_ti_dep import BaseTIDep
     from airflow.utils.sqlalchemy import CommitProhibitorGuard, Select
 
 TI = TaskInstance
@@ -260,6 +268,91 @@ rows on every selection.
 
 :meta private:
 """
+
+FAST_PATH_CHUNK = 300
+"""
+Max number of tuples in one ``IN`` list of the downstream fast path.
+
+An ``IN`` list of thousands of tuples exceeds PostgreSQL's ``max_stack_depth``, and SQLite before 3.32 takes
+at most 999 parameters, three per tuple here. It is not ``[scheduler] max_tis_per_query``, which
+``schedule_tis`` chunks its ``UPDATE`` by: the rows are locked by the ``SELECT ... FOR UPDATE`` before the
+``UPDATE`` here, so the chunk only bounds the ``IN`` lists.
+
+:meta private:
+"""
+
+FAST_PATH_MAX_UPSTREAM_TASKS = 100
+"""
+Max number of upstream tasks of a task that the downstream fast path schedules.
+
+The fast path reads the states of all the upstream task instances whenever one of them succeeds; a join of
+more tasks is left to the examination, which reads its Dag run once.
+
+:meta private:
+"""
+
+_FAST_PATH_DEP_TYPES: frozenset[type[BaseTIDep]] = frozenset(
+    (NotInRetryPeriodDep, PrevDagrunDep, TriggerRuleDep, NotPreviouslySkippedDep, MappedTaskUpstreamDep)
+)
+"""The dependencies that ``_is_fast_path_eligible`` stands in for, for a task instance with no state."""
+
+
+class _SucceededTaskInstance(NamedTuple):
+    """A task instance whose success an executor event reported, for the downstream fast path."""
+
+    dag_id: str
+    run_id: str
+    task_id: str
+    dag_version_id: UUID | None
+
+
+def _is_plain_task(task: Operator) -> bool:
+    """Whether ``task`` has one task instance per Dag run: not mapped, nor in a mapped task group or a loop."""
+    return (
+        not is_mapped(task) and task.get_closest_mapped_task_group() is None and enclosing_loop(task) is None
+    )
+
+
+def _is_fast_path_eligible(task: Operator) -> bool:
+    """
+    Check whether the success of its direct upstream task instances is all that makes ``task`` ready to run.
+
+    This holds when its only dependency is the ``all_success`` trigger rule on plain upstream tasks. Everything
+    that adds conditions (mapping, loops, past runs, sensors, a branching or short-circuiting upstream,
+    deferring at start) is left to the Dag-run examination, as are empty tasks, which the examination marks
+    successful without running them, and joins of more than ``FAST_PATH_MAX_UPSTREAM_TASKS`` tasks. Setup
+    tasks in the Dag are checked by the caller.
+    """
+    return (
+        task.trigger_rule == TriggerRule.ALL_SUCCESS
+        and _is_plain_task(task)
+        and not task.depends_on_past
+        and not task.wait_for_downstream
+        and not task.start_from_trigger
+        # Sensors deserialize with ReadyToRescheduleDep; a dependency added later is excluded until handled here.
+        and {type(dep) for dep in task.deps} <= _FAST_PATH_DEP_TYPES
+        and len(task.upstream_task_ids) <= FAST_PATH_MAX_UPSTREAM_TASKS
+        and TaskInstance.is_task_schedulable(task)
+        and all(
+            _is_plain_task(upstream) and not upstream.inherits_from_skipmixin
+            for upstream in task.upstream_list
+        )
+    )
+
+
+def _has_dag_run_timed_out(dag_run: DagRun, dag: SerializedDAG, now: datetime) -> bool:
+    """Whether ``dag_run`` ran longer than its Dag's ``dagrun_timeout``; the examination fails such a run."""
+    return bool(dag_run.start_date and dag.dagrun_timeout and dag_run.start_date < now - dag.dagrun_timeout)
+
+
+def _is_logical_date_in_future(dag_run: DagRun, now: datetime) -> bool:
+    """Whether ``dag_run`` has a logical date after ``now``; the examination does not schedule such a run yet."""
+    return bool(dag_run.logical_date and dag_run.logical_date > now)
+
+
+def _find_dag_ids_on_latest_version(dag_runs: Iterable[DagRun]) -> set[str]:
+    """Return the Dags of the runs that ``DBDagBag._version_from_dag_run`` resolves to their latest version."""
+    return {run.dag_id for run in dag_runs if not run.bundle_version or not run.created_dag_version_id}
 
 
 def _eager_load_dag_run_for_validation() -> tuple[LoaderOption, LoaderOption]:
@@ -904,6 +997,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         self._scheduler_use_job_schedule = conf.getboolean("scheduler", "use_job_schedule", fallback=True)
         self._max_dag_load_failures_per_queued_run = conf.getint(
             "scheduler", "max_dag_load_failures_per_queued_run", fallback=0
+        )
+        self._schedule_downstream_on_success = conf.getboolean(
+            "scheduler", "schedule_downstream_on_success", fallback=True
         )
         self._parallelism = conf.getint("core", "parallelism")
         self._multi_team = conf.getboolean("core", "multi_team")
@@ -2414,7 +2510,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
     def _is_tracing_enabled():
         return conf.getboolean("traces", "otel_on")
 
-    def _process_executor_events(self, executor: BaseExecutor, session: Session) -> int:
+    def _process_executor_events(
+        self,
+        executor: BaseExecutor,
+        session: Session,
+        *,
+        succeeded: list[_SucceededTaskInstance] | None = None,
+    ) -> int:
         try:
             return SchedulerJobRunner.process_executor_events(
                 executor=executor,
@@ -2422,10 +2524,202 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 scheduler_dag_bag=self.scheduler_dag_bag,
                 session=session,
                 eagerly_load_dag_tags=self._dag_tags_in_metrics,
+                succeeded=succeeded,
             )
         except Exception as exc:
             stats.incr("scheduler.executor_events.failed", tags={"exception_class": type(exc).__name__})
             raise
+
+    def _schedule_downstream_of_succeeded(
+        self, succeeded: list[_SucceededTaskInstance], *, session: Session
+    ) -> int:
+        """
+        Move the direct downstream task instances of task instances that just succeeded to SCHEDULED.
+
+        Otherwise a downstream task instance waits until its Dag run is examined again, and running Dag runs
+        are examined in turn. The successes of a loop are handled together, with batched queries, and committed
+        once per batch of ``[scheduler] max_dagruns_per_loop_to_schedule`` Dag runs. Only task instances whose readiness depends on nothing but the success of their direct
+        upstream task instances are taken (see ``_is_fast_path_eligible``); the Dag-run examination decides
+        all the others, and also these if they are missed here.
+
+        :param succeeded: The task instances whose success the executor events reported.
+        :return: How many task instances were moved to SCHEDULED.
+        """
+        # Keyed by id(): each entry keeps its Dag alive, so the id cannot be reused within this call. A task with
+        # several upstream tasks would otherwise be checked again for each of them that succeeded.
+        task_eligible: dict[tuple[int, str], tuple[SerializedDAG, bool]] = {}
+
+        def is_eligible(dag: SerializedDAG, task_id: str) -> bool:
+            if (id(dag), task_id) not in task_eligible:
+                task_eligible[id(dag), task_id] = (dag, _is_fast_path_eligible(dag.get_task(task_id)))
+            return task_eligible[id(dag), task_id][1]
+
+        finished_by_run: dict[tuple[str, str], set[str]] = defaultdict(set)
+        for ti in succeeded:
+            # Skip the successes that cannot make any downstream task ready here, such as those of tasks without
+            # downstream tasks, before locking any Dag run. The version the task instance ran with is enough for
+            # this: the examination covers what it misses.
+            if ti.dag_version_id and (
+                dag := self.scheduler_dag_bag.get_dag(ti.dag_version_id, session=session)
+            ):
+                if (
+                    not dag.has_task(ti.task_id)
+                    or dag.has_setup_tasks
+                    or not any(
+                        is_eligible(dag, downstream_id)
+                        for downstream_id in dag.get_task(ti.task_id).downstream_task_ids
+                    )
+                ):
+                    continue
+            finished_by_run[ti.dag_id, ti.run_id].add(ti.task_id)
+
+        num_scheduled = 0
+        scheduled: list[tuple[str, str, str]] = []
+        # One transaction per batch of Dag runs, of at most as many as an examination locks, so the Dag runs of
+        # a loop with many successes are not all held locked until the end.
+        for run_keys in chunks(list(finished_by_run), DagRun.DEFAULT_DAGRUNS_TO_EXAMINE):
+            num_batch, ready = self._schedule_downstream_in_dag_runs(
+                {key: finished_by_run[key] for key in run_keys}, is_eligible, session=session
+            )
+            session.commit()
+            num_scheduled += num_batch
+            scheduled.extend(ready)
+        if num_scheduled:
+            stats.incr("scheduler.downstream.scheduled", num_scheduled)
+            self.log.debug("Scheduled %d task instances among %s", num_scheduled, scheduled)
+        return num_scheduled
+
+    def _schedule_downstream_in_dag_runs(
+        self,
+        finished_by_run: dict[tuple[str, str], set[str]],
+        is_eligible: Callable[[SerializedDAG, str], bool],
+        *,
+        session: Session,
+    ) -> tuple[int, list[tuple[str, str, str]]]:
+        """
+        Move to SCHEDULED the ready downstream task instances of the given Dag runs; part of the fast path.
+
+        :param finished_by_run: The task ids that succeeded, by ``(dag_id, run_id)`` of their Dag run.
+        :param is_eligible: Whether a task of a Dag is one the fast path may schedule.
+        :return: How many task instances were moved to SCHEDULED, and the keys of the ready ones.
+        """
+        # The Dag runs the examination takes, locked as it locks them (DagRun.get_running_dag_runs_to_examine):
+        # a Dag run that another transaction holds, such as an examination or a clear, is left to it.
+        dag_runs = [
+            dag_run
+            for part in chunks(list(finished_by_run), FAST_PATH_CHUNK)
+            for dag_run in session.scalars(
+                with_row_locks(
+                    select(DagRun)
+                    .join(DagModel, DagModel.dag_id == DagRun.dag_id)
+                    .where(
+                        tuple_(DagRun.dag_id, DagRun.run_id).in_(part), *DagRun.build_examinable_run_filters()
+                    )
+                    .options(
+                        load_only(
+                            DagRun.dag_id,
+                            DagRun.run_id,
+                            DagRun.bundle_version,
+                            DagRun.created_dag_version_id,
+                            DagRun.start_date,
+                            DagRun.logical_date,
+                        )
+                    ),
+                    of=DagRun,
+                    session=session,
+                    skip_locked=True,
+                )
+            )
+        ]
+        latest_versions = self._get_latest_dag_versions(
+            _find_dag_ids_on_latest_version(dag_runs), session=session
+        )
+        # The examination first moves the task instances of a run with no bundle version to the latest version
+        # of its Dag (_verify_integrity_if_dag_changed). Until then they are on an older one, which a task
+        # instance scheduled here would keep.
+        runs_on_latest = self._find_runs_on_dag_versions(
+            [run.id for run in dag_runs if not run.bundle_version], latest_versions, session=session
+        )
+        now = timezone.utcnow()
+        candidates: dict[tuple[str, str, str], frozenset[str]] = {}
+        for dag_run in dag_runs:
+            if not dag_run.bundle_version and dag_run.id not in runs_on_latest:
+                continue
+            dag = self.scheduler_dag_bag.get_dag_for_run(
+                dag_run=dag_run, session=session, latest_version_id=latest_versions.get(dag_run.dag_id)
+            )
+            if dag is None:
+                continue
+            if _has_dag_run_timed_out(dag_run, dag, now) or _is_logical_date_in_future(dag_run, now):
+                continue
+            # TriggerRuleDep also requires the indirect setups of a task to have succeeded, which its direct
+            # upstream task instances do not show.
+            if dag.has_setup_tasks:
+                continue
+            for task_id in finished_by_run[dag_run.dag_id, dag_run.run_id]:
+                if not dag.has_task(task_id):
+                    continue
+                for downstream_id in dag.get_task(task_id).downstream_task_ids:
+                    key = (dag_run.dag_id, dag_run.run_id, downstream_id)
+                    if key not in candidates and is_eligible(dag, downstream_id):
+                        candidates[key] = frozenset(dag.get_task(downstream_id).upstream_task_ids)
+        if not candidates:
+            return 0, []
+
+        upstream_keys = {
+            (dag_id, run_id, upstream_id)
+            for (dag_id, run_id, _), upstream_ids in candidates.items()
+            for upstream_id in upstream_ids
+        }
+        upstream_states = {
+            (dag_id, run_id, task_id): state
+            for part in chunks(list(upstream_keys), FAST_PATH_CHUNK)
+            for dag_id, run_id, task_id, state in session.execute(
+                select(TI.dag_id, TI.run_id, TI.task_id, TI.state).where(
+                    tuple_(TI.dag_id, TI.run_id, TI.task_id).in_(part),
+                    TI.region_id == SENTINEL_REGION_ID,
+                    TI.region_index == -1,
+                )
+            )
+        }
+        ready = [
+            key
+            for key, upstream_ids in candidates.items()
+            if all(
+                upstream_states.get((key[0], key[1], upstream_id)) == TaskInstanceState.SUCCESS
+                for upstream_id in upstream_ids
+            )
+        ]
+        if not ready:
+            return 0, []
+        # SKIP LOCKED: a task instance another transaction holds is that transaction's to change.
+        ready_ids = [
+            ti_id
+            for part in chunks(ready, FAST_PATH_CHUNK)
+            for ti_id in session.scalars(
+                with_row_locks(
+                    select(TI.id).where(
+                        tuple_(TI.dag_id, TI.run_id, TI.task_id).in_(part),
+                        TI.region_id == SENTINEL_REGION_ID,
+                        TI.region_index == -1,
+                        TI.state.is_(None),
+                    ),
+                    of=TI,
+                    session=session,
+                    skip_locked=True,
+                )
+            )
+        ]
+        num_scheduled = 0
+        for part in chunks(ready_ids, FAST_PATH_CHUNK):
+            result = session.execute(
+                update(TI)
+                .where(TI.id.in_(part), TI.state.is_(None))
+                .values(**build_scheduled_ti_values())
+                .execution_options(synchronize_session=False)
+            )
+            num_scheduled += cast("CursorResult", result).rowcount
+        return num_scheduled, ready
 
     @staticmethod
     def _emit_executor_events_batch_metrics(num_events: int) -> None:
@@ -2440,6 +2734,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         scheduler_dag_bag: DBDagBag,
         session: Session,
         eagerly_load_dag_tags: bool = False,
+        *,
+        succeeded: list[_SucceededTaskInstance] | None = None,
     ) -> int:
         """
         Process task completion events from the executor and update task instance states.
@@ -2465,6 +2761,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         :param eagerly_load_dag_tags: When True, eager-load dag_model.tags so the per-finished-task
             metrics carry Dag tags without a per-TI lazy load. The scheduler passes its cached flag so
             the hot path never reads conf; other callers (e.g. ``dag.test()``) leave it at the default.
+        :param succeeded: When given, the task instances that are neither mapped nor in a loop and that an
+            event reported and the task instance recorded as successful are appended to it, for the downstream
+            fast path.
 
         :return: Number of events processed from the executor event buffer
 
@@ -2597,6 +2896,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 TI.scheduled_dttm,
                 TI.queued_by_job_id,
                 TI.pid,
+                TI.dag_version_id,
             ).where(TI.working_set.is_(True), TI.id.in_([key.id for key in tis_with_right_state]))
         ).all()
         rows_to_load = []
@@ -2604,6 +2904,16 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             key = TaskInstanceUuid(row.id)
             if cls._is_event_only_logged(event_buffer[key][0], row):
                 state, _ = event_buffer.pop(key)
+                # Such a success is always only logged: the worker recorded it before its process exited.
+                if (
+                    succeeded is not None
+                    and state == TaskInstanceState.SUCCESS
+                    and row.state == TaskInstanceState.SUCCESS
+                    and row.region_index == -1
+                ):
+                    succeeded.append(
+                        _SucceededTaskInstance(row.dag_id, row.run_id, row.task_id, row.dag_version_id)
+                    )
                 cls._log_finished_task_instance(
                     row,
                     display_coordinates=f"map_index={row.region_index}",
@@ -3208,11 +3518,30 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     ):
                         executor.heartbeat()
 
+                # None leaves every downstream task instance to the Dag-run examination.
+                succeeded: list[_SucceededTaskInstance] | None = (
+                    [] if self._schedule_downstream_on_success else None
+                )
                 with create_session() as session:
                     num_finished_events = 0
                     for executor in self.executors:
                         num_finished_events += self._process_executor_events(
-                            executor=executor, session=session
+                            executor=executor,
+                            session=session,
+                            succeeded=succeeded,
+                        )
+
+                if succeeded:
+                    try:
+                        with create_session() as session:
+                            self._schedule_downstream_of_succeeded(succeeded, session=session)
+                    except Exception as exc:
+                        # The Dag-run examination still schedules what this missed.
+                        stats.incr(
+                            "scheduler.downstream.failed", tags={"exception_class": type(exc).__name__}
+                        )
+                        self.log.exception(
+                            "Failed to schedule the downstream tasks of succeeded task instances"
                         )
 
                 for executor in self.executors:
@@ -4623,11 +4952,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             if dag_ids
             else {}
         )
-        # Only runs that DBDagBag._version_from_dag_run resolves to the latest version use it. This includes
-        # the runs with no bundle version, the only ones _verify_integrity_if_dag_changed checks.
+        # The runs on the latest version include those with no bundle version, the only ones
+        # _verify_integrity_if_dag_changed checks.
         latest_versions = self._get_latest_dag_versions(
-            {run.dag_id for run in dag_runs if not run.bundle_version or not run.created_dag_version_id},
-            session=session,
+            _find_dag_ids_on_latest_version(dag_runs), session=session
         )
         runs_on_latest = self._find_runs_on_dag_versions(
             [run.id for run in dag_runs if not run.bundle_version],
@@ -4740,11 +5068,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self.log.error("Couldn't find DAG %s in DAG bag!", dag_run.dag_id)
             return callback
 
-        if (
-            dag_run.start_date
-            and dag.dagrun_timeout
-            and dag_run.start_date < timezone.utcnow() - dag.dagrun_timeout
-        ):
+        if _has_dag_run_timed_out(dag_run, dag, timezone.utcnow()):
             dag_run.set_state(DagRunState.FAILED)
             unfinished_task_instances = session.scalars(
                 select(TI)
@@ -4811,7 +5135,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 )
             return callback_to_execute
 
-        if dag_run.logical_date and dag_run.logical_date > timezone.utcnow():
+        if _is_logical_date_in_future(dag_run, timezone.utcnow()):
             self.log.error("Logical date is in future: %s", dag_run.logical_date)
             return callback
 

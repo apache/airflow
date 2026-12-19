@@ -89,7 +89,9 @@ from airflow.jobs.scheduler_job_runner import (
     ConcurrencyMap,
     SchedulerJobRunner,
     _associate_asset_events_with_dag_run,
+    _is_fast_path_eligible,
     _PartitionRing,
+    _SucceededTaskInstance,
 )
 from airflow.listeners.listener import get_listener_manager
 from airflow.models.asset import (
@@ -146,7 +148,12 @@ from airflow.partition_mappers.window import (
 )
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.providers.standard.operators.python import PythonOperator
+from airflow.providers.standard.operators.python import (
+    BranchPythonOperator,
+    PythonOperator,
+    ShortCircuitOperator,
+)
+from airflow.providers.standard.sensors.python import PythonSensor
 from airflow.providers.standard.triggers.file import FileDeleteTrigger
 from airflow.sdk import (
     DAG,
@@ -165,6 +172,7 @@ from airflow.sdk import (
     SegmentWindow,
     StartOfDayMapper,
     StartOfHourMapper,
+    TaskGroup,
     task,
     task_group,
 )
@@ -176,9 +184,13 @@ from airflow.sdk.definitions.deadline import (
 )
 from airflow.sdk.definitions.timetables.assets import AssetTriggeredTimetable, PartitionedAssetTimetable
 from airflow.serialization.definitions import dag as serialized_dag_definitions
+from airflow.serialization.definitions.baseoperator import DEFAULT_OPERATOR_DEPS
 from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.encoders import ensure_serialized_asset
 from airflow.serialization.serialized_objects import LazyDeserializedDAG
+from airflow.task.trigger_rule import TriggerRule
+from airflow.ti_deps.deps.ready_to_reschedule import ReadyToRescheduleDep
+from airflow.ti_deps.deps.runnable_exec_date_dep import RunnableExecDateDep
 from airflow.timetables.base import DagRunInfo, DataInterval, Timetable, compute_rollup_fingerprint
 from airflow.timetables.simple import (
     AssetTriggeredTimetable as CoreAssetTriggeredTimetable,
@@ -16042,6 +16054,840 @@ def test_dags_needing_dagruns_asset_and_time_missing_assets_do_not_starve_time_d
     # The gated Dag has no queued assets, so it must not occupy the (mocked to 1)
     # query limit slot even though its slot sorts first; the time Dag gets it.
     assert [dag_model.dag_id for dag_model in query.all()] == [time_dag_model.dag_id]
+
+
+FAR_FUTURE_DATE = timezone.datetime(2037, 1, 1)
+
+
+def _build_succeeded(ti: TaskInstance) -> _SucceededTaskInstance:
+    return _SucceededTaskInstance(ti.dag_id, ti.run_id, ti.task_id, ti.dag_version_id)
+
+
+def _read_states(session: Session, dag_run: DagRun) -> dict[str, TaskInstanceState | None]:
+    session.expire_all()
+    return {
+        task_id: state
+        for task_id, state in session.execute(
+            select(TaskInstance.task_id, TaskInstance.state).where(
+                TaskInstance.dag_id == dag_run.dag_id,
+                TaskInstance.run_id == dag_run.run_id,
+                TaskInstance.region_id == SENTINEL_REGION_ID,
+                TaskInstance.region_index == -1,
+            )
+        )
+    }
+
+
+@pytest.mark.db_test
+class TestScheduleDownstreamOfSucceeded:
+    """The downstream fast path: what it schedules right after a success, and what it leaves to the examination."""
+
+    @pytest.fixture(autouse=True)
+    def per_test(self) -> Generator:
+        _clean_db()
+        yield
+        _clean_db()
+
+    @pytest.fixture
+    def job_runner(self) -> SchedulerJobRunner:
+        return SchedulerJobRunner(Job(), executors=[MockExecutor(do_update=False)])
+
+    @staticmethod
+    def _set_states(
+        dag_run: DagRun, session: Session, **states: TaskInstanceState | None
+    ) -> dict[str, TaskInstance]:
+        tis = {ti.task_id: ti for ti in dag_run.get_task_instances(session=session)}
+        for task_id, state in states.items():
+            tis[task_id].state = state
+        session.commit()
+        return tis
+
+    @mock.patch("airflow.jobs.scheduler_job_runner.stats", autospec=True)
+    def test_schedules_downstream_whose_upstreams_all_succeeded(
+        self, mock_stats, dag_maker, session, job_runner
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            a = BashOperator(task_id="a", bash_command="true")
+            b = BashOperator(task_id="b", bash_command="true")
+            c = BashOperator(task_id="c", bash_command="true")
+            d = BashOperator(task_id="d", bash_command="true")
+            e = BashOperator(task_id="e", bash_command="true")
+            [a, b] >> c
+            a >> d
+            d >> e
+        dr = dag_maker.create_dagrun()
+        # b succeeded in an earlier loop: c only needed a.
+        tis = self._set_states(dr, session, a=TaskInstanceState.SUCCESS, b=TaskInstanceState.SUCCESS)
+
+        assert (
+            job_runner._schedule_downstream_of_succeeded([_build_succeeded(tis["a"])], session=session) == 2
+        )
+        session.commit()
+
+        assert _read_states(session, dr) == {
+            "a": TaskInstanceState.SUCCESS,
+            "b": TaskInstanceState.SUCCESS,
+            "c": TaskInstanceState.SCHEDULED,
+            "d": TaskInstanceState.SCHEDULED,
+            # Downstream of a task instance that has not run yet.
+            "e": None,
+        }
+        mock_stats.incr.assert_called_once_with("scheduler.downstream.scheduled", 2)
+
+    @pytest.mark.parametrize(
+        "other_upstream_state",
+        [
+            None,
+            TaskInstanceState.SCHEDULED,
+            TaskInstanceState.QUEUED,
+            TaskInstanceState.RUNNING,
+            TaskInstanceState.UP_FOR_RETRY,
+            TaskInstanceState.UP_FOR_RESCHEDULE,
+            TaskInstanceState.DEFERRED,
+            TaskInstanceState.FAILED,
+            TaskInstanceState.UPSTREAM_FAILED,
+            TaskInstanceState.SKIPPED,
+            # The examination counts it as done; the fast path leaves it to the examination.
+            TaskInstanceState.REMOVED,
+        ],
+    )
+    @mock.patch("airflow.jobs.scheduler_job_runner.stats", autospec=True)
+    def test_leaves_downstream_until_every_upstream_succeeded(
+        self, mock_stats, dag_maker, session, job_runner, other_upstream_state
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            [
+                BashOperator(task_id="a", bash_command="true"),
+                BashOperator(task_id="b", bash_command="true"),
+            ] >> BashOperator(task_id="c", bash_command="true")
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, a=TaskInstanceState.SUCCESS, b=other_upstream_state)
+
+        assert (
+            job_runner._schedule_downstream_of_succeeded([_build_succeeded(tis["a"])], session=session) == 0
+        )
+
+        assert _read_states(session, dr)["c"] is None
+        mock_stats.incr.assert_not_called()
+
+    def test_reads_only_the_current_try_of_an_upstream(self, dag_maker, session, job_runner):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            [
+                BashOperator(task_id="a", bash_command="true"),
+                BashOperator(task_id="b", bash_command="true"),
+            ] >> BashOperator(task_id="c", bash_command="true")
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, a=TaskInstanceState.SUCCESS, b=TaskInstanceState.SUCCESS)
+        # b was cleared after it succeeded: its successful try is archived, the current one has not run.
+        tis["b"].prepare_db_for_next_try(session).state = None
+        session.commit()
+
+        assert (
+            job_runner._schedule_downstream_of_succeeded([_build_succeeded(tis["a"])], session=session) == 0
+        )
+
+        assert _read_states(session, dr)["c"] is None
+
+    @pytest.mark.parametrize(
+        ("leftover_task_id", "leftover_state", "b_state", "c_state"),
+        [
+            pytest.param("c", None, TaskInstanceState.SUCCESS, TaskInstanceState.SCHEDULED, id="downstream"),
+            # The leftover success must not stand in for b, which has not run.
+            pytest.param("b", TaskInstanceState.SUCCESS, None, None, id="upstream"),
+        ],
+    )
+    # Rows left from when the task was mapped: expanded before regions existed, or in the task's region.
+    @pytest.mark.parametrize("leftover_region", ["sentinel", "mapped"])
+    def test_reads_only_the_unmapped_row_of_a_task(
+        self,
+        dag_maker,
+        session,
+        job_runner,
+        leftover_task_id,
+        leftover_state,
+        b_state,
+        c_state,
+        leftover_region,
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            [
+                BashOperator(task_id="a", bash_command="true"),
+                BashOperator(task_id="b", bash_command="true"),
+            ] >> BashOperator(task_id="c", bash_command="true")
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, a=TaskInstanceState.SUCCESS, b=b_state)
+        if leftover_region == "sentinel":
+            coordinates = {"region_index": 0}
+        else:
+            region = DynamicRegion(dag_id=dr.dag_id, run_id=dr.run_id, node_id=leftover_task_id)
+            session.add(region)
+            session.flush()
+            coordinates = {"region_id": region.id}
+        leftover = TaskInstance(
+            dag_maker.serialized_dag.get_task(leftover_task_id),
+            dag_version_id=tis["a"].dag_version_id,
+            run_id=dr.run_id,
+            state=leftover_state,
+            **coordinates,
+        )
+        session.add(leftover)
+        session.commit()
+
+        job_runner._schedule_downstream_of_succeeded([_build_succeeded(tis["a"])], session=session)
+        session.commit()
+
+        assert _read_states(session, dr)["c"] == c_state
+        assert session.get(TaskInstance, leftover.id).state == leftover_state
+
+    @pytest.mark.parametrize(
+        "downstream_state",
+        [TaskInstanceState.SCHEDULED, TaskInstanceState.QUEUED, TaskInstanceState.SKIPPED],
+    )
+    def test_leaves_downstream_that_already_has_a_state(
+        self, dag_maker, session, job_runner, downstream_state
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            BashOperator(task_id="a", bash_command="true") >> BashOperator(task_id="b", bash_command="true")
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, a=TaskInstanceState.SUCCESS, b=downstream_state)
+        scheduled_dttm = tis["b"].scheduled_dttm
+
+        assert (
+            job_runner._schedule_downstream_of_succeeded([_build_succeeded(tis["a"])], session=session) == 0
+        )
+
+        assert _read_states(session, dr)["b"] == downstream_state
+        assert session.get(TaskInstance, tis["b"].id).scheduled_dttm == scheduled_dttm
+
+    @pytest.mark.parametrize("try_number", [0, 2])
+    def test_sets_the_values_the_examination_sets(self, dag_maker, session, job_runner, try_number):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            BashOperator(task_id="a", bash_command="true") >> BashOperator(task_id="b", bash_command="true")
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, a=TaskInstanceState.SUCCESS)
+        # A cleared task instance keeps its try number; the retry fields are set to see them cleared.
+        tis["b"].try_number = try_number
+        tis["b"].retry_reason = "previous try"
+        tis["b"].retry_delay_override = 30
+        tis["b"].retry_at = timezone.utcnow()
+        session.commit()
+
+        with time_machine.travel(datetime.datetime(2026, 1, 2, tzinfo=datetime.UTC), tick=False):
+            job_runner._schedule_downstream_of_succeeded([_build_succeeded(tis["a"])], session=session)
+        session.commit()
+
+        session.expire_all()
+        b = session.get(TaskInstance, tis["b"].id)
+        assert b.state == TaskInstanceState.SCHEDULED
+        assert b.scheduled_dttm == datetime.datetime(2026, 1, 2, tzinfo=datetime.UTC)
+        assert b.try_number == max(1, try_number)
+        assert (b.retry_reason, b.retry_delay_override, b.retry_at) == (None, None, None)
+
+    @mock.patch("airflow.jobs.scheduler_job_runner.FAST_PATH_CHUNK", 2)
+    def test_schedules_more_task_instances_than_a_chunk(self, dag_maker, session, job_runner):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            a = BashOperator(task_id="a", bash_command="true")
+            for i in range(3):
+                a >> BashOperator(task_id=f"b{i}", bash_command="true")
+        runs = [
+            dag_maker.create_dagrun(run_id=f"run_{i}", logical_date=DEFAULT_DATE + timedelta(days=i))
+            for i in range(3)
+        ]
+        succeeded = [
+            _build_succeeded(self._set_states(dr, session, a=TaskInstanceState.SUCCESS)["a"]) for dr in runs
+        ]
+
+        assert job_runner._schedule_downstream_of_succeeded(succeeded, session=session) == 9
+
+        for dr in runs:
+            assert set(_read_states(session, dr).values()) == {
+                TaskInstanceState.SUCCESS,
+                TaskInstanceState.SCHEDULED,
+            }
+
+    @mock.patch.object(DagRun, "DEFAULT_DAGRUNS_TO_EXAMINE", 2)
+    @mock.patch("airflow.jobs.scheduler_job_runner.stats", autospec=True)
+    def test_commits_once_per_batch_of_dag_runs(self, mock_stats, dag_maker, session, job_runner, mocker):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            BashOperator(task_id="a", bash_command="true") >> BashOperator(task_id="b", bash_command="true")
+        runs = [
+            dag_maker.create_dagrun(run_id=f"run_{i}", logical_date=DEFAULT_DATE + timedelta(days=i))
+            for i in range(3)
+        ]
+        succeeded = [
+            _build_succeeded(self._set_states(dr, session, a=TaskInstanceState.SUCCESS)["a"]) for dr in runs
+        ]
+        commit = mocker.spy(session, "commit")
+
+        assert job_runner._schedule_downstream_of_succeeded(succeeded, session=session) == 3
+
+        # The locks on the first two Dag runs are released before the third is locked.
+        assert commit.call_count == 2
+        mock_stats.incr.assert_called_once_with("scheduler.downstream.scheduled", 3)
+        for dr in runs:
+            assert _read_states(session, dr)["b"] == TaskInstanceState.SCHEDULED
+
+    def test_reads_the_dag_of_the_run_when_the_task_instance_has_no_version(
+        self, dag_maker, session, job_runner
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            BashOperator(task_id="a", bash_command="true") >> BashOperator(task_id="b", bash_command="true")
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, a=TaskInstanceState.SUCCESS)
+
+        succeeded = [_build_succeeded(tis["a"])._replace(dag_version_id=None)]
+        assert job_runner._schedule_downstream_of_succeeded(succeeded, session=session) == 1
+
+        assert _read_states(session, dr)["b"] == TaskInstanceState.SCHEDULED
+
+    @pytest.mark.parametrize(
+        ("bundle_version", "examined", "scheduled"),
+        [
+            # The examination has yet to move b to the new version of the Dag.
+            pytest.param(None, False, False, id="unversioned-bundle"),
+            pytest.param(None, True, True, id="unversioned-bundle-examined"),
+            # The run and its task instances stay on the version the run was created with.
+            pytest.param("v1", False, True, id="versioned-bundle"),
+        ],
+    )
+    def test_leaves_runs_whose_task_instances_wait_for_the_latest_dag_version(
+        self, dag_maker, session, job_runner, bundle_version, examined, scheduled
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            BashOperator(task_id="a", bash_command="true") >> BashOperator(task_id="b", bash_command="true")
+        dr = dag_maker.create_dagrun()
+        dr.bundle_version = bundle_version
+        tis = self._set_states(dr, session, a=TaskInstanceState.SUCCESS)
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            BashOperator(task_id="a", bash_command="true") >> BashOperator(
+                task_id="b", bash_command="echo changed"
+            )
+        session.commit()
+        latest_version_id = DagVersion.get_latest_version("fast_path", session=session).id
+        assert latest_version_id != dr.created_dag_version_id
+        if examined:
+            job_runner._verify_integrity_if_dag_changed(dr, session)
+            session.commit()
+
+        assert job_runner._schedule_downstream_of_succeeded(
+            [_build_succeeded(tis["a"])], session=session
+        ) == int(scheduled)
+        session.commit()
+
+        session.expire_all()
+        b = session.get(TaskInstance, tis["b"].id)
+        assert b.state == (TaskInstanceState.SCHEDULED if scheduled else None)
+        assert b.dag_version_id == (latest_version_id if examined else dr.created_dag_version_id)
+
+    @pytest.mark.parametrize("run_dag", ["missing", "without-the-task"])
+    def test_leaves_dag_runs_whose_dag_does_not_have_the_task(
+        self, dag_maker, session, job_runner, mocker, run_dag
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            BashOperator(task_id="a", bash_command="true") >> BashOperator(task_id="b", bash_command="true")
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, a=TaskInstanceState.SUCCESS)
+        # The examination marks the task instances of a task the Dag no longer has as removed.
+        changed = (
+            dag_maker.serialized_dag.partial_subset(["b"], include_upstream=False)
+            if run_dag != "missing"
+            else None
+        )
+        mocker.patch.object(
+            job_runner.scheduler_dag_bag, "get_dag_for_run", autospec=True, return_value=changed
+        )
+
+        assert (
+            job_runner._schedule_downstream_of_succeeded([_build_succeeded(tis["a"])], session=session) == 0
+        )
+
+        assert _read_states(session, dr)["b"] is None
+
+    def test_locks_no_dag_run_when_the_version_of_the_task_instance_does_not_have_its_task(
+        self, dag_maker, session, job_runner, mocker
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            BashOperator(task_id="a", bash_command="true") >> BashOperator(task_id="b", bash_command="true")
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, a=TaskInstanceState.SUCCESS)
+        without_a = dag_maker.serialized_dag.partial_subset(["b"], include_upstream=False)
+        mocker.patch.object(job_runner.scheduler_dag_bag, "get_dag", autospec=True, return_value=without_a)
+
+        with assert_queries_count(0, session=session):
+            assert (
+                job_runner._schedule_downstream_of_succeeded([_build_succeeded(tis["a"])], session=session)
+                == 0
+            )
+
+    # A run with a bundle version also reads the version it was created with.
+    @pytest.mark.parametrize("bundle_version", [None, "v1"])
+    def test_reads_the_same_number_of_queries_for_more_dag_runs(
+        self, dag_maker, session, job_runner, bundle_version
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            BashOperator(task_id="a", bash_command="true") >> BashOperator(task_id="b", bash_command="true")
+        succeeded = []
+        for i in range(4):
+            dr = dag_maker.create_dagrun(run_id=f"run_{i}", logical_date=DEFAULT_DATE + timedelta(days=i))
+            dr.bundle_version = bundle_version
+            succeeded.append(
+                _build_succeeded(self._set_states(dr, session, a=TaskInstanceState.SUCCESS)["a"])
+            )
+        # Caches the Dag.
+        job_runner._schedule_downstream_of_succeeded(succeeded[:1], session=session)
+        # The scheduler reads the Dag runs in a new session: an attribute it does not load is a query per run.
+        session.commit()
+        session.expunge_all()
+
+        with count_queries(session=session) as one_run:
+            assert job_runner._schedule_downstream_of_succeeded(succeeded[1:2], session=session) == 1
+        with count_queries(session=session) as two_runs:
+            assert job_runner._schedule_downstream_of_succeeded(succeeded[2:], session=session) == 2
+
+        assert sum(two_runs.values()) == sum(one_run.values())
+
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(lambda: BashOperator(task_id="up", bash_command="true"), id="no-downstream"),
+            pytest.param(
+                lambda: (
+                    BashOperator(task_id="up", bash_command="true")
+                    >> BashOperator(task_id="down", bash_command="true", trigger_rule="all_done")
+                ),
+                id="downstream-with-more-conditions",
+            ),
+            pytest.param(
+                lambda: (
+                    BashOperator(task_id="setup", bash_command="true").as_setup()
+                    >> BashOperator(task_id="up", bash_command="true")
+                    >> BashOperator(task_id="down", bash_command="true")
+                ),
+                id="dag-with-setup",
+            ),
+        ],
+    )
+    def test_locks_no_dag_run_for_a_success_that_cannot_make_a_task_ready(
+        self, dag_maker, session, job_runner, build
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            build()
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, up=TaskInstanceState.SUCCESS)
+        # Caches the Dag version the task instance ran with.
+        job_runner.scheduler_dag_bag.get_dag(tis["up"].dag_version_id, session=session)
+
+        with assert_queries_count(0, session=session):
+            assert (
+                job_runner._schedule_downstream_of_succeeded([_build_succeeded(tis["up"])], session=session)
+                == 0
+            )
+
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(
+                lambda up: up >> BashOperator(task_id="down", bash_command="true", trigger_rule="all_done"),
+                id="other-trigger-rule",
+            ),
+            pytest.param(
+                lambda up: up >> BashOperator(task_id="down", bash_command="true", depends_on_past=True),
+                id="depends-on-past",
+            ),
+            pytest.param(
+                lambda up: up >> BashOperator(task_id="down", bash_command="true", wait_for_downstream=True),
+                id="wait-for-downstream",
+            ),
+            pytest.param(
+                lambda up: up >> PythonSensor(task_id="down", python_callable=bool),
+                id="sensor",
+            ),
+            # The examination marks it successful without running it.
+            pytest.param(lambda up: up >> EmptyOperator(task_id="down"), id="empty-task"),
+        ],
+    )
+    def test_leaves_downstream_tasks_with_more_conditions(self, dag_maker, session, job_runner, build):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            build(BashOperator(task_id="up", bash_command="true"))
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, up=TaskInstanceState.SUCCESS)
+
+        # Without its version, the success is only checked against the Dag of the run.
+        succeeded = [_build_succeeded(tis["up"])._replace(dag_version_id=None)]
+        assert job_runner._schedule_downstream_of_succeeded(succeeded, session=session) == 0
+
+        assert _read_states(session, dr)["down"] is None
+
+    @pytest.mark.parametrize(
+        "make_upstream",
+        [
+            pytest.param(
+                lambda: BranchPythonOperator(task_id="up", python_callable=lambda: "down"), id="branch"
+            ),
+            pytest.param(
+                lambda: ShortCircuitOperator(task_id="up", python_callable=bool), id="short-circuit"
+            ),
+        ],
+    )
+    def test_leaves_downstream_of_a_task_that_can_skip_it(
+        self, dag_maker, session, job_runner, make_upstream
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            make_upstream() >> BashOperator(task_id="down", bash_command="true")
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, up=TaskInstanceState.SUCCESS)
+
+        assert (
+            job_runner._schedule_downstream_of_succeeded([_build_succeeded(tis["up"])], session=session) == 0
+        )
+
+        assert _read_states(session, dr)["down"] is None
+
+    def test_leaves_the_dag_runs_of_dags_with_setup_tasks(self, dag_maker, session, job_runner):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            setup = BashOperator(task_id="setup", bash_command="true").as_setup()
+            (
+                setup
+                >> BashOperator(task_id="up", bash_command="true")
+                >> BashOperator(task_id="down", bash_command="true")
+            )
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, setup=TaskInstanceState.SUCCESS, up=TaskInstanceState.SUCCESS)
+
+        # Without its version, the success is only checked against the Dag of the run.
+        succeeded = [_build_succeeded(tis["up"])._replace(dag_version_id=None)]
+        assert job_runner._schedule_downstream_of_succeeded(succeeded, session=session) == 0
+
+        assert _read_states(session, dr)["down"] is None
+
+    @pytest.mark.parametrize(
+        "other_state",
+        [
+            TaskInstanceState.RUNNING,
+            TaskInstanceState.SUCCESS,
+            TaskInstanceState.FAILED,
+            TaskInstanceState.SKIPPED,
+            # The examination counts it as done; the fast path does not.
+            TaskInstanceState.REMOVED,
+        ],
+    )
+    def test_schedules_only_what_the_examination_schedules(self, dag_maker, session, job_runner, other_state):
+        """
+        Run the fast path and the examination's dependency checks over the same Dag run.
+
+        Each excluded shape is next to the ones the fast path schedules (``plain``, ``grouped``, ``retried`` and
+        ``join`` when ``other`` succeeded): a change in a dependency that stops the examination from
+        scheduling one of these fails the subset check.
+        """
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            up = BashOperator(task_id="up", bash_command="true")
+            other = BashOperator(task_id="other", bash_command="true")
+            up >> BashOperator(task_id="plain", bash_command="true")
+            with TaskGroup("group"):
+                up >> BashOperator(task_id="grouped", bash_command="true")
+            up >> BashOperator(task_id="retried", bash_command="true", retries=2)
+            [up, other] >> BashOperator(task_id="join", bash_command="true")
+            up >> BashOperator(task_id="all_done", bash_command="true", trigger_rule="all_done")
+            up >> BashOperator(task_id="past", bash_command="true", depends_on_past=True)
+            up >> BashOperator(task_id="wait", bash_command="true", wait_for_downstream=True)
+            up >> PythonSensor(task_id="sensor", python_callable=bool)
+            up >> EmptyOperator(task_id="empty")
+            up >> BashOperator.partial(task_id="mapped", bash_command="true").expand(env=[{"n": "0"}])
+            [up, BashOperator.partial(task_id="mapped_up", bash_command="true").expand(env=[{"n": "0"}])] >> (
+                BashOperator(task_id="after_mapped", bash_command="true")
+            )
+            BranchPythonOperator(task_id="branch", python_callable=lambda: "branched") >> BashOperator(
+                task_id="branched", bash_command="true"
+            )
+            ShortCircuitOperator(task_id="short_circuit", python_callable=bool) >> BashOperator(
+                task_id="short_circuited", bash_command="true"
+            )
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(
+            dr,
+            session,
+            up=TaskInstanceState.SUCCESS,
+            other=other_state,
+            branch=TaskInstanceState.SUCCESS,
+            short_circuit=TaskInstanceState.SUCCESS,
+        )
+        # Cleared after a failed try.
+        tis["retried"].try_number = 1
+        session.commit()
+        succeeded = [
+            _build_succeeded(tis["up"]),
+            _build_succeeded(tis["branch"]),
+            _build_succeeded(tis["short_circuit"]),
+        ]
+
+        def read_scheduled() -> set[str]:
+            return {
+                task_id
+                for task_id, state in _read_states(session, dr).items()
+                if state == TaskInstanceState.SCHEDULED
+            }
+
+        job_runner._schedule_downstream_of_succeeded(succeeded, session=session)
+        session.flush()
+        fast_path = read_scheduled()
+        session.rollback()
+        job_runner._schedule_dag_run(session.merge(dr), session)
+        session.flush()
+        examination = read_scheduled()
+
+        ready = {"plain", "group.grouped", "retried"}
+        assert fast_path == (ready | {"join"} if other_state == TaskInstanceState.SUCCESS else ready)
+        assert fast_path <= examination
+
+    @pytest.mark.parametrize(
+        ("attribute", "value"),
+        [
+            ("trigger_rule", TriggerRule.ALL_DONE),
+            ("depends_on_past", True),
+            ("wait_for_downstream", True),
+            ("start_from_trigger", True),
+            ("deps", {*DEFAULT_OPERATOR_DEPS, ReadyToRescheduleDep()}),
+            # A dependency the fast path does not know of, such as one added to the defaults later.
+            ("deps", {*DEFAULT_OPERATOR_DEPS, RunnableExecDateDep()}),
+        ],
+    )
+    def test_is_fast_path_eligible_excludes_tasks_with_more_conditions(self, dag_maker, attribute, value):
+        with dag_maker(dag_id="fast_path", serialized=True):
+            BashOperator(task_id="up", bash_command="true") >> BashOperator(
+                task_id="down", bash_command="true"
+            )
+        down = dag_maker.serialized_dag.get_task("down")
+        assert _is_fast_path_eligible(down)
+
+        setattr(down, attribute, value)
+
+        assert not _is_fast_path_eligible(down)
+
+    @mock.patch("airflow.jobs.scheduler_job_runner.FAST_PATH_MAX_UPSTREAM_TASKS", 1)
+    def test_is_fast_path_eligible_excludes_joins_of_many_tasks(self, dag_maker):
+        with dag_maker(dag_id="fast_path", serialized=True):
+            up = BashOperator(task_id="up", bash_command="true")
+            up >> BashOperator(task_id="single", bash_command="true")
+            [up, BashOperator(task_id="other", bash_command="true")] >> BashOperator(
+                task_id="join", bash_command="true"
+            )
+
+        assert _is_fast_path_eligible(dag_maker.serialized_dag.get_task("single"))
+        assert not _is_fast_path_eligible(dag_maker.serialized_dag.get_task("join"))
+
+    @pytest.mark.parametrize(
+        "task_id",
+        [
+            pytest.param("mapped", id="mapped"),
+            pytest.param("group.grouped", id="in-mapped-task-group"),
+            pytest.param("body.step", id="in-loop"),
+            pytest.param("after_mapped", id="mapped-upstream"),
+            pytest.param("after_loop", id="upstream-in-loop"),
+        ],
+    )
+    def test_is_fast_path_eligible_excludes_tasks_with_more_than_one_task_instance(self, dag_maker, task_id):
+        @task
+        def produce():
+            return [1, 2]
+
+        @task
+        def consume(x): ...
+
+        @task_group
+        def group(x):
+            consume.override(task_id="grouped")(x)
+
+        @task_group
+        def body():
+            BashOperator(task_id="step", bash_command="true")
+
+        with dag_maker(dag_id="fast_path", serialized=True):
+            up = produce.override(task_id="up")()
+            mapped = consume.override(task_id="mapped").expand(x=up)
+            group.expand(x=up)
+            loop = create_loop(body, max_iterations=3)
+            up >> loop
+            mapped >> BashOperator(task_id="after_mapped", bash_command="true")
+            loop >> BashOperator(task_id="after_loop", bash_command="true")
+
+        assert not _is_fast_path_eligible(dag_maker.serialized_dag.get_task(task_id))
+
+    @pytest.mark.parametrize(
+        ("dag_model_values", "run_kwargs", "dag_kwargs"),
+        [
+            pytest.param({"is_paused": True}, {}, {}, id="paused-dag"),
+            pytest.param({"is_stale": True}, {}, {}, id="stale-dag"),
+            pytest.param({}, {"state": DagRunState.QUEUED}, {}, id="queued-run"),
+            pytest.param({}, {"state": DagRunState.FAILED}, {}, id="failed-run"),
+            pytest.param({}, {}, {"dagrun_timeout": timedelta(minutes=1)}, id="timed-out-run"),
+            pytest.param(
+                {},
+                {"logical_date": FAR_FUTURE_DATE, "run_after": DEFAULT_DATE},
+                {},
+                id="future-logical-date",
+            ),
+            pytest.param(
+                {},
+                {"logical_date": None, "run_after": FAR_FUTURE_DATE},
+                {},
+                id="future-run",
+            ),
+        ],
+    )
+    @time_machine.travel(timezone.datetime(2026, 6, 1), tick=False)
+    def test_leaves_dag_runs_the_examination_does_not_schedule(
+        self, dag_maker, session, job_runner, dag_model_values, run_kwargs, dag_kwargs
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session, **dag_kwargs):
+            BashOperator(task_id="up", bash_command="true") >> BashOperator(
+                task_id="down", bash_command="true"
+            )
+        for name, value in dag_model_values.items():
+            setattr(dag_maker.dag_model, name, value)
+        dr = dag_maker.create_dagrun(**run_kwargs)
+        tis = self._set_states(dr, session, up=TaskInstanceState.SUCCESS)
+
+        assert (
+            job_runner._schedule_downstream_of_succeeded([_build_succeeded(tis["up"])], session=session) == 0
+        )
+
+        assert _read_states(session, dr)["down"] is None
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.parametrize("locked", ["dag_run", "task_instance"])
+    def test_leaves_rows_another_transaction_holds(self, dag_maker, session, job_runner, locked):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            BashOperator(task_id="up", bash_command="true") >> BashOperator(
+                task_id="down", bash_command="true"
+            )
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, up=TaskInstanceState.SUCCESS)
+        succeeded = [_build_succeeded(tis["up"])]
+        if locked == "dag_run":
+            # Such as another scheduler examining the Dag run, or a clear of its task instances.
+            lock = select(DagRun.id).where(DagRun.id == dr.id).with_for_update()
+        else:
+            lock = select(TaskInstance.id).where(TaskInstance.id == tis["down"].id).with_for_update()
+
+        mysql = get_dialect_name(session) == "mysql"
+
+        with create_session(scoped=False) as other_session:
+            other_session.execute(lock)
+            # A wait would raise a lock error after a second instead of blocking the test.
+            if mysql:
+                session.execute(text("SET SESSION innodb_lock_wait_timeout = 1"))
+            else:
+                session.execute(text("SET LOCAL lock_timeout = '1s'"))
+            try:
+                assert job_runner._schedule_downstream_of_succeeded(succeeded, session=session) == 0
+            finally:
+                if mysql:
+                    session.execute(text("SET SESSION innodb_lock_wait_timeout = DEFAULT"))
+                session.rollback()
+            other_session.rollback()
+
+        assert _read_states(session, dr)["down"] is None
+        assert job_runner._schedule_downstream_of_succeeded(succeeded, session=session) == 1
+
+    @pytest.mark.parametrize(
+        ("event_state", "ti_state", "region_index", "recorded"),
+        [
+            pytest.param(State.SUCCESS, State.SUCCESS, -1, True, id="success"),
+            pytest.param(State.FAILED, State.SUCCESS, -1, False, id="failed-event"),
+            pytest.param(State.SUCCESS, State.FAILED, -1, False, id="failed-ti"),
+            pytest.param(State.SUCCESS, State.UP_FOR_RETRY, -1, False, id="retry"),
+            # A mapped task instance expanded before regions existed stays in the sentinel region.
+            pytest.param(State.SUCCESS, State.SUCCESS, 0, False, id="mapped"),
+        ],
+    )
+    def test_process_executor_events_records_successes(
+        self, dag_maker, session, event_state, ti_state, region_index, recorded
+    ):
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            BashOperator(task_id="up", bash_command="true")
+        dr = dag_maker.create_dagrun()
+        ti = dr.get_task_instance("up", session=session)
+        ti.state = ti_state
+        ti.region_index = region_index
+        session.commit()
+        executor = MockExecutor(do_update=False)
+        executor.event_buffer[TaskInstanceUuid(ti.id)] = event_state, None
+        job_runner = SchedulerJobRunner(Job(), executors=[executor])
+        succeeded: list[_SucceededTaskInstance] = []
+
+        job_runner._process_executor_events(executor=executor, session=session, succeeded=succeeded)
+
+        assert succeeded == ([_build_succeeded(ti)] if recorded else [])
+
+    @pytest.fixture
+    def loop_runner(self, dag_maker, session, mocker) -> tuple[Callable[[], SchedulerJobRunner], DagRun]:
+        """Build a scheduler that runs one loop, with the success of ``up`` in its executor's events."""
+        with dag_maker(dag_id="fast_path", serialized=True, session=session):
+            BashOperator(task_id="up", bash_command="true") >> BashOperator(
+                task_id="down", bash_command="true"
+            )
+        dr = dag_maker.create_dagrun()
+        tis = self._set_states(dr, session, up=TaskInstanceState.SUCCESS)
+        executor = MockExecutor(do_update=False)
+        executor.event_buffer[TaskInstanceUuid(tis["up"].id)] = State.SUCCESS, None
+
+        def build_runner() -> SchedulerJobRunner:
+            # Reads its configuration when built, so in the test body.
+            scheduler_job = Job()
+            mocker.patch.object(scheduler_job, "heartbeat", autospec=True)
+            return SchedulerJobRunner(scheduler_job, num_runs=1, executors=[executor])
+
+        return build_runner, dr
+
+    # Without the examination, only the fast path can schedule the downstream task instance.
+    @mock.patch.object(SchedulerJobRunner, "_do_scheduling", autospec=True, return_value=0)
+    def test_scheduler_loop_schedules_downstream_of_executor_successes(
+        self, mock_do_scheduling, loop_runner, session
+    ):
+        build_runner, dr = loop_runner
+
+        build_runner()._run_scheduler_loop()
+
+        assert _read_states(session, dr)["down"] == TaskInstanceState.SCHEDULED
+
+    @mock.patch.object(SchedulerJobRunner, "_do_scheduling", autospec=True, return_value=0)
+    @mock.patch.object(SchedulerJobRunner, "_schedule_downstream_of_succeeded", autospec=True)
+    def test_scheduler_loop_leaves_downstream_to_the_examination_when_turned_off(
+        self, mock_fast_path, mock_do_scheduling, loop_runner, session
+    ):
+        build_runner, dr = loop_runner
+        with conf_vars({("scheduler", "schedule_downstream_on_success"): "False"}):
+            runner = build_runner()
+
+        runner._run_scheduler_loop()
+
+        mock_fast_path.assert_not_called()
+        assert _read_states(session, dr)["down"] is None
+
+    @mock.patch.object(SchedulerJobRunner, "_do_scheduling", autospec=True, return_value=0)
+    @mock.patch.object(
+        SchedulerJobRunner,
+        "_schedule_downstream_of_succeeded",
+        autospec=True,
+        side_effect=RuntimeError("boom"),
+    )
+    @mock.patch("airflow.jobs.scheduler_job_runner.stats", autospec=True)
+    def test_scheduler_loop_continues_when_the_fast_path_fails(
+        self, mock_stats, mock_fast_path, mock_do_scheduling, loop_runner, session, caplog
+    ):
+        build_runner, dr = loop_runner
+
+        build_runner()._run_scheduler_loop()
+
+        assert mock_fast_path.call_count == 1
+        mock_stats.incr.assert_any_call(
+            "scheduler.downstream.failed", tags={"exception_class": "RuntimeError"}
+        )
+        assert {
+            "event": "Failed to schedule the downstream tasks of succeeded task instances",
+            "log_level": "error",
+        } in caplog
+        assert _read_states(session, dr)["down"] is None
 
 
 class TestSchedulerJobQueriesCount:
