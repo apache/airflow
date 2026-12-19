@@ -25,6 +25,7 @@ import json
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator, Sequence
 from datetime import datetime
+from functools import partial
 from typing import Annotated, Any, NoReturn, cast
 from uuid import UUID
 
@@ -96,6 +97,7 @@ from airflow.api_fastapi.execution_api.services.task_instances import (
     get_task,
 )
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
+from airflow.api_fastapi.execution_api.versions.v2027_02_28 import EmitTaskLifecycleMetricsFromServer
 from airflow.configuration import conf
 from airflow.exceptions import InvalidPartitionKeyError, TaskNotFound
 from airflow.models.asset import AssetActive
@@ -418,6 +420,11 @@ def ti_run(
     # JWTReissueMiddleware also writes Refreshed-API-Token but skips workload tokens, so we set it here for the workload→execution swap.
     if token.claims.scope == "workload":
         issue_execution_token(services, response, sub=str(task_instance_id))
+
+    # Every state other than QUEUED either raised above or was a duplicate request from a running task.
+    if previous_state == TaskInstanceState.QUEUED and EmitTaskLifecycleMetricsFromServer.is_applied:
+        dr._team_name = dr.team_name
+        stats.incr("ti.start", tags={**dr.stats_tags, "task_id": ti.task_id})
 
     if emit_queued_duration:
         # Emitted last so a 5xx cannot double-count the wait: the SDK retries those, and the
@@ -767,6 +774,22 @@ def ti_update_state(
             session=session,
         )
 
+    emit_finish_metrics = None
+    if EmitTaskLifecycleMetricsFromServer.is_applied:
+        # Read before the commit, so that emitting after it needs no DB access.
+        ti = session.get(TI, task_instance_id)
+        if ti is not None:
+            # stats_tags reads the team name off the transient _team_name.
+            ti.dag_run._team_name = get_team_name_for_ti(ti.id, session)
+            emit_finish_metrics = partial(
+                _emit_task_finish_metrics,
+                updated_state,
+                getattr(ti_patch_payload, "end_date", None),
+                tags=ti.stats_tags,
+                operator=ti.operator,
+                start_date=ti.start_date,
+            )
+
     if updated_state == TaskInstanceState.SUCCESS:
         if (
             isinstance(ti_patch_payload, TISuccessStatePayload)
@@ -807,6 +830,14 @@ def ti_update_state(
     # Release the task_instance row lock before running listener callbacks.
     session.commit()
 
+    if emit_finish_metrics is not None:
+        # Emitted after the commit because a failed request is retried by the SDK,
+        # and it would otherwise be counted twice.
+        try:
+            emit_finish_metrics()
+        except Exception:
+            log.warning("Failed to emit task metrics", exc_info=True)
+
     for callback in asset_callbacks:
         callback()
 
@@ -818,6 +849,28 @@ def _build_rejected_gate_payload(
     if retry:
         return TIRetryStatePayload(state=IntermediateTIState.UP_FOR_RETRY, retry_reason=reason, **carried)
     return TITerminalStatePayload(state=TerminalStateNonSuccess.FAILED, retry_reason=reason, **carried)
+
+
+def _emit_task_finish_metrics(
+    state: TaskInstanceState,
+    end_date: UtcDateTime | None,
+    *,
+    tags: dict[str, str],
+    operator: str | None,
+    start_date: datetime | None,
+) -> None:
+    """Count the finished attempt by outcome and operator, and record how long it ran."""
+    stats.incr("ti.finish", tags={**tags, "state": state.value})
+    if state == TaskInstanceState.SUCCESS:
+        if operator:
+            stats.incr("operator_successes", tags={**tags, "operator_name": operator})
+        stats.incr("ti_successes", tags=tags)
+    elif state in (TaskInstanceState.FAILED, TaskInstanceState.UP_FOR_RETRY):
+        if operator:
+            stats.incr("operator_failures", tags={**tags, "operator_name": operator})
+        stats.incr("ti_failures", tags=tags)
+    if end_date and start_date:
+        stats.timing("task.duration", (end_date - start_date).total_seconds() * 1000, tags=tags)
 
 
 def _emit_task_span(ti, state, *, resolver: TaskCoordinateResolver):

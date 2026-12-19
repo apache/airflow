@@ -169,9 +169,9 @@ decide how much of a deployment can be told apart:
     a metric to the kind of process that produced it.
 
 ``service.instance.id``
-    Which process of that component reported the metric. It is unset by default, so processes
-    running the same component (e.g. 2+ schedulers) are indistinguishable. Set it per process
-    to attribute a metric to one of them.
+    Which process of that component reported the metric. The OTel SDK defaults to generating a random id
+    for every process, so two schedulers produce separate series, but nothing in the id says which
+    scheduler is which. Set it per process to attribute a metric to one of them.
 
 Airflow reads ``service.name`` from ``OTEL_SERVICE_NAME``, and every other resource attribute from
 ``OTEL_RESOURCE_ATTRIBUTES``:
@@ -350,6 +350,70 @@ On earlier versions, use the ``Stats`` class instead:
     ``[metrics] metrics_block_list`` (see `Allow/Block Lists`_). When
     ``metrics_allow_list`` is set, only metrics matching it are emitted, so a custom
     metric that is not listed is silently dropped.
+
+.. _custom-metrics-from-tasks-with-opentelemetry:
+
+Custom metrics from tasks with OpenTelemetry
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A task runs in a process that exits when the attempt ends. With OpenTelemetry's defaults, a custom
+metric emitted from inside a task is a cumulative value under a ``service.instance.id`` that is unique
+per process, so a running total never grows and every task starts a new series. The task lifecycle
+metrics, such as ``ti_successes``, are not affected, because the API server emits them. The counters
+that Airflow emits from inside a task, such as ``resumable_job.*`` and ``task_state_store.*``, behave
+like a custom metric.
+
+For a custom counter or histogram to accumulate across tasks, the task processes need to export
+**delta** values and share a common ``service.instance.id``, so that every attempt adds to the same
+series. Airflow doesn't set either of them. They are configured in the environment of the task
+processes, with ``OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`` and ``OTEL_RESOURCE_ATTRIBUTES``.
+
+With delta values, there are two scenarios depending on the backend:
+
+1. for backends that support delta values natively
+
+   * the collector forwards delta values to the backend
+   * the backend handles them natively
+
+2. for backends that only accept cumulative values, e.g. Prometheus
+
+   * the backend can't handle delta values, and it requires cumulative
+   * the collector needs to convert the values back to cumulative before exporting them
+   * the collector needs to keep idle series long enough for the next run of a Dag to add to them
+
+For case (2) the collector's configuration needs to be adjusted.
+The part of maintaining idle series has some caveats depending on the use case.
+``max_stale`` needs to cover the longest gap between two runs of the same task. If the Dag runs
+are weekly, then 1 week makes sense, but if all Dag runs are daily, then 1 day is enough. A longer
+value doesn't cost extra memory for series that run more often than that, because they never go
+idle, so it's a safe choice when the schedules are mixed.
+
+``max_stale`` removes series that haven't been updated for that long. Until then, every distinct
+series is kept in memory, roughly 1 KiB each. Memory doesn't grow with the number of runs,
+but with the number of distinct series. There are cases where this could lead to an Out Of Memory (OOM) error
+and so caution is advised when choosing a value. Such an example is using a dynamic task name or any other
+kind of tag value that keeps changing, such as a date, or overriding ``service.instance.id`` for the task runners
+with a per-pod value. Every new value adds a new series that stays for the whole window.
+
+A configuration example follows:
+
+.. code-block:: yaml
+
+   processors:
+     deltatocumulative:
+       max_stale: 168h  # 1 week
+   service:
+     pipelines:
+       metrics:
+         receivers: [otlp]
+         processors: [deltatocumulative, batch]
+         exporters: [prometheus]
+
+Tasks that run at the same time write to the same series. The ``deltatocumulative`` processor adds
+the values in the order they arrive and drops one that is older than the last it added, so an
+increment can be lost when two tasks finish close together. This applies to any series with more
+than one writer, because the OpenTelemetry data model expects a
+`single writer <https://opentelemetry.io/docs/specs/otel/metrics/data-model/#single-writer>`_ per series.
 
 
 Other Configuration Options
