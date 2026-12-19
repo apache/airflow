@@ -610,7 +610,7 @@ class TestWatchedSubprocess:
             lambda: [EnvironmentVariablesBackend(), fresh_execution_backend()],
         )
 
-    @pytest.mark.parametrize("outcome", ["abnormal", "failed", "retry"])
+    @pytest.mark.parametrize("outcome", ["abnormal", "failed", "retry", "skipped", "removed", "signal_retry"])
     def test_reports_exit_before_descendant_closes_stdout(
         self, outcome, tmp_path, monkeypatch, captured_logs, make_ti_context_dict
     ):
@@ -625,6 +625,18 @@ class TestWatchedSubprocess:
         watchdog = None
         proc = None
         started = []
+        expected_exit_code = {
+            "abnormal": 1,
+            "signal_retry": -signal.SIGKILL,
+        }.get(outcome, 0)
+        expected_state = {
+            "abnormal": "failed",
+            "failed": "failed",
+            "retry": "up_for_retry",
+            "signal_retry": "up_for_retry",
+            "skipped": "skipped",
+            "removed": "removed",
+        }[outcome]
         original_register = ActivitySubprocess._register_pipe_readers
 
         def register(self, *args, **kwargs):
@@ -641,6 +653,10 @@ class TestWatchedSubprocess:
             comms._get_response()
             if outcome == "failed":
                 comms.send(TaskState(state=TaskInstanceState.FAILED))
+            elif outcome == "skipped":
+                comms.send(TaskState(state=TaskInstanceState.SKIPPED))
+            elif outcome == "removed":
+                comms.send(TaskState(state=TaskInstanceState.REMOVED))
             elif outcome == "retry":
                 comms.send(RetryTask(end_date=timezone.parse("2024-10-31T12:00:00Z")))
             script = """
@@ -659,6 +675,8 @@ print('late descendant output', flush=True)
                 stderr=subprocess.DEVNULL,
                 close_fds=True,
             )
+            if outcome == "signal_retry":
+                os.kill(os.getpid(), signal.SIGKILL)
             os._exit(1 if outcome == "abnormal" else 0)
 
         def service(self, *args, **kwargs):
@@ -681,7 +699,14 @@ print('late descendant output', flush=True)
 
         def handle_request(request):
             if request.url.path.endswith("/run"):
-                return httpx2.Response(200, json=make_ti_context_dict())
+                return httpx2.Response(
+                    200,
+                    json={
+                        **make_ti_context_dict(),
+                        "should_retry": outcome == "signal_retry",
+                        "max_tries": 2 if outcome == "signal_retry" else 0,
+                    },
+                )
             if request.url.path.endswith("/heartbeat"):
                 return httpx2.Response(204)
             assert request.url.path.endswith("/state")
@@ -714,17 +739,17 @@ print('late descendant output', flush=True)
                 client=make_client(transport=httpx2.MockTransport(handle_request)),
                 target=subprocess_main,
             )
-            assert proc.wait() == (1 if outcome == "abnormal" else 0)
-            assert proc.wait() == (1 if outcome == "abnormal" else 0)
+            assert proc.wait() == expected_exit_code
+            assert proc.wait() == expected_exit_code
             assert len(reports) == 1
-            assert reports[0][0]["state"] == ("up_for_retry" if outcome == "retry" else "failed")
+            assert reports[0][0]["state"] == expected_state
             assert any(log.get("event") == "late descendant output" for log in captured_logs)
             assert not proc._open_sockets
             assert not proc.selector.get_map()
             if reports[0][1]:
                 assert reports[0][2], "fallback requires stdout-only observation"
             assert not reports[0][1], "state report followed fallback release"
-            assert reports[0][3] == (1 if outcome == "abnormal" else 0)
+            assert reports[0][3] == expected_exit_code
             assert not reports[0][4], "descendant output preceded the report"
         finally:
             reported.set()
@@ -5622,6 +5647,39 @@ class TestHandleRequest:
 
         watched_subprocess.client.task_instances.finish.assert_not_called()
         watched_subprocess.client.task_instances.succeed.assert_not_called()
+
+    def test_update_task_state_reports_inferred_retry_via_retry_endpoint(
+        self, watched_subprocess, time_machine
+    ):
+        """A process killed without reporting while retries remain must call retry(), not finish()."""
+        proc, _ = watched_subprocess
+        proc._exit_code = -signal.SIGKILL
+        proc._should_retry = True
+        proc._rendered_map_index = "label"
+        report_time = timezone.parse("2024-10-31T12:01:00Z")
+        time_machine.move_to(report_time, tick=False)
+
+        proc.update_task_state_if_needed()
+
+        proc.client.task_instances.retry.assert_called_once_with(
+            id=proc.id,
+            end_date=report_time,
+            rendered_map_index="label",
+        )
+        proc.client.task_instances.finish.assert_not_called()
+
+    def test_update_task_state_does_not_duplicate_already_reported_retry(self, watched_subprocess):
+        """If RetryTask was already delivered, update_task_state_if_needed must not call retry() again."""
+        proc, _ = watched_subprocess
+        proc._exit_code = 0
+        proc._should_retry = True
+        proc._terminal_state = TaskInstanceState.UP_FOR_RETRY
+        proc._pending_terminal_state_msg = None
+
+        proc.update_task_state_if_needed()
+
+        proc.client.task_instances.retry.assert_not_called()
+        proc.client.task_instances.finish.assert_not_called()
 
     @pytest.mark.parametrize(
         ("state", "status_code"),

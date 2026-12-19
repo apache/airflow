@@ -1883,7 +1883,15 @@ class ActivitySubprocess(WatchedSubprocess):
                 )
             return
 
-        # Without a worker outcome, only report inferred states that finish() accepts.
+        # Without a worker outcome, report inferred retries via retry() and other inferred states via finish().
+        if self._terminal_state is None and self.final_state == TaskInstanceState.UP_FOR_RETRY:
+            self.client.task_instances.retry(
+                id=self.id,
+                end_date=datetime.now(tz=UTC),
+                rendered_map_index=self._rendered_map_index,
+            )
+            return
+
         if self.final_state not in STATES_SENT_DIRECTLY:
             self.client.task_instances.finish(
                 id=self.id,
@@ -2008,12 +2016,10 @@ class ActivitySubprocess(WatchedSubprocess):
             pending = self._pending_terminal_state_msg
             eligible = (
                 (
-                    isinstance(pending, RetryTask)
-                    or isinstance(pending, TaskState)
-                    and pending.state == TaskInstanceState.FAILED
+                    isinstance(pending, (TaskState, RetryTask))
                     or pending is None
                     and self._terminal_state is None
-                    and self.final_state == TaskInstanceState.FAILED
+                    and self.final_state in (TaskInstanceState.FAILED, TaskInstanceState.UP_FOR_RETRY)
                 )
                 if not alive
                 else False
