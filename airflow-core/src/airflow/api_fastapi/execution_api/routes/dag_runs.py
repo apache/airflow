@@ -134,7 +134,7 @@ def trigger_dag_run(
 
     # Inherit triggering_user_name from the calling task's DagRun so chains of
     # TriggerDagRunOperator preserve the original human user across child runs.
-    parent_ti = session.get(TaskInstance, token.id)
+    parent_ti = session.get(TaskInstance, token.id) if token.sub_type != "callback" else None
     triggering_user_name = parent_ti.dag_run.triggering_user_name if parent_ti else None
 
     try:

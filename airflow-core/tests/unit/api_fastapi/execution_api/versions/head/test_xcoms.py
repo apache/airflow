@@ -2117,9 +2117,9 @@ class TestXComTeamAccess:
         session.commit()
 
     @staticmethod
-    def _authenticate_as(exec_app, ti_id):
+    def _authenticate_as(exec_app, ti_id, **claims):
         async def _auth(request: Request) -> TIToken:
-            return TIToken(id=ti_id, claims=TIClaims(scope="execution"))
+            return TIToken(id=ti_id, claims=TIClaims(scope="execution", **claims))
 
         exec_app.dependency_overrides[require_auth] = _auth
 
@@ -2230,17 +2230,23 @@ class TestXComTeamAccess:
         assert forbidden.status_code == 403, forbidden.json()
         assert allowed.status_code == 200, allowed.json()
 
-    def test_callback_requester_team_scoping(self, client, exec_app, session, dag_maker):
+    @pytest.mark.parametrize("collision", [False, True])
+    def test_callback_requester_team_scoping(self, client, exec_app, session, dag_maker, collision):
         """An execution token exchanged for a callback resolves its team via Callback.bundle_name."""
         team_a_dag = f"team_a_{uuid4().hex}"
         team_a_dr, _ = self._make_dag(session, dag_maker, team_a_dag, "team_a")
         self._insert_xcom(session, team_a_dr, key="k", value="v")
 
         team_b_dag = f"team_b_{uuid4().hex}"
-        self._make_dag(session, dag_maker, team_b_dag, "team_b")
+        _, other_ti = self._make_dag(session, dag_maker, team_b_dag, "team_b")
 
         callback = self._make_callback(session, f"bundle-{team_a_dag}")
-        self._authenticate_as(exec_app, callback.id)
+        if collision:
+            callback.id = other_ti.id
+            session.commit()
+            self._authenticate_as(exec_app, callback.id, sub_type="callback")
+        else:
+            self._authenticate_as(exec_app, callback.id)
 
         with conf_vars({("core", "multi_team"): "True"}):
             same_team = client.get(self._url(team_a_dag, key="k"))

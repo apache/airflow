@@ -107,6 +107,7 @@ from fastapi.routing import APIRoute
 from fastapi.security import HTTPBearer, SecurityScopes
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from airflow.api_fastapi.auth.tokens import JWTGenerator, JWTValidator
 from airflow.api_fastapi.execution_api.datamodels.token import (
@@ -115,6 +116,7 @@ from airflow.api_fastapi.execution_api.datamodels.token import (
     DagProcessorClaims,
     DagProcessorSessionToken,
     DagProcessorToken,
+    ExecutionSubject,
     ExecutionToken,
     TaskTokenScope,
     TIToken,
@@ -293,7 +295,7 @@ async def require_auth(
 
     if "ti:self" in security_scopes.scopes:
         ti_self_id = str(request.path_params["task_instance_id"])
-        if str(token.id) != ti_self_id:
+        if token.sub_type == "callback" or str(token.id) != ti_self_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Token subject does not match task instance ID",
@@ -307,7 +309,7 @@ async def require_auth(
             )
     elif "cb:self" in security_scopes.scopes:
         cb_self_id = str(request.path_params["callback_id"])
-        if str(token.id) != cb_self_id:
+        if token.sub_type == "task_instance" or str(token.id) != cb_self_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Token subject does not match callback ID",
@@ -342,6 +344,12 @@ async def _require_live_attempt(token: ExecutionToken, *, allow_callback: bool) 
     cannot keep an archived UUID visible. Historical attempts never grant access.
     """
     async with create_session_async() as session:
+        if token.sub_type == "callback":
+            if allow_callback and await session.scalar(select(Callback.id).where(Callback.id == token.id)):
+                return
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND, detail={"reason": "not_found", "message": "Callback not found"}
+            )
         attempt = (
             await session.execute(
                 select(TaskInstance.working_set)
@@ -353,7 +361,9 @@ async def _require_live_attempt(token: ExecutionToken, *, allow_callback: bool) 
             return
         # Callback token exchange issues an execution token with the callback UUID.
         if (
-            attempt is None
+            token.sub_type is None
+            and token.claims.scope == "execution"
+            and attempt is None
             and allow_callback
             and await session.scalar(select(Callback.id).where(Callback.id == token.id))
         ):
@@ -490,10 +500,14 @@ async def require_dag_in_granted_bundle(
 DagInGrantedBundle = Depends(require_dag_in_granted_bundle)
 
 
-def issue_execution_token(services: svcs.Container, response: Response, sub: str) -> None:
+def issue_execution_token(
+    services: svcs.Container, response: Response, *, sub: str, sub_type: ExecutionSubject
+) -> None:
     """Mint an ``execution``-scoped token and set it on the ``Refreshed-API-Token`` header."""
     generator: JWTGenerator = services.get(JWTGenerator)
-    response.headers["Refreshed-API-Token"] = generator.generate(extras={"sub": sub, "scope": "execution"})
+    response.headers["Refreshed-API-Token"] = generator.generate(
+        extras={"sub": sub, "scope": "execution", "sub_type": sub_type}
+    )
 
 
 class ExecutionAPIRoute(APIRoute):
@@ -547,10 +561,30 @@ async def get_team_name_dep(
     async with create_session_async() as session:
         if isinstance(token, (DagProcessorToken, DagParseToken)):
             return await session.scalar(_team_name_for_bundle_stmt(dag_bundle))
-        team_name = await session.scalar(_team_name_for_ti_stmt(token.id))
-        if team_name is not None:
-            return team_name
-        return await session.scalar(_team_name_for_callback_stmt(token.id))
+        return await session.run_sync(
+            lambda sync_session: get_execution_team_name(token, session=sync_session)
+        )
+
+
+def get_execution_team_name(token: ExecutionToken, *, session: Session) -> str | None:
+    """Resolve a task or callback without treating a teamless row as a missing identity."""
+    if token.sub_type == "callback":
+        stmt = _team_name_for_callback_stmt(token.id)
+    elif token.sub_type == "task_instance":
+        stmt = _team_name_for_ti_stmt(token.id)
+    else:
+        # Older servers issued identical execution claims for both resources. Never guess on a collision.
+        stmt = (
+            _team_name_for_ti_stmt(token.id)
+            .union_all(_team_name_for_callback_stmt(token.id))
+            .execution_options(include_all_attempts=True)
+        )
+    teams = session.scalars(stmt).all()
+    if len(teams) > 1:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Ambiguous execution token subject")
+    if not teams and token.sub_type is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Execution token subject not found")
+    return teams[0] if teams else None
 
 
 def get_team_name_for_ti(ti_id, session) -> str | None:
@@ -572,9 +606,9 @@ def _team_name_for_ti_stmt(ti_id):
     return (
         select(Team.name)
         .select_from(TaskInstance)
-        .join(DagModel, DagModel.dag_id == TaskInstance.dag_id)
-        .join(DagBundleModel, DagBundleModel.name == DagModel.bundle_name)
-        .join(DagBundleModel.teams)
+        .outerjoin(DagModel, DagModel.dag_id == TaskInstance.dag_id)
+        .outerjoin(DagBundleModel, DagBundleModel.name == DagModel.bundle_name)
+        .outerjoin(DagBundleModel.teams)
         .where(TaskInstance.id == ti_id)
         .execution_options(include_all_attempts=True)
     )
@@ -585,8 +619,8 @@ def _team_name_for_callback_stmt(callback_id):
     return (
         select(Team.name)
         .select_from(Callback)
-        .join(DagBundleModel, DagBundleModel.name == Callback.bundle_name)
-        .join(DagBundleModel.teams)
+        .outerjoin(DagBundleModel, DagBundleModel.name == Callback.bundle_name)
+        .outerjoin(DagBundleModel.teams)
         .where(Callback.id == callback_id)
     )
 

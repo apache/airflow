@@ -52,6 +52,8 @@ from airflow.api_fastapi.execution_api.security import (
     DagInGrantedBundle,
     ExecutionAPIRoute,
     ExecutionOrDagParseToken,
+    _team_name_for_dag_stmt,
+    get_execution_team_name,
     require_task_token,
 )
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
@@ -128,15 +130,7 @@ def has_xcom_access(
         # Its bundle grants, enforced by DagInGrantedBundle on the routes that admit it, replace team checks.
         return True
 
-    from airflow.api_fastapi.execution_api.security import (
-        _team_name_for_callback_stmt,
-        _team_name_for_dag_stmt,
-        _team_name_for_ti_stmt,
-    )
-
-    requester_team = session.scalar(_team_name_for_ti_stmt(token.id))
-    if requester_team is None:
-        requester_team = session.scalar(_team_name_for_callback_stmt(token.id))
+    requester_team = get_execution_team_name(token, session=session)
     target_team = session.scalar(_team_name_for_dag_stmt(dag_id))
 
     # Same team (including a teamless task accessing a global, teamless dag) is always allowed.
@@ -176,7 +170,7 @@ _ResolverDep = Annotated[TaskCoordinateResolver, Depends(_get_resolver)]
 
 def _get_calling_ti(token: ExecutionToken, *, session: Session) -> TaskInstance | None:
     """Return the requesting task instance, or None for any other caller."""
-    if token.claims.scope != "execution":
+    if token.claims.scope != "execution" or token.sub_type == "callback":
         return None
     return session.get(TaskInstance, token.id)
 
@@ -679,7 +673,7 @@ def get_xcom(
             caller=_get_calling_ti(token, session=session),
         )
     owner = None
-    if token.claims.scope == "execution":
+    if token.claims.scope == "execution" and token.sub_type != "callback":
         owner = session.execute(
             select(TaskInstance.id, TaskInstance.working_set)
             .where(
@@ -963,7 +957,11 @@ def _find_writer_id(
     session: Session,
 ) -> UUID | None:
     """Resolve the task instance a write targets with the rule reads use, working from the caller."""
-    caller = session.get(TaskInstance, token.id, execution_options={"include_all_attempts": True})
+    caller = (
+        None
+        if token.sub_type == "callback"
+        else session.get(TaskInstance, token.id, execution_options={"include_all_attempts": True})
+    )
     # A write admitted for an attempt that has since been archived must stay with that attempt.
     if (
         caller is not None

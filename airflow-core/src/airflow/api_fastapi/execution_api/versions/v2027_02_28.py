@@ -140,6 +140,9 @@ class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
     """
     Authorize a callback token as the team of the callback's Dag bundle in multi-team mode.
 
+    Execution tokens identify the subject type so that a task and a callback sharing a UUID
+    cannot inherit each other's team. A legacy token matching both cannot select a team.
+
     The callback was previously treated as teamless: it could not access its own team's
     resources, and could write and delete global XComs. This is an authorization fix, so it
     is deliberately not gated on the client's requested API version.
