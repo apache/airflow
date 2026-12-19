@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
 import traceback
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -373,6 +375,48 @@ class TestCollectToolsThroughWrappers:
     def test_a_toolset_without_airflow_tools_is_refused(self, wrap):
         with pytest.raises(TypeError, match="cannot take a FunctionToolset: it has no airflow_tools"):
             collect_tools([wrap(FunctionToolset())])
+
+
+class TestAirflowToolLogging:
+    """What ``AirflowTool.call`` writes to the task log for a tool another framework's agent calls."""
+
+    def test_logs_args_and_the_size_of_the_result_only(self, caplog):
+        async def function(arguments: dict[str, Any]) -> ToolResult:
+            return ToolResult(content=[{"id": 1, "email": "a@example.com"}])
+
+        with caplog.at_level(logging.INFO, logger="airflow.providers.common.ai.tools"):
+            asyncio.run(_tool(function).call({"sql": "SELECT id, email FROM users"}))
+
+        messages = [r.message for r in caplog.records]
+        assert messages[:2] == [
+            "::group::Tool call: lookup",
+            'Tool args: {"sql": "SELECT id, email FROM users"}',
+        ]
+        assert re.fullmatch(r"Tool lookup returned in \d+\.\d\ds \(37 characters\)", messages[2])
+        assert messages[3] == "::endgroup::"
+        assert not any("a@example.com" in message for message in messages)
+
+    def test_an_error_result_is_logged(self, caplog):
+        async def function(arguments: dict[str, Any]) -> ToolResult:
+            return ToolResult(content='column "nme" does not exist', is_error=True)
+
+        with caplog.at_level(logging.INFO, logger="airflow.providers.common.ai.tools"):
+            asyncio.run(_tool(function).call({"sql": "SELECT nme FROM users"}))
+
+        messages = [r.message for r in caplog.records]
+        assert messages[2] == 'Tool result: column "nme" does not exist'
+        assert re.fullmatch(r"Tool lookup returned an error in \d+\.\d\ds \(27 characters\)", messages[3])
+        assert messages[4] == "::endgroup::"
+
+    @pytest.mark.enable_redact
+    def test_masks_a_secret_in_logged_args(self, caplog, registered_secret):
+        async def function(arguments: dict[str, Any]) -> ToolResult:
+            return ToolResult(content="ok")
+
+        with caplog.at_level(logging.INFO, logger="airflow.providers.common.ai.tools"):
+            asyncio.run(_tool(function).call({"target": f"postgresql://app:{registered_secret}@db/app"}))
+
+        assert 'Tool args: {"target": "postgresql://app:***@db/app"}' in [r.message for r in caplog.records]
 
 
 @pytest.mark.enable_redact

@@ -211,6 +211,7 @@ Still stuck
 -----------
 
 Every operator logs a post-run summary with the model name, token usage and the tool
-call sequence, and ``AgentOperator`` logs each tool call as it happens. Turn the task
-log level to ``DEBUG`` to see tool arguments and the model output. :doc:`observability`
+call sequence, and ``AgentOperator`` logs each tool call as it happens, with its
+arguments. :doc:`toolsets/logging` shows how to log tool results as well. Turn the task
+log level to ``DEBUG`` to see the model output. :doc:`observability`
 covers exporting the same information as OpenTelemetry traces.
