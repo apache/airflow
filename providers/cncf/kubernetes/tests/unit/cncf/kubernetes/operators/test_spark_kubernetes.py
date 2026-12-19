@@ -33,6 +33,7 @@ import yaml
 from kubernetes.client import models as k8s
 
 from airflow import DAG
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection, DagRun, TaskInstance
 from airflow.providers.cncf.kubernetes.operators.spark_kubernetes import SparkKubernetesOperator
 from airflow.providers.cncf.kubernetes.pod_generator import MAX_LABEL_LEN
@@ -1528,6 +1529,22 @@ class TestSparkKubernetesLifecycle:
 
     @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher")
     @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
+    def test_on_kill_keeps_spark_job_when_pod_kept_after_timeout(self, mock_hook, mock_launcher_cls):
+        op = SparkKubernetesOperator(
+            task_id="test_task",
+            namespace="default",
+            application_file="example.yaml",
+            name="test-job",
+            on_kill_action="keep_pod",
+        )
+        op._keep_pod_after_timeout = True
+
+        op.on_kill()
+
+        mock_launcher_cls.return_value.delete_spark_job.assert_not_called()
+
+    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher")
+    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
     @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesPodOperator.execute")
     def test_reattach_skips_launcher_creation_in_execute(
         self, mock_super_execute, mock_hook, mock_launcher_cls
@@ -1630,3 +1647,19 @@ class TestSparkKubernetesLifecycle:
             app_name_envs = [e for e in env if e["name"] == "SPARK_APPLICATION_NAME"]
             assert len(app_name_envs) == 1  # not duplicated
             assert app_name_envs[0]["value"] == "user-defined"
+
+    def test_success_run_history_limit_deprecated_warning(self):
+        with pytest.warns(
+            AirflowProviderDeprecationWarning,
+            match="`success_run_history_limit` is deprecated",
+        ):
+            op = SparkKubernetesOperator(
+                task_id="test_task",
+                success_run_history_limit=5,
+            )
+        assert op.success_run_history_limit == 5
+
+    def test_success_run_history_limit_default_no_warning(self, recwarn):
+        op = SparkKubernetesOperator(task_id="test_task")
+        assert op.success_run_history_limit == 1
+        assert not [w for w in recwarn if issubclass(w.category, AirflowProviderDeprecationWarning)]

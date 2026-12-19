@@ -29,15 +29,16 @@ import { ActionBar, IconButton, Tooltip } from "src/system-components";
 import { DagsLayout } from "src/layouts/DagsLayout";
 
 import { DataTable } from "src/components/DataTable";
+import { SelectionProvider } from "src/components/DataTable/RowSelection";
 import type { CardDef } from "src/components/DataTable/types";
-import { SelectionProvider, useRowSelection } from "src/components/DataTable/useRowSelection";
+import { useRowSelection } from "src/components/DataTable/useRowSelection";
 import { useTableURLState } from "src/components/DataTable/useTableUrlState";
 import { ErrorAlert } from "src/components/ErrorAlert";
 import {
   pausedStateFromSearchParams,
   pausedStateToQuery,
 } from "src/components/FilterBar/filters/pausedStateParams";
-import { PluginActionsProvider } from "src/components/PluginActions/PluginActionsContext";
+import { PluginActionsProvider } from "src/components/PluginActions/PluginActionsProvider";
 import { SearchBar } from "src/components/SearchBar";
 
 import { DAGS_LIST_DISPLAY_KEY, DAGS_LIST_SHOW_FOLDERS_KEY } from "src/constants/localStorage";
@@ -55,11 +56,13 @@ import { DagImportErrors } from "../Dashboard/Stats/DagImportErrors";
 import BulkPauseDrainDagsButton from "./BulkPauseDrainDagsButton";
 import BulkUnpauseDagsButton from "./BulkUnpauseDagsButton";
 import { DagCard } from "./DagCard";
-import { DagFolderTree, type FolderSelection } from "./DagFolderTree";
+import { buildFolderTreeNodes, DagFolderTree, type FolderSelection } from "./DagFolderTree";
 import { DagsFilters } from "./DagsFilters";
-import { createColumns, getRowKey } from "./DagsListColumns";
-import { DagsListCountsProvider, useDagsListCounts, type RunStateCounts } from "./DagsListCountsContext";
+import { createColumns } from "./DagsListColumns";
+import { useDagsListCounts, type RunStateCounts } from "./DagsListCountsContext";
+import { DagsListCountsProvider } from "./DagsListCountsProvider";
 import { SortSelect } from "./SortSelect";
+import { getRowKey } from "./dagsListRowKey";
 import { MAX_RECENT_RUNS } from "./recentRunsLayout";
 import { usePausedDefault } from "./usePausedDefault";
 
@@ -69,6 +72,7 @@ const {
   DAG_RUN_STATE,
   DAG_RUN_STATE_WITHIN_HOURS,
   FAVORITE,
+  HAS_ASSET_SCHEDULE,
   HAS_IMPORT_ERRORS,
   LAST_DAG_RUN_STATE,
   NAME_PATTERN,
@@ -151,6 +155,8 @@ const OPEN_FOLDER_TOGGLE_PROPS = {
   width: "52px",
 } as const;
 
+const getNonEmptyParam = (value: string | null) => (value === null || value === "" ? undefined : value);
+
 export const DagsList = () => {
   const { t: translate } = useTranslation();
 
@@ -167,10 +173,11 @@ export const DagsList = () => {
   const pausedState = pausedStateFromSearchParams(searchParams) ?? pausedDefault;
   const { paused, schedulingState } = pausedStateToQuery(pausedState);
   const showFavorites = searchParams.get(FAVORITE);
+  const assetSchedule = searchParams.get(HAS_ASSET_SCHEDULE);
   const importErrors = searchParams.get(HAS_IMPORT_ERRORS);
 
   const lastDagRunState = searchParams.get(LAST_DAG_RUN_STATE) as DagRunState;
-  const dagRunState = searchParams.get(DAG_RUN_STATE) as DagRunState;
+  const dagRunState = (searchParams.get(DAG_RUN_STATE) ?? undefined) as DagRunState | undefined;
   const withinHoursParam = Number(searchParams.get(DAG_RUN_STATE_WITHIN_HOURS));
   const withinHours =
     Number.isFinite(withinHoursParam) && withinHoursParam > 0 ? withinHoursParam : undefined;
@@ -180,15 +187,18 @@ export const DagsList = () => {
   const owners = searchParams.getAll(OWNERS).filter((value) => value !== "");
   const teams = searchParams.getAll(TEAMS);
   const timetableType = searchParams.getAll(TIMETABLE_TYPE).filter((value) => value !== "");
-  const selectedFolder = searchParams.get(DAG_FOLDER) ?? undefined;
-  const selectedBundle = searchParams.get(DAG_BUNDLE) ?? undefined;
+  const selectedFolder = getNonEmptyParam(searchParams.get(DAG_FOLDER));
+  const selectedBundle = getNonEmptyParam(searchParams.get(DAG_BUNDLE));
 
   const { folders, isLoading: foldersLoading } = useDagFolders();
   const [showFolders, setShowFolders] = useLocalStorage<boolean>(DAGS_LIST_SHOW_FOLDERS_KEY, true);
   // Keep the panel out of the way for flat deployments (all Dags at the bundle root). Still offer it
   // while loading, or when a folder/bundle is selected so the user can always navigate back to "All Dags".
   const hasFolderTree =
-    foldersLoading || folders.length > 0 || Boolean(selectedFolder) || Boolean(selectedBundle);
+    foldersLoading ||
+    buildFolderTreeNodes(folders).length > 0 ||
+    Boolean(selectedFolder) ||
+    Boolean(selectedBundle);
   const showFolderTree = hasFolderTree && showFolders;
 
   const { setTableURLState, tableURLState } = useTableURLState();
@@ -235,6 +245,7 @@ export const DagsList = () => {
   };
 
   let isFavorite = undefined;
+  let hasAssetSchedule = undefined;
   let hasImportErrors = undefined;
   let pendingHitl = undefined;
 
@@ -242,6 +253,12 @@ export const DagsList = () => {
     isFavorite = true;
   } else if (showFavorites === "false") {
     isFavorite = false;
+  }
+
+  if (assetSchedule === "true") {
+    hasAssetSchedule = true;
+  } else if (assetSchedule === "false") {
+    hasAssetSchedule = false;
   }
 
   if (importErrors === "true") {
@@ -259,11 +276,12 @@ export const DagsList = () => {
   const { data, error, isLoading } = useDags({
     advancedSearch: advancedSearch.enabled,
     bundleName: selectedBundle,
-    dagDisplayNamePattern: Boolean(dagDisplayNamePattern) ? dagDisplayNamePattern : undefined,
+    dagDisplayNamePattern: dagDisplayNamePattern || undefined,
     dagRunsLimit,
     dagRunState,
-    dagRunStateWithinHours: Boolean(dagRunState) ? withinHours : undefined,
+    dagRunStateWithinHours: dagRunState ? withinHours : undefined,
     excludeStale: hasImportErrors !== true,
+    hasAssetSchedule,
     hasImportErrors,
     isFavorite,
     lastDagRunState,
@@ -402,12 +420,15 @@ export const DagsList = () => {
                       </HStack>
                     </VStack>
                   }
-                  headingExtra={<DagImportErrors bundleName={selectedBundle} iconOnly />}
+                  headingExtra={
+                    <DagImportErrors bundleName={selectedBundle} folder={selectedFolder} iconOnly />
+                  }
                   initialState={tableURLState}
                   isLoading={isLoading}
                   modelName="common:dag"
                   onDisplayToggleChange={handleDisplayToggleChange}
                   onStateChange={setTableURLState}
+                  prefixSearch={dagDisplayNamePattern !== "" && !advancedSearch.enabled}
                   presentationActions={
                     display === "card" ? (
                       <SortSelect handleSortChange={handleSortChange} orderBy={orderBy[0]} />

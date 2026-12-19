@@ -104,8 +104,6 @@ from unit.amazon.aws.utils.eks_test_utils import (
 if TYPE_CHECKING:
     from datetime import datetime
 
-    from moto.core.exceptions import AWSError
-
 
 @pytest.fixture
 def cluster_builder():
@@ -272,7 +270,7 @@ class TestEksHooks:
         self, cluster_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = cluster_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceInUseException
+        expected_exception: type[Exception] = ResourceInUseException
         expected_msg: str = CLUSTER_EXISTS_MSG.format(
             clusterName=generated_test_data.existing_cluster_name,
         )
@@ -342,7 +340,7 @@ class TestEksHooks:
         self, cluster_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = cluster_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=generated_test_data.nonexistent_cluster_name,
         )
@@ -382,7 +380,7 @@ class TestEksHooks:
         self, cluster_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = cluster_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=generated_test_data.nonexistent_cluster_name,
         )
@@ -432,7 +430,7 @@ class TestEksHooks:
         eks_hook: EksHook = EksHook(aws_conn_id=DEFAULT_CONN_ID, region_name=REGION)
         non_existent_cluster_name: str = NON_EXISTING_CLUSTER_NAME
         non_existent_nodegroup_name: str = NON_EXISTING_NODEGROUP_NAME
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=non_existent_cluster_name,
         )
@@ -455,7 +453,7 @@ class TestEksHooks:
         self, nodegroup_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = nodegroup_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceInUseException
+        expected_exception: type[Exception] = ResourceInUseException
         expected_msg: str = NODEGROUP_EXISTS_MSG.format(
             clusterName=generated_test_data.cluster_name,
             nodegroupName=generated_test_data.existing_nodegroup_name,
@@ -485,7 +483,7 @@ class TestEksHooks:
     ) -> None:
         eks_hook, generated_test_data = nodegroup_builder(count=initial_batch_size)
         non_existent_nodegroup_name: str = NON_EXISTING_NODEGROUP_NAME
-        expected_exception: type[AWSError] = InvalidRequestException
+        expected_exception: type[Exception] = InvalidRequestException
         expected_msg: str = CLUSTER_NOT_READY_MSG.format(
             clusterName=generated_test_data.cluster_name,
         )
@@ -594,7 +592,7 @@ class TestEksHooks:
 
     def test_describe_nodegroup_throws_exception_when_cluster_not_found(self, nodegroup_builder) -> None:
         eks_hook, generated_test_data = nodegroup_builder()
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=generated_test_data.nonexistent_cluster_name,
         )
@@ -613,7 +611,7 @@ class TestEksHooks:
 
     def test_describe_nodegroup_throws_exception_when_nodegroup_not_found(self, nodegroup_builder) -> None:
         eks_hook, generated_test_data = nodegroup_builder()
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = NODEGROUP_NOT_FOUND_MSG.format(
             nodegroupName=generated_test_data.nonexistent_nodegroup_name,
         )
@@ -632,7 +630,7 @@ class TestEksHooks:
 
     def test_delete_cluster_throws_exception_when_nodegroups_exist(self, nodegroup_builder) -> None:
         eks_hook, generated_test_data = nodegroup_builder()
-        expected_exception: type[AWSError] = ResourceInUseException
+        expected_exception: type[Exception] = ResourceInUseException
         expected_msg: str = CLUSTER_IN_USE_MSG
 
         with pytest.raises(ClientError) as raised_exception:
@@ -678,7 +676,7 @@ class TestEksHooks:
 
     def test_delete_nodegroup_throws_exception_when_cluster_not_found(self, nodegroup_builder) -> None:
         eks_hook, generated_test_data = nodegroup_builder()
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=generated_test_data.nonexistent_cluster_name,
         )
@@ -700,7 +698,7 @@ class TestEksHooks:
         self, nodegroup_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = nodegroup_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = NODEGROUP_NOT_FOUND_MSG.format(
             nodegroupName=generated_test_data.nonexistent_nodegroup_name,
         )
@@ -759,7 +757,7 @@ class TestEksHooks:
     ):
         eks_hook, generated_test_data = cluster_builder()
         nodegroup_name: str = NON_EXISTING_NODEGROUP_NAME
-        expected_exception: type[AWSError] = InvalidParameterException
+        expected_exception: type[Exception] = InvalidParameterException
         expected_message: str = ""
 
         test_inputs = dict(
@@ -846,7 +844,7 @@ class TestEksHooks:
         eks_hook: EksHook = EksHook(aws_conn_id=DEFAULT_CONN_ID, region_name=REGION)
         non_existent_cluster_name: str = NON_EXISTING_CLUSTER_NAME
         non_existent_fargate_profile_name: str = NON_EXISTING_FARGATE_PROFILE_NAME
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(clusterName=non_existent_cluster_name)
 
         with pytest.raises(ClientError) as raised_exception:
@@ -867,7 +865,7 @@ class TestEksHooks:
         self, fargate_profile_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = fargate_profile_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceInUseException
+        expected_exception: type[Exception] = ResourceInUseException
         expected_msg: str = FARGATE_PROFILE_EXISTS_MSG
 
         with pytest.raises(ClientError) as raised_exception:
@@ -894,7 +892,7 @@ class TestEksHooks:
     ) -> None:
         eks_hook, generated_test_data = fargate_profile_builder(count=initial_batch_size)
         non_existent_fargate_profile_name: str = NON_EXISTING_FARGATE_PROFILE_NAME
-        expected_exception: type[AWSError] = InvalidRequestException
+        expected_exception: type[Exception] = InvalidRequestException
         expected_msg: str = CLUSTER_NOT_READY_MSG.format(
             clusterName=generated_test_data.cluster_name,
         )
@@ -955,7 +953,7 @@ class TestEksHooks:
         self, fargate_profile_builder
     ) -> None:
         eks_hook, generated_test_data = fargate_profile_builder()
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=generated_test_data.nonexistent_cluster_name,
         )
@@ -976,7 +974,7 @@ class TestEksHooks:
         self, fargate_profile_builder
     ) -> None:
         client, generated_test_data = fargate_profile_builder()
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = FARGATE_PROFILE_NOT_FOUND_MSG.format(
             fargateProfileName=generated_test_data.nonexistent_fargate_profile_name,
         )
@@ -1028,7 +1026,7 @@ class TestEksHooks:
         self, fargate_profile_builder
     ) -> None:
         eks_hook, generated_test_data = fargate_profile_builder()
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = CLUSTER_NOT_FOUND_MSG.format(
             clusterName=generated_test_data.nonexistent_cluster_name,
         )
@@ -1050,7 +1048,7 @@ class TestEksHooks:
         self, fargate_profile_builder, initial_batch_size: int
     ) -> None:
         eks_hook, generated_test_data = fargate_profile_builder(count=initial_batch_size)
-        expected_exception: type[AWSError] = ResourceNotFoundException
+        expected_exception: type[Exception] = ResourceNotFoundException
         expected_msg: str = FARGATE_PROFILE_NOT_FOUND_MSG.format(
             fargateProfileName=generated_test_data.nonexistent_fargate_profile_name,
         )
@@ -1183,7 +1181,7 @@ class TestEksHooks:
         client, generated_test_data = cluster_builder()
         cluster_name: str = generated_test_data.existing_cluster_name
         fargate_profile_name: str = NON_EXISTING_FARGATE_PROFILE_NAME
-        expected_exception: type[AWSError] = InvalidParameterException
+        expected_exception: type[Exception] = InvalidParameterException
 
         test_inputs = dict(
             deepcopy(
@@ -1501,14 +1499,14 @@ def assert_all_arn_values_are_valid(expected_arn_values, pattern, arn_under_test
 
 
 def assert_client_error_exception_thrown(
-    expected_exception: type[AWSError], expected_msg: str, raised_exception: pytest.ExceptionInfo
+    expected_exception: type[Exception], expected_msg: str, raised_exception: pytest.ExceptionInfo
 ) -> None:
     """
     Asserts that the raised exception is of the expected type
     and the resulting message matches the expected format.
     """
     response = raised_exception.value.response[ErrorAttributes.ERROR]
-    assert response[ErrorAttributes.CODE] == expected_exception.TYPE
+    assert response[ErrorAttributes.CODE] == expected_exception.__name__
     assert response[ErrorAttributes.MESSAGE] == expected_msg
 
 

@@ -63,13 +63,16 @@
   "dagWarnings": {
     "error_one": "שגיאה",
     "errorAndWarning": "שגיאה אחת ו-{{warningText}}",
+    "failingWatcher": "הצופה {{watcherName}} בנכס {{assetName}} נכשל",
     "types": {
       "asset conflict": "התנגשות בנכס",
+      "asset partition pending": "הרצות Dag מחולקות בהמתנה",
       "duplicate dag id": "Dag ID כפול",
       "non-existent pool": "מאגר משאבים לא קיים",
       "runtime varying value": "ערך משתנה בזמן ריצה",
       "task group cycle": "מעגל בקבוצת המשימות"
     },
+    "viewTrigger": "הצג מפעיל",
     "warning_one": "אזהרה אחת",
     "warning_other": "{{count, number}} אזהרות",
     "warning_two": "{{count, number}} אזהרות"

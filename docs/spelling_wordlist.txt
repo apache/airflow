@@ -1,6 +1,7 @@
 aarch
 abc
 ABI
+AbstractAgent
 AbstractCapability
 AbstractFileSystem
 AbstractToolset
@@ -158,6 +159,7 @@ avro
 awaitable
 aws
 awslogs
+Backblaze
 backcompat
 Backend
 backend
@@ -219,9 +221,11 @@ Boto
 boto
 botocore
 bq
+Broadcom
 bteq
 bugfix
 bugfixes
+BuildKit
 buildType
 burstable
 busybox
@@ -279,6 +283,7 @@ cloudant
 CloudantV
 cloudbuild
 CloudBuildClient
+Cloudflare
 cloudformation
 cloudpickle
 CloudTasksClient
@@ -1091,6 +1096,7 @@ lowercased
 lshift
 lte
 lxml
+Lyft
 m-NCUs
 machineTypes
 macOS
@@ -1238,6 +1244,7 @@ objectstorage
 observability
 Obtainability
 obtainability
+OCI
 od
 OData
 odbc
@@ -1287,6 +1294,7 @@ os
 OSS
 oss
 ot
+Otari
 OTel
 otel
 OTLP
@@ -1347,6 +1355,7 @@ PodManager
 PodSpec
 podSpec
 podspec
+Pokémon
 Polaris
 polaris
 polars
@@ -1488,6 +1497,7 @@ rebalance
 rebase
 Rebasing
 Recency
+RecordBatchReader
 recurse
 redeclare
 redelivery
@@ -1535,6 +1545,7 @@ responder
 reStructuredText
 resultset
 resumable
+resync
 retryable
 Reusability
 rfc
@@ -1583,6 +1594,7 @@ sanitization
 sas
 Sasl
 sasl
+SBOM
 sbx
 scala
 scalability
@@ -1657,6 +1669,7 @@ slackclient
 SlackHook
 SlackResponse
 slas
+SLSA
 smtp
 SNI
 SnowflakeHook
@@ -1685,6 +1698,7 @@ sparkr
 SparkSession
 SparkSQL
 sparksql
+SPDX
 SpeechClient
 spegno
 sphinx_exts
@@ -1727,6 +1741,7 @@ StatefulSets
 statics
 StatsD
 statsd
+Stav
 stderr
 stdin
 stdlib
@@ -1883,6 +1898,7 @@ Toolsets
 toolsets
 tooltip
 tooltips
+toto
 tpt
 traceback
 tracebacks
@@ -2003,6 +2019,7 @@ Vertica
 vertica
 Vespa
 vespa
+VEX
 Vianet
 videointelligence
 viewport

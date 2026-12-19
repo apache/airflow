@@ -32,10 +32,12 @@ import pytest
 import structlog
 
 from airflow.sdk import timezone
+from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
 from airflow.sdk.execution_time.comms import (
     BundleInfo,
     CommsDecoder,
     DeadlockImminentError,
+    ErrorResponse,
     GetVariable,
     MaskSecret,
     SetXCom,
@@ -123,6 +125,95 @@ class TestCommsModels:
 
 class TestCommsDecoder:
     """Test the communication between the subprocess and the "supervisor"."""
+
+    @pytest.mark.parametrize(
+        "send",
+        [lambda decoder, msg: decoder.send(msg), lambda decoder, msg: asyncio.run(decoder.asend(msg))],
+        ids=["send", "asend"],
+    )
+    @pytest.mark.parametrize("error", [None, ErrorType.API_SERVER_ERROR, ErrorType.GENERIC_ERROR])
+    def test_request_status_after_response(self, socket_pair, send, error):
+        reader, writer = socket_pair
+        decoder = CommsDecoder(socket=reader)
+        assert not decoder.has_pending_requests
+        assert not decoder.has_api_errors
+        writer.sendall(
+            _ResponseFrame(id=0, error=ErrorResponse(error=error).model_dump() if error else None).as_bytes()
+        )
+
+        if error:
+            with pytest.raises(AirflowRuntimeError):
+                send(decoder, GetVariable(key="key"))
+        else:
+            send(decoder, GetVariable(key="key"))
+
+        assert not decoder.has_pending_requests
+        assert decoder.has_api_errors is (error == ErrorType.API_SERVER_ERROR)
+        writer.sendall(_ResponseFrame(id=1).as_bytes())
+        send(decoder, GetVariable(key="other"))
+        assert not decoder.has_pending_requests
+        assert decoder.has_api_errors is (error == ErrorType.API_SERVER_ERROR)
+
+    @pytest.mark.parametrize(
+        "send",
+        [lambda decoder, msg: decoder.send(msg), lambda decoder, msg: asyncio.run(decoder.asend(msg))],
+        ids=["send", "asend"],
+    )
+    @mock.patch.object(
+        CommsDecoder,
+        "_read_frame",
+        autospec=True,
+        side_effect=[TimeoutError("interrupted"), _ResponseFrame(id=1), _ResponseFrame(id=0)],
+    )
+    def test_interrupted_request_stays_pending_until_matching_response(self, read_frame, socket_pair, send):
+        reader, _ = socket_pair
+        decoder = CommsDecoder(socket=reader)
+
+        with pytest.raises(TimeoutError, match="interrupted"):
+            send(decoder, GetVariable(key="key"))
+        assert decoder.has_pending_requests
+        assert not decoder.has_api_errors
+
+        send(decoder, GetVariable(key="other"))
+        assert decoder.has_pending_requests
+        decoder._get_response()
+        assert not decoder.has_pending_requests
+        assert not decoder.has_api_errors
+
+    @pytest.mark.parametrize(
+        "send",
+        [lambda decoder, msg: decoder.send(msg), lambda decoder, msg: asyncio.run(decoder.asend(msg))],
+        ids=["send", "asend"],
+    )
+    @mock.patch.object(_RequestFrame, "as_bytes", autospec=True, side_effect=ValueError("encoding failed"))
+    def test_encoding_failure_does_not_leave_pending_request(self, as_bytes, socket_pair, send):
+        reader, _ = socket_pair
+        decoder = CommsDecoder(socket=reader)
+        with pytest.raises(ValueError, match="encoding failed"):
+            send(decoder, GetVariable(key="key"))
+        assert not decoder.has_pending_requests
+
+    @pytest.mark.asyncio
+    async def test_cancelled_queued_send_does_not_leave_pending_request(self, socket_pair):
+        reader, writer = socket_pair
+        decoder = CommsDecoder(socket=reader)
+        started = asyncio.Event()
+
+        async def send_while_locked():
+            started.set()
+            await decoder.asend(GetVariable(key="cancelled"))
+
+        with decoder._thread_lock:
+            task = asyncio.create_task(send_while_locked())
+            await asyncio.wait_for(started.wait(), timeout=2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert not decoder.has_pending_requests
+
+        writer.sendall(_ResponseFrame(id=1).as_bytes())
+        await decoder.asend(GetVariable(key="successful"))
+        assert not decoder.has_pending_requests
 
     @pytest.mark.usefixtures("disable_capturing")
     @pytest.mark.parametrize(
@@ -364,6 +455,7 @@ class TestCommsDecoder:
             await cancelled
 
         try:
+            assert decoder.has_pending_requests
             assert _is_taken(decoder._thread_lock), "the channel was released before the response was read"
 
             results: list = []
@@ -376,6 +468,7 @@ class TestCommsDecoder:
             await asyncio.to_thread(sender.join, 5)
 
             assert [result.key for result in results] == ["next"]
+            assert not decoder.has_pending_requests
             assert not _is_taken(decoder._thread_lock)
         except BaseException:
             # Unblocks a read left in recv, so a failure here ends the test instead of hanging the
@@ -478,6 +571,7 @@ class TestCommsDecoder:
             result = decoder.send(GetVariable(key="outer"))
 
         assert result.key == "outer"
+        assert not decoder.has_pending_requests
         assert len(raised) == 1
         assert "already in the middle of a request" in str(raised[0])
         assert not _is_taken(decoder._thread_lock)
@@ -550,14 +644,14 @@ class TestCommsDecoder:
         from_the_handler: list = []
         original_exchange = CommsDecoder._exchange
 
-        def interrupted(self, msg, frame_bytes):
+        def interrupted(self, msg, request_id, frame_bytes):
             # Only the outer request is interrupted: the handler's own send() exchanges unpatched.
             if msg.key != "interrupted":
-                return original_exchange(self, msg, frame_bytes)
+                return original_exchange(self, msg, request_id, frame_bytes)
             if where == "before the request is written":
                 from_the_handler.append(self.send(GetVariable(key="from the handler")))
-                return original_exchange(self, msg, frame_bytes)
-            result = original_exchange(self, msg, frame_bytes)
+                return original_exchange(self, msg, request_id, frame_bytes)
+            result = original_exchange(self, msg, request_id, frame_bytes)
             from_the_handler.append(self.send(GetVariable(key="from the handler")))
             return result
 
@@ -678,9 +772,9 @@ class TestCommsDecoder:
         threads: set[str] = set()
         exchange = CommsDecoder._exchange
 
-        def recording_exchange(self, msg, frame_bytes):
+        def recording_exchange(self, msg, request_id, frame_bytes):
             threads.add(threading.current_thread().name)
-            return exchange(self, msg, frame_bytes)
+            return exchange(self, msg, request_id, frame_bytes)
 
         async def two_calls():
             await asyncio.gather(decoder.asend(GetVariable(key="a")), decoder.asend(GetVariable(key="b")))

@@ -166,6 +166,22 @@ class TestHttpTrigger:
         assert actual == TriggerEvent({"status": "error", "message": "Test exception"})
 
     @pytest.mark.asyncio
+    async def test_trigger_error_event_carries_the_http_status_and_retry_after(self, trigger):
+        error = HttpErrorException("429:Too Many Requests", http_status_code=429, retry_after=120.0)
+
+        with mock.patch.object(HttpTrigger, "_get_response", autospec=True, side_effect=error):
+            actual = await trigger.run().asend(None)
+
+        assert actual == TriggerEvent(
+            {
+                "status": "error",
+                "message": "429:Too Many Requests",
+                "http_status_code": 429,
+                "retry_after": 120.0,
+            }
+        )
+
+    @pytest.mark.asyncio
     async def test_convert_response(self, client_response):
         """
         Assert convert aiohttp.client_reqrep.ClientResponse to requests.Response.
