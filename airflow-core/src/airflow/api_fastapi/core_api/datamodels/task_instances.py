@@ -106,7 +106,9 @@ class TaskInstanceResponse(OmitsMissingRegion, BaseModel):
         default=None,
         validation_alias="retry_reason",
         description=(
-            "The reason the task instance reached its current state, as recorded by a retry policy. May describe a previous attempt: a task waiting to be retried still carries the reason its last attempt ended. It is cleared when the task is cleared and when the next attempt is scheduled or deferred."
+            "The reason the task instance reached its current state, when reported by a retry policy, executor, or task supervisor. "
+            "A task waiting to retry still carries the previous attempt's reason. It is cleared when the task is cleared "
+            "and when the next attempt is scheduled or deferred."
         ),
     )
 
@@ -118,7 +120,7 @@ class TaskInstanceResponse(OmitsMissingRegion, BaseModel):
     @field_validator("state_reason", mode="after")
     @classmethod
     def redact_state_reason(cls, v: str | None) -> str | None:
-        # The worker already redacts this. Kept for rows written by an older task-sdk.
+        # Older producers may not have masked the stored reason.
         if v is None:
             return None
         return cast("str", redact(v))

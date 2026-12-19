@@ -193,8 +193,10 @@ describe("Header state reason banner", () => {
       totalTries: 4,
       tryNumber: 3,
     },
+    { failedTry: 1, maxTries: 1, state: "up_for_retry", titleKey: "upForRetry", totalTries: 2, tryNumber: 2 },
+    { failedTry: 1, maxTries: 1, state: "up_for_retry", titleKey: "upForRetry", totalTries: 2, tryNumber: 1 },
   ] as const)(
-    "labels the stat for a $state task",
+    "labels the stat for a $state task at try $tryNumber",
     ({ failedTry, maxTries, state, titleKey, totalTries, tryNumber }) => {
       renderHeader({ max_tries: maxTries, state, state_reason: "auth error", try_number: tryNumber });
 
