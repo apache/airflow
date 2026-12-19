@@ -3818,3 +3818,102 @@ class TestDeleteDagAssetQueuedEvent(TestQueuedEventEndpoint):
             response.json()["detail"]
             == "Queued event with dag_id: `not_exists` and asset_id: `1` was not found"
         )
+
+
+async def _dummy_asset_deadline_callback(**context):
+    pass
+
+
+class TestGetAssetDeadlines(TestAssets):
+    def test_should_respond_200_with_coerced_interval_and_variable_key(self, test_client, session):
+        from airflow.models.deadline import Deadline
+        from airflow.models.deadline_alert import DeadlineAlert
+        from airflow.sdk import AssetDeadline, AsyncCallback
+        from airflow.sdk.definitions.deadline import VariableInterval
+        from airflow.serialization.encoders import encode_asset_deadline
+
+        (asset,) = self.create_assets(session=session, num=1)
+
+        td_encoded = encode_asset_deadline(
+            AssetDeadline(
+                interval=timedelta(minutes=30),
+                callback=AsyncCallback(_dummy_asset_deadline_callback),
+                name="td_sla",
+            )
+        )
+        var_encoded = encode_asset_deadline(
+            AssetDeadline(
+                interval=VariableInterval("asset_sla_seconds"),
+                callback=AsyncCallback(_dummy_asset_deadline_callback),
+                name="var_sla",
+            )
+        )
+        cron_encoded = encode_asset_deadline(
+            AssetDeadline(
+                cron="0 9 * * *",
+                callback=AsyncCallback(_dummy_asset_deadline_callback),
+                name="cron_sla",
+            )
+        )
+
+        session.add_all(
+            [
+                DeadlineAlert(
+                    asset_id=asset.id,
+                    is_producer=True,
+                    name="td_sla",
+                    reference=td_encoded["reference"],
+                    cron=None,
+                    interval=td_encoded["interval"],
+                    callback_def=td_encoded["callback"],
+                ),
+                DeadlineAlert(
+                    asset_id=asset.id,
+                    is_producer=False,
+                    name="var_sla",
+                    reference=var_encoded["reference"],
+                    cron=None,
+                    interval=var_encoded["interval"],
+                    callback_def=var_encoded["callback"],
+                ),
+                DeadlineAlert(
+                    asset_id=asset.id,
+                    is_producer=False,
+                    name="cron_sla",
+                    reference=cron_encoded["reference"],
+                    cron="0 9 * * *",
+                    interval=None,
+                    callback_def=cron_encoded["callback"],
+                ),
+            ]
+        )
+        session.commit()
+
+        try:
+            response = test_client.get(f"/assets/{asset.id}/deadlines")
+            assert response.status_code == 200
+            body = response.json()
+            by_name = {alert["name"]: alert for alert in body["alerts"]}
+            assert by_name["td_sla"]["interval"] == 1800.0
+            assert by_name["td_sla"]["interval_variable_key"] is None
+            assert by_name["var_sla"]["interval"] is None
+            assert by_name["var_sla"]["interval_variable_key"] == "asset_sla_seconds"
+            assert by_name["cron_sla"]["cron"] == "0 9 * * *"
+            assert by_name["cron_sla"]["interval"] is None
+            assert by_name["cron_sla"]["interval_variable_key"] is None
+        finally:
+            session.execute(delete(Deadline))
+            session.execute(delete(DeadlineAlert))
+            session.commit()
+
+    def test_should_respond_404(self, test_client):
+        response = test_client.get("/assets/999999/deadlines")
+        assert response.status_code == 404
+
+    def test_should_respond_401(self, unauthenticated_test_client):
+        response = unauthenticated_test_client.get("/assets/1/deadlines")
+        assert response.status_code == 401
+
+    def test_should_respond_403(self, unauthorized_test_client):
+        response = unauthorized_test_client.get("/assets/1/deadlines")
+        assert response.status_code == 403

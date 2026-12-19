@@ -224,6 +224,7 @@ def get_dag_deadline_alerts(
 
     query = select(DeadlineAlert).where(
         DeadlineAlert.serialized_dag_id == serialized_dag_id,
+        DeadlineAlert.is_retired.is_(False),
     )
 
     alerts_select, total_entries = paginated_select(
