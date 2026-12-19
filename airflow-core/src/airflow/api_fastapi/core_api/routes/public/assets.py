@@ -59,6 +59,7 @@ from airflow.api_fastapi.common.parameters.asset import (
     QueryAssetTriggerIdFilter,
 )
 from airflow.api_fastapi.common.router import AirflowRouter
+from airflow.api_fastapi.compat import HTTP_422_UNPROCESSABLE_CONTENT
 from airflow.api_fastapi.core_api.datamodels.assets import (
     AssetAliasCollectionResponse,
     AssetAliasResponse,
@@ -529,7 +530,7 @@ def get_asset_events(
 
 @assets_router.post(
     "/assets/events",
-    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
+    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND, HTTP_422_UNPROCESSABLE_CONTENT]),
     dependencies=[
         Depends(requires_access_asset(method="POST", asset_id_from_body=True)),
         Depends(action_logging()),
@@ -541,9 +542,19 @@ def create_asset_event(
     user: GetUserDep,
 ) -> AssetEventResponse:
     """Create asset events."""
-    asset_model = session.scalar(select(AssetModel).where(AssetModel.id == body.asset_id).limit(1))
+    asset_model = session.scalar(
+        select(AssetModel)
+        .where(AssetModel.id == body.asset_id)
+        .options(joinedload(AssetModel.active))
+        .limit(1)
+    )
     if not asset_model:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Asset with ID: `{body.asset_id}` was not found")
+    if not asset_model.active:
+        raise HTTPException(
+            HTTP_422_UNPROCESSABLE_CONTENT,
+            f"Asset with ID: `{body.asset_id}` is not active, so an asset event cannot be created for it",
+        )
     timestamp = timezone.utcnow()
 
     api_user_teams: set[str] = set()
