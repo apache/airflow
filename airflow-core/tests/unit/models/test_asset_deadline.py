@@ -218,8 +218,8 @@ class TestAssetDeadlineLifecycle:
         session.flush()
         session.add_all(
             [
-                DagModel(dag_id="consumer_dag", bundle_name="dags-folder"),
-                DagModel(dag_id="producer_dag", bundle_name="dags-folder"),
+                DagModel(dag_id="consumer_dag", bundle_name="dags-folder", is_stale=False),
+                DagModel(dag_id="producer_dag", bundle_name="dags-folder", is_stale=False),
             ]
         )
         asset_model = AssetModel(name="shared_asset", uri="s3://bucket/shared_asset", active=AssetActive())
@@ -258,7 +258,7 @@ class TestAssetDeadlineLifecycle:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="partitioned_producer", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="partitioned_producer", bundle_name="dags-folder", is_stale=False))
         asset_model = AssetModel(name="daily_part", uri="s3://bucket/daily_part", active=AssetActive())
         session.add(asset_model)
         session.flush()
@@ -300,7 +300,7 @@ class TestAssetDeadlineLifecycle:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="hist_part_producer", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="hist_part_producer", bundle_name="dags-folder", is_stale=False))
         asset_model = AssetModel(name="hist_part", uri="s3://bucket/hist_part", active=AssetActive())
         session.add(asset_model)
         session.flush()
@@ -383,8 +383,8 @@ class TestAssetDeadlineLifecycle:
         session.flush()
         session.add_all(
             [
-                DagModel(dag_id="raw_daily_producer", bundle_name="dags-folder"),
-                DagModel(dag_id="monthly_rollup_producer", bundle_name="dags-folder"),
+                DagModel(dag_id="raw_daily_producer", bundle_name="dags-folder", is_stale=False),
+                DagModel(dag_id="monthly_rollup_producer", bundle_name="dags-folder", is_stale=False),
             ]
         )
         raw_model = AssetModel(name="raw_daily", uri="s3://bucket/raw_daily", active=AssetActive())
@@ -454,7 +454,7 @@ class TestAssetDeadlineLifecycle:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="unpart_producer", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="unpart_producer", bundle_name="dags-folder", is_stale=False))
         asset_model = AssetModel(name="unpart_asset", uri="s3://bucket/unpart_asset", active=AssetActive())
         session.add(asset_model)
         session.flush()
@@ -503,7 +503,7 @@ class TestAssetDeadlineLifecycle:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="coincident_producer", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="coincident_producer", bundle_name="dags-folder", is_stale=False))
         asset_model = AssetModel(
             name="coincident_part", uri="s3://bucket/coincident_part", active=AssetActive()
         )
@@ -682,7 +682,7 @@ class TestAssetDeadlineLifecycle:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="every_3m_producer", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="every_3m_producer", bundle_name="dags-folder", is_stale=False))
         asset_model = AssetModel(name="freq_part", uri="s3://bucket/freq_part", active=AssetActive())
         session.add(asset_model)
         session.flush()
@@ -856,7 +856,7 @@ class TestPartitionedAssetTimetableRunDeadline:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="multi_asset_consumer", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="multi_asset_consumer", bundle_name="dags-folder", is_stale=False))
         orders = AssetModel(name="orders_daily", uri="s3://bucket/orders_daily", active=AssetActive())
         customers = AssetModel(
             name="customers_daily", uri="s3://bucket/customers_daily", active=AssetActive()
@@ -893,7 +893,7 @@ class TestPartitionedAssetTimetableRunDeadline:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="run_deadline_miss_dag", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="run_deadline_miss_dag", bundle_name="dags-folder", is_stale=False))
         orders = AssetModel(name="rd_orders", uri="s3://bucket/rd_orders", active=AssetActive())
         session.add(orders)
         session.flush()
@@ -944,8 +944,8 @@ class TestPartitionedAssetTimetableRunDeadline:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="part_prod_for_rd", bundle_name="dags-folder"))
-        session.add(DagModel(dag_id="part_cons_with_rd", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="part_prod_for_rd", bundle_name="dags-folder", is_stale=False))
+        session.add(DagModel(dag_id="part_cons_with_rd", bundle_name="dags-folder", is_stale=False))
         from airflow.models.asset import TaskOutletAssetReference
 
         orders = AssetModel(name="part_rd_orders", uri="s3://bucket/part_rd_orders", active=AssetActive())
@@ -1023,8 +1023,8 @@ class TestPartitionedAssetTimetableRunDeadline:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="pool_prod_a", bundle_name="dags-folder"))
-        session.add(DagModel(dag_id="pool_prod_b", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="pool_prod_a", bundle_name="dags-folder", is_stale=False))
+        session.add(DagModel(dag_id="pool_prod_b", bundle_name="dags-folder", is_stale=False))
         shared_asset = AssetModel(
             name="pooled_edit_asset", uri="s3://bucket/pooled_edit", active=AssetActive()
         )
@@ -1120,7 +1120,7 @@ class TestAssetDeadlineSyncAndMissChecks:
         """In-place SerializedDagModel.write_dag syncs new/changed/removed AssetDeadlines."""
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="inplace_sync_dag", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="inplace_sync_dag", bundle_name="dags-folder", is_stale=False))
         asset_model = AssetModel(name="inplace_asset", uri="s3://bucket/inplace_asset", active=AssetActive())
         session.add(asset_model)
         session.flush()
@@ -1203,7 +1203,7 @@ class TestAssetDeadlineSyncAndMissChecks:
         assert persisted_missed is not None
         assert persisted_missed.deadline_alert_id == v2_alert_id
 
-        # Once resolved, a subsequent sync cleans up the retired alert row.
+        # Once resolved, a subsequent sync still retains the retired alert row for attribution.
         persisted_missed.resolved_at = timezone.utcnow()
         session.flush()
         SerializedDagModel._sync_asset_deadlines(
@@ -1214,10 +1214,15 @@ class TestAssetDeadlineSyncAndMissChecks:
             session=session,
         )
         session.flush()
-        assert (
-            session.scalars(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id)).all() == []
-        )
-        assert session.get(Deadline, missed_dl.id) is not None
+        retained_alerts = session.scalars(
+            select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id)
+        ).all()
+        assert len(retained_alerts) == 1
+        assert retained_alerts[0].id == v2_alert_id
+        assert retained_alerts[0].is_retired is True
+        persisted_missed = session.get(Deadline, missed_dl.id)
+        assert persisted_missed is not None
+        assert persisted_missed.deadline_alert_id == v2_alert_id
 
     def test_new_version_write_and_latest_version_scheduling(self, session):
         """New Dag versions clean up removed alerts and scheduling ignores non-latest SerializedDagModel alerts."""
@@ -1226,7 +1231,7 @@ class TestAssetDeadlineSyncAndMissChecks:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="versioned_sync_dag", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="versioned_sync_dag", bundle_name="dags-folder", is_stale=False))
         asset_model = AssetModel(
             name="versioned_asset", uri="s3://bucket/versioned_asset", active=AssetActive()
         )
@@ -1463,7 +1468,7 @@ class TestAssetDeadlineSyncAndMissChecks:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="inplace_preserve_assets_dag", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="inplace_preserve_assets_dag", bundle_name="dags-folder", is_stale=False))
         in_asset_model = AssetModel(
             name="inplace_in_asset", uri="s3://bucket/inplace_in_asset", active=AssetActive()
         )
@@ -1611,7 +1616,7 @@ class TestAssetDeadlineSyncAndMissChecks:
         dag_id = f"mixed_deadlines_{run_deadline.name}"
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id=dag_id, bundle_name="dags-folder"))
+        session.add(DagModel(dag_id=dag_id, bundle_name="dags-folder", is_stale=False))
         in_asset_model = AssetModel(
             name=f"in_{run_deadline.name}", uri=f"s3://bucket/in_{run_deadline.name}", active=AssetActive()
         )
@@ -1687,7 +1692,7 @@ class TestAssetDeadlineSyncAndMissChecks:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="consumer_cron_edit_dag", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="consumer_cron_edit_dag", bundle_name="dags-folder", is_stale=False))
         asset_model = AssetModel(
             name="consumer_edit_asset", uri="s3://bucket/consumer_edit_asset", active=AssetActive()
         )
@@ -1818,7 +1823,7 @@ class TestAssetDeadlineSyncAndMissChecks:
 
         session.merge(DagBundleModel(name="dags-folder"))
         session.flush()
-        session.add(DagModel(dag_id="consumer_remove_dag", bundle_name="dags-folder"))
+        session.add(DagModel(dag_id="consumer_remove_dag", bundle_name="dags-folder", is_stale=False))
         asset_model = AssetModel(
             name="consumer_remove_asset", uri="s3://bucket/consumer_remove_asset", active=AssetActive()
         )
@@ -1886,9 +1891,9 @@ class TestAssetDeadlineSyncAndMissChecks:
             == 0
         )
 
-        # REST API still attributes the late deadline to the retired alert.
+        # REST API hides retired alerts from the active alerts list while keeping instance attribution.
         api_resp = get_asset_deadlines(asset_id=asset_model.id, session=session)
-        assert [a.id for a in api_resp.alerts] == [alert_id]
+        assert api_resp.alerts == []
         assert api_resp.deadlines[0].deadline_alert_id == alert_id
 
         # Next AssetEvent resolves it and triggers on_resolve.
@@ -1907,3 +1912,391 @@ class TestAssetDeadlineSyncAndMissChecks:
             and cb.data.get("kwargs", {}).get("context", {}).get("resolved") is True
             for cb in callbacks
         )
+
+    def test_resolved_windows_retain_alert_attribution_on_cron_change(self, session, time_machine):
+        """Resolved deadlines keep their deadline_alert_id when the alert is edited, retired, or replaced."""
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        session.add(DagModel(dag_id="resolved_attr_dag", bundle_name="dags-folder", is_stale=False))
+        asset_model = AssetModel(
+            name="resolved_attr_asset", uri="s3://bucket/resolved_attr_asset", active=AssetActive()
+        )
+        session.add(asset_model)
+        session.flush()
+
+        t0 = timezone.datetime(2026, 11, 15, 8, 0, 0)
+        time_machine.move_to(t0, tick=False)
+
+        dl_v1 = AssetDeadline(
+            cron="0 9 * * *",
+            callback=AsyncCallback(_sample_callback),
+            on_resolve=AsyncCallback(_resolve_callback),
+            name="attr_sla",
+        )
+        with DAG(
+            dag_id="resolved_attr_dag",
+            schedule=Asset(name="resolved_attr_asset", uri="s3://bucket/resolved_attr_asset", deadline=dl_v1),
+            start_date=datetime(2026, 1, 1),
+        ) as dag_v1:
+            _DummyOperator(task_id="consume")
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v1)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+
+        alert_v1 = session.scalar(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id))
+        assert alert_v1 is not None
+        alert_v1_id = alert_v1.id
+
+        resolved_dl = session.scalar(select(Deadline).where(Deadline.asset_id == asset_model.id))
+        assert resolved_dl is not None
+        resolved_dl.missed = True
+        resolved_dl.resolved_at = timezone.datetime(2026, 11, 15, 9, 30, 0)
+        session.flush()
+
+        # Part 1: edit cron to 10:00 while only resolved_dl references alert_v1.
+        time_machine.move_to(timezone.datetime(2026, 11, 15, 9, 35, 0), tick=False)
+        dl_v2 = AssetDeadline(
+            cron="0 10 * * *",
+            callback=AsyncCallback(_sample_callback),
+            on_resolve=AsyncCallback(_resolve_callback),
+            name="attr_sla",
+        )
+        with DAG(
+            dag_id="resolved_attr_dag",
+            schedule=Asset(name="resolved_attr_asset", uri="s3://bucket/resolved_attr_asset", deadline=dl_v2),
+            start_date=datetime(2026, 1, 1),
+        ) as dag_v2:
+            _DummyOperator(task_id="consume")
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v2)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+
+        session.refresh(resolved_dl)
+        old_alert = session.get(DeadlineAlert, alert_v1_id)
+        assert old_alert is not None
+        assert old_alert.is_retired is True
+        assert resolved_dl.deadline_alert_id == alert_v1_id
+
+        # Edit cron back to 09:00; resolved deadline still retains its alert attribution.
+        time_machine.move_to(timezone.datetime(2026, 11, 15, 9, 40, 0), tick=False)
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v1)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+
+        session.refresh(resolved_dl)
+        assert session.get(DeadlineAlert, alert_v1_id) is not None
+        assert resolved_dl.deadline_alert_id == alert_v1_id
+
+        # Part 2: stale alert has BOTH an unresolved late deadline and a resolved deadline,
+        # and a replacement alert exists.
+        active_alert_v1 = session.get(DeadlineAlert, alert_v1_id)
+        assert active_alert_v1 is not None
+        unresolved_dl = Deadline(
+            deadline_time=timezone.datetime(2026, 11, 15, 9, 0, 0),
+            callback=_decode_deadline_callback(active_alert_v1.callback_def),
+            asset_id=asset_model.id,
+            deadline_alert_id=alert_v1_id,
+        )
+        unresolved_dl.missed = True
+        unresolved_dl.resolved_at = None
+        session.add(unresolved_dl)
+        session.flush()
+
+        time_machine.move_to(timezone.datetime(2026, 11, 15, 9, 45, 0), tick=False)
+        dl_v3 = AssetDeadline(
+            cron="0 11 * * *",
+            callback=AsyncCallback(_sample_callback),
+            on_resolve=AsyncCallback(_resolve_callback),
+            name="attr_sla",
+        )
+        with DAG(
+            dag_id="resolved_attr_dag",
+            schedule=Asset(name="resolved_attr_asset", uri="s3://bucket/resolved_attr_asset", deadline=dl_v3),
+            start_date=datetime(2026, 1, 1),
+        ) as dag_v3:
+            _DummyOperator(task_id="consume")
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v3)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+
+        replacement_alert = session.scalar(
+            select(DeadlineAlert).where(
+                DeadlineAlert.asset_id == asset_model.id,
+                DeadlineAlert.cron == "0 11 * * *",
+            )
+        )
+        assert replacement_alert is not None
+        session.refresh(unresolved_dl)
+        session.refresh(resolved_dl)
+        retired_v1 = session.get(DeadlineAlert, alert_v1_id)
+        assert unresolved_dl.deadline_alert_id == replacement_alert.id
+        assert retired_v1 is not None
+        assert retired_v1.is_retired is True
+        assert resolved_dl.deadline_alert_id == alert_v1_id
+
+    def test_static_partition_key_cron_deadline_misses_each_window_after_initial_event(self, session):
+        """Static partition keys keep per-tick prev_dt bounds; time-based keys still skip prev_dt."""
+        from airflow.models.asset import AssetEvent
+        from airflow.models.dagrun import DagRun
+        from airflow.sdk import AllowedKeyMapper, CronPartitionTimetable, PartitionedAssetTimetable
+        from airflow.utils.state import DagRunState
+        from airflow.utils.types import DagRunTriggeredByType, DagRunType
+
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        session.add_all(
+            [
+                DagModel(dag_id="static_part_consumer", bundle_name="dags-folder", is_stale=False),
+                DagModel(dag_id="tb_part_producer", bundle_name="dags-folder", is_stale=False),
+            ]
+        )
+        static_asset_model = AssetModel(
+            name="static_part_asset", uri="s3://bucket/static_part_asset", active=AssetActive()
+        )
+        tb_asset_model = AssetModel(
+            name="tb_part_asset", uri="s3://bucket/tb_part_asset", active=AssetActive()
+        )
+        session.add_all([static_asset_model, tb_asset_model])
+        session.flush()
+
+        static_asset = Asset(
+            name="static_part_asset",
+            uri="s3://bucket/static_part_asset",
+            deadline=AssetDeadline(
+                cron="* * * * *", callback=AsyncCallback(_sample_callback), name="static_asset_sla"
+            ),
+        )
+        run_dl = AssetDeadline(
+            cron="* * * * *", callback=AsyncCallback(_sample_callback), name="static_run_sla"
+        )
+        with DAG(
+            dag_id="static_part_consumer",
+            schedule=PartitionedAssetTimetable(
+                assets=static_asset,
+                partition_mapper_config={static_asset: AllowedKeyMapper(["us"])},
+                run_deadline=run_dl,
+            ),
+            start_date=datetime(2026, 1, 1),
+        ) as static_dag:
+            _DummyOperator(task_id="consume")
+
+        tb_asset = Asset(
+            name="tb_part_asset",
+            uri="s3://bucket/tb_part_asset",
+            deadline=AssetDeadline(
+                cron="* * * * *", callback=AsyncCallback(_sample_callback), name="tb_asset_sla"
+            ),
+        )
+        with DAG(
+            dag_id="tb_part_producer",
+            schedule=CronPartitionTimetable("*/3 * * * *", timezone="UTC", key_format="%Y-%m-%dT%H:%M"),
+            start_date=datetime(2026, 1, 1),
+        ) as tb_dag:
+            _DummyOperator(task_id="produce", outlets=[tb_asset])
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(static_dag)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(tb_dag)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+        session.execute(delete(Deadline).where(Deadline.asset_id == static_asset_model.id))
+        session.execute(delete(Deadline).where(Deadline.asset_id.is_(None), Deadline.dagrun_id.is_(None)))
+        session.execute(delete(Deadline).where(Deadline.asset_id == tb_asset_model.id))
+        session.flush()
+
+        for alert in session.scalars(
+            select(DeadlineAlert).where(DeadlineAlert.name.in_(["static_asset_sla", "static_run_sla"]))
+        ).all():
+            alert.created_at = timezone.datetime(2026, 11, 15, 0, 0, 0)
+        session.flush()
+
+        # Tick 1 (00:00:00 -> 00:01:00]: deliver one "us" event and one "us" DagRun at 00:00:30.
+        session.add(
+            AssetEvent(
+                asset_id=static_asset_model.id,
+                partition_key="us",
+                timestamp=timezone.datetime(2026, 11, 15, 0, 0, 30),
+            )
+        )
+        tick1_run = DagRun(
+            dag_id="static_part_consumer",
+            run_id="asset_triggered__us_tick1",
+            run_type=DagRunType.ASSET_TRIGGERED,
+            triggered_by=DagRunTriggeredByType.ASSET,
+            logical_date=None,
+            partition_key="us",
+            state=DagRunState.QUEUED,
+        )
+        tick1_run.created_at = timezone.datetime(2026, 11, 15, 0, 0, 30)
+        session.add(tick1_run)
+        session.flush()
+
+        # Tick 2 (00:01:00 -> 00:02:00] and Tick 3 (00:02:00 -> 00:03:00]: nothing arrives; both must schedule & miss.
+        for now_dt, due_dt in (
+            (timezone.datetime(2026, 11, 15, 0, 1, 10), timezone.datetime(2026, 11, 15, 0, 2, 0)),
+            (timezone.datetime(2026, 11, 15, 0, 2, 10), timezone.datetime(2026, 11, 15, 0, 3, 0)),
+        ):
+            Deadline.schedule_asset_deadlines(session=session, asset_id=static_asset_model.id, now=now_dt)
+            Deadline.schedule_asset_deadlines(session=session, now=now_dt)
+            session.flush()
+
+            asset_dl = session.scalar(
+                select(Deadline).where(
+                    Deadline.asset_id == static_asset_model.id,
+                    Deadline.deadline_time == due_dt,
+                )
+            )
+            run_dl_row = session.scalar(
+                select(Deadline).where(
+                    Deadline.asset_id.is_(None),
+                    Deadline.dagrun_id.is_(None),
+                    Deadline.deadline_time == due_dt,
+                )
+            )
+            assert asset_dl is not None, f"expected static asset deadline for {due_dt}"
+            assert asset_dl.partition_key == "us"
+            assert run_dl_row is not None, f"expected static run_deadline for {due_dt}"
+            assert run_dl_row.partition_key == "us"
+
+            asset_dl.handle_miss(session=session)
+            run_dl_row.handle_miss(session=session)
+            session.flush()
+            assert asset_dl.missed is True
+            assert run_dl_row.missed is True
+
+        # Time-based CronPartitionTimetable producer still skips prev_dt for already-landed partition.
+        session.add(
+            AssetEvent(
+                asset_id=tb_asset_model.id,
+                partition_key="2026-11-15T00:00",
+                timestamp=timezone.datetime(2026, 11, 15, 0, 0, 10),
+            )
+        )
+        session.flush()
+        created_tb = Deadline.schedule_asset_deadlines(
+            session=session,
+            asset_id=tb_asset_model.id,
+            now=timezone.datetime(2026, 11, 15, 0, 1, 30),
+        )
+        assert created_tb == 0
+
+    def test_stale_producer_dag_alerts_are_skipped_while_paused_producer_and_consumers_still_alert(
+        self, session
+    ):
+        """Stale Dags are ignored in scheduling and partition discovery; paused non-stale Dags still alert."""
+        from airflow.sdk import CronPartitionTimetable
+
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        stale_prod_dm = DagModel(dag_id="stale_prod_dag", bundle_name="dags-folder", is_stale=False)
+        paused_prod_dm = DagModel(
+            dag_id="paused_prod_dag", bundle_name="dags-folder", is_paused=True, is_stale=False
+        )
+        active_cons_dm = DagModel(dag_id="active_cons_dag", bundle_name="dags-folder", is_stale=False)
+        session.add_all([stale_prod_dm, paused_prod_dm, active_cons_dm])
+        asset_model = AssetModel(
+            name="stale_check_asset", uri="s3://bucket/stale_check_asset", active=AssetActive()
+        )
+        session.add(asset_model)
+        session.flush()
+
+        stale_asset = Asset(
+            name="stale_check_asset",
+            uri="s3://bucket/stale_check_asset",
+            deadline=AssetDeadline(
+                cron="0 8 * * *", callback=AsyncCallback(_sample_callback), name="stale_prod_sla"
+            ),
+        )
+        paused_asset = Asset(
+            name="stale_check_asset",
+            uri="s3://bucket/stale_check_asset",
+            deadline=AssetDeadline(
+                cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="paused_prod_sla"
+            ),
+        )
+        cons_asset = Asset(
+            name="stale_check_asset",
+            uri="s3://bucket/stale_check_asset",
+            deadline=AssetDeadline(
+                cron="0 10 * * *", callback=AsyncCallback(_sample_callback), name="active_cons_sla"
+            ),
+        )
+
+        with DAG(
+            dag_id="stale_prod_dag",
+            schedule=CronPartitionTimetable("0 0 * * *", timezone="UTC", key_format="%Y-%m-%d"),
+            start_date=datetime(2026, 1, 1),
+        ) as stale_prod_dag:
+            _DummyOperator(task_id="produce", outlets=[stale_asset])
+
+        with DAG(
+            dag_id="paused_prod_dag",
+            schedule="@daily",
+            start_date=datetime(2026, 1, 1),
+        ) as paused_prod_dag:
+            _DummyOperator(task_id="produce", outlets=[paused_asset])
+
+        with DAG(
+            dag_id="active_cons_dag",
+            schedule=cons_asset,
+            start_date=datetime(2026, 1, 1),
+        ) as active_cons_dag:
+            _DummyOperator(task_id="consume")
+
+        for dag in (stale_prod_dag, paused_prod_dag, active_cons_dag):
+            SerializedDagModel.write_dag(
+                LazyDeserializedDAG(data=DagSerialization.to_dict(dag)),
+                bundle_name="dags-folder",
+                session=session,
+            )
+        session.flush()
+
+        # Simulate removal of stale_prod_dag's file.
+        stale_prod_dm.is_stale = True
+        session.execute(delete(Deadline).where(Deadline.asset_id == asset_model.id))
+        session.flush()
+
+        # Partition discovery must ignore the stale producer's CronPartitionTimetable.
+        discovered = Deadline._discover_asset_partition_keys(
+            session=session,
+            asset_id=asset_model.id,
+            deadline_time=timezone.datetime(2026, 11, 15, 9, 0, 0),
+        )
+        assert discovered == [None]
+
+        # Scheduling must skip stale_prod_sla and still schedule paused_prod_sla and active_cons_sla.
+        created = Deadline.schedule_asset_deadlines(
+            session=session,
+            asset_id=asset_model.id,
+            now=timezone.datetime(2026, 11, 15, 7, 0, 0),
+        )
+        assert created == 2
+        scheduled_names = set(
+            session.scalars(
+                select(DeadlineAlert.name)
+                .join(Deadline, Deadline.deadline_alert_id == DeadlineAlert.id)
+                .where(Deadline.asset_id == asset_model.id)
+            ).all()
+        )
+        assert scheduled_names == {"paused_prod_sla", "active_cons_sla"}

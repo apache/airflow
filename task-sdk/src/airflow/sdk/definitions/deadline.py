@@ -256,7 +256,19 @@ class DeadlineAlert:
 
 
 class AssetDeadline:
-    """Store Asset Deadline values needed to alert when an expected asset event does not arrive."""
+    """
+    Store Asset Deadline values needed to alert when an expected asset event does not arrive.
+
+    For ``cron`` deadlines, each window matches events or Dag runs arriving strictly after the
+    previous cron tick (``prev_dt``) and at or before ``deadline_time`` (for example, a daily
+    ``0 5 * * *`` cron counts an event from 06:00 the prior day). Time-based partition keys
+    skip the lower ``prev_dt`` bound so an already-landed partition does not retrigger on
+    faster cron ticks, while static/repeating partition keys keep the per-tick window.
+
+    For ``PartitionedAtRuntime`` producers or assets without a producer declaring expected
+    partition keys, scheduling falls back to a single unkeyed deadline per window satisfied
+    by any arriving key.
+    """
 
     def __init__(
         self,
