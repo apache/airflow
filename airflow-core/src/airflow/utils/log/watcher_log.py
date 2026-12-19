@@ -215,8 +215,13 @@ def _keeps_local_files(handler) -> bool:
 
 
 def _takes_only_task_logs(handler) -> bool:
-    """Return whether the handler stores logs under an id made from their task instance, which watchers lack."""
-    return hasattr(handler, "log_id_template")
+    """
+    Return whether the handler stores logs under an id made from their task instance, which watchers lack.
+
+    Such a handler that also stores a watcher's files, by their trigger id, says so with a true
+    ``stores_watcher_logs``, and is then treated as one that stores files.
+    """
+    return hasattr(handler, "log_id_template") and not getattr(handler, "stores_watcher_logs", False)
 
 
 def _tells_stored(handler) -> bool:

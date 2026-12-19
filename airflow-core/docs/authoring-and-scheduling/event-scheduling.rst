@@ -515,7 +515,7 @@ if both fail, the next rotation deletes it, so lines can be lost while the store
 ``[triggerer] watcher_log_to_stdout`` keeps the watcher's lines in the triggerer's output too, for platforms
 that collect it. A rotation waits for the previous rotated file's upload, so while the remote store is slow or
 unreachable the file can grow past ``watcher_log_max_bytes``. Without remote logging, or with a handler that
-keeps no copy of them (Elasticsearch, OpenSearch), only the most recently written of the files gone triggerers
+keeps no copy of them (OpenSearch), only the most recently written of the files gone triggerers
 left is kept for each watcher, so a watcher normally uses at most four times ``watcher_log_max_bytes`` of one
 disk. None are kept for a trigger that no longer exists, also after its watcher left a running triggerer. A
 full or read-only log disk doesn't stop the triggerer: the lines a trigger's log file can't take go to the
