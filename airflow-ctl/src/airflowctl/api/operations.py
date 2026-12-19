@@ -883,7 +883,7 @@ class PoolsOperations(BaseOperations):
 
     def bulk(self, pools: BulkBodyPoolBody) -> BulkResponse | ServerResponseError:
         """CRUD multiple pools."""
-        self.response = self.client.patch("pools", json=pools.model_dump(mode="json"))
+        self.response = self.client.patch("pools", json=pools.model_dump(mode="json", exclude_unset=True))
         return validate_response(self.response.content, BulkResponse)
 
     def delete(self, pool: str) -> str | ServerResponseError:
