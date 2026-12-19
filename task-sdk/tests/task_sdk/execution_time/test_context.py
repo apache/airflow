@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import contextvars
 import json
 import re
@@ -41,7 +40,6 @@ from airflow.sdk import (
     CallbackSource,
     DeadlineContext,
     Param,
-    Variable,
     get_current_context,
     timezone,
 )
@@ -97,11 +95,9 @@ from airflow.sdk.execution_time.comms import (
     GetTaskStateStore,
     GetVariableKeys,
     GetXCom,
-    MaskSecret,
     OKResponse,
     PrevSuccessfulDagRunResult,
     PutVariable,
-    SdkCallUnsafeAfterForkError,
     SetAssetStateStoreByName,
     SetAssetStateStoreByUri,
     SetTaskStateStore,
@@ -3914,113 +3910,3 @@ class TestRenderCallbackKwargs:
             "error": "UndefinedError: 'no_such_key' is undefined",
             "level": "warning",
         }.items() <= captured_logs[0].items()
-
-
-_CONNECTION_WITH_SECRETS = ConnectionResult.model_validate(
-    {
-        "conn_id": "conn",
-        "conn_type": "http",
-        "host": None,
-        "schema": None,
-        "login": None,
-        "password": "p",
-        "port": None,
-        "extra": '{"k": "v"}',
-    }
-)
-
-
-class TestSdkCallsHoldOffForks:
-    """Every request of one of these calls goes out while a fork is held off, mask included."""
-
-    @staticmethod
-    def _record_requests(mock_supervisor_comms, response) -> list[tuple[str, bool]]:
-        requests: list[tuple[str, bool]] = []
-        holding = 0
-
-        @contextlib.contextmanager
-        def hold_off_forks():
-            nonlocal holding
-            holding += 1
-            try:
-                yield
-            finally:
-                holding -= 1
-
-        def send(msg):
-            requests.append((type(msg).__name__, holding > 0))
-            return response if not isinstance(msg, MaskSecret) else None
-
-        mock_supervisor_comms.hold_off_forks.side_effect = hold_off_forks
-        mock_supervisor_comms.send.side_effect = send
-        mock_supervisor_comms.asend.side_effect = send
-        return requests
-
-    @pytest.mark.parametrize(
-        ("get", "response", "first_request"),
-        [
-            pytest.param(
-                lambda: Variable.get("key"),
-                VariableResult(key="key", value="secret"),
-                "GetVariable",
-                id="variable",
-            ),
-            pytest.param(
-                lambda: asyncio.run(Variable.aget("key")),
-                VariableResult(key="key", value="secret"),
-                "GetVariable",
-                id="variable-async",
-            ),
-            pytest.param(
-                lambda: Variable.get("key", default="fallback"),
-                ErrorResponse(error=ErrorType.VARIABLE_NOT_FOUND),
-                "GetVariable",
-                id="variable-default",
-            ),
-            pytest.param(
-                lambda: asyncio.run(Variable.aget("key", default="fallback")),
-                ErrorResponse(error=ErrorType.VARIABLE_NOT_FOUND),
-                "GetVariable",
-                id="variable-default-async",
-            ),
-            pytest.param(
-                lambda: Connection.get("conn"),
-                _CONNECTION_WITH_SECRETS,
-                "GetConnection",
-                id="connection",
-            ),
-            pytest.param(
-                lambda: asyncio.run(Connection.async_get("conn")),
-                _CONNECTION_WITH_SECRETS,
-                "GetConnection",
-                id="connection-async",
-            ),
-        ],
-    )
-    def test_requests_go_out_while_forks_are_held_off(
-        self, get, response, first_request, mock_supervisor_comms
-    ):
-        requests = self._record_requests(mock_supervisor_comms, response)
-        get()
-        assert [name for name, _ in requests][:1] == [first_request]
-        assert "MaskSecret" in [name for name, _ in requests]
-        assert all(held for _, held in requests)
-
-
-@pytest.mark.parametrize(
-    "get",
-    [
-        pytest.param(lambda: Variable.get("key"), id="variable"),
-        pytest.param(lambda: asyncio.run(Variable.aget("key")), id="variable-async"),
-        pytest.param(lambda: Connection.get("conn"), id="connection"),
-        pytest.param(lambda: asyncio.run(Connection.async_get("conn")), id="connection-async"),
-    ],
-)
-def test_sdk_call_unsafe_after_fork_is_not_taken_for_a_missing_value(get, mock_supervisor_comms):
-    """The secrets backend turns an ``Exception`` from the request into "not found"."""
-    error = SdkCallUnsafeAfterForkError("not sent")
-    mock_supervisor_comms.send.side_effect = error
-    mock_supervisor_comms.asend.side_effect = error
-
-    with pytest.raises(SdkCallUnsafeAfterForkError):
-        get()

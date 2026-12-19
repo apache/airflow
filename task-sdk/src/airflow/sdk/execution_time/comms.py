@@ -49,11 +49,9 @@ Execution API server is because:
 from __future__ import annotations
 
 import asyncio
-import collections
-import contextlib
-import functools
 import itertools
 import os
+import tempfile
 import threading
 import traceback
 import weakref
@@ -63,7 +61,7 @@ from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 from socket import socket
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Literal, TypeVar, overload
+from typing import IO, TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Literal, TypeVar, overload
 from uuid import UUID
 
 import attrs
@@ -110,6 +108,11 @@ from airflow.sdk.api.datamodels._generated import (
 from airflow.sdk.exceptions import ErrorType
 
 try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
+
+try:
     from socket import recv_fds
 except ImportError:
     # Available on Unix and Windows (so "everywhere") but lets be safe
@@ -127,19 +130,6 @@ if TYPE_CHECKING:
 
 SendMsgType = TypeVar("SendMsgType", bound=BaseModel)
 ReceiveMsgType = TypeVar("ReceiveMsgType", bound=BaseModel)
-
-
-class SdkCallUnsafeAfterForkError(BaseException):
-    """
-    Raised on an SDK call in a process forked while its forking thread was in the middle of one.
-
-    That call goes on in the parent, which still has to read its responses from the socket both
-    processes share, so the child must not send anything on it. This happens when one coroutine
-    forks while another, on the same event loop, awaits a call such as ``Variable.aget``.
-
-    Inherits from :class:`BaseException` so that the secrets backend, which catches ``Exception``
-    from a request and reports the value as missing, lets it through.
-    """
 
 
 class DeadlockImminentError(BaseException):
@@ -273,56 +263,27 @@ class _RequestWorker:
 
 # Keyed by id(): attrs compares decoders by value, which leaves them unhashable.
 _live_decoders: weakref.WeakValueDictionary[int, CommsDecoder] = weakref.WeakValueDictionary()
-# Per forking thread: two threads can fork at once, as wait_for() lets go of _calls_lock.
-_held_for_fork = threading.local()
 
 
-def _hold_decoders_for_fork() -> None:
-    # A request in flight would never complete in the child: the thread making it does not survive
-    # the fork, and both processes would read its response from the one socket they share. The same
-    # goes for the later requests of an SDK call that sends several.
-    forking_thread = threading.get_ident()
-    held: list[threading.Condition | threading.RLock] = []
-    mid_call: list[CommsDecoder] = []
-    _held_for_fork.locks, _held_for_fork.mid_call = held, mid_call
+def _open_exchange_lock_file() -> IO[bytes] | None:
+    if fcntl is None:
+        return None
+    return tempfile.TemporaryFile()
+
+
+def _reset_decoders_after_fork() -> None:
+    # Threads do not survive a fork, so a lock held by another thread in the parent would stay
+    # locked forever in the child. The POSIX record lock on _exchange_lock_file is per-process and
+    # is not inherited, so the child still waits behind any exchange the parent has in flight.
     for decoder in list(_live_decoders.values()):
-        decoder._calls_lock.acquire()
-        held.append(decoder._calls_lock)
-        # A call this thread started can only go on once the fork returns, so it cannot be waited
-        # for; the child is kept off the socket instead (SdkCallUnsafeAfterForkError).
-        decoder._calls_lock.wait_for(
-            functools.partial(_has_calls_only_from, decoder._calls_in_progress, forking_thread)
-        )
-        if decoder._calls_in_progress:
-            mid_call.append(decoder)
-        decoder._thread_lock.acquire()
-        held.append(decoder._thread_lock)
-
-
-def _has_calls_only_from(calls: collections.Counter[int], thread: int) -> bool:
-    return calls.keys() <= {thread}
-
-
-def _release_decoders_after_fork() -> None:
-    # The forking thread owns the locks in both processes, so each can release its own copy.
-    held: list[threading.Condition | threading.RLock] = getattr(_held_for_fork, "locks", [])
-    while held:
-        held.pop().release()
-    getattr(_held_for_fork, "mid_call", []).clear()
-
-
-def _release_decoders_in_child() -> None:
-    for decoder in getattr(_held_for_fork, "mid_call", []):
-        decoder._forked_mid_call = True
-    _release_decoders_after_fork()
+        decoder._thread_lock = threading.RLock()
+        decoder._worker = _RequestWorker()
+        decoder._is_exchanging = False
+        decoder._pending_request_ids.clear()
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(
-        before=_hold_decoders_for_fork,
-        after_in_parent=_release_decoders_after_fork,
-        after_in_child=_release_decoders_in_child,
-    )
+    os.register_at_fork(after_in_child=_reset_decoders_after_fork)
 
 
 @attrs.define()
@@ -356,35 +317,15 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     _is_exchanging: bool = attrs.field(default=False, repr=False, init=False)
     _pending_request_ids: set[int] = attrs.field(factory=set, repr=False, init=False)
     _received_api_error: bool = attrs.field(default=False, repr=False, init=False)
-    # SDK calls under hold_off_forks, counted by the thread that made them.
-    _calls_lock: threading.Condition = attrs.field(factory=threading.Condition, repr=False, init=False)
-    _calls_in_progress: collections.Counter[int] = attrs.field(
-        factory=collections.Counter, repr=False, init=False
+    # Private unlinked file for POSIX record locking (fcntl.lockf) across parent and forked children.
+    _exchange_lock_file: IO[bytes] | None = attrs.field(
+        factory=_open_exchange_lock_file, repr=False, init=False
     )
-    _forked_mid_call: bool = attrs.field(default=False, repr=False, init=False)
 
     def __attrs_post_init__(self) -> None:
         _live_decoders[id(self)] = self
-
-    @contextlib.contextmanager
-    def hold_off_forks(self) -> Iterator[None]:
-        """
-        Keep a fork from landing between the requests sent inside this block.
-
-        Wrap an SDK call that sends more than one request: a fork between two of them would leave
-        the parent waiting for a response that the child can read first.
-        """
-        thread = threading.get_ident()
-        with self._calls_lock:
-            self._calls_in_progress[thread] += 1
-        try:
-            yield
-        finally:
-            with self._calls_lock:
-                self._calls_in_progress[thread] -= 1
-                if not self._calls_in_progress[thread]:
-                    del self._calls_in_progress[thread]
-                self._calls_lock.notify_all()
+        if self._exchange_lock_file is not None:
+            weakref.finalize(self, self._exchange_lock_file.close)
 
     @property
     def has_pending_requests(self) -> bool:
@@ -412,10 +353,6 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         itself in the middle of a request raises :class:`DeadlockImminentError`, as waiting there
         would never end.
         """
-        if self._forked_mid_call:
-            raise SdkCallUnsafeAfterForkError(
-                f"{type(msg).__name__} not sent: this process was forked in the middle of an SDK call"
-            )
         request_frame = self._make_frame(msg)
         frame_bytes = request_frame.as_bytes()
         with self._thread_lock:
@@ -437,7 +374,11 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         the next request: https://github.com/apache/airflow/issues/77240.
         """
         self._is_exchanging = True
+        locked = False
         try:
+            if fcntl is not None and self._exchange_lock_file is not None:
+                fcntl.lockf(self._exchange_lock_file, fcntl.LOCK_EX)
+                locked = True
             self._pending_request_ids.add(request_id)
             self.socket.sendall(frame_bytes)
             if isinstance(msg, ResendLoggingFD):
@@ -456,6 +397,8 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
 
             return self._get_response()
         finally:
+            if locked and fcntl is not None and self._exchange_lock_file is not None:
+                fcntl.lockf(self._exchange_lock_file, fcntl.LOCK_UN)
             self._is_exchanging = False
 
     def _acquire_and_exchange(
@@ -484,10 +427,6 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         sent has its response drained before the thread lets go of the channel, so the next request
         never reads a response that was not its own.
         """
-        if self._forked_mid_call:
-            raise SdkCallUnsafeAfterForkError(
-                f"{type(msg).__name__} not sent: this process was forked in the middle of an SDK call"
-            )
         request_frame = self._make_frame(msg)
         frame_bytes = request_frame.as_bytes()
         abandoned = threading.Event()
