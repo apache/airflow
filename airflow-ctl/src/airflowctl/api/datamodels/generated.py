@@ -368,17 +368,14 @@ class CliLoginMetadataResponse(BaseModel):
     token_endpoint: Annotated[str | None, Field(title="Token Endpoint")]
 
 
-class Value(RootModel[tuple[str, str]]):
-    root: Annotated[tuple[str, str], Field(max_length=2, min_length=2, title="Value")]
-
-
 class ConfigOption(BaseModel):
     """
     Config option.
     """
 
     key: Annotated[str, Field(title="Key")]
-    value: Annotated[str | Value, Field(title="Value")]
+    value: Annotated[str, Field(title="Value")]
+    source: Annotated[str | None, Field(title="Source")] = None
 
 
 class ConfigSection(BaseModel):

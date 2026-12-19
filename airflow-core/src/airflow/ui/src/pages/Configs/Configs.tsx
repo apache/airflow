@@ -50,6 +50,11 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
     enableSorting: false,
     header: translate("columns.value"),
   },
+  {
+    accessorKey: "source",
+    enableSorting: false,
+    header: translate("config.columns.source"),
+  },
 ];
 
 export const Configs = () => {
@@ -57,7 +62,7 @@ export const Configs = () => {
 
   useDocumentTitle(translate("common:admin.Config"));
 
-  const { data, error } = useConfigServiceGetConfig();
+  const { data, error } = useConfigServiceGetConfig({ displaySource: true });
 
   const columns = createColumns(translate);
 

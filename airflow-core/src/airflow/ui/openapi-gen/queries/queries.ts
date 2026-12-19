@@ -805,14 +805,16 @@ export const useDagStatsServiceGetDagStats = <TData = Common.DagStatsServiceGetD
 * Get Config
 * @param data The data for the request.
 * @param data.section
+* @param data.displaySource
 * @param data.accept
 * @returns Config Successful Response
 * @throws ApiError
 */
-export const useConfigServiceGetConfig = <TData = Common.ConfigServiceGetConfigDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ accept, section }: {
+export const useConfigServiceGetConfig = <TData = Common.ConfigServiceGetConfigDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ accept, displaySource, section }: {
   accept?: "application/json" | "text/plain" | "*/*" | undefined;
+  displaySource?: boolean | undefined;
   section?: string | null | undefined;
-} = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseConfigServiceGetConfigKeyFn({ accept, section }, queryKey), queryFn: () => ConfigService.getConfig({ accept, section }) as TData, ...options });
+} = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseConfigServiceGetConfigKeyFn({ accept, displaySource, section }, queryKey), queryFn: () => ConfigService.getConfig({ accept, displaySource, section }) as TData, ...options });
 /**
 * Get Config Value
 * @param data The data for the request.
