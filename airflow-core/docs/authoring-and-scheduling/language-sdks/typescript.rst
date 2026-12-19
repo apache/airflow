@@ -457,7 +457,7 @@ and ``onFailureFailDagrun``, which fails the Dag run when the teardown fails. A 
 throws, as it does for Python's ``@teardown`` decorator, and so does ``onFailureFailDagrun: true`` on a task
 that is not a teardown, as Python's ``on_failure_fail_dagrun`` setter does. As in Python, a task after a setup
 must keep the ``all_success`` trigger rule unless it is a teardown; serializing the Dag throws otherwise. The
-checks that ADR-0023 puts in the Dag processor are still to come in core. In a task group, an edge out of the
+Dag processor does not check these rules. In a task group, an edge out of the
 group leaves from its last tasks that are not teardowns, so a group's teardown runs beside what follows the
 group. Mapped setup and teardown tasks are not supported. ``ts-sdk/example/src/setup-teardown.ts`` has a Dag
 of each shape.

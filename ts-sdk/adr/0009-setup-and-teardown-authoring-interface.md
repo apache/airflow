@@ -118,5 +118,5 @@ teardown<TArgs extends object | void = void, TReturn = unknown>(
   updated. The serializer writes them from the verb and `TeardownOptions`.
 - `dag-graph.ts` skips teardowns when it finds a group's leaves.
 - Serializing a Dag throws when a task after a setup has a trigger rule other than `all_success` and is not a
-  teardown, with Python's `DAG.validate_setup_teardown` message. The checks ADR-0023 section 7 puts in the Dag
-  processor are a follow-up in core, not part of this change.
+  teardown, with Python's `DAG.validate_setup_teardown` message. The Dag processor does not make the checks
+  ADR-0023 section 7 gives it, and this change leaves core as it is.

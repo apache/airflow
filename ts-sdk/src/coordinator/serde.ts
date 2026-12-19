@@ -389,7 +389,7 @@ function taskGroupObject(
  * `all_success` trigger rule, unless it is a teardown. The edges are read off the resolved graph, so
  * a group at either end of an edge counts as the tasks it stands for.
  *
- * The Dag processor's own checks of ADR-0023 section 7 are a separate follow-up in core.
+ * The Dag processor does not make the checks ADR-0023 section 7 gives it, so this is the only check.
  */
 function validateSetupTeardown(dag: Dag, graph: DagGraph): void {
   const records = getDagTaskRecords(dag);
