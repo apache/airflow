@@ -28,7 +28,10 @@ from airflow.providers.databricks.operators.databricks import (
     DatabricksNotebookOperator,
     DatabricksTaskOperator,
 )
-from airflow.providers.databricks.operators.databricks_workflow import DatabricksWorkflowTaskGroup
+from airflow.providers.databricks.operators.databricks_workflow import (
+    DatabricksRepairFailedOperator,
+    DatabricksWorkflowTaskGroup,
+)
 
 EXECUTION_TIMEOUT = int(os.getenv("EXECUTION_TIMEOUT", str(6)))
 
@@ -142,6 +145,15 @@ with dag:
 
         notebook_1 >> notebook_2 >> task_operator_nb_1 >> sql_query
     # [END howto_databricks_workflow_notebook]
+
+    # [START howto_databricks_workflow_repair_failed]
+    repair_failed_tasks = DatabricksRepairFailedOperator(
+        task_id="repair_failed_tasks",
+        workflow_task_group=task_group,
+        max_repair_attempts=1,
+    )
+    task_group >> repair_failed_tasks
+    # [END howto_databricks_workflow_repair_failed]
 
     from tests_common.test_utils.watcher import watcher
 
