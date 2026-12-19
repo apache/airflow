@@ -237,7 +237,7 @@ against its ``Schema`` when it defines a Dag with a ``Schedule``, and rejects th
 check a default against its ``Schema`` when it defines the Dag, so such a Dag is accepted, and every run fails
 that does not override the default, which is every scheduled run.
 
-Reading the resolved params from inside a task is not supported yet.
+A task cannot read the resolved params.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
