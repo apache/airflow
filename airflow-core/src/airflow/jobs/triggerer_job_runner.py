@@ -2316,7 +2316,7 @@ class TriggerRunner:
                             workload.dag_data,
                             workload.deadline_data,
                         )
-            except Exception as err:
+            except (Exception, SystemExit, KeyboardInterrupt) as err:
                 # Kwargs are decoded here rather than when queued, so one trigger with undecodable
                 # kwargs (e.g. a class not in allowed_deserialization_classes) must not stop the runner.
                 self.log.error("Trigger failed to inflate", error=err, trigger_id=trigger_id)
@@ -2390,10 +2390,10 @@ class TriggerRunner:
                 saved_exc = None
                 try:
                     result = details["task"].result()
-                except (asyncio.CancelledError, SystemExit, KeyboardInterrupt):
-                    # These are "expected" exceptions and we stop processing here
-                    # If we don't, then the system requesting a trigger be removed -
-                    # which turns into CancelledError - results in a failure.
+                except asyncio.CancelledError:
+                    # This is "expected" and we stop processing here. If we don't, then the system
+                    # requesting a trigger be removed - which turns into CancelledError - results in
+                    # a failure.
                     del self.triggers[trigger_id]
                     continue
                 except BaseException as e:
@@ -2466,7 +2466,7 @@ class TriggerRunner:
             for entry in msg.events:
                 try:
                     req_encoder.encode(entry.event)
-                except Exception as e:
+                except (Exception, SystemExit, KeyboardInterrupt) as e:
                     self.log.error(
                         "Trigger returned non-serializable result %r. Cancelling trigger.",
                         entry.event,
@@ -2660,7 +2660,13 @@ class TriggerRunner:
                 elif e.args and e.args[0] == _USER_ACTION_CANCEL_MSG:
                     await self.log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)
                     try:
-                        await asyncio.wait_for(trigger.on_kill(), timeout=_ON_CANCEL_TIMEOUT)
+                        # Use asyncio.timeout rather than asyncio.wait_for: on Python 3.11
+                        # wait_for runs the coroutine in a separate task, and a SystemExit or
+                        # KeyboardInterrupt raised there is re-raised out of the event loop
+                        # before this handler can contain it. asyncio.timeout keeps on_kill()
+                        # in the current task on every supported Python version.
+                        async with asyncio.timeout(_ON_CANCEL_TIMEOUT):
+                            await trigger.on_kill()
                     except TimeoutError:
                         await self.log.awarning("on_kill() timed out", timeout=_ON_CANCEL_TIMEOUT, name=name)
                     except asyncio.CancelledError:
@@ -2668,13 +2674,20 @@ class TriggerRunner:
                         # while on_kill() was running). Swallow it so the outer
                         # CancelledError (variable `e`) can be re-raised below.
                         pass
-                    except Exception as err:
+                    except (Exception, SystemExit, KeyboardInterrupt) as err:
                         await self.log.awarning("on_kill() raised an exception", name=name, exc_info=err)
                 span.set_status(Status(StatusCode.OK), description=str(e))
                 raise
             except Exception as e:
                 span.set_status(Status(StatusCode.ERROR), description=str(e))
                 raise
+            except (SystemExit, KeyboardInterrupt) as e:
+                # asyncio re-raises these out of the event loop when they leave a task, past every
+                # except Exception handler. Turn them into a regular trigger failure so the
+                # triggerer stays up and the row records why the trigger ended.
+                detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+                span.set_status(Status(StatusCode.ERROR), description=detail)
+                raise RuntimeError(f"Trigger raised {detail}") from e
             finally:
                 # CancelledError will get injected when we're stopped - which is
                 # fine, the cleanup process will understand that, but we want to
@@ -2684,7 +2697,7 @@ class TriggerRunner:
                 if shared_key is not None:
                     try:
                         await self._shared_streams.unsubscribe(trigger_id, shared_key)
-                    except Exception:
+                    except (Exception, SystemExit, KeyboardInterrupt):
                         # Best-effort cleanup, but log so we don't lose
                         # cancel-propagation or _handle_poll_terminate bugs.
                         self.log.exception(
@@ -2694,7 +2707,7 @@ class TriggerRunner:
                         )
                 try:
                     await trigger.cleanup()
-                except Exception as e:
+                except (Exception, SystemExit, KeyboardInterrupt) as e:
                     await self.log.awarning("cleanup() raised an exception", name=name, exc_info=e)
 
                 await self.log.ainfo("trigger completed", name=name)
