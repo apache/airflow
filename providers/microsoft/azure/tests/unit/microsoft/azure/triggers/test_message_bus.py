@@ -19,7 +19,9 @@ from __future__ import annotations
 from unittest.mock import Mock, patch
 
 import pytest
+from azure.servicebus import ServiceBusReceivedMessage
 
+from airflow.providers.microsoft.azure.hooks.asb import MessageHook
 from airflow.providers.microsoft.azure.triggers.message_bus import (
     AzureServiceBusQueueTrigger,
     AzureServiceBusSubscriptionTrigger,
@@ -32,26 +34,41 @@ class TestBaseAzureServiceBusTrigger:
 
     def test_init_with_defaults(self):
         """Test initialization with default values using queue trigger."""
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook", autospec=True):
             trigger = AzureServiceBusQueueTrigger(queues=["test_queue"])
 
             assert trigger.max_wait_time is None
             assert trigger.poll_interval == 60
+            assert trigger.max_message_count == 1
             assert hasattr(trigger, "message_hook")
 
     def test_init_with_custom_values(self):
         """Test initialization with custom values using queue trigger."""
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook", autospec=True):
             trigger = AzureServiceBusQueueTrigger(
                 queues=["test_queue"],
                 poll_interval=30,
                 azure_service_bus_conn_id="custom_conn",
                 max_wait_time=120,
+                max_message_count=5,
             )
 
             assert trigger.poll_interval == 30
             assert trigger.max_wait_time == 120
+            assert trigger.max_message_count == 5
             assert trigger.connection_id == "custom_conn"
+
+    @pytest.mark.parametrize("invalid_count", [0, -1, False, True, 1.5, "2"])
+    def test_init_invalid_max_message_count(self, invalid_count):
+        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook", autospec=True):
+            with pytest.raises(ValueError, match="max_message_count must be a positive integer"):
+                AzureServiceBusQueueTrigger(queues=["test_queue"], max_message_count=invalid_count)
+            with pytest.raises(ValueError, match="max_message_count must be a positive integer"):
+                AzureServiceBusSubscriptionTrigger(
+                    topics=["test_topic"],
+                    subscription_name="test-sub",
+                    max_message_count=invalid_count,
+                )
 
 
 class TestAzureServiceBusQueueTrigger:
@@ -60,7 +77,7 @@ class TestAzureServiceBusQueueTrigger:
     def test_init(self):
         """Test queue trigger initialization."""
         queues = ["queue1", "queue2"]
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook", autospec=True):
             trigger = AzureServiceBusQueueTrigger(
                 queues=queues,
                 azure_service_bus_conn_id="test_conn",
@@ -71,10 +88,11 @@ class TestAzureServiceBusQueueTrigger:
     def test_serialize(self):
         """Test serialization of queue trigger."""
         queues = ["queue1", "queue2"]
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook", autospec=True):
             trigger = AzureServiceBusQueueTrigger(
                 queues=queues,
                 azure_service_bus_conn_id="test_conn",
+                max_message_count=4,
             )
 
             class_path, config = trigger.serialize()
@@ -82,18 +100,19 @@ class TestAzureServiceBusQueueTrigger:
             assert "AzureServiceBusQueueTrigger" in class_path
             assert config["queues"] == queues
             assert "azure_service_bus_conn_id" in config
+            assert config["max_message_count"] == 4
 
     @pytest.mark.asyncio
     async def test_run_with_message(self):
         """Test the main run method with a mock message as bytes."""
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch.object(MessageHook, "read_messages", autospec=True) as mock_read:
             trigger = AzureServiceBusQueueTrigger(
                 queues=["test_queue"],
                 poll_interval=0.01,  # Very short for testing
             )
 
-            mock_message = Mock(body=b"test message")
-            trigger.message_hook.read_message = Mock(return_value=mock_message)
+            mock_message = Mock(spec=ServiceBusReceivedMessage, body=b"test message")
+            mock_read.return_value = [mock_message]
 
             # Get one event from the generator
             events = []
@@ -106,18 +125,23 @@ class TestAzureServiceBusQueueTrigger:
             assert isinstance(events[0], TriggerEvent)
             assert events[0].payload["message"] == "test message"
             assert events[0].payload["queue"] == "test_queue"
+            mock_read.assert_called_with(
+                trigger.message_hook, queue_name="test_queue", max_message_count=1, max_wait_time=None
+            )
 
     @pytest.mark.asyncio
     async def test_run_with_iterator_message(self):
         """Test the main run method with a mock message as an iterator."""
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch.object(MessageHook, "read_messages", autospec=True) as mock_read:
             trigger = AzureServiceBusQueueTrigger(
                 queues=["test_queue"],
                 poll_interval=0.01,  # Very short for testing
             )
 
-            mock_message = Mock(body=iter([b"test", b" ", b"iterator", b" ", b"message"]))
-            trigger.message_hook.read_message = Mock(return_value=mock_message)
+            mock_message = Mock(
+                spec=ServiceBusReceivedMessage, body=iter([b"test", b" ", b"iterator", b" ", b"message"])
+            )
+            mock_read.return_value = [mock_message]
 
             # Get one event from the generator
             events = []
@@ -131,6 +155,31 @@ class TestAzureServiceBusQueueTrigger:
             assert events[0].payload["message"] == "test iterator message"
             assert events[0].payload["queue"] == "test_queue"
 
+    @pytest.mark.asyncio
+    async def test_run_with_batch_messages(self):
+        with patch.object(MessageHook, "read_messages", autospec=True) as mock_read:
+            trigger = AzureServiceBusQueueTrigger(
+                queues=["test_queue"],
+                poll_interval=0.01,
+                max_message_count=3,
+            )
+
+            mock_messages = [
+                Mock(spec=ServiceBusReceivedMessage, body=f"msg{i}".encode()) for i in range(1, 4)
+            ]
+            mock_read.return_value = mock_messages
+
+            events = []
+            async for event in trigger.run():
+                events.append(event)
+                if len(events) >= 3:
+                    break
+
+            assert [event.payload["message"] for event in events] == ["msg1", "msg2", "msg3"]
+            mock_read.assert_called_once_with(
+                trigger.message_hook, queue_name="test_queue", max_message_count=3, max_wait_time=None
+            )
+
 
 class TestAzureServiceBusSubscriptionTrigger:
     """Test the subscription trigger functionality."""
@@ -139,7 +188,7 @@ class TestAzureServiceBusSubscriptionTrigger:
         """Test subscription trigger initialization."""
         topics = ["topic1", "topic2"]
         subscription = "test-subscription"
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook", autospec=True):
             trigger = AzureServiceBusSubscriptionTrigger(
                 topics=topics,
                 subscription_name=subscription,
@@ -148,16 +197,18 @@ class TestAzureServiceBusSubscriptionTrigger:
 
             assert trigger.topics == topics
             assert trigger.subscription_name == subscription
+            assert trigger.max_message_count == 1
 
     def test_serialize(self):
         """Test serialization of subscription trigger."""
         topics = ["topic1", "topic2"]
         subscription = "test-subscription"
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook", autospec=True):
             trigger = AzureServiceBusSubscriptionTrigger(
                 topics=topics,
                 subscription_name=subscription,
                 azure_service_bus_conn_id="test_conn",
+                max_message_count=7,
             )
 
             class_path, config = trigger.serialize()
@@ -165,11 +216,12 @@ class TestAzureServiceBusSubscriptionTrigger:
             assert "AzureServiceBusSubscriptionTrigger" in class_path
             assert config["topics"] == topics
             assert config["subscription_name"] == subscription
+            assert config["max_message_count"] == 7
 
     @pytest.mark.asyncio
     async def test_run_subscription_with_message(self):
         """Test the main run method with a mock message as bytes."""
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch.object(MessageHook, "read_subscription_messages", autospec=True) as mock_read:
             trigger = AzureServiceBusSubscriptionTrigger(
                 topics=["test_topic"],
                 subscription_name="test-sub",
@@ -177,8 +229,8 @@ class TestAzureServiceBusSubscriptionTrigger:
                 azure_service_bus_conn_id="test_conn",
             )
 
-            mock_message = Mock(body=b"subscription test message")
-            trigger.message_hook.read_subscription_message = Mock(return_value=mock_message)
+            mock_message = Mock(spec=ServiceBusReceivedMessage, body=b"subscription test message")
+            mock_read.return_value = [mock_message]
 
             # Get one event from the generator
             events = []
@@ -192,11 +244,18 @@ class TestAzureServiceBusSubscriptionTrigger:
             assert events[0].payload["message"] == "subscription test message"
             assert events[0].payload["topic"] == "test_topic"
             assert events[0].payload["subscription"] == "test-sub"
+            mock_read.assert_called_with(
+                trigger.message_hook,
+                topic_name="test_topic",
+                subscription_name="test-sub",
+                max_message_count=1,
+                max_wait_time=None,
+            )
 
     @pytest.mark.asyncio
     async def test_run_subscription_with_iterator_message(self):
         """Test the main run method with a mock message as an iterator."""
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch.object(MessageHook, "read_subscription_messages", autospec=True) as mock_read:
             trigger = AzureServiceBusSubscriptionTrigger(
                 topics=["test_topic"],
                 subscription_name="test-sub",
@@ -204,8 +263,10 @@ class TestAzureServiceBusSubscriptionTrigger:
                 azure_service_bus_conn_id="test_conn",
             )
 
-            mock_message = Mock(body=iter([b"iterator", b" ", b"subscription"]))
-            trigger.message_hook.read_subscription_message = Mock(return_value=mock_message)
+            mock_message = Mock(
+                spec=ServiceBusReceivedMessage, body=iter([b"iterator", b" ", b"subscription"])
+            )
+            mock_read.return_value = [mock_message]
 
             # Get one event from the generator
             events = []
@@ -220,6 +281,37 @@ class TestAzureServiceBusSubscriptionTrigger:
             assert events[0].payload["topic"] == "test_topic"
             assert events[0].payload["subscription"] == "test-sub"
 
+    @pytest.mark.asyncio
+    async def test_run_subscription_with_batch_messages(self):
+        with patch.object(MessageHook, "read_subscription_messages", autospec=True) as mock_read:
+            trigger = AzureServiceBusSubscriptionTrigger(
+                topics=["test_topic"],
+                subscription_name="test-sub",
+                poll_interval=0.01,
+                azure_service_bus_conn_id="test_conn",
+                max_message_count=3,
+            )
+
+            mock_messages = [
+                Mock(spec=ServiceBusReceivedMessage, body=f"sub-msg{i}".encode()) for i in range(1, 4)
+            ]
+            mock_read.return_value = mock_messages
+
+            events = []
+            async for event in trigger.run():
+                events.append(event)
+                if len(events) >= 3:
+                    break
+
+            assert [event.payload["message"] for event in events] == ["sub-msg1", "sub-msg2", "sub-msg3"]
+            mock_read.assert_called_once_with(
+                trigger.message_hook,
+                topic_name="test_topic",
+                subscription_name="test-sub",
+                max_message_count=3,
+                max_wait_time=None,
+            )
+
 
 class TestIntegrationScenarios:
     """Test integration scenarios and edge cases."""
@@ -227,15 +319,17 @@ class TestIntegrationScenarios:
     @pytest.mark.asyncio
     async def test_multiple_messages_processing(self):
         """Test processing multiple messages in sequence."""
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch.object(MessageHook, "read_messages", autospec=True) as mock_read:
             trigger = AzureServiceBusQueueTrigger(
                 queues=["test_queue"],
                 poll_interval=0.01,  # Very short for testing
             )
 
             messages_as_str = ["msg1", "msg2", "msg3"]
-            mock_messages = [Mock(body=msg.encode("utf-8")) for msg in messages_as_str]
-            trigger.message_hook.read_message = Mock(side_effect=mock_messages + [None])
+            mock_messages = [
+                [Mock(spec=ServiceBusReceivedMessage, body=msg.encode("utf-8"))] for msg in messages_as_str
+            ]
+            mock_read.side_effect = mock_messages + [[]]
 
             # Collect events
             events = []
@@ -250,13 +344,13 @@ class TestIntegrationScenarios:
 
     def test_queue_trigger_with_empty_queues_list(self):
         """Test queue trigger with empty queues list."""
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook", autospec=True):
             trigger = AzureServiceBusQueueTrigger(queues=[])
             assert trigger.queues == []
 
     def test_subscription_trigger_with_empty_topics_list(self):
         """Test subscription trigger with empty topics list."""
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook"):
+        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook", autospec=True):
             trigger = AzureServiceBusSubscriptionTrigger(
                 topics=[], subscription_name="test-sub", azure_service_bus_conn_id="test_conn"
             )
@@ -265,7 +359,9 @@ class TestIntegrationScenarios:
     def test_message_hook_initialization(self):
         """Test that MessageHook is properly initialized."""
         conn_id = "test_connection"
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook") as mock_hook_class:
+        with patch(
+            "airflow.providers.microsoft.azure.triggers.message_bus.MessageHook", autospec=True
+        ) as mock_hook_class:
             trigger = AzureServiceBusQueueTrigger(queues=["test"], azure_service_bus_conn_id=conn_id)
 
             # Verify the hook was initialized with the correct connection ID
@@ -276,7 +372,9 @@ class TestIntegrationScenarios:
     def test_message_hook_properly_configured(self):
         """Test that MessageHook is properly configured with connection."""
         conn_id = "test_connection"
-        with patch("airflow.providers.microsoft.azure.triggers.message_bus.MessageHook") as mock_hook_class:
+        with patch(
+            "airflow.providers.microsoft.azure.triggers.message_bus.MessageHook", autospec=True
+        ) as mock_hook_class:
             trigger = AzureServiceBusQueueTrigger(queues=["test"], azure_service_bus_conn_id=conn_id)
 
             # Verify the hook was called with the correct parameters
