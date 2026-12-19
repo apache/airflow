@@ -185,6 +185,7 @@ export function serializeDag(
   relativeFileloc: string,
 ): Record<string, SerializedValue> {
   const graph = buildDagGraph(dag);
+  validateSetupTeardown(dag, graph);
   const inputs = getDagTaskInputs(dag);
   const dagDependencies: SerializedValue[] = [];
   const data: Record<string, SerializedValue> = {
@@ -276,6 +277,12 @@ function serializeTask(
   }
   const bindings = serializeArgBindings(inputs, label);
   if (bindings) data["_arg_bindings"] = bindings;
+  // The role is declared with the task, so these are written from it and are no task option.
+  if (record.role === "setup") data["is_setup"] = true;
+  if (record.role === "teardown") {
+    data["is_teardown"] = true;
+    if (record.onFailureFailDagrun) data["on_failure_fail_dagrun"] = true;
+  }
   // Lets `NotPreviouslySkippedDep` re-skip a cleared downstream, as Python's SkipMixin does.
   if (record.canSkipDownstream) data["_can_skip_downstream"] = true;
   applySchemaFields(data, withDagQueue(record.spec, dagQueue), TASK_FIELD_RULES, label);
@@ -375,6 +382,31 @@ function taskGroupObject(
     downstream_task_ids: sorted(own?.downstreamTasks),
     ...(loop && { loop: serializeLoop(loop, graph) }),
   };
+}
+
+/**
+ * Port of Python's `DAG.validate_setup_teardown`: a task that follows a setup has to keep the
+ * `all_success` trigger rule, unless it is a teardown. The edges are read off the resolved graph, so
+ * a group at either end of an edge counts as the tasks it stands for.
+ *
+ * The Dag processor does not make the checks ADR-0023 section 7 gives it, so this is the only check.
+ */
+function validateSetupTeardown(dag: Dag, graph: DagGraph): void {
+  const records = getDagTaskRecords(dag);
+  for (const [taskId, record] of records) {
+    if (record.role !== "setup") continue;
+    for (const downstreamId of graph.downstreamTaskIds.get(taskId) ?? []) {
+      const downstream = records.get(downstreamId);
+      if (downstream === undefined || downstream.role === "teardown") continue;
+      const rule = downstream.spec.triggerRule ?? "all_success";
+      if (rule !== "all_success") {
+        throw new Error(
+          `Setup task "${taskId}" of Dag "${dag.dagId}" is followed by task "${downstreamId}" with ` +
+            `trigger rule ${rule}. Setup tasks must be followed with trigger rule ALL_SUCCESS.`,
+        );
+      }
+    }
+  }
 }
 
 /**

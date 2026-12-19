@@ -25,6 +25,7 @@ import {
   getDagOrderEdges,
   getDagTaskGroups,
   getDagTaskInputs,
+  getDagTaskRecords,
   isTaskRef,
   type Dag,
   type LoopRecord,
@@ -105,7 +106,13 @@ export function buildDagGraph(dag: Dag): DagGraph {
   // edge that can sit inside a group by now: wiring, and any order-only edge
   // between two tasks. Python resolves them at `>>` time and so is equally
   // order-sensitive, which is what keeps the two in step.
-  const ends = new GroupEnds(groups, loops, downstreamTaskIds);
+  const teardowns = new Set<string>();
+  const setups = new Set<string>();
+  for (const [id, record] of getDagTaskRecords(dag)) {
+    if (record.role === "teardown") teardowns.add(id);
+    else if (record.role === "setup") setups.add(id);
+  }
+  const ends = new GroupEnds(groups, loops, downstreamTaskIds, teardowns, setups);
 
   // Which group edges each endpoint has, for stepping over a group that holds
   // no tasks.
@@ -253,12 +260,18 @@ class GroupEnds {
   readonly #gates: ReadonlySet<string>;
   readonly #downstream: ReadonlyMap<string, ReadonlySet<string>>;
   readonly #members = new Map<string, Set<string>>();
+  readonly #teardowns: ReadonlySet<string>;
+  readonly #setups: ReadonlySet<string>;
 
   constructor(
     groups: ReadonlyMap<string, TaskGroupRecord>,
     loops: ReadonlyMap<string, LoopRecord>,
     downstream: ReadonlyMap<string, ReadonlySet<string>>,
+    teardowns: ReadonlySet<string>,
+    setups: ReadonlySet<string>,
   ) {
+    this.#teardowns = teardowns;
+    this.#setups = setups;
     this.#groups = groups;
     this.#loops = loops;
     this.#gates = new Set([...loops.values()].map((loop) => loop.gateTaskId));
@@ -315,13 +328,41 @@ class GroupEnds {
       }
       gateExits.set(nested.gateTaskId, exits);
     }
-    return [...members].filter(
-      (task) =>
-        !bodies.has(task) &&
-        ![...(gateExits.get(task) ?? this.#downstream.get(task) ?? [])].some((other) =>
-          members.has(other),
-        ),
+    const exitsOf = (task: string): ReadonlySet<string> =>
+      gateExits.get(task) ?? this.#downstream.get(task) ?? new Set<string>();
+    const last = [...members].filter(
+      (task) => !bodies.has(task) && ![...exitsOf(task)].some((other) => members.has(other)),
     );
+    if (this.#teardowns.size === 0) return last;
+
+    // A teardown is no end of the group: the last tasks that are not teardowns are, as Python's
+    // `TaskGroup.get_leaves` finds them, so that a teardown runs beside what follows the group.
+    const hasNonTeardownDownstream = (task: string, exclude: string): boolean =>
+      [...exitsOf(task)].some(
+        (other) => other !== exclude && members.has(other) && !this.#teardowns.has(other),
+      );
+    const upstreamsOf = (task: string): string[] =>
+      [...members].filter((other) => exitsOf(other).has(task));
+    const teardowns = this.#teardowns;
+    const setups = this.#setups;
+    function* firstNonTeardown(task: string): Generator<string> {
+      for (const upstream of upstreamsOf(task)) {
+        if (teardowns.has(upstream)) {
+          yield* firstNonTeardown(upstream);
+        } else if (teardowns.has(task) && setups.has(upstream)) {
+          // Not through the path from a teardown to its setup.
+          continue;
+        } else if (!hasNonTeardownDownstream(upstream, task)) {
+          yield upstream;
+        }
+      }
+    }
+    const leaves = new Set<string>();
+    for (const task of last) {
+      if (!this.#teardowns.has(task)) leaves.add(task);
+      else for (const found of firstNonTeardown(task)) leaves.add(found);
+    }
+    return [...leaves];
   }
 
   /** Every task the group holds, nested groups included. */
