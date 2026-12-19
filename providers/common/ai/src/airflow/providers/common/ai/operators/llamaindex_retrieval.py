@@ -18,12 +18,18 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from airflow.providers.common.ai.utils.vector_store import check_vector_store_factory, open_vector_store
+from airflow.providers.common.ai.utils.vector_store import (
+    check_vector_store_factory,
+    open_vector_store,
+    query_text_problem,
+)
 from airflow.providers.common.compat.sdk import (
+    AirflowFailException,
     AirflowOptionalProviderFeatureException,
     BaseOperator,
 )
@@ -31,9 +37,20 @@ from airflow.providers.common.compat.sdk import (
 if TYPE_CHECKING:
     from llama_index.core.base.embeddings.base import BaseEmbedding
     from llama_index.core.indices.base import BaseIndex
-    from llama_index.core.vector_stores.types import BasePydanticVectorStore
+    from llama_index.core.schema import BaseNode, NodeWithScore, QueryBundle
+    from llama_index.core.vector_stores.types import BasePydanticVectorStore, MetadataFilters
 
     from airflow.sdk import Context
+
+# Filter keys and values reach the vector store's own query language, and some stores write
+# them into their query text as they are. So a key must be a plain field name, and a value a
+# string or a number, with nothing in a string that such a store could misread.
+_FILTER_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# Reciprocal rank fusion gives a chunk 1 / (_FUSION_K + rank) from each search that found it.
+# 60 is the value from the paper that introduced it (Cormack, Clarke and Buettcher, 2009), and
+# the one most tools use: it keeps one search's first few chunks from outweighing everything else.
+_FUSION_K = 60
 
 
 class LlamaIndexRetrievalOperator(BaseOperator):
@@ -92,6 +109,23 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         override hook-provided request values, including credentials, the model,
         and the input. Only pass trusted values.
     :param top_k: Number of top results to retrieve.
+    :param filters: Search only the chunks whose metadata matches, such as
+        ``{"ticker": "AAPL", "fiscal_year": [2024, 2025]}``. Each key names a metadata field;
+        a single value must equal the field, and a list matches any of its values. A chunk
+        must match every key. Values are strings or numbers, of the type the metadata holds:
+        a year stored as a number is filtered with a number. A key must be letters, digits
+        and underscores, and a string can't contain a quote, a backslash, or a colon that
+        starts a word (as in ``doc :1``). Works with
+        ``vector_store`` and ``index_persist_dir``. Supports Jinja templating.
+    :param hybrid_search: Also search the chunks' text for the query's words, and merge the
+        two lists by rank with reciprocal rank fusion. A chunk that uses the query's exact
+        words, such as a product name or a line item, is then found even when vector search
+        ranks it low. Needs a ``vector_store`` that can search by keyword, such as a
+        ``PGVectorStore`` created with ``hybrid_search=True``. Each chunk's score is then its
+        fusion score, not a similarity: ``1 / (60 + rank)`` added up over the searches that
+        found it. ``filters`` apply to both searches.
+    :param sparse_top_k: How many chunks the keyword search returns before the merge. Defaults
+        to ``top_k``. The merged list is cut to ``top_k``. Only with ``hybrid_search``.
     """
 
     template_fields: Sequence[str] = (
@@ -102,6 +136,7 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         "llm_conn_id",
         "embed_conn_id",
         "embedding_kwargs",
+        "filters",
     )
 
     def __init__(
@@ -116,12 +151,21 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         embed_conn_id: str | None = None,
         embedding_kwargs: dict[str, Any] | None = None,
         top_k: int = 5,
+        filters: dict[str, Any] | None = None,
+        hybrid_search: bool = False,
+        sparse_top_k: int | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         check_vector_store_factory(vector_store)
         if (index_persist_dir is None) == (vector_store is None):
             raise ValueError("Pass either index_persist_dir or vector_store.")
+        if hybrid_search and vector_store is None:
+            raise ValueError(
+                "hybrid_search needs a vector_store that can search by keyword; a persisted index can't."
+            )
+        if sparse_top_k is not None and not hybrid_search:
+            raise ValueError("sparse_top_k is used only with hybrid_search=True.")
         self.query = query
         self.index_persist_dir = index_persist_dir
         self.persist_conn_id = persist_conn_id
@@ -131,28 +175,53 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         self.embed_conn_id = embed_conn_id
         self.embedding_kwargs = embedding_kwargs or {}
         self.top_k = top_k
+        self.filters = filters
+        self.hybrid_search = hybrid_search
+        self.sparse_top_k = sparse_top_k
 
     def execute(self, context: Context) -> dict[str, Any]:
         try:
             from llama_index.core import StorageContext, VectorStoreIndex, load_index_from_storage
+            from llama_index.core.schema import QueryBundle
         except ImportError as e:
             raise AirflowOptionalProviderFeatureException(e)
 
+        # Checked before anything is opened, since a retry can't fix a bad filter.
+        metadata_filters = self._metadata_filters()
         embed_model = self._resolve_embed_model()
         index: BaseIndex
         if self.vector_store is not None:
-            index = VectorStoreIndex.from_vector_store(
-                open_vector_store(self.vector_store), embed_model=embed_model
-            )
+            store = open_vector_store(self.vector_store)
+            # A PGVectorStore created without hybrid_search has no full-text column to search.
+            if self.hybrid_search and getattr(store, "hybrid_search", None) is False:
+                raise AirflowFailException(
+                    f"hybrid_search needs a vector store that can search by keyword, and this "
+                    f"{type(store).__name__} was created with hybrid_search=False."
+                )
+            index = VectorStoreIndex.from_vector_store(store, embed_model=embed_model)
         else:
             # ``__init__`` makes sure there is one when there is no vector store.
             persist_dir = cast("str", self.index_persist_dir)
             storage_context = self._open_storage_context(StorageContext, persist_dir)
             index = load_index_from_storage(storage_context, embed_model=embed_model)
 
-        retriever = index.as_retriever(similarity_top_k=self.top_k)
-        results = retriever.retrieve(self.query)
+        retriever_kwargs: dict[str, Any] = {"similarity_top_k": self.top_k}
+        if metadata_filters is not None:
+            retriever_kwargs["filters"] = metadata_filters
+        retriever = index.as_retriever(**retriever_kwargs)
+        # One query for both searches: vector search embeds it, and keyword search reuses it, so
+        # LlamaIndex releases that embed the query for a keyword search too don't embed it twice.
+        query_bundle = QueryBundle(self.query)
+        results = retriever.retrieve(query_bundle)
+        if self.hybrid_search:
+            results = self._add_keyword_search(index, query_bundle, results, retriever_kwargs)
         self.log.info("Retrieved %d chunks for query: %s", len(results), self.query[:100])
+        if metadata_filters is not None and not results:
+            self.log.warning(
+                "No chunk matches the filters %s. Check the field names, and that each value has "
+                "the type the metadata holds.",
+                self.filters,
+            )
 
         chunks = [
             {
@@ -168,6 +237,75 @@ class LlamaIndexRetrievalOperator(BaseOperator):
             "query": self.query,
             "chunks": chunks,
         }
+
+    def _add_keyword_search(
+        self,
+        index: BaseIndex,
+        query_bundle: QueryBundle,
+        vector_results: list[NodeWithScore],
+        retriever_kwargs: dict[str, Any],
+    ) -> list[NodeWithScore]:
+        """Search the chunks' text for the query's words, and merge both lists by rank."""
+        from llama_index.core.vector_stores.types import VectorStoreQueryMode
+
+        sparse_top_k = self.sparse_top_k or self.top_k
+        keyword_retriever = index.as_retriever(
+            **{**retriever_kwargs, "similarity_top_k": sparse_top_k},
+            sparse_top_k=sparse_top_k,
+            vector_store_query_mode=VectorStoreQueryMode.TEXT_SEARCH,
+        )
+        try:
+            keyword_results = keyword_retriever.retrieve(query_bundle)
+        except (NotImplementedError, ValueError) as e:
+            # The store has no keyword search, which a retry won't change.
+            raise AirflowFailException(
+                f"hybrid_search needs a vector store that can search by keyword: {e}"
+            ) from e
+
+        vector_ids = {result.node.node_id for result in vector_results}
+        keyword_ids = {result.node.node_id for result in keyword_results}
+        self.log.info(
+            "Vector search found %d chunks and keyword search %d; %d found by both, "
+            "%d only by keyword search.",
+            len(vector_ids),
+            len(keyword_ids),
+            len(vector_ids & keyword_ids),
+            len(keyword_ids - vector_ids),
+        )
+        return _fuse_by_rank([vector_results, keyword_results], top_k=self.top_k)
+
+    def _metadata_filters(self) -> MetadataFilters | None:
+        """Turn ``filters`` into LlamaIndex ``MetadataFilters``: equal for a value, any of for a list."""
+        if not self.filters:
+            return None
+        if not isinstance(self.filters, dict):
+            raise AirflowFailException(
+                "filters must be a dict of metadata field names to values, "
+                f"got {type(self.filters).__name__}."
+            )
+        from llama_index.core.vector_stores.types import FilterOperator, MetadataFilter, MetadataFilters
+
+        conditions: list[MetadataFilter | MetadataFilters] = []
+        for key, value in self.filters.items():
+            if not isinstance(key, str) or not _FILTER_KEY.fullmatch(key):
+                raise AirflowFailException(
+                    f"Filter key {key!r} must be a field name made of letters, digits and underscores."
+                )
+            values = list(value) if isinstance(value, (list, tuple)) else [value]
+            if not values:
+                raise AirflowFailException(f"Filter {key!r} has an empty list, which no chunk matches.")
+            for item in values:
+                _check_filter_value(key, item)
+            if len({type(item) for item in values}) > 1:
+                raise AirflowFailException(f"Filter {key!r} mixes types in its list: use one type.")
+            # A single string goes in as a list of one too: PGVectorStore compares an EQ value
+            # as a number whenever it reads as one, so a ticker such as "7203" would fail on a
+            # table that also holds "AAPL". It compares an IN list as text.
+            if isinstance(value, (list, tuple, str)):
+                conditions.append(MetadataFilter(key=key, value=values, operator=FilterOperator.IN))
+            else:
+                conditions.append(MetadataFilter(key=key, value=value, operator=FilterOperator.EQ))
+        return MetadataFilters(filters=conditions)
 
     def _resolve_embed_model(self) -> BaseEmbedding:
         """
@@ -237,3 +375,37 @@ class LlamaIndexRetrievalOperator(BaseOperator):
                 "Did you run LlamaIndexEmbeddingOperator with the same persist_dir first?"
             )
         return storage_context_cls.from_defaults(persist_dir=persist_dir)
+
+
+def _check_filter_value(key: str, value: Any) -> None:
+    """Refuse a filter value that isn't a plain string or number."""
+    # ``bool`` is an ``int``, but stores compare it in different ways, so it is refused too.
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise AirflowFailException(f"Filter {key!r} takes strings and numbers, got {type(value).__name__}.")
+    if isinstance(value, str) and (problem := query_text_problem(value)):
+        raise AirflowFailException(
+            f"Filter {key!r} has a value with {problem}, which some vector stores can't take "
+            f"safely: {value!r}."
+        )
+
+
+def _fuse_by_rank(result_lists: list[list[NodeWithScore]], top_k: int) -> list[NodeWithScore]:
+    """
+    Merge ranked lists of chunks with reciprocal rank fusion, and keep the best ``top_k``.
+
+    Each chunk scores ``1 / (60 + rank)`` in each list it appears in, and those are added up, so
+    a chunk near the top of both lists comes first. Ranks are used, not scores, since a vector
+    similarity and a keyword rank aren't on the same scale. Chunks that tie keep the order of
+    the lists they first appear in.
+    """
+    from llama_index.core.schema import NodeWithScore
+
+    scores: dict[str, float] = {}
+    nodes: dict[str, BaseNode] = {}
+    for results in result_lists:
+        for rank, result in enumerate(results, start=1):
+            node_id = result.node.node_id
+            scores[node_id] = scores.get(node_id, 0.0) + 1.0 / (_FUSION_K + rank)
+            nodes.setdefault(node_id, result.node)
+    best = sorted(scores, key=lambda node_id: scores[node_id], reverse=True)[:top_k]
+    return [NodeWithScore(node=nodes[node_id], score=scores[node_id]) for node_id in best]
