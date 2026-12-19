@@ -42,6 +42,8 @@ export const DEFAULT_MATCH_ANYWHERE_KEY = "default_match_anywhere";
 export const DAGS_LIST_SHOW_RECENT_TASKS_KEY = "dags_list_show_recent_tasks";
 
 // Dag-scoped keys
+export const triggerObjectFormatKey = (dagId: string, name: string) =>
+  `trigger-object-format:${JSON.stringify([dagId, name])}`;
 export const dagRunsLimitKey = (dagId: string) => `dag_runs_limit-${dagId}`;
 export const directionKey = (dagId: string) => `direction-${dagId}`;
 export const openGroupsKey = (dagId: string) => `${dagId}/open-groups`;

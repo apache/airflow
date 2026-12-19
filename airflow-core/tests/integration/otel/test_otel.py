@@ -335,7 +335,7 @@ class TestOtelIntegration:
 
             conf = None
             if task_span_detail_level is not None:
-                from airflow_shared.observability.traces import TASK_SPAN_DETAIL_LEVEL_KEY
+                from airflow._shared.observability.traces import TASK_SPAN_DETAIL_LEVEL_KEY
 
                 conf = {TASK_SPAN_DETAIL_LEVEL_KEY: task_span_detail_level}
 

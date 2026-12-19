@@ -67,7 +67,7 @@ class WasbBlobSensor(BaseSensorOperator):
 
     def poke(self, context: Context):
         self.log.info("Poking for blob: %s\n in wasb://%s", self.blob_name, self.container_name)
-        hook = WasbHook(wasb_conn_id=self.wasb_conn_id)
+        hook = WasbHook(wasb_conn_id=self.wasb_conn_id, public_read=self.public_read)
         return hook.check_for_blob(self.container_name, self.blob_name, **self.check_options)
 
     def execute(self, context: Context) -> None:

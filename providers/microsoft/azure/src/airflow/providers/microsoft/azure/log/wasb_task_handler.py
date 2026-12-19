@@ -17,9 +17,9 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
 import inspect
 import os
-import shutil
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -103,7 +103,10 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
             log = local_loc.read_text()
             has_uploaded = self.write(log, remote_loc)
             if has_uploaded and self.delete_local_copy:
-                shutil.rmtree(os.path.dirname(local_loc))
+                local_loc.unlink(missing_ok=True)
+                if local_loc.parent != self.base_log_folder:
+                    with contextlib.suppress(OSError):
+                        local_loc.parent.rmdir()
             elif has_uploaded:
                 local_loc.write_text("")
 
@@ -162,7 +165,13 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
         prefix = os.path.join(self.remote_base, relative_path)
         blob_names = []
         try:
-            blob_names = self.hook.get_blobs_list(container_name=self.wasb_container, prefix=prefix)
+            if relative_path.endswith("/"):
+                # Every blob under the directory, such as the rotated/ parts of an asset watcher's log.
+                blob_names = self.hook.get_blobs_list_recursive(
+                    container_name=self.wasb_container, prefix=prefix
+                )
+            else:
+                blob_names = self.hook.get_blobs_list(container_name=self.wasb_container, prefix=prefix)
         except HttpResponseError as e:
             messages.append(f"tried listing blobs with prefix={prefix} and container={self.wasb_container}")
             messages.append(f"could not list blobs {e}")

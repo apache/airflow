@@ -28,13 +28,18 @@ from cadwyn import (
     schema,
 )
 
+from airflow.api_fastapi.execution_api.datamodels.asset import AssetResponse
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext, TISuccessStatePayload
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
 from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
 
 
 class AddDagProcessorJobEndpoints(VersionChange):
-    """Add Dag processor lifecycle, inventory, shared-source publication, and requested-work endpoints."""
+    """
+    Add Dag processor lifecycle, inventory, shared-source publication, and requested-work endpoints.
+
+    A processor finishing a finite run can replay an unanswered claim without acquiring new work.
+    """
 
     description = __doc__
 
@@ -63,6 +68,14 @@ class AddExecutionTimeoutToTIRunContext(VersionChange):
     def remove_execution_timeout_field(response: ResponseInfo) -> None:  # type: ignore[misc]
         """Strip ``execution_timeout`` from the run context for older clients."""
         response.body.pop("execution_timeout", None)
+
+
+class AddAssetDescriptionField(VersionChange):
+    """Add ``description`` to the asset a task fetches or receives with an asset event."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (schema(AssetResponse).field("description").didnt_exist,)
 
 
 class AddExternalClearTargetField(VersionChange):
@@ -120,4 +133,28 @@ class ResolveOmittedXComMapIndexByTaskDefinition(VersionChangeWithSideEffects):
 
     instructions_to_migrate_to_previous_version = (
         schema(GetXcomFilterParams).field("map_index").had(type=int, default=-1),
+    )
+
+
+class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
+    """
+    Authorize a callback token as the team of the callback's Dag bundle in multi-team mode.
+
+    The callback was previously treated as teamless: it could not access its own team's
+    resources, and could write and delete global XComs. This is an authorization fix, so it
+    is deliberately not gated on the client's requested API version.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()
+
+
+class AddRegionToXComFilterParams(VersionChange):
+    """Add the `region_id` and `region_index` fields to GetXcomFilterParams, to name the producer's pass."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(GetXcomFilterParams).field("region_id").didnt_exist,
+        schema(GetXcomFilterParams).field("region_index").didnt_exist,
     )

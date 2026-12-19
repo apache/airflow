@@ -18,6 +18,9 @@
 Configure a sandbox
 ===================
 
+.. meta::
+    :description: Configure what a sandbox is provisioned with (network, environment, credentials), get results out of it, share one between tasks, and how it behaves on failure, retry and cleanup.
+
 .. note::
 
     Experimental: this can change or be removed in a minor release of this provider.
@@ -194,7 +197,8 @@ on Modal, 3600 seconds by default. The clock runs while the model thinks between
 calls, so set it for the whole agent run.
 
 Modal's ``idle_timeout`` is off by default. The model generating its next step looks
-idle to Modal, and an idle timeout would delete the sandbox and the agent's files.
+idle to Modal, and the next tool call after an idle reclaim reaches a sandbox that is
+gone, which fails the task.
 
 Give two sandboxes to one agent
 -------------------------------

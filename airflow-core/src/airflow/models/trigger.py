@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from sqlalchemy import Row
     from sqlalchemy.sql import ColumnElement, Select
 
+    from airflow.models.dagbag import DBDagBag
     from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 TRIGGER_FAIL_REPR = "__fail__"
@@ -97,11 +98,13 @@ class TriggerStatus(str, Enum):
 
     # pending: not picked up yet. running: on a live triggerer and not failed since it last recovered.
     # failing: on a live triggerer and failed since it last recovered. orphaned: its triggerer stopped
-    # sending heartbeats; another triggerer will take it.
+    # sending heartbeats; another triggerer will take it. finished: unreferenced, failed, and kept for the
+    # failure-retention window; it is never run again and is then deleted.
     PENDING = "pending"
     RUNNING = "running"
     FAILING = "failing"
     ORPHANED = "orphaned"
+    FINISHED = "finished"
 
 
 def get_triggerer_alive_clauses(health_check_threshold: float) -> tuple[ColumnElement[bool], ...]:
@@ -163,11 +166,15 @@ class Trigger(Base):
     last_failed_at: Mapped[datetime.datetime | None] = mapped_column(UtcDateTime, nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_event_at: Mapped[datetime.datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    # Set once a failed trigger is unreferenced and released from its triggerer; the row is kept
+    # (readable via the API) until it has been finished for [triggerer] failed_trigger_retention seconds.
+    finished_at: Mapped[datetime.datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
     # What the trigger is used by, written once by whoever creates it: ``dag_id`` is its Dag and
-    # ``used_by_ref`` the task instance or callback within it, ``{"ti_id": ...}`` or ``{"callback_id": ...}``.
-    # Both stay empty for asset watchers, which are the asset_watcher rows, shared and changing as Dags are
-    # parsed.
+    # ``used_by_ref`` the task instance, callback or asset within it, ``{"ti_id": ...}``,
+    # ``{"callback_id": ...}`` or ``{"kind": "asset_watcher", "asset_id": ..., "watcher_name": ...}``.
+    # A watcher's row is shared and changes as Dags are parsed, so the recorded asset is the one that
+    # first created it; it is kept after the watcher goes so a finished trigger stays readable.
     dag_id: Mapped[str | None] = mapped_column(StringID(), nullable=True)
     used_by_ref: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
@@ -348,6 +355,8 @@ class Trigger(Base):
 
         Triggers have a one-to-many relationship to task instances, so we need to clean those up first.
         Afterward we can drop unreferenced triggers; later triggerer loops drain any remaining batches.
+        Triggers that are still failing are kept in ``finished`` status (never run again) for
+        ``[triggerer] failed_trigger_retention`` seconds before they are deleted; the API keeps listing them.
 
         Database errors are not retried; to retry, run the call again in a new transaction.
         """
@@ -369,19 +378,84 @@ class Trigger(Base):
         cls._delete_unused_batch(batch_size, session=session)
 
     @classmethod
-    def _delete_unused_batch(cls, batch_size: int, *, session: Session) -> None:
-        unreferenced = (~cls.assets.any(), ~cls.callback.has(), ~cls.task_instance.has())
-        ids = select(cls.id).where(*unreferenced).order_by(cls.id).limit(batch_size)
-        ids = with_row_locks(ids, session, of=cls, skip_locked=True, key_share=False)
+    def _failed_trigger_retention(cls) -> int:
+        """Seconds an unreferenced, failed trigger is kept (marked finished) before it is deleted."""
+        retention = conf.getint("triggerer", "failed_trigger_retention")
+        if retention < 0:
+            raise ValueError("[triggerer] failed_trigger_retention must be at least 0")
+        return retention
+
+    @classmethod
+    def _finish_or_delete_unreferenced(
+        cls,
+        unreferenced: tuple[ColumnElement[bool], ...],
+        *,
+        session: Session,
+        batch_size: int | None = None,
+    ) -> None:
+        """
+        Keep failing unreferenced triggers for the retention window, delete the rest.
+
+        A trigger that is still failing is finished on becoming unreferenced: it is released from
+        its triggerer and never run again, and deleted once it has been finished for
+        ``[triggerer] failed_trigger_retention`` seconds. Triggers that are not failing are deleted
+        right away, so the table does not grow with every deferred task; one that failed and then
+        recovered is not failing.
+        """
+        now = timezone.utcnow()
+        retention = cls._failed_trigger_retention()
+        # A failing trigger's owner has let go by the time it is unreferenced, so keep the reference it
+        # recorded. Watcher triggers record their asset when it is added; old rows may only carry this
+        # marker, which still tells the API what kind of trigger it was. Recovery clears the count but
+        # leaves ``last_failed_at``, so only the count says whether it was failing when released.
+        unfinished_failing = and_(cls.consecutive_failures > 0, cls.finished_at.is_(None))
+        if batch_size is not None:
+            finish_ids = select(cls.id).where(*unreferenced, unfinished_failing).order_by(cls.id)
+            finish_ids = with_row_locks(
+                finish_ids.limit(batch_size), session, of=cls, skip_locked=True, key_share=False
+            )
+            finished = list(session.scalars(finish_ids))
+        else:
+            finished = list(session.scalars(select(cls.id).where(*unreferenced, unfinished_failing)))
+        if finished:
+            session.execute(
+                update(cls)
+                .where(cls.id.in_(finished), cls.finished_at.is_(None), *unreferenced)
+                .values(finished_at=now, triggerer_id=None)
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                update(cls)
+                .where(cls.id.in_(finished), cls.used_by_ref.is_(None))
+                .values(used_by_ref={"kind": "asset_watcher"})
+                .execution_options(synchronize_session=False)
+            )
+        cutoff = now - datetime.timedelta(seconds=retention)
+        deletable = or_(
+            cls.consecutive_failures.is_(None),
+            cls.consecutive_failures <= 0,
+            and_(cls.finished_at.is_not(None), cls.finished_at <= cutoff),
+        )
+        if batch_size is None:
+            session.execute(
+                delete(cls).where(*unreferenced, deletable).execution_options(synchronize_session=False)
+            )
+            return
+        ids = select(cls.id).where(*unreferenced, deletable).order_by(cls.id)
+        ids = with_row_locks(ids.limit(batch_size), session, of=cls, skip_locked=True, key_share=False)
         ids_list = list(session.scalars(ids))
         if not ids_list:
             return
-
         session.execute(
             delete(cls)
             .where(cls.id.in_(ids_list), *unreferenced)
             .execution_options(synchronize_session=False)
         )
+
+    @classmethod
+    def _delete_unused_batch(cls, batch_size: int, *, session: Session) -> None:
+        unreferenced = (~cls.assets.any(), ~cls.callback.has(), ~cls.task_instance.has())
+        cls._finish_or_delete_unreferenced(unreferenced, session=session, batch_size=batch_size)
 
     @classmethod
     @provide_session
@@ -402,13 +476,17 @@ class Trigger(Base):
         :param callback_sink: If specified, asset listener callbacks are added into the
             list instead of executed inline, so the caller can run them after commit.
         """
+        from airflow.models.dagbag import DBDagBag
+
+        # One Dag bag for the whole event, so a trigger that ends many tasks of a Dag loads it once.
+        dag_bag = DBDagBag()
         # Resume deferred tasks
         for task_instance in session.scalars(
             select(TaskInstance).where(
                 TaskInstance.trigger_id == trigger_id, TaskInstance.state == TaskInstanceState.DEFERRED
             )
         ):
-            handle_event_submit(event, task_instance=task_instance, session=session)
+            handle_event_submit(event, task_instance=task_instance, session=session, dag_bag=dag_bag)
 
         # Send an event to assets
         trigger = session.scalars(
@@ -419,11 +497,12 @@ class Trigger(Base):
         if trigger is None:
             # Already deleted for some reason
             return
-        for asset in trigger.assets:
+        for asset_watcher in trigger.asset_watchers:
             AssetManager.register_asset_change(
-                asset=asset.to_serialized(),
+                asset=asset_watcher.asset.to_serialized(),
                 extra={"from_trigger": True, "payload": event.payload},
                 partition_key=event.partition_key if isinstance(event, AssetTriggerEvent) else None,
+                source_asset_watcher=asset_watcher,
                 session=session,
                 callback_sink=callback_sink,
             )
@@ -521,6 +600,8 @@ class Trigger(Base):
             return TriggerKind.TASK
         if "callback_id" in used_by_ref:
             return TriggerKind.CALLBACK
+        if used_by_ref.get("kind") == "asset_watcher":
+            return TriggerKind.ASSET_WATCHER
         if self.asset_watchers:
             return TriggerKind.ASSET_WATCHER
         return None
@@ -531,6 +612,7 @@ class Trigger(Base):
         return case(
             (cls.used_by_ref["ti_id"].as_string().is_not(None), TriggerKind.TASK.value),
             (cls.used_by_ref["callback_id"].as_string().is_not(None), TriggerKind.CALLBACK.value),
+            (cls.used_by_ref["kind"].as_string() == "asset_watcher", TriggerKind.ASSET_WATCHER.value),
             (cls.id.in_(select(AssetWatcherModel.trigger_id)), TriggerKind.ASSET_WATCHER.value),
             else_=None,
         )
@@ -571,6 +653,7 @@ class Trigger(Base):
         # it falls through to "orphaned" as it does in Python.
         alive = and_(*get_triggerer_alive_clauses(threshold))
         return case(
+            (cls.finished_at.is_not(None), TriggerStatus.FINISHED.value),
             (cls.triggerer_id.is_(None), TriggerStatus.PENDING.value),
             (and_(alive, cls.consecutive_failures > 0), TriggerStatus.FAILING.value),
             (alive, TriggerStatus.RUNNING.value),
@@ -590,6 +673,8 @@ class Trigger(Base):
 
     def status(self) -> TriggerStatus:
         """Return the :class:`TriggerStatus` of this trigger; needs ``triggerer_job`` loaded."""
+        if self.finished_at is not None:
+            return TriggerStatus.FINISHED
         if self.triggerer_id is None:
             return TriggerStatus.PENDING
         if not self.is_owner_alive():
@@ -626,15 +711,17 @@ class Trigger(Base):
             else:
                 query = query.filter(cls.team_name.is_(None))
 
-        return list(session.scalars(query).all())
+        return list(session.scalars(query.where(cls.finished_at.is_(None))).all())
 
     @classmethod
     @provide_session
     def fetch_assignments(
         cls, ids: Iterable[int], *, session: Session = NEW_SESSION
     ) -> dict[int, int | None]:
-        """Map each of ``ids`` that still has a trigger row to its current ``triggerer_id``."""
-        rows = session.execute(select(cls.id, cls.triggerer_id).where(cls.id.in_(ids)))
+        """Map each of ``ids`` that still has an unfinished trigger row to its current ``triggerer_id``."""
+        rows = session.execute(
+            select(cls.id, cls.triggerer_id).where(cls.id.in_(ids), cls.finished_at.is_(None))
+        )
         return {trigger_id: triggerer_id for trigger_id, triggerer_id in rows}
 
     @classmethod
@@ -721,19 +808,26 @@ class Trigger(Base):
             # Callback triggers
             select(cls.id)
             .join(Callback, isouter=False)
-            .where(or_(cls.triggerer_id.is_(None), cls.triggerer_id.not_in(alive_triggerer_ids)))
+            .where(
+                or_(cls.triggerer_id.is_(None), cls.triggerer_id.not_in(alive_triggerer_ids)),
+                cls.finished_at.is_(None),
+            )
             .order_by(Callback.priority_weight.desc(), cls.created_date),
             # Task Instance triggers
             select(cls.id)
             .prefix_with("STRAIGHT_JOIN", dialect="mysql")
             .join(TaskInstance, cls.id == TaskInstance.trigger_id, isouter=False)
-            .where(or_(cls.triggerer_id.is_(None), cls.triggerer_id.not_in(alive_triggerer_ids)))
+            .where(
+                or_(cls.triggerer_id.is_(None), cls.triggerer_id.not_in(alive_triggerer_ids)),
+                cls.finished_at.is_(None),
+            )
             .order_by(coalesce(TaskInstance.priority_weight, 0).desc(), cls.created_date),
             # Asset triggers
             select(cls.id)
             .where(
                 cls.assets.any(),
                 or_(cls.triggerer_id.is_(None), cls.triggerer_id.not_in(alive_triggerer_ids)),
+                cls.finished_at.is_(None),
             )
             .order_by(cls.created_date),
         ]
@@ -764,7 +858,11 @@ class Trigger(Base):
                 else:
                     filtered_query = filtered_query.filter(cls.team_name.is_(None))
 
-            locked_query = with_row_locks(filtered_query.limit(remaining_capacity), session, skip_locked=True)
+            # Without of=cls the joined task_instance/callback rows are locked too, blocking scheduler
+            # writes to them until commit, and SKIP LOCKED skips triggers whose joined rows are locked.
+            locked_query = with_row_locks(
+                filtered_query.limit(remaining_capacity), session, of=cls, skip_locked=True
+            )
             result.extend(session.execute(locked_query).all())
 
         return result
@@ -824,7 +922,9 @@ def _fail_unresumable_task_instance(
 
 
 @singledispatch
-def handle_event_submit(event: TriggerEvent, *, task_instance: TaskInstance, session: Session) -> None:
+def handle_event_submit(
+    event: TriggerEvent, *, task_instance: TaskInstance, session: Session, dag_bag: DBDagBag | None = None
+) -> None:
     """
     Handle the submit event for a given task instance.
 
@@ -845,6 +945,7 @@ def handle_event_submit(event: TriggerEvent, *, task_instance: TaskInstance, ses
 
     :param task_instance: The task instance to handle the submit event for.
     :param session: The session to be used for the database callback sink.
+    :param dag_bag: Unused here; accepted so callers can pass one Dag bag for every event type.
     """
     from airflow.sdk.serde import serialize
 
@@ -908,8 +1009,10 @@ def handle_event_submit(event: TriggerEvent, *, task_instance: TaskInstance, ses
     session.flush()
 
 
-@handle_event_submit.register
-def _(event: BaseTaskEndEvent, *, task_instance: TaskInstance, session: Session) -> None:
+@handle_event_submit.register(BaseTaskEndEvent)
+def _(
+    event: BaseTaskEndEvent, *, task_instance: TaskInstance, session: Session, dag_bag: DBDagBag | None = None
+) -> None:
     """
     Submit event for the given task instance.
 
@@ -917,6 +1020,8 @@ def _(event: BaseTaskEndEvent, *, task_instance: TaskInstance, session: Session)
 
     :param task_instance: The task instance to be submitted.
     :param session: The session to be used for the database callback sink.
+    :param dag_bag: Dag bag to load the task's Dag from; pass one shared bag when submitting the
+        same event for several task instances so each Dag version is deserialized once.
     """
     from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
         TaskInstance as TIDataModel,
@@ -930,7 +1035,9 @@ def _(event: BaseTaskEndEvent, *, task_instance: TaskInstance, session: Session)
 
     callback_type = event.task_instance_state
     should_retry = False
-    dag_bag = DBDagBag()
+    needs_callback = True
+    if dag_bag is None:
+        dag_bag = DBDagBag()
 
     if event.task_instance_state == TaskInstanceState.FAILED:
         # Load the serialized task so retry eligibility matches the normal task path.
@@ -945,10 +1052,19 @@ def _(event: BaseTaskEndEvent, *, task_instance: TaskInstance, session: Session)
             )
         if should_retry:
             callback_type = TaskInstanceState.UP_FOR_RETRY
+    elif event.task_instance_state == TaskInstanceState.SUCCESS:
+        # The Dag processor parses the whole Dag file to serve a callback request, so skip the
+        # request when the task has no success callback to run.
+        try:
+            dag = dag_bag.get_dag_for_run(dag_run=task_instance.dag_run, session=session)
+            if dag is not None:
+                needs_callback = dag.get_task(task_instance.task_id).has_on_success_callback
+        except Exception:
+            log.exception("Could not load task for %s; sending its success callback request", task_instance)
 
     def _submit_callback_if_necessary() -> None:
         """Submit a callback request if the task state is SUCCESS, FAILED, or UP_FOR_RETRY."""
-        if callback_type in (
+        if needs_callback and callback_type in (
             TaskInstanceState.SUCCESS,
             TaskInstanceState.FAILED,
             TaskInstanceState.UP_FOR_RETRY,

@@ -1,6 +1,55 @@
 {
     "version": 2,
     "waiters": {
+        "integration_resynced": {
+            "operation": "DescribeIntegrations",
+            "delay": 30,
+            "maxAttempts": 120,
+            "acceptors": [
+                {
+                    "matcher": "path",
+                    "argument": "Integrations[0].Status",
+                    "expected": "active",
+                    "state": "success"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Integrations[0].Status",
+                    "expected": "syncing",
+                    "state": "retry"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Integrations[0].Status",
+                    "expected": "failed",
+                    "state": "failure"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Integrations[0].Status",
+                    "expected": "needs_attention",
+                    "state": "failure"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Integrations[0].Status",
+                    "expected": "deleting",
+                    "state": "failure"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Integrations[0].Status",
+                    "expected": "creating",
+                    "state": "failure"
+                },
+                {
+                    "matcher": "path",
+                    "argument": "Integrations[0].Status",
+                    "expected": "modifying",
+                    "state": "failure"
+                }
+            ]
+        },
         "db_instance_stopped": {
             "operation": "DescribeDBInstances",
             "delay": 30,

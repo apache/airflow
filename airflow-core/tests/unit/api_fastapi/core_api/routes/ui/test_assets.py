@@ -457,11 +457,11 @@ class TestNextRunAssets:
 
     def test_pending_apdr_uses_fifo_order(self, test_client, dag_maker, session):
         """
-        The next-run view must surface the oldest pending APDR so it matches the
-        one the scheduler will fire next (``_create_dagruns_for_partitioned_asset_dags``
-        is strict FIFO over ``created_at``). When multiple partitions are
-        backlogged, showing the newest would confuse the operator about which
-        run is actually queued.
+        The next-run view must surface the pending APDR that has waited longest.
+
+        When multiple partitions are backlogged, showing the newest would hide the one
+        that has been queued longest. It is not necessarily the next to fire: the
+        scheduler fires whichever pending APDR is satisfied, whatever its age.
         """
         asset = Asset(uri="s3://bucket/fifo", name="fifo")
         with dag_maker(
@@ -747,6 +747,39 @@ class TestGetAssetsUi:
         assert [(ref["dag_id"], ref["task_id"]) for ref in result["consuming_tasks"]] == [
             ("dag_a", "dag_a_consumer")
         ]
+
+    @pytest.mark.parametrize(
+        ("dag_ids", "expected_names"),
+        [("dag_b", []), ("dag_a,dag_b", ["asset_a"])],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
+    def test_dag_ids_filter_matches_only_readable_dags(
+        self, mock_get_authorized_dag_ids, test_client, session, dag_ids, expected_names
+    ):
+        session.add(DagBundleModel(name="testing"))
+        session.flush()
+        for dag_id in ("dag_a", "dag_b"):
+            asset = AssetModel(name=f"asset_{dag_id[-1]}", uri=f"s3://bucket/{dag_id}", group="asset")
+            session.add_all(
+                [
+                    asset,
+                    AssetActive.for_asset(asset),
+                    DagModel(dag_id=dag_id, bundle_name="testing"),
+                    DagScheduleAssetReference(dag_id=dag_id, asset=asset),
+                ]
+            )
+        session.commit()
+        mock_get_authorized_dag_ids.return_value = {"dag_a"}
+
+        response = test_client.get("/assets", params={"dag_ids": dag_ids})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert [asset["name"] for asset in body["assets"]] == expected_names
+        assert body["total_entries"] == len(expected_names)
 
     def test_sort_by_last_asset_event_timestamp(self, test_client, session):
         older = AssetModel(name="older", uri="s3://bucket/older", group="asset")

@@ -42,6 +42,7 @@ from airflow.providers.common.ai.sandbox.base import (
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 
 from unit.common.ai.sandbox.fake_modal import (
+    FakeImage,
     FakeProcess,
     FileInfo,
     build_fake_modal,
@@ -600,7 +601,7 @@ class TestCreate:
         A default sandbox has the standard library and no DNS, so installing a package at
         run time cannot work; baking it into the image means it does not have to.
         """
-        prepared = object()
+        prepared = FakeImage("prepared")
         backend = backend_class(image=prepared)
 
         _, sandbox = _created(backend, fake, SandboxSpec())
@@ -685,8 +686,13 @@ class TestConnection:
         (client,) = fake.Client.built
         assert client.credentials == ("ak-test", "as-test")
         assert sandbox.create_kwargs["client"] is client
-        assert fake.App.apps[0].client is client
-        assert fake.App.apps[0].environment_name == "staging"
+        (app,) = fake.App.apps
+        assert app.client is client
+        assert app.environment_name == "staging"
+        # Modal resolves an unbuilt image in its default environment when the sandbox is
+        # created, which a token scoped to one environment cannot read, so the image is built
+        # first under the app that names the connection's environment.
+        assert sandbox.create_kwargs["image"].built_under == [app]
 
     def test_construction_reads_no_connection(self, backend_class, fake):
         """Constructors run at Dag-parse time, where a missing connection must not fail the parse."""
@@ -751,7 +757,7 @@ class TestConnection:
         modal_connection()
         fake.Sandbox.create_error = fake.exception.AuthError("token revoked")
 
-        with pytest.raises(SandboxTerminalError, match="token on connection 'my_modal'") as raised:
+        with pytest.raises(SandboxTerminalError, match="credentials on connection 'my_modal'") as raised:
             backend_class(modal_conn_id="my_modal").create(spec=SandboxSpec())
         assert "MODAL_TOKEN_ID" not in str(raised.value)
 

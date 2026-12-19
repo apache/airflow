@@ -24,7 +24,8 @@ import * as queries from "openapi/queries";
 
 import { TIMEZONE_KEY } from "src/constants/localStorage";
 import i18n from "src/i18n/config";
-import { AppWrapper, preloadAppRoutes } from "src/utils/AppWrapper";
+import { AppWrapper } from "src/utils/AppWrapper";
+import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
 beforeAll(() => preloadAppRoutes(["/dag_runs"]));
 

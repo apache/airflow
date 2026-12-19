@@ -46,9 +46,9 @@ export const DagRunSelect = forwardRef<HTMLDivElement, DagRunSelectProps>(({ lim
   const { data: gridRuns, isLoading } = useGridRuns({ limit });
 
   const runOptions = createListCollection({
-    items: (gridRuns ?? []).map((dr: GridRunsResponse) => ({
-      run: dr,
-      value: dr.run_id,
+    items: (gridRuns ?? []).map((dagRun: GridRunsResponse) => ({
+      run: dagRun,
+      value: dagRun.run_id,
     })),
   });
 
@@ -62,7 +62,7 @@ export const DagRunSelect = forwardRef<HTMLDivElement, DagRunSelectProps>(({ lim
     );
   };
 
-  const selectedRun = (gridRuns ?? []).find((dr) => dr.run_id === runId);
+  const selectedRun = (gridRuns ?? []).find((dagRun) => dagRun.run_id === runId);
 
   return (
     <Select.Root
