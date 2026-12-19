@@ -314,6 +314,22 @@ class TestDataFusionToolsetGetSchema:
 
 
 class TestDataFusionToolsetQuery:
+    def test_string_ending_in_backslash_passes_validation(self):
+        """DataFusion reads a backslash in a string as a plain character, so MySQL's reading is skipped."""
+        cfg = _make_mock_datasource_config()
+        ts = DataFusionToolset([cfg])
+        ts._engine = _make_mock_engine(query_result={"p": ["C:\\"]})
+
+        result = asyncio.run(
+            ts.call_tool(
+                "query",
+                {"sql": "SELECT 'C:\\' AS p"},
+                ctx=MagicMock(spec=RunContext),
+                tool=MagicMock(spec=ToolsetTool),
+            )
+        )
+        assert json.loads(result)["rows"] == [["C:\\"]]
+
     def test_returns_rows_as_json(self):
         cfg = _make_mock_datasource_config()
         ts = DataFusionToolset([cfg])

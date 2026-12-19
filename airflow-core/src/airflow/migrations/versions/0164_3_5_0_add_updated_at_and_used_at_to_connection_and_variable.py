@@ -19,7 +19,7 @@
 Add updated_at and used_at to connection and variable.
 
 Revision ID: 8c1d5e7a2b9f
-Revises: 000829a451e8
+Revises: 4ab694e831b7
 Create Date: 2026-12-17 00:00:00.000000
 
 """
@@ -33,7 +33,7 @@ from airflow._shared.timezones import timezone
 from airflow.utils.sqlalchemy import UtcDateTime
 
 revision = "8c1d5e7a2b9f"
-down_revision = "000829a451e8"
+down_revision = "4ab694e831b7"
 branch_labels = None
 depends_on = None
 airflow_version = "3.5.0"

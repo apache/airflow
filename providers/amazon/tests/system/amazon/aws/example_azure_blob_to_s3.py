@@ -20,7 +20,8 @@ from datetime import datetime
 
 from airflow.providers.amazon.aws.operators.s3 import S3CreateBucketOperator, S3DeleteBucketOperator
 from airflow.providers.amazon.aws.transfers.azure_blob_to_s3 import AzureBlobStorageToS3Operator
-from airflow.providers.common.compat.sdk import DAG, chain
+from airflow.providers.common.compat.sdk import DAG, chain, task
+from airflow.providers.microsoft.azure.hooks.wasb import WasbHook
 
 try:
     from airflow.sdk import TriggerRule
@@ -33,6 +34,17 @@ from system.amazon.aws.utils import SystemTestContextBuilder
 sys_test_context_task = SystemTestContextBuilder().build()
 
 DAG_ID = "example_azure_blob_to_s3"
+
+
+@task
+def create_azure_container(container_name: str):
+    WasbHook().load_string("Hello from Airflow", container_name, "test-blob", create_container=True)
+
+
+@task(trigger_rule=TriggerRule.ALL_DONE)
+def delete_azure_container(container_name: str):
+    WasbHook().delete_container(container_name)
+
 
 with DAG(
     dag_id=DAG_ID,
@@ -50,6 +62,8 @@ with DAG(
 
     create_s3_bucket = S3CreateBucketOperator(task_id="create_s3_bucket", bucket_name=s3_bucket)
 
+    create_container = create_azure_container(azure_container_name)
+
     # [START howto_transfer_azure_blob_to_s3]
     azure_blob_to_s3 = AzureBlobStorageToS3Operator(
         task_id="azure_blob_to_s3",
@@ -65,13 +79,17 @@ with DAG(
         trigger_rule=TriggerRule.ALL_DONE,
     )
 
+    delete_container = delete_azure_container(azure_container_name)
+
     chain(
         # TEST SETUP
         test_context,
         create_s3_bucket,
+        create_container,
         # TEST BODY
         azure_blob_to_s3,
         # TEST TEARDOWN
+        delete_container,
         delete_s3_bucket,
     )
 

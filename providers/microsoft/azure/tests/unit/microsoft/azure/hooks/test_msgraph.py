@@ -43,6 +43,7 @@ from opentelemetry.trace import Span
 from airflow.exceptions import AirflowBadRequest, AirflowConfigException, AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import AirflowException, AirflowNotFoundException
 from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
+from airflow.providers.microsoft.azure.get_provider_info import get_provider_info
 from airflow.providers.microsoft.azure.hooks.msgraph import (
     CachedAsyncTokenCredential,
     DefaultResponseHandler,
@@ -1585,3 +1586,26 @@ class TestSendEmail:
                 dryrun=True,
                 from_email="airflow@example.com",
             )
+
+
+def test_certificate_data_conn_field_is_password():
+    (conn_type_info,) = (
+        info for info in get_provider_info()["connection-types"] if info["connection-type"] == "msgraph"
+    )
+    assert conn_type_info["conn-fields"]["certificate_data"]["schema"]["format"] == "password"
+
+
+@pytest.mark.parametrize(
+    ("airflow_v_3_0_plus", "expected_field_class"),
+    [(True, "PasswordField"), (False, "StringField")],
+    ids=["airflow-3", "airflow-2"],
+)
+def test_certificate_data_form_field(monkeypatch, airflow_v_3_0_plus, expected_field_class):
+    pytest.importorskip("flask_appbuilder")
+    monkeypatch.setattr(
+        "airflow.providers.microsoft.azure.hooks.msgraph.AIRFLOW_V_3_0_PLUS", airflow_v_3_0_plus
+    )
+
+    widgets = KiotaRequestAdapterHook.get_connection_form_widgets()
+
+    assert widgets["certificate_data"].field_class.__name__ == expected_field_class

@@ -155,12 +155,12 @@ jobs:
           persist-credentials: false
       - name: "Install Breeze"
         uses: ./.github/actions/breeze
-      # dhi.io accepts any Docker Hub account - the free tier covers the images we mirror - so this
-      # reuses the credentials the DockerHub release workflows already use.
+      # dhi.io accepts any Docker Hub account - the free tier covers the images we mirror. The job only
+      # pulls from it, so the dockerhub-mirror environment holds a read-only token.
       - name: "Login to dhi.io"
         env:
           DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USER }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN_RO }}
         run: echo "${DOCKERHUB_TOKEN}" | docker login dhi.io -u "${DOCKERHUB_USER}" --password-stdin
       - name: "Login to ghcr.io"
         env:

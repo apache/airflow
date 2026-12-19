@@ -23,6 +23,8 @@ import type { DagRunType as SupervisorDagRunType } from "../src/generated/superv
 import type { JsonCompatible } from "../src/sdk/client-types.js";
 import type {
   ArgNameMap,
+  Branch,
+  Condition,
   ConnectionResult,
   DagRun,
   DagRunType,
@@ -463,6 +465,11 @@ describe("public API", () => {
     const typedDag = new Dag("typed_dag");
     expectTypeOf(typedDag.task("extract", async () => 1)).toEqualTypeOf<TaskRef<number>>();
     expectTypeOf(typedDag.task(async function load() {})).toEqualTypeOf<TaskRef<void>>();
+    // dag.if and dag.switch take their id first too, or from the handler's name.
+    expectTypeOf(typedDag.if("decide_if", async () => true)).toEqualTypeOf<Condition>();
+    expectTypeOf(
+      typedDag.switch("decide_switch", async () => typedDag.task("case", async () => 1)),
+    ).toEqualTypeOf<Branch>();
     // An operator has no handler name to take an id from, so without a positional id its options,
     // which carry the id, are required. Checked without running: the call would throw.
     const declareUnnamedOperators = () => {

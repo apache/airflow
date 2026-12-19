@@ -56,17 +56,6 @@ def get_source_date_epoch(path: Path):
 
 
 @contextlib.contextmanager
-def cd(new_path: Path):
-    """Context manager for changing the current working directory"""
-    previous_path = os.getcwd()
-    try:
-        os.chdir(new_path.as_posix())
-        yield
-    finally:
-        os.chdir(previous_path)
-
-
-@contextlib.contextmanager
 def setlocale(name: str):
     """Context manager for changing the current locale"""
     saved_locale = locale.setlocale(locale.LC_ALL)
@@ -107,7 +96,7 @@ def repack_deterministically(
     if result.returncode != 0:
         return result
     dest_archive.unlink(missing_ok=True)
-    with cd(REPRODUCIBLE_PATH):
+    with contextlib.chdir(REPRODUCIBLE_PATH):
         current_dir = "."
         file_list = [current_dir]
         for root, dirs, files in os.walk(current_dir):

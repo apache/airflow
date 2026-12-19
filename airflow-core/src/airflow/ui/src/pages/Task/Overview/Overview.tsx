@@ -128,7 +128,7 @@ export const Overview = () => {
       <HStack alignItems="flex-start" flexWrap="wrap" gap={5} my={5} order={4}>
         {loopNode === undefined ? undefined : <LoopHistoryChart groupId={loopNode.id} />}
         <Box
-          borderRadius={4}
+          borderRadius="sm"
           borderStyle="solid"
           borderWidth={1}
           flex="1 1 400px"
