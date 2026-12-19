@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import gc
 import os
 import signal
@@ -810,6 +811,118 @@ class TestCommsDecoder:
                 os._exit(status)
 
         assert os.waitpid(pid, 0)[1] == 0
+
+    @pytest.mark.execution_timeout(20)
+    @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+    def test_fork_during_an_asend_leaves_both_processes_able_to_call(self, socket_pair):
+        """
+        The thread making the request does not exist in the child, so it can never release
+        ``_thread_lock`` there, and the parent still has to read its response from the socket
+        both processes share. After the fork the child gets a fresh thread lock and waits on
+        the cross-process record lock until the parent finishes its exchange.
+        """
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        first_read = threading.Event()
+        child_started_r, child_started_w = os.pipe()
+
+        def supervise():
+            first = _read_request(w)
+            first_read.set()
+            # Wait until the child is running after the fork while ``first`` is still in flight.
+            os.read(child_started_r, 1)
+            _respond(w, first)
+            self._serve(w, 3)
+
+        threading.Thread(target=supervise, daemon=True).start()
+
+        loop = asyncio.new_event_loop()
+        try:
+            in_flight = loop.create_task(decoder.asend(GetVariable(key="in_flight")))
+            assert loop.run_until_complete(asyncio.to_thread(first_read.wait, 5))
+
+            pid = os.fork()
+            if pid == 0:
+                # In the child: exit without running pytest's teardown, 0 only when the parent
+                # held the record lock across the fork and both child calls got their own replies.
+                status = 1
+                try:
+                    signal.alarm(5)
+                    os.close(child_started_r)
+                    parent_held_lock = False
+                    if decoder._exchange_lock_file is not None:
+                        try:
+                            fcntl.lockf(decoder._exchange_lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            parent_held_lock = True
+                        else:
+                            fcntl.lockf(decoder._exchange_lock_file, fcntl.LOCK_UN)
+                    os.write(child_started_w, b"1")
+                    os.close(child_started_w)
+                    was_in_flight = decoder.has_pending_requests
+                    sent = decoder.send(GetVariable(key="child_send"))
+                    async_sent = asyncio.run(decoder.asend(GetVariable(key="child_asend")))
+                    if (
+                        parent_held_lock
+                        and not was_in_flight
+                        and (sent.key, async_sent.key) == ("child_send", "child_asend")
+                    ):
+                        status = 0
+                finally:
+                    os._exit(status)
+
+            os.close(child_started_w)
+            assert os.waitpid(pid, 0)[1] == 0
+            assert loop.run_until_complete(asyncio.wait_for(in_flight, timeout=5)).key == "in_flight"
+            assert decoder.send(GetVariable(key="parent")).key == "parent"
+        finally:
+            os.close(child_started_r)
+            loop.close()
+
+    @pytest.mark.execution_timeout(20)
+    @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+    def test_parent_and_child_exchanges_serialize_after_fork(self, socket_pair):
+        """
+        Parent and child share the supervisor socket after a fork. Serializing ``_exchange``
+        with a POSIX record lock keeps their requests and responses from interleaving even when
+        both call the SDK concurrently (such as a parent's follow-up ``MaskSecret`` racing the
+        child's first call).
+        """
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        count = 20
+        threading.Thread(target=self._serve, args=(w, count * 2), daemon=True).start()
+        ready_r, ready_w = os.pipe()
+        go_r, go_w = os.pipe()
+
+        pid = os.fork()
+        if pid == 0:
+            status = 1
+            try:
+                signal.alarm(10)
+                os.close(ready_r)
+                os.close(go_w)
+                os.write(ready_w, b"1")
+                os.close(ready_w)
+                os.read(go_r, 1)
+                os.close(go_r)
+                results = [decoder.send(GetVariable(key=f"child-{i}")).key for i in range(count)]
+                if results == [f"child-{i}" for i in range(count)]:
+                    status = 0
+            finally:
+                os._exit(status)
+
+        try:
+            os.close(ready_w)
+            os.close(go_r)
+            os.read(ready_r, 1)
+            os.write(go_w, b"1")
+            parent_results = [decoder.send(GetVariable(key=f"parent-{i}")).key for i in range(count)]
+            assert os.waitpid(pid, 0)[1] == 0
+            assert parent_results == [f"parent-{i}" for i in range(count)]
+        finally:
+            os.close(ready_r)
+            os.close(go_w)
 
     def test_send_from_the_paused_loop_waits_for_an_asend_in_flight(self, socket_pair):
         """

@@ -51,15 +51,17 @@ from __future__ import annotations
 import asyncio
 import itertools
 import os
+import tempfile
 import threading
 import traceback
+import weakref
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 from socket import socket
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Literal, TypeVar, overload
+from typing import IO, TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Literal, TypeVar, overload
 from uuid import UUID
 
 import attrs
@@ -104,6 +106,11 @@ from airflow.sdk.api.datamodels._generated import (
     XComSequenceSliceResponse,
 )
 from airflow.sdk.exceptions import ErrorType
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
 
 try:
     from socket import recv_fds
@@ -254,6 +261,31 @@ class _RequestWorker:
         return self._executor
 
 
+# Keyed by id(): attrs compares decoders by value, which leaves them unhashable.
+_live_decoders: weakref.WeakValueDictionary[int, CommsDecoder] = weakref.WeakValueDictionary()
+
+
+def _open_exchange_lock_file() -> IO[bytes] | None:
+    if fcntl is None:
+        return None
+    return tempfile.TemporaryFile()
+
+
+def _reset_decoders_after_fork() -> None:
+    # Threads do not survive a fork, so a lock held by another thread in the parent would stay
+    # locked forever in the child. The POSIX record lock on _exchange_lock_file is per-process and
+    # is not inherited, so the child still waits behind any exchange the parent has in flight.
+    for decoder in list(_live_decoders.values()):
+        decoder._thread_lock = threading.RLock()
+        decoder._worker = _RequestWorker()
+        decoder._is_exchanging = False
+        decoder._pending_request_ids.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_decoders_after_fork)
+
+
 @attrs.define()
 class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     """Handle communication between the task in this process and the supervisor parent process."""
@@ -285,6 +317,15 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     _is_exchanging: bool = attrs.field(default=False, repr=False, init=False)
     _pending_request_ids: set[int] = attrs.field(factory=set, repr=False, init=False)
     _received_api_error: bool = attrs.field(default=False, repr=False, init=False)
+    # Private unlinked file for POSIX record locking (fcntl.lockf) across parent and forked children.
+    _exchange_lock_file: IO[bytes] | None = attrs.field(
+        factory=_open_exchange_lock_file, repr=False, init=False
+    )
+
+    def __attrs_post_init__(self) -> None:
+        _live_decoders[id(self)] = self
+        if self._exchange_lock_file is not None:
+            weakref.finalize(self, self._exchange_lock_file.close)
 
     @property
     def has_pending_requests(self) -> bool:
@@ -333,7 +374,11 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         the next request: https://github.com/apache/airflow/issues/77240.
         """
         self._is_exchanging = True
+        locked = False
         try:
+            if fcntl is not None and self._exchange_lock_file is not None:
+                fcntl.lockf(self._exchange_lock_file, fcntl.LOCK_EX)
+                locked = True
             self._pending_request_ids.add(request_id)
             self.socket.sendall(frame_bytes)
             if isinstance(msg, ResendLoggingFD):
@@ -352,6 +397,8 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
 
             return self._get_response()
         finally:
+            if locked and fcntl is not None and self._exchange_lock_file is not None:
+                fcntl.lockf(self._exchange_lock_file, fcntl.LOCK_UN)
             self._is_exchanging = False
 
     def _acquire_and_exchange(
