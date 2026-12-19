@@ -89,13 +89,14 @@ def list_dag_warnings(
     Their message is replaced with a placeholder when the file also defines Dags the user cannot read.
     """
     dag_warnings_select, total_entries = paginated_select(
-        statement=select(DagWarning).options(joinedload(DagWarning.dag_model)),
+        statement=select(DagWarning),
         filters=[warning_type, dag_id, readable_dag_warning_filter],
         order_by=order_by,
         offset=offset,
         limit=limit,
         session=session,
     )
+    dag_warnings_select = dag_warnings_select.options(joinedload(DagWarning.dag_model))
     dag_warnings = session.scalars(dag_warnings_select).all()
 
     # Being able to read the Dag a file-level warning is attached to does not mean being able to
@@ -103,30 +104,37 @@ def list_dag_warnings(
     file_level_warnings = [
         dag_warning
         for dag_warning in dag_warnings
-        if dag_warning.warning_type not in PER_DAG_WARNING_TYPES and dag_warning.dag_model.relative_fileloc
+        if dag_warning.warning_type not in PER_DAG_WARNING_TYPES
+        and dag_warning.dag_model is not None
+        and dag_warning.dag_model.relative_fileloc
     ]
     redacted_warnings: set[DagWarning] = set()
     if file_level_warnings:
         readable_dag_ids = readable_dag_warning_filter.value or set()
-        # Stale Dags are left out: they are no longer in the file the message was computed from.
-        file_dags = session.execute(
-            select(DagModel.bundle_name, DagModel.relative_fileloc, DagModel.dag_id).where(
-                tuple_(DagModel.bundle_name, DagModel.relative_fileloc).in_(
-                    {(w.dag_model.bundle_name, w.dag_model.relative_fileloc) for w in file_level_warnings}
-                ),
-                DagModel.is_stale == false(),
-            )
-        ).tuples()
-        files_with_unreadable_dags = {
-            (bundle_name, fileloc)
-            for bundle_name, fileloc, dag_id in file_dags
-            if dag_id not in readable_dag_ids
-        }
-        redacted_warnings = {
-            w
+        file_keys = {
+            (w.dag_model.bundle_name, w.dag_model.relative_fileloc)
             for w in file_level_warnings
-            if (w.dag_model.bundle_name, w.dag_model.relative_fileloc) in files_with_unreadable_dags
+            if w.dag_model is not None and w.dag_model.relative_fileloc
         }
+        if file_keys:
+            # Stale Dags are left out: they are no longer in the file the message was computed from.
+            file_dags = session.execute(
+                select(DagModel.bundle_name, DagModel.relative_fileloc, DagModel.dag_id).where(
+                    tuple_(DagModel.bundle_name, DagModel.relative_fileloc).in_(file_keys),
+                    DagModel.is_stale == false(),
+                )
+            ).tuples()
+            files_with_unreadable_dags = {
+                (bundle_name, fileloc)
+                for bundle_name, fileloc, dag_id in file_dags
+                if dag_id not in readable_dag_ids
+            }
+            redacted_warnings = {
+                w
+                for w in file_level_warnings
+                if w.dag_model is not None
+                and (w.dag_model.bundle_name, w.dag_model.relative_fileloc) in files_with_unreadable_dags
+            }
 
     response_warnings = []
     for dag_warning in dag_warnings:
