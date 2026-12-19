@@ -246,11 +246,18 @@ are not sent there.
      - Gauge
      - Last measured value of the check, such as a null count, a ratio or the value a threshold check
        compares. Sent only when the value is a number; checks of a boolean expression
-       (``SQLTableCheckOperator``, ``SQLCheckOperator``, ``BranchSQLOperator``) do not send it.
+       (``SQLTableCheckOperator``, ``SQLCheckOperator``) do not send it, nor does an interval check
+       without a ratio (a current or reference value of 0).
 
 All three carry the tags ``dag_id``, ``task_id``, ``check_name``, ``check_type`` and ``severity``, plus
-``table`` and ``column`` when the check has them. The number of series is bounded by the checks defined in
-the Dags, as for the ``dag_id`` and ``task_id`` tags of Airflow's own metrics: no tag depends on the data.
+``table`` and ``column`` when the check has them. StatsD only accepts letters, digits and ``_ . / -`` in a
+metric name, and tag values become part of it, so any other character in a tag value is replaced with ``_``:
+the check of ``COUNT(*)`` in ``SQLIntervalCheckOperator`` is sent as ``interval_COUNT___``.
+
+The number of series is bounded by the checks defined in the Dags, as for the ``dag_id`` and ``task_id`` tags
+of Airflow's own metrics: no tag depends on the data. A templated ``table`` is the exception: a table name
+that changes on every run, such as ``orders_{{ ds_nodash }}``, starts a new set of series on every run. To
+check one partition of a table, keep ``table`` fixed and pass the partition in ``partition_clause``.
 
 ``SQLTableCheckOperator`` with ``accept_none=True`` sends nothing when the query returns no rows: nothing was
 checked and the task passes. Without ``accept_none`` the checks are sent as failed, as the task fails.
@@ -270,7 +277,9 @@ With plain StatsD, which drops tags, the metrics are also sent under names that 
 for Airflow's own metrics: ``common_sql.check_results.<dag_id>.<task_id>.<check_name>.<outcome>``,
 ``common_sql.check_status.<dag_id>.<task_id>.<check_name>`` and
 ``common_sql.check_value.<dag_id>.<task_id>.<check_name>``. Dots inside a value become ``__``. These names do not
-carry ``final_attempt``, so with plain StatsD every attempt of a retried task is counted.
+carry ``final_attempt``, so with plain StatsD every attempt of a retried task is counted. They come from the
+metrics registry of Airflow core, so they are sent only with a core release that has these metrics in its
+registry, and only while ``[metrics] legacy_names_on`` is true, its default.
 
 .. _howto/operator:SQLInsertRowsOperator:
 
