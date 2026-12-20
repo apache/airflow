@@ -442,6 +442,7 @@ class AssetManager(LoggingMixin):
             partition_date=partition_date,
             event=asset_event,
             task_instance=task_instance,
+            source_asset_watcher=source_asset_watcher,
             session=session,
         )
         return asset_event
@@ -488,6 +489,7 @@ class AssetManager(LoggingMixin):
         partition_date: datetime | None,
         event: AssetEvent,
         task_instance: TaskInstance | None,
+        source_asset_watcher: AssetWatcherModel | None = None,
         session: Session,
     ) -> None:
         log.debug("Dags to queue", dags_to_queue=dags_to_queue)
@@ -507,6 +509,7 @@ class AssetManager(LoggingMixin):
             partition_key=partition_key,
             partition_date=partition_date,
             task_instance=task_instance,
+            source_asset_watcher=source_asset_watcher,
             session=session,
         )
 
@@ -526,25 +529,28 @@ class AssetManager(LoggingMixin):
         partition_key: str | None,
         partition_date: datetime | None,
         task_instance: TaskInstance | None,
+        source_asset_watcher: AssetWatcherModel | None = None,
         session: Session,
     ) -> None:
         if partition_dags and not partition_key:
-            prefix = "Listening Dags are partition-aware but the run has no partition key"
-            log.warning(
-                prefix,
-                listening_dags=[x.dag_id for x in partition_dags],
-                asset_id=asset_id,
-                run_id=event.source_run_id,
-                dag_id=event.source_dag_id,
-                task_id=event.source_task_id,
-            )
-            msg = (
-                f"{prefix} (listening_dags={[x.dag_id for x in partition_dags]}, "
-                f"asset_id={asset_id}, "
-                f"run_id={event.source_run_id}, "
-                f"dag_id={event.source_dag_id}, "
-                f"task_id={event.source_task_id})"
-            )
+            source: dict[str, str | None]
+            if source_asset_watcher is not None:
+                prefix = "Listening Dags are partition-aware but the asset watcher event has no partition key"
+                source = {
+                    "watcher_name": source_asset_watcher.name,
+                    "trigger_classpath": source_asset_watcher.trigger.classpath,
+                }
+            else:
+                prefix = "Listening Dags are partition-aware but the run has no partition key"
+                source = {
+                    "run_id": event.source_run_id,
+                    "dag_id": event.source_dag_id,
+                    "task_id": event.source_task_id,
+                }
+            listening_dags = [x.dag_id for x in partition_dags]
+            log.warning(prefix, listening_dags=listening_dags, asset_id=asset_id, **source)
+            source_text = ", ".join(f"{name}={value}" for name, value in source.items())
+            msg = f"{prefix} (listening_dags={listening_dags}, asset_id={asset_id}, {source_text})"
             session.add(
                 Log(
                     event="missing partition key",
