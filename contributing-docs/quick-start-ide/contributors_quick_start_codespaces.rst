@@ -80,4 +80,4 @@ If you see a "Docker is not running" error when running Breeze commands, try the
    from the GitHub Codespaces dashboard.
 
 
-Follow the `Quick start <../03b_contributors_quick_start_seasoned_developers.rst>`_ for typical development tasks.
+Follow the `Quick start <../03_contributors_quick_start.rst>`_ for typical development tasks.
