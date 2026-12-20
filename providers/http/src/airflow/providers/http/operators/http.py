@@ -314,7 +314,7 @@ class HttpOperator(BaseOperator):
         return lambda: [entry.text for entry in response_list]
 
     def execute_complete(
-        self, context: Context, event: dict, paginated_responses: None | list[Response] = None
+        self, context: Context, event: dict, paginated_responses: list[dict[str, Any]] | None = None
     ):
         """
         Execute callback when the trigger fires; returns immediately.
@@ -335,17 +335,19 @@ class HttpOperator(BaseOperator):
         raise AirflowException(message)
 
     def paginate_async(
-        self, context: Context, response: Response, previous_responses: None | list[Response] = None
+        self, context: Context, response: Response, previous_responses: list[dict[str, Any]] | None = None
     ):
         if not self.pagination_function:
             return self.process_response(context=context, response=response)
 
-        all_responses = previous_responses or []
-        all_responses.append(response)
-
+        previous_responses = previous_responses or []
         next_page_params = self.pagination_function(response)
         if not next_page_params:
+            all_responses = [HttpResponseSerializer.deserialize(page) for page in previous_responses]
+            all_responses.append(response)
             return self.process_response(context=context, response=all_responses)
+
+        previous_responses.append(HttpResponseSerializer.serialize(response))
         self.defer(
             trigger=HttpTrigger(
                 http_conn_id=self.http_conn_id,
@@ -354,7 +356,7 @@ class HttpOperator(BaseOperator):
                 **self._merge_next_page_parameters(next_page_params),
             ),
             method_name="execute_complete",
-            kwargs={"paginated_responses": all_responses},
+            kwargs={"paginated_responses": previous_responses},
         )
 
     def _merge_next_page_parameters(self, next_page_params: dict) -> dict:
