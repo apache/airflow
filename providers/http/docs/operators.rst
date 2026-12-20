@@ -136,6 +136,9 @@ mapped task is rerun with fewer items); one map index in ``failed_states`` or ``
 fail or skip the sensor. For a task inside a loop (Airflow 3.4+), only its latest pass counts, as for
 ``ExternalTaskSensor``.
 
+Set the final address of the remote Airflow in the connection, for example with ``https``: redirects of ``POST``
+requests, such as the one that sends the login and password, are not followed.
+
 Requests to the remote Airflow time out after 60 seconds, or after ``timeout`` from the connection extra
 (seconds, or a ``[connect, read]`` pair). Connection errors, read timeouts, 429 and 5xx answers are retried
 three times with a growing pause before the try fails, with the status and ``Retry-After`` of the last answer
@@ -175,7 +178,8 @@ Airflow it runs in; this operator uses the REST API of the remote Airflow instea
 
 The connection, ``api_version`` and the authentication work as for the
 :ref:`RemoteExternalTaskSensor <howto/operator:RemoteExternalTaskSensor>`, but the user also needs the permission
-to trigger the remote Dag. The run ID of the remote run is pushed to XCom with the key ``trigger_run_id``.
+to trigger the remote Dag, next to reading its runs. The run ID of the remote run is pushed to XCom with the key
+``trigger_run_id``.
 
 **Retries do not trigger the Dag twice.** The answer to a trigger request can get lost on the way although the
 remote run was created. The operator therefore derives the run ID from its own task instance, so that it is the
@@ -184,6 +188,8 @@ same on every retry, and a retry goes on with the run an earlier try triggered:
 * With ``wait_for_completion=True`` it waits for a run that is still going. If the run failed, the retry triggers
   an additional one.
 * Without it, the task succeeds as soon as the run exists, whatever its state.
+
+A run that exists keeps its ``conf``, also if ``conf`` of the task changed before the retry.
 
 The operator never clears, changes or deletes a remote run that exists. Clearing the task triggers an additional
 run, unless ``trigger_run_id`` or ``logical_date`` is set, see below. If the task is cleared while it runs, it depends
@@ -205,6 +211,8 @@ failed, it does not trigger another one: clear the run in the remote Airflow bef
 The note of the remote run names the task that triggered it. With ``trigger_run_id``, a retry recognizes its own run
 by that note, so a run whose note was replaced in the remote Airflow counts as somebody else's. Notes need
 Airflow 2.5 or later on the remote side.
+
+If the task is killed or times out, the remote run goes on.
 
 While it waits, the task keeps its worker slot. Set ``execution_timeout`` to limit the wait, for example because the
 run of a paused Dag stays queued. To free the slot, do not wait in this task, and wait in a

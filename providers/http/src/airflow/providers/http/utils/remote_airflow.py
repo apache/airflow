@@ -152,7 +152,13 @@ class RemoteAirflowApiMixin:
                 endpoint,
                 data=params,
                 json=json,
-                extra_options={"check_response": False, "timeout": self._request_timeout},
+                extra_options={
+                    "check_response": False,
+                    "timeout": self._request_timeout,
+                    # A redirected POST would take the login and password to another address (307, 308), or
+                    # arrive as a GET without its body, for which any page answers 200 (301, 302, 303).
+                    "allow_redirects": method != "POST",
+                },
             )
 
         response = send()
@@ -185,8 +191,13 @@ class RemoteAirflowApiMixin:
 
     @staticmethod
     def _raise_for_remote_error(response: Response) -> None:
-        if response.status_code < 400:
+        if response.status_code < 300:
             return
+        if response.status_code < 400:
+            raise AirflowFailException(
+                f"{response.request.method} {response.url} returned {response.status_code}, a redirect to "
+                f"{response.headers.get('Location')}. Set the final address of the remote Airflow in the connection."
+            )
         message = (
             f"{response.request.method} {response.url} returned {response.status_code}: {response.text[:500]}"
         )

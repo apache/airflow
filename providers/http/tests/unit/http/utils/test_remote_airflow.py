@@ -84,6 +84,44 @@ class TestRemoteAirflowApiMixin:
         with pytest.raises(AirflowFailException, match="returned 409"):
             Remote()._send("GET", "path", expected_errors={404})
 
+    @pytest.mark.parametrize("status_code", [301, 302, 303, 307, 308])
+    def test_login_is_not_sent_to_the_target_of_a_redirect(self, requests_mock, status_code):
+        requests_mock.post(
+            f"{REMOTE}/auth/token", status_code=status_code, headers={"Location": "http://elsewhere/token"}
+        )
+        elsewhere = requests_mock.register_uri("ANY", "http://elsewhere/token", json={"access_token": "jwt"})
+
+        with pytest.raises(
+            AirflowFailException, match=f"{status_code}, a redirect to http://elsewhere/token"
+        ):
+            Remote()._connect_to_remote()
+
+        assert elsewhere.call_count == 0
+
+    def test_redirected_post_is_not_a_success(self, requests_mock):
+        requests_mock.post(f"{REMOTE}/path", status_code=302, headers={"Location": f"{REMOTE}/login"})
+        login_page = requests_mock.get(f"{REMOTE}/login", text="<html>")
+
+        with pytest.raises(AirflowFailException, match="302, a redirect to .*/login"):
+            Remote()._send("POST", "path", json={})
+
+        assert login_page.call_count == 0
+
+    def test_get_follows_redirects(self, requests_mock):
+        requests_mock.get(f"{REMOTE}/path", status_code=308, headers={"Location": f"{REMOTE}/new"})
+        requests_mock.get(f"{REMOTE}/new", json={"ok": True})
+
+        assert Remote()._send("GET", "path").json() == {"ok": True}
+
+    def test_refused_login_is_sent_once(self, requests_mock):
+        token = requests_mock.post(f"{REMOTE}/auth/token", status_code=401, text="Invalid credentials")
+
+        with pytest.raises(AirflowFailException, match="401: Invalid credentials") as error:
+            Remote()._connect_to_remote()
+
+        assert token.call_count == 1
+        assert "secret" not in str(error.value)
+
     def test_expired_token_is_replaced(self, requests_mock):
         requests_mock.post(f"{REMOTE}/auth/token", [{"json": {"access_token": t}} for t in ("old", "new")])
         requests_mock.post(f"{REMOTE}/path", status_code=401)

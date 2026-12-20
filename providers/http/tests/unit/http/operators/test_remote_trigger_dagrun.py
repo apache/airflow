@@ -380,6 +380,22 @@ class TestRetries:
         assert list(remote.runs) == [run_id]
         sleep.assert_called_once_with(60)
 
+    def test_retry_keeps_the_conf_of_the_run_that_exists(self, remote):
+        run_id = execute(make_operator(conf={"day": 1}))
+
+        assert execute(make_operator(conf={"day": 2}), try_number=2) == run_id
+
+        assert list(remote.runs) == [run_id]
+
+    def test_retry_that_cannot_read_the_run_fails(self, remote, requests_mock):
+        execute(make_operator())
+        requests_mock.get(re.compile("/dagRuns/"), status_code=403, text="Forbidden")
+
+        with pytest.raises(AirflowFailException, match="returned 403: Forbidden"):
+            execute(make_operator(), try_number=2)
+
+        assert len(remote.runs) == 1
+
     def test_retry_replaces_failed_runs(self, remote):
         remote.states = ["failed"]
         for try_number in (1, 2):
