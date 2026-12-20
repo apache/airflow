@@ -31,7 +31,7 @@ import type { Bundle } from "../sdk/bundle.js";
 const SERVED = Symbol.for("airflow.ts-sdk.served");
 
 function serveLatch(): Record<symbol, boolean | undefined> {
-  return globalThis as unknown as Record<symbol, boolean | undefined>;
+  return globalThis as Record<symbol, boolean | undefined>;
 }
 
 /**

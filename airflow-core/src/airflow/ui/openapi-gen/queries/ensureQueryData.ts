@@ -1048,7 +1048,7 @@ export const ensureUseDagServiceGetDagTimetableTypesUiData = (queryClient: Query
 } = {}) => queryClient.ensureQueryData({ queryKey: Common.UseDagServiceGetDagTimetableTypesUiKeyFn({ limit, offset, timetableTypePrefixPattern }), queryFn: () => DagService.getDagTimetableTypesUi({ limit, offset, timetableTypePrefixPattern }) });
 /**
 * Get Dag Folders
-* Get the distinct folders the readable Dags live in, scoped to their bundle.
+* Get the distinct folders the readable Dags and import errors live in, scoped to their bundle.
 *
 * A folder is the directory part of a Dag's ``relative_fileloc`` (relative to its
 * bundle root). Because ``relative_fileloc`` is relative to each bundle, the same
@@ -1063,6 +1063,9 @@ export const ensureUseDagServiceGetDagTimetableTypesUiData = (queryClient: Query
 * Stale Dags are left out to match the Dag list, which hides them by default: keeping
 * them would surface folders (or whole bundles, once they stop being parsed) that
 * select down to an empty list.
+*
+* Folders of import errors the caller may read through ``GET /importErrors`` are included
+* too, so a folder whose files all fail to parse can still be selected to see its errors.
 * @returns DagFolderCollectionResponse Successful Response
 * @throws ApiError
 */
@@ -1838,18 +1841,20 @@ export const ensureUseImportErrorServiceGetImportErrorData = (queryClient: Query
 * @param data.filenamePrefixPattern Case-sensitive, index-friendly prefix match. See "Filtering with pattern parameters".
 * @param data.filename Exact filename match. Returns only the import error for this specific file path.
 * @param data.bundleName Exact bundle name match. Returns only import errors from this specific bundle.
+* @param data.filenameFolder Filter import errors by the folder (directory of the bundle-relative ``filename``) the file lives in. Matches the given folder and all of its subfolders; files at the bundle root never match. The value is literal (no wildcards or ``|``). The same folder may exist in several bundles, so combine it with ``bundle_name`` to scope to one bundle. Case sensitivity follows the database column collation.
 * @returns ImportErrorCollectionResponse Successful Response
 * @throws ApiError
 */
-export const ensureUseImportErrorServiceGetImportErrorsData = (queryClient: QueryClient, { bundleName, filename, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }: {
+export const ensureUseImportErrorServiceGetImportErrorsData = (queryClient: QueryClient, { bundleName, filename, filenameFolder, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }: {
   bundleName?: string | null | undefined;
   filename?: string | null | undefined;
+  filenameFolder?: string | null | undefined;
   filenamePattern?: string | null | undefined;
   filenamePrefixPattern?: string | null | undefined;
   limit?: number | undefined;
   offset?: number | undefined;
   orderBy?: string[] | undefined;
-} = {}) => queryClient.ensureQueryData({ queryKey: Common.UseImportErrorServiceGetImportErrorsKeyFn({ bundleName, filename, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }), queryFn: () => ImportErrorService.getImportErrors({ bundleName, filename, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }) });
+} = {}) => queryClient.ensureQueryData({ queryKey: Common.UseImportErrorServiceGetImportErrorsKeyFn({ bundleName, filename, filenameFolder, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }), queryFn: () => ImportErrorService.getImportErrors({ bundleName, filename, filenameFolder, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }) });
 /**
 * Get Jobs
 * Get all jobs.
@@ -2227,8 +2232,13 @@ export const ensureUseTriggerServiceGetTriggerData = (queryClient: QueryClient, 
 * it readable.
 *
 * A response has a continuation token while the trigger's triggerer is live. Passed back, it gets only the
-* lines that triggerer logged since, from it alone. An answer with no token means they can't be read that
-* way any more, as when the trigger moved to another triggerer: ask again without one.
+* lines logged since. A deferred task's or callback's token reads them from the triggerer that handed it out
+* alone. An asset watcher's also reads on while its triggerer is late and after it moves to another
+* triggerer: the rest of its lines on the one it left, then those on the one it is on now. An answer with no
+* token means the lines can't be read that way any more, as when a deferred task's or callback's trigger
+* moved to another triggerer: ask again without one. ``has_more``, or the ``Airflow-Has-More`` header of an
+* NDJSON answer, says the read stopped at the most one request reads: ask again with the token at once for
+* the rest.
 *
 * An API server reads a few trigger logs at once; past that it answers 429 at once: ask again shortly, with the
 * same token.
@@ -2237,7 +2247,7 @@ export const ensureUseTriggerServiceGetTriggerData = (queryClient: QueryClient, 
 * @param data.tailLines Number of most recent log lines to return.
 * @param data.token The continuation token of an earlier response, to get only the lines logged since.
 * @param data.accept
-* @returns TaskInstancesLogResponse Successful Response
+* @returns TriggerLogsResponse Successful Response
 * @throws ApiError
 */
 export const ensureUseTriggerServiceGetTriggerLogsData = (queryClient: QueryClient, { accept, tailLines, token, triggerId }: {

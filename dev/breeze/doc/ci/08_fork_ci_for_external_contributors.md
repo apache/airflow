@@ -404,7 +404,10 @@ the gate job of the waiting run uses. When the reason is gated (`external`, `pil
 source code, dependency files, full tests) do not apply, because none of those jobs run. A pilot's
 pull request created before they joined counts as gated from the join instant: its waiting runs
 created after it are approved this way, while earlier ones, whose gate ran project CI, are left to a
-maintainer. One rule applies instead:
+maintainer. Once a maintainer approves the pull request's head commit in a review, its waiting
+runs are approved whatever it changes, CI-defining files included, unless another maintainer's
+request for changes stands (see [CI workflows](05_workflows.md#approval-of-pull-request-runs)).
+Otherwise one rule applies:
 
 - The waiting runs of the head commit are approved when the pull request's merge commit changes no
   file that the reconciler counts as CI-defining: `.github/`, `dev/breeze/src/`,
@@ -1402,8 +1405,8 @@ Once per run it computes a cutoff time (`find_rebase_cutoff`), the later of:
 A `pull_request` run tests the merge with the tip of `main` at its start, so a run started before
 the cutoff did not test the commit that set it. The commit behind is dated by its committer
 date, the merge time for a pull request merged on GitHub, and the floor by its `mergedAt`. The result of a pull request is its latest project
-CI `pull_request` run whose `CI passed` job ran on the head commit; runs cancelled or skipped report
-that job under another name and do not count, and neither does a run still in progress. For a
+CI `pull_request` run whose `CI passed` job ran on the head commit; runs cancelled or left to fork CI
+report that job under another name and do not count, and neither does a run still in progress. For a
 pull request to `main` whose result is green and started before the cutoff, `CI passed` gets a
 commit status `failure` with "Author's turn: rebase onto main and push - <why>", linking the
 contribution workflow's "When CI passed asks to rebase". The description names the kind of reason,

@@ -179,7 +179,7 @@ export const TaskNode = ({
               </LinkOverlay>
             </HStack>
             <Text
-              color={uiFgcolor ?? readableFgColor ?? "fg.muted"}
+              color={isGroup ? "inherit" : (uiFgcolor ?? readableFgColor ?? "fg.muted")}
               fontSize="sm"
               overflow="hidden"
               textOverflow="ellipsis"

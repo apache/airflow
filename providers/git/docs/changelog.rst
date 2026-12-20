@@ -19,6 +19,28 @@
 Changelog
 ---------
 
+1.1.1
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Stage the Git bundle working clone so an interrupted clone cannot poison it (#72923)``
+
+Misc
+~~~~
+
+* ``Use the shared Dag bundle logging context in Git Dag bundles (#69859)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+
 1.1.0
 .....
 

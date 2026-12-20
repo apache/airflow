@@ -44,7 +44,11 @@ from airflow.dag_processing.dagbag import (
 )
 from airflow.dag_processing.lang_sdk_processor import LangSDKDagFileProcessorProcess
 from airflow.dag_processing.processor import DagFileParsingResult
-from airflow.exceptions import AirflowDagDuplicatedIdException, UnknownExecutorException
+from airflow.exceptions import (
+    AirflowClusterPolicyError,
+    AirflowDagDuplicatedIdException,
+    UnknownExecutorException,
+)
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.models.dag import DagModel
 from airflow.models.dagwarning import DagWarning, DagWarningType
@@ -1454,6 +1458,22 @@ with airflow.DAG(
         assert dagbag.dags["test"] is bagged
         assert {w.warning_type for w in dagbag.dag_warnings} == (
             {DagWarningType.TASK_GROUP_CYCLE} if bagged_cyclic else set()
+        )
+
+    @patch("airflow.dag_processing.dagbag.get_listener_manager", autospec=True)
+    def test_end_from_trigger_with_listeners_names_task_and_dag(self, mock_get_listener_manager):
+        mock_get_listener_manager.return_value.has_listeners = True
+        with DAG("listener_dag", schedule=None) as dag:
+            task = BaseOperator(task_id="deferring_task")
+        task.end_from_trigger = True
+
+        with pytest.raises(AirflowClusterPolicyError) as ctx:
+            DagBag(dag_folder="", collect_dags=False).bag_dag(dag)
+
+        assert str(ctx.value) == (
+            "Listeners are not supported with end_from_trigger=True for deferrable operators. "
+            "Task deferring_task in DAG listener_dag has end_from_trigger=True "
+            "with listeners from plugins. Set end_from_trigger=False to use listeners."
         )
 
     def test_sigsegv_handling(self, tmp_path, caplog):

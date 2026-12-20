@@ -106,7 +106,11 @@ class _GlobIgnoreRule(NamedTuple):
         raw_pattern = pattern.lstrip("!")
         dir_only = raw_pattern.rstrip() != raw_pattern.rstrip().rstrip("/")
 
-        ignore_pattern = GitIgnoreSpecPattern(pattern)
+        try:
+            ignore_pattern = GitIgnoreSpecPattern(pattern)
+        except ValueError as e:
+            log.warning("Ignoring invalid glob pattern '%s' from %s: %s", pattern, definition_file, e)
+            return None
         return _GlobIgnoreRule(wild_match_pattern=ignore_pattern, relative_to=relative_to, dir_only=dir_only)
 
     @staticmethod
