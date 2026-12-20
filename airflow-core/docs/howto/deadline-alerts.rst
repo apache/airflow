@@ -116,20 +116,19 @@ Airflow provides several built-in reference points that you can use with Deadlin
     Specifies a fixed point in time. Useful when Dags must complete by a specific time.
 
 ``DeadlineReference.AVERAGE_RUNTIME``
-    Calculates deadlines based on the average runtime of previous successful Dag runs. This reference
-    analyzes historical execution data to predict when the current run should complete.
-    The deadline is set to the current time plus the calculated average runtime (multiplied by
-    ``multiplier``) plus the interval. If insufficient historical data exists, no deadline is created.
+    Airflow evaluates this reference when it creates the Dag run. It multiplies the average runtime
+    of previous successful Dag runs by ``multiplier``, then adds the result and the interval to the
+    current time. If there are too few successful runs, Airflow skips the deadline.
 
     Parameters:
         * ``max_runs`` (int, optional): Maximum number of successful recent Dag runs to analyze. Defaults to 10.
         * ``min_runs`` (int, optional): Minimum number of successful recent Dag runs required to calculate average. Defaults to same value as ``max_runs``.
-        * ``multiplier`` (float, optional): Factor the average runtime is multiplied by before the interval is added. Must be greater than 0. Defaults to 1.0.
+        * ``multiplier`` (int or float, optional) must be a finite number greater than zero.
+          Airflow rejects booleans. The default is 1.0.
 
-    A multiplier is useful when a fixed margin does not fit how long the Dag usually takes: five extra
-    minutes is a lot for a Dag that averages two minutes and very little for one that averages three
-    hours. With ``multiplier=1.5`` and ``interval=timedelta(0)``, the deadline is one and a half times
-    the average runtime after the Dag run is created. Time the run spends queued counts toward it.
+    A multiplier lets the margin grow with the average runtime. With ``multiplier=1.5`` and
+    ``interval=timedelta(0)``, a Dag that averages 30 minutes has 45 minutes to finish.
+    Time spent in the queue counts toward the deadline.
 
     Example usage:
 
@@ -164,16 +163,17 @@ Here's an example using average runtime:
     ):
         EmptyOperator(task_id="data_processing")
 
-If the calculated historical average was 30 minutes, the timeline for this example would look like this:
+In this example, Airflow evaluates the reference at 09:00 when it creates and queues the Dag run.
+With a 30-minute average, the default multiplier of 1.0 and a 30-minute interval, the deadline is
+10:00 even though execution starts at 09:05.
 
 ::
 
-    |------|----------|--------------|--------------|--------|
-         Queued     Start            |           Deadline
-         09:00      09:05          09:35          10:05
-                      |              |              |
-                      |--- Average --|-- Interval --|
-                           (30 min)      (30 min)
+    |-----|-------|---------------------|-----------------------------|----|
+       Queued   Start               Reference                     Deadline
+        09:00   09:05                 09:30                         10:00
+          |                             |                             |
+          |----- Average (30 min) ------|----- Interval (30 min) -----|
 
 
 Here's an example using a fixed datetime:

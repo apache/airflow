@@ -22,7 +22,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from inspect import isclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import attrs
 from sqlalchemy import select
@@ -105,6 +105,8 @@ class SerializedReferenceModels:
         """Base class for all serialized Deadline implementations."""
 
         evaluation_timing: str = DAGRUN_CREATED_TIMING
+        # These settings are omitted at their defaults but still affect whether an alert can be reused.
+        omitted_defaults: ClassVar[dict[str, Any]] = {}
 
         @classproperty
         def reference_name(cls: Any) -> str:
@@ -185,12 +187,13 @@ class SerializedReferenceModels:
 
     @dataclass
     class AverageRuntimeDeadline(SerializedBaseDeadlineReference):
-        """A deadline that calculates the average runtime from past DAG runs, scaled by ``multiplier``."""
+        """A deadline that calculates the average runtime from past Dag runs, scaled by ``multiplier``."""
 
         DEFAULT_LIMIT = 10
         max_runs: int
         min_runs: int | None = None
         multiplier: float = 1.0
+        omitted_defaults: ClassVar[dict[str, Any]] = {"multiplier": multiplier}
 
         def __post_init__(self):
             if self.min_runs is None:

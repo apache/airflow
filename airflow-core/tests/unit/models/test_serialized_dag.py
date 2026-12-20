@@ -1096,6 +1096,58 @@ class TestSerializedDagModel:
         assert new_serdag.dag_hash != orig_serdag.dag_hash
         assert new_alert.interval["__data__"] == 600.0
 
+    @pytest.mark.parametrize(("initial_multiplier", "new_multiplier"), [(1.0, 1.5), (1.5, 1.0)])
+    def test_deadline_multiplier_change_triggers_new_serdag(
+        self, testing_dag_bundle, session, initial_multiplier, new_multiplier
+    ):
+        """A changed multiplier makes a new Dag version, also when one side omits the default 1.0."""
+        dag_id = "test_multiplier_change"
+
+        def make_alert(multiplier):
+            return DeadlineAlert(
+                reference=DeadlineReference.AVERAGE_RUNTIME(multiplier=multiplier),
+                interval=timedelta(minutes=5),
+                callback=AsyncCallback(empty_callback_for_deadline),
+            )
+
+        dag = DAG(dag_id=dag_id, deadline=make_alert(initial_multiplier))
+        EmptyOperator(task_id="task1", dag=dag)
+        scheduler_dag = sync_dag_to_db(dag, session=session)
+        scheduler_dag.create_dagrun(
+            run_id="test1",
+            run_after=DEFAULT_DATE,
+            state=DagRunState.QUEUED,
+            logical_date=DEFAULT_DATE,
+            data_interval=(DEFAULT_DATE, DEFAULT_DATE),
+            triggered_by=DagRunTriggeredByType.TEST,
+            run_type=DagRunType.MANUAL,
+        )
+        session.commit()
+        orig_serdag = session.scalar(select(SDM).where(SDM.dag_id == dag_id).order_by(SDM.created_at.desc()))
+        orig_alert = session.scalar(select(DAM).where(DAM.serialized_dag_id == orig_serdag.id))
+        orig_reference = dict(orig_alert.reference)
+
+        # Writing the unchanged Dag again does nothing.
+        assert (
+            SDM.write_dag(LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session) is False
+        )
+
+        dag.deadline = make_alert(new_multiplier)
+        SDM.write_dag(LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session)
+        session.commit()
+
+        new_serdag = session.scalar(select(SDM).where(SDM.dag_id == dag_id).order_by(SDM.created_at.desc()))
+        new_alert = session.scalar(select(DAM).where(DAM.serialized_dag_id == new_serdag.id))
+
+        # A new serdag holds a new alert with the new multiplier; the original alert is unchanged.
+        assert new_serdag.id != orig_serdag.id
+        assert new_serdag.dag_hash != orig_serdag.dag_hash
+        assert new_alert.id != orig_alert.id
+        assert new_alert.reference.get("multiplier", 1.0) == new_multiplier
+        session.refresh(orig_alert)
+        assert orig_alert.serialized_dag_id == orig_serdag.id
+        assert orig_alert.reference == orig_reference
+
     def test_deadline_name_change_updates_db_and_returns_true(self, testing_dag_bundle, session):
         """Name-only deadline change: UUID reused, DB row updated, write_dag returns True."""
         dag_id = "test_deadline_name_change"

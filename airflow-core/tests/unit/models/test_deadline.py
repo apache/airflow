@@ -679,7 +679,7 @@ class TestCalculatedDeadlineReferences:
 
     @pytest.mark.parametrize("multiplier", [pytest.param(1.5, id="1.5x"), pytest.param(0.5, id="0.5x")])
     def test_average_runtime_with_multiplier(self, session, dag_maker, multiplier):
-        """The multiplier scales the average runtime; the interval is still added on top."""
+        """The multiplier scales the average runtime before the interval is added."""
         with dag_maker(DAG_ID):
             EmptyOperator(task_id="test_task")
 
@@ -698,8 +698,7 @@ class TestCalculatedDeadlineReferences:
         )
         interval = timedelta(minutes=10)
 
-        with mock.patch("airflow._shared.timezones.timezone.utcnow", autospec=True) as mock_utcnow:
-            mock_utcnow.return_value = DEFAULT_DATE
+        with time_machine.travel(DEFAULT_DATE, tick=False):
             result = reference.evaluate_with(
                 session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
             )

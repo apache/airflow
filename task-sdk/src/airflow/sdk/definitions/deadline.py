@@ -148,7 +148,7 @@ def _validate_average_runtime_multiplier(multiplier: Any) -> float:
 @dataclass
 class AverageRuntimeDeadline(BaseDeadlineReference):
     """
-    A deadline that calculates the average runtime from past DAG runs.
+    A deadline that calculates the average runtime from past Dag runs.
 
     The average is scaled by ``multiplier`` before it is used, so ``multiplier=1.5`` sets the
     deadline at one and a half times the average runtime.
@@ -260,11 +260,18 @@ class DeadlineAlert:
         self.interval = interval
         self.name = name
 
+    def _get_reference_settings(self) -> tuple:
+        reference = self.reference
+        if isinstance(reference, AverageRuntimeDeadline):
+            return reference.max_runs, reference.min_runs, reference.multiplier
+        return ()
+
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, DeadlineAlert):
             return NotImplemented
         return (
             isinstance(self.reference, type(other.reference))
+            and self._get_reference_settings() == other._get_reference_settings()
             and self.interval == other.interval
             and self.callback == other.callback
         )
@@ -273,6 +280,7 @@ class DeadlineAlert:
         return hash(
             (
                 type(self.reference).__name__,
+                self._get_reference_settings(),
                 self.interval,
                 self.callback,
             )

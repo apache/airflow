@@ -507,12 +507,17 @@ class SerializedDagModel(Base):
 
         def _definitions_match(deadline_data: dict, existing: DeadlineAlertModel) -> bool:
             """Check if raw deadline data matches an existing DeadlineAlert's definition."""
-            # The reference is compared on the fields the stored row already has: a field added to
-            # the serialized form by an upgrade would otherwise mark every stored alert as changed,
-            # orphaning the deadlines of running Dag runs. Such a row is refreshed in place below.
+            # Compare stored fields and settings omitted at their defaults. Fields added by an
+            # upgrade alone must be refreshed in place to preserve deadlines of running Dag runs.
+            stored_reference = existing.reference
             new_reference = deadline_data[DeadlineAlertFields.REFERENCE]
+            if "__class_path" not in stored_reference and (
+                defaults := existing.reference_class.omitted_defaults
+            ):
+                stored_reference = defaults | stored_reference
+                new_reference = defaults | new_reference
             return (
-                all(new_reference.get(field) == value for field, value in existing.reference.items())
+                all(new_reference.get(field) == value for field, value in stored_reference.items())
                 and deadline_data[DeadlineAlertFields.INTERVAL] == existing.interval
                 and deadline_data[DeadlineAlertFields.CALLBACK] == existing.callback_def
             )

@@ -148,6 +148,30 @@ class TestDeadlineAlert:
         assert len(alert_set) == 1
 
     @pytest.mark.parametrize(
+        ("max_runs", "min_runs", "multiplier"),
+        [
+            pytest.param(5, 3, 1.5, id="multiplier"),
+            pytest.param(6, 3, 0.5, id="max_runs"),
+            pytest.param(5, 2, 0.5, id="min_runs"),
+        ],
+    )
+    def test_average_runtime_alerts_in_set(self, max_runs, min_runs, multiplier):
+        def make_alert(max_runs, min_runs, multiplier):
+            return DeadlineAlert(
+                reference=DeadlineReference.AVERAGE_RUNTIME(
+                    max_runs=max_runs, min_runs=min_runs, multiplier=multiplier
+                ),
+                interval=timedelta(hours=1),
+                callback=TEST_DEADLINE_CALLBACK,
+            )
+
+        first = make_alert(5, 3, 0.5)
+        second = make_alert(max_runs, min_runs, multiplier)
+
+        assert first != second
+        assert len({first, second}) == 2
+
+    @pytest.mark.parametrize(
         ("test_callback", "expected_name", "expected_pass"),
         [
             pytest.param(
@@ -340,13 +364,13 @@ class TestAverageRuntimeMultiplier:
 
     def test_default_multiplier_keeps_serialized_form_unchanged(self):
         """A multiplier of 1.0 must not change the stored form of existing Dags."""
-        reference = DeadlineReference.AVERAGE_RUNTIME(max_runs=5, multiplier=1.0)
-
-        assert (
-            reference.serialize_reference()
-            == DeadlineReference.AVERAGE_RUNTIME(max_runs=5).serialize_reference()
-        )
-        assert "multiplier" not in reference.serialize_reference()
+        expected = {
+            "reference_type": "AverageRuntimeDeadline",
+            "max_runs": 5,
+            "min_runs": 5,
+        }
+        assert DeadlineReference.AVERAGE_RUNTIME(max_runs=5).serialize_reference() == expected
+        assert DeadlineReference.AVERAGE_RUNTIME(max_runs=5, multiplier=1.0).serialize_reference() == expected
 
     def test_int_multiplier_is_stored_as_float(self):
         reference = DeadlineReference.AVERAGE_RUNTIME(multiplier=2)
