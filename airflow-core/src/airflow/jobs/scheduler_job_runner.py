@@ -113,7 +113,7 @@ from airflow.models.connection_test import (
     ConnectionTestRequest,
     ConnectionTestState,
 )
-from airflow.models.dag import DagModel
+from airflow.models.dag import DagModel, InconsistentDataInterval
 from airflow.models.dag_version import DagVersion, _resolve_ti_callback_bundle_info
 from airflow.models.dagbag import CachedDBDagBag, DBDagBag
 from airflow.models.dagbundle import DagBundleModel
@@ -4010,18 +4010,23 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     run_type=dr.run_type,
                 )
                 try:
-                    if dr.run_type in (DagRunType.MANUAL, DagRunType.OPERATOR_TRIGGERED):
-                        # These runs can end at the held logical date, so advancing from their
-                        # interval would select the same slot again.
-                        skipped_slot = serdag.timetable.next_run_info_from_dag_model(dag_model=dag_model)
+                    skipped_slot = None
+                    if dr.run_type not in (DagRunType.SCHEDULED, DagRunType.BACKFILL_JOB):
+                        # A run the timetable did not create can end at the held logical date, so
+                        # advancing from its interval would select the same slot again. Advance past
+                        # the stored slot instead, or from the run as before if that cannot be read.
+                        with suppress(InconsistentDataInterval):
+                            skipped_slot = serdag.timetable.next_run_info_from_dag_model(dag_model=dag_model)
+                    if skipped_slot is None:
+                        dag_model.calculate_dagrun_date_fields(dag=serdag, reference_run=dr)
+                    else:
                         dag_model.calculate_dagrun_date_fields(
                             dag=serdag, reference_run=None, reference_run_info=skipped_slot
                         )
-                    else:
-                        dag_model.calculate_dagrun_date_fields(dag=serdag, reference_run=dr)
                 except DBAPIError:
                     raise
                 except Exception:
+                    # As with a failed run creation below, log it and keep scheduling the other Dags.
                     self.log.exception("Failed to advance Dag schedule", dag_id=dag_model.dag_id)
                 continue
 

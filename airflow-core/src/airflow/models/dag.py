@@ -884,7 +884,7 @@ class DagModel(Base):
                 "Passing a datetime to `DagModel.calculate_dagrun_date_fields` is not supported. "
                 "Provide a data interval instead."
             )
-        if reference_run and reference_run_info:
+        if reference_run is not None and reference_run_info is not None:
             raise ValueError("Pass either `reference_run` or `reference_run_info`, not both.")
 
         last_run_info = reference_run_info

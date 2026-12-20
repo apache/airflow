@@ -8710,7 +8710,15 @@ class TestSchedulerJob:
         assert dr.start_date is None
         assert dr.creating_job_id == scheduler_job.id
 
-    @pytest.mark.parametrize("run_type", [DagRunType.MANUAL, DagRunType.OPERATOR_TRIGGERED])
+    @pytest.mark.parametrize(
+        "run_type",
+        [
+            DagRunType.MANUAL,
+            DagRunType.OPERATOR_TRIGGERED,
+            DagRunType.ASSET_TRIGGERED,
+            DagRunType.ASSET_MATERIALIZATION,
+        ],
+    )
     @pytest.mark.parametrize(
         ("schedule", "held_slot", "next_slot"),
         [
@@ -8770,6 +8778,13 @@ class TestSchedulerJob:
         assert (dag_model.next_dagrun, dag_model.next_dagrun_create_after) == next_slot
         runs = session.scalars(select(DagRun).where(DagRun.dag_id == dag_model.dag_id)).all()
         assert [r.run_id for r in runs] == [holding_run.run_id]
+
+        # The next pass creates the scheduled run for the slot after the held one.
+        self.job_runner._create_dag_runs([dag_model], session)
+        scheduled_run = session.scalars(
+            select(DagRun).where(DagRun.dag_id == dag_model.dag_id, DagRun.run_type == DagRunType.SCHEDULED)
+        ).one()
+        assert scheduled_run.logical_date == next_slot[0]
 
     @time_machine.travel("2024-02-15 12:00:00+00:00", tick=False)
     def test_create_dag_runs_advances_past_slot_held_by_manual_run_without_catchup(self, dag_maker, session):
@@ -8838,7 +8853,23 @@ class TestSchedulerJob:
             "run_type": run_type,
         } in caplog
 
-    def test_create_dag_runs_continues_after_inconsistent_held_slot(self, dag_maker, session, caplog):
+    def test_create_dag_runs_uses_held_run_when_stored_slot_is_inconsistent(self, dag_maker, session):
+        """If the stored slot cannot be read, the schedule advances from the run holding it, as before."""
+        with dag_maker("once", schedule="@once", start_date=DEFAULT_DATE, session=session):
+            EmptyOperator(task_id="dummy")
+        dag_model = dag_maker.dag_model
+        dag_maker.create_dagrun(run_type=DagRunType.MANUAL, logical_date=DEFAULT_DATE)
+        dag_model.next_dagrun_data_interval_end = None
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        self.job_runner._create_dag_runs([dag_model], session)
+
+        # The run holding the only slot of an @once Dag completes its schedule.
+        assert dag_model.next_dagrun is None
+        assert dag_model.next_dagrun_create_after is None
+
+    def test_create_dag_runs_continues_after_failing_to_advance_held_slot(self, dag_maker, session, caplog):
         with dag_maker(
             "broken", schedule=timedelta(days=1), start_date=DEFAULT_DATE, catchup=True, session=session
         ):
@@ -8849,11 +8880,19 @@ class TestSchedulerJob:
         with dag_maker("healthy", schedule="@once", start_date=DEFAULT_DATE, session=session):
             EmptyOperator(task_id="dummy")
         healthy = dag_maker.dag_model
-        broken.next_dagrun_data_interval_end = None
-        session.flush()
+
+        calculate_dagrun_date_fields = DagModel.calculate_dagrun_date_fields
+
+        def fail_for_broken_dag(dag_model, *args, **kwargs):
+            if dag_model.dag_id == broken.dag_id:
+                raise ValueError("bad schedule")
+            return calculate_dagrun_date_fields(dag_model, *args, **kwargs)
 
         self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
-        self.job_runner._create_dag_runs([broken, healthy], session)
+        with mock.patch.object(
+            DagModel, "calculate_dagrun_date_fields", autospec=True, side_effect=fail_for_broken_dag
+        ):
+            self.job_runner._create_dag_runs([broken, healthy], session)
 
         assert {
             "event": "Failed to advance Dag schedule",
