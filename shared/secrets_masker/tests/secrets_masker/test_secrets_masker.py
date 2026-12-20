@@ -1017,11 +1017,23 @@ class TestRedactedIO:
         stdout = capsys.readouterr().out
         assert stdout == "***"
 
+    @pytest.mark.parametrize("binary_type", [bytes, bytearray])
+    def test_write_binary(self, capsys, binary_type):
+        data = binary_type(b"\xff " + PASSWORD.encode())
+        written = RedactedIO().write(data)
+        assert capsys.readouterr().out == "\ufffd ***"
+        assert written == len("\ufffd ***")
+
     def test_writelines(self, capsys):
         RedactedIO().writelines([f"{PASSWORD}\n", f"and {PASSWORD}\n"])
         stdout = capsys.readouterr().out
         assert stdout == "***\nand ***\n"
         assert PASSWORD not in stdout
+
+    def test_writelines_mixed_text_and_binary(self, capsys):
+        lines = [f"{PASSWORD}\n", f"café {PASSWORD}\n".encode(), bytearray(PASSWORD.encode())]
+        RedactedIO().writelines(iter(lines))
+        assert capsys.readouterr().out == "***\ncafé ***\n***"
 
     def test_input_builtin(self, monkeypatch):
         """
