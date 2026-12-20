@@ -37,7 +37,12 @@ train must say so and stop rather than apply these values.
 | `project_dist_name` | `airflow` |
 | `git_upstream_remote` | `upstream` |
 | `release_branch_base` | `main` |
-| `version_manifest_files` | `providers/<provider-path>/provider.yaml` (`versions:` head), `providers/<provider-path>/pyproject.toml` (`version`), `providers/<provider-path>/src/airflow/providers/<provider-path>/__init__.py` (`__version__`) |
+| `version_manifest_files` | `providers/<provider-path>/provider.yaml` (head of versions), `providers/<provider-path>/pyproject.toml` (project version), `providers/<provider-path>/src/airflow/providers/<provider-path>/__init__.py` (the version attribute) |
+| `project_stage` | `top-level` |
+
+Only the backticked paths are the files: the loader reads every backticked token in that cell as a
+list item, so the field each file holds is named in plain words. The paths are per provider, so a
+providers wave checks them once for each provider in the wave.
 
 A providers wave is identified by its **preparation date**, not a single
 version: one `providers/<YYYY-MM-DD>` tag for the wave plus one
@@ -48,16 +53,24 @@ version: one `providers/<YYYY-MM-DD>` tag for the wave plus one
 
 | Key | Value |
 |---|---|
-| `release_dist_backend` | `svnpubsub` |
-| `release_vote_backend` | `manual` |
+| `release_dist_backend` | `atr` |
+| `release_vote_backend` | `atr` |
+| `atr_platform_url` | `https://releases.apache.org/` |
+| `atr_project` | `airflow-providers` |
 | `release_approval_mechanism` | `dev-list-vote` |
 | `release_announce_backend` | `announce-list` |
+
+Since the 2026-12-20 wave the candidates are staged, voted on and released through ATR, as the
+`airflow-providers` project, per
+[`README_RELEASE_PROVIDERS.md` § Stage the candidate in ATR instead](../dev/README_RELEASE_PROVIDERS.md#stage-the-candidate-in-atr-instead).
+A wave staged in `dist/dev` instead is configured with `svnpubsub` and `manual` in the personal
+layer.
 
 ## Distribution URLs
 
 | Key | Value |
 |---|---|
-| `release_dist_url_template` | `https://dist.apache.org/repos/dist/<bucket>/airflow/providers/` — RC staging is under `dev/airflow/providers/<YYYY-MM-DD>/` |
+| `release_dist_url_template` | `https://dist.apache.org/repos/dist/<bucket>/airflow/providers/` — RC staging is under `dev/airflow/providers/<YYYY-MM-DD>/` for an SVN wave, and in ATR at `https://releases.apache.org/vote/airflow-providers/<YYYY-MM-DD>` for an ATR wave |
 | `archive_url_template` | `https://archive.apache.org/dist/airflow/providers/` |
 
 The RC distributions are also published to PyPI as `<version>rcN`, which is
