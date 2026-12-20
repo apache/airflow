@@ -17,7 +17,8 @@
 
 from __future__ import annotations
 
-from unittest.mock import call, create_autospec, patch
+from subprocess import CompletedProcess
+from unittest.mock import PropertyMock, call, create_autospec, patch
 
 import click
 import pytest
@@ -27,6 +28,7 @@ from click.testing import CliRunner
 from airflow_breeze.commands import developer_commands
 from airflow_breeze.commands.developer_commands import build_docs, doctor, down, run
 from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION
+from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.utils.confirm import Answer
 
 
@@ -169,6 +171,88 @@ def test_doctor_removes_build_cache_volumes_after_confirmation(
         result = runner.invoke(doctor, catch_exceptions=False)
     assert result.exit_code == 0
     assert teardown.call_args_list == expected_teardown
+
+
+@pytest.mark.parametrize(
+    ("stdin_is_terminal", "stdout_is_terminal", "docker_exec_flag"),
+    [
+        pytest.param(True, True, "-it", id="terminal"),
+        pytest.param(False, True, "-i", id="input-not-a-terminal"),
+        pytest.param(True, False, "-i", id="output-not-a-terminal"),
+    ],
+)
+def test_exec_selects_the_project_and_allocates_a_terminal_only_when_attached(
+    stdin_is_terminal, stdout_is_terminal, docker_exec_flag
+):
+    with (
+        patch("airflow_breeze.commands.developer_commands.perform_environment_checks", autospec=True),
+        patch("airflow_breeze.commands.developer_commands.run_command", autospec=True) as run_command,
+        patch.object(
+            ShellParams, "env_variables_for_docker_commands", new_callable=PropertyMock, return_value={}
+        ),
+        patch("sys.stdin", autospec=True) as stdin,
+        patch("sys.stdout", autospec=True) as stdout,
+    ):
+        stdin.isatty.return_value = stdin_is_terminal
+        stdout.isatty.return_value = stdout_is_terminal
+        run_command.side_effect = [
+            CompletedProcess(args=[], returncode=0, stdout="feedc0de\n0123abcd\n"),
+            CompletedProcess(args=[], returncode=3),
+        ]
+        with pytest.raises(SystemExit) as exit_info:
+            developer_commands.exec.main(
+                ["--project-name", "foobar", "--", "-c", "airflow version"], standalone_mode=False
+            )
+    assert exit_info.value.code == 3
+    find_container, run_in_container = run_command.call_args_list
+    assert find_container.args[0] == [
+        "docker",
+        "compose",
+        "--project-name",
+        "foobar",
+        "ps",
+        "--all",
+        "--quiet",
+        "--filter",
+        "status=running",
+        "airflow",
+    ]
+    assert run_in_container.args[0] == [
+        "docker",
+        "exec",
+        docker_exec_flag,
+        "0123abcd",
+        "/opt/airflow/scripts/docker/entrypoint_exec.sh",
+        "-c",
+        "airflow version",
+    ]
+
+
+def test_exec_prints_its_own_messages_to_stderr(runner, monkeypatch):
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    with (
+        patch("airflow_breeze.commands.developer_commands.perform_environment_checks", autospec=True),
+        patch(
+            "airflow_breeze.commands.developer_commands.check_docker_resources", autospec=True
+        ) as check_docker_resources,
+        patch(
+            "airflow_breeze.commands.developer_commands.run_command",
+            autospec=True,
+            return_value=CompletedProcess(args=[], returncode=0, stdout=""),
+        ) as run_command,
+        patch.object(
+            ShellParams, "env_variables_for_docker_commands", new_callable=PropertyMock, return_value={}
+        ),
+    ):
+        result = runner.invoke(developer_commands.exec, ["--project-name", "foobar", "--verbose"])
+    assert result.exit_code == 1
+    run_command.assert_called_once()
+    check_docker_resources.assert_not_called()
+    assert result.stdout == ""
+    stderr = " ".join(click.unstyle(result.stderr).split())
+    assert "No airflow container is running in the foobar compose project" in stderr
+    assert "Docker Image:" not in stderr
 
 
 @pytest.fixture

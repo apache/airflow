@@ -48,7 +48,7 @@ ARG AIRFLOW_UID="50000"
 ARG AIRFLOW_USER_HOME_DIR=/home/airflow
 
 # latest released version here
-ARG AIRFLOW_VERSION="3.4.0"
+ARG AIRFLOW_VERSION="3.4.1"
 
 # BASE_IMAGE: the Docker Hardened Image that Python comes from. Both the build stage and the final
 # image are based on it, so Python is never compiled during the build.
@@ -71,7 +71,7 @@ ARG AIRFLOW_VERSION="3.4.0"
 # build fails if a version passed here does not match it. Breeze passes the Python patchlevel that
 # "breeze ci upgrade" last moved, so a new patch release also rebuilds the legacy flavor.
 ARG AIRFLOW_IMAGE_FLAVOR="hardened"
-ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:e1c528dee57ce33c3192099679a1690a1541030f5137df3587d3ed0454a172b6"
+ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e"
 
 # DEV_OS_DEPS_IMAGE / RUNTIME_OS_DEPS_IMAGE: the images the build and the final image install their OS
 # dependencies on. By default both are BASE_IMAGE and the build installs them from the apt repositories.
@@ -87,7 +87,7 @@ ARG AIRFLOW_PYTHON_VERSION=""
 # Also use `force pip` label on your PR to swap all places we use `uv` to `pip`
 ARG AIRFLOW_PIP_VERSION=26.3
 # ARG AIRFLOW_PIP_VERSION="git+https://github.com/pypa/pip.git@main"
-ARG AIRFLOW_UV_VERSION=0.13.7
+ARG AIRFLOW_UV_VERSION=0.13.13
 ARG AIRFLOW_USE_UV="false"
 ARG AIRFLOW_IMAGE_REPOSITORY="https://github.com/apache/airflow"
 ARG AIRFLOW_IMAGE_README_URL="https://raw.githubusercontent.com/apache/airflow/main/docs/docker-stack/README.md"
@@ -165,7 +165,7 @@ fi
 GOLANG_MAJOR_MINOR_VERSION=${GOLANG_MAJOR_MINOR_VERSION:-1.24.4}
 TEMURIN_VERSION=${TEMURIN_VERSION:-11}
 NODEJS_VERSION=${NODEJS_VERSION:-22.23.1}
-PNPM_VERSION=${PNPM_VERSION:-10.28.1}
+PNPM_VERSION=${PNPM_VERSION:-10.34.9}
 RUSTUP_DEFAULT_TOOLCHAIN=${RUSTUP_DEFAULT_TOOLCHAIN:-stable}
 RUSTUP_VERSION=${RUSTUP_VERSION:-1.29.0}
 AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR:-hardened}
@@ -395,7 +395,7 @@ function align_image_packages_with_hardened_repository() {
     local dhi_version
     local -a downgrades=()
     while read -r package; do
-        dhi_version=$(apt-cache madison "${package}" | awk -F' [|] ' '$3 ~ /dhi\.io/ {print $2; exit}')
+        dhi_version=$(apt-cache madison "${package}" | awk -F' [|] ' '$3 ~ /dhi\.io/ && !found {print $2; found = 1}')
         if [[ -n "${dhi_version}" ]]; then
             downgrades+=("${package}=${dhi_version}")
         fi
@@ -2389,8 +2389,10 @@ function run_nc() {
     local host="${1}"
     local port="${2}"
     local ip
-    ip=$(python -c "import socket; print(socket.gethostbyname('${host}'))")
-    nc -zvvn "${ip}" "${port}"
+    for ip in $(python -c 'import socket, sys; print("\n".join(dict.fromkeys(a[4][0] for a in socket.getaddrinfo(sys.argv[1], None, type=socket.SOCK_STREAM))))' "${host}"); do
+        nc -zvvn "${ip}" "${port}" && return 0
+    done
+    return 1
 }
 
 
@@ -2692,7 +2694,7 @@ while true; do
     fi
   fi
 
-  find "${DIRECTORY}"/logs -type d -empty -delete || true
+  find "${DIRECTORY}"/logs -mindepth 1 -type d -empty -delete || true
 
   retention_days="${RETENTION_DAYS}"
 

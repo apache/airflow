@@ -238,6 +238,8 @@ A request dict may carry ``system_prompt``, ``max_tokens``, ``params`` (extra bo
 for that request only, layered over ``request_params``) and ``model``. ``model`` is written the
 same way ``model_id`` is, ``"<provider>:<model>"`` or a bare name the connection's Default
 Provider qualifies, and must select the same adapter as the batch.
+An omitted or ``None`` ``system_prompt`` inherits the batch-level value; an empty string explicitly
+clears it for that request.
 Anthropic allows a different model per request; OpenAI and Gemini require every request in a batch to
 resolve to the same model and the operator rejects a mixed batch before submitting it.
 

@@ -172,6 +172,7 @@ def get_login_callback_response(
     is_authenticated: bool = True,
     extra_conf: dict | None = None,
     return_auth_mock: bool = False,
+    attributes: dict[str, list[str]] | None = None,
 ):
     """
     Post a SAML response to the callback.
@@ -199,11 +200,15 @@ def get_login_callback_response(
             auth.is_authenticated.return_value = is_authenticated
             auth.get_nameid.return_value = "user_id"
             auth.get_last_response_in_response_to.return_value = in_response_to
-            auth.get_attributes.return_value = {
-                "id": ["1"],
-                "groups": ["group_1", "group_2"],
-                "email": ["email"],
-            }
+            auth.get_attributes.return_value = (
+                attributes
+                if attributes is not None
+                else {
+                    "id": ["1"],
+                    "groups": ["group_1", "group_2"],
+                    "email": ["email"],
+                }
+            )
             mock_init_saml_auth.return_value = auth
 
             if raw_login_state is None:
@@ -590,3 +595,15 @@ class TestLoginRouter:
         assert data["https"] == expected_https
         assert data["http_host"] == expected_host
         assert "server_port" not in data
+
+    @pytest.mark.parametrize(
+        "attributes",
+        [
+            pytest.param({"id": ["1"]}, id="missing-groups-and-email"),
+            pytest.param({"id": ["1"], "groups": [], "email": []}, id="empty-groups-and-email"),
+        ],
+    )
+    def test_login_callback_handles_missing_groups_and_empty_email(self, attributes):
+        response = get_login_callback_response(RELAY_TOKEN, attributes=attributes)
+        assert response.status_code == 200
+        assert "access_token" in response.json()

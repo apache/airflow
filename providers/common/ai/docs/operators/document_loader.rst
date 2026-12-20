@@ -37,8 +37,8 @@ LangChain, or any other AI framework.
 Basic usage
 -----------
 
-``.txt``, ``.md``, ``.csv``, ``.json``, and ``.jsonl`` are handled with zero
-extra dependencies:
+``.txt``, ``.md``, ``.csv``, ``.json``, ``.jsonl``, ``.html`` and ``.htm`` are handled
+with zero extra dependencies (HTML is described under `HTML parsing`_ below):
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_document_loader.py
     :language: python
@@ -62,8 +62,23 @@ Install the ``pdf`` extra to parse PDF files via
 
     pip install "apache-airflow-providers-common-ai[pdf]"
 
-Each page with extractable text becomes a separate document. Empty pages are
-skipped. ``page_number`` is included in the document metadata.
+Each page with extractable text becomes a separate document, with ``page_number``
+and ``has_text: True`` in its metadata. ``on_empty_page`` decides what happens to a
+page with no text layer, such as a scanned page:
+
+- ``"skip"`` (default) leaves it out and lists it in a warning.
+- ``"keep"`` returns it with empty ``text`` and ``has_text: False``, so a later task
+  can OCR it, and lists it in a warning.
+- ``"fail"`` fails the task without retrying, since a retry reads the same pages.
+
+A page kept with ``"keep"`` has no text to embed. Before the output goes into
+``LlamaIndexEmbeddingOperator``, OCR those pages or filter them out. Otherwise each
+one becomes a chunk whose only content is its metadata, and it takes a ``top_k``
+slot at retrieval. To filter them out:
+
+.. code-block:: python
+
+    [d for d in docs if d["metadata"].get("has_text", True)]
 
 DOCX parsing
 ------------
@@ -115,6 +130,50 @@ for being longer than about 1,000,000 characters still counts toward the
    (``Unstructured``, ``docling``) in a ``@task`` that returns the same
    ``list[dict(text, metadata)]`` shape.
 
+HTML parsing
+------------
+
+``.html`` and ``.htm`` files are parsed with Python's standard library, so no
+extra is needed. Each file becomes one document holding the text the page
+shows, in document order:
+
+- Paragraphs, headings, list items and other block elements each start a new
+  block, with a blank line between blocks, and ``<br>`` starts a new line.
+  Other whitespace collapses to single spaces, except inside ``<pre>``.
+  Headings are not marked: they read as ordinary blocks.
+- Each table row becomes one line, as in DOCX parsing, and rows with no text
+  are skipped. Merged cells (``colspan``, ``rowspan``) are not expanded, so a
+  row has one cell per ``<td>`` or ``<th>``. A table nested inside a cell is
+  flattened into that cell, with ``/`` between its cells and ``;`` between its
+  rows.
+- Entities are decoded, so ``Item&#160;1A`` reads ``Item 1A``.
+- Content a browser would not show is left out: ``<head>``, ``<script>``,
+  ``<style>``, ``<template>`` and ``<noscript>``, elements with the ``hidden``
+  attribute or ``display: none`` in their ``style``, and the hidden header of an
+  inline XBRL filing (``ix:header``), such as a 10-K on SEC EDGAR. Content
+  hidden any other way, such as by a style sheet rule, ``visibility: hidden``
+  or a closed ``<details>``, comes through.
+- Missing end tags are closed where HTML implies them, as a browser does: a
+  new ``<p>``, ``<li>``, ``<tr>`` or ``<td>`` closes the open one, without
+  reaching into an enclosing list or table, and a page without a ``<body>``
+  tag shows what follows its head. So a hidden ``<p>`` without ``</p>`` hides
+  only its own text.
+
+.. code-block:: text
+
+    Item 1A. Risk Factors
+
+    The Company's business can be affected by many factors.
+
+    | Net sales | $ | 391,035 |
+
+The file is decoded with ``encoding`` (UTF-8 by default); a ``<meta charset>``
+declaration is not read, and a leading byte-order mark is dropped. For HTML in
+a file with another extension, such as ``.xhtml``, set ``parser="html"``. When
+``source_path`` is a directory, also set ``file_extensions=[".xhtml"]``:
+directory mode leaves out extensions without a built-in parser unless
+``file_extensions`` names them.
+
 Directory mode and filtering
 ----------------------------
 
@@ -135,6 +194,39 @@ Directory-mode behavior when ``file_extensions`` is omitted:
   with a warning rather than crashing the operator. A glob pattern that
   matches an unknown extension is treated as intentional and parsed via
   the explicit ``parser`` argument.
+
+Files are read one at a time, each into memory whole, and then parsed. The text
+of every file stays in memory until the task returns its documents, so the
+task needs memory for the largest file plus all the text loaded.
+
+Files that cannot be parsed
+---------------------------
+
+What happens to a file whose content cannot be parsed, such as malformed JSON or text
+that does not decode, depends on ``on_file_error``:
+
+- ``"raise"`` (default) raises the parser's error as it is, so the task's retries apply. A
+  file read while its producer is still writing it can parse on a later try.
+- ``"fail"`` fails the task without retrying. Use it when files are complete before the task
+  runs, since the same file then fails the same way on every retry. The error names the
+  file, and the parser's error is its cause.
+- ``"skip"`` leaves the file out and loads the rest. The task log names the first five
+  skipped files, and the ``skipped_files`` XCom lists every one with its error; it is
+  pushed on every run, as an empty list when nothing was skipped. When ``source_path`` is a
+  directory or a glob and none of its files can be parsed, the task fails without retrying,
+  since that points to a setting or an export to fix. A single file named in
+  ``source_path``, or ``source_bytes``, gives an empty list instead: asking to skip the one
+  file named means no documents rather than a failure, as in a task mapped over files one at
+  a time.
+
+None of these applies to a file that cannot be read, such as one on object storage when the
+connection drops: it raises its own error, so a retry reads it again. A ``parser`` or
+``file_type`` with no parser, or an ``encoding`` or ``encoding_errors`` value Python does not
+know, fails the task without retrying under every choice: it is a setting to fix rather than
+a bad file, and a retry would render the same setting. So does a PDF whose encryption needs
+the ``cryptography`` package when it is not installed, as a missing extra does. The parser is chosen
+before a file is read, so a file with no parser fails before it is downloaded from object
+storage.
 
 Loading from bytes
 ------------------
@@ -193,11 +285,10 @@ operator (LlamaIndex's ``LlamaIndexEmbeddingOperator``, LangChain's text splitte
 Formats without a built-in parser
 ---------------------------------
 
-The built-in dispatch covers ``.txt``, ``.md``, ``.csv``, ``.json``, ``.jsonl``, ``.pdf``
-and ``.docx``. There is no built-in parser for ``.pptx`` (``python-pptx``), ``.epub``
-(``ebooklib``), ``.xlsx`` (``openpyxl``), ``.html`` (``beautifulsoup4``) or image OCR
-(``pytesseract``); the library in brackets is the usual choice for a ``@task`` that does
-it. For audio, a model call through ``LLMOperator`` or ``AgentOperator`` is a better fit
+The built-in dispatch covers ``.txt``, ``.md``, ``.csv``, ``.json``, ``.jsonl``, ``.pdf``,
+``.docx``, ``.html`` and ``.htm``. There is no built-in parser for ``.pptx`` (``python-pptx``),
+``.epub`` (``ebooklib``), ``.xlsx`` (``openpyxl``) or image OCR (``pytesseract``); the library
+in brackets is the usual choice for a ``@task`` that does it. For audio, a model call through ``LLMOperator`` or ``AgentOperator`` is a better fit
 than a parser.
 
 For anything not in the dispatch map, set ``parser`` explicitly (``"text"``
@@ -269,8 +360,8 @@ download-then-parse pattern still works:
 Non-UTF-8 inputs
 ----------------
 
-The text parsers (``.txt`` / ``.md`` / ``.csv`` / ``.json`` / ``.jsonl``) and
-the bytes path default to UTF-8. To handle Windows-1252 CSVs, files with a
+The text parsers (``.txt`` / ``.md`` / ``.csv`` / ``.json`` / ``.jsonl`` /
+``.html`` / ``.htm``) and the bytes path default to UTF-8. To handle Windows-1252 CSVs, files with a
 leading ``utf-8-sig`` byte-order mark, or any other encoding, set the
 ``encoding`` parameter on the operator (and optionally
 ``encoding_errors="replace"`` to tolerate mixed-encoding sources at the cost
@@ -281,8 +372,9 @@ Metadata precedence
 -------------------
 
 Auto-extracted metadata keys -- ``file_name``, ``file_path``, ``row_index``,
-``item_index``, ``page_number`` -- take precedence over keys with the same
-name in ``metadata_fields``. ``metadata_fields`` fills gaps; it never
+``item_index``, ``page_number``, ``has_text``, and ``content_sha256`` and
+``file_size`` when ``content_hash=True`` -- take precedence over keys with the
+same name in ``metadata_fields``. ``metadata_fields`` fills gaps; it never
 overwrites the auto-extracted shape.
 
 Do not put ``truncated`` in ``metadata_fields``. A DOCX document only gets it
@@ -327,7 +419,7 @@ Parameters
        not override auto-extracted keys.
    * - ``encoding``
      - Text encoding for the bytes path and ``.txt`` / ``.md`` / ``.csv`` /
-       ``.json`` / ``.jsonl`` files. Defaults to ``"utf-8"``.
+       ``.json`` / ``.jsonl`` / ``.html`` / ``.htm`` files. Defaults to ``"utf-8"``.
    * - ``encoding_errors``
      - How decode errors are handled (``"strict"`` / ``"replace"`` /
        ``"ignore"``). Defaults to ``"strict"``.
@@ -336,3 +428,22 @@ Parameters
        every other key on the same item lands in ``metadata``. When unset,
        dicts are flattened to ``"k: v, k: v"`` so the embedding sees content
        tokens rather than JSON syntax.
+   * - ``on_empty_page``
+     - What to do with a PDF page that has no text layer: ``"skip"``
+       (default), ``"keep"`` (empty ``text``, ``has_text: False``) or
+       ``"fail"`` (fails the task without retrying). See `PDF parsing`_.
+   * - ``on_file_error``
+     - What to do when a file's content cannot be parsed: ``"raise"`` (default)
+       raises the parser's error, so retries apply; ``"fail"`` fails the task
+       without retrying; ``"skip"`` leaves the file out and reports it in a warning
+       and in the ``skipped_files`` XCom. See `Files that cannot be parsed`_.
+   * - ``content_hash``
+     - When ``True``, adds the source file's ``content_sha256`` and
+       ``file_size`` (bytes) to every document's metadata, for skipping
+       unchanged files and spotting duplicates. Computed from the bytes the
+       loader already read to parse the file, so it costs no extra read. A
+       file that parses to no documents, such as an empty or header-only CSV,
+       has no document to carry them, so its hash is not recorded.
+       Defaults to ``False``. ``LlamaIndexEmbeddingOperator`` leaves the hash
+       and the size out of the text it embeds and keeps them in each chunk's
+       metadata.

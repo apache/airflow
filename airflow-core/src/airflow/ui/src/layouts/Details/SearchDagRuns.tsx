@@ -91,7 +91,7 @@ export const SearchDagRuns = ({
 
   const search = useDebouncedCallback((value: string) => {
     void queryClient
-      .fetchQuery({
+      .query({
         queryFn: () =>
           DagRunService.getDagRuns({
             dagId,
