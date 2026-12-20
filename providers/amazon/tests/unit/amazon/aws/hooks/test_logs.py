@@ -17,8 +17,9 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 from unittest import mock
-from unittest.mock import ANY, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from moto import mock_aws
@@ -115,3 +116,62 @@ class TestAwsLogsHook:
         if end_time:
             kwargs["endTime"] = end_time
         mock_conn().get_log_events.assert_called_with(**kwargs)
+
+
+class TestAwsLogsHookAsync:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("get_log_events_response", "num_skip_events", "expected_num_events"),
+        [
+            # Same nextForwardToken signals end of stream
+            (
+                [
+                    {"nextForwardToken": "tok1", "events": [{"timestamp": 1, "message": "a"}]},
+                    {"nextForwardToken": "tok1", "events": []},
+                ],
+                0,
+                1,
+            ),
+            # 3 consecutive empty responses with changing tokens exits
+            (
+                [
+                    {"nextForwardToken": "1", "events": []},
+                    {"nextForwardToken": "2", "events": []},
+                    {"nextForwardToken": "3", "events": []},
+                ],
+                0,
+                0,
+            ),
+        ],
+    )
+    @patch("airflow.providers.amazon.aws.hooks.logs.asyncio.sleep", autospec=True)
+    @patch("airflow.providers.amazon.aws.hooks.logs.AwsLogsHook.get_async_conn", autospec=True)
+    async def test_get_log_events_async(
+        self,
+        mock_get_async_conn,
+        mock_sleep,
+        get_log_events_response,
+        num_skip_events,
+        expected_num_events,
+    ):
+        mock_client = MagicMock(spec=["get_log_events"])
+        mock_client.get_log_events = AsyncMock(spec=lambda: None, side_effect=get_log_events_response)
+        mock_cm = MagicMock(spec=["__aenter__", "__aexit__"])
+        mock_cm.__aenter__ = AsyncMock(spec=lambda: None, return_value=mock_client)
+        mock_cm.__aexit__ = AsyncMock(spec=lambda: None, return_value=False)
+        mock_get_async_conn.return_value = mock_cm
+
+        hook = AwsLogsHook(aws_conn_id="aws_default", region_name="us-east-1")
+
+        async def _collect():
+            return [
+                event
+                async for event in hook.get_log_events_async(
+                    log_group="example-group",
+                    log_stream_name="example-log-stream",
+                    skip=num_skip_events,
+                )
+            ]
+
+        events = await asyncio.wait_for(_collect(), timeout=0.5)
+        assert len(events) == expected_num_events

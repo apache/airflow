@@ -196,6 +196,7 @@ class AwsLogsHook(AwsBaseHook):
             at the end of the log (False).
         """
         next_token = None
+        num_consecutive_empty_response = 0
         while True:
             if next_token is not None:
                 token_arg: dict[str, str] = {"nextToken": next_token}
@@ -225,5 +226,14 @@ class AwsLogsHook(AwsBaseHook):
                     await asyncio.sleep(1)
                     yield event
 
-                if next_token != response["nextForwardToken"]:
-                    next_token = response["nextForwardToken"]
+                if next_token == response["nextForwardToken"]:
+                    return
+
+                if not event_count:
+                    num_consecutive_empty_response += 1
+                    if num_consecutive_empty_response >= NUM_CONSECUTIVE_EMPTY_RESPONSE_EXIT_THRESHOLD:
+                        return
+                else:
+                    num_consecutive_empty_response = 0
+
+                next_token = response["nextForwardToken"]
