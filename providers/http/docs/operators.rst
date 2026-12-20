@@ -186,7 +186,11 @@ same on every retry, and a retry goes on with the run an earlier try triggered:
 * Without it, the task succeeds as soon as the run exists, whatever its state.
 
 The operator never clears, changes or deletes a remote run that exists. Clearing the task triggers an additional
-run, unless ``trigger_run_id`` or ``logical_date`` is set, see below.
+run, unless ``trigger_run_id`` or ``logical_date`` is set, see below. If the task is cleared while it runs, it depends
+on the Airflow version whether it triggers an additional run or goes on with the same one.
+
+A retry looks for the runs of the earlier tries in the remote Airflow. If one of them was deleted there, the retry can
+trigger the Dag again.
 
 The run ID also contains ``[api] base_url`` (``[webserver] base_url`` in Airflow 2) of the Airflow the operator
 runs in. If two Airflow instances with the same ``base_url`` run the same Dag, for example both with the default

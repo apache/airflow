@@ -235,6 +235,8 @@ class TestTriggerRequest:
             pytest.param({"conf": "{day"}, "conf is not valid JSON", id="broken-json"),
             pytest.param({"conf": "[1]"}, "conf must be a dictionary, got list", id="json-list"),
             pytest.param({"conf": {"a": object()}}, "conf must be JSON serializable", id="not-json"),
+            pytest.param({"conf": {"a": float("nan")}}, "conf must be JSON serializable", id="nan"),
+            pytest.param({"conf": '{"a": Infinity}'}, "conf must be JSON serializable", id="infinity"),
             pytest.param({"logical_date": "tomorrow"}, "logical_date is not a valid date", id="date"),
         ],
     )
@@ -452,7 +454,11 @@ class TestExistingRuns:
         ("kwargs", "message"),
         [
             pytest.param({"trigger_run_id": "daily"}, "already has a run with the ID daily", id="run-id"),
-            pytest.param({"logical_date": NOW}, "already has a run with the logical date", id="date"),
+            pytest.param(
+                {"logical_date": NOW},
+                "already has a run with the logical date .* or its run remote__.* was deleted just now",
+                id="date",
+            ),
         ],
     )
     def test_fails_or_skips(self, remote, kwargs, message, skip):

@@ -165,7 +165,7 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
         if conf is not None and not isinstance(conf, dict):
             raise AirflowFailException(f"conf must be a dictionary, got {type(conf).__name__}.")
         try:
-            json.dumps(conf)
+            json.dumps(conf, allow_nan=False)
         except (TypeError, ValueError) as e:
             raise AirflowFailException(f"conf must be JSON serializable: {e}")
 
@@ -204,7 +204,8 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
             getattr(ti, "index", None),
             [str(loop.region_id), loop.index] if loop else None,
             # Changes when the task instance is cleared and stays the same on a retry, also if the retries of
-            # the task change in between. Only clearing it after lowering the retries can leave it as it was.
+            # the task change in between. Clearing it after lowering the retries can leave it as it was, and so
+            # does clearing it while it runs in some Airflow versions.
             ti.max_tries,
             self.http_conn_id,
             self.trigger_dag_id,
@@ -260,10 +261,16 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
 
             run = self._get_run(run_id)
             if run is None:
-                # The remote Dag has no run with this ID, so another run has the same logical date.
-                self._handle_existing_run(f"a run with the logical date {body['logical_date']}")
+                # Refused, but not because of the run ID: another run has the same logical date. Or the run
+                # was deleted between the two requests, which looks the same.
+                self._fail_or_skip(
+                    f"Dag {self.trigger_dag_id} already has a run with the logical date {body['logical_date']} "
+                    f"in the remote Airflow, or its run {run_id} was deleted just now."
+                )
             if self.trigger_run_id and marker not in (run.get("note") or ""):
-                self._handle_existing_run(f"a run with the ID {run_id}")
+                self._fail_or_skip(
+                    f"Dag {self.trigger_dag_id} already has a run with the ID {run_id} in the remote Airflow."
+                )
 
             state = run["state"]
             can_trigger_again = self.trigger_run_id is None and self.logical_date is None
@@ -279,8 +286,7 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
             self.log.info("Going on with run %s, triggered earlier by this task (state: %s)", run_id, state)
             return run_id, state
 
-    def _handle_existing_run(self, what: str) -> NoReturn:
-        message = f"Dag {self.trigger_dag_id} already has {what} in the remote Airflow."
+    def _fail_or_skip(self, message: str) -> NoReturn:
         if self.skip_when_already_exists:
             raise AirflowSkipException(f"{message} Skipping due to skip_when_already_exists.")
         raise AirflowFailException(message)
