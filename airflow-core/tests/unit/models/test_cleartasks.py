@@ -2057,14 +2057,18 @@ class TestClearTasks:
         assert count == 1
         session.flush()
 
-        dr.refresh_from_db(session=session)
-        assert dr.created_dag_version_id == new_dag_version.id
-        tis_by_id = {ti.task_id: ti for ti in dr.task_instances}
+        run_id = dr.run_id
+        new_dag_version_id = new_dag_version.id
+        session.expire_all()
+        updated_dr = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id))
+        assert updated_dr is not None
+        assert updated_dr.created_dag_version_id == new_dag_version_id
+        tis_by_id = {ti.task_id: ti for ti in updated_dr.task_instances}
         assert set(tis_by_id) == {"0", "1", "2"}
         assert tis_by_id["0"].state == TaskInstanceState.SUCCESS
         assert tis_by_id["1"].state == TaskInstanceState.SUCCESS
         assert tis_by_id["2"].state is None
-        assert tis_by_id["2"].dag_version_id == new_dag_version.id
+        assert tis_by_id["2"].dag_version_id == new_dag_version_id
 
     def test_clear_normal_task_includes_setup_and_teardown(self, dag_maker):
         with dag_maker("test_clear_normal_task_includes_setup_and_teardown") as dag:
