@@ -452,4 +452,33 @@ describe("AssetDeadlines", () => {
     expect(links).toHaveLength(2);
     expect(screen.queryByText(/and \d+ more/u)).not.toBeInTheDocument();
   });
+
+  it("renders Dag link and Consumer badge from deadline fields when a retired alert is omitted from alerts", async () => {
+    vi.spyOn(AssetService, "getAssetDeadlines").mockResolvedValue({
+      alerts: [],
+      deadlines: [
+        {
+          created_at: "2026-11-12T00:00:00Z",
+          dag_ids: ["retired_consumer"],
+          deadline_alert_id: "retired-alert-1",
+          deadline_time: "2026-11-12T09:00:00Z",
+          id: "dl-retired",
+          is_late: false,
+          is_producer: false,
+          missed: true,
+          partition_key: null,
+          resolved_at: "2026-11-12T09:15:00Z",
+        },
+      ],
+    });
+
+    renderAssetDeadlines();
+
+    const retiredLink = await screen.findByRole("link", { name: "retired_consumer" });
+
+    expect(retiredLink).toHaveAttribute("href", "/dags/retired_consumer");
+    expect(retiredLink).toHaveAttribute("title", "retired_consumer");
+    expect(screen.getByText("assets:deadlines.consumerBadge")).toBeInTheDocument();
+    expect(screen.getByText("assets:deadlines.resolved")).toBeInTheDocument();
+  });
 });
