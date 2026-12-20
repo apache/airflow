@@ -180,9 +180,19 @@ time. For example, a Dag with a start date in the ``US/Eastern`` time zone
 with a schedule of ``0 0 * * *`` will run daily at 04:00 UTC during
 daylight savings time and at 05:00 otherwise.
 
-The ``timezone`` argument of the cron timetables and the temporal partition mappers also accepts a
-standard library ``zoneinfo.ZoneInfo`` with a key, such as ``ZoneInfo("Europe/Amsterdam")``. Airflow
-turns it into the ``pendulum`` time zone with the same key.
+To pass a standard library ``zoneinfo.ZoneInfo`` as the ``timezone`` argument, import cron timetables and
+temporal partition mappers from ``airflow.sdk``. The SDK requires a key on the ``ZoneInfo`` object and
+uses it to look up the corresponding ``pendulum`` time zone. The cron timetables in ``airflow.timetables``
+and the temporal partition mappers in ``airflow.partition_mappers`` do not accept a ``ZoneInfo``; pass them a
+time zone name or a ``pendulum`` time zone instead.
+
+.. code-block:: python
+
+    from zoneinfo import ZoneInfo
+
+    from airflow.sdk import CronTriggerTimetable
+
+    schedule = CronTriggerTimetable("0 9 * * *", timezone=ZoneInfo("Europe/Amsterdam"))
 
 Time deltas
 '''''''''''

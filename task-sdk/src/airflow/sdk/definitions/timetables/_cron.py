@@ -57,7 +57,7 @@ def convert_zoneinfo(value: str | Timezone | FixedTimezone | ZoneInfo) -> str | 
     # pendulum.Timezone subclasses ZoneInfo, so it must not be converted again.
     if isinstance(value, pendulum.Timezone) or not isinstance(value, ZoneInfo):
         return value
-    if value.key is None:  # Made by ZoneInfo.from_file(), which has no name to store.
+    if not value.key:  # Made by ZoneInfo.from_file() without a key, so there is no name to store.
         raise ValueError(
             f"A zoneinfo.ZoneInfo timezone needs a key, such as ZoneInfo('Europe/Amsterdam'), not {value!r}"
         )

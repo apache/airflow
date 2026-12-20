@@ -3081,16 +3081,16 @@ class TestStringifiedDAGs:
     ],
 )
 def test_cron_timetable_accepts_zoneinfo(make_timetable):
-    """A stdlib ZoneInfo serializes the same as the equivalent pendulum timezone."""
+    """The entire Dag serializes identically with ZoneInfo or the equivalent Pendulum time zone."""
 
     def serialize_dag(tz):
         dag = DAG("zoneinfo_dag", schedule=make_timetable(tz), start_date=datetime(2024, 1, 1, tzinfo=UTC))
         return DagSerialization.to_dict(dag)
 
-    serialized = serialize_dag(ZoneInfo("America/New_York"))["dag"]["timetable"]
+    serialized = serialize_dag(ZoneInfo("America/New_York"))
 
-    assert serialized == serialize_dag(pendulum.timezone("America/New_York"))["dag"]["timetable"]
-    assert serialized[Encoding.VAR]["timezone"] == "America/New_York"
+    assert serialized == serialize_dag(pendulum.timezone("America/New_York"))
+    assert serialized["dag"]["timetable"][Encoding.VAR]["timezone"] == "America/New_York"
 
 
 def test_kubernetes_optional():

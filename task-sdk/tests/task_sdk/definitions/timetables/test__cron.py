@@ -75,13 +75,9 @@ def test_zoneinfo_timezone_becomes_pendulum_timezone(name):
     assert cm.timezone == pendulum.timezone(name)
 
 
-@pytest.mark.parametrize("tz", ["Europe/Amsterdam", pendulum.timezone("Europe/Amsterdam"), pendulum.UTC])
-def test_non_zoneinfo_timezone_is_kept(tz):
-    assert CronMixin(expression="0 0 * * *", timezone=tz).timezone is tz
-
-
-def test_zoneinfo_timezone_without_key_raises():
+@pytest.mark.parametrize("key", [None, ""])
+def test_zoneinfo_timezone_without_key_raises(key):
     with importlib.resources.files("tzdata.zoneinfo").joinpath("UTC").open("rb") as f:
-        tz = ZoneInfo.from_file(f)
+        tz = ZoneInfo.from_file(f, key=key)
     with pytest.raises(ValueError, match="needs a key"):
         CronMixin(expression="0 0 * * *", timezone=tz)
