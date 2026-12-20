@@ -80,6 +80,7 @@ from airflow.sdk.api.datamodels._generated import (
     VariableResponse,
 )
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.definitions.retry_policy import RetryAction, RetryDecision, RetryPolicy
 from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType, TaskAlreadyRunningError
 from airflow.sdk.execution_time import supervisor, task_runner
 from airflow.sdk.execution_time.comms import (
@@ -1845,9 +1846,7 @@ class TestWatchedSubprocess:
         mock_kill.assert_not_called()
         proc.process_log.error.assert_not_called()
 
-    def test_execution_timeout_does_not_interrupt_post_execute(
-        self, mocker, create_runtime_ti, mock_supervisor_comms
-    ):
+    def _start_timed_task(self, mocker, mock_supervisor_comms):
         mocker.patch.object(supervisor, "KILLED_TASK_CLEANUP_TIME", 5.0)
         monotonic = mocker.patch.object(supervisor, "time", autospec=True).monotonic
         monotonic.return_value = 1.0
@@ -1856,13 +1855,19 @@ class TestWatchedSubprocess:
             supervisor.WatchedSubprocess,
             "kill",
             autospec=True,
-            side_effect=AssertionError("Post-execute was interrupted"),
+            side_effect=AssertionError("Supervisor interrupted work after execute()"),
         )
         requests = proc.handle_requests(log=mocker.Mock(spec=FilteringBoundLogger))
         next(requests)
         mock_supervisor_comms.send.side_effect = lambda msg: requests.send(
             _RequestFrame(id=1, body=msg.model_dump())
         )
+        return proc, monotonic
+
+    def test_execution_timeout_does_not_interrupt_post_execute(
+        self, mocker, create_runtime_ti, mock_supervisor_comms
+    ):
+        proc, monotonic = self._start_timed_task(mocker, mock_supervisor_comms)
         post_execute_finished = False
 
         class OperatorWithPostExecute(BaseOperator):
@@ -1881,6 +1886,34 @@ class TestWatchedSubprocess:
         task_runner._TaskRunner.run(ti, ti.get_template_context(), structlog.get_logger())
 
         assert post_execute_finished
+
+    def test_execution_timeout_does_not_interrupt_slow_retry_policy(
+        self, mocker, create_runtime_ti, mock_supervisor_comms
+    ):
+        proc, monotonic = self._start_timed_task(mocker, mock_supervisor_comms)
+        failure = RuntimeError("operator failed")
+
+        class FailingOperator(BaseOperator):
+            def execute(self, context):
+                assert proc._execution_timeout_due_in() == 35.0
+                raise failure
+
+        class SlowRetryPolicy(RetryPolicy):
+            def evaluate(self, exception, try_number, max_tries, context=None):
+                assert exception is failure
+                monotonic.return_value += 36.0
+                proc._handle_execution_timeout_if_needed()
+                return RetryDecision(action=RetryAction.FAIL, reason="do not retry")
+
+        task = FailingOperator(
+            task_id="slow_retry", execution_timeout=timedelta(seconds=30), retry_policy=SlowRetryPolicy()
+        )
+        ti = create_runtime_ti(task=task, should_retry=True)
+        state, msg, _ = task_runner.run(ti, ti.get_template_context(), structlog.get_logger())
+
+        assert state == TaskInstanceState.FAILED
+        assert isinstance(msg, TaskState)
+        assert msg.retry_reason == "do not retry"
 
     @pytest.mark.parametrize(
         ("stops_on_sigterm", "expected_exit_code"),
