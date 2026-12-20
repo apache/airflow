@@ -383,6 +383,30 @@ class TestCustomJobAsyncHook:
         )
 
     @pytest.mark.asyncio
+    @mock.patch(CUSTOM_JOB_STRING.format("CustomJobAsyncHook.get_job_service_client"))
+    async def test_cancel_custom_job(
+        self,
+        mock_get_job_service_client,
+        test_async_hook,
+        test_custom_job_name,
+    ):
+        mock_get_job_service_client.return_value.custom_job_path = mock.MagicMock(
+            return_value=test_custom_job_name
+        )
+        await test_async_hook.cancel_custom_job(
+            project_id=TEST_PROJECT_ID,
+            location=TEST_REGION,
+            job_id=TEST_PIPELINE_JOB_ID,
+        )
+        mock_get_job_service_client.assert_awaited_once_with(region=TEST_REGION)
+        mock_get_job_service_client.return_value.cancel_custom_job.assert_awaited_once_with(
+            request={"name": test_custom_job_name},
+            retry=DEFAULT,
+            timeout=DEFAULT,
+            metadata=(),
+        )
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "pipeline_state_value",
         [

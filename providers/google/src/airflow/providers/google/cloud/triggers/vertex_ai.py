@@ -22,7 +22,6 @@ from collections.abc import AsyncIterator, Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from asgiref.sync import sync_to_async
 from google.cloud.aiplatform_v1 import (
     BatchPredictionJob,
     HyperparameterTuningJob,
@@ -34,7 +33,7 @@ from google.cloud.aiplatform_v1 import (
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.google.cloud.hooks.vertex_ai.agent_engine import AgentEngineAsyncHook, serialize_value
 from airflow.providers.google.cloud.hooks.vertex_ai.batch_prediction_job import BatchPredictionJobAsyncHook
-from airflow.providers.google.cloud.hooks.vertex_ai.custom_job import CustomJobAsyncHook, CustomJobHook
+from airflow.providers.google.cloud.hooks.vertex_ai.custom_job import CustomJobAsyncHook
 from airflow.providers.google.cloud.hooks.vertex_ai.hyperparameter_tuning_job import (
     HyperparameterTuningJobAsyncHook,
 )
@@ -456,27 +455,17 @@ class CustomJobTrigger(BaseTrigger):
             self.custom_job_id,
         )
         try:
-            # Build the synchronous hook and cancel inside the worker thread: the hook resolves the
-            # connection eagerly during construction, which must not run in the triggerer's event loop.
-            await sync_to_async(self._cancel_job)()
+            await self.async_hook.cancel_custom_job(
+                project_id=self.project_id,
+                location=self.location,
+                job_id=self.custom_job_id,
+            )
             self.log.info("Cancellation requested for Custom job %s.", self.custom_job_id)
         except Exception:
             self.log.exception(
                 "Failed to cancel Custom job %s. The job may still be running.",
                 self.custom_job_id,
             )
-
-    def _cancel_job(self) -> None:
-        """Request cancellation without waiting for the job to reach a terminal state."""
-        hook = CustomJobHook(
-            gcp_conn_id=self.gcp_conn_id,
-            impersonation_chain=self.impersonation_chain,
-        )
-        hook.cancel_custom_job(
-            project_id=self.project_id,
-            region=self.location,
-            custom_job=self.custom_job_id,
-        )
 
     @cached_property
     def async_hook(self) -> CustomJobAsyncHook:
