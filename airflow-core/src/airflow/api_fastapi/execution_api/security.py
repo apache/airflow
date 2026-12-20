@@ -320,12 +320,8 @@ async def require_auth(
         and not request.scope.get(_IN_PROCESS_NON_TI_CALLER)
         and not request.scope.get(_REQUEST_SCOPE_LIVE_ATTEMPT_KEY)
     ):
-        # The versions package imports routes, which depend on this module.
-        from airflow.api_fastapi.execution_api.versions.v2027_02_28 import AddCallbackAttemptTracking
-
-        if AddCallbackAttemptTracking.is_applied:
-            await _require_live_callback_attempt(token)
-            request.scope[_REQUEST_SCOPE_LIVE_ATTEMPT_KEY] = True
+        await _require_live_callback_attempt(token)
+        request.scope[_REQUEST_SCOPE_LIVE_ATTEMPT_KEY] = True
 
     liveness_exemption = getattr(route, _LIVENESS_EXEMPTION, None)
     if (

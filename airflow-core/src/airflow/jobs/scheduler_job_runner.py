@@ -2679,10 +2679,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
             if not updated.rowcount:
                 cls.logger().info(
-                    "Callback %s reached a terminal state before its executor event (%s) was handled; "
-                    "keeping the reported result",
-                    callback_id,
+                    "Skipping executor event (%s) for callback %s: callback already reached a terminal "
+                    "state or is RUNNING with reports_start=True awaiting start-timeout recovery",
                     state,
+                    callback_id,
                 )
                 continue
 

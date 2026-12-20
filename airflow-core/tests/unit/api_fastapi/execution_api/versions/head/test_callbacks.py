@@ -364,6 +364,31 @@ class TestUpdateCallbackState:
         assert running_callback_with_attempt.state == CallbackState.SUCCESS
         assert running_callback_with_attempt.output == "done"
 
+    def test_state_idempotent_replay_with_matching_attempt_id(
+        self, client, exec_app, session, running_callback_with_attempt
+    ):
+        _override_auth_with_attempt(
+            exec_app,
+            running_callback_with_attempt.id,
+            str(running_callback_with_attempt.attempt_id),
+        )
+
+        first = client.patch(
+            f"/execution/callbacks/{running_callback_with_attempt.id}/state",
+            json={"state": "success", "output": "done"},
+        )
+        replay = client.patch(
+            f"/execution/callbacks/{running_callback_with_attempt.id}/state",
+            json={"state": "success", "output": "done"},
+        )
+
+        assert first.status_code == 204
+        assert replay.status_code == 204
+        session.expire_all()
+        session.refresh(running_callback_with_attempt)
+        assert running_callback_with_attempt.state == CallbackState.SUCCESS
+        assert running_callback_with_attempt.output == "done"
+
     def test_state_rejects_stale_attempt_id(self, client, exec_app, session, running_callback_with_attempt):
         _override_auth_with_attempt(exec_app, running_callback_with_attempt.id, str(uuid4()))
 
@@ -504,6 +529,41 @@ def test_stale_attempt_token_rejected_on_get_endpoint(client, session, running_c
 
 
 @pytest.mark.usefixtures("_use_real_jwt_bearer")
+def test_stale_attempt_token_rejected_with_older_api_version_header(
+    client, session, running_callback_with_attempt
+):
+    """An older Airflow-API-Version header must not bypass the live callback attempt check."""
+    from airflow.models.variable import Variable
+
+    Variable.set("test_attempt_var_old_hdr", "hello", session=session)
+    session.commit()
+    try:
+        validator = mock.AsyncMock(spec=JWTValidator)
+        validator.avalidated_claims.return_value = {
+            "sub": str(running_callback_with_attempt.id),
+            "scope": "execution",
+            "attempt_id": str(uuid4()),
+            "exp": 9999999999,
+            "iat": 1000000000,
+            "nbf": 1000000000,
+        }
+        lifespan.registry.register_value(JWTValidator, validator)
+
+        resp = client.get(
+            "/execution/variables/test_attempt_var_old_hdr",
+            headers={"Airflow-API-Version": "2026-12-01"},
+        )
+        assert resp.status_code == 401, resp.json()
+        assert resp.json()["detail"] == {
+            "reason": "invalid_token",
+            "message": "Callback attempt token is no longer valid",
+        }
+    finally:
+        Variable.delete("test_attempt_var_old_hdr", session=session)
+        session.commit()
+
+
+@pytest.mark.usefixtures("_use_real_jwt_bearer")
 @pytest.mark.parametrize(
     ("method", "url_template", "json_body"),
     [
@@ -538,3 +598,31 @@ def test_stale_attempt_token_rejected_by_live_attempt_check(
         "reason": "invalid_token",
         "message": "Callback attempt token is no longer valid",
     }
+
+
+@pytest.mark.usefixtures("_use_real_jwt_bearer")
+def test_jwt_reissue_middleware_preserves_attempt_id(client, running_callback_with_attempt, time_machine):
+    """When JWTReissueMiddleware refreshes a callback execution token, attempt_id is preserved."""
+    moment = 1743451846
+    attempt_id = str(running_callback_with_attempt.attempt_id)
+    validator = mock.AsyncMock(spec=JWTValidator)
+    validator.avalidated_claims.return_value = {
+        "sub": str(running_callback_with_attempt.id),
+        "scope": "execution",
+        "attempt_id": attempt_id,
+        "iat": moment,
+        "exp": moment + 60,
+    }
+    time_machine.move_to(moment + 55, tick=False)
+    lifespan.registry.register_value(JWTValidator, validator)
+
+    resp = client.patch(
+        f"/execution/callbacks/{running_callback_with_attempt.id}/state",
+        json={"state": "success"},
+    )
+
+    assert resp.status_code == 204, resp.json()
+    refreshed = jwt.decode(resp.headers["Refreshed-API-Token"], options={"verify_signature": False})
+    assert refreshed["scope"] == "execution"
+    assert refreshed["sub"] == str(running_callback_with_attempt.id)
+    assert refreshed["attempt_id"] == attempt_id

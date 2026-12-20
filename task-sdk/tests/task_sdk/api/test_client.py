@@ -2936,19 +2936,48 @@ class TestCallbackOperations:
         assert path == f"/callbacks/{callback_id}/start"
         assert extensions["timeout"]["read"] == API_TIMEOUT
 
-    def test_start_does_not_retry_on_server_error(self):
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            pytest.param(httpx2.Response(status_code=503), id="503"),
+            pytest.param(httpx2.ConnectError("Connection refused"), id="connect-error"),
+        ],
+    )
+    @mock.patch("tenacity.nap.time.sleep", autospec=True)
+    def test_start_retries_transient_failure(self, _sleep, failure):
         callback_id = uuid7()
         attempts = 0
 
         def handle_request(request: httpx2.Request) -> httpx2.Response:
             nonlocal attempts
             attempts += 1
-            return httpx2.Response(status_code=503)
+            if attempts == 1:
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+            return httpx2.Response(status_code=204)
 
         client = make_client(transport=httpx2.MockTransport(handle_request))
-        with pytest.raises(httpx2.HTTPStatusError) as err:
+        client.callbacks.start(callback_id)
+
+        assert attempts == 2
+
+    def test_start_does_not_retry_conflict(self):
+        callback_id = uuid7()
+        attempts = 0
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            nonlocal attempts
+            attempts += 1
+            return httpx2.Response(
+                status_code=409,
+                json={"detail": {"reason": "invalid_state"}},
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        with pytest.raises(ServerResponseError) as err:
             client.callbacks.start(callback_id)
-        assert err.value.response.status_code == 503
+        assert err.value.response.status_code == 409
         assert attempts == 1
 
     @pytest.mark.parametrize(

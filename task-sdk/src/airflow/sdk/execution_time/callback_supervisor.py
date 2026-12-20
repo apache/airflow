@@ -40,6 +40,7 @@ from airflow.sdk._shared.module_loading import (
     accepts_keyword_args,
     get_unique_dag_module_name,
 )
+from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import CallbackTerminalState
 from airflow.sdk.bases.notifier import BaseNotifier
 from airflow.sdk.exceptions import ErrorType
@@ -645,13 +646,26 @@ def supervise_callback(
                 def _report_start() -> None:
                     try:
                         client.callbacks.start(callback_uuid)
-                    except Exception:
-                        log.warning(
-                            "Failed to report callback start",
-                            workload_id=id,
-                            attempt_id=str(attempt_id),
-                            exc_info=True,
-                        )
+                    except Exception as err:
+                        if isinstance(err, ServerResponseError) and err.response.status_code == 409:
+                            log.debug(
+                                "Callback start report rejected with 409 (likely already finished)",
+                                workload_id=id,
+                                attempt_id=str(attempt_id),
+                            )
+                        elif isinstance(err, RuntimeError) and client.is_closed is True:
+                            log.debug(
+                                "Callback start report skipped because client is closed (likely already finished)",
+                                workload_id=id,
+                                attempt_id=str(attempt_id),
+                            )
+                        else:
+                            log.warning(
+                                "Failed to report callback start",
+                                workload_id=id,
+                                attempt_id=str(attempt_id),
+                                exc_info=True,
+                            )
 
                 start_thread = threading.Thread(
                     target=_report_start,

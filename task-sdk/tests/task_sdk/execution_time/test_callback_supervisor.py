@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
 import signal
 import socket
@@ -42,7 +43,7 @@ from task_sdk import make_client
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.sdk import DAG, BaseNotifier, CallbackMeta, CallbackSource, DeadlineContext, Param, timezone
 from airflow.sdk._shared.module_loading import get_unique_dag_module_name
-from airflow.sdk.api.client import API_TIMEOUT, CallbackOperations, Client
+from airflow.sdk.api.client import API_TIMEOUT, CallbackOperations, Client, ServerResponseError
 from airflow.sdk.api.datamodels._generated import CallbackTerminalState, DagRunState, DagRunType, XComResponse
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.callback_supervisor import (
@@ -1083,6 +1084,99 @@ class TestSuperviseCallbackExchangesTokenFirst:
             state=CallbackTerminalState.SUCCESS,
             output=None,
         )
+
+    @pytest.mark.parametrize(
+        ("status_code", "expected_level", "expect_exc_info"),
+        [
+            pytest.param(409, "debug", False, id="409-expected-race"),
+            pytest.param(500, "warning", True, id="500-unexpected-error"),
+        ],
+    )
+    @pytest.mark.log_level(logging.DEBUG)
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True)
+    @patch.object(CallbackSubprocess, "start", autospec=True)
+    def test_start_server_response_error_log_level(
+        self,
+        mock_start,
+        _nondumpable,
+        callback_client,
+        captured_logs,
+        status_code,
+        expected_level,
+        expect_exc_info,
+    ):
+        attempt_id = uuid.uuid4()
+        callback_client.callbacks.run.return_value = attempt_id
+        request = httpx2.Request("PATCH", "http://test/execution/callbacks/start")
+        response = httpx2.Response(
+            status_code,
+            json={"detail": {"reason": "error"}},
+            request=request,
+        )
+        callback_client.callbacks.start.side_effect = ServerResponseError(
+            "Server returned error", request=request, response=response
+        )
+        mock_start.return_value.wait.return_value = 0
+
+        assert self._supervise(callback_client) == 0
+        callback_client.callbacks.start.assert_called_once_with(uuid.UUID(self.CALLBACK_ID))
+        callback_client.callbacks.finish.assert_called_once_with(
+            uuid.UUID(self.CALLBACK_ID),
+            state=CallbackTerminalState.SUCCESS,
+            output=None,
+        )
+        matching = [
+            entry
+            for entry in captured_logs
+            if entry["level"] == expected_level and str(entry.get("attempt_id")) == str(attempt_id)
+        ]
+        assert len(matching) == 1
+        assert bool(matching[0].get("exc_info")) is expect_exc_info
+        if expected_level == "debug":
+            assert not [entry for entry in captured_logs if entry["level"] == "warning"]
+
+    @pytest.mark.parametrize(
+        ("is_closed", "expected_level", "expect_exc_info"),
+        [
+            pytest.param(True, "debug", False, id="client-closed-expected-race"),
+            pytest.param(False, "warning", True, id="client-open-unexpected-error"),
+        ],
+    )
+    @pytest.mark.log_level(logging.DEBUG)
+    @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True)
+    @patch.object(CallbackSubprocess, "start", autospec=True)
+    def test_start_runtime_error_log_level(
+        self,
+        mock_start,
+        _nondumpable,
+        callback_client,
+        captured_logs,
+        is_closed,
+        expected_level,
+        expect_exc_info,
+    ):
+        attempt_id = uuid.uuid4()
+        callback_client.is_closed = is_closed
+        callback_client.callbacks.run.return_value = attempt_id
+        callback_client.callbacks.start.side_effect = RuntimeError("client closed")
+        mock_start.return_value.wait.return_value = 0
+
+        assert self._supervise(callback_client) == 0
+        callback_client.callbacks.start.assert_called_once_with(uuid.UUID(self.CALLBACK_ID))
+        callback_client.callbacks.finish.assert_called_once_with(
+            uuid.UUID(self.CALLBACK_ID),
+            state=CallbackTerminalState.SUCCESS,
+            output=None,
+        )
+        matching = [
+            entry
+            for entry in captured_logs
+            if entry["level"] == expected_level and str(entry.get("attempt_id")) == str(attempt_id)
+        ]
+        assert len(matching) == 1
+        assert bool(matching[0].get("exc_info")) is expect_exc_info
+        if expected_level == "debug":
+            assert not [entry for entry in captured_logs if entry["level"] == "warning"]
 
     @patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True)
     @patch.object(CallbackSubprocess, "start", autospec=True)

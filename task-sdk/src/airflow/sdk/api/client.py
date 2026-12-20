@@ -1363,7 +1363,6 @@ class CallbackOperations:
     def start(self, callback_id: uuid.UUID) -> None:
         """Report that the callback execution subprocess has started for this attempt."""
         request_kwargs: dict[str, Any] = {
-            "retry": False,
             "timeout": httpx2.Timeout(API_TIMEOUT),
         }
         if isinstance(self.client.auth, BearerAuth):
