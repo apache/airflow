@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -175,29 +176,76 @@ class SQLCheckResult:
 # StatsD only accepts these characters in a metric name, and with InfluxDB-style tags (or the legacy
 # names) the tag values become part of the name: one other character, as in ``interval_COUNT(*)``,
 # and the whole metric is dropped.
-_INVALID_METRIC_TAG_CHARACTERS = re.compile(r"[^A-Za-z0-9_./-]")
+_INVALID_METRIC_TAG_CHARACTERS = re.compile(r"[^A-Za-z0-9_./-]+")
+# Characters that set two checks apart (``amount > 0`` and ``amount < 0``) become words rather than ``_``.
+# Longer operators come first.
+_METRIC_TAG_WORDS = (
+    (">=", "ge"),
+    ("<=", "le"),
+    ("!=", "ne"),
+    ("<>", "ne"),
+    (">", "gt"),
+    ("<", "lt"),
+    ("=", "eq"),
+    ("*", "star"),
+    ("+", "plus"),
+    ("%", "pct"),
+)
 
 
-def _check_metric_tags(dag_id: str, task_id: str, result: SQLCheckResult) -> dict[str, str]:
+def _get_short_hash(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()[:8]
+
+
+def _build_metric_tag_value(value: str) -> str:
     """
-    Tags of the check metrics. Unset fields (no table, no column) are left out.
+    Return ``value`` made valid for StatsD.
 
-    Characters that StatsD does not accept in a metric name become ``_``.
+    A valid value is kept as it is. Otherwise operators become words (``amount > 0`` is sent as
+    ``amount_gt_0``) and other characters ``_``; a value with nothing left becomes a short hash of itself.
     """
+    if not _INVALID_METRIC_TAG_CHARACTERS.search(value):
+        return value
+    with_words = value
+    for operator, word in _METRIC_TAG_WORDS:
+        with_words = with_words.replace(operator, f" {word} ")
+    built = _INVALID_METRIC_TAG_CHARACTERS.sub("_", with_words).strip("_")
+    return built or _get_short_hash(value)
+
+
+def _build_check_metric_names(results: Sequence[SQLCheckResult]) -> list[str]:
+    """
+    Return the ``check_name`` tag of each check result, made valid for StatsD.
+
+    Two checks of a task whose names still end up the same get a short hash of their name added, so that
+    their metrics never share a series.
+    """
+    names = [_build_metric_tag_value(result.name) for result in results]
+    originals_by_name: dict[str, set[str]] = {}
+    for result, name in zip(results, names):
+        originals_by_name.setdefault(name, set()).add(result.name)
+    return [
+        f"{name}_{_get_short_hash(result.name)}"
+        if len(originals_by_name[name]) > 1 and name != result.name
+        else name
+        for result, name in zip(results, names)
+    ]
+
+
+def _build_check_metric_tags(
+    dag_id: str, task_id: str, result: SQLCheckResult, check_name: str
+) -> dict[str, str]:
+    """Return the tags of the check metrics; unset fields (no table, no column) are left out."""
     tags = {
         "dag_id": dag_id,
         "task_id": task_id,
-        "check_name": result.name,
+        "check_name": check_name,
         "check_type": result.check_type,
         "severity": result.severity,
         "table": result.table,
         "column": result.column,
     }
-    return {
-        k: _INVALID_METRIC_TAG_CHARACTERS.sub("_", str(v))
-        for k, v in tags.items()
-        if v is not None and v != ""
-    }
+    return {k: _build_metric_tag_value(str(v)) for k, v in tags.items() if v is not None and v != ""}
 
 
 def _check_value_as_number(result: SQLCheckResult) -> float | None:
@@ -309,31 +357,33 @@ class BaseSQLOperator(BaseOperator):
         Send metrics for every entry in ``self.check_results``.
 
         Called by the check metrics listener once Airflow has decided the state of the task
-        instance, so ``final_attempt`` is Airflow's own retry decision. A problem with one
-        check is logged and does not stop the metrics of the other checks.
+        instance, so ``final_attempt`` is Airflow's own retry decision. The metrics loggers handle
+        their own errors (an invalid name is logged and dropped, a failed send is ignored); any other
+        error is a bug here and reaches the listener, which logs it without failing the task.
         """
-        final = "true" if final_attempt else "false"
-        for result in self.check_results:
-            try:
-                tags = _check_metric_tags(self.dag_id, self.task_id, result)
-                outcome = "passed" if result.success else "failed"
-                # Every combination of outcome and final_attempt is sent on every run, all but
-                # the actual one with a count of 0, so all series of a check exist after its first
-                # run: increase() in Prometheus does not count the first sample of a new series,
-                # and a later first failure would be lost otherwise.
-                for counted_outcome in ("passed", "failed"):
-                    for counted_final in ("true", "false"):
-                        Stats.incr(
-                            "common_sql.check_results",
-                            count=int(counted_outcome == outcome and counted_final == final),
-                            tags={**tags, "outcome": counted_outcome, "final_attempt": counted_final},
-                        )
-                Stats.gauge("common_sql.check_status", 1 if result.success else 0, tags=tags)
-                value = self._get_check_metric_value(result)
-                if value is not None:
-                    Stats.gauge("common_sql.check_value", value, tags=tags)
-            except Exception:
-                self.log.warning("Failed to send the metrics of check %s", result.name, exc_info=True)
+        check_names = _build_check_metric_names(self.check_results)
+        for result, check_name in zip(self.check_results, check_names):
+            tags = _build_check_metric_tags(self.dag_id, self.task_id, result, check_name)
+            value = self._get_check_metric_value(result)
+            # Every combination of outcome and final_attempt is sent on every run, all but the actual
+            # one with a count of 0, so all series of a check exist after its first run: increase()
+            # in Prometheus does not count the first sample of a new series.
+            for counted_success in (True, False):
+                for counted_final_attempt in (True, False):
+                    Stats.incr(
+                        "common_sql.check_results",
+                        count=int(
+                            counted_success == result.success and counted_final_attempt == final_attempt
+                        ),
+                        tags={
+                            **tags,
+                            "outcome": "passed" if counted_success else "failed",
+                            "final_attempt": "true" if counted_final_attempt else "false",
+                        },
+                    )
+            Stats.gauge("common_sql.check_status", 1 if result.success else 0, tags=tags)
+            if value is not None:
+                Stats.gauge("common_sql.check_value", value, tags=tags)
 
     def _get_check_metric_value(self, result: SQLCheckResult) -> float | None:
         """Return the value to send as ``common_sql.check_value`` for a check result, or None to send none."""

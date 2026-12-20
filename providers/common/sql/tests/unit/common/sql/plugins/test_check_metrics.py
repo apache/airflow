@@ -17,12 +17,14 @@
 # under the License.
 from __future__ import annotations
 
+import importlib.metadata
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.sql.get_provider_info import get_provider_info
 from airflow.providers.common.sql.operators.sql import SQLCheckOperator
 from airflow.providers.common.sql.plugins import check_metrics
 from airflow.providers.common.sql.plugins.check_metrics import (
@@ -30,8 +32,6 @@ from airflow.providers.common.sql.plugins.check_metrics import (
     CommonSQLCheckMetricsPlugin,
 )
 from airflow.utils.state import TaskInstanceState
-
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
 
 @pytest.fixture
@@ -113,12 +113,17 @@ class TestCheckMetricsListener:
     @mock.patch.object(check_metrics.log, "warning", autospec=True)
     def test_error_while_sending_is_logged_and_not_raised(self, warning, operator):
         operator._emit_check_metrics.side_effect = RuntimeError("boom")
+        task_instance = SimpleNamespace(task=operator)
 
         CheckMetricsListener().on_task_instance_success(
-            previous_state=TaskInstanceState.RUNNING, task_instance=SimpleNamespace(task=operator)
+            previous_state=TaskInstanceState.RUNNING, task_instance=task_instance
         )
 
-        warning.assert_called_once()
+        warning.assert_called_once_with(
+            "Failed to send the check metrics of %s", task_instance, exc_info=True
+        )
+        # Reset before sending, so a later call cannot send the same results again.
+        assert operator._check_metrics_pending is False
 
     def test_plugin_registers_the_listener(self):
         assert CommonSQLCheckMetricsPlugin.name == "common_sql_check_metrics"
@@ -126,9 +131,61 @@ class TestCheckMetricsListener:
             CheckMetricsListener
         ]
 
+    def test_plugin_is_discovered_through_its_entry_point(self):
+        """Airflow loads provider plugins from the airflow.plugins entry points of installed packages."""
+        entry_points = [
+            entry_point
+            for entry_point in importlib.metadata.entry_points(group="airflow.plugins")
+            if entry_point.name == "common_sql"
+        ]
 
-@pytest.mark.db_test
-@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Runs the Airflow 3 task runner")
+        assert [entry_point.load() for entry_point in entry_points] == [CommonSQLCheckMetricsPlugin]
+        assert get_provider_info()["plugins"] == [
+            {
+                "name": "common_sql",
+                "plugin-class": "airflow.providers.common.sql.plugins.check_metrics.CommonSQLCheckMetricsPlugin",
+            }
+        ]
+
+
+class TestCheckMetricsOnRepeatedRuns:
+    @mock.patch.object(SQLCheckOperator, "get_db_hook", autospec=True)
+    @mock.patch("airflow.providers.common.sql.operators.sql.Stats", spec_set=["incr", "gauge"])
+    def test_failed_run_then_passed_run_of_one_operator(self, stats, mock_get_db_hook):
+        """Each run marks its own results again, and only those are sent."""
+        operator = SQLCheckOperator(task_id="rule", sql="SELECT ok")
+        listener = CheckMetricsListener()
+
+        mock_get_db_hook.return_value.get_first.return_value = [False]
+        with pytest.raises(AirflowException, match="Test failed"):
+            operator.execute(context={})
+        listener.on_task_instance_failed(
+            previous_state=TaskInstanceState.RUNNING,
+            task_instance=SimpleNamespace(task=operator, state=TaskInstanceState.UP_FOR_RETRY),
+        )
+        first_run = stats.mock_calls[:]
+        stats.reset_mock()
+
+        mock_get_db_hook.return_value.get_first.return_value = [True]
+        operator.execute(context={})
+        assert operator._check_metrics_pending is True
+        listener.on_task_instance_success(
+            previous_state=TaskInstanceState.RUNNING, task_instance=SimpleNamespace(task=operator)
+        )
+
+        def counted(calls):
+            return [
+                (c.kwargs["tags"]["outcome"], c.kwargs["tags"]["final_attempt"])
+                for c in calls
+                if c[0] == "incr" and c.kwargs["count"] == 1
+            ]
+
+        assert counted(first_run) == [("failed", "false")]
+        assert counted(stats.mock_calls) == [("passed", "true")]
+        assert len(operator.check_results) == 1
+        assert operator._check_metrics_pending is False
+
+
 class TestCheckMetricsWithTheTaskRunner:
     """Run a check operator through Airflow's task runner, which decides whether it is retried."""
 

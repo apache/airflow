@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import importlib.util
 import inspect
 from types import SimpleNamespace
@@ -45,7 +46,8 @@ from airflow.providers.common.sql.operators.sql import (
     SQLTableCheckOperator,
     SQLThresholdCheckOperator,
     SQLValueCheckOperator,
-    _check_metric_tags,
+    _build_check_metric_names,
+    _build_metric_tag_value,
     _check_value_as_number,
 )
 from airflow.providers.postgres.hooks.postgres import PostgresHook
@@ -2605,19 +2607,18 @@ class TestCheckMetrics:
         ]
 
     @staticmethod
-    def _execute(operator, context=None, marked=True) -> bool:
+    def _run_checks(operator, context=None, fails_with: str | None = None) -> None:
         """
-        Run the checks of ``operator``; return True when they made the task fail.
+        Run the checks of ``operator``, expecting them to fail with ``fails_with`` when it is set.
 
-        Also check that the operator marked its results as ready for the listener (``marked``).
+        Also check that the operator marked its results as ready for the listener.
         """
-        try:
+        if fails_with is None:
             operator.execute(context=context if context is not None else {})
-            failed = False
-        except AirflowException:
-            failed = True
-        assert operator._check_metrics_pending is marked
-        return failed
+        else:
+            with pytest.raises(AirflowException, match=fails_with):
+                operator.execute(context=context if context is not None else {})
+        assert operator._check_metrics_pending is True
 
     @staticmethod
     def _column_check_operator(monkeypatch, records, **kwargs):
@@ -2639,7 +2640,7 @@ class TestCheckMetrics:
         operator = self._column_check_operator(monkeypatch, [("id", "null_check", 0), ("amount", "max", 150)])
         assert operator._check_metrics_pending is False
 
-        assert self._execute(operator) is True
+        self._run_checks(operator, fails_with="Test failed")
 
         assert operator._check_metrics_pending is True
         assert len(operator.check_results) == 2
@@ -2647,7 +2648,7 @@ class TestCheckMetrics:
 
     def test_column_check_sends_results_status_and_values(self, mock_stats, monkeypatch):
         operator = self._column_check_operator(monkeypatch, [("id", "null_check", 0), ("amount", "max", 150)])
-        self._execute(operator)
+        self._run_checks(operator, fails_with="Test failed")
 
         operator._emit_check_metrics(final_attempt=True)
 
@@ -2719,7 +2720,7 @@ class TestCheckMetrics:
     def test_attempt_that_will_be_retried(self, mock_stats, monkeypatch):
         """A passed and a failed check on an attempt that Airflow retries: both counted as not final."""
         operator = self._column_check_operator(monkeypatch, [("id", "null_check", 0), ("amount", "max", 150)])
-        self._execute(operator)
+        self._run_checks(operator, fails_with="Test failed")
 
         operator._emit_check_metrics(final_attempt=False)
 
@@ -2741,7 +2742,7 @@ class TestCheckMetrics:
     def test_boolean_check(self, mock_get_db_hook, mock_stats, first, outcome, status):
         mock_get_db_hook.return_value.get_first.return_value = first
         operator = SQLCheckOperator(task_id="rule", sql="SELECT share <= 0.3 FROM t")
-        assert self._execute(operator) is (outcome == "failed")
+        self._run_checks(operator, fails_with="Test failed" if outcome == "failed" else None)
 
         operator._emit_check_metrics(final_attempt=True)
 
@@ -2774,7 +2775,9 @@ class TestCheckMetrics:
         operator = SQLThresholdCheckOperator(
             task_id="max_client_share", sql="SELECT share", min_threshold=0.1, max_threshold=0.3
         )
-        assert self._execute(operator) is (outcome == "failed")
+        self._run_checks(
+            operator, fails_with='Threshold Check: "max_client_share" failed' if outcome == "failed" else None
+        )
 
         operator._emit_check_metrics(final_attempt=True)
 
@@ -2790,7 +2793,7 @@ class TestCheckMetrics:
     def test_value_check(self, mock_get_db_hook, mock_stats, row, outcome, status):
         mock_get_db_hook.return_value.get_first.return_value = row
         operator = SQLValueCheckOperator(task_id="orders_count", sql="SELECT COUNT(*) FROM t", pass_value=10)
-        assert self._execute(operator) is (outcome == "failed")
+        self._run_checks(operator, fails_with="Test failed" if outcome == "failed" else None)
 
         operator._emit_check_metrics(final_attempt=True)
 
@@ -2813,13 +2816,17 @@ class TestCheckMetrics:
         operator = SQLIntervalCheckOperator(
             task_id="interval", table="orders", metrics_thresholds={"COUNT(*)": 1.5}
         )
-        assert self._execute(operator, context={"ds": "2026-12-15"}) is (outcome == "failed")
+        self._run_checks(
+            operator,
+            context={"ds": "2026-12-15"},
+            fails_with="The following tests have failed" if outcome == "failed" else None,
+        )
 
         operator._emit_check_metrics(final_attempt=True)
 
-        assert self._counted(mock_stats) == [("interval_COUNT___", outcome, "true")]
-        assert self._gauges(mock_stats, "common_sql.check_status") == [("interval_COUNT___", status)]
-        assert self._gauges(mock_stats, "common_sql.check_value") == [("interval_COUNT___", ratio)]
+        assert self._counted(mock_stats) == [("interval_COUNT_star", outcome, "true")]
+        assert self._gauges(mock_stats, "common_sql.check_status") == [("interval_COUNT_star", status)]
+        assert self._gauges(mock_stats, "common_sql.check_value") == [("interval_COUNT_star", ratio)]
 
     @pytest.mark.parametrize(
         "rows",
@@ -2832,13 +2839,13 @@ class TestCheckMetrics:
         operator = SQLIntervalCheckOperator(
             task_id="interval", table="orders", metrics_thresholds={"COUNT(*)": 1.5}
         )
-        assert self._execute(operator, context={"ds": "2026-12-15"}) is False
+        self._run_checks(operator, context={"ds": "2026-12-15"})
         assert operator.check_results[0].actual == "0"
 
         operator._emit_check_metrics(final_attempt=True)
 
-        assert self._counted(mock_stats) == [("interval_COUNT___", "passed", "true")]
-        assert self._gauges(mock_stats, "common_sql.check_status") == [("interval_COUNT___", 1)]
+        assert self._counted(mock_stats) == [("interval_COUNT_star", "passed", "true")]
+        assert self._gauges(mock_stats, "common_sql.check_status") == [("interval_COUNT_star", 1)]
         assert self._gauges(mock_stats, "common_sql.check_value") == []
 
     @mock.patch.object(SQLIntervalCheckOperator, "get_db_hook", autospec=True)
@@ -2858,7 +2865,7 @@ class TestCheckMetrics:
         operator = SQLIntervalCheckOperator(
             task_id="interval", table="orders", metrics_thresholds={"COUNT(*)": 1.5}
         )
-        self._execute(operator, context={"ds": "2026-12-15"})
+        self._run_checks(operator, context={"ds": "2026-12-15"}, fails_with="The following tests have failed")
 
         with (
             conf_vars({("metrics", "statsd_influxdb_enabled"): "True"}),
@@ -2870,7 +2877,7 @@ class TestCheckMetrics:
 
         sent = [c.args[0] for c in client.incr.call_args_list + client.gauge.call_args_list]
         assert len(sent) == 6  # 4 counter combinations, the status and the value
-        assert all(",check_name=interval_COUNT___," in name for name in sent)
+        assert all(",check_name=interval_COUNT_star," in name for name in sent)
 
     def test_table_check_with_records(self, mock_stats, monkeypatch):
         operator = SQLTableCheckOperator(
@@ -2885,7 +2892,7 @@ class TestCheckMetrics:
         monkeypatch.setattr(
             MockHook, "get_records", lambda *args: [("row_count_check", 1), ("amount_check", 0)]
         )
-        assert self._execute(operator) is True
+        self._run_checks(operator, fails_with="Test failed")
 
         operator._emit_check_metrics(final_attempt=True)
 
@@ -2910,7 +2917,8 @@ class TestCheckMetrics:
         monkeypatch.setattr(operator, "get_db_hook", _get_mock_db_hook)
         monkeypatch.setattr(MockHook, "get_records", lambda *args: [])
 
-        assert self._execute(operator, marked=False) is False
+        operator.execute(context={})
+        assert operator._check_metrics_pending is False
 
     def test_table_check_with_no_rows_fails_without_accept_none(self, mock_stats, monkeypatch):
         operator = SQLTableCheckOperator(
@@ -2948,44 +2956,17 @@ class TestCheckMetrics:
         assert operator._check_metrics_pending is False
 
     @pytest.mark.parametrize("method", ["incr", "gauge"])
-    def test_metrics_error_on_one_check_does_not_stop_the_others(self, mock_stats, monkeypatch, method):
-        def fail_for_id_check(*args, tags, **kwargs):
-            if tags["check_name"] == "id.null_check":
-                raise OSError("statsd is down")
-
-        getattr(mock_stats, method).side_effect = fail_for_id_check
+    def test_metrics_error_is_not_swallowed(self, mock_stats, monkeypatch, method):
+        """The metrics loggers handle their own errors; anything else reaches the listener, which logs it."""
+        getattr(mock_stats, method).side_effect = RuntimeError("bug")
         operator = self._column_check_operator(monkeypatch, [("id", "null_check", 0), ("amount", "max", 150)])
-        self._execute(operator)
+        self._run_checks(operator, fails_with="Test failed")
 
-        operator._emit_check_metrics(final_attempt=True)
-
-        # The second check is sent in full, whichever call failed for the first one.
-        amount = [
-            (call_method, metric, value)
-            for call_method, metric, value, tags in self._sent(mock_stats)
-            if tags["check_name"] == "amount.max"
-        ]
-        assert amount == [
-            ("incr", "common_sql.check_results", 0),
-            ("incr", "common_sql.check_results", 0),
-            ("incr", "common_sql.check_results", 1),
-            ("incr", "common_sql.check_results", 0),
-            ("gauge", "common_sql.check_status", 0),
-            ("gauge", "common_sql.check_value", 150.0),
-        ]
-
-    def test_metrics_error_is_logged(self, mock_stats, monkeypatch):
-        mock_stats.gauge.side_effect = OSError("statsd is down")
-        operator = self._column_check_operator(monkeypatch, [("id", "null_check", 0), ("amount", "max", 1)])
-        self._execute(operator)
-
-        with mock.patch.object(operator.log, "warning", autospec=True) as warning:
+        with pytest.raises(RuntimeError, match="bug"):
             operator._emit_check_metrics(final_attempt=True)
 
-        assert warning.call_args_list == [
-            mock.call("Failed to send the metrics of check %s", "id.null_check", exc_info=True),
-            mock.call("Failed to send the metrics of check %s", "amount.max", exc_info=True),
-        ]
+        # Raised from the first call, not caught and carried on.
+        assert getattr(mock_stats, method).call_count == 1
 
     def test_no_check_results_no_metrics(self, mock_stats):
         operator = SQLCheckOperator(task_id="rule", sql="SELECT 1")
@@ -2993,31 +2974,72 @@ class TestCheckMetrics:
         assert mock_stats.mock_calls == []
 
     @pytest.mark.parametrize(
-        ("name", "table", "column", "expected"),
+        ("value", "expected"),
         [
-            pytest.param("interval_COUNT(*)", None, None, {"check_name": "interval_COUNT___"}, id="interval"),
-            pytest.param(
-                "amount > 0",
-                "finance.table_1",
-                "amount",
-                {"check_name": "amount___0", "table": "finance.table_1", "column": "amount"},
-                id="spaces-kept-dots",
-            ),
-            pytest.param(
-                "row_count",
-                "my-db/table_2",
-                "Сумма",
-                {"check_name": "row_count", "table": "my-db/table_2", "column": "_____"},
-                id="dash-slash-non-ascii",
-            ),
+            pytest.param("amount.max", "amount.max", id="valid-kept"),
+            pytest.param("a__b-c/d", "a__b-c/d", id="valid-underscores-kept"),
+            pytest.param("_private_", "_private_", id="valid-edge-underscores-kept"),
+            pytest.param("interval_COUNT(*)", "interval_COUNT_star", id="star"),
+            pytest.param("interval_SUM(amount)", "interval_SUM_amount", id="parentheses"),
+            pytest.param("amount > 0", "amount_gt_0", id="gt"),
+            pytest.param("amount < 0", "amount_lt_0", id="lt"),
+            pytest.param("amount >= 0", "amount_ge_0", id="ge"),
+            pytest.param("amount <= 0", "amount_le_0", id="le"),
+            pytest.param("status != 'done'", "status_ne_done", id="ne"),
+            pytest.param("status <> 'done'", "status_ne_done", id="ne-sql"),
+            pytest.param("amount = 0", "amount_eq_0", id="eq"),
+            pytest.param("a + b % 2", "a_plus_b_pct_2", id="plus-pct"),
+            pytest.param("Сумма", hashlib.sha256("Сумма".encode()).hexdigest()[:8], id="nothing-left"),
         ],
     )
-    def test_tag_values_are_made_statsd_safe(self, name, table, column, expected):
-        result = SQLCheckResult(
-            name=name, check_type="accepted_range", success=True, table=table, column=column
+    def test_metric_tag_values_are_made_valid_for_statsd(self, value, expected):
+        assert _build_metric_tag_value(value) == expected
+
+    def test_check_names_that_still_collide_get_a_hash(self):
+        def result(name):
+            return SQLCheckResult(name=name, check_type="expression_is_true", success=True)
+
+        def short_hash(name):
+            return hashlib.sha256(name.encode()).hexdigest()[:8]
+
+        names = _build_check_metric_names(
+            [
+                result("SUM(a, b)"),
+                result("SUM(a b)"),
+                result("SUM_a_b"),
+                result("amount > 0"),
+                result("amount < 0"),
+            ]
         )
-        tags = _check_metric_tags("dag", "task", result)
-        assert {k: v for k, v in tags.items() if k in ("check_name", "table", "column")} == expected
+
+        assert names == [
+            f"SUM_a_b_{short_hash('SUM(a, b)')}",
+            f"SUM_a_b_{short_hash('SUM(a b)')}",
+            "SUM_a_b",  # a valid name is kept as it is
+            "amount_gt_0",
+            "amount_lt_0",
+        ]
+
+    def test_table_and_column_tags_are_made_valid_for_statsd(self, mock_stats):
+        operator = SQLCheckOperator(task_id="rule", sql="SELECT 1")
+        operator.check_results = [
+            SQLCheckResult(
+                name="amount > 0",
+                check_type="accepted_range",
+                success=True,
+                table="finance.table 1",
+                column="amount (usd)",
+            )
+        ]
+
+        operator._emit_check_metrics(final_attempt=True)
+
+        tags = self._sent(mock_stats)[-1][3]
+        assert {k: tags[k] for k in ("check_name", "table", "column")} == {
+            "check_name": "amount_gt_0",
+            "table": "finance.table_1",
+            "column": "amount_usd",
+        }
 
     @pytest.mark.parametrize(
         ("actual", "check_type", "expected"),
