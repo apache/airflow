@@ -211,17 +211,18 @@ def test_macos_clone_without_nofollow_any_fails_closed(tmp_path, monkeypatch):
         compact_worktree._clone(tmp_path / "source", tmp_path / "copy")
 
 
-def test_clone_failure_retains_checkout(repo, tmp_path, clones, monkeypatch):
+@pytest.mark.parametrize("code", [errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.EXDEV, errno.ENOSYS])
+def test_clone_failure_retains_checkout(repo, tmp_path, clones, monkeypatch, code):
     def unsupported(source, temporary):
         temporary.write_text("incomplete")
-        raise OSError(errno.ENOTSUP, "unsupported")
+        raise OSError(code, "unsupported")
 
     monkeypatch.setattr(compact_worktree, "_clone", unsupported)
     target = tmp_path / "target"
     result = CliRunner().invoke(setup_commands.add_worktree, [str(target)])
     assert result.exit_code == 0
     assert "Shared 0 files" in result.output
-    assert "unsupported" in result.output
+    assert "Breeze could not share files here. You can use the worktree as usual." in result.output
     assert git(target, "status", "--porcelain") == ""
     assert (target / "stable").read_text() == "stable"
 
@@ -255,8 +256,10 @@ def test_native_clone_preserves_independent_writes(repo, tmp_path, nul_worktree_
     target = tmp_path / "target"
     try:
         compact_worktree._clone(repo / "stable", tmp_path / "probe")
+    except compact_worktree._IncompatibleReflink as error:
+        pytest.skip(f"File cloning unavailable for this pair: {error.__cause__}")
     except OSError as error:
-        if error.errno not in (errno.ENOTSUP, errno.ENOTTY, errno.EXDEV, errno.ENOSYS):
+        if error.errno not in compact_worktree._CLONE_UNAVAILABLE:
             raise
         pytest.skip(f"File cloning unavailable: {error}")
     assert compact_worktree.create_worktree(repo, target, "HEAD") == (3, "")
@@ -265,7 +268,19 @@ def test_native_clone_preserves_independent_writes(repo, tmp_path, nul_worktree_
     assert git(target, "diff", "--name-only") == "stable"
 
 
-@pytest.mark.parametrize("name", compact_worktree._GIT_OVERRIDES)
+@pytest.mark.parametrize(
+    "name",
+    [
+        "GIT_CONFIG",
+        "GIT_INDEX_FILE",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_PREFIX",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ],
+)
 def test_refuses_git_path_overrides(repo, tmp_path, monkeypatch, name):
     monkeypatch.setenv(name, str(tmp_path / "other-index"))
     target = tmp_path / "target"
@@ -405,19 +420,46 @@ def test_ineligible_donor(repo, tmp_path, clones):
     assert git(target, "status", "--porcelain") == ""
 
 
-def test_partial_failure_keeps_completed_clones(repo, tmp_path, clones, monkeypatch):
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.ENOTSUP, errno.EINVAL])
+def test_partial_failure_keeps_completed_clones(repo, tmp_path, clones, monkeypatch, code):
     clone = compact_worktree._clone
 
     def fail_after_one(source, temporary):
         if clones:
-            raise OSError(errno.ENOSPC, "full")
+            raise OSError(code, os.strerror(code))
         clone(source, temporary)
 
     monkeypatch.setattr(compact_worktree, "_clone", fail_after_one)
     target = tmp_path / "target"
     count, message = compact_worktree.create_worktree(repo, target, "HEAD")
     assert count == 1
-    assert "full" in message
+    assert "Stopped sharing files" in message
+    assert os.strerror(code) in message
+    assert git(target, "status", "--porcelain") == ""
+
+
+def test_partial_failure_and_failed_index_refresh(repo, tmp_path, clones, monkeypatch):
+    clone = compact_worktree._clone
+    run = compact_worktree._run_git
+
+    def fail_after_one(source, temporary):
+        if clones:
+            raise OSError(errno.ENOSPC, "disk full")
+        clone(source, temporary)
+
+    def fail_refresh(root, *args):
+        if args[0] == "update-index":
+            raise subprocess.CalledProcessError(1, ["git", *args])
+        return run(root, *args)
+
+    monkeypatch.setattr(compact_worktree, "_clone", fail_after_one)
+    monkeypatch.setattr(compact_worktree, "_run_git", fail_refresh)
+    target = tmp_path / "target"
+    result = CliRunner().invoke(setup_commands.add_worktree, [str(target)])
+    assert result.exit_code == 0, result.output
+    assert "Shared 1 file" in result.output
+    assert "disk full" in result.output
+    assert "update-index" in result.output
     assert git(target, "status", "--porcelain") == ""
 
 
@@ -520,7 +562,6 @@ def test_unreadable_source_does_not_stop_sharing(repo, tmp_path, clones, monkeyp
 
 
 def test_dirty_checkout_is_untouched(repo, tmp_path, clones):
-    # Edit between Git checkout and sharing without depending on a concurrent process.
     target = tmp_path / "target"
     git(repo, "worktree", "add", "--detach", target, "HEAD")
     (target / "stable").write_text("edited")
@@ -610,6 +651,31 @@ def test_symlink_loop_in_parent_is_a_cli_error(repo, tmp_path, flags):
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert "loop" in result.output
+
+
+@pytest.mark.parametrize("code", [errno.EINVAL, errno.EXDEV])
+@pytest.mark.parametrize("reject_all", [False, True])
+def test_linux_skips_incompatible_reflink_pair(
+    repo, tmp_path, monkeypatch, nul_worktree_list, code, reject_all
+):
+    def clone(destination, request, source):
+        data = os.read(source, 1024)
+        if reject_all or data == b"echo ok":
+            raise OSError(code, "Incompatible file pair")
+        destination.write(data)
+
+    monkeypatch.setattr(compact_worktree, "_MACOS", False)
+    monkeypatch.setattr(compact_worktree, "_FICLONE", 0)
+    monkeypatch.setattr(compact_worktree, "_read_attributes", lambda path: b"")
+    monkeypatch.setattr(compact_worktree, "fcntl", SimpleNamespace(ioctl=clone))
+    target = tmp_path / "target"
+    result = compact_worktree.create_worktree(repo, target, "HEAD")
+    if reject_all:
+        assert result == (0, "Breeze could not share files here. You can use the worktree as usual.")
+    else:
+        assert result == (2, "")
+    assert (target / "script").read_bytes() == b"echo ok"
+    assert git(target, "status", "--porcelain") == ""
 
 
 def test_linux_does_not_clone_through_a_directory_symlink(repo, tmp_path, monkeypatch, nul_worktree_list):

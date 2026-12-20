@@ -510,7 +510,6 @@ Pass ``--dry-run`` to resolve the revision and check the destination without cre
 On Git older than 2.36, the preview cannot check existing worktree registrations.
 Git checks out the specified revision with a detached HEAD. Omit the revision to use the current HEAD.
 Use a single revision that ``git rev-parse --verify`` resolves to a commit or a tag pointing to one.
-If Git interprets a commit message search as a range, use the full commit ID instead.
 The command uses local refs, so fetch first if you need the latest upstream commit.
 If your clone has no remote named ``upstream``, use a local branch or commit ID instead.
 

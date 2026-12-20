@@ -42,6 +42,7 @@ _ACL_TYPE_EXTENDED = 0x100
 _FICLONE = getattr(fcntl, "FICLONE", None)
 _LISTXATTR = getattr(os, "listxattr", None)
 _GETXATTR = getattr(os, "getxattr", None)
+_CLONE_UNAVAILABLE = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.EXDEV, errno.ENOSYS}
 _GIT_OVERRIDES = (
     "GIT_CONFIG",
     "GIT_INDEX_FILE",
@@ -58,6 +59,7 @@ _GIT_OVERRIDES = (
 def _get_libc() -> ctypes.CDLL:
     libc = ctypes.CDLL(None, use_errno=True)
     if _MACOS:
+        libc.acl_get_file.restype = ctypes.c_void_p
         libc.fclonefileat.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
     return libc
 
@@ -153,9 +155,13 @@ def _open_linux_source(source: Path) -> int:
         os.close(parent)
 
 
+class _IncompatibleReflink(Exception):
+    """The filesystem cannot share this file pair but may support others."""
+
+
 def _clone(source: Path, temporary: Path) -> None:
     if _MACOS:
-        # macOS 14 supports O_NOFOLLOW_ANY on open but rejects CLONE_NOFOLLOW_ANY on clonefile.
+        # Open both paths by descriptor because macOS 14 rejects the no-follow-any flag on clonefile.
         if _O_NOFOLLOW_ANY is None:
             raise OSError(errno.ENOTSUP, "Cannot open clone paths without following symlinks")
         flags = os.O_RDONLY | _O_NOFOLLOW_ANY
@@ -174,7 +180,13 @@ def _clone(source: Path, temporary: Path) -> None:
             os.fdopen(_open_linux_source(source), "rb") as src,
             temporary.open("xb") as dst,
         ):
-            fcntl.ioctl(dst, _FICLONE, src.fileno())
+            try:
+                fcntl.ioctl(dst, _FICLONE, src.fileno())
+            except OSError as error:
+                # Btrfs can reject one pair when their copy-on-write settings differ.
+                if error.errno in (errno.EINVAL, errno.EXDEV):
+                    raise _IncompatibleReflink from error
+                raise
     else:
         raise OSError(errno.ENOTSUP, "File cloning is unavailable")
 
@@ -205,7 +217,6 @@ def _read_attributes(path: Path) -> bytes | None:
 def _has_macos_acl(path: Path) -> bool:
     # An inherited macOS ACL can grant access even with mode 0700.
     libc = _get_libc()
-    libc.acl_get_file.restype = ctypes.c_void_p
     if acl := libc.acl_get_file(bytes(path), _ACL_TYPE_EXTENDED):
         libc.acl_free(ctypes.c_void_p(acl))
         return True
@@ -384,9 +395,11 @@ def create_worktree(
 def _share_checkout(root: Path, commit: str, target: Path) -> tuple[int, str]:
     count = 0
     reason = ""
+    incompatible = False
     try:
         if not _MACOS and _FICLONE is None:
             return 0, "This platform or Python version does not support file cloning."
+        # A relative core.hooksPath can point to a hook present only in the target revision.
         if _has_post_checkout_hook(target):
             return 0, "A post-checkout hook is configured."
         if _run_git(target, "status", "--porcelain", "-uno"):
@@ -406,16 +419,24 @@ def _share_checkout(root: Path, commit: str, target: Path) -> tuple[int, str]:
                 path = os.fsdecode(name)
                 try:
                     count += _share_file(source / path, target / path, temporary)
+                except _IncompatibleReflink:
+                    incompatible = True
                 except (FileNotFoundError, PermissionError, NotADirectoryError):
                     continue
                 except OSError as error:
-                    if error.errno != errno.ELOOP:
+                    if error.errno == errno.ELOOP:
+                        continue
+                    if not count and error.errno in _CLONE_UNAVAILABLE:
+                        incompatible = True
+                    else:
                         reason = f"Stopped sharing files. {error}"
-                        break
+                    break
         if count:
             _run_git(target, "update-index", "-q", "--refresh")
     except (OSError, subprocess.CalledProcessError) as error:
-        return count, f"Could not finish sharing files. {error}"
+        reason = f"{reason} Could not finish sharing files. {error}".lstrip()
     if not count and not reason:
+        if incompatible:
+            return 0, "Breeze could not share files here. You can use the worktree as usual."
         reason = "No eligible files matched the checkout."
     return count, reason

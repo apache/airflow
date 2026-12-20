@@ -87,7 +87,8 @@ def setup_group():
 @option_verbose
 @option_dry_run
 def add_worktree(destination: Path, revision: str):
-    """Create a detached Git worktree and share identical files using copy-on-write where available.
+    """
+    Create a detached Git worktree and share identical files using copy-on-write where available.
 
     With --dry-run, resolve the revision and check the destination without creating a worktree.
     """
