@@ -28,8 +28,8 @@ shared.
 Supported capabilities
 ----------------------
 
-* Airflow connection based Hub authentication, with Hub SDK fallback when the
-  default connection is absent.
+* Hub authentication using the Airflow connection password, followed by
+  ``HF_TOKEN`` and ``HF_HUB_TOKEN`` environment variables.
 * Revision pinning and source provenance for Hub dataset loads.
 * Split aware Parquet handoff with features metadata and content fingerprints.
 * Synchronous publication of materialized or streamed datasets with the Hub

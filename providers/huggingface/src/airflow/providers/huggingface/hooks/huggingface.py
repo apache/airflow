@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 from urllib.parse import quote
@@ -63,11 +64,10 @@ class HuggingFaceHook(BaseHook):
     """
     Access Hugging Face Datasets and Hub APIs using an Airflow connection.
 
-    If ``huggingface_default`` is absent, or no connection ID is configured,
-    huggingface_hub may use ``HF_TOKEN`` or a cached worker login. A missing
-    explicitly named connection raises Airflow's connection-not-found
-    exception. An existing connection with no password disables SDK
-    authentication fallback.
+    The connection password takes precedence. When it is absent, the hook
+    checks ``HF_TOKEN`` and ``HF_HUB_TOKEN`` in the current process. Public Hub
+    operations can run without a token. A missing explicitly named connection
+    raises Airflow's connection-not-found exception.
     """
 
     conn_name_attr = "huggingface_conn_id"
@@ -95,22 +95,34 @@ class HuggingFaceHook(BaseHook):
             "relabeling": {"password": "Access token"},
         }
 
-    def get_token(self) -> str | bool | None:
-        """Return the connection token, ``False`` to disable authentication, or ``None`` for SDK fallback."""
+    def _resolve_token(self, connection: Any | None = None) -> str | None:
+        """Resolve an Airflow connection token or an explicit environment token."""
+        token = getattr(connection, "password", None)
+        if token:
+            self.log.info("Hugging Face token source: Airflow connection.")
+            return token
+        token = os.getenv("HF_TOKEN") or os.getenv("HF_HUB_TOKEN")
+        self.log.info("Hugging Face token source: %s.", "environment" if token else "none")
+        return token
+
+    def get_token(self) -> str | None:
+        """Return a connection token or an explicit ``HF_TOKEN``/``HF_HUB_TOKEN`` value."""
         if not self.huggingface_conn_id:
-            return None
+            return self._resolve_token()
         try:
             connection = self.get_connection(self.huggingface_conn_id)
         except AirflowNotFoundException:
-            if self._allow_ambient_fallback:
-                return None
-            raise
-        return connection.password or False
+            if not self._allow_ambient_fallback:
+                raise
+            connection = None
+        return self._resolve_token(connection)
 
     def get_conn(self) -> HfApi:
         """Return the lazily initialized Hugging Face Hub API client."""
         if self._client is None:
-            self._client = HfApi(token=self.get_token())
+            token = self.get_token()
+            self.log.info("Hugging Face client token present: %s.", bool(token))
+            self._client = HfApi(token=token)
         return self._client
 
     def test_connection(self) -> tuple[bool, str]:
@@ -134,17 +146,18 @@ class HuggingFaceHook(BaseHook):
         """Return Hub metadata for a dataset repository at the requested revision."""
         return self.get_conn().dataset_info(repo_id, revision=revision)
 
-    async def _aget_token(self) -> str | bool | None:
-        """Async token resolution mirroring get_token without blocking the event loop."""
+    async def _aget_token(self) -> str | None:
+        """Resolve an Airflow connection token or explicit environment token asynchronously."""
         if not self.huggingface_conn_id:
-            return None
+            return self._resolve_token()
         try:
             connection = await get_async_connection(self.huggingface_conn_id, hook=self)
         except AirflowNotFoundException:
             if self._allow_ambient_fallback:
-                return None
-            raise
-        return connection.password or False
+                connection = None
+            else:
+                raise
+        return self._resolve_token(connection)
 
     @staticmethod
     async def _aget(client: Any, url: str, *, headers: dict[str, str], **kwargs: Any) -> Any:

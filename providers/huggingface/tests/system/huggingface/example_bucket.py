@@ -50,12 +50,14 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
         root = LOCAL_ROOT
         seed = root / "seed"
         update = root / "update"
-        for directory in (seed, update):
+        excluded = root / "excluded"
+        for directory in (seed, update, excluded):
             directory.mkdir(parents=True)
         (seed / "keep.txt").write_text("initial content", encoding="utf-8")
         (seed / "stale.txt").write_text("keep until delete is enabled", encoding="utf-8")
         (seed / "excluded.txt").write_text("filtered out", encoding="utf-8")
-        (update / "keep.txt").write_text("updated content", encoding="utf-8")
+        (update / "keep.txt").write_text("updated content with a new revision", encoding="utf-8")
+        (excluded / "excluded.txt").write_text("filtered out", encoding="utf-8")
 
     @task
     def verify_bucket_sync(
@@ -67,6 +69,7 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
         default_download_result: str,
         dry_run_result: str,
         dry_run_download_result: str,
+        excluded_upload_result: str,
         delete_result: str,
         final_download_result: str,
     ) -> None:
@@ -76,6 +79,7 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
             default_download_result,
             dry_run_result,
             dry_run_download_result,
+            excluded_upload_result,
             delete_result,
             final_download_result,
         )
@@ -83,7 +87,7 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
             raise AssertionError("Bucket operators must return the Bucket URI through XCom")
 
         after_default = Path(after_default_directory)
-        if (after_default / "keep.txt").read_text(encoding="utf-8") != "updated content":
+        if (after_default / "keep.txt").read_text(encoding="utf-8") != "updated content with a new revision":
             raise AssertionError("Downloaded Bucket file did not match the latest uploaded content")
         if (after_default / "stale.txt").read_text(encoding="utf-8") != "keep until delete is enabled":
             raise AssertionError("Default sync unexpectedly deleted a remote file")
@@ -97,7 +101,7 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
         after_delete = Path(after_delete_directory)
         if (after_delete / "stale.txt").exists():
             raise AssertionError("Sync with delete enabled did not remove the stale remote file")
-        if (after_delete / "keep.txt").read_text(encoding="utf-8") != "updated content":
+        if (after_delete / "keep.txt").read_text(encoding="utf-8") != "updated content with a new revision":
             raise AssertionError("The expected file was missing after sync with delete enabled")
         if (after_delete / "excluded.txt").read_text(encoding="utf-8") != "filtered out":
             raise AssertionError("Delete sync removed a destination file filtered out by exclude")
@@ -161,6 +165,12 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
         delete=True,
         huggingface_conn_id=CONN_ID,
     )
+    upload_excluded_file = HuggingFaceBucketOperator(
+        task_id="upload_excluded_file",
+        source=str(LOCAL_ROOT / "excluded"),
+        destination=BUCKET_URI,
+        huggingface_conn_id=CONN_ID,
+    )
     final_download = HuggingFaceBucketOperator(
         task_id="download_after_delete",
         source=BUCKET_URI,
@@ -171,7 +181,7 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
     created_bucket >> seed_upload
     prepare_files >> seed_upload
     seed_upload >> update_upload >> default_download >> dry_run_delete
-    dry_run_delete >> dry_run_download >> delete_stale >> final_download
+    dry_run_delete >> dry_run_download >> upload_excluded_file >> delete_stale >> final_download
     verified = verify_bucket_sync(
         str(LOCAL_ROOT / "after-default"),
         str(LOCAL_ROOT / "after-dry-run"),
@@ -181,6 +191,7 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
         default_download.output,
         dry_run_delete.output,
         dry_run_download.output,
+        upload_excluded_file.output,
         delete_stale.output,
         final_download.output,
     )
@@ -197,6 +208,7 @@ with DAG(dag_id="huggingface_system_bucket", schedule="@once", tags=["huggingfac
         default_download,
         dry_run_delete,
         dry_run_download,
+        upload_excluded_file,
         delete_stale,
         final_download,
         verified,
