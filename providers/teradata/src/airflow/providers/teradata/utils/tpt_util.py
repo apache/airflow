@@ -204,6 +204,68 @@ def get_remote_os(ssh_client: SSHClient, logger: logging.Logger | None = None) -
         return "unix"
 
 
+# Characters that cmd.exe or the program's argument parser treat specially outside double quotes.
+_WINDOWS_CMD_SPECIAL_CHARS = frozenset(' \t"&|<>^()%!,;=')
+
+
+def _quote_windows_argument(arg: str) -> str:
+    """
+    Quote one argument for a ``cmd.exe`` command line read by a program using the Microsoft C runtime.
+
+    Inside the double quotes, a run of backslashes is doubled when it is followed by a double quote
+    (an embedded one or the closing one), and an embedded double quote is written as ``""``. The
+    C runtime (Visual C++ 2008 and later, including the Universal CRT) reads ``""`` inside a quoted
+    argument as one literal double quote, and ``cmd.exe`` sees an even number of double quotes, so it
+    keeps the whole argument inside its quoted region.
+    """
+    if "%" in arg:
+        raise ValueError(
+            f"Argument {arg!r} contains '%', which cmd.exe expands as an environment variable "
+            "reference even inside double quotes; it cannot be passed to a command on a Windows host."
+        )
+    if "!" in arg:
+        raise ValueError(
+            f"Argument {arg!r} contains '!', which cmd.exe expands as an environment variable "
+            "reference even inside double quotes when delayed expansion is enabled; it cannot be "
+            "passed to a command on a Windows host."
+        )
+    if arg and not any(char in _WINDOWS_CMD_SPECIAL_CHARS for char in arg):
+        return arg
+    parts = []
+    backslashes = 0
+    for char in arg:
+        if char == "\\":
+            backslashes += 1
+            continue
+        if char == '"':
+            parts.append("\\" * (backslashes * 2) + '""')
+        else:
+            parts.append("\\" * backslashes + char)
+        backslashes = 0
+    # Backslashes right before the closing quote would escape it, so double them too.
+    parts.append("\\" * (backslashes * 2))
+    return '"' + "".join(parts) + '"'
+
+
+def join_remote_command(args: list[str], remote_os: str) -> str:
+    """
+    Join command arguments into one command line for the remote shell.
+
+    On Unix hosts the arguments are quoted with :func:`shlex.join`. On Windows hosts they are
+    quoted for ``cmd.exe`` and the Microsoft C runtime argument parser. ``cmd.exe`` expands ``%NAME%``
+    even inside double quotes, and ``!NAME!`` when delayed expansion is enabled, so arguments
+    containing ``%`` or ``!`` are refused on Windows hosts.
+
+    :param args: Command and its arguments
+    :param remote_os: Remote operating system, as returned by :func:`get_remote_os`
+    :return: Command line where each argument reaches the remote program as one argument
+    :raises ValueError: If ``remote_os`` is ``"windows"`` and an argument contains ``%`` or ``!``
+    """
+    if remote_os == "windows":
+        return " ".join(_quote_windows_argument(arg) for arg in args)
+    return shlex.join(args)
+
+
 def set_local_file_permissions(local_file_path: str, logger: logging.Logger | None = None) -> None:
     """
     Set permissions for a local file to be read-only for the owner.
