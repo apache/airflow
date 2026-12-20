@@ -1201,6 +1201,83 @@ class TestAssetManager:
             "APDR rollup_fingerprint must match compute_rollup_fingerprint(timetable)"
         )
 
+    @pytest.mark.parametrize("storage", ["raw", "compressed", "json-string"])
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_queue_partitioned_dags_without_full_deserialization(
+        self, session, dag_maker, monkeypatch, storage
+    ):
+        """Queue partitioned asset events while preserving serialization compatibility."""
+        import json
+
+        from sqlalchemy import update
+
+        from airflow.models import serialized_dag
+        from airflow.models.serialized_dag import SerializedDagModel
+
+        _clear_partition_db()
+        compressed = storage == "compressed"
+        monkeypatch.setattr(serialized_dag, "_COMPRESS_SERIALIZED_DAGS", compressed)
+
+        asset = Asset(name="partitioned-timetable-only")
+        dag_id = "partitioned-timetable-consumer"
+        partition_key = "2024-01-01"
+
+        with dag_maker(
+            dag_id=dag_id,
+            schedule=PartitionedAssetTimetable(
+                assets=asset,
+                partition_mapper_config={asset: IdentityMapper()},
+            ),
+            serialized=True,
+        ):
+            EmptyOperator(task_id="consume")
+
+        dag_maker.create_dagrun()
+        dag_maker.sync_dagbag_to_db()
+
+        serdag = SerializedDagModel.get(dag_id=dag_id, session=session)
+        assert serdag is not None
+        assert (serdag._data_compressed is not None) == compressed
+
+        if storage == "json-string":
+            session.execute(
+                update(SerializedDagModel)
+                .where(SerializedDagModel.id == serdag.id)
+                .values(_data=json.dumps(serdag.data))
+            )
+
+        session.expunge(serdag)
+
+        if storage == "json-string":
+            reloaded = SerializedDagModel.get(dag_id=dag_id, session=session)
+            assert reloaded is not None
+            assert isinstance(reloaded.data, str)
+
+        with contextlib.ExitStack() as stack:
+            if storage != "json-string":
+                stack.enter_context(
+                    mock.patch.object(
+                        SerializedDagModel,
+                        "dag",
+                        new_callable=mock.PropertyMock,
+                        side_effect=AssertionError("Full Dag deserialization is unnecessary"),
+                    )
+                )
+
+            AssetManager.register_asset_change(
+                task_instance=None,
+                asset=asset,
+                session=session,
+                partition_key=partition_key,
+            )
+            session.flush()
+
+        apdr = session.scalar(
+            select(AssetPartitionDagRun).where(AssetPartitionDagRun.target_dag_id == dag_id)
+        )
+        assert apdr is not None
+        assert apdr.partition_key == partition_key
+
     @pytest.mark.usefixtures("testing_dag_bundle")
     def test_register_asset_change_queues_stale_dag(self, session, mock_task_instance):
         asset_manager = AssetManager()
