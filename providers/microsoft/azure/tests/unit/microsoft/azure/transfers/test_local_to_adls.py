@@ -46,7 +46,8 @@ def file_system():
     Patch the file system of the Gen2 hook and record each file created and each upload, with its options.
 
     Names in ``existing`` exist as files, names in ``directories`` as directories, and uploads to names in
-    ``failing`` raise.
+    ``failing`` raise. As on ADLS, creating a file makes it exist, and so does ``upload_data`` with
+    ``overwrite``, which creates the file before it writes the content.
     """
     fs = mock.create_autospec(FileSystemClient, instance=True)
     fs.uploaded = {}
@@ -58,12 +59,15 @@ def file_system():
 
     def upload_data(name, data, **kwargs):
         fs.attempted.append(name)
+        if kwargs.get("overwrite"):
+            fs.existing.add(name)
         if name in fs.failing:
             raise HttpResponseError(f"cannot write {name}")
         fs.uploaded[name] = (data.read(), kwargs)
 
     def create_file(name, **kwargs):
         fs.created[name] = kwargs
+        fs.existing.add(name)
         return {"etag": "created"}
 
     def get_file_properties(name):
@@ -78,6 +82,7 @@ def file_system():
         client.upload_data.side_effect = lambda data, **kwargs: upload_data(name, data, **kwargs)
         client.get_file_properties.side_effect = lambda: get_file_properties(name)
         client.create_file.side_effect = lambda **kwargs: create_file(name, **kwargs)
+        client.delete_file.side_effect = lambda **kwargs: fs.existing.discard(name)
         client.exists.side_effect = lambda: name in fs.existing | fs.directories
         return client
 
@@ -241,6 +246,21 @@ class TestLocalFilesystemToADLSOperator:
 
         assert file_system.attempted == ["remote/a.csv", "remote/b.txt", "remote/sub/c.csv"]
         assert contents(file_system) == {"remote/b.txt": b"b"}
+
+    def test_a_retry_uploads_a_file_whose_upload_failed_without_overwrite(self, file_system, tmp_path):
+        local = tmp_path / "a.csv"
+        local.write_bytes(b"a")
+        file_system.failing = {"remote"}
+
+        with pytest.raises(HttpResponseError, match="cannot write remote"):
+            make_operator(local, overwrite=False).execute(None)
+
+        assert "remote" not in file_system.existing
+        file_system.failing = set()
+
+        make_operator(local, overwrite=False).execute(None)
+
+        assert contents(file_system) == {"remote": b"a"}
 
     def test_uploads_nothing_when_a_target_exists_and_not_overwriting(self, file_system, tmp_path):
         make_tree(tmp_path / "data")
