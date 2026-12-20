@@ -27,6 +27,7 @@ from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 from azure.storage.filedatalake import DataLakeFileClient, FileProperties, FileSystemClient
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
+from airflow.providers.microsoft.azure.hooks.data_lake import AzureDataLakeStorageV2Hook
 from airflow.providers.microsoft.azure.transfers.local_to_adls import LocalFilesystemToADLSOperator
 
 MODULE = "airflow.providers.microsoft.azure.transfers.local_to_adls"
@@ -35,49 +36,56 @@ FILE_SYSTEM = "myfilesystem"
 CONN_ID = "adls_conn"
 IF_MISSING = {"match_condition": MatchConditions.IfMissing}
 CHUNK = {"chunk_size": 4194304}
+# The hook uploads into the file it has just created, on condition that nobody changed it since.
+CREATED_FILE = {"etag": "created", "match_condition": MatchConditions.IfNotModified}
 
 
 @pytest.fixture
 def file_system():
     """
-    Patch the Gen2 hook and record each upload (content and options) and each empty file created.
+    Patch the file system of the Gen2 hook and record each file created and each upload, with its options.
 
     Names in ``existing`` exist as files, names in ``directories`` as directories, and uploads to names in
     ``failing`` raise.
     """
-    with mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook", autospec=True) as mock_hook:
-        fs = mock.create_autospec(FileSystemClient, instance=True)
-        fs.uploaded = {}
-        fs.created = {}
-        fs.existing = set()
-        fs.directories = set()
-        fs.failing = set()
-        fs.attempted = []
+    fs = mock.create_autospec(FileSystemClient, instance=True)
+    fs.uploaded = {}
+    fs.created = {}
+    fs.existing = set()
+    fs.directories = set()
+    fs.failing = set()
+    fs.attempted = []
 
-        def upload_data(name, data, **kwargs):
-            fs.attempted.append(name)
-            if name in fs.failing:
-                raise HttpResponseError(f"cannot write {name}")
-            fs.uploaded[name] = (data.read(), kwargs)
+    def upload_data(name, data, **kwargs):
+        fs.attempted.append(name)
+        if name in fs.failing:
+            raise HttpResponseError(f"cannot write {name}")
+        fs.uploaded[name] = (data.read(), kwargs)
 
-        def get_file_properties(name):
-            if name in fs.directories:
-                return FileProperties(metadata={"hdi_isfolder": "true"})
-            if name in fs.existing:
-                return FileProperties(metadata={})
-            raise ResourceNotFoundError("missing")
+    def create_file(name, **kwargs):
+        fs.created[name] = kwargs
+        return {"etag": "created"}
 
-        def get_file_client(name):
-            client = mock.create_autospec(DataLakeFileClient, instance=True)
-            client.upload_data.side_effect = lambda data, **kwargs: upload_data(name, data, **kwargs)
-            client.get_file_properties.side_effect = lambda: get_file_properties(name)
-            client.create_file.side_effect = lambda **kwargs: fs.created.__setitem__(name, kwargs)
-            client.exists.side_effect = lambda: name in fs.existing | fs.directories
-            return client
+    def get_file_properties(name):
+        if name in fs.directories:
+            return FileProperties(metadata={"hdi_isfolder": "true"})
+        if name in fs.existing:
+            return FileProperties(metadata={})
+        raise ResourceNotFoundError("missing")
 
-        fs.get_file_client.side_effect = get_file_client
-        mock_hook.return_value.get_file_system.return_value = fs
-        fs.hook = mock_hook
+    def get_file_client(name):
+        client = mock.create_autospec(DataLakeFileClient, instance=True)
+        client.upload_data.side_effect = lambda data, **kwargs: upload_data(name, data, **kwargs)
+        client.get_file_properties.side_effect = lambda: get_file_properties(name)
+        client.create_file.side_effect = lambda **kwargs: create_file(name, **kwargs)
+        client.exists.side_effect = lambda: name in fs.existing | fs.directories
+        return client
+
+    fs.get_file_client.side_effect = get_file_client
+    with mock.patch.object(
+        AzureDataLakeStorageV2Hook, "get_file_system", autospec=True, return_value=fs
+    ) as mock_get_file_system:
+        fs.get_file_system = mock_get_file_system
         yield fs
 
 
@@ -111,8 +119,9 @@ class TestLocalFilesystemToADLSOperator:
 
         make_operator(local, remote_path="dir/target.csv").execute(None)
 
-        file_system.hook.assert_called_once_with(adls_conn_id=CONN_ID)
-        file_system.hook.return_value.get_file_system.assert_called_once_with(FILE_SYSTEM)
+        assert {
+            (call.args[0].conn_id, call.args[1]) for call in file_system.get_file_system.call_args_list
+        } == {(CONN_ID, FILE_SYSTEM)}
         assert contents(file_system) == {"dir/target.csv": b"a"}
         file_system.create_directory.assert_not_called()
 
@@ -188,9 +197,8 @@ class TestLocalFilesystemToADLSOperator:
 
         make_operator(local, overwrite=overwrite, extra_upload_options={"max_concurrency": 4}).execute(None)
 
-        assert file_system.uploaded == {
-            "remote": (b"a", {"overwrite": True, **condition, **CHUNK, "max_concurrency": 4})
-        }
+        assert file_system.created == {"remote": condition}
+        assert file_system.uploaded == {"remote": (b"a", {**CHUNK, "max_concurrency": 4, **CREATED_FILE})}
 
     @pytest.mark.parametrize(
         ("kwargs", "chunk_size"),
@@ -222,7 +230,7 @@ class TestLocalFilesystemToADLSOperator:
         assert file_system.created == {
             "remote": {**condition, "metadata": {"source": "airflow"}, "permissions": "rwx------"}
         }
-        assert file_system.uploaded == {}
+        assert file_system.uploaded == {"remote": (b"", {**CHUNK, "max_concurrency": 4, **CREATED_FILE})}
 
     def test_tries_every_file_and_raises_the_first_failure(self, file_system, tmp_path):
         make_tree(tmp_path / "data")

@@ -25,7 +25,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from azure.core import MatchConditions
 from azure.core.exceptions import ResourceNotFoundError
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
@@ -38,8 +37,6 @@ if TYPE_CHECKING:
     from airflow.sdk import Context
 
 _GLOB_CHARACTERS = ("*", "?", "[")
-# create_file does not take the options that only steer how upload_data sends the content.
-_UPLOAD_ONLY_OPTIONS = {"chunk_size", "max_concurrency", "validate_content", "progress_hook"}
 
 
 class LocalFilesystemToADLSOperator(BaseOperator):
@@ -108,15 +105,14 @@ class LocalFilesystemToADLSOperator(BaseOperator):
     def execute(self, context: Context) -> None:
         if "**" in self.local_path:
             raise ValueError("Recursive glob patterns using `**` are not supported")
-        file_system = AzureDataLakeStorageV2Hook(adls_conn_id=self.azure_data_lake_conn_id).get_file_system(
-            self.file_system_name
-        )
+        hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.azure_data_lake_conn_id)
+        file_system = hook.get_file_system(self.file_system_name)
         files, empty_folders = self._get_upload_plan(file_system)
         with ThreadPoolExecutor(max_workers=self.nthreads) as executor:
             if not self.overwrite:
                 self._raise_for_existing_files(file_system, executor, files)
             futures = {
-                executor.submit(self._upload_file, file_system, local_file, remote_file): remote_file
+                executor.submit(self._upload_file, hook, local_file, remote_file): remote_file
                 for local_file, remote_file in files
             }
         errors = [
@@ -148,25 +144,10 @@ class LocalFilesystemToADLSOperator(BaseOperator):
                 f"overwrite is False and these targets already exist, so nothing was uploaded: {', '.join(existing)}"
             )
 
-    def _upload_file(self, file_system: FileSystemClient, local_file: str, remote_file: str) -> None:
+    def _upload_file(self, hook: AzureDataLakeStorageV2Hook, local_file: str, remote_file: str) -> None:
         self.log.info("Uploading %s to %s", local_file, remote_file)
-        file_client = file_system.get_file_client(remote_file)
-        # upload_data with overwrite=False never creates the file
-        # (https://github.com/Azure/azure-sdk-for-python/issues/43478), so a target that must not exist yet
-        # is asked for with If-None-Match instead. It also covers a file created after the existence check.
-        condition: dict[str, Any] = {} if self.overwrite else {"match_condition": MatchConditions.IfMissing}
-        if os.path.getsize(local_file) == 0:
-            # upload_data sends nothing for an empty file, so it would neither create nor replace it.
-            create_options = {
-                key: value
-                for key, value in self.extra_upload_options.items()
-                if key not in _UPLOAD_ONLY_OPTIONS
-            }
-            file_client.create_file(**condition, **create_options)
-            return
         options = {"chunk_size": self.blocksize, **self.extra_upload_options}
-        with open(local_file, "rb") as data:
-            file_client.upload_data(data, overwrite=True, **condition, **options)
+        hook.load_file(self.file_system_name, remote_file, local_file, overwrite=self.overwrite, **options)
 
     def _get_upload_plan(self, file_system: FileSystemClient) -> tuple[list[tuple[str, str]], list[str]]:
         """Return the (local file, remote file) pairs and the remote folders to create empty."""
