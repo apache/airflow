@@ -137,7 +137,8 @@ fail or skip the sensor. For a task inside a loop (Airflow 3.4+), only its lates
 ``ExternalTaskSensor``.
 
 Set the final address of the remote Airflow in the connection, for example with ``https``: redirects of ``POST``
-requests, such as the one that sends the login and password, are not followed.
+requests are not followed. These are the request that sends the login and password, and, with ``api_version="v1"``, the
+one that reads the states of tasks.
 
 Requests to the remote Airflow time out after 60 seconds, or after ``timeout`` from the connection extra
 (seconds, or a ``[connect, read]`` pair). Connection errors, read timeouts, 429 and 5xx answers are retried
@@ -195,8 +196,14 @@ same on every retry, and a retry goes on with the run an earlier try triggered:
 A run that exists keeps its ``conf``, also if ``conf`` of the task changed before the retry.
 
 The operator never clears, changes or deletes a remote run that exists. Clearing the task triggers an additional
-run, unless ``trigger_run_id`` or ``logical_date`` is set, see below. If the task is cleared while it runs, it depends
-on the Airflow version whether it triggers an additional run or goes on with the same one.
+run, unless ``trigger_run_id`` or ``logical_date`` is set, see below.
+
+The operator recognizes a cleared task by its ``max_tries``, which Airflow computes again when a task is cleared. In
+two cases the number can stay the same. The cleared task then goes on with the run from before, and succeeds without a
+new one if that run succeeded:
+
+* The ``retries`` of the task were lowered since its last run. Clear the task once more to trigger a new run.
+* The task was cleared while it was running. Whether the number changes then depends on the Airflow version.
 
 A retry looks for the runs of the earlier tries in the remote Airflow. If one of them was deleted there, the retry can
 trigger the Dag again.

@@ -424,6 +424,16 @@ class TestRetries:
 
         assert len(remote.runs) == 1
 
+    def test_clear_after_lowering_the_retries_goes_on_with_the_old_run(self, remote):
+        # A documented limit: max_tries is 3 before the clear, and 1 + 2 = 3 after it.
+        remote.states = ["success"]
+        run_id = execute(make_operator(wait_for_completion=True, retries=3), max_tries=3)
+        operator = make_operator(wait_for_completion=True, retries=2)
+
+        assert execute(operator, try_number=2, max_tries=3) == run_id
+        # Clearing once more helps.
+        assert execute(operator, try_number=3, max_tries=4) != run_id
+
     def test_retry_replaces_failed_runs(self, remote):
         remote.states = ["failed"]
         for try_number in (1, 2):
