@@ -22,8 +22,26 @@ set -euo pipefail
 
 # shellcheck source=.agents/skills/airflow-runtime-verification/scripts/_common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
-load_instance "${1:-}"
+require_live_mode
+load_instance "${1:-}" cleanup
+INITIAL_PROJECT="${PROJECT}"
+# Relative state operations stay in this directory if its path is replaced.
+cd "${RUN_DIR}"
+mkdir ./.stopping || die "${RUN_DIR}/.stopping exists: inspect whether another stop is running before retrying"
+trap 'rmdir ./.stopping' EXIT
+# A trapped signal waits for Breeze, keeping the lock until cleanup ends.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+read_instance "$1" cleanup .
+[[ "${PROJECT}" == "${INITIAL_PROJECT}" ]] || die "verification project changed during stop"
+[[ -f "$(get_status_file started .)" || -f "$(get_status_file failed .)" ]] \
+    || die "startup is still provisioning: wait for the container command or start.sh to exit, then retry stop"
+check_project_checkout
 
-cd "${CHECKOUT}"
-breeze down --project-name "${PROJECT}" --cleanup-build-cache
-echo "removed ${PROJECT}; evidence stays in ${RUN_DIR}"
+(
+    cd "${CHECKOUT}"
+    breeze down --project-name "${PROJECT}" --cleanup-build-cache
+)
+mv ./instance.env ./stopped.env
+echo "removed ${PROJECT}; evidence stays in $(pwd -P)"

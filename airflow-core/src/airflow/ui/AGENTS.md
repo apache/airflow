@@ -49,7 +49,7 @@ version:
 pnpm install --frozen-lockfile
 pnpm exec playwright install chromium
 pnpm exec playwright screenshot --full-page --wait-for-timeout 3000 \
-  http://localhost:<web>/dags/<dag_id> "$(git rev-parse --show-toplevel)/files/verify/<run>/dag-page.png"
+  http://127.0.0.1:<web>/dags/<dag_id> "$(git rev-parse --show-toplevel)/files/verify/<run>/dag-page.png"
 ```
 
 Useful pages: `/dags`, `/dags/<dag_id>`, `/dags/<dag_id>/runs/<dag_run_id>`. Open the image and
@@ -97,7 +97,7 @@ your own. The `playwright.config.ts` of this folder does not fit: it only collec
 3. Run it:
 
    ```bash
-   NODE_PATH="$PWD/node_modules" AIRFLOW_UI_BASE_URL=http://localhost:<web> pnpm exec playwright test \
+   NODE_PATH="$PWD/node_modules" AIRFLOW_UI_BASE_URL=http://127.0.0.1:<web> pnpm exec playwright test \
      --config "$(git rev-parse --show-toplevel)/files/verify/<run>/ui-flow/playwright.config.ts" \
      --tsconfig ./tsconfig.app.json --project chromium
    ```
