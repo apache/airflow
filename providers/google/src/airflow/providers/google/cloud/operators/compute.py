@@ -243,6 +243,9 @@ class ComputeEngineInsertInstanceOperator(ComputeEngineBaseOperator):
             request_id=self.request_id,
             project_id=self.project_id,
             zone=self.zone,
+            retry=self.retry,
+            timeout=self.timeout,
+            metadata=self.metadata,
         )
 
         self.log.info("The specified Instance has been created SUCCESSFULLY")
@@ -251,6 +254,9 @@ class ComputeEngineInsertInstanceOperator(ComputeEngineBaseOperator):
             resource_id=self.resource_id,
             project_id=self.project_id,
             zone=self.zone,
+            retry=self.retry,
+            timeout=self.timeout,
+            metadata=self.metadata,
         )
 
         ComputeInstanceDetailsLink.persist(
@@ -288,6 +294,9 @@ class ComputeEngineInsertInstanceOperator(ComputeEngineBaseOperator):
                 resource_id=self.resource_id,
                 project_id=self.project_id,
                 zone=self.zone,
+                retry=self.retry,
+                timeout=self.timeout,
+                metadata=self.metadata,
             )
         except exceptions.NotFound as e:
             # We expect a 404 here if the instance does not yet exist.
@@ -320,6 +329,9 @@ class ComputeEngineInsertInstanceOperator(ComputeEngineBaseOperator):
                     project_id=self.project_id,
                     request_id=self.request_id,
                     zone=self.zone,
+                    retry=self.retry,
+                    timeout=self.timeout,
+                    metadata=self.metadata,
                 )
 
                 return self._create_instance(hook, context)
@@ -467,6 +479,9 @@ class ComputeEngineInsertInstanceFromTemplateOperator(ComputeEngineBaseOperator)
                 resource_id=self.resource_id,
                 project_id=self.project_id,
                 zone=self.zone,
+                retry=self.retry,
+                timeout=self.timeout,
+                metadata=self.metadata,
             )
         except exceptions.NotFound as e:
             # We actually expect to get 404 / Not Found here as the template should
@@ -488,12 +503,18 @@ class ComputeEngineInsertInstanceFromTemplateOperator(ComputeEngineBaseOperator)
             project_id=self.project_id,
             zone=self.zone,
             source_instance_template=self.source_instance_template,
+            retry=self.retry,
+            timeout=self.timeout,
+            metadata=self.metadata,
         )
         self.log.info("The specified Instance has been created SUCCESSFULLY")
         new_instance_from_template = hook.get_instance(
             resource_id=self.resource_id,
             project_id=self.project_id,
             zone=self.zone,
+            retry=self.retry,
+            timeout=self.timeout,
+            metadata=self.metadata,
         )
         ComputeInstanceDetailsLink.persist(
             context=context,
@@ -599,6 +620,9 @@ class ComputeEngineDeleteInstanceOperator(ComputeEngineBaseOperator):
                 resource_id=self.resource_id,
                 project_id=self.project_id,
                 zone=self.zone,
+                retry=self.retry,
+                timeout=self.timeout,
+                metadata=self.metadata,
             )
             self.log.info("Successfully found Instance %s", self.resource_id)
             hook.delete_instance(
@@ -606,6 +630,9 @@ class ComputeEngineDeleteInstanceOperator(ComputeEngineBaseOperator):
                 project_id=self.project_id,
                 request_id=self.request_id,
                 zone=self.zone,
+                retry=self.retry,
+                timeout=self.timeout,
+                metadata=self.metadata,
             )
             self.log.info("Successfully deleted Instance %s", self.resource_id)
         except exceptions.NotFound as e:
@@ -1028,7 +1055,11 @@ class ComputeEngineInsertInstanceTemplateOperator(ComputeEngineBaseOperator):
             # that we cannot delete template if it is already used in some Instance
             # Group Manager. We assume success if the template is simply present
             existing_template = hook.get_instance_template(
-                resource_id=self.resource_id, project_id=self.project_id
+                resource_id=self.resource_id,
+                project_id=self.project_id,
+                retry=self.retry,
+                timeout=self.timeout,
+                metadata=self.metadata,
             )
         except exceptions.NotFound as e:
             # We actually expect to get 404 / Not Found here as the template should
@@ -1047,11 +1078,17 @@ class ComputeEngineInsertInstanceTemplateOperator(ComputeEngineBaseOperator):
             body=self.body,
             request_id=self.request_id,
             project_id=self.project_id,
+            retry=self.retry,
+            timeout=self.timeout,
+            metadata=self.metadata,
         )
         self.log.info("The specified Instance Template has been created SUCCESSFULLY: %s", self.body)
         new_template = hook.get_instance_template(
             resource_id=self.resource_id,
             project_id=self.project_id,
+            retry=self.retry,
+            timeout=self.timeout,
+            metadata=self.metadata,
         )
         ComputeInstanceTemplateDetailsLink.persist(
             context=context,
@@ -1152,12 +1189,18 @@ class ComputeEngineDeleteInstanceTemplateOperator(ComputeEngineBaseOperator):
             hook.get_instance_template(
                 resource_id=self.resource_id,
                 project_id=self.project_id,
+                retry=self.retry,
+                timeout=self.timeout,
+                metadata=self.metadata,
             )
             self.log.info("Successfully found Instance Template %s", self.resource_id)
             hook.delete_instance_template(
                 resource_id=self.resource_id,
                 project_id=self.project_id,
                 request_id=self.request_id,
+                retry=self.retry,
+                timeout=self.timeout,
+                metadata=self.metadata,
             )
             self.log.info("Successfully deleted Instance template %s", self.resource_id)
         except exceptions.NotFound as e:
@@ -1606,6 +1649,9 @@ class ComputeEngineInsertInstanceGroupManagerOperator(ComputeEngineBaseOperator)
                 resource_id=self.resource_id,
                 project_id=self.project_id,
                 zone=self.zone,
+                retry=self.retry,
+                timeout=self.timeout,
+                metadata=self.metadata,
             )
         except exceptions.NotFound as e:
             # We actually expect to get 404 / Not Found here as the Instance Group Manager should
@@ -1626,12 +1672,18 @@ class ComputeEngineInsertInstanceGroupManagerOperator(ComputeEngineBaseOperator)
             request_id=self.request_id,
             project_id=self.project_id,
             zone=self.zone,
+            retry=self.retry,
+            timeout=self.timeout,
+            metadata=self.metadata,
         )
         self.log.info("The specified Instance Group Manager has been created SUCCESSFULLY: %s", self.body)
         new_instance_group_manager = hook.get_instance_group_manager(
             resource_id=self.resource_id,
             project_id=self.project_id,
             zone=self.zone,
+            retry=self.retry,
+            timeout=self.timeout,
+            metadata=self.metadata,
         )
         ComputeInstanceGroupManagerDetailsLink.persist(
             context=context,
@@ -1736,6 +1788,9 @@ class ComputeEngineDeleteInstanceGroupManagerOperator(ComputeEngineBaseOperator)
                 resource_id=self.resource_id,
                 project_id=self.project_id,
                 zone=self.zone,
+                retry=self.retry,
+                timeout=self.timeout,
+                metadata=self.metadata,
             )
             self.log.info("Successfully found Group Manager %s", self.resource_id)
             hook.delete_instance_group_manager(
@@ -1743,6 +1798,9 @@ class ComputeEngineDeleteInstanceGroupManagerOperator(ComputeEngineBaseOperator)
                 project_id=self.project_id,
                 request_id=self.request_id,
                 zone=self.zone,
+                retry=self.retry,
+                timeout=self.timeout,
+                metadata=self.metadata,
             )
             self.log.info("Successfully deleted Instance Group Managers")
         except exceptions.NotFound as e:

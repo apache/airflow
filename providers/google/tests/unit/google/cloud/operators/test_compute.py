@@ -144,6 +144,17 @@ class TestGceInstanceInsert:
             body=GCE_INSTANCE_BODY_API_CALL,
             zone=GCE_ZONE,
             request_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
+        )
+        mock_hook.return_value.get_instance.assert_called_with(
+            resource_id=GCE_INSTANCE_BODY_API_CALL["name"],
+            project_id=GCP_PROJECT_ID,
+            zone=GCE_ZONE,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
@@ -195,6 +206,9 @@ class TestGceInstanceInsert:
             zone=GCE_ZONE,
             request_id=None,
             project_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
@@ -289,6 +303,9 @@ class TestGceInstanceInsert:
             body=expected_body,
             zone=GCE_ZONE,
             request_id=None,
+            retry=None,
+            timeout=None,
+            metadata=(),
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
@@ -327,6 +344,9 @@ class TestGceInstanceInsert:
             project_id=GCP_PROJECT_ID,
             request_id=None,
             zone=GCE_ZONE,
+            retry=None,
+            timeout=None,
+            metadata=(),
         )
 
         mock_hook.return_value.insert_instance.assert_called_once_with(
@@ -334,6 +354,9 @@ class TestGceInstanceInsert:
             request_id=None,
             project_id=GCP_PROJECT_ID,
             zone=GCE_ZONE,
+            retry=None,
+            timeout=None,
+            metadata=(),
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
@@ -411,6 +434,9 @@ class TestGceInstanceInsertFromTemplate:
             body=GCP_INSTANCE_BODY_FROM_TEMPLATE,
             source_instance_template=SOURCE_INSTANCE_TEMPLATE,
             request_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
@@ -464,6 +490,9 @@ class TestGceInstanceInsertFromTemplate:
             body=GCP_INSTANCE_BODY_FROM_TEMPLATE,
             source_instance_template=SOURCE_INSTANCE_TEMPLATE,
             request_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
@@ -565,6 +594,9 @@ class TestGceInstanceInsertFromTemplate:
             },
             source_instance_template=SOURCE_INSTANCE_TEMPLATE,
             request_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
 
@@ -592,6 +624,9 @@ class TestGceInstanceDelete:
             request_id=None,
             resource_id=GCE_RESOURCE_ID,
             zone=GCE_ZONE,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
@@ -1168,6 +1203,16 @@ class TestGceTemplateInsert:
             project_id=GCP_PROJECT_ID,
             body=GCE_INSTANCE_TEMPLATE_BODY_API_CALL,
             request_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
+        )
+        mock_hook.return_value.get_instance_template.assert_called_with(
+            resource_id=GCE_INSTANCE_TEMPLATE_BODY_API_CALL["name"],
+            project_id=GCP_PROJECT_ID,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
@@ -1224,6 +1269,9 @@ class TestGceTemplateInsert:
             project_id=None,
             body=GCE_INSTANCE_TEMPLATE_BODY_API_CALL,
             request_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     def test_insert_template_should_throw_ex_when_missing_body(self):
@@ -1275,6 +1323,9 @@ class TestGceTemplateInsert:
             project_id=GCP_PROJECT_ID,
             body=body_with_templated_name,
             request_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
 
@@ -1301,6 +1352,9 @@ class TestGceTemplateDelete:
             project_id=GCP_PROJECT_ID,
             request_id=None,
             resource_id=GCE_RESOURCE_ID,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
@@ -1345,6 +1399,9 @@ class TestGceTemplateDelete:
             resource_id=GCE_RESOURCE_ID,
             project_id=None,
             request_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
@@ -1871,6 +1928,17 @@ class TestGceInstanceGroupManagerInsert:
             project_id=GCP_PROJECT_ID,
             body=GCE_INSTANCE_GROUP_MANAGER_BODY_API_CALL,
             request_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
+        )
+        mock_hook.return_value.get_instance_group_manager.assert_called_with(
+            resource_id=GCE_INSTANCE_GROUP_MANAGER_BODY_API_CALL["name"],
+            project_id=GCP_PROJECT_ID,
+            zone=GCE_ZONE,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
@@ -1923,6 +1991,9 @@ class TestGceInstanceGroupManagerInsert:
             project_id=None,
             body=GCE_INSTANCE_GROUP_MANAGER_BODY_API_CALL,
             request_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     def test_insert_igm_should_throw_ex_when_missing_body(self):
@@ -1977,6 +2048,9 @@ class TestGceInstanceGroupManagerInsert:
             zone=GCE_ZONE,
             body=body_with_templated_name,
             request_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
 
@@ -2005,6 +2079,9 @@ class TestGceInstanceGroupManagerDelete:
             request_id=None,
             resource_id=GCE_INSTANCE_GROUP_MANAGER_NAME,
             project_id=GCP_PROJECT_ID,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
@@ -2052,6 +2129,9 @@ class TestGceInstanceGroupManagerDelete:
             request_id=None,
             resource_id=GCE_INSTANCE_GROUP_MANAGER_NAME,
             project_id=None,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
         )
 
     @mock.patch(COMPUTE_ENGINE_HOOK_PATH)
