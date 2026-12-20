@@ -1186,15 +1186,7 @@ class TestKeycloakAuthManager:
         ]
 
     @conf_vars({("core", "multi_team"): "True"})
-    @patch(
-        "airflow.providers.keycloak.auth_manager.keycloak_auth_manager._cache_ttl_seconds",
-        autospec=True,
-        return_value=30,
-    )
-    @patch("airflow.providers.keycloak.auth_manager.keycloak_auth_manager.time", autospec=True)
-    def test_is_authorized_view_missing_team_admin_view_checked_once_per_ttl(
-        self, mock_time, mock_cache_ttl_seconds, auth_manager, user, caplog
-    ):
+    def test_is_authorized_view_missing_team_admin_view_checked_once(self, auth_manager, user, caplog):
         if not hasattr(AccessView, "IMPORT_ERRORS_ALL"):
             pytest.skip("AccessView.IMPORT_ERRORS_ALL is not available in this Airflow version")
         missing = Mock(spec=requests.Response, status_code=400)
@@ -1203,22 +1195,16 @@ class TestKeycloakAuthManager:
             '"Resource with id [AdminView:team-a] does not exist."}'
         )
         allowed = Mock(spec=requests.Response, status_code=200)
+        auth_manager.http_session.post = create_autospec(
+            requests.Session().post, side_effect=[missing, allowed]
+        )
 
-        def post(url, data, headers, timeout):
-            return missing if data["permission"] == "AdminView:team-a#GET" else allowed
-
-        auth_manager.http_session.post = create_autospec(requests.Session().post, side_effect=post)
-
-        for now in [100, 110, 200]:
-            mock_time.monotonic.return_value = now
+        for _ in range(3):
             assert auth_manager.is_authorized_view(
                 access_view=AccessView.IMPORT_ERRORS_ALL, user=user, team_name="team-a"
             )
 
         assert [c.kwargs["data"]["permission"] for c in auth_manager.http_session.post.call_args_list] == [
-            "AdminView:team-a#GET",
-            "AdminView#GET",
-            "AdminView#GET",
             "AdminView:team-a#GET",
             "AdminView#GET",
         ]

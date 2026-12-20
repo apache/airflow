@@ -59,7 +59,7 @@ except ImportError:
     CliLoginMethods = None  # type: ignore[assignment,misc]
 from airflow.cli.cli_config import CLICommand
 from airflow.providers.common.compat.sdk import conf
-from airflow.providers.keycloak.auth_manager.cache import _cache_ttl_seconds, single_flight
+from airflow.providers.keycloak.auth_manager.cache import single_flight
 from airflow.providers.keycloak.auth_manager.constants import (
     CONF_CLI_AUTHORIZATION_CODE_ENABLED_KEY,
     CONF_CLI_DEVICE_CODE_ENABLED_KEY,
@@ -151,9 +151,6 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
     def __init__(self):
         super().__init__()
         self._http_session = None
-        # When ``AdminView:<team>`` was last found missing, per team, so that clients provisioned by an
-        # older CLI are not asked for it on every check.
-        self._teams_missing_admin_view: dict[str | None, float] = {}
 
     @property
     def http_session(self) -> requests.Session:
@@ -448,13 +445,20 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
         elif access_view.value in ADMIN_ACCESS_VIEW_NAMES:
             # Every role can read ``VIEW``, so these views are checked against a separate resource.
             resource_type = KeycloakResource.ADMIN_VIEW
-        return self._is_authorized(
-            method="GET",
-            resource_type=resource_type,
-            user=user,
-            resource_id=access_view.value,
-            team_name=team_name,
-        )
+
+        def query_keycloak() -> set[str]:
+            authorized = self._is_authorized(
+                method="GET",
+                resource_type=resource_type,
+                user=user,
+                resource_id=access_view.value,
+                team_name=team_name,
+            )
+            return {access_view.value} if authorized else set()
+
+        # GET /importErrors checks the same view once per import error.
+        cache_key = (resource_type, user.get_id(), "GET", team_name, frozenset({access_view.value}))
+        return bool(single_flight(cache_key, query_keycloak))
 
     def is_authorized_custom_view(
         self, *, method: ResourceMethod | str, resource_name: str, user: KeycloakAuthManagerUser
@@ -588,13 +592,6 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             and conf.getboolean("core", "multi_team", fallback=False)
             and resource_type in TEAM_SCOPED_RESOURCES
         )
-        if (
-            is_team_resource
-            and resource_type == KeycloakResource.ADMIN_VIEW
-            and time.monotonic() - self._teams_missing_admin_view.get(team_name, float("-inf"))
-            < _cache_ttl_seconds()
-        ):
-            is_team_resource = False
 
         if resource_id:
             context_attributes[RESOURCE_ID_ATTRIBUTE_NAME] = resource_id
@@ -651,16 +648,14 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
                 and error.get("error") == "invalid_resource"
             ):
                 # Clients provisioned by an older CLI have no ``AdminView:<team>``.
-                if team_name not in self._teams_missing_admin_view:
-                    log.warning(
-                        "Keycloak authorization resource %s:%s is missing; checking %s instead. Re-run "
-                        "`airflow keycloak-auth-manager create-team %s` to create it.",
-                        KeycloakResource.ADMIN_VIEW.value,
-                        team_name,
-                        KeycloakResource.ADMIN_VIEW.value,
-                        team_name,
-                    )
-                self._teams_missing_admin_view[team_name] = time.monotonic()
+                log.warning(
+                    "Keycloak authorization resource %s:%s is missing; checking %s instead. Re-run "
+                    "`airflow keycloak-auth-manager create-team %s` to create it.",
+                    KeycloakResource.ADMIN_VIEW.value,
+                    team_name,
+                    KeycloakResource.ADMIN_VIEW.value,
+                    team_name,
+                )
                 return self._is_authorized(
                     method=method,
                     resource_type=KeycloakResource.ADMIN_VIEW,
