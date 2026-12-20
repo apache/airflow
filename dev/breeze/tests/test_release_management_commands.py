@@ -35,10 +35,13 @@ from airflow_breeze.commands.release_management_commands import (
     _should_include_provider_in_issue,
     find_linked_issue_numbers,
     get_linked_issues,
+    get_logins_to_mention,
     get_package_version_possibly_from_stable_txt,
     get_prs_for_package,
     get_prs_from_git_log_for_new_provider,
+    get_rc_suffix_from_published_version,
     get_suffix_from_package_in_dist,
+    get_versions_from_packages_file,
     is_package_in_dist,
     publish_docs_to_s3,
 )
@@ -228,6 +231,7 @@ def test_generate_issue_content_providers_excludes_commented_out_pr_only_from_it
         github_token="token",
         only_available_in_dist=False,
         output_file=output_file,
+        packages_file=None,
         provider_distributions=["google", "openlineage"],
     )
 
@@ -235,6 +239,62 @@ def test_generate_issue_content_providers_excludes_commented_out_pr_only_from_it
     assert "(#11111)" in google_section
     assert "(#22222)" not in google_section
     assert "(#22222)" in openlineage_section
+
+
+@mock.patch("github.Github", autospec=True)
+def test_generate_issue_content_providers_takes_rc_from_packages_file_and_skips_bots(
+    mock_github, tmp_path: Path, monkeypatch
+):
+    for provider_id in ("google", "openlineage"):
+        (tmp_path / f"{provider_id}.rst").write_text(
+            "\n".join(["1.1.0", ".....", "", f"* ``{provider_id} change (#1{len(provider_id)})``", ""])
+        )
+    monkeypatch.setattr(
+        release_management_commands,
+        "get_provider_distributions_metadata",
+        lambda: {
+            provider_id: {
+                "versions": ["1.1.0", "1.0.0"],
+                "package-name": f"apache-airflow-providers-{provider_id}",
+            }
+            for provider_id in ("google", "openlineage")
+        },
+    )
+    monkeypatch.setattr(
+        release_management_commands,
+        "get_provider_details",
+        lambda provider_id: SimpleNamespace(changelog_path=tmp_path / f"{provider_id}.rst"),
+    )
+    monkeypatch.setattr(release_management_commands, "retrieve_github_token", lambda *args, **kwargs: "token")
+    monkeypatch.setattr(release_management_commands, "user_confirm", lambda *args, **kwargs: Answer.NO)
+    mock_github.return_value.get_repo.return_value.get_pull.side_effect = lambda number: SimpleNamespace(
+        number=number,
+        title=f"PR {number}",
+        html_url=f"https://github.com/apache/airflow/pull/{number}",
+        body=None,
+        user=SimpleNamespace(login="github-actions[bot]"),
+    )
+    packages_file = tmp_path / "packages.txt"
+    packages_file.write_text("https://pypi.org/project/apache-airflow-providers-google/1.1.0rc2/\n")
+    output_file = tmp_path / "issue.md"
+
+    release_management_commands.generate_issue_content_providers.callback(
+        disable_progress=True,
+        excluded_pr_list="",
+        github_token="token",
+        only_available_in_dist=False,
+        output_file=output_file,
+        packages_file=packages_file,
+        provider_distributions=["google", "openlineage"],
+    )
+
+    content = output_file.read_text()
+    assert (
+        "## Provider [google: 1.1.0rc2](https://pypi.org/project/apache-airflow-providers-google/1.1.0rc2)"
+        in (content)
+    )
+    assert "openlineage" not in content
+    assert content.endswith("All users involved in the PRs:\n")
 
 
 @pytest.mark.parametrize(
@@ -349,6 +409,44 @@ def test_is_package_in_dist(dist_files: list[str], package: str, expected: bool)
 )
 def test_get_suffix_from_package_in_dist(dist_files: list[str], package: str, expected: str | None):
     assert get_suffix_from_package_in_dist(dist_files, package) == expected
+
+
+def test_get_versions_from_packages_file():
+    lines = [
+        "https://pypi.org/project/apache-airflow-providers-amazon/9.43.0rc1/",
+        "",
+        "https://pypi.org/project/apache-airflow-providers-modal/0.2.0rc2",
+    ]
+    assert get_versions_from_packages_file(lines) == {
+        "apache-airflow-providers-amazon": "9.43.0rc1",
+        "apache-airflow-providers-modal": "0.2.0rc2",
+    }
+
+
+def test_get_versions_from_packages_file_rejects_other_lines():
+    with pytest.raises(ValueError, match="Not a PyPI release link"):
+        get_versions_from_packages_file(["apache-airflow-providers-amazon==9.43.0rc1"])
+
+
+@pytest.mark.parametrize(
+    ("published_version", "provider_version", "expected"),
+    [
+        ("0.2.0rc2", "0.2.0", "rc2"),
+        ("9.43.0rc1", "9.43.0", "rc1"),
+        ("9.43.0", "9.43.0", ""),
+        ("9.42.0rc1", "9.43.0", None),
+        ("9.43.0.dev0", "9.43.0", None),
+    ],
+)
+def test_get_rc_suffix_from_published_version(
+    published_version: str, provider_version: str, expected: str | None
+):
+    assert get_rc_suffix_from_published_version(published_version, provider_version) == expected
+
+
+def test_get_logins_to_mention_leaves_out_bots():
+    logins = ["potiuk", "github-actions[bot]", "dependabot[bot]", "jscheffl", "potiuk", ""]
+    assert get_logins_to_mention(logins) == ["@jscheffl", "@potiuk"]
 
 
 @pytest.mark.parametrize(
