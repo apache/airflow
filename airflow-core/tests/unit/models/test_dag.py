@@ -3095,10 +3095,20 @@ class TestDagModel:
         )
         session.add(orm_dag)
         session.flush()
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session
+        )
+        session.flush()
 
         query, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == []
+
+        # Verify that the due time alone prevented selection.
+        orm_dag.next_dagrun_create_after = DEFAULT_DATE
+        session.flush()
+        query, _ = DagModel.dags_needing_dagruns(session)
+        assert query.all() == [orm_dag]
 
         session.rollback()
         session.close()
@@ -3621,7 +3631,6 @@ class TestDagModel:
         )
         session.merge(orm_dag)
         session.flush()
-        # dags_needing_dagruns only returns Dags that have a serialized Dag.
         SerializedDagModel.write_dag(
             LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session
         )
@@ -3667,7 +3676,6 @@ class TestDagModel:
         assert not orm_dag.has_import_errors
         session.add(orm_dag)
         session.flush()
-        # dags_needing_dagruns only returns Dags that have a serialized Dag.
         SerializedDagModel.write_dag(
             LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session
         )
