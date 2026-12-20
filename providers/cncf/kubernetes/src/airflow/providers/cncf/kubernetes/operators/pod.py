@@ -902,6 +902,68 @@ class KubernetesPodOperator(BaseOperator):
             )
         return pod
 
+    @staticmethod
+    def _is_pod_started_status(pod: k8s.V1Pod | None) -> bool:
+        if pod is None or pod.status is None:
+            return False
+        phase = pod.status.phase
+        if isinstance(phase, str) and phase not in {PodPhase.PENDING, PodPhase.UNKNOWN}:
+            return True
+        container_statuses = pod.status.container_statuses
+        if isinstance(container_statuses, (list, tuple)):
+            for container_status in container_statuses:
+                state = container_status.state
+                last_state = container_status.last_state
+                if (state is not None and (state.running is not None or state.terminated is not None)) or (
+                    last_state is not None and last_state.terminated is not None
+                ):
+                    return True
+        return False
+
+    def _has_pod_started_event(self, pod: k8s.V1Pod) -> bool:
+        try:
+            events = self.pod_manager.read_pod_events(pod)
+        except Exception as exc:
+            metadata = cast("k8s.V1ObjectMeta", pod.metadata)
+            self.log.warning(
+                "Could not read events for pod %s/%s after startup 404; proceeding with retry check: %s",
+                metadata.namespace,
+                metadata.name,
+                exc,
+            )
+            return False
+
+        items = getattr(events, "items", None)
+        if not isinstance(items, (list, tuple)):
+            return False
+
+        pod_metadata = pod.metadata
+        pod_uid = pod_metadata.uid if pod_metadata and isinstance(pod_metadata.uid, str) else None
+        if pod_uid is None and self.remote_pod is not None and self.remote_pod.metadata is not None:
+            remote_metadata = self.remote_pod.metadata
+            if (
+                pod_metadata is not None
+                and remote_metadata.name == pod_metadata.name
+                and isinstance(remote_metadata.uid, str)
+            ):
+                pod_uid = remote_metadata.uid
+
+        for event in items:
+            involved = getattr(event, "involved_object", None)
+            event_uid = getattr(involved, "uid", None) if involved is not None else None
+            if pod_uid and isinstance(event_uid, str) and event_uid != pod_uid:
+                continue
+            if getattr(event, "reason", None) == "Started":
+                return True
+        return False
+
+    def _pod_has_started(self, pod: k8s.V1Pod) -> bool:
+        return (
+            self._is_pod_started_status(pod)
+            or self._is_pod_started_status(self.remote_pod)
+            or self._has_pod_started_event(pod)
+        )
+
     def _await_pod_start_with_retry(
         self, context: Context, pod: k8s.V1Pod, pod_request_obj: k8s.V1Pod
     ) -> k8s.V1Pod:
@@ -910,6 +972,8 @@ class KubernetesPodOperator(BaseOperator):
 
         A standalone pod preempted by higher-priority pods (such as DaemonSets on newly scaled nodes)
         is deleted by Kubernetes before reaching Running and will not be recreated automatically.
+        If the pod had already started (via status on reattach or a ``Started`` event), the 404 is
+        re-raised instead of recreating the pod to avoid duplicate execution.
         """
         for attempt in range(self.POD_STARTUP_NOT_FOUND_RETRIES + 1):
             try:
@@ -919,6 +983,14 @@ class KubernetesPodOperator(BaseOperator):
                 if exc.status != 404:
                     raise
                 metadata = cast("k8s.V1ObjectMeta", pod.metadata)
+                if self._pod_has_started(pod):
+                    self.log.warning(
+                        "Pod %s/%s returned 404 while waiting to start, but appears to have already started. "
+                        "Not recreating pod to avoid duplicate execution.",
+                        metadata.namespace,
+                        metadata.name,
+                    )
+                    raise
                 if attempt >= self.POD_STARTUP_NOT_FOUND_RETRIES:
                     raise PodLaunchFailedException(
                         f"Pod {metadata.namespace}/{metadata.name} was not found (404) while waiting to start "
