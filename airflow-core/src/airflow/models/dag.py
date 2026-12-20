@@ -867,13 +867,13 @@ class DagModel(Base):
         reference_run_info: DagRunInfo | None = None,
     ) -> None:
         """
-        Calculate ``next_dagrun`` and `next_dagrun_create_after``.
+        Calculate ``next_dagrun`` and ``next_dagrun_create_after``.
 
-        :param dag: The DAG object
+        :param dag: The Dag object.
         :param reference_run: The automated run used as the basis for computing the
             next run, or None if not yet scheduled (or if ``reference_run_info`` is given).
             This is the run the scheduler is currently processing, which is not necessarily
-            the latest run of the dag: scheduler processing order and concurrent run creation
+            the latest run of the Dag. Scheduler processing order and concurrent run creation
             in a distributed system mean a newer run may already exist.
         :param reference_run_info: Run info used as the basis instead of ``reference_run``,
             for a scheduled slot that no automated run describes (for example, when a manual

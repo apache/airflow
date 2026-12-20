@@ -8794,12 +8794,23 @@ class TestSchedulerJob:
         assert dag_model.next_dagrun == timezone.datetime(2024, 2, 1)
         assert dag_model.next_dagrun_create_after == timezone.datetime(2024, 3, 1)
 
-    def test_create_dag_runs_advances_past_slot_held_by_scheduled_run(self, dag_maker, session):
-        """A scheduled run already holding the next slot still advances scheduling from that run."""
+    @pytest.mark.parametrize("run_type", [DagRunType.SCHEDULED, DagRunType.BACKFILL_JOB])
+    @pytest.mark.parametrize(
+        ("cron", "next_create_after"),
+        [
+            pytest.param("0 0 1 * *", timezone.datetime(2024, 3, 1), id="unchanged"),
+            pytest.param("0 0 * * *", timezone.datetime(2024, 2, 2), id="monthly-to-daily"),
+        ],
+    )
+    def test_create_dag_runs_advances_past_slot_held_by_automated_run(
+        self, dag_maker, session, caplog, run_type, cron, next_create_after
+    ):
+        """A scheduled run or backfill covers its full interval even if the schedule has changed."""
         start = timezone.datetime(2024, 1, 1)
+        end = timezone.datetime(2024, 2, 1)
         with dag_maker(
             dag_id="test_scheduled_run_holds_scheduled_slot",
-            schedule=CronDataIntervalTimetable("0 0 1 * *", timezone="UTC"),
+            schedule=CronDataIntervalTimetable(cron, timezone="UTC"),
             start_date=start,
             catchup=True,
             session=session,
@@ -8807,16 +8818,67 @@ class TestSchedulerJob:
             EmptyOperator(task_id="dummy")
         dag_model = dag_maker.dag_model
 
-        scheduled_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, logical_date=start)
-        assert dag_model.next_dagrun == scheduled_run.logical_date
+        holding_run = dag_maker.create_dagrun(
+            run_type=run_type, logical_date=start, data_interval=DataInterval(start, end), run_after=end
+        )
+        assert dag_model.next_dagrun == holding_run.logical_date
 
         self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
         self.job_runner._create_dag_runs([dag_model], session)
 
-        assert dag_model.next_dagrun == timezone.datetime(2024, 2, 1)
-        assert dag_model.next_dagrun_create_after == timezone.datetime(2024, 3, 1)
+        assert dag_model.next_dagrun == end
+        assert dag_model.next_dagrun_create_after == next_create_after
         runs = session.scalars(select(DagRun).where(DagRun.dag_id == dag_model.dag_id)).all()
-        assert [r.run_id for r in runs] == [scheduled_run.run_id]
+        assert [r.run_id for r in runs] == [holding_run.run_id]
+        assert {
+            "event": "run already exists; skipping dagrun creation",
+            "log_level": "warning",
+            "dag_id": dag_model.dag_id,
+            "run_id": holding_run.run_id,
+            "run_type": run_type,
+        } in caplog
+
+    def test_create_dag_runs_continues_after_inconsistent_held_slot(self, dag_maker, session, caplog):
+        with dag_maker(
+            "broken", schedule=timedelta(days=1), start_date=DEFAULT_DATE, catchup=True, session=session
+        ):
+            EmptyOperator(task_id="dummy")
+        broken = dag_maker.dag_model
+        dag_maker.create_dagrun(run_type=DagRunType.MANUAL, logical_date=DEFAULT_DATE)
+
+        with dag_maker("healthy", schedule="@once", start_date=DEFAULT_DATE, session=session):
+            EmptyOperator(task_id="dummy")
+        healthy = dag_maker.dag_model
+        broken.next_dagrun_data_interval_end = None
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        self.job_runner._create_dag_runs([broken, healthy], session)
+
+        assert {
+            "event": "Failed to advance Dag schedule",
+            "dag_id": broken.dag_id,
+            "log_level": "error",
+        } in caplog
+        assert broken.next_dagrun == DEFAULT_DATE
+        assert (
+            session.scalars(select(DagRun.logical_date).where(DagRun.dag_id == healthy.dag_id)).one()
+            == DEFAULT_DATE
+        )
+
+    @mock.patch.object(Timetable, "next_run_info_from_dag_model", autospec=True)
+    def test_create_dag_runs_reraises_db_errors_for_held_slot(self, mock_next_info, dag_maker, session):
+        with dag_maker(schedule=timedelta(days=1), catchup=True, session=session):
+            EmptyOperator(task_id="dummy")
+        dag_model = dag_maker.dag_model
+        dag_maker.create_dagrun(run_type=DagRunType.MANUAL, logical_date=dag_model.next_dagrun)
+        mock_next_info.side_effect = OperationalError(
+            "select 1", params=None, orig=RuntimeError("connection lost")
+        )
+
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        with pytest.raises(OperationalError, match="connection lost"):
+            self.job_runner._create_dag_runs([dag_model], session)
 
     def test_do_scheduling_creates_task_instances_for_scheduler_created_mapped_run(self, dag_maker, session):
         """A Dag run the scheduler creates itself (not via dag_maker.create_dagrun()) for a

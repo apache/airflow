@@ -79,6 +79,7 @@ from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import (
     DAG,
     BaseOperator,
+    CronDataIntervalTimetable,
     CronPartitionTimetable,
     PartitionedAtRuntime,
     TaskGroup,
@@ -5279,7 +5280,9 @@ def test_calculate_dagrun_date_fields(
 
 def test_calculate_dagrun_date_fields_from_reference_run_info(dag_maker):
     """The next slot can be computed from run info alone, with no run behind it."""
-    with dag_maker(schedule="0 0 * * *", catchup=True, start_date=TEST_DATE):
+    with dag_maker(
+        schedule=CronDataIntervalTimetable("0 0 * * *", timezone="UTC"), catchup=True, start_date=TEST_DATE
+    ):
         BashOperator(task_id="hi", bash_command="yo")
 
     dag_model = dag_maker.dag_model

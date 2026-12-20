@@ -4009,14 +4009,20 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     run_id=dr.run_id,
                     run_type=dr.run_type,
                 )
-                # Compute the next slot from the slot just skipped, not from the existing run. The
-                # run can be a manual one whose data interval ends at this logical date; computing
-                # from it would return this same slot again and stall the Dag.
-                dag_model.calculate_dagrun_date_fields(
-                    dag=serdag,
-                    reference_run=None,
-                    reference_run_info=serdag.timetable.next_run_info_from_dag_model(dag_model=dag_model),
-                )
+                try:
+                    if dr.run_type in (DagRunType.MANUAL, DagRunType.OPERATOR_TRIGGERED):
+                        # These runs can end at the held logical date, so advancing from their
+                        # interval would select the same slot again.
+                        skipped_slot = serdag.timetable.next_run_info_from_dag_model(dag_model=dag_model)
+                        dag_model.calculate_dagrun_date_fields(
+                            dag=serdag, reference_run=None, reference_run_info=skipped_slot
+                        )
+                    else:
+                        dag_model.calculate_dagrun_date_fields(dag=serdag, reference_run=dr)
+                except DBAPIError:
+                    raise
+                except Exception:
+                    self.log.exception("Failed to advance Dag schedule", dag_id=dag_model.dag_id)
                 continue
 
             if (
