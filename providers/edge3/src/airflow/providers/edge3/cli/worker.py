@@ -41,8 +41,6 @@ from aiohttp import ClientResponseError
 from lockfile.pidlockfile import remove_existing_pidfile
 
 from airflow import __version__ as airflow_version
-from airflow.executors.workloads.connection_test import TestConnection
-from airflow.executors.workloads.task import ExecuteTask
 from airflow.providers.common.compat.sdk import conf, timezone
 from airflow.providers.edge3 import __version__ as edge_provider_version
 from airflow.providers.edge3.cli.api_client import (
@@ -447,7 +445,29 @@ class EdgeWorker:
                 from airflow.sdk.execution_time.supervisor import supervise
 
                 if isinstance(workload, ExecuteTask):
+                    # Manual check for older Airflow Version (<3.3) where type not existing
+                    # ExecuteCallback or TestConnection should not show-up here...
+                    # Note: Airflow 3.3 added some types but we can not test against because in older versions they are not existing.
+                    if not hasattr(workload, "ti"):
+                        logger.error("Unable to handle workload of type %s", type(workload))
+                        exit_code = 1
+                        sys.exit(exit_code)
+
                     ti = workload.ti
+
+                    # Manual type checking for attributes if older Airlow Version (<3.3)
+                    # Note: Airflow 3.3 added some types but we can not test against because in older versions they are not existing.
+                    if (
+                        not hasattr(ti, "dag_id")
+                        or not hasattr(ti, "task_id")
+                        or not hasattr(ti, "run_id")
+                        or not hasattr(ti, "map_index")
+                        or not hasattr(ti, "try_number")
+                    ):
+                        logger.error("Unable to handle workload of type %s", type(workload))
+                        exit_code = 1
+                        sys.exit(exit_code)
+
                     setproctitle(
                         "airflow edge supervisor: "
                         f"dag_id={ti.dag_id} task_id={ti.task_id} run_id={ti.run_id} map_index={ti.map_index} "
@@ -457,11 +477,11 @@ class EdgeWorker:
                         # This is the "wrong" ti type, but it duck types the same. TODO: Create a protocol for this.
                         # Same like in airflow/executors/local_executor.py:_execute_workload()
                         ti=ti,  # type: ignore[arg-type]
-                        dag_rel_path=workload.dag_rel_path,
-                        bundle_info=workload.bundle_info,
+                        dag_rel_path=workload.dag_rel_path,  # type: ignore
+                        bundle_info=workload.bundle_info,  # type: ignore
                         token=workload.token,
                         server=self._execution_api_server_url,
-                        log_path=workload.log_path,
+                        log_path=workload.log_path,  # type: ignore
                     )
                 else:
                     logger.error("Unable to handle workload of type %s", type(workload))
@@ -518,13 +538,21 @@ class EdgeWorker:
             # so the child's stderr remains open and writable. The parent reads the output
             # later via stderr_file_path (the Path) once the child has exited.
             stderr_file.close()
+
+        # Manual type checking for attributes if older Airlow Version (<3.3)
+        # Note: Airflow 3.3 added some types but we can not test against because in older versions they are not existing.
+        if not hasattr(workload, "ti") or not hasattr(workload.ti, "id"):
+            logger.error("Unable to handle workload of type %s", type(workload))
+            exit_code = 1
+            sys.exit(exit_code)
+
         if isinstance(workload, ExecuteTask):
             logger.info(
                 "Launched task subprocess pid=%d for %s",
                 process.pid,
                 workload.display_name if AIRFLOW_V_3_3_PLUS else workload.ti.id,
             )
-        return process, stderr_file_path, workload_file_path
+        return process, stderr_file_path
 
     def _launch_job_fork(self, workload: ExecuteTypeBody) -> tuple[Process, Path]:
         """Launch workload by forking the current process (multiprocessing.Process)."""
@@ -537,12 +565,19 @@ class EdgeWorker:
             kwargs={"workload": workload, "error_file_path": error_file_path},
         )
         process.start()
-        if isinstance(workload, ExecuteTask):
-            logger.info(
-                "Launched task fork pid=%d for %s",
-                process.pid,
-                workload.display_name if AIRFLOW_V_3_3_PLUS else workload.ti.id,
-            )
+
+        # Manual type checking for attributes if older Airlow Version (<3.3)
+        # Note: Airflow 3.3 added some types but we can not test against because in older versions they are not existing.
+        if not hasattr(workload, "ti") or not hasattr(workload.ti, "id"):
+            logger.error("Unable to handle workload of type %s", type(workload))
+            exit_code = 1
+            sys.exit(exit_code)
+
+        logger.info(
+            "Launched task fork pid=%d for %s",
+            process.pid,
+            workload.display_name if AIRFLOW_V_3_3_PLUS else workload.ti.id,
+        )
         return process, error_file_path
 
     def _launch_job(self, edge_job: EdgeJobFetched, workload: ExecuteTypeBody, logfile: Path) -> Job:
@@ -721,11 +756,15 @@ class EdgeWorker:
         logger.info("Received job: %s", edge_job.identifier)
 
         workload = edge_job.command
-        if isinstance(workload, TestConnection):
-            # we do not have a log path, emulate it
-            log_path = workload.connection_id + ".log"
-        else:
-            log_path = workload.log_path or workload.type
+
+        # Manual type checking for attributes if older Airlow Version (<3.3)
+        # Note: Airflow 3.3 added some types but we can not test against because in older versions they are not existing.
+        if not hasattr(workload, "log_path"):
+            logger.error("Unable to handle workload of type %s", type(workload))
+            exit_code = 1
+            sys.exit(exit_code)
+
+        log_path = str(workload.log_path or workload.type)
         logfile = Path(self.base_log_folder, log_path)
         job = self._launch_job(edge_job, workload, logfile)
         self.jobs.append(job)
