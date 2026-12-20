@@ -1448,7 +1448,7 @@ def requires_access_trigger_logs(
     Let in a caller who can see the trigger and read the task logs of a Dag it runs for.
 
     That is its task instance's or callback's Dag; for an asset watcher, a Dag of the trigger's team scheduled
-    on one of its readable assets.
+    on one of its readable assets or, when no Dag is, task log access in the trigger's team.
     """
 
     def inner(
@@ -1473,15 +1473,19 @@ def requires_access_trigger_logs(
             dag_ids = {dag_id for _, dag_id in session.execute(select_scheduled_dag_ids(asset_ids=asset_ids))}
             same_team_only = conf.getboolean("core", "multi_team")
         dag_teams = DagModel.get_dag_id_to_team_name_mapping(list(dag_ids), session=session)
-        if not any(
-            get_auth_manager().is_authorized_dag(
-                method=method,
-                access_entity=DagAccessEntity.TASK_LOGS,
-                details=DagDetails(id=dag_id, team_name=dag_teams.get(dag_id)),
-                user=user,
-            )
+        dags = [
+            DagDetails(id=dag_id, team_name=dag_teams.get(dag_id))
             for dag_id in sorted(dag_ids)
             if not same_team_only or dag_teams.get(dag_id) == trigger.team_name
+        ]
+        if trigger.kind == TriggerKind.ASSET_WATCHER and not dag_ids:
+            # Assets have no team, so reading the asset alone would show the logs to other teams.
+            dags = [DagDetails(team_name=trigger.team_name if same_team_only else None)]
+        if not any(
+            get_auth_manager().is_authorized_dag(
+                method=method, access_entity=DagAccessEntity.TASK_LOGS, details=details, user=user
+            )
+            for details in dags
         ):
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN,

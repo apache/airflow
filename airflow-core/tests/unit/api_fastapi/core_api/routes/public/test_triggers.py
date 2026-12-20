@@ -1326,6 +1326,57 @@ class TestGetTriggerLogs:
 
         assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 403
 
+    @pytest.mark.parametrize("finished", [False, True], ids=["in-use", "finished"])
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
+    def test_a_watchers_logs_are_readable_when_no_dag_is_scheduled_on_its_asset(
+        self, _, test_client, session, triggers, finished
+    ):
+        trigger = triggers["failing"]
+        session.execute(delete(DagScheduleAssetReference))
+        if finished:
+            session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+        session.commit()
+        if finished:
+            Trigger.clean_unused()
+        session.expire_all()
+
+        response = test_client.get(f"/triggers/{trigger.id}/logs", params={"tail_lines": 2})
+
+        assert response.status_code == 200
+        assert self._events(response) == ["failing 3", "failing 4"]
+
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
+    def test_a_watchers_logs_need_task_log_access_when_no_dag_is_scheduled_on_its_asset(
+        self, is_authorized_dag, test_client, session, triggers
+    ):
+        session.execute(delete(DagScheduleAssetReference))
+        session.commit()
+        is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.TASK_LOGS
+        )
+
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 403
+
+    @pytest.mark.parametrize(("callers_team", "expected"), [("team_x", 200), ("team_y", 403)])
+    @conf_vars({("core", "multi_team"): "True"})
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
+    def test_a_watchers_logs_need_access_in_the_triggers_team_when_no_dag_is_scheduled_on_its_asset(
+        self, is_authorized_dag, test_client, session, triggers, callers_team, expected
+    ):
+        session.add(Team(name="team_x"))
+        session.flush()
+        triggers["failing"].team_name = "team_x"
+        session.execute(delete(DagScheduleAssetReference))
+        session.commit()
+        is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+            access_entity != DagAccessEntity.TASK_LOGS or details.team_name == callers_team
+        )
+
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == expected
+
     @mock.patch(f"{BASE_AUTH}.get_authorized_dag_ids", autospec=True)
     @pytest.mark.usefixtures("log_folder")
     def test_a_trigger_the_caller_cannot_see_is_not_found(self, mock_dag_ids, test_client, triggers):
