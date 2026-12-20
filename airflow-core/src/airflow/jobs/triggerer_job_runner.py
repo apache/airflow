@@ -625,7 +625,9 @@ class TriggerLoggingFactory:
         if not hasattr(self, "bound_logger"):
             from airflow.sdk.log import init_log_file
 
-            self._filehandle = init_log_file(self.log_path).open("wb")
+            # A task can defer again in the same try, reusing this triggerer's log file.
+            mode: Literal["ab", "wb"] = "ab" if self.ti is not None else "wb"
+            self._filehandle = init_log_file(self.log_path).open(mode)
             underlying_logger = structlog.BytesLogger(self._filehandle)
             self.bound_logger = structlog.wrap_logger(underlying_logger, processors=processors).bind()
 
@@ -1343,9 +1345,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """
         Return True if an upload of ``log_path`` is still running.
 
-        A new logger for the path would truncate the file, and the remote handler
-        may delete it after upload, so callers must defer creating the trigger
-        until this returns False. The trigger is retried on the next pass.
+        The remote handler may clear or delete the file after upload, so callers must
+        defer creating the trigger until this returns False. The trigger is retried on the next pass.
         """
         with self._pending_log_uploads_lock:
             pending = bool(self._pending_log_uploads.get(log_path))
