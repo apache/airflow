@@ -1359,6 +1359,33 @@ class TestGetTriggerLogs:
 
         assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 403
 
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch(f"{SIMPLE_AUTH}.is_authorized_dag", autospec=True)
+    def test_a_watchers_logs_need_access_to_every_dag_when_no_dag_is_scheduled_on_its_asset(
+        self, is_authorized_dag, test_client, session, triggers
+    ):
+        """Auth managers answer a GET without a Dag id by whether the caller can list Dags, so one is enough."""
+        session.execute(delete(DagScheduleAssetReference))
+        session.commit()
+        is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+            not (details and details.id) or details.id == "dag_queued"
+        )
+
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 403
+
+    @pytest.mark.usefixtures("log_folder")
+    @mock.patch(f"{SIMPLE_AUTH}.get_authorized_assets", autospec=True)
+    def test_a_watchers_logs_are_hidden_while_a_dag_is_scheduled_on_an_asset_the_caller_cannot_read(
+        self, get_authorized_assets, test_client, session, triggers
+    ):
+        second = _watcher(session, "second", triggers["failing"])
+        session.execute(delete(DagScheduleAssetReference))
+        session.add(DagScheduleAssetReference(dag_id="dag_queued", asset_id=second.id))
+        session.commit()
+        get_authorized_assets.return_value = {triggers["failing_asset"].id}
+
+        assert test_client.get(f"/triggers/{triggers['failing'].id}/logs").status_code == 403
+
     @pytest.mark.parametrize(("callers_team", "expected"), [("team_x", 200), ("team_y", 403)])
     @conf_vars({("core", "multi_team"): "True"})
     @pytest.mark.usefixtures("log_folder")
