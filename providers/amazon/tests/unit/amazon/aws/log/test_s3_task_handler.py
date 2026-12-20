@@ -431,6 +431,127 @@ class TestS3RemoteLogIO:
         body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
         assert body == b"cycle 1\ncycle 2\ncycle 3\n"
 
+    @pytest.mark.parametrize("delete_local_copy", [True, False])
+    def test_upload_retries_after_crash_without_duplicating_exact_content(self, delete_local_copy):
+        subject = S3RemoteLogIO(
+            remote_base=self.remote_log_base,
+            base_log_folder=self.local_log_location,
+            delete_local_copy=delete_local_copy,
+        )
+        local_log = subject.base_log_folder / "1.log"
+        local_log.parent.mkdir(parents=True, exist_ok=True)
+        content = "line 1\nline 2\n"
+        local_log.write_text(content)
+        subject.upload(local_log, self.ti)
+
+        # Simulate triggerer killed after S3 PUT succeeded but before local cleanup finished.
+        local_log.write_text(content)
+        conn = subject.hook.get_conn()
+        with mock.patch.object(
+            conn, "put_object", autospec=True, side_effect=conn.put_object
+        ) as mock_put_object:
+            subject.upload(local_log, self.ti)
+
+        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
+        assert body == content.encode("utf-8")
+        mock_put_object.assert_not_called()
+        if delete_local_copy:
+            assert not local_log.exists()
+        else:
+            assert local_log.exists()
+            assert local_log.read_text() == ""
+
+    @pytest.mark.parametrize("delete_local_copy", [True, False])
+    def test_upload_skips_when_remote_already_ends_with_local_content(self, delete_local_copy):
+        subject = S3RemoteLogIO(
+            remote_base=self.remote_log_base,
+            base_log_folder=self.local_log_location,
+            delete_local_copy=delete_local_copy,
+        )
+        existing = "earlier line\nline 1\nline 2\n"
+        self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=existing.encode("utf-8"))
+        local_log = subject.base_log_folder / "1.log"
+        local_log.parent.mkdir(parents=True, exist_ok=True)
+        local_log.write_text("line 1\nline 2\n")
+
+        conn = subject.hook.get_conn()
+        with mock.patch.object(
+            conn, "put_object", autospec=True, side_effect=conn.put_object
+        ) as mock_put_object:
+            subject.upload(local_log, self.ti)
+
+        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
+        assert body == existing.encode("utf-8")
+        mock_put_object.assert_not_called()
+        if delete_local_copy:
+            assert not local_log.exists()
+        else:
+            assert local_log.exists()
+            assert local_log.read_text() == ""
+
+    def test_upload_skips_duplicate_after_no_trailing_newline_boundary(self):
+        self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"earlier line")
+        local_log = self.subject.base_log_folder / "1.log"
+        local_log.parent.mkdir(parents=True, exist_ok=True)
+        local_log.write_text("line 1")
+        self.subject.upload(local_log, self.ti)
+
+        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
+        assert body == b"earlier line\nline 1"
+
+        local_log.write_text("line 1")
+        conn = self.subject.hook.get_conn()
+        with mock.patch.object(
+            conn, "put_object", autospec=True, side_effect=conn.put_object
+        ) as mock_put_object:
+            self.subject.upload(local_log, self.ti)
+
+        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
+        assert body == b"earlier line\nline 1"
+        mock_put_object.assert_not_called()
+        assert local_log.read_text() == ""
+
+    def test_upload_appends_when_suffix_matches_mid_line(self):
+        self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"foobar\n")
+        local_log = self.subject.base_log_folder / "1.log"
+        local_log.parent.mkdir(parents=True, exist_ok=True)
+        local_log.write_text("bar\n")
+
+        self.subject.upload(local_log, self.ti)
+
+        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
+        assert body == b"foobar\nbar\n"
+        assert local_log.read_text() == ""
+
+    def test_upload_empty_local_file_leaves_existing_remote_unchanged(self):
+        self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"existing line\n")
+        local_log = self.subject.base_log_folder / "1.log"
+        local_log.parent.mkdir(parents=True, exist_ok=True)
+        local_log.write_text("")
+
+        self.subject.upload(local_log, self.ti)
+
+        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
+        assert body == b"existing line\n"
+        assert local_log.exists()
+        assert local_log.read_text() == ""
+
+    def test_upload_non_duplicate_append_reads_existing_remote_once(self):
+        self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"line 1\n")
+        local_log = self.subject.base_log_folder / "1.log"
+        local_log.parent.mkdir(parents=True, exist_ok=True)
+        local_log.write_text("line 2\n")
+
+        with mock.patch.object(
+            self.subject.hook, "read_key", autospec=True, side_effect=self.subject.hook.read_key
+        ) as mock_read_key:
+            self.subject.upload(local_log, self.ti)
+
+        body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
+        assert body == b"line 1\nline 2\n"
+        mock_read_key.assert_called_once_with(self.remote_log_location)
+        assert local_log.read_text() == ""
+
     def test_write_raises(self, caplog):
         url = "s3://nonexistentbucket/foo"
         with caplog.at_level(logging.ERROR):
