@@ -219,6 +219,8 @@ export const AssetDeadlines = () => {
             const alert = hasText(deadline.deadline_alert_id)
               ? alertById.get(deadline.deadline_alert_id)
               : undefined;
+            const isProducer = alert?.is_producer ?? deadline.is_producer;
+            const hasRoleBadge = isProducer !== undefined && isProducer !== null;
             const pooledDagIds = (deadline.dag_ids ?? []).filter(hasText);
             const primaryDagId = pooledDagIds[0] ?? alert?.dag_id;
             const additionalDagCount = pooledDagIds.length > 1 ? pooledDagIds.length - 1 : 0;
@@ -228,7 +230,7 @@ export const AssetDeadlines = () => {
               <Box borderColor="border.muted" borderRadius="md" borderWidth="1px" key={deadline.id} p={3}>
                 <Flex alignItems="center" gap={2} justifyContent="space-between">
                   <Stack flex={1} gap={0.5} minW={0}>
-                    {alert !== undefined || hasText(primaryDagId) ? (
+                    {alert !== undefined || hasText(primaryDagId) || hasRoleBadge ? (
                       <HStack gap={2} minW={0}>
                         <DagLink dagId={primaryDagId} fontSize="xs" />
                         {additionalDagCount > 0 ? (
@@ -242,7 +244,7 @@ export const AssetDeadlines = () => {
                             {translate("assets:deadlines.andMoreDags", { count: additionalDagCount })}
                           </Text>
                         ) : null}
-                        {alert === undefined ? null : <AlertRoleBadge isProducer={alert.is_producer} />}
+                        {hasRoleBadge ? <AlertRoleBadge isProducer={isProducer} /> : null}
                       </HStack>
                     ) : null}
                     <HStack fontSize="xs" gap={1}>
