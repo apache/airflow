@@ -29,11 +29,12 @@ from click.testing import CliRunner
 from airflow_breeze import global_constants
 from airflow_breeze.commands import release_management_commands
 from airflow_breeze.commands.release_management_commands import (
-    ISSUE_MATCH_IN_BODY,
+    _build_local_build_image,
     _ensure_default_python_for_reproducible_client,
     _is_initial_provider_release,
     _should_include_provider_in_issue,
-    get_commented_out_prs_from_provider_changelogs,
+    find_linked_issue_numbers,
+    get_linked_issues,
     get_package_version_possibly_from_stable_txt,
     get_prs_for_package,
     get_prs_from_git_log_for_new_provider,
@@ -44,6 +45,7 @@ from airflow_breeze.commands.release_management_commands import (
 from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION
 from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.utils import shared_options
+from airflow_breeze.utils.confirm import Answer
 from airflow_breeze.utils.path_utils import (
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH,
@@ -132,7 +134,16 @@ def test_get_prs_from_git_log_for_new_provider(monkeypatch):
     assert prs == [68400, 68345, 67999, 67080]
 
 
-def test_get_prs_for_package_extracts_multiple_prs_per_line(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize(
+    "commented_out_marker",
+    [
+        ".. Below changes are excluded from the changelog. Move them to",
+        ".. Review and move the new changes to one of the sections above:",
+    ],
+)
+def test_get_prs_for_package_extracts_multiple_prs_per_line(
+    tmp_path: Path, monkeypatch, commented_out_marker: str
+):
     changelog = tmp_path / "changelog.rst"
     changelog.write_text(
         "\n".join(
@@ -146,8 +157,8 @@ def test_get_prs_for_package_extracts_multiple_prs_per_line(tmp_path: Path, monk
                 "* ``Add Kafka Event Producer publishing DagRun and TaskInstance state-change events (#68082, #70014)``",
                 "* ``Add Amazon MSK IAM (OAUTHBEARER) support to Apache Kafka provider (#69427)``",
                 "",
-                ".. Below changes are excluded from the changelog. Move them to",
-                "   appropriate section above if needed. Do not delete the lines(!):",
+                commented_out_marker,
+                "",
                 "   * ``Release prep commit (#99999)``",
                 "",
                 "1.14.0",
@@ -165,38 +176,65 @@ def test_get_prs_for_package_extracts_multiple_prs_per_line(tmp_path: Path, monk
     assert prs == [68082, 70014, 69427]
 
 
-def test_get_commented_out_prs_extracts_multiple_prs_per_line(tmp_path: Path, monkeypatch):
-    changelog = tmp_path / "changelog.rst"
-    changelog.write_text(
-        "\n".join(
-            [
-                "1.15.0",
-                "......",
-                "",
-                "Features",
-                "~~~~~~~~",
-                "",
-                "* ``Visible change (#11111)``",
-                "",
-                ".. Below changes are excluded from the changelog. Move them to",
-                "   appropriate section above if needed. Do not delete the lines(!):",
-                "   * ``Internal change (#22222, #33333)``",
-                "",
-            ]
-        )
+@mock.patch("github.Github", autospec=True)
+def test_generate_issue_content_providers_excludes_commented_out_pr_only_from_its_own_provider(
+    mock_github, tmp_path: Path, monkeypatch
+):
+    changelogs = {
+        "google": [
+            "1.1.0",
+            ".....",
+            "",
+            "* ``Google change (#11111)``",
+            "",
+            ".. Review and move the new changes to one of the sections above:",
+            "   * ``Change in two providers (#22222)``",
+            "",
+        ],
+        "openlineage": ["1.1.0", ".....", "", "* ``Change in two providers (#22222)``", ""],
+    }
+    for provider_id, lines in changelogs.items():
+        (tmp_path / f"{provider_id}.rst").write_text("\n".join(lines))
+    monkeypatch.setattr(
+        release_management_commands,
+        "get_provider_distributions_metadata",
+        lambda: {
+            provider_id: {
+                "versions": ["1.1.0", "1.0.0"],
+                "package-name": f"apache-airflow-providers-{provider_id}",
+            }
+            for provider_id in changelogs
+        },
     )
     monkeypatch.setattr(
-        "airflow_breeze.commands.release_management_commands.get_provider_distributions_metadata",
-        lambda: {"apache.kafka": {}},
+        release_management_commands,
+        "get_provider_details",
+        lambda provider_id: SimpleNamespace(changelog_path=tmp_path / f"{provider_id}.rst"),
     )
-    monkeypatch.setattr(
-        "airflow_breeze.commands.release_management_commands.get_provider_details",
-        lambda provider_id: SimpleNamespace(changelog_path=changelog),
+    monkeypatch.setattr(release_management_commands, "retrieve_github_token", lambda *args, **kwargs: "token")
+    monkeypatch.setattr(release_management_commands, "user_confirm", lambda *args, **kwargs: Answer.NO)
+    mock_github.return_value.get_repo.return_value.get_pull.side_effect = lambda number: SimpleNamespace(
+        number=number,
+        title=f"PR {number}",
+        html_url=f"https://github.com/apache/airflow/pull/{number}",
+        body=None,
+        user=SimpleNamespace(login="author"),
+    )
+    output_file = tmp_path / "issue.md"
+
+    release_management_commands.generate_issue_content_providers.callback(
+        disable_progress=True,
+        excluded_pr_list="",
+        github_token="token",
+        only_available_in_dist=False,
+        output_file=output_file,
+        provider_distributions=["google", "openlineage"],
     )
 
-    prs = get_commented_out_prs_from_provider_changelogs()
-
-    assert prs == [22222, 33333]
+    _, google_section, openlineage_section = output_file.read_text().split("## Provider ")
+    assert "(#11111)" in google_section
+    assert "(#22222)" not in google_section
+    assert "(#22222)" in openlineage_section
 
 
 @pytest.mark.parametrize(
@@ -231,6 +269,15 @@ def test_get_prs_from_git_log_for_new_provider_returns_empty_on_git_failure(monk
     )
 
     assert get_prs_from_git_log_for_new_provider("clickhousedb") == []
+
+
+@mock.patch.object(release_management_commands, "AIRFLOW_BUILD_DOCKERFILE_DOCKERIGNORE_PATH", autospec=True)
+@mock.patch.object(release_management_commands, "AIRFLOW_BUILD_DOCKERFILE_PATH", autospec=True)
+@mock.patch("airflow_breeze.commands.release_management_commands.run_command", autospec=True)
+def test_local_build_image_is_labelled_as_an_airflow_image(mock_run_command, _dockerfile, _dockerignore):
+    _build_local_build_image()
+
+    assert mock_run_command.call_args.args[0][-2:] == ["--label", "org.apache.airflow.image=airflow-build"]
 
 
 def _fake_version_info(version: str) -> SimpleNamespace:
@@ -358,14 +405,53 @@ def test_get_package_version_possibly_from_stable_txt_for_ts_sdk(
         ("Some description closes: #12345 and more text", [12345]),
         # reference at the very end of the body (e.g. "Fixes #53843" as the last line)
         ("Generated-by: some agent Fixes #53843", [53843]),
-        ("related: #111, also see #222", [111, 222]),
-        ("adjacent references see #111 #222", [111, 222]),
+        ("related: #111, also see #222", [111]),
+        ("related: #111, #222 and apache/airflow#333", [111, 222, 333]),
+        ("related: #111, #222, and #333", [111, 222, 333]),
+        ("These changes are related\n\n#111 is out of scope", []),
+        ("See tools/fix#111", []),
+        ("closes #222 #111\n#333 is another matter", [111, 222]),
+        ("closes: #111\nrelated: #222", [111, 222]),
+        ("Resolved #111 and solves #222", [111, 222]),
+        ("**Closes:** #111", [111]),
+        ("Related to #111", [111]),
+        ("fixes https://github.com/apache/airflow/issues/111", [111]),
+        ("closes apache/airflow#111", [111]),
+        ("follow-up of #111, same approach as #222", []),
+        ("unrelated #111 and a prefix #222", []),
+        ("closes https://github.com/apache/airflow/pull/111", []),
         ("no references here", []),
         ("PR#123 without space is not a reference", []),
     ],
 )
-def test_issue_match_in_body(body: str, expected: list[int]):
-    assert [int(m.group(1)) for m in ISSUE_MATCH_IN_BODY.finditer(body)] == expected
+def test_find_linked_issue_numbers(body: str, expected: list[int]):
+    assert find_linked_issue_numbers(body) == expected
+
+
+def test_get_linked_issues_keeps_only_existing_issues_outside_code_blocks():
+    from github import UnknownObjectException
+
+    issue = SimpleNamespace(number=111, pull_request=None)
+    pull_request = SimpleNamespace(number=222, pull_request=SimpleNamespace(url="pull/222"))
+
+    def get_issue(number: int):
+        if number == 333:
+            raise UnknownObjectException(404, None, None)
+        return {111: issue, 222: pull_request}[number]
+
+    repo = mock.Mock(spec_set=["get_issue"])
+    repo.get_issue.side_effect = get_issue
+    pr = SimpleNamespace(body="closes: #111\nrelated: #222\nfixes #333\n`closes #444`\n```\nfixes #555\n```")
+
+    assert get_linked_issues(repo, pr) == [issue]
+    assert [call.args[0] for call in repo.get_issue.call_args_list] == [111, 222, 333]
+
+
+def test_get_linked_issues_without_body():
+    repo = mock.Mock(spec_set=["get_issue"])
+
+    assert get_linked_issues(repo, SimpleNamespace(body=None)) == []
+    repo.get_issue.assert_not_called()
 
 
 @pytest.mark.parametrize(

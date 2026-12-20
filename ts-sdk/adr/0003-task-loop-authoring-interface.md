@@ -67,34 +67,34 @@ type Metrics = { estimate: number; error: number };
 const dag = new Dag("ts_refine", { schedule: "@daily" });
 const refine = dag.taskGroup("refine");
 
-const improve = refine.task(async function improve(): Promise<number> {
+async function improve(): Promise<number> {
   const loop = await getLoop();
   console.log(`iteration ${loop.index} of ${loop.maxIterations}`);
   const estimate = loop.getPrevious<Metrics>()?.estimate ?? 1.0;
   return (estimate + 2.0 / estimate) / 2.0;
-});
+}
 
-const evaluate = refine.task(async function evaluate({ estimate }: { estimate: number }): Promise<Metrics> {
+async function evaluate({ estimate }: { estimate: number }): Promise<Metrics> {
   return { estimate, error: Math.abs(estimate * estimate - 2) };
-});
+}
 
 async function accurateEnough({ result }: { result: Metrics }): Promise<LoopDecision> {
   return { stop: result.error < 1e-6, reason: `error ${result.error.toExponential(1)}` };
 }
 
-const report = dag.task(async function report({ history }: { history: XComSequence<Metrics> }) {
+async function report({ history }: { history: XComSequence<Metrics> }) {
   console.log(`settled after ${await history.length()} iterations`);
-});
+}
 
-const cleanup = dag.task(async function cleanup() {});
+async function cleanup() {}
 
-const estimate = improve();
-const evaluated = evaluate({ estimate });
+const estimate = refine.task(improve);
+const evaluated = refine.task(evaluate, { estimate });
 
 const refinement = refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 10 });
 
-report({ history: refinement.all(evaluated) }); // every iteration's metrics, through the gate
-refinement.before(cleanup()); // order only: the whole loop, not one iteration
+dag.task(report, { history: refinement.all(evaluated) }); // every iteration's metrics, through the gate
+refinement.before(dag.task(cleanup)); // order only: the whole loop, not one iteration
 ```
 
 `evaluated` is written twice. Inside the loop it is one iteration's `Metrics`, which is what the
@@ -105,7 +105,7 @@ A loop that only counts needs no handler:
 
 ```ts
 const poll = dag.taskGroup("poll");
-poll.task(checkOnce)();
+poll.task(checkOnce);
 poll.loop({ maxIterations: 3 });
 ```
 

@@ -36,11 +36,23 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
+# Where a line may start before an item heading: spaces, or the start of a table row, as the
+# loader's HTML parser writes a heading laid out as a table, with any empty cells before it
+# ("|  | Item 1A. | Risk Factors |").
+_LINE_START = r"^[ \t]*(?:\|[ \t]*)*"
 # The start of any item's heading, such as "Item 1B." or "ITEM 7A -", which ends the item before
 # it. A heading starts a line, which tells it from a reference inside a sentence, even one that
 # ends the sentence ("...appearing under Item 9A. Our responsibility..."); the punctuation after
-# the number tells it from a reference such as "Item 7 of this report" at the start of a line.
-_NEXT_ITEM = re.compile(r"^[ \t]*item\s+\d{1,2}[a-c]?\s*[.:\u2013\u2014-]", re.IGNORECASE | re.MULTILINE)
+# the number, or the cell break of a heading laid out as a table row, tells it from a reference
+# such as "Item 7 of this report" at the start of a line. It must be on the number's line: MSFT
+# repeats "Item 8" alone at the top of every page of the item, and a page that opens with a table
+# row would otherwise end the item there. A cross-reference row such as "| Item 7 | see page 40 |"
+# also ends the item before it: cutting an item short there shows up as a short item or a
+# held-back filing, where missing a heading would embed the next item's text under this one
+# without a sign.
+_NEXT_ITEM = re.compile(
+    rf"{_LINE_START}item\s+\d{{1,2}}[a-c]?[ \t]*[.:|\u2013\u2014-]", re.IGNORECASE | re.MULTILINE
+)
 
 
 class Section(BaseModel, extra="forbid"):
@@ -48,6 +60,12 @@ class Section(BaseModel, extra="forbid"):
 
     item: str
     title: str
+    # Other titles filers give the item, such as "Consolidated Financial Statements and
+    # Supplementary Data" for Item 8. Reasons and labels still name the item by ``title``.
+    other_titles: list[str] = []
+    # The fewest characters this item's text may have, for an item that is short even when written
+    # out, such as Item 7A, on market risk. Without it, the spec's ``min_section_chars`` applies.
+    min_chars: int | None = None
 
     @property
     def heading(self) -> str:
@@ -57,13 +75,17 @@ class Section(BaseModel, extra="forbid"):
         """
         Return this item's text, from its heading to the next item's heading, or "" without one.
 
-        The heading starts a line and matches in any case and spacing, with either kind of
-        apostrophe. A table of contents lists the heading too, with little text after it, so the
-        longest span is taken.
+        The heading starts a line, carries ``title`` or one of ``other_titles``, and matches in
+        any case and spacing, with either kind of apostrophe, and across the cell break of a
+        heading laid out as a table row, ``| Item 1A. | Risk Factors |``. A table of contents
+        lists the heading too, with little text after it, so the longest span is taken.
         """
-        title = r"\s+".join(re.escape(word).replace("'", "['\u2019]") for word in self.title.split())
+        titles = "|".join(
+            r"\s+".join(re.escape(word).replace("'", "['\u2019]") for word in title.split())
+            for title in (self.title, *self.other_titles)
+        )
         heading = re.compile(
-            rf"^[ \t]*item\s+{re.escape(self.item)}\b[\s.:\u2013\u2014-]*{title}",
+            rf"{_LINE_START}item\s+{re.escape(self.item)}\b[\s.:|\u2013\u2014-]*(?:{titles})",
             re.IGNORECASE | re.MULTILINE,
         )
         spans = []
@@ -110,6 +132,7 @@ class DocumentSpec(BaseModel, extra="forbid"):
     vocabularies: dict[str, list[str]] = {}
     required_sections: list[Section] = []
     # An item counts only when its text is at least this long, so a table of contents line does not.
+    # An item's own ``min_chars`` takes its place.
     min_section_chars: int = 1
     chunk_label: str | None = None
     source: Source | None = None
@@ -152,12 +175,11 @@ class DocumentSpec(BaseModel, extra="forbid"):
             text = "\n".join(doc["text"] for doc in docs)
             sections = [(section, section.extract(text)) for section in self.required_sections]
             for section, body in sections:
+                minimum = self.min_section_chars if section.min_chars is None else section.min_chars
                 if not body:
                     found.append(f"missing {section.heading}")
-                elif len(body) < self.min_section_chars:
-                    found.append(
-                        f"{section.heading} has {len(body)} characters, fewer than {self.min_section_chars}"
-                    )
+                elif len(body) < minimum:
+                    found.append(f"{section.heading} has {len(body)} characters, fewer than {minimum}")
             if found:
                 problems[file_name] = found
             elif by_section:

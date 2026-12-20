@@ -29,7 +29,9 @@ from typing import NamedTuple
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects import Dialects
-from sqlglot.errors import ErrorLevel
+from sqlglot.dialects.dialect import Dialect
+from sqlglot.errors import ErrorLevel, TokenError
+from sqlglot.tokens import Token, TokenType
 
 # Dialect names sqlglot recognizes. Used to drop unknown dialect names so a bad
 # value never breaks parsing (sqlglot raises on an unknown dialect).
@@ -419,6 +421,7 @@ def validate_sql(
     dialect: str | None = None,
     allow_multiple_statements: bool = False,
     allow_read_only_metadata: bool = False,
+    dialect_readings: tuple[str | None, ...] | None = None,
 ) -> list[exp.Expr]:
     """
     Parse SQL and verify all statements are in the allowed types list.
@@ -426,6 +429,12 @@ def validate_sql(
     By default, only a single SELECT-family statement is allowed. Multi-statement
     SQL (separated by semicolons) is rejected unless ``allow_multiple_statements=True``,
     because multi-statement inputs can hide dangerous operations after a benign SELECT.
+
+    SQL that contains a comment or a Unicode-escaped identifier or string such as
+    ``U&"..."`` is rejected: callers execute ``sql`` itself rather than the parsed
+    statements, so the checks only hold while the engine and sqlglot read the same
+    statement. Without a ``dialect``, the SQL is also read as MySQL and PostgreSQL would
+    read it, unless ``dialect_readings`` names the readings to use instead.
 
     Returns parsed statements on success, raises :class:`SQLSafetyError` on violation.
 
@@ -443,9 +452,14 @@ def validate_sql(
         (``DESCRIBE``/``SHOW``) on top of the default read-only allow-list. Ignored
         when ``allowed_types`` is supplied. Note ``SHOW`` only parses to a metadata
         statement when a ``dialect`` that supports it is given. Default ``False``.
+    :param dialect_readings: Dialects to use when checking for comments and Unicode
+        escapes if no ``dialect`` is given. By default, these checks use sqlglot's
+        default dialect (``None``), MySQL, and PostgreSQL.
+        Pass :data:`DATAFUSION_DIALECT_READINGS` for DataFusion.
     :return: List of parsed sqlglot Expression objects.
     :raises SQLSafetyError: If the SQL is empty, contains disallowed statement types,
-        or has multiple statements when not permitted.
+        contains a comment or a Unicode escape, or has multiple statements when not
+        permitted.
     """
     if allowed_types is None:
         types: tuple[type[exp.Expr], ...] = DEFAULT_ALLOWED_TYPES
@@ -466,6 +480,7 @@ def validate_sql(
     )
 
     parsed = parse_sql(sql, dialect=dialect, allow_multiple_statements=allow_multiple_statements)
+    _reject_comments_and_unicode_escapes(sql, dialect=dialect, dialect_readings=dialect_readings)
 
     for stmt in parsed:
         if not isinstance(stmt, types):
@@ -480,6 +495,146 @@ def validate_sql(
         _check_for_data_modifying_nodes(parsed)
 
     return parsed
+
+
+# Tokenizers that also read SQL given without a dialect. The default tokenizer treats a
+# backslash in a string as a plain character and has no ``$$`` quoting, so text that is
+# inside a string for it can be a comment for MySQL (``'\''``) or PostgreSQL (``$$``).
+_UNKNOWN_DIALECT_READINGS: tuple[str | None, ...] = (None, "mysql", "postgres")
+
+#: Readings for SQL that DataFusion runs. DataFusion reads a backslash in a string as a plain
+#: character, as sqlglot's default tokenizer does, so the MySQL reading would refuse valid
+#: SQL such as ``SELECT 'C:\' AS p``; it accepts PostgreSQL's ``$$...$$`` and ``E'...'``.
+DATAFUSION_DIALECT_READINGS: tuple[str | None, ...] = (None, "postgres")
+
+# How deep command bodies are read: ``EXPLAIN EXECUTE p`` is a command whose body is itself
+# a command. Each level is tokenized again, so without a limit ``EXPLAIN EXPLAIN ... SELECT``
+# costs time quadratic in its length.
+_MAX_COMMAND_NESTING = 2
+
+# Source text that opens a Unicode-escaped identifier or string (compared casefolded).
+_UNICODE_ESCAPE_PREFIXES: frozenset[str] = frozenset({'u&"', "u&'"})
+
+
+def _reject_comments_and_unicode_escapes(
+    sql: str,
+    *,
+    dialect: str | None = None,
+    dialect_readings: tuple[str | None, ...] | None = None,
+) -> None:
+    r"""
+    Reject SQL that contains a comment or a Unicode-escaped identifier or string.
+
+    The checks in this module see the statement sqlglot parsed, while callers send the
+    original text to the engine, so the two have to read the same statement:
+
+    * A comment, including a ``/*+ ... */`` hint, is inert in the parsed statement, but
+      engines do not all agree with sqlglot on what a comment is or where it ends (MySQL
+      runs the body of ``/*! ... */``; a carriage return ends a ``--`` comment for sqlglot
+      but not for every engine).
+    * PostgreSQL decodes ``U&"..."`` and ``U&'...'``, so ``U&"n\0065xtval"`` names
+      ``nextval``. Whether sqlglot decodes it, keeps the escape sequence as the name, or
+      reads ``U & "..."`` as a bitwise AND depends on the sqlglot release and the dialect,
+      so the escape is refused rather than trusted. The prefix only counts when ``U&`` and
+      the opening quote touch, as PostgreSQL requires.
+
+    This reads sqlglot's tokens rather than the AST, because the parser drops comments it
+    has no node for and turns ``/*+ ... */`` into a hint. It also reads the body of a
+    statement sqlglot keeps as raw text (``exp.Command``, e.g. ``EXPLAIN SELECT ...`` in
+    most dialects). A ``--``, ``/*`` or ``U&`` inside a string literal or a quoted
+    identifier is part of it and passes.
+
+    Without a ``dialect`` the engine is unknown, so the SQL is also read as MySQL and
+    PostgreSQL would read it (or with ``dialect_readings``), and rejected if any reading
+    finds a comment or an escape or cannot tokenize it.
+
+    :param sql: SQL string to check. It must tokenize (run :func:`parse_sql` first).
+    :param dialect: SQL dialect used to parse the statement (``postgres``, ``mysql``, etc.).
+    :param dialect_readings: Dialects to check when ``dialect`` is ``None``.
+    :raises SQLSafetyError: If the SQL contains a comment or a Unicode escape.
+    """
+    if dialect is not None:
+        readings: tuple[str | None, ...] = (dialect,)
+    else:
+        readings = _UNKNOWN_DIALECT_READINGS if dialect_readings is None else dialect_readings
+    for reading in readings:
+        try:
+            runs = _token_runs(sql, reading)
+        except SQLSafetyError as e:
+            if reading == dialect:
+                raise
+            raise SQLSafetyError(
+                f"{e}. The SQL was given without a dialect, so it is also read as {reading} would "
+                "read it, and that reading could not split it into tokens (for example a string "
+                "that ends in a backslash, which MySQL reads as an escaped quote). Set the "
+                "connection's dialect, or write the SQL so that every reading agrees."
+            ) from e
+        for text, tokens in runs:
+            if any(token.comments for token in tokens):
+                raise SQLSafetyError(
+                    "SQL comments (including /*+ ... */ optimizer hints) are not allowed. "
+                    "Remove them and try again."
+                )
+            # How the prefix is tokenized depends on the dialect and the sqlglot release
+            # (one UNICODE_STRING token, an IDENTIFIER whose text is already decoded, or
+            # ``U``, ``&`` and a quoted token), so this reads the source text each token
+            # was cut from.
+            if any(
+                token.token_type == TokenType.UNICODE_STRING
+                or text[token.start : token.start + 3].casefold() in _UNICODE_ESCAPE_PREFIXES
+                for token in tokens
+            ):
+                raise SQLSafetyError(
+                    "Unicode-escaped identifiers and strings (U&\"...\", U&'...') are not allowed. "
+                    "Write the name or text directly."
+                )
+
+
+def _token_runs(sql: str, dialect: str | None) -> list[tuple[str, list[Token]]]:
+    """
+    Tokenize ``sql``, and separately tokenize the body of each command statement in it.
+
+    For a statement that starts with a command keyword sqlglot has no grammar for (such as
+    ``EXPLAIN`` in most dialects), the tokenizer scans the rest of the statement and then
+    replaces it with one ``STRING`` token holding the raw text, which the parser turns
+    into an ``exp.Command``. Comments and quoted tokens in that text are not in the token
+    list, so the body is tokenized again here. Each run is a ``(text, tokens)`` pair: the
+    text that was tokenized and its tokens, whose positions are relative to that text.
+
+    :param sql: SQL string to tokenize.
+    :param dialect: SQL dialect used to parse the statement (``postgres``, ``mysql``, etc.).
+    :raises SQLSafetyError: If a command body does not tokenize, or commands are nested more
+        than ``_MAX_COMMAND_NESTING`` levels deep.
+    """
+    tokenizer_class = Dialect.get_or_raise(dialect).tokenizer_class
+    commands = tokenizer_class.COMMANDS
+    command_prefixes = tokenizer_class.COMMAND_PREFIX_TOKENS
+
+    runs: list[tuple[str, list[Token]]] = []
+    pending = [(sql, 0)]
+    while pending:
+        text, depth = pending.pop()
+        try:
+            tokens = sqlglot.tokenize(text, read=dialect)
+        except TokenError as e:
+            raise SQLSafetyError(f"SQL could not be tokenized: {e}") from e
+        runs.append((text, tokens))
+        # Mirror the tokenizer's rule: a command token at the start of the text or right
+        # after ``;`` / ``BEGIN`` is followed by its body as a single STRING token.
+        for index, token in enumerate(tokens[:-1]):
+            body = tokens[index + 1]
+            if (
+                token.token_type in commands
+                and (index == 0 or tokens[index - 1].token_type in command_prefixes)
+                and body.token_type == TokenType.STRING
+            ):
+                if depth == _MAX_COMMAND_NESTING:
+                    raise SQLSafetyError(
+                        f"Commands nested more than {_MAX_COMMAND_NESTING} levels deep "
+                        "(such as EXPLAIN EXPLAIN EXPLAIN ...) are not allowed."
+                    )
+                pending.append((body.text, depth + 1))
+    return runs
 
 
 def _check_for_data_modifying_nodes(statements: list[exp.Expr]) -> None:

@@ -86,7 +86,7 @@ class S3VectorsCreateVectorBucketOperator(AwsBaseOperator[AwsBaseHook]):
             if e.response["Error"]["Code"] == "ConflictException" and self.if_exists == "skip":
                 self.log.info("Vector bucket %s already exists, skipping.", self.vector_bucket_name)
                 response = self.hook.conn.get_vector_bucket(vectorBucketName=self.vector_bucket_name)
-                vector_bucket_arn = response["vectorBucketArn"]
+                vector_bucket_arn = response["vectorBucket"]["vectorBucketArn"]
             else:
                 raise
         self.log.info("Vector bucket %s: %s", self.vector_bucket_name, vector_bucket_arn)

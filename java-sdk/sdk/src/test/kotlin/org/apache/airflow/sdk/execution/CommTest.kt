@@ -46,6 +46,8 @@ import org.msgpack.value.ValueFactory.newBoolean
 import org.msgpack.value.ValueFactory.newInteger
 import org.msgpack.value.ValueFactory.newMapBuilder
 import org.msgpack.value.ValueFactory.newString
+import scala.Option
+import scala.jdk.javaapi.CollectionConverters
 import java.io.ByteArrayOutputStream
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -56,6 +58,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import org.apache.airflow.sdk.Client as PublicClient
+import scala.collection.immutable.`Map$` as ScalaMaps
 
 fun byteArrayFromHexString(hexString: String): ByteArray =
   hexString
@@ -841,6 +844,23 @@ class CommsTest {
       }
     Assertions.assertNull(failure, "setXCom should return normally, got $failure")
     Assertions.assertEquals(mapOf("custom" to listOf("encoded by TestValueModule")), body["value"])
+  }
+
+  @Test
+  @DisplayName("setXCom encodes Scala collections and Option as JSON with jackson-module-scala on the classpath")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setXComEncodesScalaValues() {
+    val rows = CollectionConverters.asScala(listOf(1L, 2L)).toList()
+    val options = ScalaMaps.`MODULE$`.from(CollectionConverters.asScala(mapOf("region" to "eu")))
+    val value = mapOf("rows" to rows, "options" to options, "region" to Option.apply("eu"), "missing" to Option.empty<String>())
+
+    val (body, failure) = roundTrip(::emptyResponseFrame, setXComDetails()) { it.setXCom(value = value) }
+
+    Assertions.assertNull(failure, "setXCom should return normally, got $failure")
+    Assertions.assertEquals(
+      mapOf("rows" to listOf(1L, 2L), "options" to mapOf("region" to "eu"), "region" to "eu", "missing" to null),
+      body["value"],
+    )
   }
 
   @Test
