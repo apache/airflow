@@ -55,7 +55,7 @@ class LocalFilesystemToADLSOperator(BaseOperator):
             directory root to write within. A single file sent to an existing directory goes inside it.
     :param nthreads: Number of files to upload at once. If None, ``ThreadPoolExecutor`` picks the number.
     :param overwrite: Whether to overwrite existing files. If False and any target already exists, nothing
-        is uploaded.
+        is uploaded, except that an empty folder may land on an existing directory.
     :param extra_upload_options: Extra options for ``DataLakeFileClient.upload_data``, for example
         ``max_concurrency`` or ``chunk_size`` to split each file.
     :param azure_data_lake_conn_id: Reference to the :ref:`ADLS Gen2 connection <howto/connection:adls>`.
