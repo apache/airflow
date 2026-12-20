@@ -275,8 +275,9 @@ class TestDataflowTemplatedJobStartOperator:
         operator.execute(mock_context)
         assert dataflow_mock.called
         _, kwargs = dataflow_mock.call_args_list[0]
-        assert kwargs["variables"]["region"] == TEST_REGION
-        assert kwargs["location"] == DEFAULT_DATAFLOW_LOCATION
+        assert "region" not in kwargs["variables"]
+        assert kwargs["location"] == TEST_REGION
+        assert operator.dataflow_default_options["region"] == TEST_REGION
 
     @pytest.mark.db_test
     @mock.patch(f"{DATAFLOW_PATH}.DataflowHook.start_template_dataflow")

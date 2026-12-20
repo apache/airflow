@@ -397,11 +397,13 @@ class DataflowTemplatedJobStartOperator(GoogleCloudBaseOperator):
                 job_id=self.job.get("id"),
             )
 
-        options = self.dataflow_default_options
-        options.update(self.options)
+        options = {**self.dataflow_default_options, **self.options}
 
         if not self.location:
-            self.location = DEFAULT_DATAFLOW_LOCATION
+            if options.get("region"):
+                self.location = options.pop("region")
+            else:
+                self.location = DEFAULT_DATAFLOW_LOCATION
 
         if not self.deferrable:
             self.job = self.hook.start_template_dataflow(
