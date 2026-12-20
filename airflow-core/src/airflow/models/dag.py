@@ -888,7 +888,7 @@ class DagModel(Base):
             raise ValueError("Pass either `reference_run` or `reference_run_info`, not both.")
 
         last_run_info = reference_run_info
-        if reference_run:
+        if reference_run is not None:
             last_run_info = dag.timetable.run_info_from_dag_run(dag_run=reference_run)
         next_dagrun_info = dag.next_dagrun_info(last_automated_run_info=last_run_info)
         if next_dagrun_info is None:
