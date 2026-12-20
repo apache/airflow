@@ -19,6 +19,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -549,3 +551,28 @@ class TestAkeylessBackend:
         # The global-secrets path must not have been consulted at all.
         requested = [c.kwargs["names"][0] for c in mock_sdk.GetSecretValue.call_args_list]
         assert requested == ["/airflow/variables/my_var"]
+
+    def test_log_property(self, caplog):
+        backend = _backend()
+        logger = backend.log
+
+        assert isinstance(logger, logging.Logger)
+        assert logger.name == f"{BACKEND_MODULE}.AkeylessBackend"
+        assert backend.log is logger
+
+        with (
+            conf_vars({("core", "multi_team"): "True"}),
+            caplog.at_level(logging.WARNING, logger=logger.name),
+        ):
+            assert backend.get_variable("beta/my_var", team_name="alpha") is None
+
+        if hasattr(caplog, "__contains__"):
+            assert {
+                "event": re.compile(r"Variable id 'beta/my_var' contains '/'"),
+                "logger": logger.name,
+            } in caplog
+        else:
+            assert any(
+                record.name == logger.name and "Variable id 'beta/my_var' contains '/'" in record.getMessage()
+                for record in caplog.records
+            )
