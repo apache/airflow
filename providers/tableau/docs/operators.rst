@@ -58,9 +58,11 @@ Using the Operator
      - ``delete``
    * - **projects**
      - ``delete``
-   * - **schedule**
+   * - **schedules**
      - ``delete``
    * - **sites**
+     - ``delete``
+   * - **subscriptions**
      - ``delete``
    * - **tasks**
      - ``delete``, ``run``

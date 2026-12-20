@@ -46,7 +46,7 @@ RESOURCES_METHODS = {
     "datasources": ["delete", "refresh"],
     "groups": ["delete"],
     "projects": ["delete"],
-    "schedule": ["delete"],
+    "schedules": ["delete"],
     "sites": ["delete"],
     "subscriptions": ["delete"],
     "tasks": ["delete", "run"],
@@ -130,12 +130,13 @@ class TableauOperator(BaseOperator):
         self.skip_on_conflict = skip_on_conflict
         self.tableau_conn_id = tableau_conn_id
 
-    def execute(self, context: Context) -> str:
+    def execute(self, context: Context) -> str | None:
         """
         Execute the Tableau API resource and push the job id or downloaded file URI to xcom.
 
         :param context: The task context during execution.
-        :return: the id of the job that executes the extract refresh or downloaded file URI.
+        :return: the id of the job that executes the extract refresh or downloaded file URI,
+            ``None`` for ``delete`` and ``remove``.
         """
         available_resources = RESOURCES_METHODS.keys()
         if self.resource not in available_resources:
@@ -198,8 +199,8 @@ class TableauOperator(BaseOperator):
                     raise
                 job_id = response.id
             else:
-                response = method(resource_id)
-                job_id = response.id
+                method(resource_id)
+                return None
 
             if self.method == "refresh":
                 if self.blocking_refresh:
@@ -224,9 +225,9 @@ class TableauOperator(BaseOperator):
                 resource_id = resource.id
                 self.log.info("Found matching with id %s", resource_id)
                 self.log.info("Resource object %s", resource)
-                self.log.info("Content Name : %s", resource.name)
-                self.log.info("Content Folder : %s", resource.project_name)
-                self.log.info("Content URL : %s", resource.webpage_url)
+                self.log.info("Content Name : %s", getattr(resource, "name", None))
+                self.log.info("Content Folder : %s", getattr(resource, "project_name", None))
+                self.log.info("Content URL : %s", getattr(resource, "webpage_url", None))
                 return resource_id
 
         raise AirflowException(f"{self.resource} with {self.match_with} {self.find} not found!")
