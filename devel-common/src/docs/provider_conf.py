@@ -299,10 +299,7 @@ autodoc_typehints_format = "short"
 # -- Options for sphinx.ext.intersphinx ----------------------------------------
 # See: https://www.sphinx-doc.org/en/master/usage/extensions/intersphinx.html
 
-# This config value contains names of other projects that should
-# be linked to in this documentation.
-# Inventories are only downloaded once by docs/exts/docs_build/fetch_inventories.py.
-intersphinx_mapping = get_intersphinx_mapping()
+intersphinx_mapping = get_intersphinx_mapping(PACKAGE_ID)
 if PACKAGE_NAME in ["apache-airflow-providers-google"]:
     intersphinx_mapping.update(get_google_intersphinx_mapping())
 
