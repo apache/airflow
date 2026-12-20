@@ -542,7 +542,11 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             # that hasn't deferred has no trigger log streams.
             name = _cloudwatch_stream_name(relative_path)
             fallback_stream = _legacy_cloudwatch_stream_name(relative_path)
-            streams = [(self._log_group_for(name), name)]
+            target_group = self._log_group_for(name)
+            streams = [(target_group, name)]
+            if target_group != self.log_group:
+                # A watcher's stream from before trigger_log_group_arn was set is in the task log group.
+                streams.insert(0, (self.log_group, name))
         else:
             primary = _cloudwatch_stream_name(relative_path)
             try:
@@ -567,15 +571,35 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             if all(name != live and (legacy_live is None or name != legacy_live) for _, name in streams):
                 streams = [*streams, (self._log_group_for(live), live)]
                 live_fallback = legacy_live
+        # For a named triggers/ read checked across both log groups, only emit a missing-stream
+        # notice from the target group if the task log group also had no stream for that name.
+        dual_group_streams = {name for lg, name in streams if lg != self._log_group_for(name)}
+        found_in_fallback: set[str] = set()
+
+        def _iter_parsed_events(
+            ev_iter: Iterable[CloudWatchLogEvent], stream_name: str, lg: str, is_fallback: bool
+        ) -> Generator[str, None, None]:
+            for ev in ev_iter:
+                if stream_name in dual_group_streams:
+                    if is_fallback:
+                        found_in_fallback.add(stream_name)
+                    elif stream_name in found_in_fallback and ev.get("message", "").startswith(
+                        f"No log stream found in CloudWatch (log_group={lg},"
+                    ):
+                        continue
+                yield self._parse_log_event_as_dumped_json(ev)
+
         logs: list[RawLogStream] = []
         for log_group, name in streams:
+            is_fallback_group = log_group != self._log_group_for(name)
+            missing_ok = name == live or is_fallback_group
             messages.append(f"Reading remote log from Cloudwatch log_group: {log_group} log_stream: {name}")
             stream_fallback = live_fallback if name == live else fallback_stream
             events = (
                 self.get_cloudwatch_logs(
                     name,
                     ti,
-                    missing_ok=name == live,
+                    missing_ok=missing_ok,
                     fallback_stream_name=stream_fallback,
                     log_group=log_group,
                 )
@@ -584,12 +608,12 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
                     name,
                     ti,
                     tail_lines=tail_lines,
-                    missing_ok=name == live,
+                    missing_ok=missing_ok,
                     fallback_stream_name=stream_fallback,
                     log_group=log_group,
                 )
             )
-            logs.append(self._parse_log_event_as_dumped_json(event) for event in events)
+            logs.append(_iter_parsed_events(events, name, log_group, is_fallback_group))
 
         return messages, logs
 

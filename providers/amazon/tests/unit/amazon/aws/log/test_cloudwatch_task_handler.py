@@ -1126,6 +1126,59 @@ class TestCloudRemoteLogIO:
         assert all("log_group: tasks " in m for m in task_msgs)
         assert _events(task_logs) == ["task line", "deferred trigger line"]
 
+    @pytest.mark.parametrize(
+        ("task_lines", "trigger_lines", "expected", "tail_expected"),
+        [
+            pytest.param(["before switch"], None, ["before switch"], ["before switch"], id="only-in-tasks"),
+            pytest.param(None, ["after switch"], ["after switch"], ["after switch"], id="only-in-trigger"),
+            pytest.param(
+                ["before switch"],
+                ["after 1", "after 2"],
+                ["before switch", "after 1", "after 2"],
+                ["before switch", "after 2"],
+                id="in-both",
+            ),
+        ],
+    )
+    def test_trigger_log_group_named_watcher_stream_checks_both_groups(
+        self, task_lines, trigger_lines, expected, tail_expected
+    ):
+        triggers_arn = "arn:aws:logs:us-west-2:11111111:log-group:watcher_triggers"
+        stream_name = "triggers/trigger_id=7/triggerer_job_id=2/trigger.log"
+        conn = boto3.client("logs", region_name="us-west-2")
+        if task_lines is not None:
+            _put_events("tasks", {stream_name: task_lines})
+        else:
+            conn.create_log_group(logGroupName="tasks")
+        if trigger_lines is not None:
+            _put_events("watcher_triggers", {stream_name: trigger_lines})
+        else:
+            conn.create_log_group(logGroupName="watcher_triggers")
+
+        subject = _subject(trigger_log_group_arn=triggers_arn)
+        msgs, logs = subject.stream(stream_name, None)
+        assert msgs == [
+            f"Reading remote log from Cloudwatch log_group: tasks log_stream: {stream_name}",
+            f"Reading remote log from Cloudwatch log_group: watcher_triggers log_stream: {stream_name}",
+        ]
+        assert _events(logs) == expected
+
+        _, tail_logs = subject.stream(stream_name, None, tail_lines=1)
+        assert _events(tail_logs) == tail_expected
+
+    def test_trigger_log_group_named_watcher_stream_missing_in_both_groups_yields_notice(self):
+        triggers_arn = "arn:aws:logs:us-west-2:11111111:log-group:watcher_triggers"
+        stream_name = "triggers/trigger_id=7/triggerer_job_id=9/trigger.log"
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_group(logGroupName="tasks")
+        conn.create_log_group(logGroupName="watcher_triggers")
+
+        subject = _subject(trigger_log_group_arn=triggers_arn)
+        _, logs = subject.stream(stream_name, None)
+        events = _events(logs)
+        assert len(events) == 1
+        assert "log_group=watcher_triggers" in events[0]
+
     def test_trigger_log_group_upload_flushes_trigger_handler_queue(self, tmp_path):
         import structlog
 
