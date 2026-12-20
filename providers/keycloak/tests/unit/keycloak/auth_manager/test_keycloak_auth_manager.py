@@ -1183,6 +1183,46 @@ class TestKeycloakAuthManager:
             for permission in ["AdminView:team-a#GET", "AdminView#GET"]
         ]
 
+    @conf_vars({("core", "multi_team"): "True"})
+    @patch(
+        "airflow.providers.keycloak.auth_manager.keycloak_auth_manager._cache_ttl_seconds",
+        autospec=True,
+        return_value=30,
+    )
+    @patch("airflow.providers.keycloak.auth_manager.keycloak_auth_manager.time", autospec=True)
+    def test_is_authorized_view_missing_team_admin_view_checked_once_per_ttl(
+        self, mock_time, mock_cache_ttl_seconds, auth_manager, user, caplog
+    ):
+        missing = Mock(spec=requests.Response, status_code=400)
+        missing.text = (
+            '{"error": "invalid_resource", "error_description": '
+            '"Resource with id [AdminView:team-a] does not exist."}'
+        )
+        allowed = Mock(spec=requests.Response, status_code=200)
+
+        def post(url, data, headers, timeout):
+            return missing if data["permission"] == "AdminView:team-a#GET" else allowed
+
+        auth_manager.http_session.post = create_autospec(requests.Session().post, side_effect=post)
+
+        for now in [100, 110, 200]:
+            mock_time.monotonic.return_value = now
+            assert auth_manager.is_authorized_view(
+                access_view=AccessView.IMPORT_ERRORS_ALL, user=user, team_name="team-a"
+            )
+
+        assert [c.kwargs["data"]["permission"] for c in auth_manager.http_session.post.call_args_list] == [
+            "AdminView:team-a#GET",
+            "AdminView#GET",
+            "AdminView#GET",
+            "AdminView:team-a#GET",
+            "AdminView#GET",
+        ]
+        assert [entry["event"] for entry in caplog.entries if entry["log_level"] == "warning"] == [
+            "Keycloak authorization resource AdminView:team-a is missing; checking AdminView instead. "
+            "Re-run `airflow keycloak-auth-manager create-team team-a` to create it."
+        ]
+
     @pytest.mark.parametrize(
         ("view_name", "multi_team", "resource"),
         [
