@@ -86,6 +86,7 @@ class RemoteRuns:
         self.dates: set[str] = set()
         self.states = ["queued"]
         self.lose_next_answer = False
+        self.resend_triggers = False
         url = f"{REMOTE}/api/{api_version}/dags/{dag_path}/dagRuns"
         self.trigger = requests_mock.post(url, json=self._trigger)
         self.get = requests_mock.get(re.compile(f"^{re.escape(url)}/"), json=self._get)
@@ -99,6 +100,10 @@ class RemoteRuns:
         if self.lose_next_answer:
             self.lose_next_answer = False
             raise requests.exceptions.ConnectionError("Remote end closed connection without response")
+        if self.resend_triggers:
+            # The answer got lost and the HTTP adapter, which is not part of these tests, sent the request
+            # again: the operator only sees the answer to the second one.
+            return self._trigger(request, context)
         return self._answer(body["dag_run_id"])
 
     def _get(self, request, context) -> dict:
@@ -186,7 +191,8 @@ class TestInit:
 class TestTriggerRequest:
     @time_machine.travel(NOW, tick=False)
     def test_body_by_default(self, remote):
-        run_id = execute(make_operator())
+        with mock.patch("uuid.uuid4", autospec=True, return_value=uuid.UUID(int=1)):
+            run_id = execute(make_operator())
 
         assert remote.trigger.last_request.json() == {
             "dag_run_id": run_id,
@@ -194,7 +200,7 @@ class TestTriggerRequest:
             "logical_date": NOW_ISO,
             "note": (
                 "Triggered by task trigger_remote of Dag local_dag, run scheduled__2026-11-17, "
-                f"in another Airflow. {run_id}"
+                f"in another Airflow. {run_id} {uuid.UUID(int=1).hex}"
             ),
         }
 
@@ -203,7 +209,7 @@ class TestTriggerRequest:
 
         note = remote.trigger.last_request.json()["note"]
         assert len(note) <= 1000
-        assert note.endswith(run_id)
+        assert re.search(f" {re.escape(run_id)} [0-9a-f]{{32}}$", note)
 
     @pytest.mark.parametrize("conf", [{"day": "2026-11-17"}, '{"day": "2026-11-17"}'], ids=["dict", "json"])
     def test_conf(self, remote, conf):
@@ -370,6 +376,28 @@ class TestRetries:
         run_id = execute(make_operator(), try_number=2)
 
         assert list(remote.runs) == [run_id]
+
+    def test_lost_answer_of_a_run_that_fails_does_not_trigger_twice_in_one_try(self, remote):
+        remote.states = ["failed"]
+        remote.resend_triggers = True
+
+        with pytest.raises(RemoteDagRunFailedError, match="finished in the remote Airflow as failed"):
+            execute(make_operator(wait_for_completion=True, retries=0))
+
+        assert len(remote.runs) == 1
+
+    @pytest.mark.parametrize("try_number", [2, 1], ids=["retry", "rescheduled-by-a-retry-policy"])
+    def test_every_retry_triggers_one_more_run_also_if_answers_get_lost(self, remote, try_number):
+        remote.states = ["failed"]
+        remote.resend_triggers = True
+        operator = make_operator(wait_for_completion=True)
+        with pytest.raises(RemoteDagRunFailedError):
+            execute(operator)
+
+        with pytest.raises(RemoteDagRunFailedError):
+            execute(operator, try_number=try_number)
+
+        assert len(remote.runs) == 2
 
     def test_retry_waits_for_the_run_that_is_still_going(self, remote, sleep):
         run_id = execute(make_operator())

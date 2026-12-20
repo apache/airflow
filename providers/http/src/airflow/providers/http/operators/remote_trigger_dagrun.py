@@ -24,6 +24,7 @@ import hashlib
 import json
 import re
 import time
+import uuid
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 from urllib.parse import quote
@@ -218,10 +219,11 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
         return f"remote__{source}__{digest}"
 
     @staticmethod
-    def _build_note(context: Context, marker: str) -> str:
+    def _build_note(context: Context, marker: str, execution_id: str) -> str:
         ti = context["ti"]
-        # Fits the 1000 characters a note can have: each of the three ids has at most 250.
-        return f"Triggered by task {ti.task_id} of Dag {ti.dag_id}, run {ti.run_id}, in another Airflow. {marker}"
+        source = f"Triggered by task {ti.task_id} of Dag {ti.dag_id}, run {ti.run_id}, in another Airflow."
+        # A note has at most 1000 characters, and both ids must survive.
+        return f"{source[:700]} {marker} {execution_id}"
 
     # --- asking the remote Airflow -------------------------------------------------------------------
 
@@ -250,12 +252,17 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
 
     def _trigger_or_find_run(self, context: Context, body: dict[str, Any]) -> tuple[str, str]:
         """Trigger the remote Dag, or find the run an earlier try triggered; return its run ID and state."""
+        # Tells a run of this execution from a run of an earlier try. The try number cannot: a retry policy
+        # can run the task again with the same one.
+        execution_id = uuid.uuid4().hex
         attempt = 1
         while True:
             # Names this task instance in the note of the run, also when the run ID itself does not.
             marker = self._generate_run_id(context, attempt)
             run_id = str(self.trigger_run_id or marker)
-            state = self._trigger_run(run_id, {**body, "note": self._build_note(context, marker)})
+            state = self._trigger_run(
+                run_id, {**body, "note": self._build_note(context, marker, execution_id)}
+            )
             if state is not None:
                 return run_id, state
 
@@ -267,7 +274,8 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
                     f"Dag {self.trigger_dag_id} already has a run with the logical date {body['logical_date']} "
                     f"in the remote Airflow, or its run {run_id} was deleted just now."
                 )
-            if self.trigger_run_id and marker not in (run.get("note") or ""):
+            note = run.get("note") or ""
+            if self.trigger_run_id and marker not in note:
                 self._fail_or_skip(
                     f"Dag {self.trigger_dag_id} already has a run with the ID {run_id} in the remote Airflow."
                 )
@@ -279,6 +287,9 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
                 and state == _FAILED
                 and state not in self.allowed_states
                 and can_trigger_again
+                # Otherwise the HTTP client sent the trigger request again after a lost answer, and the run
+                # it had triggered has failed since: that is for the retries of the task, not for this try.
+                and execution_id not in note
             ):
                 self.log.info("Run %s, triggered earlier by this task, failed: triggering a new one", run_id)
                 attempt += 1
