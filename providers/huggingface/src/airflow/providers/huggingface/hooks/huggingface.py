@@ -23,8 +23,6 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from packaging.version import Version
-
 from huggingface_hub import HfApi, __version__ as huggingface_hub_version, constants
 from huggingface_hub.hf_api import DatasetInfo, GitCommitInfo
 from huggingface_hub.utils import (
@@ -35,6 +33,7 @@ from huggingface_hub.utils import (
     parse_datetime,
     validate_repo_id,
 )
+from packaging.version import Version
 
 try:
     from huggingface_hub import sync_bucket

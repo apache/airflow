@@ -56,7 +56,7 @@ def get_provider_info():
             {
                 "integration-name": "Hugging Face Buckets",
                 "python-modules": ["airflow.providers.huggingface.operators.buckets"],
-            }
+            },
         ],
         "connection-types": [
             {

@@ -93,7 +93,11 @@ def test_bucket_operator_passes_filters_dry_run_and_delete():
             "Exactly one of source and destination must be an hf://buckets/ URI",
         ),
         ("hf://buckets/one", "/tmp/local", "Bucket URIs must include a namespace and bucket name"),
-        ("/tmp/local", "hf://datasets/org/data", "Exactly one of source and destination must be an hf://buckets/ URI"),
+        (
+            "/tmp/local",
+            "hf://datasets/org/data",
+            "Exactly one of source and destination must be an hf://buckets/ URI",
+        ),
     ],
 )
 def test_bucket_operator_rejects_invalid_source_destination(source, destination, message):
