@@ -236,7 +236,10 @@ connection via **CLI**:
    Within this provider, the ``[smtp]`` section is used only by the email backend in
    :mod:`airflow.providers.smtp.utils.emailer` (see :doc:`/email-backend`).
    :class:`~airflow.providers.smtp.hooks.smtp.SmtpHook` and the SMTP notifier never read it;
-   they take all settings from the Connection.
+   they take all settings from the Connection. The email backend also prefers the
+   Connection: when the connection it resolves sets a host, port, ``disable_tls``,
+   ``disable_ssl``, ``timeout`` or ``retry_limit``, those values take precedence over
+   the ``[smtp]`` section, which only supplies the settings the connection leaves unset.
 
 Using ``SmtpHook`` in a Dag
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^

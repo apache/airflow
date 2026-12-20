@@ -240,10 +240,34 @@ def send_mime_email(
     if conn_id is not None:
         try:
             airflow_conn = BaseHook.get_connection(conn_id)
-            smtp_user = airflow_conn.login
-            smtp_password = airflow_conn.password
         except AirflowException:
             pass
+        else:
+            smtp_user = airflow_conn.login
+            smtp_password = airflow_conn.password
+            # A configured connection is more specific than the [smtp] section, so
+            # its transport settings win; anything it does not set keeps the
+            # config value above. The extra keys are the ones SmtpHook reads.
+            if airflow_conn.host:
+                smtp_host = airflow_conn.host
+            if airflow_conn.port:
+                smtp_port = int(airflow_conn.port)
+            try:
+                extra = airflow_conn.extra_dejson or {}
+            except (TypeError, ValueError):
+                log.warning("Ignoring unparseable extra for SMTP connection %s", conn_id)
+                extra = {}
+            if isinstance(extra, dict):
+                disable_tls = _extra_bool(extra, "disable_tls")
+                if disable_tls is not None:
+                    smtp_starttls = not disable_tls
+                disable_ssl = _extra_bool(extra, "disable_ssl")
+                if disable_ssl is not None:
+                    smtp_ssl = not disable_ssl
+                if extra.get("timeout") is not None:
+                    smtp_timeout = int(extra["timeout"])
+                if extra.get("retry_limit") is not None:
+                    smtp_retry_limit = int(extra["retry_limit"])
     if smtp_user is None or smtp_password is None:
         log.debug("No user/password found for SMTP, so logging in with no authentication.")
 
@@ -281,6 +305,25 @@ def get_email_address_list(addresses: str | Iterable[str]) -> list[str]:
             raise TypeError("The items in your iterable must be strings.")
         return list(addresses)
     raise TypeError(f"Unexpected argument type: Received '{type(addresses).__name__}'.")
+
+
+def _extra_bool(extra: dict[str, Any], key: str) -> bool | None:
+    """Return a boolean connection extra, or None when the connection does not set it.
+
+    Extras saved from the connection form are JSON booleans, but a connection
+    created from a URI or the CLI can carry them as strings (``"true"`` /
+    ``"false"``), where plain truthiness would read ``"false"`` as true.
+    """
+    value = extra.get(key)
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("true", "1", "yes", "on"):
+            return True
+        if normalized in ("false", "0", "no", "off", ""):
+            return False
+    raise ValueError(f"The connection extra field `{key}` must be a boolean but is '{value}'.")
 
 
 def _get_ssl_context() -> ssl.SSLContext | None:
