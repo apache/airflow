@@ -1156,6 +1156,8 @@ class TestKeycloakAuthManager:
     def test_is_authorized_view_falls_back_to_admin_view_without_team_admin_view(
         self, admin_view_status_code, auth_manager, user, caplog
     ):
+        if not hasattr(AccessView, "IMPORT_ERRORS_ALL"):
+            pytest.skip("AccessView.IMPORT_ERRORS_ALL is not available in this Airflow version")
         missing = Mock(spec=requests.Response, status_code=400)
         missing.text = (
             '{"error": "invalid_resource", "error_description": '
@@ -1193,6 +1195,8 @@ class TestKeycloakAuthManager:
     def test_is_authorized_view_missing_team_admin_view_checked_once_per_ttl(
         self, mock_time, mock_cache_ttl_seconds, auth_manager, user, caplog
     ):
+        if not hasattr(AccessView, "IMPORT_ERRORS_ALL"):
+            pytest.skip("AccessView.IMPORT_ERRORS_ALL is not available in this Airflow version")
         missing = Mock(spec=requests.Response, status_code=400)
         missing.text = (
             '{"error": "invalid_resource", "error_description": '
