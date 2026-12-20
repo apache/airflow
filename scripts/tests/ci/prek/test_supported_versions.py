@@ -69,3 +69,79 @@ class TestUpdateStableVersionInReadme:
 
         with pytest.raises(RuntimeError, match="not found in README.md"):
             hook.update_stable_version_in_readme(text, "3.3.2")
+
+
+def test_latest_published_version_is_current_patch_of_newest_line() -> None:
+    assert hook.get_latest_published_airflow_version() == hook.SUPPORTED_VERSIONS[0][1]
+
+
+def test_generated_constant_files_match_renderer() -> None:
+    version = hook.get_latest_published_airflow_version()
+    docs_py = hook.DOCS_PY_PATH.read_text()
+
+    assert (
+        hook.PYTHON_CONSTANT_START
+        + hook.render_python_latest_published_airflow_version(version)
+        + hook.PYTHON_CONSTANT_END
+        in docs_py
+    )
+    assert hook.TS_CONSTANT_PATH.read_text() == hook.render_typescript_latest_published_airflow_version(
+        version
+    )
+
+
+def test_write_generated_latest_published_constants_skips_unchanged_ts_file(tmp_path, monkeypatch) -> None:
+    version = hook.get_latest_published_airflow_version()
+    docs_py = tmp_path / "docs.py"
+    docs_py.write_text(
+        hook.PYTHON_CONSTANT_START
+        + hook.render_python_latest_published_airflow_version("0.0.0")
+        + hook.PYTHON_CONSTANT_END
+    )
+    ts_file = tmp_path / "latestPublishedAirflowVersion.ts"
+
+    monkeypatch.setattr(hook, "DOCS_PY_PATH", docs_py)
+    monkeypatch.setattr(hook, "TS_CONSTANT_PATH", ts_file)
+
+    hook.write_generated_latest_published_constants()
+    expected_ts = hook.render_typescript_latest_published_airflow_version(version)
+    assert ts_file.read_text() == expected_ts
+    assert (
+        hook.PYTHON_CONSTANT_START
+        + hook.render_python_latest_published_airflow_version(version)
+        + hook.PYTHON_CONSTANT_END
+        == docs_py.read_text()
+    )
+
+    with monkeypatch.context() as m:
+        write_calls: list[str] = []
+        original_write_text = type(ts_file).write_text
+
+        def tracked_write_text(self, data, *args, **kwargs):
+            write_calls.append(str(self))
+            return original_write_text(self, data, *args, **kwargs)
+
+        m.setattr(type(ts_file), "write_text", tracked_write_text)
+        hook.write_generated_latest_published_constants()
+
+    assert write_calls == []
+
+    ts_file.write_text("outdated\n")
+    hook.write_generated_latest_published_constants()
+    assert ts_file.read_text() == expected_ts
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("END\n", id="missing-start"),
+        pytest.param("START\n", id="missing-end"),
+        pytest.param("END\nSTART\n", id="inverted-markers"),
+    ],
+)
+def test_replace_text_between_raises_on_invalid_markers(tmp_path, content) -> None:
+    target = tmp_path / "sample.py"
+    target.write_text(content)
+
+    with pytest.raises(RuntimeError, match="marker"):
+        hook.replace_text_between(target, "START\n", "END\n", "VALUE\n")

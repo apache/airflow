@@ -742,7 +742,7 @@ For more information on mprocs, look at `mprocs documentation <mprocs/MPROCS_QUI
 Following are some of important topics of `Breeze documentation <../dev/breeze/doc/README.rst>`__:
 
 * `Breeze Installation <../dev/breeze/doc/01_installation.rst>`__
-* `Installing Additional tools to the Docker Image <../dev/breeze/doc/02-customizing.rst#additional-tools-in-breeze-container>`__
+* `Installing Additional tools to the Docker Image <../dev/breeze/doc/02_customizing.rst#additional-tools-in-breeze-container>`__
 * `Regular developer tasks <../dev/breeze/doc/03_developer_tasks.rst>`__
 * `Cleaning the environment <../dev/breeze/doc/03_developer_tasks.rst#breeze-cleanup>`__
 * `Troubleshooting Breeze environment <../dev/breeze/doc/04_troubleshooting.rst>`__

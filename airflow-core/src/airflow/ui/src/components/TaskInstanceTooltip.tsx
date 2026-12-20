@@ -87,6 +87,16 @@ const TaskInstanceTooltip = ({
                   ? translate(`common:states.${taskInstance.state}`)
                   : translate("common:states.no_status")}
               </Text>
+              {"map_index" in taskInstance && taskInstance.map_index >= 0 ? (
+                <Text>
+                  {translate("mapIndex")}:{" "}
+                  {"rendered_map_index" in taskInstance &&
+                  taskInstance.rendered_map_index !== null &&
+                  taskInstance.rendered_map_index !== ""
+                    ? `${taskInstance.rendered_map_index} [${taskInstance.map_index}]`
+                    : taskInstance.map_index}
+                </Text>
+              ) : undefined}
               {"dag_run_id" in taskInstance || (runId !== undefined && runId !== null && runId !== "") ? (
                 <Text>
                   {translate("runId")}: {"dag_run_id" in taskInstance ? taskInstance.dag_run_id : runId}
@@ -144,10 +154,7 @@ const TaskInstanceTooltip = ({
                   <Text>
                     {translate("duration")}:{" "}
                     {taskInstance.state === "running" || taskInstance.state === "deferred"
-                      ? formatElapsed(
-                          taskInstance.start_date,
-                          taskInstance.end_date ?? new Date().toISOString(),
-                        )
+                      ? formatElapsed(taskInstance.start_date, taskInstance.end_date)
                       : renderDuration(taskInstance.duration)}
                   </Text>
                 </>
@@ -185,7 +192,7 @@ const TaskInstanceTooltip = ({
                         bg={`${state}.solid`}
                         border="1px solid"
                         borderColor="border.emphasized"
-                        borderRadius="2px"
+                        borderRadius="xs"
                         height="10px"
                         width="10px"
                       />

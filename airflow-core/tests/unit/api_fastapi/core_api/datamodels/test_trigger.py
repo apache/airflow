@@ -17,10 +17,12 @@
 from __future__ import annotations
 
 from datetime import datetime
+from unittest import mock
 
 import pytest
 
 from airflow.api_fastapi.core_api.datamodels.trigger import TriggerResponse
+from airflow.models.trigger import Trigger
 
 
 class _Trigger:
@@ -54,3 +56,12 @@ class TestTriggerResponse:
         assert dumped["kwargs"] == "{}"
         # The schema must remain a string for backwards compatibility.
         assert isinstance(dumped["kwargs"], str)
+
+    @mock.patch.object(Trigger, "_decrypt_kwargs", autospec=True)
+    def test_kwargs_are_not_decoded(self, mock_decrypt_kwargs):
+        trigger = Trigger(classpath=_Trigger.classpath, kwargs={"api_key": "super-secret"})
+        trigger.id = 1
+
+        TriggerResponse.model_validate(trigger, from_attributes=True).model_dump()
+
+        mock_decrypt_kwargs.assert_not_called()

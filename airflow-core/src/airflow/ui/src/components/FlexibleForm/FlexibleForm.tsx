@@ -146,20 +146,18 @@ export const FlexibleForm = ({
             key={currentSection}
             title={currentSection}
           >
-            {Boolean(subHeader) ? (
+            {subHeader ? (
               <Text color="fg.muted" fontSize="xs">
                 {subHeader}
               </Text>
             ) : undefined}
             <Stack separator={<StackSeparator py={2} />}>
-              {Boolean(flexFormDescription) ? (
-                <ReactMarkdown>{flexFormDescription}</ReactMarkdown>
-              ) : undefined}
+              {flexFormDescription ? <ReactMarkdown>{flexFormDescription}</ReactMarkdown> : undefined}
               {Object.entries(params)
                 .filter(
                   ([, param]) =>
                     param.schema.section === currentSection ||
-                    (currentSection === flexibleFormDefaultSection && !Boolean(param.schema.section)),
+                    (currentSection === flexibleFormDefaultSection && !param.schema.section),
                 )
                 .map(([name]) => (
                   <Row key={name} name={name} namespace={namespace} onUpdate={onUpdate} />
@@ -174,7 +172,7 @@ export const FlexibleForm = ({
       hasError={Boolean(sectionError.get(flexibleFormDefaultSection))}
       title={flexibleFormDefaultSection}
     >
-      {Boolean(flexFormDescription) ? <ReactMarkdown>{flexFormDescription}</ReactMarkdown> : undefined}
+      {flexFormDescription ? <ReactMarkdown>{flexFormDescription}</ReactMarkdown> : undefined}
     </FlatSection>
   ) : undefined;
 };

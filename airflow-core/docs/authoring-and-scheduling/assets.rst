@@ -90,6 +90,43 @@ The identifier does not have to be absolute; it can be a scheme-less, relative U
 
 Non-absolute identifiers are considered plain strings that do not carry any semantic meanings to Airflow.
 
+Describing an asset
+-------------------
+
+.. versionadded:: 3.5.0
+
+Give an asset a ``description`` to say what it holds. The asset page in the UI has a button that opens it, rendered as Markdown, and the REST API returns it, so someone who finds the asset in the list can tell what it is without opening the Dag that produces it.
+
+.. code-block:: python
+
+    orders = Asset(
+        "s3://warehouse/orders.parquet",
+        description="One row per order, refreshed hourly from the orders service.",
+    )
+
+On an ``@asset`` function, ``description`` describes both the asset and the Dag created for it:
+
+.. code-block:: python
+
+    @asset(schedule="@hourly", description="One row per order, refreshed hourly from the orders service.")
+    def orders():
+        """Write the orders file..."""
+
+With ``@asset.multi``, ``description`` describes only the Dag, and each outlet carries its own.
+
+Only a description written on an asset in a Dag file is stored. An asset that a task adds at runtime through an ``AssetAlias`` is stored without one.
+
+A task can read the stored description from an asset it looks up, such as ``self.description`` in an ``@asset`` function, and from the asset of an event in ``inlet_events``. The assets in ``triggering_asset_events`` do not carry it.
+
+Like ``extra``, the description does **NOT** affect the identity of an asset, so a Dag that only consumes the asset can name it without repeating the description:
+
+.. code-block:: python
+
+    @dag(schedule=[Asset("s3://warehouse/orders.parquet")])
+    def orders_report(): ...
+
+A definition without a description leaves the stored one as it is. For the same reason, removing ``description`` from every definition does not remove it from the asset; set ``description=""`` to clear it. If definitions of the same asset carry different descriptions, only one of them is stored, and it is not guaranteed which.
+
 Extra information on assets
 ----------------------------
 
@@ -701,6 +738,25 @@ upstream event has ``partition_key="random-text"`` and the downstream mapping
 uses ``StartOfDayMapper`` (which expects a timestamp-like key), no downstream
 partition match can be produced, so the downstream Dag is not triggered for
 that key.
+
+While partitions wait for their upstream events, Airflow keeps pending
+partition-driven Dag runs for them. Each scheduler loop evaluates a bounded batch of
+pending runs and creates a Dag run for every one whose condition is met, oldest first.
+When more runs are pending than one loop evaluates, the scheduler goes through them
+in rotation over several loops, so runs that keep waiting, such as a rollup whose
+window is not complete yet, cannot hold the others back. Across those loops, Dag runs
+are created in rotation order rather than strictly oldest first. New pending runs are
+evaluated in the loop that finds them, in up to half of its batch, and the rest of the
+batch goes on with the rotation. A full rotation goes through the runs that were pending
+when it started, and the runs added since then wait for the next one, so the rotation
+keeps getting back to the older runs while new ones arrive. A pending run that receives
+the event it was waiting for, such as the last input of a rollup or an ``&`` condition,
+is not new: its Dag run is created when the rotation gets to it, which can take up to
+one full rotation. The ``scheduler.asset_partitions.pass_loops`` metric reports about how many
+loops a full rotation takes, and ``scheduler.asset_partitions.oldest_pending_age`` the
+age of the oldest pending run evaluated in the scheduler's last full rotation that
+evaluated one, or 0 once the rotation has none left to evaluate, for example because
+their Dags are paused.
 
 Inside partitioned Dag runs, access the resolved partition through
 ``dag_run.partition_key``. When the consumer's partition mapper can
