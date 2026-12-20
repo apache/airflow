@@ -36,6 +36,8 @@ _SHARED_MODULE = (
     Path(__file__).resolve().parents[5] / "scripts" / "ci" / "prek" / "execution_api_schema_snapshot.py"
 )
 _spec = importlib.util.spec_from_file_location("execution_api_schema_snapshot", _SHARED_MODULE)
+assert _spec is not None
+assert _spec.loader is not None
 schema_snapshot = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(schema_snapshot)
 
