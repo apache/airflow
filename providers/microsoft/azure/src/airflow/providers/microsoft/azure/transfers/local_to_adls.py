@@ -23,7 +23,7 @@ import warnings
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from azure.core.exceptions import ResourceNotFoundError
 
@@ -110,7 +110,7 @@ class LocalFilesystemToADLSOperator(BaseOperator):
         files, empty_folders = self._get_upload_plan(file_system)
         with ThreadPoolExecutor(max_workers=self.nthreads) as executor:
             if not self.overwrite:
-                self._raise_for_existing_files(file_system, executor, files)
+                self._raise_for_existing_targets(file_system, executor, files, empty_folders)
             futures = {
                 executor.submit(self._upload_file, hook, local_file, remote_file): remote_file
                 for local_file, remote_file in files
@@ -133,12 +133,18 @@ class LocalFilesystemToADLSOperator(BaseOperator):
         )
 
     @staticmethod
-    def _raise_for_existing_files(
-        file_system: FileSystemClient, executor: ThreadPoolExecutor, files: list[tuple[str, str]]
+    def _raise_for_existing_targets(
+        file_system: FileSystemClient,
+        executor: ThreadPoolExecutor,
+        files: list[tuple[str, str]],
+        empty_folders: list[str],
     ) -> None:
         remote_files = [remote_file for _, remote_file in files]
         exists = executor.map(lambda name: file_system.get_file_client(name).exists(), remote_files)
         existing = [name for name, found in zip(remote_files, exists) if found]
+        # An empty folder can be created where a directory already is, but not over a file.
+        types = executor.map(lambda name: _get_resource_type(file_system, name), empty_folders)
+        existing += [name for name, found in zip(empty_folders, types) if found == "file"]
         if existing:
             raise FileExistsError(
                 f"overwrite is False and these targets already exist, so nothing was uploaded: {', '.join(existing)}"
@@ -153,7 +159,7 @@ class LocalFilesystemToADLSOperator(BaseOperator):
         """Return the (local file, remote file) pairs and the remote folders to create empty."""
         if os.path.isfile(self.local_path):
             remote_file = self.remote_path
-            if not remote_file.strip("/") or _is_directory(file_system, remote_file):
+            if not remote_file.strip("/") or _get_resource_type(file_system, remote_file) == "directory":
                 remote_file = posixpath.join(remote_file, os.path.basename(self.local_path))
             return [(self.local_path, remote_file)], []
         if os.path.isdir(self.local_path):
@@ -187,13 +193,14 @@ class LocalFilesystemToADLSOperator(BaseOperator):
         return self.remote_path if relative == "." else posixpath.join(self.remote_path, relative)
 
 
-def _is_directory(file_system: FileSystemClient, path: str) -> bool:
+def _get_resource_type(file_system: FileSystemClient, path: str) -> Literal["directory", "file"] | None:
+    """Return whether the path is a directory or a file, or None when nothing is there."""
     try:
         properties = file_system.get_file_client(path).get_file_properties()
     except ResourceNotFoundError:
-        return False
+        return None
     # The properties carry no resource type; ADLS Gen2 marks a directory with this metadata entry.
-    return properties.metadata.get("hdi_isfolder") == "true"
+    return "directory" if properties.metadata.get("hdi_isfolder") == "true" else "file"
 
 
 def _raise_walk_error(error: OSError) -> None:

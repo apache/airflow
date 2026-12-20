@@ -272,6 +272,29 @@ class TestLocalFilesystemToADLSOperator:
         assert file_system.uploaded == {}
         file_system.create_directory.assert_not_called()
 
+    def test_uploads_nothing_when_an_empty_folder_target_is_a_file_and_not_overwriting(
+        self, file_system, tmp_path
+    ):
+        make_tree(tmp_path / "data")
+        file_system.existing = {"remote/empty"}
+
+        with pytest.raises(FileExistsError, match="nothing was uploaded: remote/empty"):
+            make_operator(tmp_path / "data", overwrite=False).execute(None)
+
+        assert file_system.uploaded == {}
+        file_system.create_directory.assert_not_called()
+
+    def test_creates_an_empty_folder_over_an_existing_directory_when_not_overwriting(
+        self, file_system, tmp_path
+    ):
+        make_tree(tmp_path / "data")
+        file_system.directories = {"remote/empty"}
+
+        make_operator(tmp_path / "data", overwrite=False).execute(None)
+
+        assert set(contents(file_system)) == {"remote/a.csv", "remote/b.txt", "remote/sub/c.csv"}
+        file_system.create_directory.assert_called_once_with("remote/empty")
+
     @mock.patch(f"{MODULE}.ThreadPoolExecutor", wraps=ThreadPoolExecutor)
     def test_uploads_nthreads_files_at_once(self, mock_executor, file_system, tmp_path):
         make_tree(tmp_path / "data")
