@@ -28,9 +28,6 @@ from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 from urllib.parse import quote
 
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
-
 from airflow.providers.common.compat.sdk import (
     AirflowFailException,
     AirflowSkipException,
@@ -42,7 +39,6 @@ from airflow.providers.common.compat.sdk import (
 from airflow.providers.http.exceptions import RemoteDagRunFailedError
 from airflow.providers.http.utils.remote_airflow import (
     RemoteAirflowApiMixin,
-    _retrying_adapter,
     _validate_api_version,
 )
 from airflow.providers.http.version_compat import AIRFLOW_V_3_0_PLUS
@@ -51,29 +47,8 @@ if TYPE_CHECKING:
     from airflow.sdk import Context
 
 XCOM_RUN_ID = "trigger_run_id"
-_FINISHED_STATES = frozenset({DagRunState.SUCCESS.value, DagRunState.FAILED.value})
-
-
-def _adapter_for_fixed_run_id() -> HTTPAdapter:
-    """
-    Resend the trigger request only when the remote Airflow surely did not act on it.
-
-    That is a connection that was never made, or a 429. After a read timeout or a 5xx the Dag run may
-    exist; sending the request again would then answer 409, which looks like a run of somebody else.
-    """
-    return HTTPAdapter(
-        max_retries=Retry(
-            total=3,
-            connect=3,
-            read=0,
-            other=0,
-            backoff_factor=1,
-            status_forcelist=(429,),
-            allowed_methods=None,
-            raise_on_status=False,
-            respect_retry_after_header=False,
-        )
-    )
+_FAILED = DagRunState.FAILED.value
+_FINISHED_STATES = frozenset({DagRunState.SUCCESS.value, _FAILED})
 
 
 class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
@@ -87,9 +62,13 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
 
     A retry of the task does not trigger the Dag twice. Without ``trigger_run_id``, the run ID is derived
     from the task instance, so it is the same on every retry: the retry finds the run an earlier try
-    triggered and goes on with it, even if the answer to the trigger request was lost. Only a run that
-    failed is replaced by a new one, when the task waits for completion. Clearing the task triggers a new
-    run.
+    triggered and goes on with it, even if the answer to the trigger request was lost. Only if that run
+    failed, and the task waits for completion, the retry triggers an additional run. The operator never
+    clears, changes or deletes a run that exists. Clearing the task triggers an additional run too, but only
+    without ``trigger_run_id`` and ``logical_date``: the remote Dag can have one run per ID and per date.
+
+    The note of the remote Dag run says which task instance triggered it. With ``trigger_run_id`` the
+    operator also recognizes its own run by that note.
 
     The remote Airflow is reached through an HTTP connection, as in
     :class:`~airflow.providers.http.sensors.remote_external_task.RemoteExternalTaskSensor`.
@@ -108,7 +87,8 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
     :param logical_date: The logical date of the remote Dag run, default is the time of the trigger.
         (templated)
     :param skip_when_already_exists: Skip the task, instead of failing it, if the remote Dag already has a
-        run with ``trigger_run_id`` or with ``logical_date`` that this task did not trigger.
+        run with ``trigger_run_id`` or with ``logical_date``. A run an earlier try of this task triggered
+        does not count, unless the task was cleared since.
     :param wait_for_completion: Wait until the remote Dag run finishes.
     :param poke_interval: Seconds between two checks of the remote Dag run when waiting.
     :param allowed_states: Final states of the remote Dag run that let the task succeed when waiting,
@@ -203,15 +183,6 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
 
     # --- run IDs -------------------------------------------------------------------------------------
 
-    @staticmethod
-    def _get_first_try_number(ti: Any) -> int:
-        """
-        Return the number of the first try since the task instance was last cleared.
-
-        Clearing a task instance keeps ``try_number`` and raises ``max_tries`` by the retries of the task.
-        """
-        return ti.max_tries - (ti.task.retries or 0) + 1
-
     def _generate_run_id(self, context: Context, attempt: int) -> str:
         """
         Run ID that is the same on every retry of this task instance, and different for any other.
@@ -232,7 +203,9 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
             # Set when the operator is iterated inside one task instance (Airflow 3.4+).
             getattr(ti, "index", None),
             [str(loop.region_id), loop.index] if loop else None,
-            self._get_first_try_number(ti),
+            # Changes when the task instance is cleared and stays the same on a retry, also if the retries of
+            # the task change in between. Only clearing it after lowering the retries can leave it as it was.
+            ti.max_tries,
             self.http_conn_id,
             self.trigger_dag_id,
             attempt,
@@ -242,6 +215,12 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
         # restricted set.
         source = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{ti.dag_id}.{ti.task_id}")[:150]
         return f"remote__{source}__{digest}"
+
+    @staticmethod
+    def _build_note(context: Context, marker: str) -> str:
+        ti = context["ti"]
+        # Fits the 1000 characters a note can have: each of the three ids has at most 250.
+        return f"Triggered by task {ti.task_id} of Dag {ti.dag_id}, run {ti.run_id}, in another Airflow. {marker}"
 
     # --- asking the remote Airflow -------------------------------------------------------------------
 
@@ -253,13 +232,9 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
 
     def _trigger_run(self, run_id: str, body: dict[str, Any]) -> str | None:
         """Trigger the remote Dag; return the state of its new run, or ``None`` if the remote answers 409."""
+        # Safe to send again after a lost answer: the remote has one run per ID, and the caller recognizes it.
         response = self._send(
-            "POST",
-            self._build_runs_endpoint(),
-            json={"dag_run_id": run_id, **body},
-            # A generated run ID is only ever used by this task, so sending it twice is safe.
-            adapter=_adapter_for_fixed_run_id() if self.trigger_run_id else _retrying_adapter(),
-            expected_errors={409},
+            "POST", self._build_runs_endpoint(), json={"dag_run_id": run_id, **body}, expected_errors={409}
         )
         if response.status_code == 409:
             self.log.info("The remote Airflow refused a new Dag run: %s", response.text[:500])
@@ -267,36 +242,44 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
         self.log.info("Triggered run %s of Dag %s in the remote Airflow", run_id, self.trigger_dag_id)
         return response.json()["state"]
 
-    def _get_run_state(self, run_id: str) -> str | None:
-        """State of a remote Dag run, or ``None`` if there is no such run."""
+    def _get_run(self, run_id: str) -> dict[str, Any] | None:
+        """Get a remote Dag run, or ``None`` if there is no such run."""
         response = self._send("GET", self._build_runs_endpoint(run_id), expected_errors={404})
-        return None if response.status_code == 404 else response.json()["state"]
+        return None if response.status_code == 404 else response.json()
 
     def _trigger_or_find_run(self, context: Context, body: dict[str, Any]) -> tuple[str, str]:
         """Trigger the remote Dag, or find the run an earlier try triggered; return its run ID and state."""
         attempt = 1
         while True:
-            run_id = str(self.trigger_run_id or self._generate_run_id(context, attempt))
-            state = self._trigger_run(run_id, body)
+            # Names this task instance in the note of the run, also when the run ID itself does not.
+            marker = self._generate_run_id(context, attempt)
+            run_id = str(self.trigger_run_id or marker)
+            state = self._trigger_run(run_id, {**body, "note": self._build_note(context, marker)})
             if state is not None:
                 return run_id, state
 
-            state = self._get_run_state(run_id)
-            if state is None:
+            run = self._get_run(run_id)
+            if run is None:
                 # The remote Dag has no run with this ID, so another run has the same logical date.
-                self._handle_run_of_others(f"a run with the logical date {body['logical_date']}")
-            if self.trigger_run_id and context["ti"].try_number <= self._get_first_try_number(context["ti"]):
-                self._handle_run_of_others(f"a run with the ID {run_id}")
+                self._handle_existing_run(f"a run with the logical date {body['logical_date']}")
+            if self.trigger_run_id and marker not in (run.get("note") or ""):
+                self._handle_existing_run(f"a run with the ID {run_id}")
 
+            state = run["state"]
             can_trigger_again = self.trigger_run_id is None and self.logical_date is None
-            if self.wait_for_completion and self._is_failed(state) and can_trigger_again:
-                self.log.info("Run %s, triggered by an earlier try, failed: triggering a new one", run_id)
+            if (
+                self.wait_for_completion
+                and state == _FAILED
+                and state not in self.allowed_states
+                and can_trigger_again
+            ):
+                self.log.info("Run %s, triggered earlier by this task, failed: triggering a new one", run_id)
                 attempt += 1
                 continue
-            self.log.info("Going on with run %s, triggered by an earlier try (state: %s)", run_id, state)
+            self.log.info("Going on with run %s, triggered earlier by this task (state: %s)", run_id, state)
             return run_id, state
 
-    def _handle_run_of_others(self, what: str) -> NoReturn:
+    def _handle_existing_run(self, what: str) -> NoReturn:
         message = f"Dag {self.trigger_dag_id} already has {what} in the remote Airflow."
         if self.skip_when_already_exists:
             raise AirflowSkipException(f"{message} Skipping due to skip_when_already_exists.")
@@ -304,10 +287,7 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
 
     # --- waiting -------------------------------------------------------------------------------------
 
-    def _is_failed(self, state: str) -> bool:
-        return state in _FINISHED_STATES and state not in self.allowed_states
-
-    def _wait_until_finished(self, run_id: str, state: str | None) -> None:
+    def _wait_until_finished(self, run_id: str, state: str) -> None:
         while state not in _FINISHED_STATES:
             self.log.info(
                 "Run %s of Dag %s is %s; next check in %s seconds",
@@ -317,14 +297,13 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
                 self.poke_interval,
             )
             time.sleep(self.poke_interval)
-            # For a fresh token: the remote run can take longer than a token lives.
-            self._connect_to_remote()
-            state = self._get_run_state(run_id)
-            if state is None:
+            run = self._get_run(run_id)
+            if run is None:
                 raise RemoteDagRunFailedError(
                     f"Run {run_id} of Dag {self.trigger_dag_id} was deleted in the remote Airflow."
                 )
-        if self._is_failed(state):
+            state = run["state"]
+        if state not in self.allowed_states:
             raise RemoteDagRunFailedError(
                 f"Run {run_id} of Dag {self.trigger_dag_id} finished in the remote Airflow as {state}."
             )

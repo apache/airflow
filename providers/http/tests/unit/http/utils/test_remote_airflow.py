@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import pytest
-from requests.adapters import HTTPAdapter
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowFailException
@@ -85,7 +84,38 @@ class TestRemoteAirflowApiMixin:
         with pytest.raises(AirflowFailException, match="returned 409"):
             Remote()._send("GET", "path", expected_errors={404})
 
-    def test_own_adapter_replaces_the_default_one(self):
-        adapter = HTTPAdapter()
+    def test_expired_token_is_replaced(self, requests_mock):
+        requests_mock.post(f"{REMOTE}/auth/token", [{"json": {"access_token": t}} for t in ("old", "new")])
+        requests_mock.post(f"{REMOTE}/path", status_code=401)
+        path = requests_mock.post(
+            f"{REMOTE}/path", request_headers={"Authorization": "Bearer new"}, json={"ok": True}
+        )
+        remote = Remote()
+        remote._connect_to_remote()
 
-        assert Remote()._get_remote_api_hook("POST", adapter=adapter).adapter is adapter
+        assert remote._send("POST", "path", json={"a": 1}).json() == {"ok": True}
+
+        assert path.last_request.json() == {"a": 1}
+        # Kept for the next requests.
+        assert remote._access_token == "new"
+
+    def test_new_token_is_requested_once_if_it_does_not_help(self, requests_mock):
+        token = requests_mock.post(f"{REMOTE}/auth/token", json={"access_token": "jwt"})
+        path = requests_mock.get(f"{REMOTE}/path", status_code=401)
+        remote = Remote()
+        remote._connect_to_remote()
+
+        with pytest.raises(AirflowFailException, match="returned 401"):
+            remote._send("GET", "path")
+
+        assert (token.call_count, path.call_count) == (2, 2)
+
+    @pytest.mark.parametrize("remote", [Remote(api_version="v1"), Remote("remote_no_auth")], ids=["v1", "v2"])
+    def test_unauthorized_without_a_token_is_not_sent_again(self, requests_mock, remote):
+        path = requests_mock.get(f"{REMOTE}/path", status_code=401)
+        remote._connect_to_remote()
+
+        with pytest.raises(AirflowFailException, match="returned 401"):
+            remote._send("GET", "path")
+
+        assert path.call_count == 1

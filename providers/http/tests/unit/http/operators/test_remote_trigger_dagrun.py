@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import datetime
 import re
+import uuid
 import warnings
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -81,6 +82,7 @@ class RemoteRuns:
 
     def __init__(self, requests_mock, *, api_version: str = "v2", dag_path: str = "remote_dag") -> None:
         self.runs: dict[str, list[str]] = {}
+        self.notes: dict[str, str | None] = {}
         self.dates: set[str] = set()
         self.states = ["queued"]
         self.lose_next_answer = False
@@ -93,7 +95,7 @@ class RemoteRuns:
         if body["dag_run_id"] in self.runs or body["logical_date"] in self.dates:
             context.status_code = 409
             return {"detail": "Unique constraint violation"}
-        self.add(body["dag_run_id"], *self.states, date=body["logical_date"])
+        self.add(body["dag_run_id"], *self.states, date=body["logical_date"], note=body["note"])
         if self.lose_next_answer:
             self.lose_next_answer = False
             raise requests.exceptions.ConnectionError("Remote end closed connection without response")
@@ -108,10 +110,12 @@ class RemoteRuns:
 
     def _answer(self, run_id: str) -> dict:
         states = self.runs[run_id]
-        return {"dag_run_id": run_id, "state": states.pop(0) if len(states) > 1 else states[0]}
+        state = states.pop(0) if len(states) > 1 else states[0]
+        return {"dag_run_id": run_id, "state": state, "note": self.notes[run_id]}
 
-    def add(self, run_id: str, *states: str, date: str | None = None) -> None:
+    def add(self, run_id: str, *states: str, date: str | None = None, note: str | None = None) -> None:
         self.runs[run_id] = list(states)
+        self.notes[run_id] = note
         if date:
             self.dates.add(date)
 
@@ -188,7 +192,18 @@ class TestTriggerRequest:
             "dag_run_id": run_id,
             "conf": {},
             "logical_date": NOW_ISO,
+            "note": (
+                "Triggered by task trigger_remote of Dag local_dag, run scheduled__2026-11-17, "
+                f"in another Airflow. {run_id}"
+            ),
         }
+
+    def test_note_fits_the_limit_and_keeps_the_marker(self, remote):
+        run_id = execute(make_operator(), dag_id="d" * 250, task_id="t" * 250, run_id="r" * 250)
+
+        note = remote.trigger.last_request.json()["note"]
+        assert len(note) <= 1000
+        assert note.endswith(run_id)
 
     @pytest.mark.parametrize("conf", [{"day": "2026-11-17"}, '{"day": "2026-11-17"}'], ids=["dict", "json"])
     def test_conf(self, remote, conf):
@@ -238,14 +253,16 @@ class TestTriggerRequest:
         assert remote.trigger.last_request.headers["Authorization"] == f"Basic {credentials}"
         assert requests_mock.call_count == 1
 
-    def test_airflow_3_with_a_new_token_before_every_check(self, remote, requests_mock):
-        requests_mock.post(TOKEN_URL, [{"json": {"access_token": token}} for token in ("one", "two")])
-        remote.states = ["queued", "success"]
+    def test_airflow_3_keeps_its_token_while_waiting(self, remote, requests_mock):
+        token = requests_mock.post(TOKEN_URL, json={"access_token": "one"})
+        remote.states = ["queued", "running", "running", "success"]
 
         execute(make_operator(http_conn_id="remote_with_login", wait_for_completion=True))
 
         assert remote.trigger.last_request.headers["Authorization"] == "Bearer one"
-        assert remote.get.last_request.headers["Authorization"] == "Bearer two"
+        assert remote.get.call_count == 3
+        assert remote.get.last_request.headers["Authorization"] == "Bearer one"
+        assert token.call_count == 1
 
     def test_ids_are_quoted_in_the_path(self, requests_mock):
         remote = RemoteRuns(requests_mock, dag_path="dwh.dbt%2Bmarts")
@@ -286,7 +303,7 @@ class TestRunId:
             pytest.param({}, {"task_id": "other"}, id="task"),
             pytest.param({}, {"map_index": 1}, id="map-index"),
             pytest.param({}, {"index": 1}, id="iterated"),
-            pytest.param({}, {"loop": SimpleNamespace(region_id="a", index=2)}, id="loop"),
+            pytest.param({}, {"loop": SimpleNamespace(region_id=uuid.uuid4(), index=2)}, id="loop"),
             # As clearing the task after its first try does.
             pytest.param({}, {"try_number": 2, "max_tries": 3}, id="cleared"),
             pytest.param({"http_conn_id": "remote_with_login", "api_version": "v1"}, {}, id="connection"),
@@ -295,10 +312,20 @@ class TestRunId:
     def test_differs_for_another_task_instance(self, requests_mock, operator_kwargs, ti_kwargs):
         assert self.run_id(requests_mock) != self.run_id(requests_mock, operator_kwargs, **ti_kwargs)
 
+    def test_same_if_the_retries_of_the_task_change_before_a_retry(self, requests_mock):
+        # Airflow keeps max_tries when the Dag file changes, while the worker reads the new retries.
+        run_ids = {
+            self.run_id(requests_mock, {"retries": retries}, try_number=try_number, max_tries=2)
+            for try_number, retries in ((1, 2), (2, 5), (2, 1))
+        }
+
+        assert len(run_ids) == 1
+
     def test_differs_between_passes_of_a_loop(self, requests_mock):
+        region_a, region_b = uuid.uuid4(), uuid.uuid4()
         passes = {
             self.run_id(requests_mock, loop=SimpleNamespace(region_id=region, index=index))
-            for region, index in (("a", 1), ("a", 2), ("b", 1))
+            for region, index in ((region_a, 1), (region_a, 2), (region_b, 1))
         }
 
         assert len(passes) == 3
@@ -370,7 +397,7 @@ class TestRetries:
             pytest.param({"wait_for_completion": True, "allowed_states": ["failed"]}, id="failed-is-allowed"),
         ],
     )
-    def test_retry_keeps_a_failed_run(self, remote, kwargs):
+    def test_retry_goes_on_with_a_failed_run(self, remote, kwargs):
         remote.states = ["failed"]
         run_id = execute(make_operator(**kwargs))
 
@@ -378,51 +405,48 @@ class TestRetries:
 
         assert list(remote.runs) == [run_id]
 
-    def test_retry_does_not_replace_a_failed_run_with_a_logical_date(self, remote):
-        # The remote Dag can have one run per logical date, so a new one would be refused.
-        operator = make_operator(wait_for_completion=True, logical_date=NOW)
+    def test_retry_does_not_repeat_a_successful_run_that_is_not_allowed(self, remote):
+        remote.states = ["success"]
+        for try_number in (1, 2):
+            with pytest.raises(RemoteDagRunFailedError, match="finished in the remote Airflow as success"):
+                execute(
+                    make_operator(wait_for_completion=True, allowed_states=["failed"]), try_number=try_number
+                )
+
+        assert len(remote.runs) == 1
+
+    @pytest.mark.parametrize(
+        "kwargs", [{"logical_date": NOW}, {"trigger_run_id": "daily"}], ids=["logical-date", "run-id"]
+    )
+    def test_retry_does_not_trigger_again_after_a_failed_run_if_the_remote_would_refuse(self, remote, kwargs):
+        # The remote Dag can have one run per logical date and per run ID.
+        operator = make_operator(wait_for_completion=True, **kwargs)
         remote.states = ["failed"]
         for try_number in (1, 2):
             with pytest.raises(RemoteDagRunFailedError, match="finished in the remote Airflow as failed"):
                 execute(operator, try_number=try_number)
 
         assert len(remote.runs) == 1
+        assert remote.trigger.call_count == 2
 
-    def test_fixed_run_id_is_found_again_on_a_retry(self, remote):
+    @pytest.mark.parametrize("try_number", [2, 1], ids=["retry", "rescheduled-by-a-retry-policy"])
+    def test_own_run_with_a_fixed_run_id_is_found_again(self, remote, try_number):
         remote.lose_next_answer = True
         with pytest.raises(requests.exceptions.ConnectionError):
             execute(make_operator(trigger_run_id="daily"))
 
-        assert execute(make_operator(trigger_run_id="daily"), try_number=2) == "daily"
+        assert execute(make_operator(trigger_run_id="daily"), try_number=try_number) == "daily"
 
         assert list(remote.runs) == ["daily"]
 
-    def test_generated_run_id_is_sent_again_inside_a_try(self):
-        retry = self.get_retry_of_trigger_request()
+    def test_own_run_is_recognized_after_somebody_adds_to_its_note(self, remote):
+        execute(make_operator(trigger_run_id="daily"))
+        remote.notes["daily"] = f"Checked by the partner team. {remote.notes['daily']}"
 
-        assert retry.is_retry("POST", 503)
-        assert retry.is_retry("POST", 429)
-        assert retry.read is None
-
-    def test_fixed_run_id_is_sent_again_only_if_the_remote_did_not_act_on_it(self):
-        retry = self.get_retry_of_trigger_request(trigger_run_id="daily")
-
-        assert not retry.is_retry("POST", 503)
-        assert retry.is_retry("POST", 429)
-        assert (retry.connect, retry.read, retry.other) == (3, 0, 0)
-
-    @staticmethod
-    def get_retry_of_trigger_request(**kwargs):
-        operator = make_operator(**kwargs)
-        with mock.patch.object(operator, "_send", autospec=True) as send:
-            send.return_value = mock.create_autospec(
-                requests.Response, instance=True, status_code=200, json=lambda: {"state": "queued"}
-            )
-            operator._trigger_run("run", {})
-        return send.call_args.kwargs["adapter"].max_retries
+        assert execute(make_operator(trigger_run_id="daily"), try_number=2) == "daily"
 
 
-class TestRunsOfOthers:
+class TestExistingRuns:
     @pytest.mark.parametrize("skip", [False, True])
     @pytest.mark.parametrize(
         ("kwargs", "message"),
@@ -439,11 +463,32 @@ class TestRunsOfOthers:
 
         assert list(remote.runs) == ["daily"]
 
-    def test_first_try_after_clearing_the_task_is_not_a_retry(self, remote):
-        remote.add("daily", "success")
+    @pytest.mark.parametrize("skip", [False, True])
+    @pytest.mark.parametrize("note", [None, "Triggered by hand"])
+    def test_run_triggered_by_somebody_else_between_two_tries(self, remote, requests_mock, note, skip):
+        operator = make_operator(
+            http_conn_id="remote_with_login", trigger_run_id="daily", skip_when_already_exists=skip
+        )
+        requests_mock.post(TOKEN_URL, [{"status_code": 503}, {"json": {"access_token": "jwt"}}])
+        with pytest.raises(RemoteAirflowApiUnavailableException):
+            execute(operator)
+        remote.add("daily", "success", note=note)
 
-        with pytest.raises(AirflowFailException, match="already has a run with the ID daily"):
-            execute(make_operator(trigger_run_id="daily"), try_number=2, max_tries=3)
+        with pytest.raises(AirflowSkipException if skip else AirflowFailException, match="the ID daily"):
+            execute(operator, try_number=2)
+
+    @pytest.mark.parametrize("skip", [False, True])
+    @pytest.mark.parametrize(
+        "kwargs", [{"trigger_run_id": "daily"}, {"logical_date": NOW}], ids=["run-id", "logical-date"]
+    )
+    def test_own_run_from_before_the_task_was_cleared(self, remote, kwargs, skip):
+        operator = make_operator(skip_when_already_exists=skip, **kwargs)
+        execute(operator)
+
+        with pytest.raises(AirflowSkipException if skip else AirflowFailException, match="already has a run"):
+            execute(operator, try_number=2, max_tries=3)
+
+        assert len(remote.runs) == 1
 
 
 class TestWaitForCompletion:

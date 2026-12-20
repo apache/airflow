@@ -41,9 +41,9 @@ RETRYABLE_STATUS_CODES = frozenset({429})
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 60
 
 
-def _retrying_adapter() -> HTTPAdapter:
+def _build_retrying_adapter() -> HTTPAdapter:
     """
-    Retry a request a few times on connection errors, read timeouts, 429 and 5xx before giving up.
+    Build an adapter that retries on connection errors, read timeouts, 429 and 5xx before giving up.
 
     A task can poll across a network for hours, so one blip should not fail the try.
     ``allowed_methods=None`` retries every method, also POST, which urllib3 does not retry by default: use
@@ -116,9 +116,7 @@ class RemoteAirflowApiMixin:
         if self.api_version == "v2":
             self._access_token = self._fetch_access_token()
 
-    def _get_remote_api_hook(
-        self, method: str, *, authenticated: bool = True, adapter: HTTPAdapter | None = None
-    ) -> HttpHook:
+    def _get_remote_api_hook(self, method: str, *, authenticated: bool = True) -> HttpHook:
         """HttpHook for the remote Airflow, authenticated for the configured API version, with retries."""
         hook_kwargs: dict[str, Any] = {}
         if authenticated and self.api_version == "v2" and self._access_token:
@@ -128,7 +126,7 @@ class RemoteAirflowApiMixin:
         return HttpHook(
             method=method,
             http_conn_id=self.http_conn_id,
-            adapter=adapter or _retrying_adapter(),
+            adapter=_build_retrying_adapter(),
             **hook_kwargs,
         )
 
@@ -141,7 +139,6 @@ class RemoteAirflowApiMixin:
         json: dict[str, Any] | None = None,
         authenticated: bool = True,
         not_found_message: str | None = None,
-        adapter: HTTPAdapter | None = None,
         expected_errors: Collection[int] = (),
     ) -> Response:
         """
@@ -149,12 +146,20 @@ class RemoteAirflowApiMixin:
 
         An answer with a status in ``expected_errors`` is returned instead, for the caller to handle.
         """
-        response = self._get_remote_api_hook(method, authenticated=authenticated, adapter=adapter).run(
-            endpoint,
-            data=params,
-            json=json,
-            extra_options={"check_response": False, "timeout": self._request_timeout},
-        )
+
+        def send() -> Response:
+            return self._get_remote_api_hook(method, authenticated=authenticated).run(
+                endpoint,
+                data=params,
+                json=json,
+                extra_options={"check_response": False, "timeout": self._request_timeout},
+            )
+
+        response = send()
+        if response.status_code == 401 and authenticated and self._access_token:
+            # The token expired while the task was waiting: the remote did not act on the request.
+            self._access_token = self._fetch_access_token()
+            response = send()
         if response.status_code in expected_errors:
             return response
         if not_found_message and response.status_code == 404:

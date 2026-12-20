@@ -181,18 +181,26 @@ to trigger the remote Dag. The run ID of the remote run is pushed to XCom with t
 remote run was created. The operator therefore derives the run ID from its own task instance, so that it is the
 same on every retry, and a retry goes on with the run an earlier try triggered:
 
-* With ``wait_for_completion=True`` it waits for a run that is still going, and replaces a run that failed with a
-  new one.
+* With ``wait_for_completion=True`` it waits for a run that is still going. If the run failed, the retry triggers
+  an additional one.
 * Without it, the task succeeds as soon as the run exists, whatever its state.
-* Clearing the task triggers a new run.
+
+The operator never clears, changes or deletes a remote run that exists. Clearing the task triggers an additional
+run, unless ``trigger_run_id`` or ``logical_date`` is set, see below.
 
 The run ID also contains ``[api] base_url`` (``[webserver] base_url`` in Airflow 2) of the Airflow the operator
 runs in. If two Airflow instances with the same ``base_url`` run the same Dag, for example both with the default
 one, and trigger the same remote Dag, set ``trigger_run_id`` yourself.
 
-With ``trigger_run_id`` or ``logical_date``, the remote Dag may already have a run with that ID or date that this
-task did not trigger. The task then fails without retries, or is skipped with ``skip_when_already_exists=True``. A
-remote run that failed is not replaced in this case: clear it in the remote Airflow before the next retry.
+The remote Dag can have only one run per run ID and per logical date. With ``trigger_run_id`` or ``logical_date``
+set, the remote Dag may therefore already have a run with that ID or date: somebody else triggered it, or this task
+did before it was cleared. The task then fails without retries, or is skipped with
+``skip_when_already_exists=True``. A retry still goes on with the run an earlier try triggered, but if that run
+failed, it does not trigger another one: clear the run in the remote Airflow before the next retry.
+
+The note of the remote run names the task that triggered it. With ``trigger_run_id``, a retry recognizes its own run
+by that note, so a run whose note was replaced in the remote Airflow counts as somebody else's. Notes need
+Airflow 2.5 or later on the remote side.
 
 While it waits, the task keeps its worker slot. Set ``execution_timeout`` to limit the wait, for example because the
 run of a paused Dag stays queued. To free the slot, do not wait in this task, and wait in a
