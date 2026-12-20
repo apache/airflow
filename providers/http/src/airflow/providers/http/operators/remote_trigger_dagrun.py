@@ -93,7 +93,7 @@ class RemoteTriggerDagRunOperator(RemoteAirflowApiMixin, BaseOperator):
     :param poke_interval: Seconds between two checks of the remote Dag run when waiting.
     :param allowed_states: Final states of the remote Dag run that let the task succeed when waiting,
         default ``["success"]``. Any other final state fails the task.
-    :param api_version: ``"v1"`` for a remote Airflow 2, ``"v2"`` for a remote Airflow 3.
+    :param api_version: ``"v1"`` for a remote Airflow 2 (2.5.2 or later), ``"v2"`` for a remote Airflow 3.
     """
 
     template_fields: Sequence[str] = (

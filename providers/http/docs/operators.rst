@@ -176,6 +176,9 @@ Airflow it runs in; this operator uses the REST API of the remote Airflow instea
         retries=3,
     )
 
+The remote Airflow must be 2.5.2 or later: older versions refuse the note that the operator sends with every trigger
+request.
+
 The connection, ``api_version`` and the authentication work as for the
 :ref:`RemoteExternalTaskSensor <howto/operator:RemoteExternalTaskSensor>`, but the user also needs the permission
 to trigger the remote Dag, next to reading its runs. The run ID of the remote run is pushed to XCom with the key
@@ -209,8 +212,7 @@ did before it was cleared. The task then fails without retries, or is skipped wi
 failed, it does not trigger another one: clear the run in the remote Airflow before the next retry.
 
 The note of the remote run names the task that triggered it. With ``trigger_run_id``, a retry recognizes its own run
-by that note, so a run whose note was replaced in the remote Airflow counts as somebody else's. Notes need
-Airflow 2.5 or later on the remote side.
+by that note, so a run whose note was replaced in the remote Airflow counts as somebody else's.
 
 If the task is killed or times out, the remote run goes on.
 
