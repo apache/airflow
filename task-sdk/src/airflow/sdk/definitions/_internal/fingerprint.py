@@ -345,7 +345,12 @@ class _UpstreamInputs:
                     text = to_canonical_json(self.collect(unmapped_task))
                     self._digest = hashlib.sha256(text.encode() + b"\n")
                 except _UpstreamUnresolvable as e:
-                    self._log.warning("Cannot fingerprint the upstream input %s: %s", e.args[0], e.__cause__)
+                    self._log.warning(
+                        "Could not resolve %s again for the input fingerprint (%s); the indexed tasks run "
+                        "again on a retry instead of replaying their checkpoints",
+                        e.args[0],
+                        type(e.__cause__).__qualname__,
+                    )
                     self._digest = None
                 except (TypeError, ValueError, AttributeError, RecursionError):
                     self._digest = None
@@ -428,8 +433,9 @@ class InputFingerprint:
 
     def compute(self, mapped_kwargs: Mapping[str, Any], unmapped_task: BaseOperator) -> str | None:
         """
-        Return the fingerprint of one indexed task's input, or None when serde cannot serialize it.
+        Return the fingerprint of one indexed task's input, or None when it cannot be taken.
 
+        None when serde cannot serialize the input, or an upstream value cannot be resolved again.
         Taken once ``unmapped_task`` is rendered, so the partial kwargs an upstream provides are in it
         with their value. An index without partial kwargs from an upstream is digested by its iterated
         kwargs alone. An input without a digest has no checkpoint it can be matched to: it runs again.

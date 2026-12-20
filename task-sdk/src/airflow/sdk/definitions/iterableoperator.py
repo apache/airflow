@@ -807,7 +807,8 @@ class Checkpoints:
 
         A checkpoint from before a clear (an older ``try_number`` than :attr:`since`) or for another
         input (another ``input_fingerprint``) is not trusted. Nor is any checkpoint of an input
-        that has no fingerprint, one serde cannot serialize (a ``Path``, ``bytes``): nothing says
+        that has no fingerprint, one serde cannot serialize (a ``Path``, ``bytes``) or one that
+        depends on an upstream value that cannot be resolved again: nothing says
         the index still holds what the checkpoint was written for, and replaying a result for an
         input that changed hands downstream a wrong value. That indexed task runs again, which is
         said once per run.
@@ -821,9 +822,9 @@ class Checkpoints:
         if not self._warned_no_fingerprint:
             self._warned_no_fingerprint = True
             self._log.warning(
-                "An input of the iterated task has no fingerprint (serde cannot serialize it), so "
-                "its checkpoint cannot be matched to it: such indexed tasks run again on a retry "
-                "instead of being replayed"
+                "An input of the iterated task has no fingerprint (serde cannot serialize it, or an "
+                "upstream value it depends on cannot be resolved again), so its checkpoint cannot be "
+                "matched to it: such indexed tasks run again on a retry instead of being replayed"
             )
 
     async def read(self, task: IndexedTaskInstance) -> IndexedTaskState | None:

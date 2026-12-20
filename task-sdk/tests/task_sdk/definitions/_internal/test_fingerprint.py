@@ -269,6 +269,7 @@ class TestUpstreamInputs:
         assert fingerprints == [None, None, None]
         assert upstream.resolve.call_count == 1
         log.warning.assert_called_once()
+        assert log.warning.call_args.args[1:] == ("arg2.TOKEN", "XComNotFound")
 
     @pytest.mark.parametrize(
         "lazy",
